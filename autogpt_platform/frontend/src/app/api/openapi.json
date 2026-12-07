@@ -6459,6 +6459,62 @@
         }
       }
     },
+    "/api/copilot/executors/{machine_id}/directories/create": {
+      "post": {
+        "tags": ["experimental", "local-executor", "copilot"],
+        "summary": "Create Local Executor Directory",
+        "description": "Make one new folder in a folder the chooser has open on the owner's computer.",
+        "operationId": "postExperimentalCreateLocalExecutorDirectory",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "machine_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+              "title": "Machine Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DirectoryCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryCreateResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/copilot/sessions/{session_id}/executor": {
       "get": {
         "tags": ["experimental", "local-executor", "copilot"],
@@ -26339,6 +26395,53 @@
         "type": "object",
         "required": ["status"],
         "title": "DeviceAuthPollResponse"
+      },
+      "DirectoryCreateRequest": {
+        "properties": {
+          "expected_connection_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Expected Connection Id"
+          },
+          "browse_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Browse Id"
+          },
+          "directory_ref": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Directory Ref",
+            "description": "The folder the new one goes in, as the computer's own reference for it. There is no path, here or anywhere in the request."
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 1024,
+            "title": "Name",
+            "description": "One name for the new folder, as typed. The computer judges it by its own system's rules."
+          }
+        },
+        "type": "object",
+        "required": [
+          "expected_connection_id",
+          "browse_id",
+          "directory_ref",
+          "name"
+        ],
+        "title": "DirectoryCreateRequest"
+      },
+      "DirectoryCreateResponse": {
+        "properties": {
+          "connection_id": { "type": "string", "title": "Connection Id" },
+          "browse_id": { "type": "string", "title": "Browse Id" },
+          "created": { "$ref": "#/components/schemas/DirectoryEntry" }
+        },
+        "type": "object",
+        "required": ["connection_id", "browse_id", "created"],
+        "title": "DirectoryCreateResponse"
       },
       "DirectoryEntry": {
         "properties": {

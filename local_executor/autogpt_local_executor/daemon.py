@@ -97,6 +97,9 @@ from .protocol import (
     ComputerToolCallMessage,
     ComputerToolsRequestMessage,
     DetachSessionMessage,
+    DirectoryCreateRequestMessage,
+    DirectoryCreateResponseMessage,
+    DirectoryCreateResponsePayload,
     DirectoryListRequestMessage,
     DirectoryListResponseMessage,
     DirectoryListResponsePayload,
@@ -533,6 +536,10 @@ _websocket_logger.setLevel(logging.INFO)
 
 MAX_ACTIVE_CHILD_SESSIONS = 8
 MAX_SESSION_BINDINGS = 64
+# How much of the name a folder was asked to be made with goes into the audit
+# log: a name may be as long as a frame lets it, and a name that long is
+# refused, but the log records the try.
+MAX_AUDITED_FOLDER_NAME = 255
 CHILD_IDLE_TTL_SECONDS = 10 * 60
 CHILD_REAPER_INTERVAL_SECONDS = 30
 # How long a session that ends waits for its cancelled requests to stop. A
@@ -2105,6 +2112,9 @@ class ShimDaemon:
         self._hello_left_out = left_out
         if self._control_mode:
             caps.append("directory_browse")
+            # Its own capability, so that a platform from before it grants
+            # nothing it doesn't know and never asks for a folder to be made.
+            caps.append("directory_create")
         # Local-model routing is not wired into the platform service yet.
         local_llm_models: list[str] = []
         caps = [cap for cap in caps if cap != "local_llm"]
@@ -2919,6 +2929,7 @@ class ShimDaemon:
 
     _CONTROL_MESSAGE_TYPES = (
         DirectoryListRequestMessage,
+        DirectoryCreateRequestMessage,
         AttachSessionMessage,
         ActivateSessionMessage,
         RestoreSessionMessage,
@@ -2936,6 +2947,8 @@ class ShimDaemon:
             return "local_llm"
         if isinstance(msg, self._RECORDING_MESSAGE_TYPES):
             return "recording"
+        if isinstance(msg, DirectoryCreateRequestMessage):
+            return "directory_create"
         if isinstance(msg, self._CONTROL_MESSAGE_TYPES):
             return "directory_browse"
         return None
@@ -2953,6 +2966,18 @@ class ShimDaemon:
             required_capability is not None
             and required_capability not in self._granted_capabilities
         ):
+            if isinstance(msg, DirectoryCreateRequestMessage):
+                # A try to make a folder is in the audit log however it ends.
+                await self._audit_control_failure(
+                    "DIRECTORY_CREATE",
+                    msg.id,
+                    ErrorCode.CAPABILITY_NOT_GRANTED.value,
+                    {
+                        "browse_id": msg.payload.browse_id,
+                        "parent": None,
+                        "name": msg.payload.name[:MAX_AUDITED_FOLDER_NAME],
+                    },
+                )
             return make_error(
                 msg.id,
                 ErrorCode.CAPABILITY_NOT_GRANTED,
@@ -2966,6 +2991,8 @@ class ShimDaemon:
             return await self._command_handler.handle(msg)
         if isinstance(msg, DirectoryListRequestMessage):
             return await self._handle_directory_list(msg)
+        if isinstance(msg, DirectoryCreateRequestMessage):
+            return await self._handle_directory_create(msg)
         if isinstance(msg, AttachSessionMessage):
             return await self._handle_attach_session(msg)
         if isinstance(msg, ActivateSessionMessage):
@@ -3063,6 +3090,67 @@ class ShimDaemon:
             id=msg.id,
             ts=now_ts(),
             payload=self._directory_listing_payload(listing),
+        )
+
+    async def _handle_directory_create(
+        self, msg: DirectoryCreateRequestMessage
+    ) -> DirectoryCreateResponseMessage | BaseModel:
+        """Make one folder for the folder chooser (DirectoryBrowser.
+        create_directory has what it may and may not make). Every try is
+        written to the audit log, made or refused: the folder it was asked
+        for in, the name asked for, and for one that was made its path."""
+        unavailable = self._control_unavailable(msg.id)
+        if unavailable is not None:
+            return unavailable
+        assert self._directory_browser is not None
+        payload = msg.payload
+        parent = self._directory_browser.path_for(payload.browse_id, payload.directory_ref)
+        asked = {
+            "browse_id": payload.browse_id,
+            "parent": str(parent) if parent is not None else None,
+            "name": payload.name[:MAX_AUDITED_FOLDER_NAME],
+        }
+        deadline = self._folder_deadline()
+        try:
+            async with self._browser_lock:
+                made = await self._browse(
+                    payload.browse_id,
+                    payload.directory_ref,
+                    lambda browser: browser.create_directory(
+                        payload.browse_id, payload.directory_ref, payload.name
+                    ),
+                    deadline,
+                )
+        except DirectoryBrowseError as exc:
+            await self._audit_control_failure("DIRECTORY_CREATE", msg.id, exc.code, asked)
+            return make_error(msg.id, exc.code, exc.message)
+        except FolderCheckTimeout as exc:
+            # The folder may still be made, by the look that was given up
+            # on, which the audit line says: no later line will.
+            await self._audit_control_failure(
+                "DIRECTORY_CREATE",
+                msg.id,
+                ErrorCode.DIRECTORY_UNAVAILABLE.value,
+                {**asked, "reason": "not_answering", "may_still_be_made": True},
+            )
+            return _folder_not_answering(msg.id, exc)
+        await self._write_control_audit(
+            "DIRECTORY_CREATE",
+            request_id=msg.id,
+            details={**asked, "path": made.path},
+        )
+        return DirectoryCreateResponseMessage(
+            id=msg.id,
+            ts=now_ts(),
+            payload=DirectoryCreateResponsePayload(
+                browse_id=payload.browse_id,
+                created=DirectoryReferencePayload(
+                    directory_ref=made.directory_ref,
+                    name=made.name,
+                    path=made.path,
+                    hidden=made.hidden,
+                ),
+            ),
         )
 
     async def _handle_attach_session(

@@ -1,7 +1,13 @@
-import { postExperimentalListLocalExecutorDirectories } from "@/app/api/__generated__/endpoints/copilot/copilot";
+import {
+  postExperimentalCreateLocalExecutorDirectory,
+  postExperimentalListLocalExecutorDirectories,
+} from "@/app/api/__generated__/endpoints/copilot/copilot";
+import type { DirectoryCreateRequest } from "@/app/api/__generated__/models/directoryCreateRequest";
 import type { DirectoryEntry } from "@/app/api/__generated__/models/directoryEntry";
 import type { DirectoryListRequest } from "@/app/api/__generated__/models/directoryListRequest";
 import type { DirectoryListResponse } from "@/app/api/__generated__/models/directoryListResponse";
+import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 // How the chooser tells which folders a computer's own file manager hides.
 // "marked": the computer says so for each folder. A computer whose app does
@@ -98,6 +104,75 @@ export async function browseLocalExecutorDirectory(
   request: DirectoryListRequest,
 ) {
   const response = await postExperimentalListLocalExecutorDirectories(
+    machineID,
+    request,
+  );
+  if (response.status !== 200) {
+    throw new Error("The computer returned an unexpected response");
+  }
+  return response.data;
+}
+
+export const STALE_BROWSE =
+  "The computer or folder changed while you were browsing. Refresh and choose it again.";
+
+// What a computer's app says when it can make a folder for the chooser. An
+// app from before that drops the request without an answer, so it is never
+// sent one: the chooser says the app needs an update instead.
+const MAKES_FOLDERS = "directory_create";
+
+export function canMakeFolders(machine: ExecutorMachine | null) {
+  return machine?.capabilities.includes(MAKES_FOLDERS) ?? false;
+}
+
+export type NewFolderFailure =
+  | { kind: "refused"; sentence: string }
+  | { kind: "needs-update" }
+  | { kind: "timed-out" }
+  | { kind: "stale" }
+  | { kind: "failed" };
+
+// The platform says which answers carry a sentence the computer wrote for
+// the person (`show_message`). The chooser shows those as they are and has
+// words of its own for every other.
+export function newFolderFailure(error: unknown): NewFolderFailure {
+  if (!(error instanceof ApiError)) return { kind: "failed" };
+  const answer = computersAnswer(error.response);
+  if (answer?.reason === "not_answering") return { kind: "timed-out" };
+  if (answer?.showMessage) {
+    return { kind: "refused", sentence: answer.message };
+  }
+  if (answer?.code === "DIRECTORY_CREATE_UNSUPPORTED") {
+    return { kind: "needs-update" };
+  }
+  return error.status === 409 ? { kind: "stale" } : { kind: "failed" };
+}
+
+function computersAnswer(response: unknown) {
+  if (typeof response !== "object" || response === null) return null;
+  const detail = "detail" in response ? response.detail : null;
+  if (typeof detail !== "object" || detail === null) return null;
+  const code = "code" in detail ? detail.code : null;
+  const message = "message" in detail ? detail.message : null;
+  if (typeof code !== "string" || typeof message !== "string") return null;
+  const details = "details" in detail ? detail.details : null;
+  const reason =
+    typeof details === "object" && details !== null && "reason" in details
+      ? details.reason
+      : null;
+  return {
+    code,
+    message,
+    showMessage: "show_message" in detail && detail.show_message === true,
+    reason: typeof reason === "string" ? reason : null,
+  };
+}
+
+export async function makeLocalExecutorFolder(
+  machineID: string,
+  request: DirectoryCreateRequest,
+) {
+  const response = await postExperimentalCreateLocalExecutorDirectory(
     machineID,
     request,
   );

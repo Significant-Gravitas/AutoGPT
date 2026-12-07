@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import secrets
@@ -12,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 
-from . import fsops, platform_info
+from . import folder_names, fsops, platform_info
 from .hidden_characters import has_hidden_character
 
 MAX_DIRECTORY_ENTRIES = 200
@@ -21,6 +22,25 @@ MAX_BROWSE_SESSIONS = 8
 MAX_REFS_PER_BROWSE = 1200
 MAX_CURSORS_PER_BROWSE = 32
 BROWSE_TTL_SECONDS = 5 * 60
+# How many folders one open folder chooser may make. A person makes one or
+# two; the limit is for a platform at fault, which could otherwise fill a
+# disk with them through the one request that changes anything on it.
+MAX_FOLDERS_MADE_PER_BROWSE = 20
+
+# Sentences the folder chooser shows as they are (folder_names has the ones
+# for a name).
+CANNOT_MAKE_FOLDERS_HERE = "This account can't make folders here."
+FOLDER_CANNOT_BE_OPENED = "This folder can't be opened any more. Go back and choose another one."
+COULD_NOT_MAKE_FOLDER = "The folder could not be made here."
+TOO_MANY_FOLDERS_MADE = (
+    "Too many folders were made from this window. Close it and open it again to make more."
+)
+
+# How a folder on the way to another is opened: to pass through it, with no
+# need to read it, where the system has such a way (Linux; macOS from 12).
+_TO_PASS_THROUGH = getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0) or os.O_RDONLY
+# macOS: the system itself refuses a link in any part of a path it opens.
+_NO_LINK_IN_ANY_PART = getattr(os, "O_NOFOLLOW_ANY", 0)
 
 # Windows' own folders, left out of a listing of a drive's top folder
 # (`C:\\`), which is where they are the system's. Further down, a folder of
@@ -98,6 +118,7 @@ class _BrowseSession:
     # and `foo` (case-sensitive folders, as WSL uses).
     ref_by_target: dict[tuple[str, str | None], str] = field(default_factory=dict)
     cursors: OrderedDict[str, _PageCursor] = field(default_factory=OrderedDict)
+    folders_made: int = 0
 
 
 class DirectoryBrowser:
@@ -207,6 +228,81 @@ class DirectoryBrowser:
             next_cursor=next_cursor,
             truncated=truncated,
             expires_at=session.expires_at,
+        )
+
+    def create_directory(self, browse_id: str, directory_ref: str, name: str) -> DirectoryReference:
+        """Make one new folder, `name`, in the folder a reference stands for,
+        and answer with the new folder's own entry, which the same browse can
+        open and choose.
+
+        The only thing this browser changes on a disk, so it is held to this:
+
+        - Where: in a folder this browser listed itself, named by its
+          reference. Nothing the caller sends is a path, and the computer's
+          top level, which has no reference, can't be asked for. The folder
+          is looked at again first: still there, still at the path it was
+          listed at with no link put in place of it or of a folder above
+          it, and one the account can write to. Then no link is followed on
+          the way to it at the moment of making either (_make_one_folder,
+          which says what is left of that on Windows).
+        - What: exactly one folder, one level down, of one name. A name with
+          a separator in it, `.` or `..` is refused before the disk is
+          touched (folder_names), so nothing is made anywhere else, and no
+          folder on the way is made for it.
+        - Nothing is overwritten or taken over: a name already there, as a
+          folder, a file or a link, is refused, and whatever the link points
+          at is left alone.
+        - How many: MAX_FOLDERS_MADE_PER_BROWSE in one browse.
+
+        A folder that was made is answered as made, whatever happens next:
+        the look at it afterwards only finds its real place, and where that
+        look fails the folder is answered by the path it was made at.
+        """
+        self._evict_expired()
+        session = self._get_session(browse_id)
+        target = session.refs.get(directory_ref)
+        if target is None:
+            raise DirectoryBrowseError(
+                "DIRECTORY_REFERENCE_INVALID",
+                "The directory reference is invalid or expired",
+            )
+        name = folder_names.tidied(name)
+        refused = folder_names.refusal(name, self.platform_name)
+        if refused is not None:
+            raise DirectoryBrowseError("DIRECTORY_NAME_INVALID", refused)
+        if (
+            session.folders_made >= MAX_FOLDERS_MADE_PER_BROWSE
+            or len(session.refs) >= MAX_REFS_PER_BROWSE
+        ):
+            raise DirectoryBrowseError("DIRECTORY_CREATE_LIMIT", TOO_MANY_FOLDERS_MADE)
+        try:
+            parent = self._canonical_accessible_directory(target.path)
+        except DirectoryBrowseError as exc:
+            # Gone, or a link put in its place, since it was listed.
+            raise DirectoryBrowseError(exc.code, FOLDER_CANNOT_BE_OPENED) from exc
+        if not _same_place(parent, target.path):
+            # A link put in place of a folder above it: the path it was
+            # listed at now leads somewhere else.
+            raise DirectoryBrowseError("DIRECTORY_UNAVAILABLE", FOLDER_CANNOT_BE_OPENED)
+        if not fsops.can_write_folder(parent):
+            raise DirectoryBrowseError("DIRECTORY_UNAVAILABLE", CANNOT_MAKE_FOLDERS_HERE)
+        _make_one_folder(parent, name)
+        session.folders_made += 1
+        made = parent / name
+        try:
+            made = self._canonical_accessible_directory(made)
+        except DirectoryBrowseError:
+            # Made all the same. Its reference is looked at again when it
+            # is opened or chosen, like any other.
+            pass
+        self._sessions.move_to_end(browse_id)
+        return DirectoryReference(
+            directory_ref=self._add_ref(session, made, parent_ref=directory_ref),
+            name=self._display_name(made),
+            path=str(made),
+            # A folder just made has no hidden attribute or flag: only its
+            # name can hide it, where a name does.
+            hidden=self.platform_name != "windows" and name.startswith("."),
         )
 
     def resolve(self, browse_id: str, directory_ref: str) -> Path:
@@ -539,6 +635,87 @@ def _login_name() -> str | None:
         return None
 
 
+def _make_one_folder(parent: Path, name: str) -> None:
+    """`name` in `parent`, as one new folder and nothing else: no folder on
+    the way to it, and never one that was there (os.mkdir fails for a name
+    that is taken, a link's included, and does not follow the link).
+
+    On macOS and Linux no link is followed on the way to it. `parent` is
+    opened with every part of its path refused if it is a link, and the
+    folder is made in that opened folder: a link put in place of `parent`
+    or of any folder above it, even in the instant after it was last looked
+    at, makes nothing where the link points.
+
+    Windows has no way to make a folder in an opened folder, so there the
+    folder is made by its path. `parent` was found, a moment before, to be
+    at the path it was listed at with no link or junction in any part
+    (create_directory). What is left: a program already running on that
+    computer, which can write to a folder above `parent`, could put a
+    junction in a part of the path in that moment, and the empty folder
+    would be made where the junction points if the account can write
+    there. The answer then names the folder's real place, and so does the
+    audit log."""
+    try:
+        if os.mkdir in os.supports_dir_fd:
+            folder = _open_with_no_link_on_the_way(parent)
+            try:
+                os.mkdir(name, dir_fd=folder)
+            finally:
+                os.close(folder)
+        else:
+            os.mkdir(parent / name)
+    except FileExistsError as exc:
+        raise DirectoryBrowseError("DIRECTORY_EXISTS", _taken(parent / name, name)) from exc
+    except OSError as exc:
+        if exc.errno == errno.ENAMETOOLONG or getattr(exc, "winerror", None) == 206:
+            raise DirectoryBrowseError("DIRECTORY_NAME_INVALID", folder_names.TOO_LONG) from exc
+        raise DirectoryBrowseError("DIRECTORY_UNAVAILABLE", COULD_NOT_MAKE_FOLDER) from exc
+
+
+def _open_with_no_link_on_the_way(folder: Path) -> int:
+    """`folder`, opened for a folder to be made in it, with a link refused
+    in every part of its path. The caller closes it.
+
+    macOS refuses one itself (O_NOFOLLOW_ANY). Elsewhere each part is opened
+    in turn inside the one before it, from the top of the disk, and none of
+    them through a link."""
+    if _NO_LINK_IN_ANY_PART:
+        return os.open(folder, os.O_RDONLY | os.O_DIRECTORY | _NO_LINK_IN_ANY_PART)
+    how = _TO_PASS_THROUGH | os.O_DIRECTORY | os.O_NOFOLLOW
+    at = os.open(folder.anchor, how)
+    try:
+        for part in folder.parts[1:]:
+            below = os.open(part, how, dir_fd=at)
+            os.close(at)
+            at = below
+    except BaseException:
+        os.close(at)
+        raise
+    return at
+
+
+def _same_place(found: Path, listed: Path) -> bool:
+    """Whether a folder, looked at again, is still at the path it was listed
+    at: the look resolves every link and junction on the way, so a path that
+    comes back different has one in it now."""
+    return os.path.normcase(str(found)) == os.path.normcase(str(listed))
+
+
+def _taken(path: Path, name: str) -> str:
+    """The sentence for a name that is taken, by what holds it. A link is
+    called neither a folder nor a file, whatever it points at or whether
+    that is there."""
+    if os.path.islink(path) or _is_reparse_point(path):
+        what = "Something"
+    elif os.path.isdir(path):
+        what = "A folder"
+    elif os.path.isfile(path):
+        what = "A file"
+    else:
+        what = "Something"
+    return f"{what} named “{name}” is already here."
+
+
 def _entry_has(entry: os.DirEntry[str], field: str, bit: int) -> bool:
     """Whether a scanned folder itself (never what a link points at) has
     `bit` set in a field of its status that only some systems have. False
@@ -621,12 +798,17 @@ def _windows_drive_roots() -> list[Path]:
 
 __all__ = [
     "BROWSE_TTL_SECONDS",
+    "CANNOT_MAKE_FOLDERS_HERE",
+    "FOLDER_CANNOT_BE_OPENED",
+    "COULD_NOT_MAKE_FOLDER",
     "DirectoryBrowseError",
     "DirectoryBrowser",
     "DirectoryListing",
     "DirectoryReference",
     "MAX_BROWSE_SESSIONS",
     "MAX_DIRECTORY_ENTRIES",
+    "MAX_FOLDERS_MADE_PER_BROWSE",
     "MAX_REFS_PER_BROWSE",
     "MAX_SCANNED_ENTRIES",
+    "TOO_MANY_FOLDERS_MADE",
 ]

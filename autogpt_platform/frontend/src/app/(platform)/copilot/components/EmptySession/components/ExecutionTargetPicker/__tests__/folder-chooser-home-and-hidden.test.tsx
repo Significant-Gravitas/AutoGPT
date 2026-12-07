@@ -553,8 +553,9 @@ describe("hidden folders in the folder chooser", () => {
     // By the computer's word, not by the name: on Windows `.vscode` shows.
     expect(folderNames()).toEqual([".vscode", "Documents"]);
     expect(showHidden().getAttribute("aria-checked")).toBe("false");
-    // In the bottom bar, ahead of the two buttons it shares the bar with.
+    // In the bottom bar, after New Folder and ahead of the two buttons.
     expect(bottomBar()).toEqual([
+      "New Folder",
       "switch: Show hidden folders",
       "Cancel",
       "Use This Folder",
@@ -633,7 +634,7 @@ describe("hidden folders in the folder chooser", () => {
 
     expect(folderNames()).toEqual([".vscode", "AppData", "Documents"]);
     expect(screen.queryByRole("switch")).toBeNull();
-    expect(bottomBar()).toEqual(["Cancel", "Use This Folder"]);
+    expect(bottomBar()).toEqual(["New Folder", "Cancel", "Use This Folder"]);
   });
 
   // The computers are checked every few seconds while the chooser is open, so

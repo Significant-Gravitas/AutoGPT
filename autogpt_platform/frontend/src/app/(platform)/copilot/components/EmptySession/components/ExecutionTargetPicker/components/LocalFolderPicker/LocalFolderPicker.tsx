@@ -12,12 +12,15 @@ import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
   Folder01Icon,
+  FolderAddIcon,
   Home01Icon,
   Alert02Icon,
 } from "@hugeicons/core-free-icons";
 import { useId } from "react";
 import { LocalExecutorSetup } from "../LocalExecutorSetup/LocalExecutorSetup";
+import { NewFolderRow } from "./components/NewFolderRow";
 import { useLocalFolderPicker } from "./useLocalFolderPicker";
+import { useNewFolder } from "./useNewFolder";
 
 interface Props {
   isOpen: boolean;
@@ -54,10 +57,23 @@ export function LocalFolderPicker({
     machines.find((item) => item.machine_id === selectedMachineID) ?? null;
   const browser = useLocalFolderPicker({ isOpen, machine, onStale });
   const showHiddenID = useId();
+  const newFolderID = useId();
   const showsFolders = !isLoadingMachines && !isMachinesError && !!machine;
   // Nothing is hidden at Computer, so the switch is off there, as it is
   // wherever no folder is open. It stays in the bar, which keeps its shape.
   const canSwitchHidden = !!browser.directory?.current;
+  const computerName =
+    machine?.display_name ?? selectedMachineLabel ?? "Your Computer";
+  const newFolder = useNewFolder({
+    machine,
+    directory: browser.directory,
+    isLoading: browser.isLoading || browser.isLoadingMore,
+    hasError: !!browser.error,
+    buttonID: newFolderID,
+    onMade: browser.openDirectory,
+    onStale: browser.startOver,
+    onTimedOut: handleNewFolderTimedOut,
+  });
   const canSelectDirectory =
     !!machine &&
     !!browser.directory?.current &&
@@ -67,8 +83,12 @@ export function LocalFolderPicker({
     !browser.error &&
     !isMachinesError &&
     !isLoadingMachines;
-  const computerName =
-    machine?.display_name ?? selectedMachineLabel ?? "Your Computer";
+
+  function handleNewFolderTimedOut() {
+    browser.startOverSaying(
+      `${computerName} took too long to answer. The folder may have been made anyway, so look for it before trying again.`,
+    );
+  }
 
   function handleUseFolder() {
     if (!canSelectDirectory || !machine || !browser.directory?.current) return;
@@ -140,10 +160,36 @@ export function LocalFolderPicker({
                 onOpenBreadcrumb={browser.openBreadcrumb}
               />
 
+              {browser.notice ? (
+                <Text role="status" variant="small" tone="warning">
+                  {browser.notice}
+                </Text>
+              ) : null}
+
+              {newFolder.needsUpdate ? (
+                <Text role="status" variant="small" tone="warning">
+                  AutoGPT on {computerName} needs an update before it can make
+                  folders from here. Until then, make the folder on that
+                  computer and it will show in this list.
+                </Text>
+              ) : null}
+
               <div
                 aria-busy={browser.isLoading}
-                className="min-h-0 flex-1 rounded-2xl border border-border-base bg-surface"
+                className="flex max-h-[22rem] min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-base bg-surface"
               >
+                {newFolder.name !== null &&
+                !browser.isLoading &&
+                !browser.error ? (
+                  <NewFolderRow
+                    name={newFolder.name}
+                    refusal={newFolder.refusal}
+                    isMaking={newFolder.isMaking}
+                    onNameChange={newFolder.setName}
+                    onMake={newFolder.make}
+                    onCancel={newFolder.cancel}
+                  />
+                ) : null}
                 {browser.isLoading ? (
                   <div
                     role="status"
@@ -191,7 +237,7 @@ export function LocalFolderPicker({
                 ) : (
                   <ul
                     aria-label="Folders"
-                    className="max-h-[22rem] overflow-y-auto p-2"
+                    className="min-h-0 flex-1 overflow-y-auto p-2"
                   >
                     {browser.folders.map((entry) => (
                       <li key={entry.directory_ref}>
@@ -249,22 +295,37 @@ export function LocalFolderPicker({
         </div>
 
         <Dialog.Footer className="flex-wrap items-center justify-between">
-          {showsFolders && browser.canShowHidden ? (
-            <div className="flex items-center gap-2">
-              <Switch
-                id={showHiddenID}
-                checked={browser.showHidden}
-                disabled={!canSwitchHidden}
-                onCheckedChange={browser.setShowHidden}
-              />
-              <Text
-                as="label"
-                htmlFor={showHiddenID}
-                variant="small"
-                tone={canSwitchHidden ? "secondary" : "disabled"}
+          {showsFolders ? (
+            <div className="flex items-center gap-4">
+              <Button
+                id={newFolderID}
+                type="button"
+                variant="secondary"
+                size="small"
+                leadingIcon={FolderAddIcon}
+                disabled={!newFolder.canStart}
+                onClick={newFolder.start}
               >
-                Show hidden folders
-              </Text>
+                New Folder
+              </Button>
+              {browser.canShowHidden ? (
+                <div className="flex items-center gap-2">
+                  <Switch
+                    id={showHiddenID}
+                    checked={browser.showHidden}
+                    disabled={!canSwitchHidden}
+                    onCheckedChange={browser.setShowHidden}
+                  />
+                  <Text
+                    as="label"
+                    htmlFor={showHiddenID}
+                    variant="small"
+                    tone={canSwitchHidden ? "secondary" : "disabled"}
+                  >
+                    Show hidden folders
+                  </Text>
+                </div>
+              ) : null}
             </div>
           ) : null}
           <div className="ml-auto flex items-center gap-4">

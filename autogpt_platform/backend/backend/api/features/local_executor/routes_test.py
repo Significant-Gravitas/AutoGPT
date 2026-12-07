@@ -222,6 +222,43 @@ class TestHandshake:
         assert ack["payload"]["connection_id"] == "connection-1"
 
     @pytest.mark.asyncio
+    async def test_machine_control_hello_grants_making_folders_and_nothing_unknown(
+        self, _patched_introspect, _fresh_manager
+    ):
+        """A computer that says it can make folders for the folder chooser is
+        granted that, and is listed with it. What the platform does not know
+        is granted to no one, as before."""
+        websocket = AsyncMock()
+        websocket.receive_text.return_value = _envelope(
+            "HELLO",
+            {
+                "machine_id": "m-control",
+                "display_name": "Workstation",
+                "platform": "windows",
+                "arch": "x86_64",
+                "allowed_root": None,
+                "capabilities": [
+                    "directory_browse",
+                    "directory_create",
+                    "directory_delete",
+                ],
+                "protocol_version": "2.0",
+            },
+        )
+
+        hello = await _receive_hello(
+            None,
+            websocket,
+            allow_null_root=True,
+            connection_id="connection-1",
+        )
+        ack = json.loads(websocket.send_text.await_args.args[0])
+
+        granted = ["directory_browse", "directory_create"]
+        assert hello is not None and hello.capabilities == granted
+        assert ack["payload"]["granted_capabilities"] == granted
+
+    @pytest.mark.asyncio
     async def test_machine_control_hello_rejects_old_host_capabilities(
         self, _patched_introspect, _fresh_manager
     ):

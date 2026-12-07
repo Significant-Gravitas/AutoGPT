@@ -157,6 +157,24 @@ system folders left out of a Windows
 listing altogether (above) are a separate matter: those can't be opened or
 chosen, and a hidden folder can.
 
+### A new folder's name
+
+The folder chooser's New Folder makes one folder in the folder it has open
+([PROTOCOL.md](PROTOCOL.md#directory_create_request--directory_create_response)).
+Its name is judged on the computer, by that system's own way, and a name it
+won't take is answered in a sentence the chooser shows:
+
+| | Refused |
+|---|---|
+| Every system | An empty name; `/` or `\` (one name, never a path); `.` and `..`; a character a listing would leave a folder out for; a name longer than one name may be (255 bytes, on Windows 255 UTF-16 units). The spaces around a name are dropped first. |
+| macOS | A name that begins with a dot, as Finder refuses it ("reserved for the system"), and a colon, which Finder shows as a slash. |
+| Linux, WSL2 | Nothing more: a name that begins with a dot is taken, and the folder is hidden. The chooser opens it all the same. |
+| Windows | The device names (`CON`, `NUL`, `COM1`, `LPT1` and the rest, with or without an extension), the characters `< > : " \| ? *`, and a dot at the end, which Windows would drop without a word. A name that begins with a dot is an ordinary name there. |
+
+A name already in the folder is refused whatever its letter case where the
+file system doesn't tell cases apart: that is the system's own answer to
+making the folder, not a comparison made here.
+
 ### Shell selection
 
 | Dimension | macOS | Linux | Windows | Notes |

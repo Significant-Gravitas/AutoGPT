@@ -59,6 +59,8 @@ SERVER_SUPPORTED_CAPABILITIES = frozenset(
         "local_llm",
         "recording",
         "directory_browse",
+        # One new folder from the folder chooser (DIRECTORY_CREATE_REQUEST).
+        "directory_create",
     }
 )
 
