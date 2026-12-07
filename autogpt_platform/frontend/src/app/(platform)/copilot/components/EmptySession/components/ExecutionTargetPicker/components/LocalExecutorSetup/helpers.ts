@@ -25,6 +25,8 @@ export function isComputerSystem(value: string): value is ComputerSystem {
 
 // The card opens on the tab for the computer it is read on. A phone or a
 // tablet is not the computer to connect, and says nothing about which is.
+// Safari on an iPad says it is a Mac, word for word, so that one is taken
+// for a Mac.
 export function computerSystemFrom(userAgent: string): ComputerSystem {
   if (/Android|iPhone|iPad|iPod/i.test(userAgent)) return "windows";
   if (/Macintosh|Mac OS X/i.test(userAgent)) return "macos";
@@ -121,16 +123,41 @@ export type LocalExecutorDeployment = ReturnType<
   typeof localExecutorDeployment
 >;
 
+// Whether the newest release has the app is asked only where the answer is
+// shown: on the Windows tab of a deployment that is known and offers it.
+// Over plain HTTP from another computer the card offers no download.
+export function offersTheWindowsApp(
+  system: ComputerSystem,
+  deployment: LocalExecutorDeployment | null,
+) {
+  return system === "windows" && Boolean(deployment?.installCommands);
+}
+
 export async function fetchWindowsApp(signal: AbortSignal) {
   const response = await fetch(WINDOWS_APP_STATUS_PATH, { signal });
   if (!response.ok) return windowsAppFrom(null);
   return windowsAppFrom(await response.json());
 }
 
-// Without an answer the link is the newest release's, which GitHub sends on
-// to the file: a deployment that can't reach GitHub may be read in a browser
-// that can.
-export function windowsAppDownload(app: WindowsApp | undefined) {
-  if (app?.state === "not-yet") return null;
-  return app?.state === "available" ? app.url : WINDOWS_APP_NEWEST;
+// "checking": the deployment has not said yet whether the newest release has
+// the app, and a link shown meanwhile is one GitHub may have no file for.
+export type WindowsAppOffer =
+  | { kind: "checking" }
+  | { kind: "none" }
+  | { kind: "download"; url: string };
+
+// Once the question has an answer that is not a yes or a no (GitHub could
+// not be asked, or the deployment's own answer failed), the link is the
+// newest release's, which GitHub sends on to the file: a deployment that
+// can't reach GitHub may be read in a browser that can.
+export function windowsAppOffer(
+  app: WindowsApp | undefined,
+  askingFailed: boolean,
+): WindowsAppOffer {
+  if (!app && !askingFailed) return { kind: "checking" };
+  if (app?.state === "not-yet") return { kind: "none" };
+  return {
+    kind: "download",
+    url: app?.state === "available" ? app.url : WINDOWS_APP_NEWEST,
+  };
 }

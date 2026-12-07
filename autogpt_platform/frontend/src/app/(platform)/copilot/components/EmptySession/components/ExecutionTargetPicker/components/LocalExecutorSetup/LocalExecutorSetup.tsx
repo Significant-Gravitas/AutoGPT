@@ -31,7 +31,7 @@ interface Props {
 }
 
 export function LocalExecutorSetup({ isRefreshing, onRefresh }: Props) {
-  const { deployment, system, chooseSystem, windowsAppDownload } =
+  const { deployment, system, chooseSystem, windowsAppOffer } =
     useLocalExecutorSetup();
 
   return (
@@ -79,7 +79,7 @@ export function LocalExecutorSetup({ isRefreshing, onRefresh }: Props) {
             <ComputerSetup
               system={tab}
               deployment={deployment}
-              windowsAppDownload={windowsAppDownload}
+              windowsAppOffer={windowsAppOffer}
             />
           </TabsLineContent>
         ))}

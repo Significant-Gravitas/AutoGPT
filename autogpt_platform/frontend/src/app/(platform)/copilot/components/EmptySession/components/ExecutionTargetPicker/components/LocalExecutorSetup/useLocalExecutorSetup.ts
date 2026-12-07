@@ -8,7 +8,8 @@ import {
   fetchWindowsApp,
   isComputerSystem,
   localExecutorDeployment,
-  windowsAppDownload,
+  offersTheWindowsApp,
+  windowsAppOffer,
   type ComputerSystem,
 } from "./helpers";
 
@@ -50,15 +51,10 @@ export function useLocalExecutorSetup() {
     ? localExecutorDeployment(environment.getAGPTServerApiUrl(), origin)
     : null;
 
-  // Over plain HTTP from another computer the card offers no download, so
-  // nothing asks whether there is one.
-  const offersTheWindowsApp =
-    system === "windows" && deployment?.installCommands !== null;
-
-  const { data: windowsApp } = useQuery({
+  const { data: windowsApp, isError: askingFailed } = useQuery({
     queryKey: ["local-pc", "windows-app"],
     queryFn: ({ signal }) => fetchWindowsApp(signal),
-    enabled: offersTheWindowsApp,
+    enabled: offersTheWindowsApp(system, deployment),
     staleTime: WINDOWS_APP_LOOK_AGAIN_MS,
     refetchInterval: (query) =>
       query.state.data?.state === "not-yet" ? WINDOWS_APP_LOOK_AGAIN_MS : false,
@@ -73,6 +69,6 @@ export function useLocalExecutorSetup() {
     deployment,
     system,
     chooseSystem,
-    windowsAppDownload: windowsAppDownload(windowsApp),
+    windowsAppOffer: windowsAppOffer(windowsApp, askingFailed),
   };
 }
