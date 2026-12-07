@@ -4,15 +4,19 @@ name: AutoGPT Platform - Announce releases in Discord
 # AutoGPT Discord, and keeps that one message in step with the release: an
 # edit to the notes edits the post, and deleting the release removes it.
 # Moving a release back to draft starts no run, so its post stays until a
-# remove. Nobody approves each post; a person writes the release notes.
+# remove. Nobody approves each post; a person writes the release notes, and
+# a release is announced only once its notes have a Highlights section.
 # Runbook: docs/engineering/release-announcements.md
 #
-# Two jobs. A release event runs this file from the release's tag, so `relay`
-# holds no secret and only asks master's copy of this workflow to run. `post`
+# Three jobs. A release event runs this file from the release's tag, so
+# `relay` holds no secret and only asks master's copy of this workflow to
+# run, and `check` holds no secret and fails the release's own run when the
+# release needs a person, such as notes with no Highlights section. `post`
 # runs on master only, and the discord-announcements environments, which hold
 # the webhook, are open to master only. Old tags' relays dispatch this file:
 # keep its name, the branch name and the input names stable. Inputs may be
-# added with defaults, never renamed or removed.
+# added with defaults, never renamed or removed. Old tags' checks run
+# master's script: keep its path and its check-mode variables stable.
 #
 # Nothing posts until the environment has its DISCORD_WEBHOOK_URL secret.
 
@@ -69,6 +73,35 @@ jobs:
           -f "event=$EVENT"
           -f target=production
           -f action=sync
+
+  check:
+    # Runs in the release's own run, so its result goes to whoever published
+    # or edited the release. A normal publish fires both published and
+    # released, so checking released and edited gives one result per publish.
+    if: github.event_name == 'release' && github.repository == 'Significant-Gravitas/AutoGPT' && startsWith(github.event.release.tag_name, 'autogpt-platform-') && (github.event.action == 'released' || github.event.action == 'edited')
+    name: Release notes have a Highlights section
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      deployments: read # whether the release was already announced
+    steps:
+      # master's script decides, the same code the post job runs.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: refs/heads/master
+          persist-credentials: false
+          sparse-checkout: .github/workflows/scripts/release_discord_post.py
+          sparse-checkout-cone-mode: false
+
+      - name: Check the release notes
+        env:
+          ANNOUNCE_MODE: check
+          ANNOUNCE_TAG: ${{ github.event.release.tag_name }}
+          ANNOUNCE_EVENT: ${{ github.event.action }}
+          ANNOUNCE_ENVIRONMENT: discord-announcements
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/workflows/scripts/release_discord_post.py
 
   post:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'Significant-Gravitas/AutoGPT'

@@ -6,7 +6,18 @@ Each platform release's highlights are posted to #announcements in the public Au
 - Editing the notes edits the post.
 - Deleting the release removes the post.
 
-Nobody approves each post. A person writes the release notes, and the post copies their `## ✨ Highlights` section. When the notes have no Highlights section, the post lists the New Features as plain text, or shows only the headline and link if `USE_PR_TITLE_FALLBACK` is off.
+Nobody approves each post. A person writes the release notes, and the post copies their `## ✨ Highlights` section.
+
+## What release notes need
+
+A level-2 heading with "Highlights" in it, such as `## ✨ Highlights`, with the highlights under it, written for users. The post copies that section up to the next level-2 heading or `---`.
+
+- **Without it, the release isn't announced.** The release's own workflow run fails on "Release notes have a Highlights section", with a message saying what to do.
+- **Add the section within 24 hours of publishing** and the post goes out by itself.
+- **After 24 hours,** add the section, then run a `sync` by hand (below).
+- **Removing the section** from a posted release cuts its post down to the headline and link. Putting it back restores the post.
+
+GitHub emails you about the failed run only if your notification settings include failed workflow runs: on github.com, open Settings, then Notifications, then Actions under System.
 
 The code:
 
@@ -17,6 +28,7 @@ The code:
 ## How it runs
 
 - **`relay`** runs on each release event for an `autogpt-platform-*` tag. It holds no secret. It dispatches the same workflow on `master`.
+- **`check`** runs on the same events, in the release's own run. It holds no secret and only reads. It fails when the release needs a person, such as notes with no Highlights section.
 - **`post`** runs on `master` only. It reads the release fresh from GitHub, renders the message, and posts, edits or removes it through the channel's webhook.
 
 The `post` job keeps a record of which Discord message belongs to which release as a GitHub deployment on the release's tag, in the `discord-announcements-record` environment. Each record's "View deployment" link on the repository's Deployments page opens its post.
@@ -34,7 +46,8 @@ Four environments, in the repository's settings:
 | `discord-announcements-record` | No rules | Nothing |
 | `discord-announcements-test-record` | No rules | Nothing |
 
-- **On and off:** the job posts nothing until its environment has `DISCORD_WEBHOOK_URL`.
+- **On and off:** the job posts nothing until its environment has `DISCORD_WEBHOOK_URL`. The `check` job runs either way.
+- **Existing environments:** GitHub creates an environment, with no rules, the first time something uses it. Before pasting a secret into `discord-announcements` or `discord-announcements-test`, check that its only deployment branch is `master`.
 - **The ping:** set `DISCORD_PING_ROLE_ID` in `discord-announcements` to `1143463625097494538`, the Alert role. Each release's first post then pings it.
 - **The webhook:** create it in the channel's settings, under Integrations, then Webhooks. Name it "AutoGPT" and give it the server's icon. Paste its URL straight into the secret field and nowhere else.
 - **Mention permission:** in #announcements, deny @everyone the "Mention @everyone, @here and All Roles" permission.
@@ -49,10 +62,11 @@ Run the workflow from the Actions tab on `master`:
 - **`action`:** `sync` posts the release's message, or brings it in line with the notes. `remove` deletes it.
 - **`event`:** leave it as `manual`.
 
-Releases older than `MIN_VERSION` are never posted.
+A `sync` of a release with no Highlights section fails and says so. Releases older than `MIN_VERSION` are never posted. A post made by hand doesn't ping.
 
 ## When something goes wrong
 
+- **"Release notes have a Highlights section" failed:** its message says what to do. Usually that's adding a `## ✨ Highlights` section to the notes. Within 24 hours of publishing, that's all; after that, also run a `sync`.
 - **"Post state unknown":** look in #announcements. If a post for that release is there, delete it, then run a `sync`.
 - **A post a moderator deleted** stays deleted until someone runs a `sync`.
 - **A release moved back to draft** starts no run, so its post stays. Run a `remove` for its tag.
@@ -68,11 +82,12 @@ Releases older than `MIN_VERSION` are never posted.
 
 ## What must stay stable
 
-A release runs the workflow file from its own tag, so older tags dispatch the current workflow with the names they were tagged with. Keep these unchanged:
+A release runs the workflow file from its own tag, so older tags start the current workflow and script with the names they were tagged with. Keep these unchanged:
 
 - the workflow's file name;
 - the branch name `master`;
-- the input names `tag`, `target`, `action` and `event`.
+- the input names `tag`, `target`, `action` and `event`;
+- the script's path, and the variables its check mode reads: `ANNOUNCE_MODE=check`, `ANNOUNCE_TAG`, `ANNOUNCE_EVENT`, `ANNOUNCE_ENVIRONMENT` and `GH_TOKEN`. If the job is ever retired, leave a script at that path that exits 0.
 
 New inputs need defaults.
 
@@ -80,5 +95,4 @@ New inputs need defaults.
 
 - **`ALLOWED_LINKS`:** the link shapes a post may contain. A link survives only if the whole URL matches one of them. Add a shape with a test.
 - **`MIN_VERSION`:** the oldest release the job posts.
-- **`USE_PR_TITLE_FALLBACK`:** what a release with no Highlights section gets, as described at the top.
-- **`ALLOWED_PING_ROLE_IDS`:** the roles a post may ping, per environment. Setting the environment variable `DISCORD_PING_ROLE_ID` to one of them makes each release's first post ping that role. Edits never ping.
+- **`ALLOWED_PING_ROLE_IDS`:** the roles a post may ping, per environment. Setting the environment variable `DISCORD_PING_ROLE_ID` to one of them makes each release's first post ping that role when it goes out by itself within 24 hours of publishing. Edits and manual runs never ping.

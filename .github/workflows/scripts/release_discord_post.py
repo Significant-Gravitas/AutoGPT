@@ -1,11 +1,14 @@
 """Post a platform release's highlights to #announcements in the AutoGPT Discord.
 
-`.github/workflows/platform-release-announce.yml` runs this on `master` only.
-Each run reads the release fresh from GitHub, renders one message from its
-notes, and posts, edits or removes that message through the channel's
-webhook. Which Discord message belongs to which release is kept in a GitHub
-deployment record on the release's tag. Runbook:
-docs/engineering/release-announcements.md
+`.github/workflows/platform-release-announce.yml` posts with this on `master`
+only. Each run reads the release fresh from GitHub, renders one message from
+its notes' Highlights section, and posts, edits or removes that message
+through the channel's webhook. Which Discord message belongs to which release
+is kept in a GitHub deployment record on the release's tag.
+
+With ANNOUNCE_MODE=check, the release's own run uses it read-only: the run
+fails when the release needs a person, such as notes with no Highlights
+section. Runbook: docs/engineering/release-announcements.md
 
 Python's standard library only: nothing is installed in the job that holds
 the webhook. Nothing taken from the release notes is printed to the log.
@@ -29,17 +32,12 @@ from typing import Callable, Mapping
 
 REPOSITORY = "Significant-Gravitas/AutoGPT"
 RELEASE_URL = f"https://github.com/{REPOSITORY}/releases/tag/"
-PULL_URL = f"https://github.com/{REPOSITORY}/pull/"
 GITHUB_API = "https://api.github.com"
 DISCORD_API = "https://discord.com/api/v10"
 
 # The oldest release this job may post: the older of the two releases that
 # were posted by hand when the job started. Older releases are never posted.
 MIN_VERSION = (0, 12, 1)
-
-# A release whose notes have no Highlights section: list its New Features
-# PR titles as plain text (True), or post the headline and link only (False).
-USE_PR_TITLE_FALLBACK = True
 
 # The only roles a release post may ping, per environment. The environment
 # variable DISCORD_PING_ROLE_ID picks one of these to turn the ping on; any
@@ -53,17 +51,21 @@ RECORD_SUFFIX = "-record"
 TASK = "discord-release-post"
 BOT_LOGIN = "github-actions[bot]"
 
+MODES = ("", "check")
 ACTIONS = ("sync", "remove")
 EVENTS = ("manual", "published", "released", "edited", "deleted", "unpublished")
-# Events that may make a first post. A manual run makes one only with `sync`.
-FIRST_POST_EVENTS = ("published", "released")
-# Only a post started by publishing a release may ping.
-PING_EVENTS = ("published", "released")
-HEAL_WINDOW = datetime.timedelta(hours=24)
+# Automatic runs that post a removed release again.
+REPOST_EVENTS = ("published", "released")
+# Automatic runs whose post may ping.
+PING_EVENTS = ("published", "released", "edited")
+# An automatic run posts only a release published this recently.
+FRESH_WINDOW = datetime.timedelta(hours=24)
+STATUS_PAGES = 10
 
 DESCRIPTION_BUDGET = 3500
-FALLBACK_BULLETS = 12
-FALLBACK_TITLE_CHARS = 120
+# How much of a Highlights section is read. A post holds DESCRIPTION_BUDGET
+# at most; reading more would only cost time.
+SECTION_CHARS = 20000
 MORE_LINE = "More in the full release notes."
 BREAKING_FOOTER = "Self-hosting? This release has a breaking change. See the notes."
 SUMMARY_ITEM_CHARS = 200
@@ -87,6 +89,19 @@ ZWSP = "​"
 UNKNOWN_STATE = (
     "Post state unknown: check #announcements, delete any post for this "
     "release, then run the workflow with action sync."
+)
+NO_HIGHLIGHTS = "The notes have no Highlights section, so this release is not announced in Discord."
+UNUSABLE_HIGHLIGHTS = (
+    "The notes' Highlights section has nothing that can be posted, so this release is not "
+    "announced in Discord. The run summary lists anything left out."
+)
+LOST_HIGHLIGHTS = (
+    "The notes have no Highlights section, so this release's Discord post shows only its "
+    "headline and link. Put the section back and the post is updated."
+)
+LATE = (
+    "This release has not been announced, and it was published over 24 hours ago. "
+    "Run this workflow by hand with action sync."
 )
 
 # --- Links -------------------------------------------------------------------
@@ -123,20 +138,15 @@ DOMAIN_RE = re.compile(r"(?i)\b((?:[a-z0-9-]+\.)+[a-z]{2,})\b")
 IMAGE_RE = re.compile(r"!\[[^\]\n]*\]\([^)\n]*\)")
 HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
 HTML_TAG_RE = re.compile(r"</?[A-Za-z][^>\n]*>")
-HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t#]*$")
+# The heading's text is group 2 with trailing spaces and #s stripped
+# (heading_text); stripping in the pattern would take quadratic time on a
+# long line.
+HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*)$")
 THEMATIC_BREAK_RE = re.compile(r"^[ \t]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
 FENCE_RE = re.compile(r"^[ \t]*(?:```|~~~)")
 TABLE_RULE_RE = re.compile(r"^[ \t]*\|?[ \t]*:?-{3,}")
 TABLE_ROW_RE = re.compile(r"^[ \t]*\|(.*)\|[ \t]*$")
-BULLET_RE = re.compile(r"^[ \t]*[-*+][ \t]+")
-PR_ITEM_RE = re.compile(
-    r"^[ \t]*[-*+][ \t]+\*\*#([0-9]{1,7})\*\*[ \t]*[-–—:][ \t]*(.+?)[ \t]*$"
-)
-BY_HANDLE_RE = re.compile(r"[ \t]*\(by[ \t]+@[^)]*\)[ \t]*$")
-WHATS_NEW_RE = re.compile(r"(?i)what['’]?s[ \t]+new")
-FALLBACK_SECTION_RE = re.compile(r"(?i)\bnew[ \t]+(?:features|blocks)\b")
 MASS_MENTION_RE = re.compile(r"(?i)@(everyone|here)\b")
-MARKDOWN_SPECIALS = re.compile(r"([\\*_~`|>#\[\]()])")
 
 
 class AnnounceError(Exception):
@@ -165,13 +175,20 @@ def parse_tag(tag: str) -> tuple[int, int, int]:
     return (int(match[1]), int(match[2]), int(match[3]))
 
 
-def check_inputs(env: Mapping[str, str]) -> tuple[str, tuple[int, int, int], str, str, str]:
+def check_mode(env: Mapping[str, str]) -> str:
+    mode = env.get("ANNOUNCE_MODE", "")
+    if mode not in MODES:
+        raise AnnounceError("Unknown mode.")
+    return mode
+
+
+def check_inputs(env: Mapping[str, str], mode: str = "") -> tuple[str, tuple[int, int, int], str, str, str]:
     tag = env.get("ANNOUNCE_TAG", "")
     version = parse_tag(tag)
     if version < MIN_VERSION:
         raise AnnounceError("Releases older than the job's minimum version are never posted.")
     action = env.get("ANNOUNCE_ACTION", "")
-    if action not in ACTIONS:
+    if mode != "check" and action not in ACTIONS:
         raise AnnounceError("Unknown action.")
     event = env.get("ANNOUNCE_EVENT", "")
     if event not in EVENTS:
@@ -181,7 +198,8 @@ def check_inputs(env: Mapping[str, str]) -> tuple[str, tuple[int, int, int], str
         raise AnnounceError("Unknown environment.")
     if env.get("GITHUB_REPOSITORY") != REPOSITORY:
         raise AnnounceError("This job runs only in the AutoGPT repository.")
-    if env.get("GITHUB_REF") != "refs/heads/master":
+    # Check mode runs in the release's own run, on its tag, and only reads.
+    if mode != "check" and env.get("GITHUB_REF") != "refs/heads/master":
         raise AnnounceError("This job runs only on master.")
     return tag, version, action, event, environment
 
@@ -206,9 +224,10 @@ def version_text(version: tuple[int, int, int]) -> str:
 @dataclasses.dataclass
 class Rendered:
     content: str
-    embed: dict | None
+    embed: dict | None  # None when the notes have no usable highlights
     digest: str
-    source: str  # "highlights", "features" or "none"
+    source: str  # "highlights" or "none"
+    found: bool  # the notes have a Highlights heading, usable or not
     removed: list[str]
 
 
@@ -322,6 +341,7 @@ def convert_section(lines: list[str]) -> tuple[str, _Links]:
     links = _Links()
     text = HTML_COMMENT_RE.sub("", "\n".join(lines))
     text = strip_invisible(text)
+    text = text[:SECTION_CHARS]
     kept_lines = []
     for line in text.split("\n"):
         if FENCE_RE.match(line):
@@ -331,7 +351,7 @@ def convert_section(lines: list[str]) -> tuple[str, _Links]:
             continue
         heading = HEADING_RE.match(plain)
         if heading:
-            plain = f"**{heading.group(2).strip()}**" if heading.group(2).strip() else ""
+            plain = f"**{heading_text(heading)}**" if heading_text(heading) else ""
         kept_lines.append(plain)
     text = "\n".join(kept_lines)
     text = IMAGE_RE.sub("", text)
@@ -344,29 +364,6 @@ def convert_section(lines: list[str]) -> tuple[str, _Links]:
     return tidy(text), links
 
 
-def plain_title(title: str, links: _Links) -> str | None:
-    """A PR title as inert text, or None when it should be left out."""
-    title = strip_invisible(HTML_COMMENT_RE.sub("", title)).replace("\n", " ")
-    title = IMAGE_RE.sub("", title)
-    title = LINK_RE.sub(lambda m: m.group(1), title)
-    for url in BARE_URL_RE.findall(title):
-        links.removed.append(url)
-    title = BARE_URL_RE.sub("", title)
-    if "://" in title:
-        return None
-    title = HTML_TAG_RE.sub("", title)
-    title = re.sub(r"\s+", " ", title).strip()
-    if not title:
-        return None
-    if len(title) > FALLBACK_TITLE_CHARS:
-        cut = title[: FALLBACK_TITLE_CHARS - 1]
-        if " " in cut:
-            cut = cut.rsplit(" ", 1)[0]
-        title = cut.rstrip(" ,;:.-") + "…"
-    title = MARKDOWN_SPECIALS.sub(r"\\\1", title)
-    return break_mentions(title)
-
-
 def tidy(text: str) -> str:
     lines = [line.rstrip() for line in text.split("\n")]
     text = "\n".join(lines)
@@ -374,35 +371,69 @@ def tidy(text: str) -> str:
     return text.strip()
 
 
-def headings(lines: list[str]) -> list[tuple[int, int, str]]:
-    """(line index, level, text) for each ATX heading outside code fences."""
-    found = []
-    fenced = False
-    for index, line in enumerate(lines):
-        if FENCE_RE.match(line):
+def _comment_open_after(line: str, open_before: bool) -> bool:
+    """Whether an HTML comment is still open at the end of `line`."""
+    position, inside = 0, open_before
+    while True:
+        if inside:
+            end = line.find("-->", position)
+            if end < 0:
+                return True
+            inside, position = False, end + 3
+        else:
+            start = line.find("<!--", position)
+            if start < 0:
+                return False
+            inside, position = True, start + 4
+
+
+def hidden_lines(lines: list[str]) -> list[bool]:
+    """For each line, whether it is a code fence, inside one, or inside an
+    HTML comment. Such a line never starts or ends a section."""
+    hidden = []
+    fenced = commented = False
+    for line in lines:
+        if commented:
+            hidden.append(True)
+            commented = _comment_open_after(line, True)
+        elif FENCE_RE.match(line):
             fenced = not fenced
-            continue
-        if fenced:
-            continue
-        match = HEADING_RE.match(line)
+            hidden.append(True)
+        elif fenced:
+            hidden.append(True)
+        else:
+            hidden.append(False)
+            commented = _comment_open_after(line, False)
+    return hidden
+
+
+def heading_text(match: re.Match) -> str:
+    return match.group(2).rstrip(" \t#").strip()
+
+
+def headings(lines: list[str]) -> list[tuple[int, int, str]]:
+    """(line index, level, text) for each ATX heading outside code fences
+    and HTML comments."""
+    hidden = hidden_lines(lines)
+    found = []
+    for index, line in enumerate(lines):
+        match = None if hidden[index] else HEADING_RE.match(line)
         if match:
-            found.append((index, len(match.group(1)), match.group(2)))
+            found.append((index, len(match.group(1)), heading_text(match)))
     return found
 
 
 def section_after(lines: list[str], start: int, stop_level: int) -> list[str]:
     """The lines after heading `start`, up to the next heading of level
-    `stop_level` or higher, or a thematic break."""
+    `stop_level` or higher, or a thematic break, outside code fences and
+    HTML comments."""
+    hidden = hidden_lines(lines)
     body = []
-    fenced = False
-    for line in lines[start + 1 :]:
-        if FENCE_RE.match(line):
-            fenced = not fenced
-        if not fenced:
+    for index in range(start + 1, len(lines)):
+        line = lines[index]
+        if not hidden[index]:
             match = HEADING_RE.match(line)
-            if match and len(match.group(1)) <= stop_level:
-                break
-            if THEMATIC_BREAK_RE.match(line):
+            if (match and len(match.group(1)) <= stop_level) or THEMATIC_BREAK_RE.match(line):
                 break
         body.append(line)
     return body
@@ -451,26 +482,21 @@ def render(tag: str, body: str | None) -> Rendered:
         level in (2, 3) and "breaking" in text.lower() for _, level, text in found
     )
     description = ""
-    source = "none"
     links = _Links()
 
+    # The highlights come from this section only. Without it there is no
+    # embed, and a release with no embed is never posted (see sync).
     highlights = next(
         (index for index, level, text in found if level == 2 and "highlights" in text.lower()),
         None,
     )
     if highlights is not None:
         description, links = convert_section(section_after(lines, highlights, 2))
-        source = "highlights" if description else "none"
         description = blocks_within(description, DESCRIPTION_BUDGET) if description else ""
-
-    if not description and USE_PR_TITLE_FALLBACK:
-        description, links = fallback_list(lines, found)
-        source = "features" if description else "none"
 
     if description and not output_is_clean(description, links):
         links.removed.append("the whole highlights text: a link could not be checked")
         description = ""
-        source = "none"
 
     embed = None
     if description:
@@ -479,50 +505,35 @@ def render(tag: str, body: str | None) -> Rendered:
             embed["footer"] = {"text": BREAKING_FOOTER}
         if not embed_fits(embed):
             links.removed.append("the whole highlights text: too long for Discord")
-            embed, source = None, "none"
+            embed = None
     digest = hashlib.sha256(
         json.dumps({"v": 1, "embed": embed}, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
     ).hexdigest()
-    return Rendered(content, embed, digest, source, links.removed)
+    return Rendered(
+        content=content,
+        embed=embed,
+        digest=digest,
+        source="highlights" if embed else "none",
+        found=highlights is not None,
+        removed=links.removed,
+    )
 
 
-def fallback_list(lines: list[str], found: list[tuple[int, int, str]]) -> tuple[str, _Links]:
-    links = _Links()
-    whats_new = next(
-        (index for index, level, text in found if level == 2 and WHATS_NEW_RE.search(text)),
-        None,
+def highlights_problem(rendered: Rendered, fresh: bool) -> str:
+    """The fixed message for a live release with no usable highlights."""
+    if rendered.found:
+        then = (
+            "Fix it within 24 hours of publishing and it is announced automatically."
+            if fresh
+            else "Fix it, then run this workflow by hand with action sync."
+        )
+        return f"{UNUSABLE_HIGHLIGHTS} {then}"
+    then = (
+        "Add a `## Highlights` section within 24 hours of publishing and it is announced automatically."
+        if fresh
+        else "Add one, then run this workflow by hand with action sync."
     )
-    if whats_new is None:
-        return "", links
-    section_end = next(
-        (index for index, level, _ in found if index > whats_new and level <= 2), len(lines)
-    )
-    items = []
-    for index, level, text in found:
-        if not (whats_new < index < section_end and level == 3 and FALLBACK_SECTION_RE.search(text)):
-            continue
-        for line in section_after(lines, index, 3):
-            match = PR_ITEM_RE.match(line)
-            if match:
-                number, title = match.group(1), BY_HANDLE_RE.sub("", match.group(2))
-            elif BULLET_RE.match(line):
-                number, title = None, BY_HANDLE_RE.sub("", BULLET_RE.sub("", line, 1))
-            else:
-                continue
-            clean = plain_title(title, links)
-            if clean is None:
-                continue
-            if number:
-                clean += " (" + links.keep(f"[#{number}]({PULL_URL}{number})") + ")"
-            items.append("- " + clean)
-    if not items:
-        return "", links
-    more = len(items) > FALLBACK_BULLETS
-    text = "\n".join(items[:FALLBACK_BULLETS])
-    text = links.restore(text)
-    if more:
-        text += "\n\n" + MORE_LINE
-    return blocks_within(text, DESCRIPTION_BUDGET), links
+    return f"{NO_HIGHLIGHTS} {then}"
 
 
 def embed_fits(embed: dict) -> bool:
@@ -628,9 +639,10 @@ class GitHub:
             raise AnnounceError("Could not read the post records from GitHub.")
         return [item for item in data if isinstance(item, dict)]
 
-    def statuses(self, deployment_id: int) -> list[dict]:
+    def statuses(self, deployment_id: int, page: int = 1) -> list[dict]:
         response = self._call(
-            "GET", f"/repos/{REPOSITORY}/deployments/{int(deployment_id)}/statuses?per_page=100"
+            "GET",
+            f"/repos/{REPOSITORY}/deployments/{int(deployment_id)}/statuses?per_page=100&page={int(page)}",
         )
         data = response.json()
         if response.status != 200 or not isinstance(data, list):
@@ -767,6 +779,9 @@ class Record:
     state: str  # posted, removed, unposted, pending, or unknown (no status yet)
     message_id: str | None = None
     digest: str | None = None
+    # Any status in the record's history says posted or removed, so a post
+    # for this release may have reached the channel at some point.
+    reached: bool = False
 
     @property
     def half_written(self) -> bool:
@@ -803,18 +818,27 @@ def read_records(github: GitHub, tag: str, environment: str, release_id: int | N
     records = []
     for deployment in counting:
         record = Record(deployment["id"], "unknown")
-        for status in github.statuses(deployment["id"]):  # newest first
-            if (status.get("creator") or {}).get("login") != BOT_LOGIN:
-                continue
-            match = STATUS_RE.fullmatch(str(status.get("description") or ""))
-            if not match:
-                continue
-            if match.group(1):
-                record = Record(deployment["id"], "posted", match.group(2), match.group(3))
-            else:
-                state = next(group for group in match.groups()[3:] if group)
-                record = Record(deployment["id"], state)
-            break
+        newest = True
+        for page in range(1, STATUS_PAGES + 1):
+            statuses = github.statuses(deployment["id"], page)
+            for status in statuses:  # newest first
+                if (status.get("creator") or {}).get("login") != BOT_LOGIN:
+                    continue
+                match = STATUS_RE.fullmatch(str(status.get("description") or ""))
+                if not match:
+                    continue
+                state = "posted" if match.group(1) else next(group for group in match.groups()[3:] if group)
+                if newest:
+                    record = Record(deployment["id"], state, match.group(2), match.group(3))
+                    newest = False
+                if state in ("posted", "removed"):
+                    record.reached = True
+            if len(statuses) < 100:
+                break
+        else:
+            # A history longer than this reads is taken as having reached
+            # the channel.
+            record.reached = True
         records.append(record)
     return records
 
@@ -873,10 +897,21 @@ def payload_for_edit(rendered: Rendered) -> dict:
     return {"embeds": [rendered.embed] if rendered.embed else [], "allowed_mentions": {"parse": []}}
 
 
+def may_ping(ctx: Context, release: dict, record: Record | None) -> bool:
+    """At most one ping per release: an automatic run, a release published
+    under 24 hours ago, and no earlier try that could have reached the
+    channel (no record, or only clear refusals so far)."""
+    if ctx.event not in PING_EVENTS or not published_recently(release, ctx.now):
+        return False
+    return record is None or (record.state == "unposted" and not record.reached)
+
+
 def post(ctx: Context, release: dict, rendered: Rendered, record: Record | None) -> None:
     """A first post, or a post again. The record is written before Discord is
     called, so a post can never exist without one."""
-    ping = ctx.ping_role if record is None and ctx.event in PING_EVENTS else None
+    if rendered.embed is None:
+        raise AnnounceError("Refused to post a release with no highlights.")
+    ping = ctx.ping_role if may_ping(ctx, release, record) else None
     deployment_id = (
         record.deployment_id
         if record is not None
@@ -932,11 +967,17 @@ def edit(ctx: Context, release: dict, rendered: Rendered, record: Record) -> Non
         return
     message = ctx.discord.edit(record.message_id, payload_for_edit(rendered))
     if message is None:
-        if ctx.event == "manual" and ctx.action == "sync":
+        manual = ctx.event == "manual" and ctx.action == "sync"
+        if manual and rendered.embed is not None:
             ctx.say("The post was deleted in Discord; posting it again.")
             post(ctx, release, rendered, record)
             return
         ctx.github.add_status(record.deployment_id, "inactive", "v1 removed", None, ctx.log_url)
+        if manual:
+            raise AnnounceError(
+                "The post was deleted in Discord. "
+                + highlights_problem(rendered, published_recently(release, ctx.now))
+            )
         ctx.say("The post was deleted in Discord, so it stays deleted. Run a sync to post it again.")
         return
     if not check_mentions(message, None, first_post=False):
@@ -955,7 +996,10 @@ def edit(ctx: Context, release: dict, rendered: Rendered, record: Record) -> Non
         link_base + record.message_id if link_base else None,
         ctx.log_url,
     )
-    ctx.say(f"Edited message {record.message_id} to match the release notes.")
+    if rendered.embed is None:
+        ctx.say(f"Edited message {record.message_id} down to its headline: the notes have no usable highlights.")
+    else:
+        ctx.say(f"Edited message {record.message_id} to match the release notes.")
 
 
 def remove(ctx: Context, record: Record) -> None:
@@ -970,7 +1014,7 @@ def published_recently(release: dict, now: datetime.datetime) -> bool:
         when = datetime.datetime.fromisoformat(published.replace("Z", "+00:00"))
     except ValueError:
         return False
-    return now - when < HEAL_WINDOW
+    return now - when < FRESH_WINDOW
 
 
 def sync(ctx: Context) -> None:
@@ -1009,25 +1053,72 @@ def sync(ctx: Context) -> None:
     ctx.summary.extend(_summary_of_render(rendered))
     records = read_records(ctx.github, ctx.tag, ctx.record_environment, release["id"])
     record = records[0] if records else None
-    first_post_event = ctx.event in FIRST_POST_EVENTS or (ctx.event == "manual" and ctx.action == "sync")
+    manual = ctx.event == "manual"
+    fresh = published_recently(release, ctx.now)
+    has_highlights = rendered.embed is not None
 
-    if record is None or record.state == "unposted":
-        if first_post_event or published_recently(release, ctx.now):
-            post(ctx, release, rendered, record)
-        else:
-            ctx.say("No post is recorded and this event does not make one: nothing to do.")
-    elif record.state == "posted":
+    if record is not None and record.state == "posted":
         edit(ctx, release, rendered, record)
-    elif record.state == "removed":
-        if first_post_event:
-            post(ctx, release, rendered, record)
-        else:
-            ctx.say("The post was removed, and this event does not post it again.")
-    elif record.half_written:
-        if ctx.event == "manual" and ctx.action == "sync":
-            post(ctx, release, rendered, record)
-        else:
+        return
+    if record is not None and record.half_written:
+        if not manual:
             raise AnnounceError(UNKNOWN_STATE)
+        if not has_highlights:
+            raise AnnounceError(highlights_problem(rendered, fresh))
+        post(ctx, release, rendered, record)
+        return
+
+    # No record, or one that says unposted or removed.
+    if manual:
+        if not has_highlights:
+            raise AnnounceError(highlights_problem(rendered, fresh))
+        post(ctx, release, rendered, record)
+        return
+    if record is not None and record.state == "removed" and ctx.event not in REPOST_EVENTS:
+        ctx.say("The post was removed, and this event does not post it again.")
+        return
+    if not has_highlights:
+        ctx.say(
+            "Waiting for a Highlights section in the notes: nothing was posted."
+            if fresh
+            else "Not posted: the notes have no Highlights section, and the release was published over 24 hours ago."
+        )
+        return
+    if not fresh:
+        ctx.say("Not posted: the release was published over 24 hours ago, so it takes a manual sync.")
+        return
+    post(ctx, release, rendered, record)
+
+
+def check_release(github: GitHub, tag: str, record_environment: str, now: datetime.datetime,
+                  say: Callable[[str], None], summary: list[str]) -> None:
+    """Check mode. Raises AnnounceError, with a fixed message, when the
+    release needs a person. Sends GET requests to GitHub only."""
+    release = github.release(tag)
+    if release is None or release.get("draft") or release.get("prerelease"):
+        say("The release is not published: nothing to check.")
+        return
+    if not isinstance(release.get("id"), int):
+        raise AnnounceError("The release from GitHub has no id.")
+    rendered = render(tag, release.get("body"))
+    summary.extend(_summary_of_render(rendered))
+    fresh = published_recently(release, now)
+    if rendered.embed is None:
+        records = read_records(github, tag, record_environment, release["id"])
+        if records and records[0].state == "posted":
+            raise AnnounceError(LOST_HIGHLIGHTS)
+        raise AnnounceError(highlights_problem(rendered, fresh))
+    if fresh:
+        say("The notes have a Highlights section.")
+        return
+    records = read_records(github, tag, record_environment, release["id"])
+    record = records[0] if records else None
+    if record is not None and record.state in ("posted", "removed"):
+        say("The notes have a Highlights section, and the release was announced.")
+        return
+    if record is not None and record.half_written:
+        raise AnnounceError(UNKNOWN_STATE)
+    raise AnnounceError(LATE)
 
 
 def _summary_of_render(rendered: Rendered) -> list[str]:
@@ -1053,7 +1144,24 @@ def run(
 ) -> int:
     summary: list[str] = []
     try:
-        tag, version, action, event, environment = check_inputs(env)
+        mode = check_mode(env)
+        tag, version, action, event, environment = check_inputs(env, mode)
+        if mode == "check":
+            # Read-only: no Discord client, and the webhook variable is never read.
+            def say(text: str) -> None:
+                out.write(text + "\n")
+                summary.append(text)
+
+            say(f"{tag}: check after {event}.")
+            check_release(
+                GitHub(env.get("GH_TOKEN", ""), transport, sleep),
+                tag,
+                environment + RECORD_SUFFIX,
+                now or datetime.datetime.now(datetime.timezone.utc),
+                say,
+                summary,
+            )
+            return 0
         # A secret saved from a pipe or a paste can end in a newline.
         webhook = env.get("DISCORD_WEBHOOK_URL", "").strip()
         if not webhook:

@@ -10,17 +10,20 @@ import json
 import pathlib
 import re
 import tempfile
+import time
 import unittest
 import urllib.parse
 from unittest import mock
 
 import yaml
 
+import check_actions_status
 import release_discord_post as rdp
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 FIXTURES = SCRIPTS / "fixtures" / "release_notes"
 WORKFLOW = SCRIPTS.parent / "platform-release-announce.yml"
+RUNBOOK = SCRIPTS.parents[2] / "docs" / "engineering" / "release-announcements.md"
 
 TAG = "autogpt-platform-beta-v0.12.1"
 TOKEN = "T0k3n" + "x" * 63
@@ -38,8 +41,21 @@ HIGHLIGHTS_BODY = (
 )
 
 
+MESSAGE = "123456789012345678"
+PING = {"ANNOUNCE_ENVIRONMENT": "discord-announcements", "DISCORD_PING_ROLE_ID": ALERT_ROLE}
+PRODUCTION_RECORDS = "discord-announcements-record"
+
+
 def fixture(version: str) -> str:
     return (FIXTURES / f"{version}.md").read_text(encoding="utf-8")
+
+
+def hours_ago(hours: float) -> str:
+    return (NOW - datetime.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def posted(digest: str = "a" * 64) -> str:
+    return f"v1 posted {MESSAGE} sha256:{digest}"
 
 
 def body_with_highlights(*bullets: str) -> str:
@@ -107,6 +123,11 @@ class FakeWorld:
     def newest_state(self, deployment_id: int) -> str:
         return self.statuses[deployment_id][0]["description"] if self.statuses[deployment_id] else ""
 
+    def writes(self) -> list[tuple[str, str]]:
+        """Every call that could change something: GitHub writes and any
+        Discord call."""
+        return [call for call in self.calls if call[0] != "GET" or call[1].startswith("discord:")]
+
     # -- transport --
 
     def transport(self, method, url, headers, body):
@@ -139,7 +160,8 @@ class FakeWorld:
             return self._json(200, list(reversed(found)))
         match = re.fullmatch(r"deployments/([0-9]+)/statuses", parsed.path)
         if method == "GET" and match:
-            return self._json(200, self.statuses.get(int(match[1]), []))
+            per_page, page = int(query.get("per_page", 30)), int(query.get("page", 1))
+            return self._json(200, self.statuses.get(int(match[1]), [])[(page - 1) * per_page : page * per_page])
         if method == "POST" and parsed.path == "deployments":
             assert payload["auto_merge"] is False and payload["required_contexts"] == []
             deployment_id = self.next_id
@@ -240,31 +262,65 @@ class Runner:
             self.summary = summary.read_text(encoding="utf-8") if summary.exists() else ""
         return code
 
+    def check(self, **overrides) -> int:
+        """Check mode, as the release's own run starts it: on the tag, with
+        no action and no webhook."""
+        base = {
+            "ANNOUNCE_MODE": "check", "ANNOUNCE_EVENT": "released", "ANNOUNCE_ENVIRONMENT": "discord-announcements",
+            "ANNOUNCE_ACTION": "", "GITHUB_REF": f"refs/tags/{TAG}", "DISCORD_WEBHOOK_URL": "",
+        }
+        base.update(overrides)
+        return self.run(**base)
+
 
 # --- Rendering ---------------------------------------------------------------
 
 
 class RenderFixtures(unittest.TestCase):
     VERSIONS = ("v0.8.3", "v0.9.0", "v0.10.0", "v0.11.1", "v0.11.3", "v0.12.0", "v0.12.1", "v0.12.2")
+    WITH_HIGHLIGHTS = ("v0.12.0", "v0.12.1")
 
     def test_every_fixture_fits_discord(self):
         for version in self.VERSIONS:
             rendered = rdp.render(f"autogpt-platform-beta-{version}", fixture(version))
-            self.assertIsNotNone(rendered.embed, version)
-            self.assertTrue(rdp.embed_fits(rendered.embed), version)
-            self.assertLessEqual(rdp.utf16_len(description(rendered)), rdp.DESCRIPTION_BUDGET, version)
             self.assertLess(rdp.utf16_len(rendered.content), 200, version)
+            if version in self.WITH_HIGHLIGHTS:
+                self.assertTrue(rdp.embed_fits(rendered.embed), version)
+                self.assertLessEqual(rdp.utf16_len(description(rendered)), rdp.DESCRIPTION_BUDGET, version)
 
-    def test_which_section_is_used(self):
-        for version, source in (
-            ("v0.12.0", "highlights"), ("v0.12.1", "highlights"),
-            ("v0.12.2", "features"), ("v0.11.3", "features"),
-        ):
+    def test_only_the_highlights_section_is_used(self):
+        for version in self.VERSIONS:
             rendered = rdp.render(f"autogpt-platform-beta-{version}", fixture(version))
-            self.assertEqual(rendered.source, source, version)
+            has = version in self.WITH_HIGHLIGHTS
+            self.assertEqual(rendered.embed is not None, has, version)
+            self.assertEqual(rendered.source, "highlights" if has else "none", version)
+            self.assertEqual(rendered.found, has, version)
         self.assertIsNone(rdp.render(TAG, "## Notes\n\nJust text.\n").embed)
-        with mock.patch.object(rdp, "USE_PR_TITLE_FALLBACK", False):
-            self.assertIsNone(rdp.render("autogpt-platform-beta-v0.12.2", fixture("v0.12.2")).embed)
+
+    def test_heading_forms(self):
+        for heading in ("## Highlights", "## ✨ Highlights", "## highlights", "##  ✨ Highlights ##"):
+            rendered = rdp.render(TAG, f"{heading}\n\n- **Kept.** Text.\n")
+            self.assertIn("Kept.", description(rendered), heading)
+        for body in (
+            "### Highlights\n\n- **Kept.** Text.\n",
+            "```\n## Highlights\n\n- **Kept.** Text.\n```\n",
+            "<!--\n## Highlights\n\n- **Kept.** Text.\n-->\n",
+            "Intro <!-- a note\n## Highlights\n- **Kept.** Text.\n-->\n",
+        ):
+            rendered = rdp.render(TAG, body)
+            self.assertIsNone(rendered.embed, body)
+            self.assertFalse(rendered.found, body)
+        for body in ("## Highlights\n\n## Next\n\nText.\n", body_with_highlights("odd ](x) text")):
+            rendered = rdp.render(TAG, body)
+            self.assertIsNone(rendered.embed, body)
+            self.assertTrue(rendered.found, body)
+
+    def test_a_comment_inside_the_section_does_not_end_it(self):
+        body = "## Highlights\n\n- **One.** Text.\n<!--\n## Hidden\n---\n-->\n- **Two.** Text.\n\n## Next\n"
+        text = description(rdp.render(TAG, body))
+        self.assertIn("One.", text)
+        self.assertIn("Two.", text)
+        self.assertNotIn("Hidden", text)
 
     def test_highlights_stop_at_the_rule_and_keep_work_in_progress(self):
         text = description(rdp.render("autogpt-platform-beta-v0.12.0", fixture("v0.12.0")))
@@ -273,22 +329,11 @@ class RenderFixtures(unittest.TestCase):
         self.assertNotIn("TRUST_X_FORWARDED_FOR", text)  # the breaking change stays in the notes
 
     def test_breaking_change_footer(self):
-        for version, expected in (
-            ("v0.12.0", True), ("v0.11.1", True), ("v0.10.0", True), ("v0.12.1", False), ("v0.12.2", False),
+        for body, expected in (
+            (fixture("v0.12.0"), True), (fixture("v0.12.1"), False),
+            (HIGHLIGHTS_BODY + "\n### ⚠️ Breaking Changes\n- Set a new variable.\n", True),
         ):
-            embed = rdp.render(f"autogpt-platform-beta-{version}", fixture(version)).embed
-            self.assertEqual("footer" in embed, expected, version)
-
-    def test_fallback_items_are_plain_titles_with_their_pr(self):
-        text = description(rdp.render("autogpt-platform-beta-v0.12.2", fixture("v0.12.2")))
-        first = text.split("\n")[0]
-        self.assertEqual(
-            first,
-            "- Otto drives the desktop browser through a fixed action set "
-            "([#16861](https://github.com/Significant-Gravitas/AutoGPT/pull/16861))",
-        )
-        self.assertNotIn("@", text)
-        self.assertNotIn("**", text)
+            self.assertEqual("footer" in rdp.render(TAG, body).embed, expected)
 
     def test_long_highlights_are_cut_at_a_bullet(self):
         bullets = [f"**Item {i}.** " + "word " * 40 for i in range(60)]
@@ -298,13 +343,6 @@ class RenderFixtures(unittest.TestCase):
         for line in text.split("\n"):
             if line.startswith("- "):
                 self.assertTrue(line.rstrip().endswith("word"), line[-30:])
-
-    def test_fallback_is_capped_at_twelve(self):
-        items = "\n".join(f"- **#{n}** - Feature {n} (by @contributor)" for n in range(1, 30))
-        body = f"## 🔥 What's New?\n\n### New Features\n{items}\n"
-        text = description(rdp.render(TAG, body))
-        self.assertEqual(text.count("\n- ") + 1, 12)
-        self.assertTrue(text.endswith(rdp.MORE_LINE))
 
     def test_digest_follows_only_the_post(self):
         base = rdp.render(TAG, HIGHLIGHTS_BODY).digest
@@ -417,24 +455,30 @@ class Links(unittest.TestCase):
         self.assertNotIn("](https://agpt.co/real)", text)
 
 
-class FallbackTitles(unittest.TestCase):
-    def render_title(self, title: str) -> str:
-        body = f"## 🔥 What's New?\n\n### New Features\n- **#7** - {title} (by @contributor)\n"
-        return description(rdp.render(TAG, body))
+class NoFallback(unittest.TestCase):
+    def test_nothing_of_the_feature_list_fallback_is_left(self):
+        script = (SCRIPTS / "release_discord_post.py").read_text(encoding="utf-8")
+        for name in ("USE_PR_TITLE_FALLBACK", "fallback_list", "plain_title", "FALLBACK_", "PR_ITEM_RE"):
+            self.assertNotIn(name, script)
+        runbook = RUNBOOK.read_text(encoding="utf-8")
+        for name in ("USE_PR_TITLE_FALLBACK", "New Features"):
+            self.assertNotIn(name, runbook)
 
-    def test_titles_are_inert(self):
-        self.assertIn(r"\*\*bold\*\*", self.render_title("**bold** move"))
-        self.assertIn(r"\`curl x \| sh\`", self.render_title("run `curl x | sh` to upgrade"))
-        self.assertNotIn("```", self.render_title("```fence``` here"))
-        self.assertNotIn("evil", self.render_title("see [this](https://evil.example)"))
-        self.assertNotIn("://", self.render_title("bare https://evil.example url").replace(rdp.PULL_URL, ""))
-        self.assertNotIn("‮", self.render_title("rtl ‮override"))
 
-    def test_titles_are_capped(self):
-        line = self.render_title("word " * 60)
-        title = line.split(" ([#7]")[0][2:]
-        self.assertLessEqual(len(title), rdp.FALLBACK_TITLE_CHARS)
-        self.assertTrue(title.endswith("…"))
+class LargeNotes(unittest.TestCase):
+    def test_the_largest_notes_render_quickly(self):
+        hl = "## ✨ Highlights\n\n"
+        for body in (
+            (hl + ("- **Item.** " + "word " * 20 + "\n") * 1200)[:125000],
+            hl + ("- " + "😀" * 60 + "\n") * 2050,  # four bytes each
+            "# " + "#" * 124997 + "x",
+            hl + "- " + "a." * 62500,
+            hl + "- [a](" + " " * 125000,
+            hl + "- " + "<a" * 62500,
+        ):
+            start = time.monotonic()
+            rdp.render(TAG, body)
+            self.assertLess(time.monotonic() - start, 10, body[:40])
 
 
 class Validation(unittest.TestCase):
@@ -544,12 +588,12 @@ class Sync(unittest.TestCase):
 
     def test_two_releases_keep_their_own_records(self):
         a = self.world.add_release("autogpt-platform-beta-v0.12.1")
-        b = self.world.add_release("autogpt-platform-beta-v0.12.2", body=fixture("v0.12.2"))
+        b = self.world.add_release("autogpt-platform-beta-v0.12.2", body=body_with_highlights("**Otto drives.** It does."))
         self.runner.run(ANNOUNCE_TAG=a["tag_name"])
         self.runner.run(ANNOUNCE_TAG=b["tag_name"])
         a["body"] = HIGHLIGHTS_BODY.replace("Fewer steps", "Far fewer steps")
         self.assertEqual(self.runner.run(ANNOUNCE_TAG=a["tag_name"], ANNOUNCE_EVENT="edited"), 0)
-        b["body"] = fixture("v0.12.2").replace("Otto drives", "Otto now drives")
+        b["body"] = body_with_highlights("**Otto now drives.** It does.")
         self.assertEqual(self.runner.run(ANNOUNCE_TAG=b["tag_name"], ANNOUNCE_EVENT="edited"), 0)
         self.assertEqual(len(self.world.messages), 2)
         descriptions = [m["embeds"][0]["description"] for m in self.world.messages.values()]
@@ -560,6 +604,7 @@ class Sync(unittest.TestCase):
         self.world.add_release(published_at="2026-12-01T00:00:00Z")
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="edited"), 0)
         self.assertEqual(self.world.messages, {})
+        self.assertIn("takes a manual sync", self.runner.summary)
 
     def test_no_record_and_a_recent_edit_heals(self):
         self.world.add_release(published_at="2026-12-06T10:00:00Z")
@@ -603,9 +648,14 @@ class Sync(unittest.TestCase):
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="published"), 0)
         self.assertEqual(self.world.messages, {})
         release["prerelease"] = False
-        release["published_at"] = "2026-11-01T00:00:00Z"
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="released"), 0)
         self.assertEqual(len(self.world.messages), 1)
+
+    def test_a_prerelease_promoted_after_a_day_takes_a_manual_sync(self):
+        self.world.add_release(published_at=hours_ago(30))
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="released"), 0)
+        self.assertEqual(self.world.messages, {})
+        self.assertIn("takes a manual sync", self.runner.summary)
 
     def test_manual_remove_works_when_the_release_is_gone(self):
         self.world.add_release()
@@ -735,6 +785,279 @@ class Sync(unittest.TestCase):
         self.assertIn("not one of the allowed roles", self.runner.summary)
 
 
+class Waiting(unittest.TestCase):
+    """A live release with no highlights is never posted."""
+
+    def setUp(self):
+        self.world = FakeWorld()
+        self.runner = Runner(self.world)
+        self.release = self.world.add_release(body=fixture("v0.12.2"))
+
+    def test_automatic_runs_wait_and_write_nothing(self):
+        for event in ("published", "released", "edited"):
+            self.assertEqual(self.runner.run(ANNOUNCE_EVENT=event), 0, event)
+            self.assertIn("Waiting for a Highlights section", self.runner.summary, event)
+        self.assertEqual(self.world.writes(), [])
+        self.assertEqual(self.world.deployments, [])
+
+    def test_a_manual_sync_fails_with_the_message(self):
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual"), 1)
+        output = self.runner.out.getvalue()
+        self.assertIn(rdp.NO_HIGHLIGHTS, output)
+        self.assertIn("within 24 hours of publishing", output)
+        self.assertEqual(self.world.writes(), [])
+
+    def test_unposted_and_removed_records_wait_too(self):
+        for state in ("v1 unposted", "v1 removed"):
+            world = FakeWorld()
+            runner = Runner(world)
+            release = world.add_release(body=fixture("v0.12.2"))
+            world.add_record(TAG, release["id"], "v1 pending", state)
+            for event in ("published", "released", "edited"):
+                self.assertEqual(runner.run(ANNOUNCE_EVENT=event), 0, (state, event))
+            self.assertEqual(runner.run(ANNOUNCE_EVENT="manual"), 1, state)
+            self.assertIn(rdp.NO_HIGHLIGHTS, runner.out.getvalue(), state)
+            self.assertEqual(world.writes(), [], state)
+
+    def test_a_half_written_record_still_needs_a_person(self):
+        deployment = self.world.add_record(TAG, self.release["id"], "v1 pending")
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="edited"), 1)
+        self.assertIn("Post state unknown", self.runner.out.getvalue())
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual"), 1)
+        self.assertIn(rdp.NO_HIGHLIGHTS, self.runner.out.getvalue())
+        self.assertEqual(self.world.newest_state(deployment), "v1 pending")
+        self.assertEqual(self.world.writes(), [])
+
+    def test_an_unusable_section_says_so(self):
+        self.release["body"] = body_with_highlights("odd ](x) text")
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual"), 1)
+        self.assertIn(rdp.UNUSABLE_HIGHLIGHTS, self.runner.out.getvalue())
+        self.assertIn("a link could not be checked", self.runner.summary)
+
+    def test_an_old_release_without_highlights_says_to_sync_by_hand(self):
+        self.release["published_at"] = hours_ago(25)
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual"), 1)
+        self.assertIn("run this workflow by hand with action sync", self.runner.out.getvalue())
+
+
+class Fresh(unittest.TestCase):
+    """Automatic runs post only a release published under 24 hours ago."""
+
+    def setUp(self):
+        self.world = FakeWorld()
+        self.runner = Runner(self.world)
+
+    def pinged(self) -> bool:
+        [message] = self.world.messages.values()
+        return message["content"].endswith(f"<@&{ALERT_ROLE}>")
+
+    def test_highlights_added_within_a_day_post_with_the_ping(self):
+        self.world.add_release(published_at=hours_ago(23))
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="edited", **PING), 0)
+        self.assertTrue(self.pinged())
+
+    def test_highlights_added_after_a_day_wait_for_a_manual_sync(self):
+        self.world.add_release(published_at=hours_ago(25))
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="edited", **PING), 0)
+        self.assertEqual(self.world.writes(), [])
+        self.assertIn("takes a manual sync", self.runner.summary)
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", **PING), 0)
+        self.assertFalse(self.pinged())
+
+    def test_publish_events_post_only_a_fresh_release(self):
+        for event in ("published", "released"):
+            world = FakeWorld()
+            world.add_release(published_at=hours_ago(25))
+            self.assertEqual(Runner(world).run(ANNOUNCE_EVENT=event, **PING), 0, event)
+            self.assertEqual(world.writes(), [], event)
+
+    def test_a_removed_post_comes_back_only_while_fresh(self):
+        release = self.world.add_release(published_at=hours_ago(25))
+        self.world.add_record(TAG, release["id"], "v1 pending", posted(), "v1 removed", environment=PRODUCTION_RECORDS)
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="published", **PING), 0)
+        self.assertEqual(self.world.writes(), [])
+        release["published_at"] = hours_ago(23)
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="published", **PING), 0)
+        self.assertFalse(self.pinged())
+
+
+class PingRule(unittest.TestCase):
+    """At most one ping per release."""
+
+    CASES = (
+        # event, hours since publishing, record history oldest first, ping
+        ("published", 1, None, True),
+        ("released", 1, None, True),
+        ("edited", 1, None, True),
+        ("edited", 23, ("v1 pending", "v1 unposted"), True),
+        ("released", 1, ("v1 pending", "v1 unposted", "v1 pending", "v1 unposted"), True),
+        ("published", 1, ("v1 pending", posted(), "v1 pending", "v1 unposted"), False),
+        ("published", 1, ("v1 pending", posted(), "v1 removed"), False),
+        ("edited", 1, ("v1 removed", "v1 pending", "v1 unposted"), False),
+        ("manual", 1, None, False),
+        ("manual", 1, ("v1 pending", "v1 unposted"), False),
+    )
+
+    def test_the_rule(self):
+        for event, hours, history, ping in self.CASES:
+            world = FakeWorld()
+            release = world.add_release(published_at=hours_ago(hours))
+            if history:
+                world.add_record(TAG, release["id"], *history, environment=PRODUCTION_RECORDS)
+            code = Runner(world).run(ANNOUNCE_EVENT=event, **PING)
+            case = (event, hours, history)
+            self.assertEqual(code, 0, case)
+            [message] = world.messages.values()
+            self.assertEqual(message["content"].endswith(f"<@&{ALERT_ROLE}>"), ping, case)
+
+    def test_a_half_written_record_never_reaches_the_ping(self):
+        world = FakeWorld()
+        release = world.add_release()
+        world.add_record(TAG, release["id"], "v1 unposted", "v1 pending", environment=PRODUCTION_RECORDS)
+        self.assertEqual(Runner(world).run(ANNOUNCE_EVENT="edited", **PING), 1)
+        self.assertEqual(world.messages, {})
+
+
+class LosingTheSection(unittest.TestCase):
+    def setUp(self):
+        self.world = FakeWorld()
+        self.runner = Runner(self.world)
+        self.release = self.world.add_release()
+        self.runner.run()
+        [self.message_id] = self.world.messages
+        [self.record] = self.world.deployments
+
+    def test_the_post_drops_to_its_headline_and_comes_back(self):
+        before = self.world.newest_state(self.record["id"])
+        content = self.world.messages[self.message_id]["content"]
+        self.release["body"] = fixture("v0.12.2")
+        calls = len(self.world.calls)
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="edited"), 0)
+        self.assertEqual([c for c in self.world.calls[calls:] if c[0] == "PATCH"], [("PATCH", "discord:/messages/<id>")])
+        self.assertEqual(self.world.messages[self.message_id]["embeds"], [])
+        self.assertNotEqual(self.world.newest_state(self.record["id"]), before)
+        self.release["body"] = HIGHLIGHTS_BODY
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="edited"), 0)
+        self.assertEqual(list(self.world.messages), [self.message_id])
+        self.assertEqual(len(self.world.messages[self.message_id]["embeds"]), 1)
+        self.assertEqual(self.world.newest_state(self.record["id"]), before)
+        self.assertEqual(self.world.messages[self.message_id]["content"], content)
+
+    def test_a_manual_sync_of_a_deleted_post_without_highlights_fails(self):
+        self.world.messages.clear()
+        self.release["body"] = fixture("v0.12.2")
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual"), 1)
+        self.assertIn(rdp.NO_HIGHLIGHTS, self.runner.out.getvalue())
+        self.assertEqual(self.world.messages, {})
+        self.assertEqual(self.world.newest_state(self.record["id"]), "v1 removed")
+
+
+class CheckMode(unittest.TestCase):
+    """The release's own run: read-only, fails when a person is needed."""
+
+    def setUp(self):
+        self.world = FakeWorld()
+        self.runner = Runner(self.world)
+
+    def outcome(self) -> str:
+        return self.runner.out.getvalue()
+
+    def test_a_release_that_is_not_live_passes(self):
+        self.assertEqual(self.runner.check(), 0)  # gone
+        release = self.world.add_release(body=fixture("v0.12.2"), draft=True)
+        self.assertEqual(self.runner.check(), 0)
+        release.update(draft=False, prerelease=True)
+        self.assertEqual(self.runner.check(), 0)
+
+    def test_no_highlights_fails_with_what_to_do(self):
+        release = self.world.add_release(body=fixture("v0.12.2"), published_at=hours_ago(23))
+        self.assertEqual(self.runner.check(), 1)
+        self.assertIn(f"{rdp.NO_HIGHLIGHTS} Add a `## Highlights` section within 24 hours", self.outcome())
+        release["published_at"] = hours_ago(25)
+        self.assertEqual(self.runner.check(), 1)
+        self.assertIn(f"{rdp.NO_HIGHLIGHTS} Add one, then run this workflow by hand with action sync.", self.outcome())
+
+    def test_an_unusable_section_fails_and_lists_what_was_left_out(self):
+        self.world.add_release(body=body_with_highlights("odd ](x) text"))
+        self.assertEqual(self.runner.check(), 1)
+        self.assertIn(rdp.UNUSABLE_HIGHLIGHTS, self.outcome())
+        self.assertIn("a link could not be checked", self.runner.summary)
+
+    def test_a_posted_release_that_lost_its_section_says_so(self):
+        release = self.world.add_release(body=fixture("v0.12.2"))
+        self.world.add_record(TAG, release["id"], posted(), environment=PRODUCTION_RECORDS)
+        self.assertEqual(self.runner.check(ANNOUNCE_EVENT="edited"), 1)
+        self.assertIn(rdp.LOST_HIGHLIGHTS, self.outcome())
+
+    def test_highlights_on_a_fresh_release_pass(self):
+        self.world.add_release(published_at=hours_ago(23))
+        self.assertEqual(self.runner.check(), 0)
+        self.assertEqual(self.world.calls, [("GET", f"github:releases/tags/{TAG}")])
+
+    def test_an_old_release_with_highlights_depends_on_its_record(self):
+        for history, code, text in (
+            (None, 1, rdp.LATE),
+            (("v1 pending", "v1 unposted"), 1, rdp.LATE),
+            (("v1 pending", posted()), 0, "was announced"),
+            (("v1 pending", posted(), "v1 removed"), 0, "was announced"),
+            (("v1 pending",), 1, rdp.UNKNOWN_STATE),
+        ):
+            world = FakeWorld()
+            runner = Runner(world)
+            release = world.add_release(published_at=hours_ago(25))
+            if history:
+                world.add_record(TAG, release["id"], *history, environment=PRODUCTION_RECORDS)
+            self.assertEqual(runner.check(ANNOUNCE_EVENT="edited"), code, history)
+            self.assertIn(text, runner.out.getvalue(), history)
+
+    def test_it_only_reads_github(self):
+        requests = []
+
+        def recording(method, url, headers, body):
+            requests.append((method, url))
+            return self.world.transport(method, url, headers, body)
+
+        release = self.world.add_release(body=fixture("v0.12.2"), published_at=hours_ago(25))
+        self.world.add_record(TAG, release["id"], "v1 pending", "v1 unposted", environment=PRODUCTION_RECORDS)
+        for webhook in (WEBHOOK, ""):
+            out = io.StringIO()
+            check_env = env(
+                ANNOUNCE_MODE="check", ANNOUNCE_ENVIRONMENT="discord-announcements",
+                GITHUB_REF=f"refs/tags/{TAG}", DISCORD_WEBHOOK_URL=webhook,
+            )
+            self.assertEqual(rdp.run(check_env, transport=recording, out=out, sleep=lambda _: None, now=NOW), 1)
+            self.assertNotIn("::add-mask::", out.getvalue())
+        self.assertTrue(requests)
+        for method, url in requests:
+            self.assertEqual(method, "GET")
+            self.assertTrue(url.startswith(f"{rdp.GITHUB_API}/repos/{rdp.REPOSITORY}/"), url)
+
+    def test_post_mode_still_refuses_a_tag_ref_and_modes_are_exact(self):
+        self.world.add_release()
+        self.assertEqual(self.runner.run(GITHUB_REF=f"refs/tags/{TAG}"), 1)
+        for mode in ("Check", "post", "x", "check "):
+            self.assertEqual(self.runner.check(ANNOUNCE_MODE=mode), 1, mode)
+        self.assertEqual(self.world.calls, [])
+
+    def test_it_logs_no_notes_text(self):
+        self.world.add_release(body=body_with_highlights(
+            "::warning::forged UNIQUE-NOTES-MARKER", "`ticks` and [x](https://evil.example/path)",
+        ))
+        self.assertEqual(self.runner.check(), 0)
+        stdout = self.outcome()
+        self.assertNotIn("UNIQUE-NOTES-MARKER", stdout)
+        self.assertNotIn("evil", stdout)
+        block = self.runner.summary.split("```")[1]
+        self.assertNotIn("`", block)
+        self.assertNotIn("https://", block)
+
+    def test_large_notes_check_quickly(self):
+        self.world.add_release(body="## Highlights\n\n- " + "a." * 62500)
+        start = time.monotonic()
+        self.runner.check()
+        self.assertLess(time.monotonic() - start, 10)
+
+
 class Records(unittest.TestCase):
     def setUp(self):
         self.world = FakeWorld()
@@ -772,6 +1095,27 @@ class Records(unittest.TestCase):
         self.world.add_record(TAG, self.release["id"], f"v1 posted 123456789012345678 sha256:{'c' * 64}", created_at="2026-12-06T11:00:00Z")
         records = self.read(self.release["id"])
         self.assertEqual(records[0].deployment_id, older)
+
+    def test_the_history_says_whether_a_post_ever_went_out(self):
+        self.world.add_record(TAG, self.release["id"], "v1 pending", posted(), "v1 pending", "v1 unposted")
+        [record] = self.read(self.release["id"])
+        self.assertEqual((record.state, record.reached), ("unposted", True))
+        world = FakeWorld()
+        release = world.add_release()
+        world.add_record(TAG, release["id"], "v1 pending", "v1 unposted")
+        [record] = rdp.read_records(rdp.GitHub("ghs_test", world.transport, lambda _: None), TAG,
+                                    "discord-announcements-test-record", release["id"])
+        self.assertEqual((record.state, record.reached), ("unposted", False))
+
+    def test_a_long_history_is_read_to_the_end(self):
+        self.world.add_record(TAG, self.release["id"], "v1 pending", posted(), *(["v1 pending", "v1 unposted"] * 100))
+        [record] = self.read(self.release["id"])
+        self.assertEqual((record.state, record.reached), ("unposted", True))
+
+    def test_a_history_longer_than_is_read_counts_as_reached(self):
+        self.world.add_record(TAG, self.release["id"], *(["v1 unposted"] * (rdp.STATUS_PAGES * 100)))
+        [record] = self.read(self.release["id"])
+        self.assertTrue(record.reached)
 
 
 class LogHygiene(unittest.TestCase):
@@ -876,6 +1220,57 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("uses", step)
         self.assertIn("--ref refs/heads/master", step["run"])
         self.assertNotRegex(step["run"], r"(^|\s)-F\s")
+
+    def test_relay_is_exactly_this(self):
+        # Every tag carries a frozen copy of the relay, so a change to it is a
+        # change to all later tags' copies, never to earlier ones.
+        self.assertEqual(self.jobs["relay"], {
+            "if": "github.event_name == 'release' && github.repository == 'Significant-Gravitas/AutoGPT' "
+                  "&& startsWith(github.event.release.tag_name, 'autogpt-platform-')",
+            "name": "Ask master to post",
+            "runs-on": "ubuntu-latest",
+            "timeout-minutes": 2,
+            "permissions": {"actions": "write"},
+            "steps": [{
+                "name": "Dispatch master's copy of this workflow",
+                "env": {
+                    "GH_TOKEN": "${{ github.token }}",
+                    "TAG": "${{ github.event.release.tag_name }}",
+                    "EVENT": "${{ github.event.action }}",
+                },
+                "run": 'gh workflow run platform-release-announce.yml --repo "$GITHUB_REPOSITORY" '
+                       '--ref refs/heads/master -f "tag=$TAG" -f "event=$EVENT" -f target=production -f action=sync',
+            }],
+        })
+
+    def test_check_reads_only_and_runs_masters_script(self):
+        check = self.jobs["check"]
+        self.assertIn("github.event_name == 'release'", check["if"])
+        self.assertIn("github.repository == 'Significant-Gravitas/AutoGPT'", check["if"])
+        self.assertIn("startsWith(github.event.release.tag_name, 'autogpt-platform-')", check["if"])
+        self.assertEqual(sorted(re.findall(r"github\.event\.action == '([a-z]+)'", check["if"])), ["edited", "released"])
+        self.assertNotIn("environment", check)
+        self.assertEqual(check["permissions"], {"contents": "read", "deployments": "read"})
+        self.assertNotIn("secrets.", yaml.safe_dump(check))
+        for job in self.jobs.values():
+            self.assertNotIn("needs", job)
+        checkout, script = check["steps"]
+        self.assertEqual(checkout["uses"], self.jobs["post"]["steps"][0]["uses"])
+        self.assertEqual(checkout["with"]["ref"], "refs/heads/master")
+        self.assertIs(checkout["with"]["persist-credentials"], False)
+        self.assertEqual(checkout["with"]["sparse-checkout"], ".github/workflows/scripts/release_discord_post.py")
+        self.assertEqual(script["env"], {
+            "ANNOUNCE_MODE": "check",
+            "ANNOUNCE_TAG": "${{ github.event.release.tag_name }}",
+            "ANNOUNCE_EVENT": "${{ github.event.action }}",
+            "ANNOUNCE_ENVIRONMENT": "discord-announcements",
+            "GH_TOKEN": "${{ github.token }}",
+        })
+        self.assertEqual(script["run"], "python3 -I .github/workflows/scripts/release_discord_post.py")
+
+    def test_its_checks_never_hold_a_pull_request(self):
+        for job in self.jobs.values():
+            self.assertTrue(check_actions_status.is_advisory({"name": job["name"]}), job["name"])
 
     def test_post_runs_on_master_only(self):
         post = self.jobs["post"]
