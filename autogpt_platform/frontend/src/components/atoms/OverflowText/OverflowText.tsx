@@ -9,11 +9,26 @@ import { cn } from "@/lib/utils";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 
-interface Props extends Omit<TextProps, "children"> {
+interface Props extends Omit<TextProps, "children" | "variant"> {
   value: string | ReactNode;
+  variant?: TextProps["variant"];
+  /** How cut-off text ends: with an ellipsis, or fading out at the edge. */
+  overflow?: "ellipsis" | "fade";
+  /** False when the caller shows the full value some other way. */
+  tooltip?: boolean;
+  /** Take the size, weight and colour of the text around it. */
+  inherit?: boolean;
 }
 
-export function OverflowText(props: Props) {
+export function OverflowText({
+  value,
+  className,
+  variant = "body",
+  overflow = "ellipsis",
+  tooltip = true,
+  inherit = false,
+  ...restProps
+}: Props) {
   const elementRef = useRef<HTMLSpanElement | null>(null);
   const [isTruncated, setIsTruncated] = useState(false);
 
@@ -62,34 +77,55 @@ export function OverflowText(props: Props) {
   }
 
   useEffect(() => {
-    if (typeof props.value === "string") updateTruncation();
-  }, [props.value]);
+    if (typeof value === "string") updateTruncation();
+  }, [value]);
 
   useEffect(setupResizeListener, []);
   useEffect(setupObserver, []);
 
-  const { value, className, variant = "body", ...restProps } = props;
-
   const content = (
     <span
       ref={elementRef}
+      data-slot="overflow-text"
+      data-truncated={isTruncated}
       className={cn(
-        "block min-w-0 overflow-hidden text-ellipsis whitespace-nowrap",
+        "block min-w-0 overflow-hidden whitespace-nowrap",
+        overflow === "ellipsis" && "text-ellipsis",
+        // Important: a parent that truncates its last child would bring the
+        // ellipsis back.
+        overflow === "fade" &&
+          "!text-clip data-[truncated=true]:mask-r-from-80%",
       )}
     >
-      <Text variant={variant} as="span" className={className} {...restProps}>
-        {value}
-      </Text>
+      {inherit ? (
+        <span data-slot="overflow-text-label" className={className}>
+          {value}
+        </span>
+      ) : (
+        <Text
+          data-slot="overflow-text-label"
+          variant={variant}
+          as="span"
+          className={className}
+          {...restProps}
+        >
+          {value}
+        </Text>
+      )}
     </span>
   );
 
-  if (isTruncated) {
+  if (isTruncated && tooltip) {
     return (
       <TooltipProvider>
         <Tooltip>
           <TooltipTrigger asChild>{content}</TooltipTrigger>
-          <TooltipContent>
-            {typeof value === "string" ? <p>{value}</p> : value}
+          <TooltipContent data-slot="overflow-text-tooltip">
+            {typeof value === "string" ? (
+              <p data-slot="overflow-text-tooltip-text">{value}</p>
+            ) : (
+              value
+            )}
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>

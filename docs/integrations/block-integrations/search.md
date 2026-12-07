@@ -1,3 +1,10 @@
+---
+description: AutoGPT blocks for information retrieval, including Wikipedia topic summaries and Google Maps searches for local businesses.
+layout:
+  description:
+    visible: false
+---
+
 # Search
 <!-- MANUAL: file_description -->
 Blocks for web searching, content extraction, and information retrieval from various search engines and APIs.

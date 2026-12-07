@@ -1,0 +1,132 @@
+# The journeys configuration: AutoPilot answers from scripts instead of a real
+# model, so a Playwright journey drives the real copilot pipeline (engine,
+# tools, persistence, streaming, cost accounting) with deterministic model
+# turns. Only CI's journeys leg and local test stacks add this file; a plain
+# `docker compose up` never reads it, so self-hosted installs are unaffected.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.journeys.yml up -d
+#
+# Scripts live in frontend/src/playwright/journeys/model-scripts. See
+# scripted_model/README.md.
+
+x-scripted-model-env: &scripted-model-env
+  # OpenRouter mode pointed at the fake. The SDK engine's CLI gets this URL
+  # without /v1 as ANTHROPIC_BASE_URL (backend/copilot/sdk/env.py); the
+  # baseline engine and side calls (session titles) use it as their
+  # OpenAI-compatible endpoint. The key is never checked.
+  CHAT_TEST_MODE: "false"
+  CHAT_USE_LOCAL: "false"
+  CHAT_USE_OPENROUTER: "true"
+  CHAT_USE_CLAUDE_CODE_SUBSCRIPTION: "false"
+  CHAT_BASE_URL: http://scripted_model:4010/api/v1
+  CHAT_API_KEY: "scripted-model-accepts-any-key" # pragma: allowlist secret
+  # The stack has no platform LLM keys, so an AI block asks the user for one.
+  # Every Anthropic client built without a base URL reads this, platform-key
+  # ones included, so an AI block run with the key the user saves calls the
+  # fake too, which journals which key each request presented. The SDK
+  # engine's CLI gets its own ANTHROPIC_BASE_URL either way.
+  ANTHROPIC_BASE_URL: http://scripted_model:4010/api
+  # Keep memory inside the stack. The fake returns schema-valid empty
+  # extractions and deterministic embeddings so journeys exercise memory
+  # without inventing facts or sending test conversations to an external
+  # provider.
+  GRAPHITI_LLM_BASE_URL: http://scripted_model:4010/api/v1
+  GRAPHITI_EMBEDDER_BASE_URL: http://scripted_model:4010/api/v1
+  GRAPHITI_EMBEDDER_API_KEY: "scripted-model-accepts-any-key" # pragma: allowlist secret
+  # Email goes to the fake Postmark in the scripted model, which keeps each
+  # message for the journeys to read: notifications and, through the backend's
+  # /api/auth/email/send, Better Auth's reset and verification emails. The
+  # token is a placeholder the fake accepts; it also replaces a real one a
+  # local backend/.env may hold, so a journeys stack never sends real email.
+  POSTMARK_API_URL: http://scripted_model:4010
+  POSTMARK_SERVER_API_TOKEN: "fake-postmark-accepts-any-token" # pragma: allowlist secret
+  # The fake MCP server (scripted_model/README.md) is on this network, at an
+  # address the platform refuses unless an operator trusts it, as one would
+  # trust an MCP server of their own. Only the fake's name: every other
+  # private address stays refused.
+  TRUST_ENDPOINTS_FOR_REQUESTS: '["scripted-model"]'
+  # Journeys provoke failures on purpose; keep them out of Sentry even when a
+  # local .env carries a real DSN.
+  SENTRY_DSN: ""
+
+services:
+  scripted_model:
+    build:
+      context: ./scripted_model
+    environment:
+      # It is also the stack's Postmark, which the backend services below are
+      # pointed at, and its Stripe (scripted_model/README.md), which the
+      # hosted configuration points the backend at
+      # (.github/scripts/hosted_journeys_env.py). Its checkout page is opened
+      # by the browser on the host; its webhooks go to the REST server, signed
+      # with the secret that configuration gives the backend.
+      FAKE_STRIPE_PUBLIC_URL: http://localhost:4010
+      FAKE_STRIPE_WEBHOOK_URL: http://rest_server:8006/api/credits/stripe_webhook
+      FAKE_STRIPE_WEBHOOK_SECRET: "whsec_journeys_fake_stripe" # pragma: allowlist secret
+      # The same fakes over TLS too: AutoPilot reaches an MCP server only
+      # over https. The certificate is for the name below, and its throwaway
+      # authority goes to the volume copilot_executor trusts.
+      SCRIPTED_MODEL_TLS_PORT: "4443"
+      SCRIPTED_MODEL_TLS_NAMES: scripted-model
+      SCRIPTED_MODEL_TLS_CA_DIR: /tls
+    volumes:
+      - ./frontend/src/playwright/journeys/model-scripts:/scripts:ro
+      - scripted-model-tls:/tls
+    # Journeys read the journal from the host.
+    ports:
+      - "127.0.0.1:4010:4010"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4010/healthz', timeout=2)",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      app-network:
+        # A name the platform's URL check accepts, which "scripted_model"
+        # isn't (no underscores): the one the fake MCP server is reached by.
+        aliases:
+          - scripted-model
+
+  copilot_executor:
+    environment:
+      <<: *scripted-model-env
+      # The fake's TLS authority, besides the system's. OpenSSL looks a
+      # certificate up in these directories when it checks one.
+      SSL_CERT_DIR: /scripted-model-tls:/etc/ssl/certs
+    volumes:
+      - scripted-model-tls:/scripted-model-tls:ro
+    depends_on:
+      scripted_model:
+        condition: service_healthy
+
+  rest_server:
+    environment: *scripted-model-env
+
+  executor:
+    environment: *scripted-model-env
+
+  scheduler_server:
+    environment: *scripted-model-env
+
+  database_manager:
+    environment: *scripted-model-env
+
+  notification_server:
+    environment: *scripted-model-env
+
+  websocket_server:
+    environment: *scripted-model-env
+
+  frontend:
+    environment:
+      DISABLE_SENTRY: "true"
+
+volumes:
+  # The fake's throwaway TLS authority, made each time it starts.
+  scripted-model-tls:

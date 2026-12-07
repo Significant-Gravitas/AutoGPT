@@ -1,16 +1,18 @@
 from typing import Literal, Union
 
 from pydantic import BaseModel
-from todoist_api_python.api import TodoistAPI
+from todoist_api_python.models import Attachment
 from typing_extensions import Optional
 
 from backend.blocks._base import (
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks.todoist._api import PAGE_SIZE, flatten_pages, get_api
 from backend.blocks.todoist._auth import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
@@ -89,6 +91,7 @@ class TodoistCreateCommentBlock(Block):
                     "project_id": None,
                 }
             },
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     @staticmethod
@@ -99,18 +102,22 @@ class TodoistCreateCommentBlock(Block):
         project_id: Optional[str] = None,
         attachment: Optional[dict] = None,
     ):
-        try:
-            api = TodoistAPI(credentials.access_token.get_secret_value())
+        parsed_attachment = None
+        if attachment is not None:
+            parsed_attachment = Attachment.from_dict(attachment)
+            if not (parsed_attachment.file_url or parsed_attachment.url):
+                raise ValueError(
+                    "The attachment needs a file_url or url; got keys "
+                    f"{sorted(attachment)}"
+                )
+        with get_api(credentials) as api:
             comment = api.add_comment(
                 content=content,
                 task_id=task_id,
                 project_id=project_id,
-                attachment=attachment,
+                attachment=parsed_attachment,
             )
-            return comment.__dict__
-
-        except Exception as e:
-            raise e
+            return comment.to_dict()
 
     async def run(
         self,
@@ -202,6 +209,7 @@ class TodoistGetCommentsBlock(Block):
                     }
                 ]
             },
+            effect=BlockEffect.READ,
         )
 
     @staticmethod
@@ -210,13 +218,11 @@ class TodoistGetCommentsBlock(Block):
         task_id: Optional[str] = None,
         project_id: Optional[str] = None,
     ):
-        try:
-            api = TodoistAPI(credentials.access_token.get_secret_value())
-            comments = api.get_comments(task_id=task_id, project_id=project_id)
-            return [comment.__dict__ for comment in comments]
-
-        except Exception as e:
-            raise e
+        with get_api(credentials) as api:
+            comments = api.get_comments(
+                task_id=task_id, project_id=project_id, limit=PAGE_SIZE
+            )
+            return [comment.to_dict() for comment in flatten_pages(comments)]
 
     async def run(
         self,
@@ -296,17 +302,13 @@ class TodoistGetCommentBlock(Block):
                     "attachment": None,
                 }
             },
+            effect=BlockEffect.READ,
         )
 
     @staticmethod
     def get_comment(credentials: TodoistCredentials, comment_id: str):
-        try:
-            api = TodoistAPI(credentials.access_token.get_secret_value())
-            comment = api.get_comment(comment_id=comment_id)
-            return comment.__dict__
-
-        except Exception as e:
-            raise e
+        with get_api(credentials) as api:
+            return api.get_comment(comment_id=comment_id).to_dict()
 
     async def run(
         self,
@@ -359,17 +361,14 @@ class TodoistUpdateCommentBlock(Block):
             test_credentials=TEST_CREDENTIALS,
             test_output=[("success", True)],
             test_mock={"update_comment": lambda credentials, comment_id, content: True},
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     @staticmethod
     def update_comment(credentials: TodoistCredentials, comment_id: str, content: str):
-        try:
-            api = TodoistAPI(credentials.access_token.get_secret_value())
+        with get_api(credentials) as api:
             api.update_comment(comment_id=comment_id, content=content)
             return True
-
-        except Exception as e:
-            raise e
 
     async def run(
         self,
@@ -416,17 +415,14 @@ class TodoistDeleteCommentBlock(Block):
             test_credentials=TEST_CREDENTIALS,
             test_output=[("success", True)],
             test_mock={"delete_comment": lambda credentials, comment_id: True},
+            is_irreversible_action=True,
+            effect=BlockEffect.EXTERNAL,
         )
 
     @staticmethod
     def delete_comment(credentials: TodoistCredentials, comment_id: str):
-        try:
-            api = TodoistAPI(credentials.access_token.get_secret_value())
-            success = api.delete_comment(comment_id=comment_id)
-            return success
-
-        except Exception as e:
-            raise e
+        with get_api(credentials) as api:
+            return api.delete_comment(comment_id=comment_id)
 
     async def run(
         self,

@@ -1,21 +1,22 @@
 "use client";
 
-import {
-  getGetV2ListPresetsQueryKey,
-  getV2ListPresets,
-  useDeleteV2DeleteAPreset,
-} from "@/app/api/__generated__/endpoints/presets/presets";
+import { useDeleteV2DeleteAPreset } from "@/app/api/__generated__/endpoints/presets/presets";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import { okData } from "@/app/api/helpers";
 import { Button } from "@/components/atoms/Button/Button";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import { FloppyDiskIcon, PlayIcon, TrashIcon } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { isWebhookPreset, refetchPresets } from "../../../../helpers";
 import { AgentActionsDropdown } from "../../AgentActionsDropdown";
+import {
+  Delete02Icon,
+  FloppyDiskIcon,
+  PlayIcon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@/components/atoms/Icon/Icon";
 
 interface Props {
   agent: LibraryAgent;
@@ -48,27 +49,16 @@ export function SelectedTemplateActions({
         toast({
           title: "Template deleted",
         });
-        const queryKey = getGetV2ListPresetsQueryKey({
-          graph_id: agent.graph_id,
+        const presets = await refetchPresets({
+          queryClient,
+          graphID: agent.graph_id,
         });
-
-        queryClient.invalidateQueries({
-          queryKey,
-        });
-
-        const queryData =
-          queryClient.getQueryData<
-            Awaited<ReturnType<typeof getV2ListPresets>>
-          >(queryKey);
-
-        const presets = okData(queryData)?.presets ?? [];
-        const templates = presets.filter((preset) => !preset.webhook_id);
 
         setShowDeleteDialog(false);
         onDeleted?.();
 
-        if (templates.length === 0 && onSwitchToRunsTab) {
-          onSwitchToRunsTab();
+        if (!presets.some((preset) => !isWebhookPreset(preset))) {
+          onSwitchToRunsTab?.();
         }
       },
       onError: (error: any) => {
@@ -98,7 +88,7 @@ export function SelectedTemplateActions({
           {isSaving ? (
             <LoadingSpinner size="small" />
           ) : (
-            <FloppyDiskIcon weight="bold" size={18} className="text-zinc-700" />
+            <Icon icon={FloppyDiskIcon} size={18} />
           )}
         </Button>
         {onStartTask && (
@@ -115,7 +105,7 @@ export function SelectedTemplateActions({
               </>
             ) : (
               <>
-                <PlayIcon weight="bold" size={16} />
+                <Icon icon={PlayIcon} size={16} />
               </>
             )}
           </Button>
@@ -130,7 +120,7 @@ export function SelectedTemplateActions({
           {deleteMutation.isPending ? (
             <LoadingSpinner size="small" />
           ) : (
-            <TrashIcon weight="bold" size={18} />
+            <Icon icon={Delete02Icon} size={18} />
           )}
         </Button>
         <AgentActionsDropdown agent={agent} />

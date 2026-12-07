@@ -1,5 +1,9 @@
 import { describe, expect, test } from "vitest";
-import { agentGraphExportFilename, setNestedProperty } from "../utils";
+import {
+  agentGraphExportFilename,
+  matchesRoute,
+  setNestedProperty,
+} from "../utils";
 
 const testCases = [
   {
@@ -130,4 +134,66 @@ describe("agentGraphExportFilename", () => {
       "agent_v1.json",
     );
   });
+
+  test("handles a long run of separators before the last character", () => {
+    const run = 200_000;
+    const before = process.cpuUsage();
+    const filename = agentGraphExportFilename({
+      name: `a${"/".repeat(run)}x`,
+      version: 1,
+    });
+    const { user, system } = process.cpuUsage(before);
+
+    expect(filename).toBe(`a${"_".repeat(run)}x_v1.json`);
+    expect((user + system) / 1000).toBeLessThan(1000);
+  });
+});
+
+const matchesRouteCases = [
+  { name: "null pathname", pathname: null, base: "/build", expected: false },
+  {
+    name: "undefined pathname",
+    pathname: undefined,
+    base: "/build",
+    expected: false,
+  },
+  { name: "exact match", pathname: "/build", base: "/build", expected: true },
+  {
+    name: "sub-route match",
+    pathname: "/admin/bots",
+    base: "/admin",
+    expected: true,
+  },
+  {
+    name: "deep sub-route match",
+    pathname: "/admin/bots/42",
+    base: "/admin",
+    expected: true,
+  },
+  {
+    name: "partial prefix is not a match",
+    pathname: "/builder",
+    base: "/build",
+    expected: false,
+  },
+  {
+    name: "sibling route sharing a prefix is not a match",
+    pathname: "/admin-legacy/bots",
+    base: "/admin",
+    expected: false,
+  },
+  {
+    name: "unrelated route",
+    pathname: "/copilot",
+    base: "/build",
+    expected: false,
+  },
+];
+
+describe("matchesRoute", () => {
+  for (const { name, pathname, base, expected } of matchesRouteCases) {
+    test(name, () => {
+      expect(matchesRoute(pathname, base)).toBe(expected);
+    });
+  }
 });

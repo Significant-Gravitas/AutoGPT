@@ -3,7 +3,7 @@ Tests for activity status generator functionality.
 """
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -16,9 +16,14 @@ from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from backend.data.execution import ExecutionStatus, NodeExecutionResult
 from backend.data.model import GraphExecutionStats
 from backend.executor.activity_status_generator import (
+    _MAX_EXECUTION_DATA_CHARS,
+    _MAX_GRAPH_NAME_CHARS,
+    DEFAULT_USER_PROMPT,
     _build_execution_summary,
+    _get_deterministic_failure_response,
     generate_activity_status_for_execution,
 )
+from backend.util.exceptions import ExecutionFailureReason
 
 
 def _make_usage(
@@ -469,10 +474,6 @@ class TestGenerateActivityStatusForExecution:
                 "backend.executor.activity_status_generator.get_openai_client",
                 return_value=client,
             ),
-            patch(
-                "backend.executor.activity_status_generator.is_feature_enabled",
-                return_value=True,
-            ),
         ):
             mock_get_block.side_effect = lambda block_id: mock_blocks.get(block_id)
 
@@ -533,10 +534,6 @@ class TestGenerateActivityStatusForExecution:
             patch(
                 "backend.executor.activity_status_generator.get_openai_client",
                 return_value=client,
-            ),
-            patch(
-                "backend.executor.activity_status_generator.is_feature_enabled",
-                return_value=True,
             ),
             patch(
                 "backend.executor.activity_status_generator.schedule_platform_cost_log"
@@ -615,10 +612,6 @@ class TestGenerateActivityStatusForExecution:
                 return_value=client,
             ),
             patch(
-                "backend.executor.activity_status_generator.is_feature_enabled",
-                return_value=True,
-            ),
-            patch(
                 "backend.executor.activity_status_generator.schedule_platform_cost_log"
             ) as mock_schedule_log,
         ):
@@ -667,10 +660,6 @@ class TestGenerateActivityStatusForExecution:
             patch(
                 "backend.executor.activity_status_generator.get_openai_client",
                 return_value=client,
-            ),
-            patch(
-                "backend.executor.activity_status_generator.is_feature_enabled",
-                return_value=True,
             ),
             patch(
                 "backend.executor.activity_status_generator.schedule_platform_cost_log"
@@ -729,10 +718,6 @@ class TestGenerateActivityStatusForExecution:
                 "backend.executor.activity_status_generator.get_openai_client",
                 return_value=client,
             ),
-            patch(
-                "backend.executor.activity_status_generator.is_feature_enabled",
-                return_value=True,
-            ),
         ):
             mock_get_block.side_effect = lambda block_id: mock_blocks.get(block_id)
 
@@ -780,10 +765,6 @@ class TestGenerateActivityStatusForExecution:
             patch(
                 "backend.executor.activity_status_generator.get_openai_client",
                 return_value=client,
-            ),
-            patch(
-                "backend.executor.activity_status_generator.is_feature_enabled",
-                return_value=True,
             ),
             patch(
                 "backend.executor.activity_status_generator.schedule_platform_cost_log"
@@ -851,10 +832,6 @@ class TestGenerateActivityStatusForExecution:
                 "backend.executor.activity_status_generator.get_openai_client",
                 return_value=client,
             ),
-            patch(
-                "backend.executor.activity_status_generator.is_feature_enabled",
-                return_value=True,
-            ),
         ):
             mock_get_block.side_effect = lambda block_id: mock_blocks.get(block_id)
 
@@ -872,27 +849,6 @@ class TestGenerateActivityStatusForExecution:
             assert create_mock.await_count == 2
 
     @pytest.mark.asyncio
-    async def test_generate_status_feature_disabled(self, mock_execution_stats):
-        """Test activity status generation when feature is disabled."""
-        mock_db_client = AsyncMock()
-
-        with patch(
-            "backend.executor.activity_status_generator.is_feature_enabled",
-            return_value=False,
-        ):
-            result = await generate_activity_status_for_execution(
-                graph_exec_id="test_exec",
-                graph_id="test_graph",
-                graph_version=1,
-                execution_stats=mock_execution_stats,
-                db_client=mock_db_client,
-                user_id="test_user",
-            )
-
-            assert result is None
-            mock_db_client.get_node_executions.assert_not_called()
-
-    @pytest.mark.asyncio
     async def test_generate_status_no_openrouter_key(self, mock_execution_stats):
         """Test activity status generation when no OpenRouter key is configured.
 
@@ -905,10 +861,6 @@ class TestGenerateActivityStatusForExecution:
             patch(
                 "backend.executor.activity_status_generator.get_openai_client",
                 return_value=None,
-            ),
-            patch(
-                "backend.executor.activity_status_generator.is_feature_enabled",
-                return_value=True,
             ),
         ):
             result = await generate_activity_status_for_execution(
@@ -936,10 +888,6 @@ class TestGenerateActivityStatusForExecution:
             patch(
                 "backend.executor.activity_status_generator.get_openai_client",
                 return_value=client,
-            ),
-            patch(
-                "backend.executor.activity_status_generator.is_feature_enabled",
-                return_value=True,
             ),
         ):
             result = await generate_activity_status_for_execution(
@@ -982,10 +930,6 @@ class TestGenerateActivityStatusForExecution:
                 "backend.executor.activity_status_generator.get_openai_client",
                 return_value=client,
             ),
-            patch(
-                "backend.executor.activity_status_generator.is_feature_enabled",
-                return_value=True,
-            ),
         ):
             mock_get_block.side_effect = lambda block_id: mock_blocks.get(block_id)
 
@@ -1002,6 +946,94 @@ class TestGenerateActivityStatusForExecution:
             assert result["activity_status"] == "Agent completed execution."
             assert result["correctness_score"] == 0.8
             create_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_the_prompt_stays_bounded_whatever_the_run_holds(mock_blocks):
+    def node_exec(index: int, block_id: str, **data: Any) -> NodeExecutionResult:
+        return NodeExecutionResult(
+            user_id="test_user",
+            graph_id="test_graph",
+            graph_version=1,
+            graph_exec_id="test_exec",
+            node_exec_id=f"exec-{index:04d}",
+            node_id=f"node-{index:04d}",
+            block_id=block_id,
+            add_time=datetime.now(UTC),
+            queue_time=None,
+            start_time=None,
+            end_time=None,
+            **data,
+        )
+
+    note = "x" * 100_000
+    input_block, process_block, output_block = list(mock_blocks)[:3]
+    node_executions = [
+        node_exec(
+            0,
+            input_block,
+            status=ExecutionStatus.COMPLETED,
+            input_data={"value": note},
+            output_data={"result": [note]},
+        ),
+        *(
+            node_exec(
+                i,
+                process_block,
+                status=ExecutionStatus.FAILED,
+                input_data={},
+                output_data={"error": ["e" * 50_000]},
+            )
+            for i in range(1, 61)
+        ),
+        node_exec(
+            61,
+            output_block,
+            status=ExecutionStatus.COMPLETED,
+            input_data={"value": note},
+            output_data={"output": [note]},
+        ),
+    ]
+    db_client = AsyncMock()
+    db_client.get_node_executions.return_value = node_executions
+    metadata = MagicMock()
+    metadata.name = "{{EXECUTION_DATA}}" * 600
+    metadata.description = "d" * 50_000
+    db_client.get_graph_metadata.return_value = metadata
+    db_client.get_graph.return_value = None
+    client, create_mock = _make_client(
+        _make_completion(
+            content=json.dumps({"activity_status": "Done.", "correctness_score": 0.5}),
+            usage=_make_usage(),
+        )
+    )
+
+    with (
+        patch(
+            "backend.executor.activity_status_generator.get_block",
+            side_effect=mock_blocks.get,
+        ),
+        patch(
+            "backend.executor.activity_status_generator.get_openai_client",
+            return_value=client,
+        ),
+    ):
+        await generate_activity_status_for_execution(
+            graph_exec_id="test_exec",
+            graph_id="test_graph",
+            graph_version=1,
+            execution_stats=GraphExecutionStats(error="g" * 50_000),
+            db_client=db_client,
+            user_id="test_user",
+        )
+
+    prompt = create_mock.await_args.kwargs["messages"][1]["content"]
+    assert len(prompt) <= (
+        len(DEFAULT_USER_PROMPT) + _MAX_GRAPH_NAME_CHARS + _MAX_EXECUTION_DATA_CHARS
+    )
+    assert prompt.count('"graph_execution_status"') == 1
+    for long_run in ("x" * 2_001, "e" * 1_001, "d" * 2_001, "g" * 1_001):
+        assert long_run not in prompt
 
 
 class TestIntegration:
@@ -1045,10 +1077,6 @@ class TestIntegration:
                 "backend.executor.activity_status_generator.get_openai_client",
                 return_value=client,
             ),
-            patch(
-                "backend.executor.activity_status_generator.is_feature_enabled",
-                return_value=True,
-            ),
         ):
             mock_get_block.side_effect = lambda block_id: mock_blocks.get(block_id)
 
@@ -1066,30 +1094,164 @@ class TestIntegration:
             assert result["correctness_score"] == 0.3
             create_mock.assert_awaited_once()
 
+
+class TestDeterministicFailureResponse:
+    """Tests for structured failures that skip LLM analysis."""
+
+    def test_structured_credit_failure_returns_zero_score(self):
+        stats = GraphExecutionStats(
+            failure_reason=ExecutionFailureReason.INSUFFICIENT_BALANCE
+        )
+
+        result = _get_deterministic_failure_response(stats, ExecutionStatus.FAILED)
+
+        assert result is not None
+        assert result["correctness_score"] == 0.0
+        assert "enough credits" in result["activity_status"].lower()
+        assert "billing owner" not in result["activity_status"].lower()
+
+    def test_entitlement_failure_skips_llm_analysis(self):
+        """A plan-gated denial is as deterministic as an empty wallet. Without
+        a handler the run still reaches the LLM for a summary of something
+        already known — the exact cost this module exists to avoid."""
+        stats = GraphExecutionStats(
+            failure_reason=ExecutionFailureReason.ENTITLEMENT_REQUIRED
+        )
+
+        result = _get_deterministic_failure_response(stats, ExecutionStatus.FAILED)
+
+        assert result is not None
+        assert result["correctness_score"] == 0.0
+        assert "plan" in result["activity_status"].lower()
+
+    @pytest.mark.parametrize(
+        "status",
+        [ExecutionStatus.COMPLETED, ExecutionStatus.TERMINATED, None],
+    )
+    def test_non_failed_status_does_not_use_deterministic_response(self, status):
+        stats = GraphExecutionStats(
+            failure_reason=ExecutionFailureReason.INSUFFICIENT_BALANCE
+        )
+
+        assert _get_deterministic_failure_response(stats, status) is None
+
+    def test_credit_like_error_text_is_not_trusted(self):
+        stats = GraphExecutionStats(
+            error="Third-party API says insufficient balance to run this request"
+        )
+
+        result = _get_deterministic_failure_response(stats, ExecutionStatus.FAILED)
+
+        assert result is None
+
+    def test_terminated_credit_text_does_not_use_deterministic_response(self):
+        stats = GraphExecutionStats(error="You have no credits left to run an agent.")
+
+        result = _get_deterministic_failure_response(stats, ExecutionStatus.TERMINATED)
+
+        assert result is None
+
     @pytest.mark.asyncio
-    async def test_manager_integration_with_disabled_feature(
-        self, mock_execution_stats
-    ):
-        """Test that when feature returns None, manager doesn't set activity_status."""
+    async def test_non_credit_failed_execution_reaches_llm_path(self):
+        stats = GraphExecutionStats(error="Connection timeout")
         mock_db_client = AsyncMock()
 
         with patch(
-            "backend.executor.activity_status_generator.is_feature_enabled",
-            return_value=False,
-        ):
+            "backend.executor.activity_status_generator.get_openai_client",
+            return_value=None,
+        ) as mock_get_openai_client:
             result = await generate_activity_status_for_execution(
                 graph_exec_id="test_exec",
                 graph_id="test_graph",
                 graph_version=1,
-                execution_stats=mock_execution_stats,
+                execution_stats=stats,
                 db_client=mock_db_client,
                 user_id="test_user",
+                execution_status=ExecutionStatus.FAILED,
             )
 
-            # Should return None when disabled
-            assert result is None
+        assert result is None
+        mock_get_openai_client.assert_called_once_with(prefer_openrouter=True)
 
-            # Verify no database calls were made
-            mock_db_client.get_node_executions.assert_not_called()
-            mock_db_client.get_graph_metadata.assert_not_called()
-            mock_db_client.get_graph.assert_not_called()
+    @pytest.mark.asyncio
+    async def test_generate_skips_llm_for_structured_credit_failure(self):
+        stats = GraphExecutionStats(
+            failure_reason=ExecutionFailureReason.INSUFFICIENT_BALANCE,
+            node_count=0,
+            node_error_count=0,
+        )
+        mock_db_client = AsyncMock()
+
+        with patch(
+            "backend.executor.activity_status_generator.get_openai_client"
+        ) as mock_get_openai_client:
+            result = await generate_activity_status_for_execution(
+                graph_exec_id="test_exec",
+                graph_id="test_graph",
+                graph_version=1,
+                execution_stats=stats,
+                db_client=mock_db_client,
+                user_id="test_user",
+                execution_status=ExecutionStatus.FAILED,
+            )
+
+        assert result is not None
+        assert result["correctness_score"] == 0.0
+        assert "credits" in result["activity_status"].lower()
+        mock_db_client.get_node_executions.assert_not_called()
+        mock_db_client.get_graph_metadata.assert_not_called()
+        mock_db_client.get_graph.assert_not_called()
+        mock_get_openai_client.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("correctness_score", "skip_existing", "expect_existing"),
+        [(0.0, True, True), (None, True, False), (0.8, False, False)],
+    )
+    async def test_skip_existing_requires_complete_analysis(
+        self,
+        correctness_score,
+        skip_existing,
+        expect_existing,
+    ):
+        stats = GraphExecutionStats(
+            activity_status="Existing summary",
+            correctness_score=correctness_score,
+        )
+        mock_db_client = AsyncMock()
+
+        with patch(
+            "backend.executor.activity_status_generator.get_openai_client",
+            return_value=None,
+        ) as mock_get_openai_client:
+            result = await generate_activity_status_for_execution(
+                graph_exec_id="test_exec",
+                graph_id="test_graph",
+                graph_version=1,
+                execution_stats=stats,
+                db_client=mock_db_client,
+                user_id="test_user",
+                skip_existing=skip_existing,
+            )
+
+        if expect_existing:
+            assert result == {
+                "activity_status": "Existing summary",
+                "correctness_score": correctness_score,
+            }
+            mock_get_openai_client.assert_not_called()
+        else:
+            assert result is None
+            mock_get_openai_client.assert_called_once()
+
+
+def test_paywall_is_a_known_graph_execution_error():
+    """Anything outside this set pages via Discord as an unexpected failure.
+    A plan-gated denial is a known business outcome, so leaving it out produced
+    a spurious "Unknown Graph Execution Error" alert with a stack trace — the
+    same reasoning that keeps it out of Sentry in util/metrics."""
+    from backend.executor.manager import KNOWN_GRAPH_EXECUTION_ERRORS
+    from backend.util.exceptions import UserPaywalledError
+
+    assert issubclass(UserPaywalledError, Exception)
+    assert UserPaywalledError in KNOWN_GRAPH_EXECUTION_ERRORS

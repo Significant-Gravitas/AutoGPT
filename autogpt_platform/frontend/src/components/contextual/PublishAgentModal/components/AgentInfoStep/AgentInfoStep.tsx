@@ -1,7 +1,8 @@
 "use client";
 
+import { FormProvider } from "react-hook-form";
 import { CronExpressionDialog } from "@/components/contextual/CronScheduler/cron-scheduler-dialog";
-import { Form, FormField } from "@/components/__legacy__/ui/form";
+import { FormField } from "@/components/molecules/Form/Form";
 import {
   Accordion,
   AccordionContent,
@@ -12,24 +13,26 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
 import { Select } from "@/components/atoms/Select/Select";
 import { Text } from "@/components/atoms/Text/Text";
+import { useStoreCategories } from "@/hooks/useStoreCategories";
 import { humanizeCronExpression } from "@/lib/cron-expression-utils";
-import { cn } from "@/lib/utils";
 import { InformationTooltip } from "@/components/molecules/InformationTooltip/InformationTooltip";
-import {
-  CalendarDotsIcon,
-  CheckCircleIcon,
-  ImagesIcon,
-  InfoIcon,
-  SparkleIcon,
-  StorefrontIcon,
-  WarningCircleIcon,
-} from "@phosphor-icons/react";
 import * as React from "react";
 import { StepHeader } from "../StepHeader";
 import { StepFooter } from "../StepFooter";
 import { ThumbnailImages } from "./components/ThumbnailImages";
 import { CharCountedTextarea } from "./components/CharCountedTextarea";
 import { Props, useAgentInfoStep } from "./useAgentInfoStep";
+import { SUB_HEADING_MAX } from "./helpers";
+import {
+  Album01Icon,
+  AlertCircleIcon,
+  Calendar03Icon,
+  CheckmarkCircle02Icon,
+  InformationCircleIcon,
+  SparklesIcon,
+  Store01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@/components/atoms/Icon/Icon";
 
 const DESCRIPTION_MAX = 1000;
 const INSTRUCTIONS_MAX = 2000;
@@ -60,6 +63,8 @@ export function AgentInfoStep({
     isMarketplaceUpdate,
   });
 
+  const { categories, isUnavailable, placeholder } = useStoreCategories();
+
   const [cronScheduleDialogOpen, setCronScheduleDialogOpen] =
     React.useState(false);
   const [openAccordion, setOpenAccordion] = React.useState("");
@@ -74,18 +79,10 @@ export function AgentInfoStep({
     form.setValue("recommendedScheduleCron", cronExpression);
   };
 
-  const categoryOptions = [
-    { value: "productivity", label: "Productivity" },
-    { value: "writing", label: "Writing & Content" },
-    { value: "development", label: "Development" },
-    { value: "data", label: "Data & Analytics" },
-    { value: "marketing", label: "Marketing & SEO" },
-    { value: "research", label: "Research & Learning" },
-    { value: "creative", label: "Creative & Design" },
-    { value: "business", label: "Business & Finance" },
-    { value: "personal", label: "Personal Assistant" },
-    { value: "other", label: "Other" },
-  ];
+  const categoryOptions = categories.map((category) => ({
+    value: category.value,
+    label: category.label,
+  }));
 
   const isSubmitDisabled =
     Object.keys(form.formState.errors).length > 0 || isSubmitting;
@@ -105,6 +102,7 @@ export function AgentInfoStep({
     errors.agentOutputDemo
   );
   const thumbnailsHasError = !!errors.root;
+  const showKeepDescriptionHint = isMarketplaceUpdate && !errors.description;
   const basicsComplete =
     !basicsHasError &&
     !!watched.title &&
@@ -123,29 +121,30 @@ export function AgentInfoStep({
     : "Build the store listing";
   const description = isMarketplaceUpdate
     ? "Explain what changed, then adjust any listing details that need to move with this version."
-    : "Write a bit of details about your agent so reviewers and users know what to expect.";
+    : "Write a bit of details about your workflow so reviewers and users know what to expect.";
 
   return (
     <div className="mx-auto flex w-full flex-col">
       <StepHeader title={title} description={description} currentStep="info" />
 
-      <Form {...form}>
+      <FormProvider {...form}>
         <form onSubmit={handleSubmit} className="flex flex-col gap-5 pb-5">
           {isMarketplaceUpdate && (
-            <section className="rounded-[18px] border border-amber-200 bg-amber-50 p-4">
+            <section className="rounded-2xl border border-warning-border bg-warning-surface p-4">
               <div className="mb-4 flex items-start gap-3">
-                <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-white text-amber-700 shadow-[0_1px_2px_rgba(15,15,20,0.04)]">
-                  <InfoIcon size={18} weight="duotone" />
+                <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-surface text-warning-foreground shadow-subtle">
+                  <Icon icon={InformationCircleIcon} size={18} />
                 </div>
                 <div className="flex min-w-0 flex-col gap-1">
                   <Text
-                    variant="body-medium"
+                    variant="body"
+                    weight="medium"
                     as="h3"
-                    className="text-amber-950"
+                    tone="warning-strong"
                   >
                     Update note
                   </Text>
-                  <Text variant="small" className="text-amber-800">
+                  <Text variant="small" tone="warning">
                     Reviewers use this to understand why the marketplace listing
                     needs a new version.
                   </Text>
@@ -158,6 +157,7 @@ export function AgentInfoStep({
                   <Input
                     id={field.name}
                     labelVariant="body"
+                    labelWeight="normal"
                     label="What changed?"
                     labelTooltip="Summary of what's new or improved in this version. Reviewers see this first."
                     type="textarea"
@@ -178,33 +178,28 @@ export function AgentInfoStep({
             collapsible
             value={openAccordion}
             onValueChange={setOpenAccordion}
-            className="overflow-hidden rounded-[14px] border border-zinc-200 bg-white shadow-[0_1px_2px_rgba(15,15,20,0.04)] [&>*+*]:border-t [&>*+*]:border-zinc-200"
+            variant="card"
+            className="overflow-hidden"
           >
-            <AccordionItem value="basics" className="border-0 px-4">
-              <AccordionTrigger className="hover:no-underline">
-                <span className="flex items-center gap-2 text-sm font-medium text-textBlack">
-                  <StorefrontIcon
-                    size={18}
-                    weight="duotone"
-                    className="text-zinc-500"
-                  />
+            <AccordionItem value="basics">
+              <AccordionTrigger>
+                <Text
+                  variant="body"
+                  weight="medium"
+                  leading="5"
+                  as="span"
+                  className="flex items-center gap-2"
+                >
+                  <Icon icon={Store01Icon} size={18} tone="muted" />
                   Listing basics
                   {basicsHasError ? (
-                    <WarningCircleIcon
-                      size={16}
-                      weight="fill"
-                      className="text-rose-500"
-                    />
+                    <Icon icon={AlertCircleIcon} size={16} tone="error" />
                   ) : basicsComplete ? (
-                    <CheckCircleIcon
-                      size={16}
-                      weight="fill"
-                      className="text-purple-500"
-                    />
+                    <Icon icon={CheckmarkCircle02Icon} size={16} tone="brand" />
                   ) : null}
-                </span>
+                </Text>
               </AccordionTrigger>
-              <AccordionContent className="px-1 pb-4 pt-0">
+              <AccordionContent>
                 <div className="grid gap-x-4 sm:grid-cols-2">
                   <FormField
                     control={form.control}
@@ -213,10 +208,11 @@ export function AgentInfoStep({
                       <Input
                         id={field.name}
                         labelVariant="body"
+                        labelWeight="normal"
                         label="Title"
                         labelTooltip="Public name shown on the marketplace listing."
                         type="text"
-                        placeholder="Agent name"
+                        placeholder="Workflow name"
                         error={form.formState.errors.title?.message}
                         {...field}
                       />
@@ -227,16 +223,23 @@ export function AgentInfoStep({
                     control={form.control}
                     name="subheader"
                     render={({ field }) => (
-                      <Input
-                        id={field.name}
-                        labelVariant="body"
-                        label="Subheader"
-                        labelTooltip="One-sentence tagline displayed under the title."
-                        type="text"
-                        placeholder="A concise tagline for your agent"
-                        error={form.formState.errors.subheader?.message}
-                        {...field}
-                      />
+                      <CharCountedTextarea
+                        max={SUB_HEADING_MAX}
+                        value={field.value ?? ""}
+                      >
+                        <Input
+                          id={field.name}
+                          labelVariant="body"
+                          labelWeight="normal"
+                          label="Tagline"
+                          labelTooltip="The one-line subtitle shown under the workflow name and on preview cards. Start with a verb and name the outcome for the user."
+                          type="text"
+                          placeholder="Find decision-makers at any company in seconds"
+                          error={form.formState.errors.subheader?.message}
+                          required
+                          {...field}
+                        />
+                      </CharCountedTextarea>
                     )}
                   />
                 </div>
@@ -248,6 +251,7 @@ export function AgentInfoStep({
                     <Input
                       id={field.name}
                       labelVariant="body"
+                      labelWeight="normal"
                       label="Slug"
                       labelTooltip="URL-friendly identifier used in the marketplace path. Lowercase letters, numbers, hyphens only."
                       type="text"
@@ -265,9 +269,11 @@ export function AgentInfoStep({
                     <Select
                       id={field.name}
                       labelVariant="body"
+                      labelWeight="normal"
                       label="Category"
-                      labelTooltip="Primary category that helps users discover the agent."
-                      placeholder="Select a category"
+                      labelTooltip="Primary category that helps users discover the workflow."
+                      placeholder={placeholder}
+                      disabled={isUnavailable}
                       value={field.value}
                       onValueChange={field.onChange}
                       error={form.formState.errors.category?.message}
@@ -278,31 +284,25 @@ export function AgentInfoStep({
               </AccordionContent>
             </AccordionItem>
 
-            <AccordionItem value="thumbnails" className="border-0 px-4">
-              <AccordionTrigger className="hover:no-underline">
-                <span className="flex items-center gap-2 text-sm font-medium text-textBlack">
-                  <ImagesIcon
-                    size={18}
-                    weight="duotone"
-                    className="text-zinc-500"
-                  />
+            <AccordionItem value="thumbnails">
+              <AccordionTrigger>
+                <Text
+                  variant="body"
+                  weight="medium"
+                  leading="5"
+                  as="span"
+                  className="flex items-center gap-2"
+                >
+                  <Icon icon={Album01Icon} size={18} tone="muted" />
                   Thumbnails
                   {thumbnailsHasError ? (
-                    <WarningCircleIcon
-                      size={16}
-                      weight="fill"
-                      className="text-rose-500"
-                    />
+                    <Icon icon={AlertCircleIcon} size={16} tone="error" />
                   ) : thumbnailsComplete ? (
-                    <CheckCircleIcon
-                      size={16}
-                      weight="fill"
-                      className="text-purple-500"
-                    />
+                    <Icon icon={CheckmarkCircle02Icon} size={16} tone="brand" />
                   ) : null}
-                </span>
+                </Text>
               </AccordionTrigger>
-              <AccordionContent className="px-1 pb-4 pt-0">
+              <AccordionContent>
                 <ThumbnailImages
                   agentId={agentId}
                   onImagesChange={handleImagesChange}
@@ -313,31 +313,25 @@ export function AgentInfoStep({
               </AccordionContent>
             </AccordionItem>
 
-            <AccordionItem value="experience" className="border-0 px-4">
-              <AccordionTrigger className="hover:no-underline">
-                <span className="flex items-center gap-2 text-sm font-medium text-textBlack">
-                  <SparkleIcon
-                    size={18}
-                    weight="duotone"
-                    className="text-zinc-500"
-                  />
+            <AccordionItem value="experience">
+              <AccordionTrigger>
+                <Text
+                  variant="body"
+                  weight="medium"
+                  leading="5"
+                  as="span"
+                  className="flex items-center gap-2"
+                >
+                  <Icon icon={SparklesIcon} size={18} tone="muted" />
                   Experience details
                   {experienceHasError ? (
-                    <WarningCircleIcon
-                      size={16}
-                      weight="fill"
-                      className="text-rose-500"
-                    />
+                    <Icon icon={AlertCircleIcon} size={16} tone="error" />
                   ) : experienceComplete ? (
-                    <CheckCircleIcon
-                      size={16}
-                      weight="fill"
-                      className="text-purple-500"
-                    />
+                    <Icon icon={CheckmarkCircle02Icon} size={16} tone="brand" />
                   ) : null}
-                </span>
+                </Text>
               </AccordionTrigger>
-              <AccordionContent className="px-1 pb-4 pt-0">
+              <AccordionContent>
                 <FormField
                   control={form.control}
                   name="description"
@@ -349,14 +343,33 @@ export function AgentInfoStep({
                       <Input
                         id={field.name}
                         labelVariant="body"
+                        labelWeight="normal"
                         label="Description"
-                        labelTooltip="What the agent does and the outcome users get."
+                        labelTooltip="What the workflow does and the outcome users get."
                         type="textarea"
                         rows={2}
-                        placeholder="Describe the outcome this agent creates"
+                        placeholder="Describe the outcome this workflow creates"
                         error={form.formState.errors.description?.message}
+                        aria-describedby={
+                          showKeepDescriptionHint
+                            ? `${field.name}-hint`
+                            : undefined
+                        }
+                        wrapperClassName={
+                          showKeepDescriptionHint ? "!mb-0" : undefined
+                        }
                         {...field}
                       />
+                      {showKeepDescriptionHint ? (
+                        <Text
+                          id={`${field.name}-hint`}
+                          variant="small"
+                          tone="subtle"
+                          className="mt-1 mb-6"
+                        >
+                          Leave empty to keep the current description.
+                        </Text>
+                      ) : null}
                     </CharCountedTextarea>
                   )}
                 />
@@ -372,8 +385,9 @@ export function AgentInfoStep({
                       <Input
                         id={field.name}
                         labelVariant="body"
+                        labelWeight="normal"
                         label="Instructions"
-                        labelTooltip="Steps users should follow to set up and run the agent."
+                        labelTooltip="Steps users should follow to set up and run the workflow."
                         type="textarea"
                         rows={2}
                         placeholder="Explain inputs, setup, and what to expect after a run"
@@ -392,6 +406,7 @@ export function AgentInfoStep({
                       <Input
                         id={field.name}
                         labelVariant="body"
+                        labelWeight="normal"
                         label="YouTube video link"
                         labelTooltip="Demo or walkthrough video hosted on YouTube."
                         type="url"
@@ -409,8 +424,9 @@ export function AgentInfoStep({
                       <Input
                         id={field.name}
                         labelVariant="body"
+                        labelWeight="normal"
                         label="Output demo"
-                        labelTooltip="Link showing example output the agent produces."
+                        labelTooltip="Link showing example output the workflow produces."
                         type="url"
                         placeholder="https://youtube.com/watch?v=..."
                         error={form.formState.errors.agentOutputDemo?.message}
@@ -427,11 +443,11 @@ export function AgentInfoStep({
                     <div className="flex flex-col gap-2">
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-1">
-                          <Text variant="body" as="span" className="text-black">
+                          <Text variant="body" as="span">
                             Recommended schedule
                           </Text>
                           <InformationTooltip
-                            description="Suggested cron schedule users can run the agent on. Sets a run cadence for recurring use cases."
+                            description="Suggested cron schedule users can run the workflow on. Sets a run cadence for recurring use cases."
                             iconSize={20}
                           />
                         </div>
@@ -439,23 +455,25 @@ export function AgentInfoStep({
                       <button
                         type="button"
                         onClick={() => setCronScheduleDialogOpen(true)}
-                        className="flex h-[2.875rem] w-full items-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-2.5 text-left text-sm font-normal text-black shadow-none transition-colors hover:border-zinc-300 focus:border-purple-400 focus:outline-none focus:ring-1 focus:ring-purple-400"
+                        className="flex h-[2.875rem] w-full items-center gap-2 rounded-xl border border-border-base bg-surface px-4 py-2.5 text-left text-foreground-base shadow-none transition-colors hover:border-border-strong focus:border-brand focus:ring-1 focus:ring-brand focus:outline-none"
                       >
-                        <CalendarDotsIcon
+                        <Icon
+                          icon={Calendar03Icon}
                           size={16}
-                          weight="duotone"
-                          className="shrink-0 text-zinc-500"
+                          tone="muted"
+                          className="shrink-0"
                         />
-                        <span
-                          className={cn(
-                            "truncate",
-                            !field.value && "text-zinc-400",
-                          )}
+                        <Text
+                          variant="body"
+                          leading="5"
+                          as="span"
+                          tone={field.value ? "inherit" : "subtle"}
+                          className="truncate"
                         >
                           {field.value
                             ? humanizeCronExpression(field.value)
                             : "Set schedule"}
-                        </span>
+                        </Text>
                       </button>
                     </div>
                   )}
@@ -489,7 +507,7 @@ export function AgentInfoStep({
             }
           />
         </form>
-      </Form>
+      </FormProvider>
 
       <CronExpressionDialog
         open={cronScheduleDialogOpen}
