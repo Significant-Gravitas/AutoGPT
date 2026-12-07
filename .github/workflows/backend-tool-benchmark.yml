@@ -59,8 +59,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cache-fixture"
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/cache-fixture/input.txt"
           cat > "$RUNNER_TEMP/cache-fixture/Dockerfile" <<EOF
-          FROM scratch
+          FROM alpine:3.21
           COPY input.txt /input.txt
+          RUN --mount=type=secret,id=cache_probe,required=true cp /run/secrets/cache_probe /cache-proof.txt
           LABEL org.opencontainers.image.revision=$GITHUB_SHA
           EOF
       - name: Require exact image and registry-cache behavior
@@ -68,14 +69,17 @@ jobs:
           set -euo pipefail
           docker buildx build --progress=plain \
             --output type=image,name=autogpt-ci-cache-contract:local,push=false \
+            --secret "id=cache_probe,src=$RUNNER_TEMP/cache-fixture/input.txt" \
             --cache-to "type=registry,ref=$CACHE_REF,mode=max,oci-mediatypes=true,image-manifest=false" \
             "$RUNNER_TEMP/cache-fixture" 2>&1 | tee "$RUNNER_TEMP/cache-build.log"
           docker image inspect autogpt-ci-cache-contract:local \
             --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' | grep -Fx "$GITHUB_SHA"
           container=$(docker create autogpt-ci-cache-contract:local /probe)
           docker cp "$container:/input.txt" "$RUNNER_TEMP/restored-input.txt"
+          docker cp "$container:/cache-proof.txt" "$RUNNER_TEMP/cache-proof.txt"
           docker rm "$container" >/dev/null
           cmp "$RUNNER_TEMP/cache-fixture/input.txt" "$RUNNER_TEMP/restored-input.txt"
+          cmp "$RUNNER_TEMP/cache-fixture/input.txt" "$RUNNER_TEMP/cache-proof.txt"
           docker buildx imagetools inspect "$CACHE_REF" > /dev/null
   restore:
     name: restore integrated-builder registry cache
@@ -129,13 +133,21 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cache-fixture"
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/cache-fixture/input.txt"
           cat > "$RUNNER_TEMP/cache-fixture/Dockerfile" <<EOF
-          FROM scratch
+          FROM alpine:3.21
           COPY input.txt /input.txt
+          RUN --mount=type=secret,id=cache_probe,required=true cp /run/secrets/cache_probe /cache-proof.txt
           LABEL org.opencontainers.image.revision=$GITHUB_SHA
           EOF
       - name: Require exact image and registry-cache behavior
         run: |
           set -euo pipefail
+          if docker buildx build --no-cache --progress=plain \
+            --output type=image,name=autogpt-ci-cache-contract:negative,push=false \
+            "$RUNNER_TEMP/cache-fixture" > "$RUNNER_TEMP/cache-negative.log" 2>&1; then
+            echo 'An uncached build unexpectedly succeeded without the required cache probe' >&2
+            exit 1
+          fi
+          grep -F 'secret cache_probe: not found' "$RUNNER_TEMP/cache-negative.log"
           docker buildx build --progress=plain \
             --output type=image,name=autogpt-ci-cache-contract:local,push=false \
             --cache-from "type=registry,ref=$CACHE_REF" \
@@ -144,17 +156,10 @@ jobs:
             --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' | grep -Fx "$GITHUB_SHA"
           container=$(docker create autogpt-ci-cache-contract:local /probe)
           docker cp "$container:/input.txt" "$RUNNER_TEMP/restored-input.txt"
+          docker cp "$container:/cache-proof.txt" "$RUNNER_TEMP/cache-proof.txt"
           docker rm "$container" >/dev/null
           cmp "$RUNNER_TEMP/cache-fixture/input.txt" "$RUNNER_TEMP/restored-input.txt"
+          cmp "$RUNNER_TEMP/cache-fixture/input.txt" "$RUNNER_TEMP/cache-proof.txt"
           docker buildx imagetools inspect "$CACHE_REF" > /dev/null
-          python3 - <<'PY'
-          import os
-          import re
-          from pathlib import Path
-          text = (Path(os.environ['RUNNER_TEMP']) / 'cache-build.log').read_text()
-          ids = re.findall(r'^(#\d+) \[.*?\] COPY input.txt /input.txt$', text, re.M)
-          assert len(ids) == 1, ids
-          assert re.search(r'^' + re.escape(ids[0]) + r' CACHED$', text, re.M), 'COPY did not restore from registry cache'
-          print('A fresh integrated-builder runner restored the exact COPY layer from the registry')
-          PY
+          echo 'A fresh integrated-builder runner restored the registry layer without executing the RUN step'
     needs: publish
