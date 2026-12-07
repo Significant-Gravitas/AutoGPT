@@ -3632,6 +3632,10 @@ def test_the_checks_stand_in_answers_a_look_as_the_app_reads_one(
     assert macos_grants.read_answer(nothing.stdout) == macos_grants.Looked(
         accessibility=False, screen_recording=False
     )
+    # A proof of what macOS does not allow has read no window.
+    assert macos_grants.read_answer(look("prove").stdout) == macos_grants.Looked(
+        accessibility=False, screen_recording=False
+    )
     picture = _a_png()
     looks.say(picture, accessibility=True, screen_recording=True, folders=True)
     assert macos_grants.read_answer(look("grants", "folders").stdout) == macos_grants.Looked(
@@ -3650,7 +3654,7 @@ def test_the_checks_stand_in_answers_a_look_as_the_app_reads_one(
     assert macos_grants.read_answer(look("ask-folders").stdout) == macos_grants.Looked(
         folders=False
     )
-    assert (looks.asked("grants"), looks.asked("prove"), looks.asked("ask-folders")) == (2, 1, 2)
+    assert (looks.asked("grants"), looks.asked("prove"), looks.asked("ask-folders")) == (2, 2, 2)
     assert looks.asked("ask-scripts") == 0
 
     # With the app's real program beside it, and the check's word, a look
@@ -3878,6 +3882,33 @@ def test_the_first_window_stays_up_and_becomes_the_step() -> None:
     finally:
         shell.walk(None, lambda _name: None)
     assert not window.isVisible()
+
+
+@on_a_mac
+def test_the_window_stands_aside_once_and_stays_where_a_person_puts_it() -> None:
+    appkit = pytest.importorskip("AppKit")
+    shell = _a_shell_that_draws()
+    shell.walk(Shown(step=PART_WAY), lambda _name: None)
+    window = shell._walk_window
+    try:
+        screen = window.screen() or appkit.NSScreen.mainScreen()
+        left = screen.visibleFrame().origin.x + macos.ASIDE_POINTS
+        in_the_middle = window.frame()
+        assert in_the_middle.origin.x > left
+
+        shell.walk(Shown(step=PART_WAY, aside=True), lambda _name: None)
+        aside = window.frame()
+        assert abs(aside.origin.x - left) < 1
+        assert abs(aside.origin.y - in_the_middle.origin.y) < 1
+        assert aside.size.width == in_the_middle.size.width
+
+        # Moved back by a person, it is not moved again.
+        window.setFrameOrigin_((in_the_middle.origin.x, in_the_middle.origin.y))
+        shell.walk(Shown(step=ALL_DONE, aside=True), lambda _name: None)
+        assert abs(window.frame().origin.x - in_the_middle.origin.x) < 1
+    finally:
+        shell.walk(None, lambda _name: None)
+    assert shell._walk_aside is False
 
 
 @on_a_mac

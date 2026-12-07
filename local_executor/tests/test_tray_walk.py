@@ -20,7 +20,7 @@ import pytest
 
 from autogpt_local_executor import local_state, macos_grants
 from autogpt_local_executor.local_state import CONNECTED, CONNECTING, STOPPED, State
-from autogpt_local_executor.tray import model, step, walk
+from autogpt_local_executor.tray import app, model, step, walk
 from autogpt_local_executor.tray.model import Asked, Doing, Facts, Manner
 from autogpt_local_executor.tray.step import Need
 from autogpt_local_executor.tray.walk import Shown, Walk
@@ -311,6 +311,9 @@ def test_a_row_changes_by_itself_once_macos_says_yes(tmp_path: Path) -> None:
     assert (row.done, row.line, row.button) == (step.WORKING, step.CONTROL_CHECKED, "")
     assert a.macos.made(macos_grants.PROVE) == 1, "checked by doing it, through the driver"
     assert a.rows()[Need.SEE].button == step.ASK_NOW
+    # Kept as something that works, though the window was not answered:
+    # taken back before it is, it is something that was lost.
+    assert a.kept()["had"] == ["control"] and a.kept()["answered"] is None
 
 
 def test_macos_is_asked_every_two_seconds_while_the_window_is_up(tmp_path: Path) -> None:
@@ -345,6 +348,24 @@ def test_macos_is_asked_once_while_no_window_is_up(tmp_path: Path) -> None:
     assert a.macos.made(macos_grants.GRANTS) == 3
 
 
+def test_no_driver_is_started_for_a_window_that_is_not_coming(tmp_path: Path) -> None:
+    """Everything is allowed and the step was ended with Done. The look at
+    a start is macOS's two answers, and nothing is started to prove what
+    no window will show."""
+    a = _A(tmp_path)
+    _all_done(a)
+    a.walk.pressed(step.DONE)
+    proved = a.macos.made(macos_grants.PROVE)
+
+    a.again()
+    for _look in range(3):
+        a.tick()
+
+    assert a.window is None
+    assert a.macos.made(macos_grants.PROVE) == proved
+    assert a.macos.looks[-1][0] == macos_grants.GRANTS
+
+
 def test_a_look_that_cant_be_made_is_tried_again_less_and_less_often(tmp_path: Path) -> None:
     a = _A(tmp_path)
     a.macos.can_look = False
@@ -357,6 +378,22 @@ def test_a_look_that_cant_be_made_is_tried_again_less_and_less_often(tmp_path: P
     # 2, 4, 8, 16, 32 seconds apart, then once a minute.
     assert 12 <= a.macos.made(macos_grants.GRANTS) <= 18
     assert walk.LOOK_AGAIN_SECONDS == 60.0
+
+
+@pytest.mark.parametrize("need", list(Need))
+def test_ask_now_pressed_twice_has_macos_asked_once(tmp_path: Path, need: Need) -> None:
+    """A second press before the first has shown anything is the same
+    press: macOS is not asked twice for one thing."""
+    a = _A(tmp_path)
+    a.tick()
+
+    a.walk.pressed(need.value)
+    a.walk.pressed(need.value)
+
+    assert a.macos.made(walk._ASKS[need]) == 1
+    # Once its answer was taken up, the row can be pressed again.
+    a.walk.tick(connected())
+    assert need not in a.walk._asking
 
 
 def test_ask_now_has_macos_show_its_question_and_the_row_then_opens_settings(
@@ -487,6 +524,35 @@ def test_a_question_nobody_answered_is_asked_again(tmp_path: Path) -> None:
     assert a.rows()[Need.SCRIPTS].done == step.ALLOWED and a.macos.made("ask-scripts") == 2
 
 
+def test_the_window_stands_aside_once_a_rows_button_was_pressed(tmp_path: Path) -> None:
+    """System Settings, and macOS's own question, come up in the middle of
+    the screen, where the window is, and the window stays in front of
+    other apps' windows. From the first press of a row's button it stands
+    at the screen's edge, until it is closed."""
+    a = _A(tmp_path)
+    a.tick()
+    shown = a.window
+    assert shown is not None and shown.aside is False
+
+    a.walk.pressed(Need.CONTROL.value)
+    a.walk.tick(connected())
+    shown = a.window
+    assert shown is not None and shown.aside is True
+    a.tick()
+    assert a.window is not None and a.window.aside is True
+
+    # Closed and brought back, it is in the middle again.
+    a.walk.pressed(model.NOT_NOW)
+    a.walk.want()
+    a.tick()
+    shown = a.window
+    assert shown is not None and shown.step is not None and shown.aside is False
+    # A button under the rows moves nothing.
+    a.walk.pressed(step.DONE)
+    a.walk.tick(connected())
+    assert a.window is not None and a.window.aside is False
+
+
 def test_a_row_names_the_switch_as_this_macs_settings_do(tmp_path: Path) -> None:
     macos = _Macos()
     macos.version = (27, 1)
@@ -568,6 +634,57 @@ def test_the_picture_is_held_only_while_macos_allows_it_and_shown_only_at_the_en
     a.tick()
     assert a.walk._picture is None
     assert a.rows()[Need.SEE].done == ""
+
+    # And with both taken back at once, when there is nothing to prove.
+    a.macos.see = True
+    a.tick()
+    assert a.walk._picture == PICTURE
+    a.macos.control = a.macos.see = False
+    a.tick()
+    assert a.walk._picture is None
+
+
+def test_what_was_done_before_does_not_count_once_macos_took_it_back(tmp_path: Path) -> None:
+    """A row was Working. macOS takes it back and gives it again, and this
+    time the driver can't do it: the row says Allowed. Working is of what
+    was done since macOS last said yes."""
+    a = _A(tmp_path)
+    a.tick()
+    a.macos.control = a.macos.see = True
+    a.tick()
+    assert [a.rows()[need].done for need in (Need.CONTROL, Need.SEE)] == [step.WORKING] * 2
+
+    a.macos.control = a.macos.see = False
+    a.tick()
+    a.macos.driver_works = False
+    a.macos.control = a.macos.see = True
+    a.tick()
+
+    assert [a.rows()[need].done for need in (Need.CONTROL, Need.SEE)] == [step.ALLOWED] * 2
+
+
+def test_a_proof_that_says_a_picture_was_taken_and_holds_none_is_no_picture(
+    tmp_path: Path,
+) -> None:
+    """The window says "This is what AutoGPT sees right now" over the
+    picture. With none in hand, the row is not Working and the window
+    shows no picture's lines."""
+    macos = _Macos()
+    plain = macos.look
+
+    def no_picture(
+        what: str, also: Sequence[str] = (), driver: str | None = None
+    ) -> macos_grants.Looked | None:
+        looked = plain(what, also, driver)
+        return replace(looked, picture=None) if looked is not None else None
+
+    a = _A(tmp_path, macos)
+    a.again(look=no_picture)
+
+    _all_done(a)
+
+    assert a.rows()[Need.SEE].done == step.ALLOWED and a.rows()[Need.CONTROL].done == step.WORKING
+    assert not a.step.proof and a.step.done_enabled
 
 
 def test_each_change_in_what_macos_allows_is_proved_once(tmp_path: Path) -> None:
@@ -1161,12 +1278,13 @@ def test_on_a_mac_the_first_window_goes_on_to_what_macos_has_to_allow(
         (asked,) = shell.dialogs
         assert asked.goes_on == frozenset({"Sign in", "OK"})
         _until(lambda: desk.programs.ran("auth"), "the sign-in is started")
+        _until(lambda: desk.tray._doing is None, "the sign-in is done")
+        # Made, and the connection's last word is still that this Mac is
+        # not signed in: the window waits, and does not offer it again.
         desk.tray.tick()
         assert shell.walked and shell.walked[-1].asked is not None
         assert shell.walked[-1].asked.buttons == (model.NOT_NOW,)
-
-        desk.programs.ran("auth")[0].exit(0)
-        _until(lambda: desk.tray._doing is None, "the sign-in is done")
+        assert shell.walked[-1].asked.window.lead == "Starting."
         _until(lambda: desk.programs.daemons, "the connection is started")
         _daemon_says(desk, CONNECTED)
         desk.tray.tick()
@@ -1183,6 +1301,12 @@ def test_on_a_mac_the_first_window_goes_on_to_what_macos_has_to_allow(
         shell.press(Need.FOLDERS.value)
         assert macos.made(macos_grants.ASK_FOLDERS) == 1
         assert _rows_now(shell)[Need.FOLDERS].done == step.ALLOWED
+        # And what the window holds by then is written down, though the
+        # menu and the icon are as they were.
+        shown = len(shell.shown)
+        desk.tray.tick()
+        assert len(shell.shown) == shown
+        assert _said(desk)["step"]["rows"][2]["done"] == step.ALLOWED
     finally:
         desk.tray.end()
 
@@ -1191,6 +1315,29 @@ def _rows_now(shell: Any) -> dict[Need, step.Row]:
     held = shell.walked[-1]
     assert held is not None and held.step is not None
     return {row.need: row for row in held.step.rows}
+
+
+def test_a_sign_in_that_did_not_finish_puts_sign_in_back_in_the_window_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app says that the sign-in didn't finish, and to choose Sign in
+    to try again: the window, which is still up, has the button."""
+    desk = _a_mac(tmp_path, monkeypatch, _Macos())
+    shell: Any = desk.shell
+    try:
+        shell.presses = model.SIGN_IN_NOW
+        # The sign-in ends at once, unfinished.
+        desk.programs.status["auth"] = 1
+        _first_start(desk, looks=desk.looks)  # type: ignore[attr-defined]
+        _until(lambda: shell.told, "the app says that the sign-in didn't finish")
+        desk.tray.tick()
+
+        assert shell.told[-1][1] == app.SIGN_IN_FAILED
+        assert shell.walked[-1].asked.buttons == (model.SIGN_IN_NOW, model.NOT_NOW)
+        assert shell.walked[-1].asked.window == FIRST.window
+    finally:
+        shell.plain_held.set()
+        desk.tray.end()
 
 
 def test_with_computer_use_off_the_first_window_closes_as_it_did(

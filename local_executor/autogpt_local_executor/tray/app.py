@@ -1231,7 +1231,7 @@ class Tray:
         if self._signed_out or (state is not None and said and state.why == "signed_out"):
             signed_in = False
         walk = self._walk
-        facts = Facts(
+        return Facts(
             state=state,
             now=self._clock(),
             keeping=self.keeper.keeping,
@@ -1247,7 +1247,6 @@ class Tray:
             # A person at the Mac's step is at a window of the program's.
             dialog_up=self._dialogs_up > 0 or (walk is not None and walk.attended()),
         )
-        return facts if walk is None else walk.seen_in(facts)
 
     def _walk_pressed(self, name: str) -> None:
         """A button of the Mac's step was pressed: what it does shows at

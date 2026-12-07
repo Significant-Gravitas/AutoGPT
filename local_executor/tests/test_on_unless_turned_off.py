@@ -883,10 +883,13 @@ async def test_a_grant_a_check_found_missing_brings_a_new_hello_only_once_it_is_
     assert ws.closed_with == (1000, "Computer use is available now")
 
 
-def _macos_says(monkeypatch: pytest.MonkeyPatch, *answers: tuple[bool, bool] | None) -> list[float]:
+def _macos_says(
+    monkeypatch: pytest.MonkeyPatch, *answers: tuple[bool | None, bool | None] | None
+) -> list[float]:
     """Have each fresh look at what macOS allows find the next of
     `answers` (Accessibility, Screen Recording; None for a look that could
-    not be made), and the last of them from then on. When each was made."""
+    not be made, or for one of the two that it could not tell), and the
+    last of them from then on. When each was made."""
     from autogpt_local_executor import macos_grants
 
     made: list[float] = []
@@ -1010,6 +1013,42 @@ async def test_one_permission_of_two_that_was_given_is_no_longer_said_to_be_miss
         if '"event": "initialize"' in line
     ]
     assert len(started) == 1
+
+
+async def test_a_look_that_could_not_tell_one_of_the_two_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path
+) -> None:
+    """What a look could not tell is not a no, any more than a yes: this
+    computer's other programs go on being told what the last check found,
+    and not that one of the two is all that is missing."""
+    from autogpt_local_executor import daemon as daemon_module
+
+    monkeypatch.setattr(platform_info, "detect_platform", lambda: "darwin")
+    monkeypatch.setattr(daemon_module, "GRANTS_WATCH_SECONDS", 0.05)
+    monkeypatch.setenv(
+        "FAKE_CUA_PERMISSIONS", json.dumps({"accessibility": False, "screen_recording": False})
+    )
+    made = _macos_says(monkeypatch, (None, True), (True, None))
+    daemon = _a_machine(tmp_path, platform="darwin")
+    ws = _Socket()
+    daemon._ws = ws
+    watch: asyncio.Task[None] | None = None
+    try:
+        await daemon._preflight_or_raise()
+        await daemon._build_hello()
+        watch = _watch(daemon, ws)
+        for _moment in range(200):
+            if len(made) >= 4:
+                break
+            await asyncio.sleep(0.05)
+
+        assert len(made) >= 4 and ws.closed_with is None and not watch.done()
+        assert daemon._computer_use_problem == "accessibility+screen_recording"
+    finally:
+        if watch is not None:
+            watch.cancel()
+        daemon._end_the_grants_check()
+        await daemon._computer_handler.close()
 
 
 async def test_macos_is_asked_often_while_a_person_may_be_at_it_and_seldom_from_then_on(

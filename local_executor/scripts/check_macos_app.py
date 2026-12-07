@@ -1930,6 +1930,8 @@ class Looks:
         self.folder = folder
         folder.mkdir(parents=True, exist_ok=True)
         self.allows: dict[str, Any] = {"accessibility": False, "screen_recording": False}
+        # The picture the driver takes, once the check has given one.
+        self.picture: bytes | None = None
         self.say()
 
     def say(self, picture: bytes | None = None, **allows: Any) -> None:
@@ -1937,13 +1939,14 @@ class Looks:
         proof is what the driver would find of that: the window read
         where control is allowed, and `picture` taken where seeing is."""
         self.allows.update(allows)
+        self.picture = picture or self.picture
         self._put("grants", self.allows)
         proof = {name: self.allows[name] for name in ("accessibility", "screen_recording")}
         if self.allows["accessibility"]:
             proof["read_a_window"] = True
-        if self.allows["screen_recording"] and picture is not None:
+        if self.allows["screen_recording"] and self.picture is not None:
             proof["took_a_picture"] = True
-            proof["picture"] = base64.b64encode(picture).decode("ascii")
+            proof["picture"] = base64.b64encode(self.picture).decode("ascii")
         self._put("prove", proof)
 
     def answer(self, look: str, **found: Any) -> None:
@@ -2184,10 +2187,17 @@ def check_the_step(app: App, pictures: Pictures) -> None:
                 f"({pressed.stderr.strip()!r}, {settings_page()!r})",
             )
             time.sleep(2)
+            beside = stood.window()
+            at_left = beside[0][2].split(",")[0] if beside and len(beside[0]) >= 3 else ""
+            expect(
+                at_left.isdigit() and int(at_left) <= 40,
+                f"once a row's button was pressed the window stands at the screen's left "
+                f"edge, out of the way of the switch ({beside[0][2] if beside else None!r})",
+            )
             pictures.take(
                 "22-step-beside-system-settings",
                 "System Settings, opened by the row's button on the row's own page, with the "
-                "step in front of it",
+                "step beside it at the screen's edge",
             )
             osascript(_QUIT_SETTINGS, seconds=30)
 

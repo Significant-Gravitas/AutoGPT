@@ -467,6 +467,14 @@ async def _through_the_driver(driver: str | None, bridge: Any = None) -> dict[st
                 "list_windows", {"on_screen_only": True}, timeout=CALL_SECONDS
             )
             windows = windows_to_read(listed) if _answered(listed) else []
+            if not windows:
+                # Nothing on the screen (every window is minimized, or
+                # none is open on this desktop): one that is not on the
+                # screen is read through accessibility just the same.
+                listed = await bridge.call_tool(
+                    "list_windows", {"on_screen_only": False}, timeout=CALL_SECONDS
+                )
+                windows = windows_to_read(listed) if _answered(listed) else []
             for window in windows[:WINDOWS_TRIED]:
                 try:
                     read = await bridge.call_tool(

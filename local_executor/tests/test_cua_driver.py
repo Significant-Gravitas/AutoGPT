@@ -268,8 +268,19 @@ async def test_starting_afresh_waits_for_a_call_that_is_under_way(
             if any(record["tool"] == "drag" for record in _records(fake_log, "call")):
                 break
             await asyncio.sleep(0.02)
+        # Whether the call had its answer by the time the driver was
+        # stopped: the fake ends a call it is in the middle of before it
+        # goes, so what the call came to does not say.
+        stopped_after: list[bool] = []
+        stop = bridge._stop_client
+
+        async def stopping() -> None:
+            stopped_after.append(slow.done())
+            await stop()
+
+        monkeypatch.setattr(bridge, "_stop_client", stopping)
         assert await bridge.start_afresh() is True
-        assert slow.done(), "the driver was stopped under a call"
+        assert stopped_after == [True], "the driver was stopped under a call"
         assert (await slow)["content"][0]["text"] == "slow"
     finally:
         await bridge.close()

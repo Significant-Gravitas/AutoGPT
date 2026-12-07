@@ -99,6 +99,9 @@ STEP_MARGIN = 28.0
 STEP_SIDE = 116.0
 # How large a row's picture is drawn, in points.
 STEP_SYMBOL_POINTS = 17.0
+# How far from the screen's left edge the window stands once it stands
+# aside, in points.
+ASIDE_POINTS = 16.0
 PICTURE_POINTS = 132.0
 # The mark on the icon for something to look at, by macOS's name for it,
 # and its size in the icon's corner.
@@ -492,6 +495,9 @@ class MacShell:
         # is called for a button of it (walk).
         self._walk_window: Any = None
         self._walk_pressed: Callable[[str], None] = lambda _name: None
+        # Whether that window was moved to the screen's edge since it came
+        # up: once, and a person who moves it back has it stay.
+        self._walk_aside = False
         # Each process the app owns: its watcher, and the end of the pipe
         # the watcher reads, which the app holds open (own).
         self._watchers: dict[int, tuple[Any, int]] = {}
@@ -868,6 +874,7 @@ class MacShell:
             # By the button in its corner: taken away from here, it is no
             # longer the window by the time it closes (_draw_walk).
             self._walk_window = None
+            self._walk_aside = False
             self._walk_pressed("")
             return
         for question in list(self._questions):
@@ -1003,6 +1010,7 @@ class MacShell:
             # No longer the window before it closes: closed from here, it
             # is not a person who closed it (_on_closed).
             self._walk_window = None
+            self._walk_aside = False
             if window is not None:
                 window.close()
             return
@@ -1016,10 +1024,14 @@ class MacShell:
             return
         if window is not None:
             self._hold(window, stack)
+            if shown.aside and not self._walk_aside:
+                self._walk_aside = True
+                self._stand_aside(window)
             return
         app = self._app()
         self._launch(app)
         window = self._walk_window = self._a_window(NAME)
+        self._walk_aside = False
         self._hold(window, stack)
         window.center()
         # In front of other apps' windows, System Settings among them: the
@@ -1027,6 +1039,23 @@ class MacShell:
         window.setLevel_(appkit.NSFloatingWindowLevel)
         window.makeKeyAndOrderFront_(None)
         app.activateIgnoringOtherApps_(True)
+
+    @staticmethod
+    def _stand_aside(window: Any) -> None:
+        """Move the window to the left edge of its screen, at the height
+        it is at. System Settings and macOS's own questions come up in the
+        middle of the screen, and the window stays in front of other apps'
+        windows: left where it was, it would lie over the switch a person
+        was sent to. At the left it lies over the list of pages at most."""
+        screen = window.screen() or _appkit().NSScreen.mainScreen()
+        if screen is None:
+            return
+        left = screen.visibleFrame().origin.x + ASIDE_POINTS
+        frame = window.frame()
+        if frame.origin.x <= left:
+            return
+        moved = ((left, frame.origin.y), (frame.size.width, frame.size.height))
+        window.setFrame_display_animate_(moved, True, True)
 
     def _step_stack(self, held: step.Step, picture: bytes | None) -> Any:
         """What the window for what macOS has to allow holds: its heading,

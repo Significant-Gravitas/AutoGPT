@@ -62,8 +62,6 @@ SIGNED_IN_SAID_SECONDS = 30.0
 # puts no version in place unasked. A window nobody is at holds nothing
 # back: it comes back by itself after the app starts again.
 ATTENDED_SECONDS = 10 * 60.0
-# How often, at most, the connection is asked to look again.
-NUDGE_SECONDS = 10.0
 # The file the app keeps what it remembers of the step in (step.Kept).
 KEPT = "step.json"
 # The connection's words for a permission of macOS's that is missing.
@@ -87,6 +85,10 @@ class Shown:
     step: step.Step | None = None
     picture: bytes | None = None
     asked: Asked | None = None
+    # Whether the window stands aside, at the screen's edge: once a row's
+    # button was pressed, since System Settings and macOS's own question
+    # come up in the middle of the screen, where the window was.
+    aside: bool = False
 
 
 class Walk:
@@ -144,7 +146,6 @@ class Walk:
         # The connection's word about computer use at the last look.
         self._said_at_look: object = self
         self._asking: set[Need] = set()
-        self._nudged_at: float | None = None
         # What looks and asks found, for the next tick to take up.
         self._came = threading.Lock()
         self._results: list[Callable[[], None]] = []
@@ -153,6 +154,8 @@ class Walk:
         self._ended = False
         # When a person last did something at the window.
         self._touched: float | None = None
+        # Whether a row's button was pressed since the window came up.
+        self._aside = False
 
     # ── What the tray asks ───────────────────────────────────────────────
 
@@ -311,7 +314,8 @@ class Walk:
             self._first = None
             self._keep(replace(self.kept, up=True))
         held = self._step()
-        self._draw(Shown(step=held, picture=self._picture if held.proof else None))
+        picture = self._picture if held.proof else None
+        self._draw(Shown(step=held, picture=picture, aside=self._aside))
 
     def pressed(self, name: str) -> None:
         """A button of the window was pressed: a row's, by the row's need,
@@ -398,6 +402,7 @@ class Walk:
         where `up` says so, keep whether it comes back by itself."""
         self.up = False
         self._proved_to_open = False
+        self._aside = False
         if self._drawn is not None:
             self._drawn = None
             if drawn:
@@ -425,6 +430,8 @@ class Walk:
 
     def _row(self, row: step.Row) -> None:
         need = row.need
+        if row.button:
+            self._aside = True
         if row.button == step.OPEN_SETTINGS:
             self._in_a_thread(lambda: self._open(need))
         elif row.button == step.ASK_NOW and need not in self._asking:
@@ -580,10 +587,6 @@ class Walk:
         going without: the chat a person opens next is then given it."""
         if not allowed or self._said_at_look not in NOT_ALLOWED:
             return
-        now = self._monotonic()
-        if self._nudged_at is not None and now - self._nudged_at < NUDGE_SECONDS:
-            return
-        self._nudged_at = now
         try:
             local_state.ask_to_look_again(self._where)
         except OSError as exc:
