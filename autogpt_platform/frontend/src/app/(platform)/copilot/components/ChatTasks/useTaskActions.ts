@@ -5,6 +5,8 @@ import {
 } from "@/app/api/__generated__/endpoints/tasks/tasks";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { useQueryClient } from "@tanstack/react-query";
+import { SESSION_LIST_QUERY_KEY } from "../../useSessionList";
 import { actionErrorText, attempt, reassignErrorText } from "./actionErrors";
 import { useSettleTasks } from "./useSettleTasks";
 
@@ -12,6 +14,7 @@ import { useSettleTasks } from "./useSettleTasks";
  *  pointer. Each says in plain words when it could not be done, and
  *  answers whether it went through. */
 export function useTaskActions() {
+  const queryClient = useQueryClient();
   const settle = useSettleTasks();
   const reassign = useReassignTask();
   const stop = useStopTrackingTask();
@@ -29,8 +32,10 @@ export function useTaskActions() {
         description: reassignErrorText(error, view),
       }),
     );
-    if (moved)
+    if (moved) {
       toast({ title: `${name} has the task now.`, variant: "success" });
+      readChatsAgain();
+    }
     // The new owner's pointer takes the card's place.
     settle(moved?.status === 200 ? moved.data.id : view.id);
     return moved !== null;
@@ -69,6 +74,7 @@ export function useTaskActions() {
       }),
     );
     const view = tracked?.status === 200 ? tracked.data : null;
+    if (tracked) readChatsAgain();
     // Their chat has a task of its own already: it stays tracked there, and
     // nothing here changes, so focus stays where it is.
     if (view && from && view.from_session_id !== from.fromSessionId) {
@@ -81,6 +87,12 @@ export function useTaskActions() {
     }
     settle(view?.id ?? fromTaskId);
     return tracked !== null;
+  }
+
+  /** The sidebar reads its chats again, so it lists the chat that holds the
+   *  task now. Its grouped reads live under the same key. */
+  function readChatsAgain() {
+    void queryClient.invalidateQueries({ queryKey: SESSION_LIST_QUERY_KEY });
   }
 
   return {

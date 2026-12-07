@@ -11,6 +11,8 @@ import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { SESSION_GROUPS_QUERY_KEY } from "../../../sessionGroups";
+import { SESSION_LIST_QUERY_KEY } from "../../../useSessionList";
 import { chatActions, flags, renderChat, serveChat } from "./chatHarness";
 import {
   SAM,
@@ -103,6 +105,14 @@ describe("giving the task to someone else from its own chat", () => {
     });
     const otherChat = getListChatTasksQueryKey("chat-otto");
     queryClient.setQueryData(otherChat, { status: 200, data: chatTasks() });
+    // The sidebar's reads of the chats, as it keys them.
+    const chatList = SESSION_LIST_QUERY_KEY;
+    const chatGroups = [
+      ...SESSION_GROUPS_QUERY_KEY,
+      { pinnedSeparately: true },
+    ];
+    queryClient.setQueryData(chatList, { pages: [], pageParams: [] });
+    queryClient.setQueryData(chatGroups, { status: 200, data: { groups: [] } });
     renderChat(ROWS, {}, { queryClient });
     const card = await findCard();
     await userEvent.click(
@@ -119,6 +129,9 @@ describe("giving the task to someone else from its own chat", () => {
     expect(screen.queryByTestId("expert-task-card")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(pointer));
     expect(queryClient.getQueryState(otherChat)?.isInvalidated).toBe(true);
+    // The sidebar lists the new owner's chat, which now holds the task.
+    expect(queryClient.getQueryState(chatList)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(chatGroups)?.isInvalidated).toBe(true);
   });
 
   test("a task that repeats on a schedule is not offered to anyone else", async () => {

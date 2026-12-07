@@ -7,8 +7,10 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { SESSION_LIST_QUERY_KEY } from "../../../useSessionList";
 import { flags, renderChat, serveChat } from "./chatHarness";
 import {
   OTTO_SESSION,
@@ -105,7 +107,14 @@ describe("tracking a stopped pointer again from Otto's chat", () => {
         return tracked();
       }),
     );
-    renderChat(ROWS, { sessionID: OTTO_SESSION });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(SESSION_LIST_QUERY_KEY, {
+      pages: [],
+      pageParams: [],
+    });
+    renderChat(ROWS, { sessionID: OTTO_SESSION }, { queryClient });
 
     const card = await screen.findByRole("article", { name: TITLE });
     expect(within(card).getByText("Stopped tracking")).toBeDefined();
@@ -131,6 +140,10 @@ describe("tracking a stopped pointer again from Otto's chat", () => {
       within(cards[0]).getByRole("button", { name: "Stop tracking" }),
     ).toBeDefined();
     expect(toast).not.toHaveBeenCalled();
+    // The sidebar reads its chats again.
+    expect(
+      queryClient.getQueryState(SESSION_LIST_QUERY_KEY)?.isInvalidated,
+    ).toBe(true);
   });
 
   test("a chat with a task of its own shows it here in the stopped one's place", async () => {
