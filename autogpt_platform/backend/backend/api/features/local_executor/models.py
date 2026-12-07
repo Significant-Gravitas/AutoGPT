@@ -82,6 +82,28 @@ class DirectoryListResponse(BaseModel):
     )
 
 
+class DirectoryCreateRequest(BaseModel):
+    expected_connection_id: str = Field(min_length=1, max_length=128)
+    browse_id: str = Field(min_length=1, max_length=256)
+    directory_ref: str = Field(
+        min_length=1,
+        max_length=256,
+        description="The folder the new one goes in, as the computer's own "
+        "reference for it. There is no path, here or anywhere in the request.",
+    )
+    name: str = Field(
+        max_length=1024,
+        description="One name for the new folder, as typed. The computer "
+        "judges it by its own system's rules.",
+    )
+
+
+class DirectoryCreateResponse(BaseModel):
+    connection_id: str
+    browse_id: str
+    created: DirectoryEntry
+
+
 class SessionBindingPayload(BaseModel):
     session_id: str
     allowed_root: str = Field(min_length=1, max_length=32_767)

@@ -23,6 +23,8 @@ from backend.api.features.local_executor.gating import (
 from backend.api.features.local_executor.models import (
     ComputerUseConsentRequest,
     ComputerUseConsentResponse,
+    DirectoryCreateRequest,
+    DirectoryCreateResponse,
     DirectoryListRequest,
     DirectoryListResponse,
     ExecutorMachine,
@@ -77,6 +79,19 @@ from backend.copilot.tools.recording_models import RecordingReviewApplied
 router = APIRouter()
 router.include_router(websocket_router)
 logger = logging.getLogger(__name__)
+
+# What a computer's app says it can do when it can make a folder for the
+# folder chooser. An app from before that says nothing, and is not asked.
+DIRECTORY_CREATE_CAPABILITY = "directory_create"
+# The computer's own answers for a folder it did not make, each with a
+# sentence for the person, and the status each is passed on with.
+_DIRECTORY_CREATE_REFUSALS = {
+    "DIRECTORY_NAME_INVALID": status.HTTP_422_UNPROCESSABLE_CONTENT,
+    "DIRECTORY_EXISTS": status.HTTP_409_CONFLICT,
+    "DIRECTORY_CREATE_LIMIT": status.HTTP_409_CONFLICT,
+    "DIRECTORY_REFERENCE_INVALID": status.HTTP_409_CONFLICT,
+    "DIRECTORY_UNAVAILABLE": status.HTTP_409_CONFLICT,
+}
 
 
 @router.get(
@@ -162,6 +177,73 @@ async def list_local_executor_directories(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The Local PC executor returned an invalid folder listing",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+
+@router.post(
+    "/api/copilot/executors/{machine_id}/directories/create",
+    response_model=DirectoryCreateResponse,
+    tags=["copilot"],
+    dependencies=[Depends(enforce_payment_paywall)],
+)
+async def create_local_executor_directory(
+    machine_id: MachineID,
+    request: DirectoryCreateRequest,
+    user_id: Annotated[str, Security(auth.get_user_id)],
+) -> DirectoryCreateResponse:
+    """Make one new folder in a folder the chooser has open on the owner's computer."""
+    await _require_local_executor_enabled(user_id)
+    client_id = ChatConfig().local_pc_executor_oauth_client_id
+    try:
+        presence = await get_machine_presence(
+            user_id,
+            client_id,
+            machine_id,
+            expected_connection_id=request.expected_connection_id,
+        )
+        if DIRECTORY_CREATE_CAPABILITY not in (
+            presence.hello.get("capabilities") or []
+        ):
+            # An app from before folders could be made drops a request it
+            # doesn't know, so it is never sent one.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "DIRECTORY_CREATE_UNSUPPORTED",
+                    "message": "AutoGPT on this computer needs an update "
+                    "before it can make folders from here.",
+                    "details": {},
+                },
+            )
+        message = await machine_rpc(
+            presence,
+            "DIRECTORY_CREATE_REQUEST",
+            request.model_dump(exclude={"expected_connection_id"}),
+        )
+        return DirectoryCreateResponse.model_validate(
+            {**message["payload"], "connection_id": presence.connection_id}
+        )
+    except (MachineNotConnectedError, MachineConnectionStaleError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    except MachineControlError as exc:
+        raise HTTPException(
+            status_code=_DIRECTORY_CREATE_REFUSALS.get(
+                exc.code, status.HTTP_502_BAD_GATEWAY
+            ),
+            detail={"code": exc.code, "message": str(exc), "details": exc.details},
+        ) from exc
+    except ValidationError as exc:
+        # The answer is the companion's data; never echo it back.
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The Local PC executor returned an invalid answer for the new folder",
         ) from exc
     except ValueError as exc:
         raise HTTPException(
