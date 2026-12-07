@@ -1002,7 +1002,10 @@ test.describe("tasks, flag on", () => {
 
 test.describe("onboarding with tasks on", () => {
   test.beforeAll(requireScriptedModel);
-  test.use({ flagOverrides: TASKS_ON.flagOverrides });
+  test.use({
+    flagOverrides: TASKS_ON.flagOverrides,
+    expectedResponses: TASKS_ON.expectedResponses,
+  });
 
   test("J13. with tasks on, the suggested first task picked on Home becomes a real task", async ({
     page,
