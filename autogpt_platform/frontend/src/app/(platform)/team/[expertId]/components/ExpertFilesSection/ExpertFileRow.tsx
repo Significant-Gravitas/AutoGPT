@@ -35,6 +35,8 @@ export function ExpertFileRow({ file }: Props) {
           weight="medium"
           tone="primary"
           overflow="middle"
+          // The link already names the file in its own title.
+          tooltip={false}
         />
         <Text variant="small" tone="muted" as="span">
           {formatRelativeDate(file.created_at)} ·{" "}

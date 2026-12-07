@@ -1,5 +1,6 @@
 import { render, screen } from "@/tests/integrations/test-utils";
 import { describe, expect, it } from "vitest";
+import { splitForMiddle } from "../helpers";
 import { OverflowText } from "../OverflowText";
 
 function labels(container: HTMLElement) {
@@ -56,5 +57,31 @@ describe("OverflowText overflow='middle'", () => {
     );
 
     expect(screen.queryByText("…")).toBeNull();
+  });
+});
+
+describe("splitForMiddle", () => {
+  it("never cuts inside an emoji", () => {
+    expect(splitForMiddle("report😀ab.png")).toEqual({
+      head: "report",
+      tail: "😀ab.png",
+    });
+  });
+
+  it("gives nothing to split for a stem of three characters or fewer", () => {
+    expect(splitForMiddle("abc.sqlite")).toBeNull();
+    expect(splitForMiddle("a.png")).toBeNull();
+  });
+});
+
+describe("OverflowText overflow='middle', name too short to split", () => {
+  it("still ends in an ellipsis when it is cut", () => {
+    const { container } = render(
+      <OverflowText value="abc.sqlite" overflow="middle" />,
+    );
+
+    expect(
+      container.querySelector('[data-slot="overflow-text"]')?.className,
+    ).toContain("text-ellipsis");
   });
 });

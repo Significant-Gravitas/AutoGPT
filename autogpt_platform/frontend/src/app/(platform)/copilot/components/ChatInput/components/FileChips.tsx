@@ -133,7 +133,12 @@ export function FileChips({
                       chipIcon
                     )}
                     <span className="max-w-[160px] min-w-0">
-                      <OverflowText value={name} inherit overflow="middle" />
+                      <OverflowText
+                        value={name}
+                        inherit
+                        overflow="middle"
+                        portalTooltip
+                      />
                     </span>
                     {count ? (
                       <span className="shrink-0 text-foreground-tertiary">

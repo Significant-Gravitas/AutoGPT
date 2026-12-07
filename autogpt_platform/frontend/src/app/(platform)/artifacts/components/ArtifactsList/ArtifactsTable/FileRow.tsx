@@ -119,6 +119,9 @@ export function FileRow({
                 weight="medium"
                 tone="primary"
                 overflow="middle"
+                // The preview this button opens shows the whole name; a
+                // second tooltip on the name would close it.
+                tooltip={false}
               />
               <ExpertBadge expertId={file.expert_id} className="shrink-0" />
             </button>
