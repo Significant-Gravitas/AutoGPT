@@ -243,6 +243,29 @@ class Checks(unittest.TestCase):
             problems(CHINESE.replace("自托管</a> · <a", "自托管</a>、<a")), []
         )
 
+    def test_a_reference_links_definition_reaches_its_heading(self) -> None:
+        # [name]: #heading is in no place, so the page as a whole counts it.
+        english = ENGLISH.replace(
+            "## License\n",
+            "Read [the terms][terms] before you [self-host](#self-host-autogpt).\n\n"
+            "[terms]: #license\n\n## License\n",
+        )
+        chinese = CHINESE.replace(
+            "## 许可证\n",
+            "在[自托管](#自托管-autogpt)之前，请阅读[条款][terms]。\n\n"
+            "[terms]: #许可证\n\n## 许可证\n",
+        )
+        self.assertEqual(sync.check_translation(english, chinese, ZH, terms()), [])
+        self.assertIn(
+            'No link reaches the heading "许可证", as README.md\'s link reaches "License".',
+            sync.check_translation(
+                english,
+                chinese.replace("[terms]: #许可证", "[terms]: #自托管-autogpt"),
+                ZH,
+                terms(),
+            ),
+        )
+
     def test_images_must_match(self) -> None:
         self.assertProblem(
             CHINESE.replace(
@@ -307,6 +330,18 @@ class Checks(unittest.TestCase):
         # the header.
         self.assertEqual(
             problems(CHINESE.replace("|---|---|---|", "| --- | --- | --- |")), []
+        )
+
+    def test_a_table_needs_no_pipes_at_its_ends(self) -> None:
+        # GitHub shows the same table without the pipe at each end of a row.
+        start = CHINESE.index("| 组件")
+        rows = CHINESE[start:].rstrip("\n").split("\n")
+        pipeless = CHINESE[:start] + "\n".join(r.strip("|").strip() for r in rows)
+        self.assertEqual(problems(pipeless + "\n"), [])
+        # Without the row under its header, it still isn't a table.
+        self.assertProblem(
+            pipeless.replace("---|---|---\n", "") + "\n",
+            "README.md has 1 tables, the translation 0.",
         )
 
     def test_html_tags_and_comments_must_match(self) -> None:
@@ -395,6 +430,30 @@ class Checks(unittest.TestCase):
                 terms(),
             ),
             [],
+        )
+
+    def test_inline_code_can_read_as_english(self) -> None:
+        # Inline code is copied as it is, even a sentence or six words of it.
+        # The same sentence in prose is still left in English.
+        english = ENGLISH.replace(
+            "## License\n",
+            "Ask Otto in the chat:\n\n- `Create an account.`\n"
+            "- `Draft the launch brief for next week`\n\n## License\n",
+        )
+        chinese = CHINESE.replace(
+            "## 许可证\n",
+            "在聊天中问 Otto：\n\n- `Create an account.`\n"
+            "- `Draft the launch brief for next week`\n\n## 许可证\n",
+        )
+        self.assertEqual(sync.check_translation(english, chinese, ZH, terms()), [])
+        self.assertIn(
+            'Left in English: "Create an account."',
+            sync.check_translation(
+                english.replace("Ask Otto", "Create an account. Ask Otto"),
+                chinese.replace("在聊天中问", "Create an account. 在聊天中问"),
+                ZH,
+                terms(),
+            ),
         )
 
 
@@ -579,6 +638,16 @@ class Stream(unittest.TestCase):
         with self.assertRaises(sync.StreamError) as raised:
             sync.assemble(whole[:-3])
         self.assertEqual(raised.exception.error["type"], "api_error")
+
+    def test_an_event_cut_before_its_blank_line_is_dropped(self) -> None:
+        # message_stop without the blank line that ends it, or cut off in its
+        # data: the reply broke off, so it's tried again.
+        whole = sse(json.dumps({"differences": []}))
+        for cut in (whole[:-1], whole[:-2] + [b'data: {"type": "mess']):
+            with self.subTest(last_line=cut[-1]):
+                with self.assertRaises(sync.StreamError) as raised:
+                    sync.assemble(cut)
+                self.assertEqual(raised.exception.error["type"], "api_error")
 
 
 class FakeApi:
@@ -1092,9 +1161,15 @@ class Workflow(unittest.TestCase):
         # longer say. A run someone cancels does nothing.
         job = self.jobs["close-outdated"]
         self.assertEqual(job["needs"], ["translate", "pull-request"])
-        self.assertTrue(job["if"].startswith("!cancelled() && ("), job["if"])
-        for result in ("failure", "cancelled"):
-            self.assertIn(f"contains(needs.*.result, '{result}')", job["if"])
+        # Any one of the three is enough: a stale run whose pull-request job
+        # fails closes the PR. A stale run that succeeds leaves it open, and so
+        # does a run someone cancels.
+        self.assertEqual(
+            " ".join(job["if"].split()),
+            "!cancelled() && ( needs.translate.outputs.stale == 'false' || "
+            "contains(needs.*.result, 'failure') || "
+            "contains(needs.*.result, 'cancelled'))",
+        )
         close = next(
             step
             for step in job["steps"]

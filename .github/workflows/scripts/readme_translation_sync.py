@@ -300,6 +300,8 @@ class Document:
     blocks: list
     # The heading each of those is under, by its place in headings; -1 before the first.
     sections: list
+    # The same text without the inline code, which a translation copies.
+    prose_blocks: list
     # The links to headings on the page, as (text, targets) for each place that
     # has them: a paragraph, heading, list item, table cell or part of a line
     # split by " · ".
@@ -430,20 +432,35 @@ def _hrefs(source: str) -> list:
     return targets
 
 
+def _cells(row: str) -> list:
+    row = re.sub(r"^\||(?<!\\)\|$", "", row)
+    return [cell.strip() for cell in _CELL_BREAK.split(row)]
+
+
+def _delimiter_row(row: str) -> bool:
+    return bool(_CELL_BREAK.search(row)) and all(
+        _DELIMITER_CELL.fullmatch(cell) for cell in _cells(row)
+    )
+
+
 def _tables(prose: str) -> list:
     """Each table as GitHub lays it out: how many cells each row has, and the
     alignments in the delimiter row under the header, which makes it a table.
-    The cells' text is left out, as a translation changes it."""
+    As on GitHub, rows need no pipe at either end when the header row has a
+    delimiter row under it. The cells' text is left out, as a translation
+    changes it."""
+    lines = [line.strip() for line in prose.split("\n")] + [""]
     tables, rows = [], []
-    for line in prose.split("\n") + [""]:
-        row = line.strip()
-        if not row.startswith("|"):
+    for row, below in zip(lines, lines[1:] + [""]):
+        if not (
+            row.startswith("|")
+            or (_CELL_BREAK.search(row) and (rows or _delimiter_row(below)))
+        ):
             if rows:
                 tables.append(rows)
                 rows = []
             continue
-        row = re.sub(r"^\||(?<!\\)\|$", "", row)
-        cells = [cell.strip() for cell in _CELL_BREAK.split(row)]
+        cells = _cells(row)
         if len(rows) == 1 and all(_DELIMITER_CELL.fullmatch(c) for c in cells):
             rows.append(
                 "|".join(
@@ -518,12 +535,16 @@ def parse(text: str) -> Document:
     def section(line: int) -> int:
         return bisect.bisect_right(heading_lines, line) - 1
 
-    blocks, sections, anchors = [], [], []
+    blocks, sections, prose_blocks, anchors = [], [], [], []
+    no_code = [" "] * len(spans)
     for line, raw in _blocks(prose):
         plain = _plain(raw, spans)
         if plain:
             blocks.append(plain)
             sections.append(section(line))
+        plain = _plain(raw, no_code)
+        if plain:
+            prose_blocks.append(plain)
         for place in _PLACE_BREAK.split(raw):
             targets = [link for link in _hrefs(place) if link.startswith("#")]
             if targets:
@@ -531,6 +552,7 @@ def parse(text: str) -> Document:
     for line, alt_text in alt_texts:
         blocks.append(alt_text)
         sections.append(section(line))
+        prose_blocks.append(alt_text)
     return Document(
         code_blocks,
         spans,
@@ -541,6 +563,7 @@ def parse(text: str) -> Document:
         tags,
         blocks,
         sections,
+        prose_blocks,
         anchors,
         _tables(prose),
     )
@@ -604,11 +627,13 @@ def _anchor_problems(english: Document, translation: Document) -> list:
     """Links within the page must reach the translated heading their English
     link reaches. Headings match by position, which the heading check keeps.
 
-    When both have their links to headings in the same places (paragraphs,
-    headings, list items, table cells and the parts of a line split by " · "),
-    each place is compared with README.md's, so two links that swap headings
-    show. Within one place links can change order, as a sentence's words can.
-    Otherwise the page is compared as a whole."""
+    Across the page, each heading must be reached as often as README.md
+    reaches it, which also covers a reference link's definition
+    ([name]: #heading). When both have their links to headings in the same
+    places (paragraphs, headings, list items, table cells and the parts of a
+    line split by " · "), each place is also compared with README.md's, so two
+    links that swap headings show. Within one place links can change order,
+    as a sentence's words can."""
 
     def reached(document: Document, links: list) -> list:
         index = {slug: i for i, slug in enumerate(heading_slugs(document.headings))}
@@ -638,15 +663,14 @@ def _anchor_problems(english: Document, translation: Document) -> list:
                     f'Links to headings in "{_shorten(text, 60)}": the translation\'s '
                     f"reach {names(translation, theirs)}, README.md's {names(english, ours)}."
                 )
-    else:
-        missing = Counter(i for i in english_reached if i is not None)
-        missing -= Counter(i for i in reaches if i is not None)
-        for i in sorted(missing):
-            if i < len(translation.headings):
-                heading = translation.headings[i][1]
-                problems.append(
-                    f'No link reaches the heading "{heading}", as README.md\'s link reaches "{english.headings[i][1]}".'
-                )
+    missing = Counter(i for i in english_reached if i is not None)
+    missing -= Counter(i for i in reaches if i is not None)
+    for i in sorted(missing):
+        if i < len(translation.headings):
+            heading = translation.headings[i][1]
+            problems.append(
+                f'No link reaches the heading "{heading}", as README.md\'s link reaches "{english.headings[i][1]}".'
+            )
     broken = [anchor for anchor, i in zip(anchors, reaches) if i is None]
     if len(broken) > english_reached.count(None):
         problems.append(f"Links to no heading on the page: {', '.join(broken)}")
@@ -746,10 +770,13 @@ def _untranslated_problems(english: Document, translation: Document) -> list:
     untranslated: one of six words or more, or a shorter one that reads as a
     sentence, ending in . ! or ? with a word in lowercase, as "Create an
     account." does. Names, file names and link text such as "GitHub Issues"
-    and "agpt.co/docs" stay in English, and none of them reads like that."""
-    translated = "\n".join(" ".join(block.split()) for block in translation.blocks)
+    and "agpt.co/docs" stay in English, and none of them reads like that.
+    Inline code is left out on both sides, as the translation copies it."""
+    translated = "\n".join(
+        " ".join(block.split()) for block in translation.prose_blocks
+    )
     problems = []
-    for block in english.blocks:
+    for block in english.prose_blocks:
         for sentence in _SENTENCE_END.split(block):
             sentence = " ".join(sentence.split()).strip(" |")
             words = _WORD.findall(sentence)
@@ -899,7 +926,9 @@ def stream_lines(url: str, body: dict, headers: dict, timeout: float):
 
 
 def _events(lines):
-    """Server-sent events as (name, data)."""
+    """Server-sent events as (name, data). Each ends at a blank line. As in
+    browsers, an event the stream ends before is dropped: a reply cut off
+    there broke off, and is tried again."""
     name, data = None, []
     for raw in lines:
         line = raw.decode("utf-8") if isinstance(raw, bytes) else raw
@@ -917,8 +946,6 @@ def _events(lines):
                 name = value
             elif field == "data":
                 data.append(value)
-    if data:
-        yield name or "message", json.loads("\n".join(data))
 
 
 class StreamError(Exception):
