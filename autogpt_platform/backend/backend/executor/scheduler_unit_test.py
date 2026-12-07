@@ -2402,6 +2402,30 @@ def test_the_credentials_sweep_covers_peoples_and_teams_sign_ins(monkeypatch):
     manager.refresh_idle_shared_credentials.assert_called_once_with()
 
 
+def test_a_failed_peoples_sweep_still_runs_the_teams_one(monkeypatch):
+    manager = MagicMock(
+        refresh_idle_credentials=AsyncMock(),
+        refresh_idle_shared_credentials=AsyncMock(),
+    )
+    swept: list[str] = []
+
+    def run_async(coro, timeout=None):
+        coro.close()
+        swept.append("people" if not swept else "teams")
+        if swept == ["people"]:
+            raise RuntimeError("could not list the candidates")
+
+    monkeypatch.setattr(
+        scheduler_module, "IntegrationCredentialsManager", lambda: manager
+    )
+    monkeypatch.setattr(scheduler_module, "run_async", run_async)
+
+    refresh_near_expiry_credentials()
+
+    assert swept == ["people", "teams"]
+    manager.refresh_idle_shared_credentials.assert_called_once_with()
+
+
 @pytest.mark.parametrize(
     "job_function",
     [refresh_near_expiry_credentials, scheduler_module.deliver_background_subtasks],

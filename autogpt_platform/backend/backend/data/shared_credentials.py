@@ -5,7 +5,7 @@ go through `backend.data.user`, which replaces a person's whole list at once.
 A team's (owner TEAM: ``ownerId`` and ``teamId`` are the team) and the
 organization's (owner ORG: ``ownerId`` is the organization, in its home) are
 read and written one row at a time here and in
-`backend.data.shared_credential_changes`, so a member's write never touches
+`backend.data.shared_credential_access`, so a member's write never touches
 another row. They stay when whoever added them leaves or deletes their
 account: removal and erasure delete only USER rows.
 

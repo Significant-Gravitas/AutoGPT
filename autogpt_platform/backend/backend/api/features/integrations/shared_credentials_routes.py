@@ -11,6 +11,7 @@ from typing import Annotated, Literal
 
 from autogpt_libs.auth import RequestContext, get_request_context
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Security, status
+from prisma.enums import CredentialOwnerType
 from pydantic import BaseModel, Field
 
 from backend.api.features.integrations.router import (
@@ -44,7 +45,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-CONNECTION_NOT_FOUND = "Connection not found"
+CONNECTION_NOT_FOUND = access.NOT_FOUND
 # Team ids are UUIDs; anything longer names no team.
 TEAM_ID_MAX_LENGTH = 128
 
@@ -230,6 +231,6 @@ def to_shared_meta(shared: SharedCredential) -> SharedCredentialMeta:
     meta = to_meta_response(shared.credentials)
     return SharedCredentialMeta(
         **meta.model_dump(),
-        owner_type="TEAM" if shared.team_id is not None else "ORG",
+        owner_type="TEAM" if shared.owner_type == CredentialOwnerType.TEAM else "ORG",
         team_id=shared.team_id,
     )

@@ -351,9 +351,12 @@ class IntegrationCredentialsManager:
                     owner_key, credentials
                 )
             except Exception as error:
+                # The owner's kind and the first 12 characters of its id, as
+                # the person's sweep above logs a user id.
+                kind, _, owner_id = owner_key.partition(":")
                 logger.warning(
                     f"Idle refresh failed for credential #{credentials.id} "
-                    f"belonging to {owner_key[:17]} ({type(error).__name__})"
+                    f"belonging to {kind} {owner_id[:12]} ({type(error).__name__})"
                 )
 
     async def refresh_if_needed(

@@ -180,7 +180,8 @@ async def give_credential(
         )
         if given is None:
             raise NotFoundError(NOT_FOUND)
-        await _audit(tx, given, user_id, "CREDENTIAL_GIVEN_TO_TEAM", user_id)
+        action = "CREDENTIAL_GIVEN_TO_TEAM" if team_id else "CREDENTIAL_GIVEN_TO_ORG"
+        await _audit(tx, given, user_id, action, user_id)
     return own.model_copy(update={"owner_type": owner_type, "team_id": team_id})
 
 

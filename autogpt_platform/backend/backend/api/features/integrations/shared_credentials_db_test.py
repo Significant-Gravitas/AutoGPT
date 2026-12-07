@@ -137,6 +137,35 @@ async def test_a_teams_connection_outlives_the_admin_who_added_it(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_removing_a_sign_in_survives_its_provider_refusing_the_revoke(
+    server: SpinTestServer, mocker
+):
+    owner = await _user()
+    org = await orgs_db.create_org("Refused keys org", f"refused-{_hex()}", owner)
+    sign_in = _sign_in()
+    await set_user_credentials(owner, [sign_in], org.id)
+    await routes.give_credential(
+        _ctx(owner, org.id, None),
+        sign_in.id,
+        routes.GiveCredentialRequest(team_id=None, confirm_sign_in=True),
+    )
+    revoke = mocker.patch.object(
+        routes, "revoke_provider_tokens", AsyncMock(side_effect=RuntimeError("down"))
+    )
+
+    removed = await routes.remove_shared_credential(
+        _ctx(owner, org.id, None), sign_in.id
+    )
+
+    revoke.assert_awaited_once()
+    assert (removed.deleted, removed.revoked) == (True, None)
+    row = await prisma.models.IntegrationCredential.prisma().find_unique_or_raise(
+        where={"id": sign_in.id}
+    )
+    assert row.status == "revoked"
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_the_organizations_own_connections_are_its_admins_to_manage(
     server: SpinTestServer,
 ):
@@ -240,8 +269,9 @@ async def test_connections_stay_within_their_owners_bounds(
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_giving_a_connection_keeps_its_id_for_the_workflows_that_name_it(
-    server: SpinTestServer,
+    server: SpinTestServer, mocker
 ):
+    notify = mocker.patch.object(routes, "notify_credentials_changed", AsyncMock())
     owner, team_admin, teammate = [await _user() for _ in range(3)]
     org = await orgs_db.create_org("Give keys org", f"give-key-{_hex()}", owner)
     for user_id in (team_admin, teammate):
@@ -261,6 +291,8 @@ async def test_giving_a_connection_keeps_its_id_for_the_workflows_that_name_it(
     )
     assert isinstance(given, routes.CredentialGivenResponse)
     assert (given.credential.id, given.credential.owner_type) == (key.id, "TEAM")
+    # Every process drops its cached copy of the person's list.
+    notify.assert_awaited_once_with(team_admin, "openai")
     assert await _owner_of(key.id) == (CredentialOwnerType.TEAM, team, team_admin)
     assert {c.id for c in await get_user_credentials(team_admin, org.id)} == {
         sign_in.id,
@@ -361,7 +393,7 @@ async def test_giving_and_replacing_the_persons_list_never_interleave(
     async def paused(*args, **kwargs):
         read.set()
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(replaced.wait(), timeout=2)
+            await asyncio.wait_for(replaced.wait(), timeout=5)
         return await require_manager(*args, **kwargs)
 
     async def replace() -> None:
@@ -416,13 +448,13 @@ async def test_a_write_of_another_connection_reads_the_list_after_a_give(
         persisted = await read_list(user_id)
         listed.set()
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(given_away.wait(), timeout=2)
+            await asyncio.wait_for(given_away.wait(), timeout=5)
         return persisted
 
     async def paused_give(*args, **kwargs):
         giving.set()
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(listed.wait(), timeout=2)
+            await asyncio.wait_for(listed.wait(), timeout=5)
         try:
             return await give(*args, **kwargs)
         finally:
@@ -548,6 +580,10 @@ async def test_an_idle_team_sign_in_is_refreshed_where_it_is(
         orphan.id,
         routes.GiveCredentialRequest(team_id=None, confirm_sign_in=True),
     )
+    given_to_org = await prisma.models.AuditLog.prisma().find_first(
+        where={"entityId": orphan.id}
+    )
+    assert given_to_org and given_to_org.action == "CREDENTIAL_GIVEN_TO_ORG"
     await prisma.models.Organization.prisma().update(
         where={"id": gone.id}, data={"deletedAt": datetime.now(UTC)}
     )
