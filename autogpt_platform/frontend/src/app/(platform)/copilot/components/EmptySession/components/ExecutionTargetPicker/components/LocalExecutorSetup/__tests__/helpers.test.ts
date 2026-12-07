@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import {
   computerSystemFrom,
   localExecutorDeployment,
-  windowsAppDownload,
+  offersTheWindowsApp,
+  windowsAppOffer,
 } from "../helpers";
 
 const NEWEST_WINDOWS_APP =
@@ -186,7 +187,7 @@ describe("computerSystemFrom", () => {
       "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
     ],
     [
-      "an iPad",
+      "a browser that says it is on an iPad",
       "Mozilla/5.0 (iPad; CPU OS 17_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.7 Mobile/15E148 Safari/604.1",
     ],
     [
@@ -196,6 +197,16 @@ describe("computerSystemFrom", () => {
     ["a browser that says nothing", ""],
   ])("opens on Windows for %s", (_device, userAgent) => {
     expect(computerSystemFrom(userAgent)).toBe("windows");
+  });
+
+  it("takes Safari on an iPad for the Mac it says it is, word for word, and opens on macOS", () => {
+    // What iPadOS Safari sends unless a person asks for the mobile site:
+    // nothing in it says iPad.
+    const safariOnAnIPad =
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
+
+    expect(safariOnAnIPad).not.toMatch(/iPad|Mobile/);
+    expect(computerSystemFrom(safariOnAnIPad)).toBe("macos");
   });
 });
 
@@ -257,6 +268,32 @@ describe("the PowerShell line that points the Windows app at a deployment", () =
     );
   });
 
+  it("is, on the hosted AutoGPT, the same line with the two addresses the app connects to by itself", async () => {
+    const hosted = localExecutorDeployment(
+      "https://backend.agpt.co/api",
+      "https://platform.agpt.co",
+    );
+    const elsewhere = localExecutorDeployment(
+      "https://api.autogpt.example.com/api",
+      "https://autogpt.example.com",
+    );
+
+    expect(hosted.isWhereTheAppConnects).toBe(true);
+    expect(hosted.windowsSettingsCommand).toBe(
+      elsewhere.windowsSettingsCommand
+        .replace("https://api.autogpt.example.com", "https://backend.agpt.co")
+        .replace(
+          "https://autogpt.example.com/auth",
+          "https://platform.agpt.co/auth",
+        ),
+    );
+    // Run for real on Windows as the line above is, and held there to the
+    // addresses the app has when no settings file names any.
+    await expect(`${hosted.windowsSettingsCommand}\n`).toMatchFileSnapshot(
+      join(__dirname, "served", "windows-settings-hosted.ps1"),
+    );
+  });
+
   it("keeps what PowerShell would read into an address inside single quotes", () => {
     expect(
       localExecutorDeployment(
@@ -300,23 +337,70 @@ describe("the PowerShell line that points the Windows app at a deployment", () =
   });
 });
 
-describe("windowsAppDownload", () => {
-  it("is the release's own address once the newest release has the app", () => {
-    expect(
-      windowsAppDownload({ state: "available", url: RELEASED_WINDOWS_APP }),
-    ).toBe(RELEASED_WINDOWS_APP);
-  });
+describe("offersTheWindowsApp", () => {
+  const overHTTPS = localExecutorDeployment(
+    "https://backend.agpt.co/api",
+    "https://platform.agpt.co",
+  );
+  const overPlainHTTP = localExecutorDeployment(
+    "http://autogpt.lan:8006/api",
+    "http://autogpt.lan:3000",
+  );
 
-  it("is nothing while the newest release has no Windows app", () => {
-    expect(windowsAppDownload({ state: "not-yet" })).toBeNull();
+  it("asks about the app on the Windows tab of a deployment that offers it", () => {
+    expect(offersTheWindowsApp("windows", overHTTPS)).toBe(true);
   });
 
   it.each([
-    ["GitHub could not be asked", { state: "unknown" } as const],
-    ["no answer has come", undefined],
-  ])("is the newest release's address when %s", (_case, app) => {
-    expect(windowsAppDownload(app)).toBe(NEWEST_WINDOWS_APP);
+    ["on the macOS tab", "macos", overHTTPS],
+    ["on the Linux tab", "linux", overHTTPS],
+    ["of a deployment over plain HTTP", "windows", overPlainHTTP],
+    ["before the deployment is known", "windows", null],
+  ] as const)("asks nothing %s", (_case, system, deployment) => {
+    expect(offersTheWindowsApp(system, deployment)).toBe(false);
   });
+});
+
+describe("windowsAppOffer", () => {
+  it("is the release's own file once the newest release has the app", () => {
+    expect(
+      windowsAppOffer({ state: "available", url: RELEASED_WINDOWS_APP }, false),
+    ).toEqual({ kind: "download", url: RELEASED_WINDOWS_APP });
+  });
+
+  it("is no download while the newest release has no Windows app", () => {
+    expect(windowsAppOffer({ state: "not-yet" }, false)).toEqual({
+      kind: "none",
+    });
+  });
+
+  it("is nothing to press, and no word that there is none, until an answer has come", () => {
+    expect(windowsAppOffer(undefined, false)).toEqual({ kind: "checking" });
+  });
+
+  it.each([
+    ["GitHub could not be asked", { state: "unknown" } as const, false],
+    ["the deployment's own answer failed", undefined, true],
+  ])("is the newest release's address when %s", (_case, app, askingFailed) => {
+    expect(windowsAppOffer(app, askingFailed)).toEqual({
+      kind: "download",
+      url: NEWEST_WINDOWS_APP,
+    });
+  });
+
+  it.each([
+    [
+      "the release's own file",
+      { state: "available", url: RELEASED_WINDOWS_APP } as const,
+      { kind: "download", url: RELEASED_WINDOWS_APP },
+    ],
+    ["no download", { state: "not-yet" } as const, { kind: "none" }],
+  ])(
+    "stays %s when a later look fails after that answer",
+    (_case, app, offer) => {
+      expect(windowsAppOffer(app, true)).toEqual(offer);
+    },
+  );
 });
 
 describe("windowsAppFrom", () => {

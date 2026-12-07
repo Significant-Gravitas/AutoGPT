@@ -34,6 +34,11 @@ const MAC_APP_IS_COMING =
 const WHAT_THE_COMMAND_DOES =
   "It installs AutoGPT, opens your browser to sign in, and sets it to start when you log in.";
 
+const CONNECTED_BEFORE = "Connected this PC to another AutoGPT before?";
+const WHY_IT_MAY_CONNECT_ELSEWHERE = String.raw`The app connects to the AutoGPT its settings file names, which on this PC may still be the other one. Before you open the app, run this in PowerShell. It writes this AutoGPT's address into that file (%APPDATA%\autogpt-local-executor\config.toml) and keeps anything else that is in it.`;
+const IF_IT_IS_RUNNING =
+  "If the app is already running, choose Quit in its icon's menu, then open it again.";
+
 const WINDOWS_PC =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const IN_FROM_A_TERMINAL = "Install from a terminal";
@@ -505,10 +510,10 @@ describe("ExecutionTargetPicker", () => {
     await openTheSetupSteps(user);
 
     expect(chosenSystem()).toBe("Windows");
-    const download = screen.getByRole("link", { name: "Download for Windows" });
-    await waitFor(() =>
-      expect(download.getAttribute("href")).toBe(RELEASED_WINDOWS_APP),
-    );
+    const download = await screen.findByRole("link", {
+      name: "Download for Windows",
+    });
+    expect(download.getAttribute("href")).toBe(RELEASED_WINDOWS_APP);
     expect(
       screen.getByText(
         "Open the file. AutoGPT installs, starts, and asks you to sign in. After that it starts with Windows and stays connected.",
@@ -518,19 +523,99 @@ describe("ExecutionTargetPicker", () => {
     expect(tab.textContent).toContain(
       "The app is not signed yet, so Windows asks before it opens the file: choose More info, then Run anyway.",
     );
-    // On the hosted AutoGPT the app needs pointing nowhere.
+    // On the hosted AutoGPT the app needs pointing nowhere, on a PC that
+    // was never pointed anywhere else: the line for one that was is folded
+    // away, and is the last thing on the tab.
     expect(actionsOnTheTab()).toEqual({
       commands: 0,
       links: ["Download for Windows"],
     });
     expect(screen.queryByText("Point the app at this AutoGPT")).toBeNull();
+    const before = screen.getByRole("button", { name: CONNECTED_BEFORE });
+    expect(before.getAttribute("aria-expanded")).toBe("false");
+    expect(tab.textContent?.endsWith(CONNECTED_BEFORE)).toBe(true);
+    expect(
+      within(tab)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual([CONNECTED_BEFORE]);
     // A person installs an app: none of the command line's words on the way.
     expect(tab.textContent).not.toMatch(
       /shim|daemon|executor|token|setup|velopack|terminal|powershell/i,
     );
   });
 
-  it("links to the newest release until the answer comes, then to the release's own file", async () => {
+  it.each([
+    [
+      "the hosted AutoGPT",
+      "https://platform.agpt.co",
+      "https://backend.agpt.co/api",
+    ],
+    [
+      "a self-hosted AutoGPT",
+      "https://app.example.com",
+      "https://api.example.com/api",
+    ],
+  ])(
+    "offers nothing to press on %s until the answer comes, then the release's own file",
+    async (_case, origin, apiURL) => {
+      const user = userEvent.setup();
+      mockMachines([]);
+      readOn(WINDOWS_PC);
+      servedAt(origin, apiURL);
+      let answer = () => {};
+      const answered = new Promise<void>((resolve) => (answer = resolve));
+      server.use(
+        http.get(WINDOWS_APP_URL, async () => {
+          await answered;
+          return HttpResponse.json({
+            state: "available",
+            url: RELEASED_WINDOWS_APP,
+          });
+        }),
+      );
+
+      render(<ExecutionTargetPicker />);
+      try {
+        await openTheSetupSteps(user);
+
+        const tab = screen.getByRole("tabpanel");
+        // No link, shown or hidden: the newest release may have no file for
+        // one to lead to. Nothing to run or to open either.
+        expect(tab.querySelectorAll("a, button, code")).toHaveLength(0);
+        expect(whatTheTabSays()).toBe("");
+        // The tab's place is held by the sentence for a release with no
+        // app, laid out where nobody sees or hears it, under a placeholder.
+        const held = tab.firstElementChild;
+        expect(held?.getAttribute("aria-hidden")).toBe("true");
+        expect(tab.children).toHaveLength(1);
+        expect(held?.textContent).toBe(NO_WINDOWS_APP_YET);
+        expect(held?.firstElementChild?.classList.contains("invisible")).toBe(
+          true,
+        );
+        expect(held?.querySelector('[data-slot="skeleton"]')).not.toBeNull();
+        // Nothing here is read out when the first answer arrives.
+        expect(tab.querySelector("[aria-live]")).toBeNull();
+        // The way that needs no answer is there meanwhile.
+        expect(
+          screen.getByRole("link", { name: "Other ways to install" }),
+        ).toBeDefined();
+      } finally {
+        answer();
+      }
+
+      const download = await screen.findByRole("link", {
+        name: "Download for Windows",
+      });
+      expect(download.getAttribute("href")).toBe(RELEASED_WINDOWS_APP);
+      const tab = screen.getByRole("tabpanel");
+      expect(tab.querySelector('[data-slot="skeleton"]')).toBeNull();
+      expect(tab.querySelector('[aria-hidden="true"] p')).toBeNull();
+      expect(tab.textContent).not.toContain("no Windows app");
+    },
+  );
+
+  it("shows the sentence where the placeholder held its place, when the newest release has no app", async () => {
     const user = userEvent.setup();
     mockMachines([]);
     readOn(WINDOWS_PC);
@@ -539,32 +624,25 @@ describe("ExecutionTargetPicker", () => {
     server.use(
       http.get(WINDOWS_APP_URL, async () => {
         await answered;
-        return HttpResponse.json({
-          state: "available",
-          url: RELEASED_WINDOWS_APP,
-        });
+        return HttpResponse.json({ state: "not-yet" });
       }),
     );
 
     render(<ExecutionTargetPicker />);
     try {
       await openTheSetupSteps(user);
-
-      expect(
-        screen
-          .getByRole("link", { name: "Download for Windows" })
-          .getAttribute("href"),
-      ).toBe(NEWEST_WINDOWS_APP);
+      expect(whatTheTabSays()).toBe("");
     } finally {
       answer();
     }
 
-    await waitFor(() =>
-      expect(
-        screen
-          .getByRole("link", { name: "Download for Windows" })
-          .getAttribute("href"),
-      ).toBe(RELEASED_WINDOWS_APP),
+    await waitFor(() => expect(whatTheTabSays()).toBe(NO_WINDOWS_APP_YET));
+    const tab = screen.getByRole("tabpanel");
+    // The sentence once, for everyone, and no placeholder left over it.
+    expect(tab.textContent).toBe(NO_WINDOWS_APP_YET);
+    expect(tab.querySelector('[data-slot="skeleton"]')).toBeNull();
+    expect(tab.querySelector('[aria-live="polite"]')?.textContent).toBe(
+      NO_WINDOWS_APP_YET,
     );
   });
 
@@ -610,26 +688,45 @@ describe("ExecutionTargetPicker", () => {
     },
   );
 
-  it("offers no download while the newest release has no Windows app", async () => {
-    const user = userEvent.setup();
-    mockMachines([]);
-    readOn(WINDOWS_PC);
-    servedAt("https://app.example.com", "https://api.example.com/api");
-    mockWindowsApp({ state: "not-yet" });
+  it.each([
+    [
+      "the hosted AutoGPT",
+      "https://platform.agpt.co",
+      "https://backend.agpt.co/api",
+    ],
+    [
+      "a self-hosted AutoGPT",
+      "https://app.example.com",
+      "https://api.example.com/api",
+    ],
+  ])(
+    "offers no download on %s while the newest release has no Windows app",
+    async (_case, origin, apiURL) => {
+      const user = userEvent.setup();
+      mockMachines([]);
+      readOn(WINDOWS_PC);
+      servedAt(origin, apiURL);
+      mockWindowsApp({ state: "not-yet" });
 
-    render(<ExecutionTargetPicker />);
-    await openTheSetupSteps(user);
+      render(<ExecutionTargetPicker />);
+      await openTheSetupSteps(user);
 
-    await waitFor(() =>
-      // With no file to open, nothing says to open one, or to prepare for it.
-      expect(screen.getByRole("tabpanel").textContent).toBe(NO_WINDOWS_APP_YET),
-    );
-    expect(actionsOnTheTab()).toEqual({ commands: 0, links: [] });
-    // What the sentence points to is there, under the tabs.
-    expect(
-      screen.getByRole("link", { name: "Other ways to install" }),
-    ).toBeDefined();
-  });
+      await waitFor(() =>
+        // With no file to open, nothing says to open one, or to prepare for
+        // it: no settings line, shown or folded away.
+        expect(whatTheTabSays()).toBe(NO_WINDOWS_APP_YET),
+      );
+      expect(screen.getByRole("tabpanel").textContent).toBe(NO_WINDOWS_APP_YET);
+      expect(actionsOnTheTab()).toEqual({ commands: 0, links: [] });
+      expect(
+        within(screen.getByRole("tabpanel")).queryAllByRole("button"),
+      ).toEqual([]);
+      // What the sentence points to is there, under the tabs.
+      expect(
+        screen.getByRole("link", { name: "Other ways to install" }),
+      ).toBeDefined();
+    },
+  );
 
   it("looks again by itself, and offers the download once the release has it", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -652,11 +749,7 @@ describe("ExecutionTargetPicker", () => {
     try {
       render(<ExecutionTargetPicker />);
       await openTheSetupSteps(user);
-      await waitFor(() =>
-        expect(screen.getByRole("tabpanel").textContent).toBe(
-          NO_WINDOWS_APP_YET,
-        ),
-      );
+      await waitFor(() => expect(whatTheTabSays()).toBe(NO_WINDOWS_APP_YET));
       // The download arrives with no click, so the place it arrives in is
       // one a screen reader is told about, and is there before it changes.
       const announced = screen
@@ -728,7 +821,7 @@ describe("ExecutionTargetPicker", () => {
       render(<ExecutionTargetPicker />);
       await openTheSetupSteps(user);
 
-      const settings = screen.getByText("Point the app at this AutoGPT");
+      const settings = await screen.findByText("Point the app at this AutoGPT");
       expect(
         screen.getByText(
           String.raw`The app connects to the hosted AutoGPT unless a settings file names another. Before you open it, run this in PowerShell. It writes this AutoGPT's address into that file (%APPDATA%\autogpt-local-executor\config.toml) and keeps anything else that is in it.`,
@@ -751,6 +844,125 @@ describe("ExecutionTargetPicker", () => {
         screen.getByText(command).compareDocumentPosition(download) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
+      // The line is on the tab already, open: nothing is folded away here.
+      expect(
+        screen.queryByRole("button", { name: CONNECTED_BEFORE }),
+      ).toBeNull();
+    },
+  );
+
+  it("folds away, on the hosted AutoGPT, the line for a PC that was connected to another one", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+    readOn(WINDOWS_PC);
+    servedAt("https://platform.agpt.co", "https://backend.agpt.co/api");
+    mockWindowsApp({ state: "available", url: RELEASED_WINDOWS_APP });
+    const command = windowsSettingsLine(
+      "https://backend.agpt.co",
+      "https://platform.agpt.co/auth",
+    );
+
+    render(<ExecutionTargetPicker />);
+    await openTheSetupSteps(user);
+
+    const download = await screen.findByRole("link", {
+      name: "Download for Windows",
+    });
+    const before = screen.getByRole("button", { name: CONNECTED_BEFORE });
+    // Shut, with nothing of the line on the page, and below the download
+    // and both of its sentences.
+    expect(before.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText(command)).toBeNull();
+    expect(screen.queryByRole("button", { name: COPY_COMMAND })).toBeNull();
+    for (const above of [
+      download,
+      screen.getByText(/^Open the file\./),
+      screen.getByText(/^The app is not signed yet/),
+    ]) {
+      expect(
+        above.compareDocumentPosition(before) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+
+    // What a person opens themselves is not read out to them unasked: the
+    // line is outside the part of the tab whose changes a screen reader is
+    // told of, and opening it changes nothing there.
+    const announced = screen
+      .getByRole("tabpanel")
+      .querySelector('[aria-live="polite"]');
+    expect(announced?.contains(download)).toBe(true);
+    expect(announced?.contains(before)).toBe(false);
+    const saidBefore = announced?.innerHTML;
+
+    await user.click(before);
+
+    expect(before.getAttribute("aria-expanded")).toBe("true");
+    expect(announced?.innerHTML).toBe(saidBefore);
+    const opened = document.getElementById(
+      before.getAttribute("aria-controls") ?? "",
+    );
+    expect(announced?.contains(opened)).toBe(false);
+    expect(opened?.textContent).toBe(
+      `${WHY_IT_MAY_CONNECT_ELSEWHERE}${command}${IF_IT_IS_RUNNING}`,
+    );
+    expect(screen.getByText(WHY_IT_MAY_CONNECT_ELSEWHERE)).toBeDefined();
+    expect(actionsOnTheTab()).toEqual({
+      commands: 1,
+      links: ["Download for Windows"],
+    });
+    // The download stays where it was, above.
+    expect(
+      download.compareDocumentPosition(screen.getByText(command)) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    await user.click(
+      within(opened as HTMLElement).getByRole("button", { name: COPY_COMMAND }),
+    );
+    expect(await navigator.clipboard.readText()).toBe(command);
+  });
+
+  it("opens and folds that line with the keyboard", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+    readOn(WINDOWS_PC);
+    servedAt("https://platform.agpt.co", "https://backend.agpt.co/api");
+    mockWindowsApp({ state: "available", url: RELEASED_WINDOWS_APP });
+
+    render(<ExecutionTargetPicker />);
+    await openTheSetupSteps(user);
+
+    const before = await screen.findByRole("button", {
+      name: CONNECTED_BEFORE,
+    });
+    before.focus();
+    await user.keyboard("{Enter}");
+    expect(before.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText(WHY_IT_MAY_CONNECT_ELSEWHERE)).toBeDefined();
+    expect(screen.getByRole("button", { name: COPY_COMMAND })).toBeDefined();
+
+    await user.keyboard(" ");
+    expect(before.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText(WHY_IT_MAY_CONNECT_ELSEWHERE)).toBeNull();
+    expect(screen.queryByRole("button", { name: COPY_COMMAND })).toBeNull();
+  });
+
+  it.each(["Linux", "macOS"])(
+    "has no such line on the %s tab of the hosted AutoGPT",
+    async (system) => {
+      const user = userEvent.setup();
+      mockMachines([]);
+      servedAt("https://platform.agpt.co", "https://backend.agpt.co/api");
+
+      render(<ExecutionTargetPicker />);
+      await openTheSetupSteps(user);
+      await showTheCommandFor(user, system);
+
+      expect(screen.getByText("Paste this into a terminal:")).toBeDefined();
+      expect(
+        screen.queryByRole("button", { name: CONNECTED_BEFORE }),
+      ).toBeNull();
     },
   );
 
@@ -1049,9 +1261,7 @@ describe("ExecutionTargetPicker", () => {
     await user.keyboard("{ArrowLeft}");
 
     expect(chosenSystem()).toBe("Windows");
-    await waitFor(() =>
-      expect(screen.getByRole("tabpanel").textContent).toBe(NO_WINDOWS_APP_YET),
-    );
+    await waitFor(() => expect(whatTheTabSays()).toBe(NO_WINDOWS_APP_YET));
   });
 
   it.each([
@@ -1503,6 +1713,18 @@ function whatTheCommandLineShows() {
 
 function chosenSystem() {
   return screen.getByRole("tab", { selected: true }).textContent;
+}
+
+// The chosen tab's words as a person meets them: without what is laid out
+// only to hold a place, which nobody sees or hears.
+function whatTheTabSays() {
+  const tab = screen.getByRole("tabpanel").cloneNode(true) as HTMLElement;
+  for (const unseen of Array.from(
+    tab.querySelectorAll('[aria-hidden="true"]'),
+  )) {
+    unseen.remove();
+  }
+  return tab.textContent;
 }
 
 // What the chosen tab gives a person to do: commands to run and links to follow.
