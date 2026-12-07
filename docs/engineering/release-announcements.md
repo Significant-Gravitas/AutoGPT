@@ -4,7 +4,7 @@ Each platform release's highlights are posted to #announcements in the public Au
 
 - Publishing a release posts it.
 - Editing the notes edits the post.
-- Deleting the release, or moving it back to draft, removes the post.
+- Deleting the release removes the post.
 
 Nobody approves each post. A person writes the release notes, and the post copies their `## ✨ Highlights` section. When the notes have no Highlights section, the post lists the New Features as plain text, or shows only the headline and link if `USE_PR_TITLE_FALLBACK` is off.
 
@@ -35,6 +35,7 @@ Four environments, in the repository's settings:
 | `discord-announcements-test-record` | No rules | Nothing |
 
 - **On and off:** the job posts nothing until its environment has `DISCORD_WEBHOOK_URL`.
+- **The ping:** set `DISCORD_PING_ROLE_ID` in `discord-announcements` to `1143463625097494538`, the Alert role. Each release's first post then pings it.
 - **The webhook:** create it in the channel's settings, under Integrations, then Webhooks. Name it "AutoGPT" and give it the server's icon. Paste its URL straight into the secret field and nowhere else.
 - **Mention permission:** in #announcements, deny @everyone the "Mention @everyone, @here and All Roles" permission.
 - **Who can copy the webhook URL:** anyone with Manage Webhooks on the channel. Keep that list short.
@@ -54,6 +55,7 @@ Releases older than `MIN_VERSION` are never posted.
 
 - **"Post state unknown":** look in #announcements. If a post for that release is there, delete it, then run a `sync`.
 - **A post a moderator deleted** stays deleted until someone runs a `sync`.
+- **A release moved back to draft** starts no run, so its post stays. Run a `remove` for its tag.
 - **A manual run that shows as cancelled** was displaced by a release event for the same tag. Run it again.
 - **A release deleted together with its tag** may not start the workflow. Run a `remove` for that tag.
 

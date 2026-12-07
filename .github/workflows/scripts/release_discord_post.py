@@ -1054,7 +1054,8 @@ def run(
     summary: list[str] = []
     try:
         tag, version, action, event, environment = check_inputs(env)
-        webhook = env.get("DISCORD_WEBHOOK_URL", "")
+        # A secret saved from a pipe or a paste can end in a newline.
+        webhook = env.get("DISCORD_WEBHOOK_URL", "").strip()
         if not webhook:
             text = f"Not configured: {environment} has no DISCORD_WEBHOOK_URL secret, so nothing was posted."
             out.write(text + "\n")

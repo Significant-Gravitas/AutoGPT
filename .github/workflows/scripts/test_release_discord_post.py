@@ -466,6 +466,12 @@ class Validation(unittest.TestCase):
             self.assertEqual(runner.run(**overrides), 1, overrides)
         self.assertEqual(world.calls, [])
 
+    def test_a_newline_after_the_webhook_secret_is_ignored(self):
+        world = FakeWorld()
+        world.add_release()
+        self.assertEqual(Runner(world).run(DISCORD_WEBHOOK_URL=WEBHOOK + "\r\n"), 0)
+        self.assertEqual(len(world.messages), 1)
+
     def test_ids(self):
         self.assertIsNone(rdp.ID_RE.fullmatch("12345678901234567¹"))
         self.assertIsNotNone(rdp.ID_RE.fullmatch("123456789012345678"))

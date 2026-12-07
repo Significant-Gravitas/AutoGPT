@@ -2,9 +2,10 @@ name: AutoGPT Platform - Announce releases in Discord
 
 # Posts each platform release's highlights to #announcements in the public
 # AutoGPT Discord, and keeps that one message in step with the release: an
-# edit to the notes edits the post, and a release that is deleted or moved
-# back to draft has its post removed. Nobody approves each post; a person
-# writes the release notes. Runbook: docs/engineering/release-announcements.md
+# edit to the notes edits the post, and deleting the release removes it.
+# Moving a release back to draft starts no run, so its post stays until a
+# remove. Nobody approves each post; a person writes the release notes.
+# Runbook: docs/engineering/release-announcements.md
 #
 # Two jobs. A release event runs this file from the release's tag, so `relay`
 # holds no secret and only asks master's copy of this workflow to run. `post`
