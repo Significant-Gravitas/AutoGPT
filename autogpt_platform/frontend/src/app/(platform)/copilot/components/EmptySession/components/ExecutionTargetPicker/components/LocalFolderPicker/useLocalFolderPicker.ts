@@ -44,6 +44,10 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
   const [showHidden, setShowHidden] = useState(false);
   const [marksHidden, setMarksHidden] = useState(false);
   const [startCount, setStartCount] = useState(0);
+  // A sentence kept on show over a start that was made to say it.
+  const [notice, setNotice] = useState<{ forKey: string; text: string } | null>(
+    null,
+  );
   const requestIDRef = useRef(0);
   const machineID = machine?.machine_id ?? null;
   const connectionID = machine?.connection_id ?? null;
@@ -67,6 +71,7 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
     setLastTarget({ directoryRef: null, history: [] });
     setShowHidden(false);
     setMarksHidden(false);
+    if (notice && notice.forKey !== browseKey) setNotice(null);
   }
 
   const invalidateDirectory = useStableCallback((message: string) => {
@@ -148,6 +153,7 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
     setIsLoadingMore(false);
     setPageFailed(false);
     setError(null);
+    setNotice(null);
     setLastTarget(target);
     const browseID = target.directoryRef
       ? (directory?.browse_id ?? null)
@@ -269,6 +275,15 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
     void loadDirectory(lastTarget);
   }
 
+  // Asks for the computer's folders afresh, as opening the chooser does, and
+  // keeps `text` on show until the person goes anywhere.
+  function startOverSaying(text: string) {
+    if (!machineID || !connectionID) return;
+    const next = startCount + 1;
+    setNotice({ forKey: `${machineID}\n${connectionID}\n${next}`, text });
+    setStartCount(next);
+  }
+
   const hiddenRule = hiddenFolderRule(marksHidden, machine?.platform);
 
   return {
@@ -287,6 +302,8 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
     retry,
     loadMore,
     startOver: () => invalidateDirectory(STALE_BROWSE),
+    startOverSaying,
+    notice: notice?.text ?? null,
   };
 }
 

@@ -62,6 +62,8 @@ export function LocalFolderPicker({
   // Nothing is hidden at Computer, so the switch is off there, as it is
   // wherever no folder is open. It stays in the bar, which keeps its shape.
   const canSwitchHidden = !!browser.directory?.current;
+  const computerName =
+    machine?.display_name ?? selectedMachineLabel ?? "Your Computer";
   const newFolder = useNewFolder({
     machine,
     directory: browser.directory,
@@ -70,6 +72,7 @@ export function LocalFolderPicker({
     buttonID: newFolderID,
     onMade: browser.openDirectory,
     onStale: browser.startOver,
+    onTimedOut: handleNewFolderTimedOut,
   });
   const canSelectDirectory =
     !!machine &&
@@ -80,8 +83,12 @@ export function LocalFolderPicker({
     !browser.error &&
     !isMachinesError &&
     !isLoadingMachines;
-  const computerName =
-    machine?.display_name ?? selectedMachineLabel ?? "Your Computer";
+
+  function handleNewFolderTimedOut() {
+    browser.startOverSaying(
+      `${computerName} took too long to answer. The folder may have been made anyway, so look for it before trying again.`,
+    );
+  }
 
   function handleUseFolder() {
     if (!canSelectDirectory || !machine || !browser.directory?.current) return;
@@ -152,6 +159,12 @@ export function LocalFolderPicker({
                 onBack={browser.openParent}
                 onOpenBreadcrumb={browser.openBreadcrumb}
               />
+
+              {browser.notice ? (
+                <Text role="status" variant="small" tone="warning">
+                  {browser.notice}
+                </Text>
+              ) : null}
 
               {newFolder.needsUpdate ? (
                 <Text role="status" variant="small" tone="warning">

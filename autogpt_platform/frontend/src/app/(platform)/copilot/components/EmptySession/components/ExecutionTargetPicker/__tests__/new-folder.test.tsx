@@ -5,6 +5,7 @@ import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMac
 import { server } from "@/mocks/mock-server";
 import { Key, storage } from "@/services/storage/local-storage";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -50,6 +51,14 @@ interface Refusal {
   status: number;
   code?: string;
   sentence?: string;
+  // Whether the platform says the sentence is the computer's, written for
+  // the person. It says so for a name the computer won't take, one that is
+  // taken, a place it can't write to and too many folders.
+  showMessage?: boolean;
+  // What the computer gives as its reason, with a folder that didn't answer.
+  reason?: string;
+  // The folder is made all the same, as by a share that answers too late.
+  madeAnyway?: boolean;
 }
 
 function aHome(): Folder {
@@ -100,6 +109,9 @@ function connect(machine: ExecutorMachine, refusals: Refusal[] = []) {
     holdTheNext: false,
     // A folder, by its path, whose listing fails.
     cannotList: "",
+    // The next listings of a folder are each answered once the next of
+    // these is done.
+    listingsHeld: [] as Array<Promise<void>>,
   };
   server.use(
     http.get(EXECUTORS_URL, () => HttpResponse.json({ executors: [machine] })),
@@ -129,6 +141,7 @@ function connect(machine: ExecutorMachine, refusals: Refusal[] = []) {
           return HttpResponse.json({ detail: "gone" }, { status: 409 });
         }
         listed.push(folder.path);
+        await computer.listingsHeld.shift();
         if (folder.path === computer.cannotList) {
           return HttpResponse.json({ detail: "busy" }, { status: 502 });
         }
@@ -150,21 +163,27 @@ function connect(machine: ExecutorMachine, refusals: Refusal[] = []) {
           await new Promise<void>((resolve) => held.push(resolve));
         }
         const refusal = refusals.shift();
+        const parent = find(home, body.directory_ref);
+        const made = {
+          name: body.name.trim(),
+          path: `${parent?.path}/${body.name.trim()}`,
+          children: [],
+        };
         if (refusal) {
+          if (refusal.madeAnyway) parent?.children.push(made);
           const detail = refusal.code
-            ? { code: refusal.code, message: refusal.sentence, details: {} }
+            ? {
+                code: refusal.code,
+                message: refusal.sentence,
+                details: refusal.reason ? { reason: refusal.reason } : {},
+                show_message: refusal.showMessage ?? false,
+              }
             : "The Local PC executor reconnected";
           return HttpResponse.json({ detail }, { status: refusal.status });
         }
-        const parent = find(home, body.directory_ref);
         if (!parent) {
           return HttpResponse.json({ detail: "gone" }, { status: 409 });
         }
-        const made = {
-          name: body.name.trim(),
-          path: `${parent.path}/${body.name.trim()}`,
-          children: [],
-        };
         parent.children.push(made);
         return HttpResponse.json({
           connection_id: machine.connection_id,
@@ -226,6 +245,15 @@ function bottomBar() {
       ? `switch: ${bar.querySelector(`label[for="${control.id}"]`)?.textContent}`
       : control.textContent,
   );
+}
+
+// A request made after a held answer was let go, and answered, is how these
+// tests know the held answer has arrived too.
+async function theLateAnswerHasArrived() {
+  await fetch(EXECUTORS_URL);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 }
 
 async function startNaming(user: User) {
@@ -318,7 +346,7 @@ describe("New Folder in the folder chooser", () => {
     expect(
       screen.getByRole("button", { name: "Use This Folder" }),
     ).toHaveProperty("disabled", false);
-    expect(document.activeElement).toBe(newFolder());
+    await waitFor(() => expect(document.activeElement).toBe(newFolder()));
   });
 
   it("makes it with the Create button too, under the name it opened with", async () => {
@@ -368,7 +396,9 @@ describe("New Folder in the folder chooser", () => {
     "shows the computer's own sentence for a folder it did not make (%i %s)",
     async (status, code, sentence) => {
       const user = userEvent.setup();
-      const computer = connect(MAC, [{ status, code, sentence }]);
+      const computer = connect(MAC, [
+        { status, code, sentence, showMessage: true },
+      ]);
 
       render(<ExecutionTargetPicker />);
       await openTheChooser(user, MAC);
@@ -423,7 +453,7 @@ describe("New Folder in the folder chooser", () => {
     await user.click(screen.getByRole("button", { name: "Cancel new folder" }));
 
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(document.activeElement).toBe(newFolder());
+    await waitFor(() => expect(document.activeElement).toBe(newFolder()));
     expect(newFolder()).toHaveProperty("disabled", false);
     expect(computer.asked).toEqual([]);
     // The chooser itself is still open, on the folder it was on.
@@ -461,6 +491,7 @@ describe("New Folder in the folder chooser", () => {
         status: 409,
         code: "DIRECTORY_EXISTS",
         sentence: "A folder named “Documents” is already here.",
+        showMessage: true,
       },
     ]);
 
@@ -527,6 +558,230 @@ describe("New Folder in the folder chooser", () => {
 
     await expectTypingKept(box, "報告 2026");
     await expectTypingKept(box, "Q3 ", 0);
+  });
+
+  it("shows a sentence because the platform says it is the computer's, whatever its code", async () => {
+    const user = userEvent.setup();
+    connect(MAC, [
+      {
+        status: 409,
+        code: "DIRECTORY_SOMETHING_NEWER",
+        sentence: "A sentence from a newer computer.",
+        showMessage: true,
+      },
+    ]);
+
+    render(<ExecutionTargetPicker />);
+    await openTheChooser(user, MAC);
+    await startNaming(user);
+    await user.keyboard("Reports{Enter}");
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "A sentence from a newer computer.",
+    );
+  });
+
+  it.each([
+    // The real shape of a reference that is over on the computer.
+    [
+      "DIRECTORY_REFERENCE_INVALID",
+      "The directory reference is invalid or expired",
+    ],
+    // One of the codes that usually carries a sentence, without the say-so.
+    ["DIRECTORY_EXISTS", "Not a sentence for a person."],
+  ])(
+    "starts over, and shows nothing of the message, for a 409 %s the platform does not call a sentence",
+    async (code, sentence) => {
+      const user = userEvent.setup();
+      connect(MAC, [{ status: 409, code, sentence, showMessage: false }]);
+
+      render(<ExecutionTargetPicker />);
+      await openTheChooser(user, MAC);
+      await startNaming(user);
+      await user.keyboard("Reports{Enter}");
+
+      await screen.findAllByText(/computer or folder changed/i);
+      expect(screen.queryByText(sentence)).toBeNull();
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
+      expect(newFolder()).toHaveProperty("disabled", true);
+    },
+  );
+
+  it("starts over when the computer took too long, and says the folder may have been made", async () => {
+    const user = userEvent.setup();
+    const computer = connect(MAC, [
+      {
+        status: 409,
+        code: "DIRECTORY_UNAVAILABLE",
+        sentence: "The folder didn't answer in time; try again later.",
+        reason: "not_answering",
+        madeAnyway: true,
+      },
+    ]);
+
+    render(<ExecutionTargetPicker />);
+    await openTheChooser(user, MAC);
+    await startNaming(user);
+    await user.keyboard("Reports{Enter}");
+
+    expect(
+      await screen.findByText(
+        "Laptop took too long to answer. The folder may have been made anyway, so look for it before trying again.",
+      ),
+    ).toBeDefined();
+    // The computer has let go of every reference by then, so the chooser
+    // asks for its folders afresh, and the list shows what is there now.
+    await waitFor(() =>
+      expect(folderNames()).toEqual(["Documents", "Projects", "Reports"]),
+    );
+    expect(computer.listed).toEqual([
+      "Computer",
+      "/Users/ada",
+      "Computer",
+      "/Users/ada",
+    ]);
+    expect(computer.asked).toHaveLength(1);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByText(/didn't answer in time/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(newFolder()));
+
+    // The sentence goes once the person goes anywhere.
+    await user.click(screen.getByRole("button", { name: "Projects" }));
+    await screen.findByText("/Users/ada/Projects");
+    expect(screen.queryByText(/took too long to answer/)).toBeNull();
+  });
+
+  it("does not keep that sentence for the next time the chooser opens", async () => {
+    const user = userEvent.setup();
+    connect(MAC, [
+      {
+        status: 409,
+        code: "DIRECTORY_UNAVAILABLE",
+        sentence: "The folder didn't answer in time; try again later.",
+        reason: "not_answering",
+      },
+    ]);
+
+    render(<ExecutionTargetPicker />);
+    await openTheChooser(user, MAC);
+    await startNaming(user);
+    await user.keyboard("Reports{Enter}");
+    await screen.findByText(/took too long to answer/);
+    await waitFor(() =>
+      expect(folderNames()).toEqual(["Documents", "Projects"]),
+    );
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(screen.getByRole("button", { name: "Choose folder" }));
+
+    await screen.findByText("/Users/ada");
+    expect(screen.queryByText(/took too long to answer/)).toBeNull();
+  });
+
+  it.each([
+    ["is made", []],
+    // An answer that would start the chooser over, had the person stayed.
+    [
+      "turns out to have been asked of a chooser that was over,",
+      [
+        {
+          status: 409,
+          code: "DIRECTORY_REFERENCE_INVALID",
+          sentence: "The directory reference is invalid or expired",
+        },
+      ],
+    ],
+    [
+      "was asked of a computer that took too long,",
+      [
+        {
+          status: 409,
+          code: "DIRECTORY_UNAVAILABLE",
+          sentence: "The folder didn't answer in time; try again later.",
+          reason: "not_answering",
+        },
+      ],
+    ],
+  ])(
+    "stays where the person has gone when the folder %s after they left",
+    async (_how, refusals) => {
+      const user = userEvent.setup();
+      const computer = connect(MAC, refusals);
+      computer.holdTheNext = true;
+
+      render(<ExecutionTargetPicker />);
+      await openTheChooser(user, MAC);
+      await startNaming(user);
+      await user.keyboard("Reports{Enter}");
+      await waitFor(() => expect(computer.asked).toHaveLength(1));
+      // The answer is slow, and the person opens another folder meanwhile.
+      await user.click(screen.getByRole("button", { name: "Projects" }));
+      await screen.findByText("/Users/ada/Projects");
+
+      computer.held.splice(0).forEach((answer) => answer());
+      await theLateAnswerHasArrived();
+
+      expect(screen.getByText("/Users/ada/Projects")).toBeDefined();
+      expect(path()).toEqual(["Computer", "ada", "Projects"]);
+      expect(computer.listed.at(-1)).toBe("/Users/ada/Projects");
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByText(/computer or folder changed/i)).toBeNull();
+      expect(screen.queryByText(/took too long to answer/)).toBeNull();
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(newFolder()).toHaveProperty("disabled", false);
+    },
+  );
+
+  it("leaves the focus where the person put it while the new folder was opening", async () => {
+    const user = userEvent.setup();
+    const computer = connect(MAC);
+    let answer = () => {};
+
+    render(<ExecutionTargetPicker />);
+    await openTheChooser(user, MAC);
+    await startNaming(user);
+    computer.listingsHeld.push(
+      new Promise<void>((resolve) => {
+        answer = resolve;
+      }),
+    );
+    await user.keyboard("Reports{Enter}");
+    await screen.findByText("Loading folders…");
+    const computerInThePath = screen.getByRole("button", {
+      name: "Computer roots",
+    });
+    computerInThePath.focus();
+
+    answer();
+    await screen.findByText("/Users/ada/Reports");
+    await waitFor(() => expect(newFolder()).toHaveProperty("disabled", false));
+    await theLateAnswerHasArrived();
+
+    expect(document.activeElement).toBe(computerInThePath);
+  });
+
+  it("is off while a folder's listing is on its way", async () => {
+    const user = userEvent.setup();
+    const computer = connect(MAC);
+    let answer = () => {};
+
+    render(<ExecutionTargetPicker />);
+    await openTheChooser(user, MAC);
+    computer.listingsHeld.push(
+      new Promise<void>((resolve) => {
+        answer = resolve;
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: "Projects" }));
+
+    await screen.findByText("Loading folders…");
+    expect(newFolder()).toHaveProperty("disabled", true);
+
+    answer();
+    await screen.findByText("/Users/ada/Projects");
+    expect(newFolder()).toHaveProperty("disabled", false);
   });
 
   it("starts the chooser over when the computer reconnected meanwhile", async () => {

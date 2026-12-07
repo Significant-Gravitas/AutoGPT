@@ -125,26 +125,21 @@ export function canMakeFolders(machine: ExecutorMachine | null) {
   return machine?.capabilities.includes(MAKES_FOLDERS) ?? false;
 }
 
-// The answers a computer gives for a folder it did not make in a sentence of
-// its own, written for the person: a name it does not take, one that is
-// taken, a folder it can't write to. The chooser shows that sentence as it is.
-const IN_THE_COMPUTERS_OWN_WORDS = new Set([
-  "DIRECTORY_NAME_INVALID",
-  "DIRECTORY_EXISTS",
-  "DIRECTORY_CREATE_LIMIT",
-  "DIRECTORY_UNAVAILABLE",
-]);
-
 export type NewFolderFailure =
   | { kind: "refused"; sentence: string }
   | { kind: "needs-update" }
+  | { kind: "timed-out" }
   | { kind: "stale" }
   | { kind: "failed" };
 
+// The platform says which answers carry a sentence the computer wrote for
+// the person (`show_message`). The chooser shows those as they are and has
+// words of its own for every other.
 export function newFolderFailure(error: unknown): NewFolderFailure {
   if (!(error instanceof ApiError)) return { kind: "failed" };
   const answer = computersAnswer(error.response);
-  if (answer && IN_THE_COMPUTERS_OWN_WORDS.has(answer.code)) {
+  if (answer?.reason === "not_answering") return { kind: "timed-out" };
+  if (answer?.showMessage) {
     return { kind: "refused", sentence: answer.message };
   }
   if (answer?.code === "DIRECTORY_CREATE_UNSUPPORTED") {
@@ -160,7 +155,17 @@ function computersAnswer(response: unknown) {
   const code = "code" in detail ? detail.code : null;
   const message = "message" in detail ? detail.message : null;
   if (typeof code !== "string" || typeof message !== "string") return null;
-  return { code, message };
+  const details = "details" in detail ? detail.details : null;
+  const reason =
+    typeof details === "object" && details !== null && "reason" in details
+      ? details.reason
+      : null;
+  return {
+    code,
+    message,
+    showMessage: "show_message" in detail && detail.show_message === true,
+    reason: typeof reason === "string" ? reason : null,
+  };
 }
 
 export async function makeLocalExecutorFolder(

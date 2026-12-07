@@ -4,7 +4,7 @@ import type { DirectoryEntry } from "@/app/api/__generated__/models/directoryEnt
 import type { DirectoryListResponse } from "@/app/api/__generated__/models/directoryListResponse";
 import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
 import { useStableCallback } from "@/hooks/useStableCallback";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   canMakeFolders,
   makeLocalExecutorFolder,
@@ -24,6 +24,9 @@ interface Props {
   buttonID: string;
   onMade: (folder: DirectoryEntry) => void;
   onStale: () => void;
+  // The computer did not answer in time. The folder may have been made, and
+  // the computer has let go of every reference this chooser holds.
+  onTimedOut: () => void;
 }
 
 export function useNewFolder({
@@ -34,23 +37,26 @@ export function useNewFolder({
   buttonID,
   onMade,
   onStale,
+  onTimedOut,
 }: Props) {
   // The name being typed, or null while no folder is being named.
   const [name, setName] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [isMaking, setIsMaking] = useState(false);
   const [needsUpdate, setNeedsUpdate] = useState(false);
-  // How many names the person has let go of, by Cancel or by making the
-  // folder. The row they were typing in goes with each, so the focus is put
-  // on the New Folder button, which is there again by then.
-  const [namesEnded, setNamesEnded] = useState(0);
+  // Set when a name ends. The row the person was typing in goes with it, so
+  // the focus is owed to the New Folder button once that can take it.
+  const focusOwedRef = useRef(false);
   const openFolder = directory?.current ?? null;
+  const canStart = !!openFolder && !hasError && !isLoading && name === null;
 
   useEffect(
     function returnFocusWhenANameEnds() {
-      if (namesEnded > 0) document.getElementById(buttonID)?.focus();
+      if (!focusOwedRef.current || !canStart) return;
+      focusOwedRef.current = false;
+      if (!focusIsTaken()) document.getElementById(buttonID)?.focus();
     },
-    [namesEnded, buttonID],
+    [canStart, buttonID],
   );
 
   // A name belongs to the folder it was started in: opening another folder,
@@ -70,7 +76,7 @@ export function useNewFolder({
   const isStillAt = useStableCallback((asked: string) => asked === place);
 
   function start() {
-    if (isLoading) return;
+    if (!canStart) return;
     if (!canMakeFolders(machine)) {
       setNeedsUpdate(true);
       return;
@@ -79,10 +85,10 @@ export function useNewFolder({
     setName(NEW_FOLDER_NAME);
   }
 
-  function cancel() {
+  function endName() {
     setName(null);
     setRefusal(null);
-    setNamesEnded((count) => count + 1);
+    focusOwedRef.current = true;
   }
 
   function make() {
@@ -99,8 +105,7 @@ export function useNewFolder({
     })
       .then((made) => {
         if (!isStillAt(asked)) return;
-        setName(null);
-        setNamesEnded((count) => count + 1);
+        endName();
         onMade(made.created);
       })
       .catch((error: unknown) => {
@@ -109,9 +114,11 @@ export function useNewFolder({
         if (failure.kind === "refused") setRefusal(failure.sentence);
         else if (failure.kind === "failed") setRefusal(COULD_NOT_MAKE);
         else if (failure.kind === "stale") onStale();
-        else {
-          setName(null);
-          setNamesEnded((count) => count + 1);
+        else if (failure.kind === "timed-out") {
+          endName();
+          onTimedOut();
+        } else {
+          endName();
           setNeedsUpdate(true);
         }
       })
@@ -126,9 +133,20 @@ export function useNewFolder({
     refusal,
     isMaking,
     needsUpdate,
-    canStart: !!openFolder && !hasError && name === null,
+    canStart,
     start,
-    cancel,
+    cancel: endName,
     make,
   };
+}
+
+// Whether the person has put the focus somewhere since the row went: it is
+// theirs to keep.
+function focusIsTaken() {
+  const active = document.activeElement;
+  return (
+    !!active &&
+    active !== document.body &&
+    active.getAttribute("role") !== "dialog"
+  );
 }
