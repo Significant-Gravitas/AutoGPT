@@ -295,22 +295,9 @@ below if you are upgrading an install that
 - stops on startup with `ENCRYPTION_KEY is set to a value that was published…`
   or `ENCRYPTION_KEY is not set`.
 
-An install that stops only with `UNSUBSCRIBE_SECRET_KEY is not set` or
-`UNSUBSCRIBE_SECRET_KEY is set to a value that was published…` can skip
-credential re-encryption and keep its current `ENCRYPTION_KEY`. RabbitMQ in
-the Compose stack also reads `backend/.env`, so changing just the unsubscribe
-key can recreate the broker with empty queues.
-
-Before changing the key, drain the queues and verify they are empty with
-only RabbitMQ running. If workers have already stopped and messages remain,
-keep the existing broker running while you restore the consumers needed to
-drain those queues. Follow steps 1–3 of the
-[service-password upgrade](#upgrading-service-passwords-are-generated-per-install).
-
-After the final queue check, make sure `backend/.env` has the line
-`UNSUBSCRIBE_SECRET_KEY=` with nothing after the `=`. From
-`autogpt_platform/`, run `make init-env`, then `docker compose up -d`.
-Unsubscribe links in emails sent before the key change stop working.
+The backend reports a missing or published `ENCRYPTION_KEY` first. If the
+startup error names `UNSUBSCRIBE_SECRET_KEY`, keep your encryption key and
+follow [Replacing only the unsubscribe key](#replacing-only-the-unsubscribe-key).
 
 Your connected integrations are encrypted with `ENCRYPTION_KEY`, so the steps
 move them to the new key instead of losing them. Run everything from
@@ -424,6 +411,41 @@ state replaces their stored set: their other credentials are marked revoked.
 If the stack already ran on the new key, stop it and run step 4 now. Whatever
 nobody touched is recovered; a user who connected something in between gets
 their older credentials re-encrypted but still revoked, and reconnects those.
+
+#### Replacing only the unsubscribe key
+
+RabbitMQ reads `backend/.env`. A stack-wide `docker compose up -d` after an
+edit can recreate the broker and discard queued work, even when its password
+stays the same. Run the following from `autogpt_platform/`.
+
+1. Stop producers, drain the queues and verify they are empty with only
+   RabbitMQ running. Follow steps 1–3 of the
+   [service-password upgrade](#upgrading-service-passwords-are-generated-per-install).
+
+   If the drain stalls because workers stopped on the unsubscribe-key error,
+   leave the existing RabbitMQ, database and Redis containers running. In
+   `backend/.env`, set only `UNSUBSCRIBE_SECRET_KEY` to a new random value
+   (add the line if it is missing). You can generate one with
+   `python3 -c "import secrets; print(secrets.token_urlsafe(36))"`
+   (`py -3` on Windows). Restart the database manager and queue consumers
+   with that key. Omit any services your version does not have.
+
+   ```bash
+   docker compose up -d --no-deps database_manager
+   docker compose up -d --no-deps executor copilot_executor notification_server
+   ```
+
+   These commands leave the broker and producers alone. Resume the queue
+   checks in step 2 of the linked procedure and finish its step 3.
+
+2. After the final queue check, keep the new unsubscribe key if you set it
+   during the drain. Otherwise, add or clear the `UNSUBSCRIBE_SECRET_KEY=`
+   line in `backend/.env` so `make init-env` can fill it. Run `make init-env`,
+   then `docker compose up -d`. On Windows without `make`,
+   `installer\setup-autogpt.bat` handles both. Check which settings the
+   generator reports. If it replaced a published service password, update backup
+   jobs and other external clients that use it before resuming them.
+   Unsubscribe links in emails sent before the key change stop working.
 
 ### Upgrading: service passwords are generated per install
 
