@@ -1933,6 +1933,11 @@ class Looks:
         # The picture the driver takes, once the check has given one.
         self.picture: bytes | None = None
         self.say()
+        # macOS shows its question for the first two, and the look that
+        # asked comes back saying that nothing is allowed yet. (For the
+        # folders and for scripts the check says what a person answered.)
+        self.answer("ask-control", accessibility=False)
+        self.answer("ask-see", screen_recording=False)
 
     def say(self, picture: bytes | None = None, **allows: Any) -> None:
         """macOS allows `allows` from here on, besides what it did. A

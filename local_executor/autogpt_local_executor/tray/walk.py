@@ -436,11 +436,6 @@ class Walk:
             self._in_a_thread(lambda: self._open(need))
         elif row.button == step.ASK_NOW and need not in self._asking:
             self._asking.add(need)
-            if need in (Need.CONTROL, Need.SEE):
-                # macOS shows its question for these once, and the switch
-                # is in System Settings from then on: asked is asked,
-                # whatever the answer.
-                self._keep(replace(self.kept, asked=self.kept.asked | {need}))
             self._in_a_thread(lambda: self._ask(need))
 
     def _open(self, need: Need) -> None:
@@ -452,7 +447,15 @@ class Walk:
 
         def came() -> None:
             self._asking.discard(need)
-            if need in (Need.CONTROL, Need.SEE) or looked is None:
+            if looked is None:
+                # macOS was not asked: the row offers it again. Its switch
+                # is in System Settings only once macOS was asked.
+                return
+            if need in (Need.CONTROL, Need.SEE):
+                # macOS shows its question for these once, and the switch
+                # is in System Settings from then on: asked is asked,
+                # whatever the answer.
+                self._keep(replace(self.kept, asked=self.kept.asked | {need}))
                 return
             answer = looked.folders if need is Need.FOLDERS else looked.scripts
             if answer is None:

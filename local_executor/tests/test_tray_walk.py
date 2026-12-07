@@ -381,6 +381,29 @@ def test_a_look_that_cant_be_made_is_tried_again_less_and_less_often(tmp_path: P
 
 
 @pytest.mark.parametrize("need", list(Need))
+def test_an_ask_that_could_not_be_made_leaves_the_row_to_ask_again(
+    tmp_path: Path, need: Need
+) -> None:
+    """macOS lists the app under a switch only once it was asked. A row
+    that sent a person to System Settings after an ask that never reached
+    macOS would send them to a page with no AutoGPT on it."""
+    a = _A(tmp_path)
+    a.tick()
+
+    a.macos.can_look = False
+    a.walk.pressed(need.value)
+    a.macos.can_look = True
+    a.tick()
+
+    assert a.rows()[need].button == step.ASK_NOW
+    assert a.kept()["asked"] == []
+    a.walk.pressed(need.value)
+    a.walk.tick(connected())
+    assert a.macos.made(walk._ASKS[need]) == 2
+    assert a.kept()["asked"] == [need.value]
+
+
+@pytest.mark.parametrize("need", list(Need))
 def test_ask_now_pressed_twice_has_macos_asked_once(tmp_path: Path, need: Need) -> None:
     """A second press before the first has shown anything is the same
     press: macOS is not asked twice for one thing."""

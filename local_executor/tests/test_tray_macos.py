@@ -3648,6 +3648,13 @@ def test_the_checks_stand_in_answers_a_look_as_the_app_reads_one(
         took_a_picture=True,
         picture=picture,
     )
+    # macOS's question for the first two: asked, and not allowed yet.
+    assert macos_grants.read_answer(look("ask-control").stdout) == macos_grants.Looked(
+        accessibility=False
+    )
+    assert macos_grants.read_answer(look("ask-see").stdout) == macos_grants.Looked(
+        screen_recording=False
+    )
     # A look the check has no answer for could not be made.
     assert look("ask-folders").returncode == 1
     looks.answer("ask-folders", folders=False)
