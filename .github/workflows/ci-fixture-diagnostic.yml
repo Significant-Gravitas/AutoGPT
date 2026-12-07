@@ -1,0 +1,510 @@
+name: Backend fixture capture diagnostic
+on:
+  push:
+    branches: [ntindle/secrt-3988-scan-and-fixture-diagnostic-20261207]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+    working-directory: autogpt_platform/backend
+jobs:
+  test:
+    name: test (${{ matrix.python-version }}, ${{ matrix.test-shard }}, part ${{ matrix.partition }}, repeat ${{ matrix.repetition }})
+    permissions:
+      contents: read
+      actions: read
+    # Each Python leg splits the eight fixture groups into 47 whole-file
+    # partitions on standard runners. The cap is a hang guard, not a
+    # performance budget: on merge_group a cancelled job reads as a failed
+    # check and ejects the PR from the queue, so keep it well above p99.
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+        test-shard: [copilot]
+        partition: [7]
+        repetition: [1, 2]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Warn before the time limit
+        id: time-limit-warning
+        background: true
+        continue-on-error: true
+        working-directory: /tmp
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK_RUN_ID: ${{ job.check_run_id }}
+          # Seven minutes under the job's timeout-minutes, so a shard that
+          # creeps towards it is split before a merge queue run is cancelled.
+          WARN_AFTER_MINUTES: 28
+        run: |
+          # From the job's own start, as its timeout counts: the service
+          # containers come up before this step, sometimes minutes before.
+          # Bounded: the loop below, which ends at the stop file, waits on it.
+          started=$(timeout 20 gh api "repos/${GITHUB_REPOSITORY}/actions/jobs/${CHECK_RUN_ID}" --jq .started_at) || started=
+          if [[ -z "$started" ]] || ! start=$(date -d "$started" +%s 2>/dev/null); then
+            echo "Could not read the job's start time; counting from this step."
+            start=$(date +%s)
+          fi
+          deadline=$((start + WARN_AFTER_MINUTES * 60))
+          echo "Warns at $(date -u -d "@${deadline}" +%T) UTC unless the job is done by then."
+          while (( $(date +%s) < deadline )); do
+            if [[ -f "$RUNNER_TEMP/backend-test-job-done" ]]; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::warning title=Backend test shard near its time limit::This job has run ${WARN_AFTER_MINUTES} minutes and is cancelled at 35, which drops a PR from the merge queue. Split the shard or speed up its slowest tests (the junit report lists their times)."
+
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          # Poetry reads the event's exact base commit below. The test runner
+          # does not need the history of every branch and tag.
+          fetch-depth: 1
+          filter: blob:none
+          submodules: true
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/platform/.gitbook/assets/*.png
+            !/docs/platform/.gitbook/assets/*.gif
+
+      - name: Verify application source and test fixtures are present
+        working-directory: .
+        run: python3 .github/scripts/validate_ci_checkout.py
+
+      - name: Configure test shard
+        shell: bash
+        env:
+          MATRIX_TEST_SHARD: ${{ matrix.test-shard }}
+          MATRIX_TEST_PARTITION: ${{ matrix.partition }}
+        run: |
+          # The trial tests' safety guard only accepts localhost:5432/postgres
+          # under GITHUB_ACTIONS, and the per-shard names are cosmetic anyway —
+          # each shard already has its own runner and its own Postgres container.
+          case "$MATRIX_TEST_SHARD" in
+            data)
+              database_name="postgres"
+              ;;
+            copilot|memory-experts|sdk-billing|billing-threads|util-executor|api|remainder)
+              database_name="ci_${MATRIX_TEST_SHARD//-/_}"
+              ;;
+            *)
+              echo "Unknown backend test shard: $MATRIX_TEST_SHARD" >&2
+              exit 1
+              ;;
+          esac
+
+          {
+            echo "TEST_SHARD=${MATRIX_TEST_SHARD}-${MATRIX_TEST_PARTITION}"
+            echo "DATABASE_NAME=${database_name}"
+            echo "RABBITMQ_VHOST=ci-${MATRIX_TEST_SHARD}"
+            echo "REDIS_PORT=17000"
+          } >> "$GITHUB_ENV"
+
+      - name: Start isolated stateful services
+        id: stateful-services
+        working-directory: autogpt_platform
+        background: true
+        env:
+          CLAMAV_CONTAINER: clamav-ci
+          RABBITMQ_CONTAINER: rabbitmq-ci
+        run: |
+          start_rabbitmq() {
+            bash "$GITHUB_WORKSPACE/.github/scripts/docker-pull-with-retry.sh" rabbitmq:4.1.4
+            docker run --pull=never -d \
+              --name rabbitmq-ci \
+              -p 5672:5672 \
+              -e "RABBITMQ_DEFAULT_USER=$RABBITMQ_DEFAULT_USER" \
+              -e "RABBITMQ_DEFAULT_PASS=$RABBITMQ_DEFAULT_PASS" \
+              --health-cmd 'test -f /var/lib/rabbitmq/.erlang.cookie && rabbitmq-diagnostics -q check_running' \
+              --health-interval 30s \
+              --health-timeout 10s \
+              --health-retries 5 \
+              --health-start-period 60s \
+              rabbitmq:4.1.4
+          }
+          start_rabbitmq &
+          rabbitmq_pid=$!
+
+          start_clamav() {
+            bash "$GITHUB_WORKSPACE/.github/scripts/docker-pull-with-retry.sh" clamav/clamav-debian:1.5.4
+            docker run --pull=never -d \
+              --name clamav-ci \
+              -p 3310:3310 \
+              -e CLAMAV_NO_FRESHCLAMD=false \
+              -e CLAMD_CONF_StreamMaxLength=256M \
+              -e CLAMD_CONF_MaxFileSize=256M \
+              -e CLAMD_CONF_MaxScanSize=1024M \
+              -e CLAMD_CONF_PCREMaxFileSize=256M \
+              -e CLAMD_CONF_AlertExceedsMax=yes \
+              -e CLAMD_CONF_MaxScanTime=300000 \
+              -e CLAMD_CONF_MaxThreads=4 \
+              -e CLAMD_CONF_ReadTimeout=300 \
+              --health-cmd 'clamdscan --version || exit 1' \
+              --health-interval 30s \
+              --health-timeout 10s \
+              --health-retries 5 \
+              --health-start-period 180s \
+              clamav/clamav-debian:1.5.4
+          }
+          start_clamav &
+          clamav_pid=$!
+
+          start_falkordb() {
+            bash "$GITHUB_WORKSPACE/.github/scripts/docker-pull-with-retry.sh" falkordb/falkordb:v4.12.5
+            docker run --pull=never -d \
+              --name falkordb-ci \
+              -p 6380:6379 \
+              -e "REDIS_ARGS=--requirepass $GRAPHITI_FALKORDB_PASSWORD" \
+              -e "REDISCLI_AUTH=$GRAPHITI_FALKORDB_PASSWORD" \
+              --health-cmd 'redis-cli ping || exit 1' \
+              --health-interval 10s \
+              --health-timeout 5s \
+              --health-retries 10 \
+              --health-start-period 10s \
+              falkordb/falkordb:v4.12.5
+          }
+          start_falkordb &
+          falkordb_pid=$!
+
+          redis_image=redis:7
+          bash "$GITHUB_WORKSPACE/.github/scripts/docker-pull-with-retry.sh" "$redis_image" &
+          redis_pull_pid=$!
+
+          postgres_image=pgvector/pgvector:pg15
+          bash "$GITHUB_WORKSPACE/.github/scripts/docker-pull-with-retry.sh" "$postgres_image"
+          docker run --pull=never -d --name postgres-test \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD=postgres \
+            -e POSTGRES_DB=postgres \
+            -p 5432:5432 \
+            -v "$(pwd)/db/init/00-init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro" \
+            "$postgres_image"
+
+          postgres_ready=false
+          for _ in $(seq 1 30); do
+            if docker exec postgres-test pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then
+              postgres_ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$postgres_ready" != "true" ]]; then
+            echo "Postgres failed to start" >&2
+            docker logs postgres-test >&2
+            exit 1
+          fi
+
+          # The container's entrypoint already created and initialised `postgres`.
+          if [[ "$DATABASE_NAME" != "postgres" ]]; then
+            docker exec postgres-test createdb -h 127.0.0.1 -U postgres "$DATABASE_NAME"
+            docker exec postgres-test psql -h 127.0.0.1 -U postgres \
+              -v ON_ERROR_STOP=1 -d "$DATABASE_NAME" \
+              -f /docker-entrypoint-initdb.d/00-init.sql
+          fi
+
+          for service in rabbitmq clamav falkordb; do
+            pid_name="${service}_pid"
+            wait "${!pid_name}"
+            ready=false
+            for _ in $(seq 1 180); do
+              state=$(docker inspect --format '{{.State.Status}}:{{.State.Health.Status}}' "${service}-ci")
+              case "$state" in
+                running:healthy) ready=true; break ;;
+                running:starting) sleep 2 ;;
+                *) echo "${service} failed health validation: ${state}" >&2; exit 1 ;;
+              esac
+            done
+            if [[ "$ready" != "true" ]]; then
+              echo "${service} did not become healthy" >&2
+              exit 1
+            fi
+          done
+
+          if [[ -z "$RABBITMQ_CONTAINER" ]]; then
+            echo "RabbitMQ service container was not found" >&2
+            exit 1
+          fi
+          docker exec "$RABBITMQ_CONTAINER" rabbitmqctl add_vhost "$RABBITMQ_VHOST"
+          docker exec "$RABBITMQ_CONTAINER" rabbitmqctl set_permissions \
+            -p "$RABBITMQ_VHOST" "$RABBITMQ_DEFAULT_USER" ".*" ".*" ".*"
+
+          start_redis_cluster() {
+            local name="$1"
+            local base_port="$2"
+            local network="redis-cluster-ci-${name}"
+            docker network create "$network"
+
+            for offset in 0 1 2; do
+              local port=$((base_port + offset))
+              local bus=$((base_port + 10000 + offset))
+              local container="redis-${name}-${offset}"
+              docker run --pull=never -d --name "$container" --network "$network" \
+                --network-alias "$container" \
+                -p "$port:$port" \
+                "$redis_image" \
+                redis-server --port "$port" \
+                  --cluster-enabled yes \
+                  --cluster-config-file nodes.conf \
+                  --cluster-node-timeout 5000 \
+                  --cluster-require-full-coverage no \
+                  --cluster-announce-hostname "$container" \
+                  --cluster-announce-port "$port" \
+                  --cluster-announce-bus-port "$bus" \
+                  --cluster-preferred-endpoint-type hostname
+            done
+
+            for offset in 0 1 2; do
+              local port=$((base_port + offset))
+              local container="redis-${name}-${offset}"
+              local ready=false
+              for _ in $(seq 1 30); do
+                if docker exec "$container" redis-cli -p "$port" ping 2>/dev/null | grep -q '^PONG$'; then
+                  ready=true
+                  break
+                fi
+                sleep 1
+              done
+              if [[ "$ready" != "true" ]]; then
+                echo "$container failed to accept commands" >&2
+                docker logs "$container" >&2
+                return 1
+              fi
+            done
+
+            docker run --pull=never --rm --network "$network" "$redis_image" \
+              redis-cli --cluster create \
+                "redis-${name}-0:${base_port}" \
+                "redis-${name}-1:$((base_port + 1))" \
+                "redis-${name}-2:$((base_port + 2))" \
+                --cluster-replicas 0 --cluster-yes
+
+            for _ in $(seq 1 30); do
+              local info
+              if info=$(docker exec "redis-${name}-0" redis-cli -p "$base_port" cluster info); then
+                local state
+                state=$(printf '%s\n' "$info" | awk -F: '/^cluster_state:/ {print $2}' | tr -d '[:cntrl:]')
+                if [[ "$state" == "ok" ]]; then
+                  echo "Redis cluster ${name} ready on ${base_port}-$((base_port + 2))"
+                  return 0
+                fi
+              fi
+              sleep 1
+            done
+
+            echo "Redis cluster ${name} failed to converge" >&2
+            docker exec "redis-${name}-0" redis-cli -p "$base_port" cluster info >&2
+            return 1
+          }
+
+          wait "$redis_pull_pid"
+          start_redis_cluster "$TEST_SHARD" "$REDIS_PORT"
+
+          if [[ -z "$CLAMAV_CONTAINER" ]]; then
+            echo "ClamAV service container was not found" >&2
+            exit 1
+          fi
+          clamav_ready=false
+          for _ in $(seq 1 60); do
+            if nc -z localhost 3310; then
+              clamav_ready=true
+              break
+            fi
+            sleep 5
+          done
+          if [[ "$clamav_ready" != "true" ]]; then
+            echo "ClamAV failed to start" >&2
+            docker logs "$CLAMAV_CONTAINER" >&2
+            exit 1
+          fi
+          if ! timeout 10 bash -c 'echo "PING" | nc localhost 3310'; then
+            echo "ClamAV is not responding to PING" >&2
+            docker logs "$CLAMAV_CONTAINER" >&2
+            exit 1
+          fi
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Select Poetry version
+        id: poetry-version
+        run: |
+          # Extract Poetry version from backend/poetry.lock
+          HEAD_POETRY_VERSION=$(python ../../.github/workflows/scripts/get_package_version_from_lockfile.py poetry)
+          echo "Found Poetry version ${HEAD_POETRY_VERSION} in backend/poetry.lock"
+
+          if [ -n "$BASE_REF" ]; then
+            if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "Missing or invalid base commit for ${BASE_REF}" >&2
+              exit 1
+            fi
+            git fetch --no-tags --no-recurse-submodules --depth=1 --filter=blob:none origin "$BASE_SHA"
+            if ! BASE_LOCK=$(git show "${BASE_SHA}:autogpt_platform/backend/poetry.lock"); then
+              echo "Could not read poetry.lock from ${BASE_REF}" >&2
+              exit 1
+            fi
+            BASE_POETRY_VERSION=$(printf '%s\n' "$BASE_LOCK" | python ../../.github/workflows/scripts/get_package_version_from_lockfile.py poetry -)
+            echo "Found Poetry version ${BASE_POETRY_VERSION} in backend/poetry.lock on ${BASE_REF}"
+            POETRY_VERSION=$(printf '%s\n' "$HEAD_POETRY_VERSION" "$BASE_POETRY_VERSION" | sort -V | tail -n1)
+          else
+            POETRY_VERSION=$HEAD_POETRY_VERSION
+          fi
+          echo "Using Poetry version ${POETRY_VERSION}"
+
+          echo "version=$POETRY_VERSION" >> "$GITHUB_OUTPUT"
+        env:
+          BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+
+      - name: Set up pinned uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        with:
+          version: "0.13.6"
+          enable-cache: false
+
+      - name: Install Python dependencies from the Poetry lock
+        timeout-minutes: 10
+        run: bash ../../.github/scripts/install_backend_ci.sh
+        env:
+          POETRY_VERSION: ${{ steps.poetry-version.outputs.version }}
+          UV_CACHE_DIR: ${{ runner.temp }}/backend-uv-cache
+          UV_TOOL_DIR: ${{ runner.temp }}/backend-uv-tools
+          UV_TOOL_BIN_DIR: ${{ runner.temp }}/backend-uv-bin
+
+      - name: Generate Prisma Client
+        uses: $/.github/actions/generate-prisma-client
+
+      - name: Wait for isolated stateful services
+        wait: stateful-services
+
+      - name: Migrate shard database
+        run: |
+          export DATABASE_URL="postgresql://postgres:postgres@localhost:5432/${DATABASE_NAME}"
+          export DIRECT_URL="$DATABASE_URL"
+          poetry run prisma migrate deploy
+
+      - name: Generate ephemeral secrets
+        # A fixed value here would be a published value. These live only for
+        # the duration of this job.
+        run: |
+          echo "ENCRYPTION_KEY=$(openssl rand -base64 32 | tr '+/' '-_')" >> "$GITHUB_ENV"
+          echo "UNSUBSCRIBE_SECRET_KEY=$(openssl rand -base64 32 | tr '+/' '-_')" >> "$GITHUB_ENV"
+          echo "INTERNAL_API_KEY=$(openssl rand -base64 32 | tr '+/' '-_')" >> "$GITHUB_ENV"
+
+      - name: Enable coroutine diagnostics without changing pytest capture
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          path = Path('../../.github/scripts/backend_pytest.py')
+          source = path.read_text()
+          path.write_text('import ci_fixture_probe\nci_fixture_probe.start()\n' + source)
+          PY
+
+      - name: Test shard
+        timeout-minutes: 10
+        shell: bash
+        env:
+          COVERAGE_FILE: .coverage-${{ matrix.test-shard }}-${{ matrix.partition }}
+          PYTHONUNBUFFERED: "1"
+          BACKEND_TEST_METRICS: shard-metrics-${{ matrix.test-shard }}-${{ matrix.partition }}.json
+          LOG_LEVEL: ${{ runner.debug && 'DEBUG' || 'INFO' }}
+          EXECUTION_MANAGER_PORT: "18002"
+          DATABASE_API_PORT: "18005"
+          AGENT_API_PORT: "18006"
+          EXECUTION_SCHEDULER_PORT: "18003"
+          NOTIFICATION_SERVICE_PORT: "18007"
+          REDIS_HOST: localhost
+          GRAPHITI_FALKORDB_HOST: 127.0.0.1
+          TRIAL_TEST_DATABASE: "1"
+          TEST_LAYOUT: ${{ inputs.test_layout || 'paths' }}
+          # A run an executor turns away comes back after this long; the
+          # 30 s default made the admin requeue tests wait it out.
+          GRAPH_RUN_REQUEUE_DELAY_SECONDS: "1"
+        run: |
+          export DATABASE_URL="postgresql://postgres:postgres@localhost:5432/${DATABASE_NAME}"
+          export DIRECT_URL="$DATABASE_URL"
+          pytest_args=(
+            -p no:cacheprovider
+            --durations=30
+            --cov=backend
+            --cov-branch
+            --cov-report=
+            --junitxml="junit-${TEST_SHARD}.xml"
+          )
+          if [[ "${{ runner.debug }}" == "1" ]]; then
+            pytest_args+=(-s -vv -o log_cli=true -o log_cli_level=DEBUG)
+          else
+            pytest_args+=(-v)
+          fi
+
+          unit="ci-backend-${TEST_SHARD}.scope"
+          preserve_env=$(python -c 'import os; print(",".join(os.environ))')
+          set +e
+          sudo --preserve-env="$preserve_env" systemd-run --scope --expand-environment=no --unit="$unit" \
+            -p RuntimeMaxSec=8min -p TimeoutStopSec=15s -p KillMode=control-group \
+            /usr/bin/setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups \
+            /usr/bin/env PATH="$PATH" HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" /usr/bin/time -v \
+            python ../../.github/scripts/backend_test_shard.py --layout "$TEST_LAYOUT" --partition "${{ matrix.partition }}" "${{ matrix.test-shard }}" -- "${pytest_args[@]}"
+          status=$?
+          if [[ "$(sudo systemctl show "$unit" --property=LoadState --value)" == loaded ]]; then
+            if ! sudo systemctl stop "$unit"; then
+              [[ "$(sudo systemctl show "$unit" --property=LoadState --value)" == not-found ]] || status=1
+            fi
+          fi
+          sudo systemctl show "$unit" --property=Result,MemoryPeak,CPUUsageNSec,TasksCurrent || true
+          exit "$status"
+
+      - name: Finalize branch coverage data
+        if: ${{ always() }}
+        run: >-
+          poetry run python ../../.github/scripts/report_backend_coverage.py
+          --data-file ".coverage-${TEST_SHARD}"
+          --combine-only
+
+      - name: Validate test reports
+        if: ${{ always() }}
+        run: >-
+          python ../../.github/scripts/validate_junit.py --synthesize-invalid
+          --allow-skips-from ../../.github/scripts/backend-allowed-skips.json
+          --python-version "${{ matrix.python-version }}"
+          "junit-${TEST_SHARD}.xml"
+
+      - name: Upload test and coverage reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fixture-repeat-${{ matrix.repetition }}-py${{ matrix.python-version }}
+          path: |
+            autogpt_platform/backend/junit-${{ matrix.test-shard }}-${{ matrix.partition }}.xml
+            autogpt_platform/backend/shard-metrics-${{ matrix.test-shard }}-${{ matrix.partition }}.json
+            autogpt_platform/backend/.coverage-${{ matrix.test-shard }}-${{ matrix.partition }}
+          include-hidden-files: true
+          if-no-files-found: error
+
+      # The warning step checks for this file every 5 s and ends, so the job,
+      # which waits for its background steps, doesn't wait out the 28 minutes.
+      - name: Stop the time-limit warning
+        if: ${{ always() }}
+        # /tmp, like the warning step: the default folder doesn't exist when checkout failed.
+        working-directory: /tmp
+        run: touch "$RUNNER_TEMP/backend-test-job-done"
+
+    env:
+      CI: true
+      PLAIN_OUTPUT: True
+      RUN_ENV: local
+      PORT: 8080
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      # The tests and background services share these run-scoped credentials.
+      RABBITMQ_DEFAULT_USER: "rabbitmq_user_default"
+      RABBITMQ_DEFAULT_PASS: "ci-${{ github.run_id }}-${{ github.run_attempt }}"
+      GRAPHITI_FALKORDB_PASSWORD: "ci-${{ github.run_id }}-${{ github.run_attempt }}"
