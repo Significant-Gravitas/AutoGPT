@@ -21,6 +21,8 @@ on:
       - "autogpt_platform/autogpt_libs/**"
       - "autogpt_platform/catalog/**"
       - "autogpt_platform/frontend/public/integrations/**"
+      # blocks/test/test_docs_minimal_block.py runs the block on this page.
+      - "docs/platform/new_blocks.md"
   pull_request:
     branches: [master, dev, release-*]
     paths:
@@ -41,6 +43,8 @@ on:
       - "autogpt_platform/autogpt_libs/**"
       - "autogpt_platform/catalog/**"
       - "autogpt_platform/frontend/public/integrations/**"
+      # blocks/test/test_docs_minimal_block.py runs the block on this page.
+      - "docs/platform/new_blocks.md"
   merge_group:
   # On-demand run of the full backend test + coverage suite for any branch.
   # Useful when a branch's changes don't match the paths filter above (so the
