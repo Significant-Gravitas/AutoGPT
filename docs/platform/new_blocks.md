@@ -124,7 +124,7 @@ A block can take more than one credentials input. Name each one `credentials` or
 
 ### Inputs with several shapes
 
-For an input that takes one of several shapes, use a union of Pydantic models with `SchemaField(discriminator="<field>")`, where each model has a `Literal` field naming its shape. Add `| None` to make the input optional. The `timing` input in [`google/calendar.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/blocks/google/calendar.py) is an example.
+For an input that takes one of several shapes, use a union of Pydantic models with `SchemaField(discriminator="<field>")`, where each model has a `Literal` field naming its shape. Like any input, it's required unless it has a default. The `timing` input in [`google/calendar.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/blocks/google/calendar.py) is an example, and its `default_factory` starts it as one of its shapes.
 
 ## Test your block
 
