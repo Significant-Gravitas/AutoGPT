@@ -48,7 +48,7 @@ export const UGCAgentBlock: UGCAgentBlockComponent = ({
       {...rest}
     >
       {showImage && image_url && (
-        <div className="relative h-[3.125rem] w-[5.625rem] overflow-hidden rounded-md bg-surface">
+        <div className="relative h-[3.125rem] w-[5.625rem] shrink-0 overflow-hidden rounded-md bg-surface">
           <Image
             src={image_url}
             unoptimized={isLocalStoreMediaUrl(image_url)}
@@ -60,7 +60,7 @@ export const UGCAgentBlock: UGCAgentBlockComponent = ({
           />
         </div>
       )}
-      <div className="flex flex-1 flex-col items-start gap-0.5">
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
         {title && (
           <Text
             variant="body"
@@ -121,7 +121,7 @@ export const UGCAgentBlock: UGCAgentBlockComponent = ({
       </div>
       <div
         className={cn(
-          "flex h-7 w-7 items-center justify-center rounded-lg bg-fill-bold group-disabled:bg-fill-subtle",
+          "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-fill-bold group-disabled:bg-fill-subtle",
         )}
       >
         {isLoading ? (

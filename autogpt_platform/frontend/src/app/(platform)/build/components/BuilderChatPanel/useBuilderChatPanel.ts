@@ -22,7 +22,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { convertChatSessionMessagesToUiMessages } from "@/app/(platform)/copilot/helpers/convertChatSessionToUiMessages";
 import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
 import { useGetV2GetSession } from "@/app/api/__generated__/endpoints/chat/chat";
-import { isKey } from "@/lib/keyboard";
 import { retryUnlessClientError } from "../../helpers/graphLoadError";
 import { getDeploymentModelStatus, isNoModelError } from "./helpers";
 import { useBuilderChatSend } from "./useBuilderChatSend";
@@ -470,33 +469,15 @@ export function useBuilderChatPanel({
     }
   }, [messages, flowID, refetchGraph, queryClient, setQueryStates]);
 
-  // Escape-to-close when the panel is focused.  Skip inside editable
-  // elements so Escape does not discard an in-progress draft.
-  useEffect(() => {
-    if (!isOpen) return;
-    function onKeyDown(e: globalThis.KeyboardEvent) {
-      if (!isKey(e, "Escape")) return;
-      if (
-        panelRef &&
-        panelRef.current &&
-        !panelRef.current.contains(e.target as Node)
-      )
-        return;
-      const target = e.target as HTMLElement;
-      if (
-        target.tagName === "TEXTAREA" ||
-        target.tagName === "INPUT" ||
-        target.isContentEditable
-      )
-        return;
-      setIsOpen(false);
-    }
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, panelRef]);
-
   function handleToggle() {
     setIsOpen((o) => !o);
+    setSessionRefusedNoModel(false);
+  }
+
+  // Escape and the dock (making room for the block menu) close the panel;
+  // unlike a toggle, calling it twice cannot reopen it.
+  function handleClose() {
+    setIsOpen(false);
     setSessionRefusedNoModel(false);
   }
 
@@ -566,6 +547,7 @@ export function useBuilderChatPanel({
   return {
     isOpen,
     handleToggle,
+    handleClose,
     panelRef,
     sessionId,
     flowID: flowID ?? null,

@@ -12,8 +12,10 @@ import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
 import { useAutopilotPage } from "../../../../../team/autopilot/useAutopilotPage";
 import { AUTOPILOT_BLURB, AUTOPILOT_ROLE } from "../../../../../team/helpers";
 import type { ContextPanelExpert } from "../../../../store";
+import { ExpertNeedsYouSection } from "../../../../../team/[expertId]/components/ExpertNeedsYouSection/ExpertNeedsYouSection";
 import { IntegrationsTab } from "../../../ContextPanel/components/IntegrationsTab/IntegrationsTab";
-import { ProfileView } from "./ProfileView";
+import { ProfileNavigator } from "./ProfileNavigator";
+import { useOttoListErrors } from "./useOttoListErrors";
 import { useProfileFace } from "./useProfileFace";
 
 interface Props {
@@ -23,9 +25,9 @@ interface Props {
 
 const AVATAR_SIZE = 80;
 
-/** Who the chat is with, at a glance: what they are for, their schedules,
- *  the workflows they run and their skills. Each list is a short digest that
- *  leads to the full one. */
+/** Who the chat is with, at a glance: what they are for, what is waiting on
+ *  you, and their schedules, workflows, skills and runs, each opening in the
+ *  panel down to a single run. */
 export function ProfileFace({ expert }: Props) {
   if (expert) return <ExpertProfile chatExpert={expert} />;
   return <OttoProfile />;
@@ -42,9 +44,8 @@ function ProfileSkeleton() {
 }
 
 function ExpertProfile({ chatExpert }: { chatExpert: ContextPanelExpert }) {
-  const { expert, schedules, isLoading, isError } = useProfileFace(
-    chatExpert.id,
-  );
+  const { expert, schedules, skills, runs, listErrors, isLoading, isError } =
+    useProfileFace(chatExpert.id);
 
   if (isLoading) return <ProfileSkeleton />;
   if (isError || !expert) {
@@ -56,38 +57,38 @@ function ExpertProfile({ chatExpert }: { chatExpert: ContextPanelExpert }) {
   }
 
   return (
-    <ProfileView
-      name={expert.name}
-      title={expert.job_title || getExpertRoleLabel(expert.role)}
-      avatar={
-        <ExpertAvatar
-          name={expert.name}
-          avatarUrl={expert.avatar_url}
-          size={AVATAR_SIZE}
-        />
-      }
-      // The expert's colour, as on its chat bubbles.
-      accentHex={getExpertTopicHex({
-        avatarUrl: expert.avatar_url,
-        categories: expert.categories,
-        role: expert.role,
-      })}
-      about={expert.tagline || expert.bio}
-      profileHref={`/team/${expert.id}`}
-      schedules={schedules}
-      workflows={expert.workflows}
-      skills={expert.skills}
-      soul={{
-        identity: expert.identity,
-        voice: expert.voice_preferences,
-        boundaries: expert.boundaries,
+    <ProfileNavigator
+      key={expert.id}
+      profile={{
+        name: expert.name,
+        title: expert.job_title || getExpertRoleLabel(expert.role),
+        avatar: (
+          <ExpertAvatar
+            name={expert.name}
+            avatarUrl={expert.avatar_url}
+            size={AVATAR_SIZE}
+          />
+        ),
+        // The expert's colour, as on its chat bubbles.
+        accentHex: getExpertTopicHex({
+          avatarUrl: expert.avatar_url,
+          categories: expert.categories,
+          role: expert.role,
+        }),
+        about: expert.tagline || expert.bio,
+        expertId: expert.id,
+        schedules,
+        workflows: expert.workflows,
+        skills,
+        runs,
+        listErrors,
       }}
-      expertId={expert.id}
+      needsYou={<ExpertNeedsYouSection expert={expert} />}
     >
-      {/* The expert's connected services, once it has any, with the same
-          add and remove actions as the Tools tab. */}
-      <IntegrationsTab hideWhenEmpty />
-    </ProfileView>
+      {/* What the expert can reach: its connected services, with the way
+          to add the first one. */}
+      <IntegrationsTab />
+    </ProfileNavigator>
   );
 }
 
@@ -95,20 +96,27 @@ function ExpertProfile({ chatExpert }: { chatExpert: ContextPanelExpert }) {
  *  workflows and skills no hired expert has claimed, as on his own page. */
 function OttoProfile() {
   const { schedules, workflows, skills, isLoading } = useAutopilotPage();
+  const listErrors = useOttoListErrors();
 
   if (isLoading) return <ProfileSkeleton />;
 
   return (
-    <ProfileView
-      name="Otto"
-      title={AUTOPILOT_ROLE}
-      avatar={<AutopilotAvatar size={AVATAR_SIZE} />}
-      accentHex={AUTOPILOT_HEX}
-      about={AUTOPILOT_BLURB}
-      profileHref="/team/autopilot"
-      schedules={schedules}
-      workflows={workflows}
-      skills={skills.map((skill) => skill.name)}
+    <ProfileNavigator
+      key="otto"
+      profile={{
+        name: "Otto",
+        title: AUTOPILOT_ROLE,
+        avatar: <AutopilotAvatar size={AVATAR_SIZE} />,
+        accentHex: AUTOPILOT_HEX,
+        about: AUTOPILOT_BLURB,
+        expertId: null,
+        schedules,
+        workflows,
+        skills,
+        // Runs are read per expert; Otto's are each workflow's own.
+        runs: null,
+        listErrors,
+      }}
     />
   );
 }

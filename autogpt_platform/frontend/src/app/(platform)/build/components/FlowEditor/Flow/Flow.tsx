@@ -10,9 +10,11 @@ import { useShallow } from "zustand/react/shallow";
 import { useGraphStore } from "../../../stores/graphStore";
 import { useNodeStore } from "../../../stores/nodeStore";
 import { BuilderActions } from "../../BuilderActions/BuilderActions";
+import { useBuilderDockRow } from "../../BuilderDock/useBuilderDockRow";
 import { DraftRecoveryPopup } from "../../DraftRecoveryDialog/DraftRecoveryPopup";
 import { FloatingSafeModeToggle } from "../../FloatingSafeModeToogle";
 import NewControlPanel from "../../NewControlPanel/NewControlPanel";
+import { BlockMenuDock } from "../../NewControlPanel/NewBlockMenu/BlockMenuDock/BlockMenuDock";
 import { ReadOnlyBanner } from "../../ReadOnlyBanner/ReadOnlyBanner";
 import CustomEdge from "../edges/CustomEdge";
 import { useCustomEdge } from "../edges/useCustomEdge";
@@ -67,13 +69,21 @@ export const Flow = () => {
   // Copy/paste functionality
   useCopyPaste(isReadOnly);
 
+  const dockRowRef = useBuilderDockRow();
+
   const isGraphRunning = useGraphStore(
     useShallow((state) => state.isGraphRunning),
   );
 
   return (
-    <div className="flex h-full w-full">
-      <div className="relative flex-1">
+    // contain-size: the docked panels' content (a long block list or chat)
+    // must not stretch the page; the row takes the page's height, not theirs.
+    <div
+      ref={dockRowRef}
+      className="relative flex h-full w-full overflow-hidden contain-size"
+    >
+      {!isReadOnly && <BlockMenuDock />}
+      <div className="relative min-w-0 flex-1">
         <FlowCanvas
           onDragOver={onDragOver}
           onDrop={onDrop}
@@ -93,12 +103,15 @@ export const Flow = () => {
           )}
           <DraftRecoveryPopup isInitialLoadComplete={isInitialLoadComplete} />
         </FlowCanvas>
+        {/* In the canvas column, so it stays in the canvas's corner beside
+            the docked chat rather than over it. */}
+        {/* TODO: Need to update it in future - also do not send executionId as prop - rather use useQueryState inside the component */}
+        <FloatingReviewsPanel
+          executionId={flowExecutionID || undefined}
+          graphId={flowID || undefined}
+          className="absolute"
+        />
       </div>
-      {/* TODO: Need to update it in future - also do not send executionId as prop - rather use useQueryState inside the component */}
-      <FloatingReviewsPanel
-        executionId={flowExecutionID || undefined}
-        graphId={flowID || undefined}
-      />
       <ErrorBoundary context="BuilderChatPanel" fallback={null}>
         <BuilderChatPanel />
       </ErrorBoundary>

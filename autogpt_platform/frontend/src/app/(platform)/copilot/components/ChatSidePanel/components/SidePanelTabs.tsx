@@ -7,7 +7,6 @@ import {
   Clock01Icon,
   ComputerIcon,
   File02Icon,
-  PlugSocketIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { Button } from "@/components/atoms/Button/Button";
@@ -26,7 +25,8 @@ interface TabOption {
 
 interface Props {
   face: SidePanelFace;
-  showTools: boolean;
+  /** The tab an open file was opened from. */
+  previewTab: "files" | "activity";
   showComputer: boolean;
   onSelect: (value: TabValue) => void;
   onClose: () => void;
@@ -40,11 +40,6 @@ const ACTIVITY: TabOption = {
   label: "Activity",
   icon: Clock01Icon,
 };
-const TOOLS: TabOption = {
-  value: "integrations",
-  label: "Tools",
-  icon: PlugSocketIcon,
-};
 const COMPUTER: TabOption = {
   value: "computer",
   label: "Computer",
@@ -53,21 +48,16 @@ const COMPUTER: TabOption = {
 
 export function SidePanelTabs({
   face,
-  showTools,
+  previewTab,
   showComputer,
   onSelect,
   onClose,
   isFullscreen,
   onToggleFullscreen,
 }: Props) {
-  const options = [
-    ACTIVITY,
-    FILES,
-    ...(showTools ? [TOOLS] : []),
-    ...(showComputer ? [COMPUTER] : []),
-  ];
-  // A file opened from the list still belongs to the files tab.
-  const active = face === "preview" ? "files" : face;
+  const options = [FILES, ACTIVITY, ...(showComputer ? [COMPUTER] : [])];
+  // A file opened from a list still belongs to that list's tab.
+  const active = face === "preview" ? previewTab : face;
 
   return (
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border-base px-3">

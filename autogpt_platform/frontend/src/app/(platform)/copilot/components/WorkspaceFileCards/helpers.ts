@@ -17,6 +17,8 @@ export interface SessionRun {
   /** Null without a resolved name; the row looks up libraryAgentId when present. */
   name: string | null;
   libraryAgentId: string | null;
+  /** The run's workflow graph; with the execution id it opens the run. */
+  graphId: string | null;
   status: string | null;
   /** Only the waited (synchronous) envelope carries one — a fire-and-forget
    *  run answers before the executor has stamped a start time. */
@@ -34,6 +36,23 @@ export interface SessionSchedule {
   detail: string | null;
   cron: string | null;
   timezone: string | null;
+}
+
+/** The schedule's line about what it fires, unless it only says the title
+ *  again ("Runs Weekly report" under "Weekly report"). */
+export function getScheduleDetail(schedule: SessionSchedule): string | null {
+  const { detail, name } = schedule;
+  if (!detail) return null;
+  const normalised = detail.trim().toLowerCase();
+  const title = name.trim().toLowerCase();
+  if (normalised === title || normalised === `runs ${title}`) return null;
+  return detail;
+}
+
+/** A started run (not one still waiting for its id) that names its
+ *  workflow can be opened in the panel. */
+export function canOpenSessionRun(run: SessionRun) {
+  return run.href !== null && Boolean(run.graphId || run.libraryAgentId);
 }
 
 const RUN_TOOLS = new Set(["tool-run_agent", "tool-schedule_agent"]);
@@ -73,6 +92,7 @@ export function getSessionActivity(messages: UIMessage[]): {
           executionId: key,
           name: getAgentDisplayName((part as ToolUIPart).title),
           libraryAgentId: input ? str(input, "library_agent_id") : null,
+          graphId: null,
           status: "RUNNING",
           startedAt: null,
           href: null,
@@ -115,6 +135,7 @@ export function getSessionActivity(messages: UIMessage[]): {
               executionId,
               name,
               libraryAgentId: str(output, "library_agent_id"),
+              graphId,
               status,
               startedAt:
                 str(output, "started_at") ??
@@ -167,6 +188,41 @@ export function getSessionActivity(messages: UIMessage[]): {
     runs: [...runs.values()].reverse(),
     schedules: [...schedules.values()].reverse(),
   };
+}
+
+export interface SessionUsage {
+  /** Services a tool call in this chat reached, by provider slug. */
+  providers: string[];
+  /** Skills read in this chat, by name. */
+  skills: string[];
+}
+
+/**
+ * The services and skills this chat's work leaned on, mined from its tool
+ * calls like the runs and schedules above: a call names its provider in its
+ * input or its result, and a skill is used by reading it.
+ */
+export function getSessionUsage(messages: UIMessage[]): SessionUsage {
+  const providers = new Set<string>();
+  const skills = new Set<string>();
+
+  for (const message of messages) {
+    for (const part of message.parts) {
+      if (!part.type.startsWith("tool-")) continue;
+      const input = asObject((part as { input?: unknown }).input);
+      const output = asObject((part as { output?: unknown }).output);
+      for (const source of [input, output]) {
+        const provider = source ? str(source, "provider") : null;
+        if (provider) providers.add(provider.trim().toLowerCase());
+      }
+      if (part.type === "tool-read_skill") {
+        const name = input ? str(input, "name") : null;
+        if (name) skills.add(name);
+      }
+    }
+  }
+
+  return { providers: [...providers], skills: [...skills] };
 }
 
 export type FileKindFilterValue = "all" | "documents" | "media" | "other";

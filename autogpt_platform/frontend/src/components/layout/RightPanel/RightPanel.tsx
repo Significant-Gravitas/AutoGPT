@@ -25,6 +25,9 @@ interface Props {
   contentRef?: Ref<HTMLDivElement>;
   /** The content fills the screen, so it stops following the panel's width. */
   isFullscreen?: boolean;
+  /** The edge of the row the panel docks to; the resize handle sits on the
+   *  opposite edge and the open/close motion is mirrored. */
+  side?: "left" | "right";
   className?: string;
   children: ReactNode;
 }
@@ -44,6 +47,7 @@ export function RightPanel({
   as = "div",
   contentRef,
   isFullscreen = false,
+  side = "right",
   className,
   children,
   ...rest
@@ -56,6 +60,7 @@ export function RightPanel({
   });
   const Panel = as === "aside" ? motion.aside : motion.div;
   const isCard = variant === "card";
+  const isLeft = side === "left";
 
   function getContentWidth() {
     if (isFullscreen) return "100%";
@@ -76,7 +81,10 @@ export function RightPanel({
           transition={transition}
           className={cn(
             "relative h-full shrink-0 bg-shell",
-            !isCard && "border-l border-l-border-base",
+            !isCard &&
+              (isLeft
+                ? "border-r border-r-border-base"
+                : "border-l border-l-border-base"),
             className,
           )}
         >
@@ -89,8 +97,17 @@ export function RightPanel({
             minWidth={minWidth}
             maxWidth={maxWidth}
             reservedWidth={reservedWidth}
+            side={side}
           />
-          <div className={cn("h-full overflow-hidden", isCard && "p-2 pl-1")}>
+          {/* A left panel pins its content to the moving (right) edge, so
+              it slides in mirrored. */}
+          <div
+            className={cn(
+              "h-full overflow-hidden",
+              isLeft && "flex justify-end",
+              isCard && (isLeft ? "p-2 pr-1" : "p-2 pl-1"),
+            )}
+          >
             {/* Fixed inner width: the content keeps its final layout while
                 the shell widens, so nothing reflows mid-animation. The inner
                 is wider than the shell for the whole tween, and the clip

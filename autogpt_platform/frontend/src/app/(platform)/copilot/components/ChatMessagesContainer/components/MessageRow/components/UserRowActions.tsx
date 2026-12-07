@@ -35,7 +35,7 @@ export function UserRowActions({
       )}
       {showCopy && (
         // A device that cannot hover keeps the actions in the flow instead.
-        <div className="absolute -top-6 right-2 z-raised flex items-center gap-px rounded-lg border border-border-base bg-surface p-px opacity-0 shadow-md transition-opacity duration-fast ease-out group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:self-end [@media(hover:none)]:border-transparent [@media(hover:none)]:bg-transparent [@media(hover:none)]:opacity-100 [@media(hover:none)]:shadow-none">
+        <div className="absolute -top-9 right-2 z-raised flex items-center gap-px rounded-lg border border-border-base bg-surface p-px opacity-0 shadow-md transition-opacity duration-fast ease-out group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:self-end [@media(hover:none)]:border-transparent [@media(hover:none)]:bg-transparent [@media(hover:none)]:opacity-100 [@media(hover:none)]:shadow-none">
           <UserMessageToolbar
             text={copyText}
             sessionID={sessionID ?? null}

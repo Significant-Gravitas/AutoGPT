@@ -54,7 +54,7 @@ export function RecentMemoriesCard({
                 variant="small"
                 as="span"
                 tone="subtle"
-                className="hidden shrink-0 sm:inline"
+                className="hidden shrink-0 @xl:inline"
               >
                 <RelativeTime date={fact.created_at} />
               </Text>

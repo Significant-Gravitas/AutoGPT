@@ -13,6 +13,12 @@
 // site still type-checks against the list. Call sites do pass literals, so
 // a rename has to search for the old string beyond this file.
 
+// The chat's side panel. `face` is what it is showing (files, activity,
+// preview, computer, profile), sent each time that changes while it is open.
+export const ChatPanelEvent = {
+  FACE_SHOWN: "chat_panel_face_shown",
+} as const;
+
 export const PageEvent = {
   PAGEVIEW: "$pageview",
 } as const;

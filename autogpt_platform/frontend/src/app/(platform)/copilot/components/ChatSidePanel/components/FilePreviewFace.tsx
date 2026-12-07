@@ -6,9 +6,14 @@ import { ArtifactPanelHeader } from "../../ArtifactPanel/components/ArtifactPane
 import { ArtifactPreview } from "../../ArtifactPanel/components/ArtifactPreview";
 import { useArtifactPanel } from "../../ArtifactPanel/useArtifactPanel";
 
-/** A file opened from the files tab, shown inside the panel: Back returns to
- *  the file before it, or to the list. */
-export function FilePreviewFace() {
+interface Props {
+  /** The tab the file was opened from, where Back ends up. */
+  returnTab: "files" | "activity";
+}
+
+/** A file opened from a tab, shown inside the panel: Back returns to the
+ *  file before it, or to the tab it was opened from. */
+export function FilePreviewFace({ returnTab }: Props) {
   const {
     activeArtifact,
     history,
@@ -42,7 +47,7 @@ export function FilePreviewFace() {
 
   function handleBack() {
     if (history.length > 0) goBackArtifact();
-    else showContextPanelTab("files");
+    else showContextPanelTab(returnTab);
   }
 
   return (

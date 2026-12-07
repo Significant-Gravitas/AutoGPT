@@ -49,6 +49,9 @@ export function useSessionFiles(sessionId: string | null) {
       enabled: !!sessionId,
       queryKey: [...getListWorkspaceFilesQueryKey(params), documentCount],
       placeholderData: (previous) => previous,
+      // The panel offers its own Try again, so a failure shows after one
+      // quick retry instead of a skeleton for the default backoff.
+      retry: 1,
       select: (res) => res.data as ListFilesResponse,
     },
   });
@@ -76,6 +79,7 @@ export function useSessionFiles(sessionId: string | null) {
     isLoading: query.isLoading && !!sessionId,
     isError: query.isError,
     error: query.error,
+    refetch: query.refetch,
     isEmpty: !!sessionId && files.length === 0,
   };
 }

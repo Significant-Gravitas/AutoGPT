@@ -9,7 +9,9 @@ import { useBlockMenuStore } from "../../../../stores/blockMenuStore";
 export const BlockMenuContent = () => {
   const searchQuery = useBlockMenuStore((state) => state.searchQuery);
   return (
-    <div className="flex h-full w-full flex-col">
+    // The container the menu's layout follows: the panel's width, not the
+    // window's (see BlockMenuDefault).
+    <div className="@container flex h-full w-full flex-col">
       <BlockMenuSearchBar />
       <Separator className="h-[1px] w-full" />
       {searchQuery ? <BlockMenuSearch /> : <BlockMenuDefault />}

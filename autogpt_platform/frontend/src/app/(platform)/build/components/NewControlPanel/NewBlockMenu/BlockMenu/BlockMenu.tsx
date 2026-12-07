@@ -1,59 +1,43 @@
 import { useControlPanelStore } from "@/app/(platform)/build/stores/controlPanelStore";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/molecules/Popover/Popover";
-import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { ControlPanelButton } from "../../ControlPanelButton";
-import { BlockMenuContent } from "../BlockMenuContent/BlockMenuContent";
 import { ToyBrickIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
-export const BlockMenu = () => {
-  const { blockMenuOpen, setBlockMenuOpen, forceOpenBlockMenu } =
-    useControlPanelStore();
-  return (
-    <Popover
-      onOpenChange={(open) => {
-        if (!forceOpenBlockMenu || open) {
-          setBlockMenuOpen(open);
-        }
-      }}
-      open={forceOpenBlockMenu ? true : blockMenuOpen}
-    >
-      <Tooltip delayDuration={100}>
-        <TooltipTrigger asChild>
-          <PopoverTrigger asChild>
-            <ControlPanelButton
-              aria-label="Blocks"
-              data-id="blocks-control-popover-trigger"
-              data-testid="blocks-control-blocks-button"
-              selected={blockMenuOpen}
-              className="rounded-none"
-            >
-              <Icon icon={ToyBrickIcon} className="size-5" aria-hidden />
-            </ControlPanelButton>
-          </PopoverTrigger>
-        </TooltipTrigger>
-        <TooltipContent side="right">Blocks</TooltipContent>
-      </Tooltip>
+// The control strip's Blocks button: opens and closes the block menu docked
+// on the left of the canvas (BlockMenuDock).
+export function BlockMenu() {
+  const blockMenuOpen = useControlPanelStore((s) => s.blockMenuOpen);
+  const forceOpenBlockMenu = useControlPanelStore((s) => s.forceOpenBlockMenu);
+  const setBlockMenuOpen = useControlPanelStore((s) => s.setBlockMenuOpen);
+  const isOpen = forceOpenBlockMenu || blockMenuOpen;
 
-      {/* rounded-medium is the 12px corner this menu renders today, the old
-          popover's own corner. */}
-      <PopoverContent
-        side="right"
-        align="start"
-        sideOffset={16}
-        className="absolute h-[80vh] w-[46.625rem] overflow-hidden rounded-medium border-none border-border-base p-0 text-foreground-base shadow-sm"
-        data-id="blocks-control-popover-content"
-      >
-        <BlockMenuContent />
-      </PopoverContent>
-    </Popover>
+  function handleClick() {
+    // The tour holds the menu open while it points at it.
+    if (forceOpenBlockMenu) return;
+    setBlockMenuOpen(!blockMenuOpen);
+  }
+
+  return (
+    <Tooltip delayDuration={100}>
+      <TooltipTrigger asChild>
+        <ControlPanelButton
+          aria-label="Blocks"
+          aria-expanded={isOpen}
+          data-id="blocks-control-popover-trigger"
+          data-testid="blocks-control-blocks-button"
+          selected={isOpen}
+          onClick={handleClick}
+          className="rounded-none"
+        >
+          <Icon icon={ToyBrickIcon} className="size-5" aria-hidden />
+        </ControlPanelButton>
+      </TooltipTrigger>
+      <TooltipContent side="right">Blocks</TooltipContent>
+    </Tooltip>
   );
-};
+}

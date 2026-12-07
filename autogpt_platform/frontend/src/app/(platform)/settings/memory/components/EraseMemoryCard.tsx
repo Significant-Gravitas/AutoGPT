@@ -30,7 +30,7 @@ export function EraseMemoryCard({
   }
 
   return (
-    <div className="flex flex-col gap-3 rounded-large border border-error/30 bg-surface px-4 py-4 shadow-message-table sm:flex-row sm:items-center sm:justify-between">
+    <div className="flex flex-col gap-3 rounded-large border border-error/30 bg-surface px-4 py-4 shadow-message-table @xl:flex-row @xl:items-center @xl:justify-between">
       <div className="flex min-w-0 flex-col">
         <span className="flex text-error-foreground">
           <Text variant="body" weight="medium" as="span" tone="inherit">
@@ -54,7 +54,7 @@ export function EraseMemoryCard({
         }}
       >
         <Dialog.Trigger>
-          <Button variant="destructive" size="small">
+          <Button variant="destructive" size="small" className="shrink-0">
             Erase memory
           </Button>
         </Dialog.Trigger>

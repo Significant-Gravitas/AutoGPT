@@ -36,7 +36,7 @@ export function UnderstandingCard() {
       aria-labelledby="understanding-title"
       className="flex flex-col rounded-large border border-border-base bg-surface px-4 py-4 shadow-message-table"
     >
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div className="flex flex-col gap-3 @xl:flex-row @xl:items-start @xl:justify-between">
         <div className="flex min-w-0 flex-col">
           <Text variant="body" weight="medium" as="h2" id="understanding-title">
             What Otto knows about your work

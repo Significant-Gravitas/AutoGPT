@@ -4,7 +4,6 @@ import { beautifyString, cn } from "@/lib/utils";
 import React, { ButtonHTMLAttributes, memo, useState } from "react";
 import { highlightText } from "./helpers";
 import { BlockInfo } from "@/app/api/__generated__/models/blockInfo";
-import { useControlPanelStore } from "../../../stores/controlPanelStore";
 import {
   blockDragPreviewClassName,
   blockDragPreviewStyle,
@@ -35,9 +34,6 @@ function BlockCard({
   blockData,
   ...rest
 }: Props) {
-  const setBlockMenuOpen = useControlPanelStore(
-    (state) => state.setBlockMenuOpen,
-  );
   const { addBlockWithPlacement } = useAddBlockToBuilder();
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
 
@@ -95,8 +91,6 @@ function BlockCard({
     e.dataTransfer.effectAllowed = "copy";
     e.dataTransfer.setData("application/reactflow", JSON.stringify(blockData));
 
-    setBlockMenuOpen(false);
-
     const dragPreview = document.createElement("div");
     dragPreview.style.cssText = blockDragPreviewStyle;
     dragPreview.className = blockDragPreviewClassName;
@@ -132,7 +126,7 @@ function BlockCard({
         onClick={handleClick}
         {...rest}
       >
-        <div className="flex flex-1 flex-col items-start gap-0.5">
+        <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
           {title && (
             <Text
               variant="body"
@@ -161,7 +155,7 @@ function BlockCard({
         </div>
         <div
           className={cn(
-            "flex h-7 w-7 items-center justify-center rounded-lg bg-fill-bold group-disabled:bg-fill-subtle",
+            "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-fill-bold group-disabled:bg-fill-subtle",
           )}
         >
           <Icon icon={PlusSignIcon} tone="inverse" className="h-5 w-5" />

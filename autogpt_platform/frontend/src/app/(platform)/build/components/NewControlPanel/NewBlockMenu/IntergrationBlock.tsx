@@ -6,7 +6,6 @@ import Image from "next/image";
 import React, { ButtonHTMLAttributes } from "react";
 import { highlightText } from "./helpers";
 import { Button } from "@/components/atoms/Button/Button";
-import { useControlPanelStore } from "../../../stores/controlPanelStore";
 import { useAddBlockToBuilder } from "./hooks/useAddBlockToBuilder";
 import { BlockInfo } from "@/app/api/__generated__/models/blockInfo";
 import { blockDragPreviewClassName, blockDragPreviewStyle } from "./style";
@@ -33,9 +32,6 @@ export const IntegrationBlock: IntegrationBlockComponent = ({
   blockData,
   ...rest
 }) => {
-  const setBlockMenuOpen = useControlPanelStore(
-    (state) => state.setBlockMenuOpen,
-  );
   const { addBlockWithPlacement } = useAddBlockToBuilder();
 
   function handleClick() {
@@ -45,8 +41,6 @@ export const IntegrationBlock: IntegrationBlockComponent = ({
   function handleDragStart(e: React.DragEvent<HTMLButtonElement>) {
     e.dataTransfer.effectAllowed = "copy";
     e.dataTransfer.setData("application/reactflow", JSON.stringify(blockData));
-
-    setBlockMenuOpen(false);
 
     const dragPreview = document.createElement("div");
     dragPreview.style.cssText = blockDragPreviewStyle;
@@ -76,7 +70,7 @@ export const IntegrationBlock: IntegrationBlockComponent = ({
       onClick={handleClick}
       {...rest}
     >
-      <div className="relative h-[2.625rem] w-[2.625rem] rounded-lg bg-surface">
+      <div className="relative h-[2.625rem] w-[2.625rem] shrink-0 rounded-lg bg-surface">
         {icon_url && (
           <Image
             src={icon_url}
@@ -87,7 +81,7 @@ export const IntegrationBlock: IntegrationBlockComponent = ({
           />
         )}
       </div>
-      <div className="flex flex-1 flex-col items-start gap-0.5">
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
         {title && (
           <Text
             variant="body"
@@ -116,7 +110,7 @@ export const IntegrationBlock: IntegrationBlockComponent = ({
       </div>
       <div
         className={cn(
-          "flex h-7 w-7 items-center justify-center rounded-lg bg-fill-bold text-foreground-inverse group-disabled:bg-fill-subtle",
+          "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-fill-bold text-foreground-inverse group-disabled:bg-fill-subtle",
         )}
       >
         <Icon aria-hidden icon={PlusSignIcon} className="h-5 w-5" />

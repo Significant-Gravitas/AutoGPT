@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs";
 import { useState } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { cn } from "@/lib/utils";
 import { RightPanel } from "./RightPanel";
 
 const meta = {
@@ -18,17 +19,23 @@ type Story = StoryObj<typeof meta>;
 
 interface DemoProps {
   variant: "flat" | "card";
+  side?: "left" | "right";
 }
 
-function RightPanelDemo({ variant }: DemoProps) {
+function RightPanelDemo({ variant, side = "right" }: DemoProps) {
   const [open, setOpen] = useState(true);
   const [width, setWidth] = useState(420);
 
   return (
-    <div className="flex h-screen bg-surface">
+    <div
+      className={cn(
+        "flex h-screen bg-surface",
+        side === "left" && "flex-row-reverse",
+      )}
+    >
       <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-4">
         <Text variant="body" tone="secondary">
-          The main column. Drag the panel&apos;s left edge to resize it.
+          The main column. Drag the panel&apos;s inner edge to resize it.
         </Text>
         <Button variant="outline" size="small" onClick={() => setOpen(!open)}>
           {open ? "Close panel" : "Open panel"}
@@ -36,6 +43,7 @@ function RightPanelDemo({ variant }: DemoProps) {
       </div>
       <RightPanel
         variant={variant}
+        side={side}
         open={open}
         width={width}
         onWidthChange={setWidth}
@@ -77,4 +85,15 @@ export const Card: Story = {
     children: null,
   },
   render: () => <RightPanelDemo variant="card" />,
+};
+
+export const Left: Story = {
+  args: {
+    open: true,
+    width: 420,
+    minWidth: 280,
+    onWidthChange: () => {},
+    children: null,
+  },
+  render: () => <RightPanelDemo variant="flat" side="left" />,
 };

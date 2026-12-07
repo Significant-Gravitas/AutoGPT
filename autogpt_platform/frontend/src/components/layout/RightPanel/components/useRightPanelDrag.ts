@@ -7,6 +7,7 @@ interface Args {
   maxWidth: number | undefined;
   reservedWidth: number;
   onResizingChange: ((isResizing: boolean) => void) | undefined;
+  side?: "left" | "right";
 }
 
 // A drag reports at most one width per animation frame: pointer moves arrive
@@ -48,6 +49,7 @@ export function useRightPanelDrag({
   maxWidth,
   reservedWidth,
   onResizingChange,
+  side = "right",
 }: Args) {
   const [isDragging, setIsDragging] = useState(false);
   const startXRef = useRef(0);
@@ -80,7 +82,10 @@ export function useRightPanelDrag({
     const pending = pendingRef.current;
 
     function handlePointerMove(moveEvent: PointerEvent) {
-      const delta = startXRef.current - moveEvent.clientX;
+      // A right panel widens as its left edge moves left; a left panel as
+      // its right edge moves right.
+      const moved = moveEvent.clientX - startXRef.current;
+      const delta = side === "left" ? moved : -moved;
       pending.width = clampPanelWidth(startWidthRef.current + delta, {
         ...latest.current,
         rowWidth: rowWidthRef.current,
@@ -107,7 +112,7 @@ export function useRightPanelDrag({
       // Closing the panel mid-drag still keeps the last width.
       commitPendingWidth(pending, latest.current.onWidthChange);
     };
-  }, [isDragging]);
+  }, [isDragging, side]);
 
   function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {
     e.preventDefault();

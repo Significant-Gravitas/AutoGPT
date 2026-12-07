@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
+import { PanelError } from "../../ChatSidePanel/components/PanelError";
 import type { SessionFile } from "../../ContextPanel/components/FilesTab/useSessionFiles";
 import { WorkspaceFileCard } from "./WorkspaceFileCard";
 import { WorkspaceFileRow } from "./WorkspaceFileRow";
@@ -18,6 +19,8 @@ export interface WorkspaceFilesContentProps {
   onDownload: (file: SessionFile) => void;
   onRequestDelete: (file: SessionFile) => void;
   onDownloadAll: () => void;
+  /** Reads the list again after it failed to load. */
+  onRetry?: () => unknown;
   emptyMessage?: string;
   /** The floating stack hoists the title out of the card (see
    *  ``StackSection``); the popover keeps it inline. */
@@ -35,6 +38,7 @@ export function WorkspaceFilesContent({
   onDownload,
   onRequestDelete,
   onDownloadAll,
+  onRetry,
   emptyMessage,
   showHeader = true,
   rowStyle = "compact",
@@ -69,6 +73,7 @@ export function WorkspaceFilesContent({
         onOpen={onOpen}
         onDownload={onDownload}
         onRequestDelete={onRequestDelete}
+        onRetry={onRetry}
         emptyMessage={emptyMessage}
         rowStyle={rowStyle}
       />
@@ -83,6 +88,7 @@ interface BodyProps {
   onOpen: (file: SessionFile) => void;
   onDownload: (file: SessionFile) => void;
   onRequestDelete: (file: SessionFile) => void;
+  onRetry?: () => unknown;
   emptyMessage?: string;
   rowStyle: "compact" | "detailed";
 }
@@ -96,6 +102,7 @@ function Body({
   onOpen,
   onDownload,
   onRequestDelete,
+  onRetry,
   emptyMessage,
   rowStyle,
 }: BodyProps) {
@@ -107,6 +114,16 @@ function Body({
         <Skeleton variant="translucent" className="h-5 w-full rounded-lg" />
         <Skeleton variant="translucent" className="h-5 w-2/3 rounded-lg" />
       </div>
+    );
+  }
+
+  if (isError && onRetry) {
+    return (
+      <PanelError
+        message="Couldn't load files."
+        onRetry={onRetry}
+        layout="inline"
+      />
     );
   }
 

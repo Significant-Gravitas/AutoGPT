@@ -1,6 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useGetV2GetSessionComputer } from "@/app/api/__generated__/endpoints/chat/chat";
+import { okData } from "@/app/api/helpers";
+import { capturePostHogEvent } from "@/services/analytics/posthog-capture";
+import { ChatPanelEvent } from "@/services/analytics/posthog-events";
 import {
   MAX_CONTEXT_PANEL_WIDTH,
   MIN_ARTIFACT_PANEL_WIDTH,
@@ -13,7 +17,7 @@ import {
  *  or the chat's computer. */
 export type SidePanelFace = ContextPanelTab | "preview" | "computer";
 
-export function useChatSidePanel() {
+export function useChatSidePanel(sessionId: string) {
   const artifactPanel = useCopilotUIStore((s) => s.artifactPanel);
   const contextPanelWidth = useCopilotUIStore((s) => s.contextPanelWidth);
   const artifactPanelWidth = useCopilotUIStore((s) => s.artifactPanelWidth);
@@ -35,7 +39,9 @@ export function useChatSidePanel() {
     if (isComputerOpen && mode === "computer" && isComputerAvailable)
       return "computer";
     if (activeArtifact) return "preview";
-    if (activeTab === "integrations" && !expert) return "files";
+    // Tools and the old artifacts list no longer have a tab of their own.
+    if (activeTab === "integrations" || activeTab === "artifacts")
+      return "files";
     return activeTab;
   }
 
@@ -45,6 +51,41 @@ export function useChatSidePanel() {
   const [heldFace, setHeldFace] = useState(liveFace);
   if (isOpen && heldFace !== liveFace) setHeldFace(liveFace);
   const face = isOpen ? liveFace : heldFace;
+
+  // Once the user has looked at the computer in this chat, its tab stays in
+  // the row until the chat changes, running or not.
+  const [computerSeenIn, setComputerSeenIn] = useState<string | null>(null);
+  if (isOpen && face === "computer" && computerSeenIn !== sessionId)
+    setComputerSeenIn(sessionId);
+
+  // The Computer tab is there once this chat has a computer running, or
+  // once the user has opened it; a chat that never used one has no tab.
+  const { data: isComputerRunning = false } = useGetV2GetSessionComputer(
+    sessionId,
+    {
+      query: {
+        enabled: isOpen && isComputerAvailable,
+        select: (res) => okData(res)?.box?.state === "running",
+      },
+    },
+  );
+  const showComputerTab =
+    isComputerAvailable &&
+    (face === "computer" ||
+      computerSeenIn === sessionId ||
+      artifactPanel.computer !== null ||
+      isComputerRunning);
+
+  // A file opened from Activity belongs to Activity: its tab stays lit and
+  // Back returns there. Anywhere else it belongs to Files.
+  const previewTab: "files" | "activity" =
+    activeTab === "activity" ? "activity" : "files";
+
+  // Which face people actually look at, so the panel's tabs can be judged on
+  // use rather than on guesses.
+  useEffect(() => {
+    if (isOpen) capturePostHogEvent(ChatPanelEvent.FACE_SHOWN, { face });
+  }, [isOpen, face]);
 
   // A file needs room; a list or the computer's card does not.
   const isWide = face === "preview";
@@ -63,7 +104,8 @@ export function useChatSidePanel() {
     isOpen,
     face,
     expert,
-    isComputerAvailable,
+    showComputerTab,
+    previewTab,
     selectFace,
     close,
     width: isWide ? artifactPanelWidth : contextPanelWidth,

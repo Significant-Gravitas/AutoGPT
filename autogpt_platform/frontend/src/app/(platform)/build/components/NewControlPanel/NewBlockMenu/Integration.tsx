@@ -35,7 +35,7 @@ export const Integration: IntegrationComponent = ({
       )}
       {...rest}
     >
-      <div className="relative h-[2.625rem] w-[2.625rem] overflow-hidden rounded-lg bg-surface">
+      <div className="relative h-[2.625rem] w-[2.625rem] shrink-0 overflow-hidden rounded-lg bg-surface">
         {icon_url && (
           <Image
             src={icon_url}
@@ -47,7 +47,7 @@ export const Integration: IntegrationComponent = ({
         )}
       </div>
 
-      <div className="w-full">
+      <div className="w-full min-w-0">
         <div className="flex items-center justify-between gap-2">
           {title && (
             <Text
@@ -59,7 +59,7 @@ export const Integration: IntegrationComponent = ({
               {beautifyString(title)}
             </Text>
           )}
-          <span className="flex h-[1.375rem] w-[1.6875rem] items-center justify-center rounded-pill bg-surface-hover p-1.5">
+          <span className="flex h-[1.375rem] w-[1.6875rem] shrink-0 items-center justify-center rounded-pill bg-surface-hover p-1.5">
             <Text
               variant="body"
               weight="medium"

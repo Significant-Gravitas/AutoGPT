@@ -45,7 +45,7 @@ export function LearningHistoryCard({
         What overnight learning changed, where it came from, and what it did not
         learn.
       </Text>
-      <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+      <div className="mt-3 flex flex-col gap-2 @xl:flex-row">
         <Select
           id="learning-origin"
           label="Origin"

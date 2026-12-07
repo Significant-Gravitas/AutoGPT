@@ -16,6 +16,8 @@ import { useExpertDocuments } from "./useExpertDocuments";
 import { useSessionActivity } from "./useSessionActivity";
 import { useWorkspaceFileCards } from "./useWorkspaceFileCards";
 
+const FILTER_THRESHOLD = 8;
+
 interface Props {
   sessionId: string;
   expert?: ContextPanelExpert | null;
@@ -35,6 +37,7 @@ export function WorkspaceFileCards({
     documentCount: sessionDocumentCount,
     isLoading,
     isError,
+    retry,
     isDeleting,
     isZipping,
     pendingDelete,
@@ -54,8 +57,7 @@ export function WorkspaceFileCards({
   // to report); a chat with nothing at all gets one empty state.
   const showFilesCard = isLoading || isError || files.length > 0;
   const { runs, schedules } = useSessionActivity(sessionId);
-  const hasActivity =
-    showActivity && (runs.length > 0 || schedules.length > 0);
+  const hasActivity = showActivity && (runs.length > 0 || schedules.length > 0);
   const hasExpertSection = Boolean(expert);
 
   const [kind, setKind] = useState<FileKindFilterValue>("all");
@@ -65,14 +67,16 @@ export function WorkspaceFileCards({
   const shownExpertDocuments = expertDocuments.filter((file) =>
     matchesFileKind(file.item.mime_type, kind),
   );
-  const hasAnyFile = files.length > 0 || expertDocuments.length > 0;
+  // A filter earns its row only once there is a list to cut down.
+  const hasManyFiles =
+    files.length + expertDocuments.length >= FILTER_THRESHOLD;
 
   return (
     <div className="flex flex-col gap-6">
       {!showFilesCard && !hasActivity && !hasExpertSection && (
         <FilesEmptyState />
       )}
-      {hasAnyFile && <FileKindFilter value={kind} onChange={setKind} />}
+      {hasManyFiles && <FileKindFilter value={kind} onChange={setKind} />}
       {showFilesCard && (
         <StackSection
           title="Files in this chat"
@@ -103,6 +107,7 @@ export function WorkspaceFileCards({
             onDownload={handleDownload}
             onRequestDelete={setPendingDelete}
             onDownloadAll={handleDownloadAll}
+            onRetry={retry}
             emptyMessage={kind === "all" ? undefined : "No files of this kind."}
             showHeader={false}
             rowStyle="detailed"
@@ -110,9 +115,7 @@ export function WorkspaceFileCards({
         </StackSection>
       )}
       {expert && (
-        <StackSection
-          title="Documents"
-        >
+        <StackSection title="Documents">
           <WorkspaceFilesContent
             files={shownExpertDocuments}
             isLoading={isExpertDocumentsLoading}

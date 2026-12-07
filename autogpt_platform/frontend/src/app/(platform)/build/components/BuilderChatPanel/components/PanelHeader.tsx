@@ -1,11 +1,6 @@
 import { Button } from "@/components/atoms/Button/Button";
-import {
-  BubbleChatIcon,
-  Cancel01Icon,
-  RefreshIcon,
-} from "@hugeicons/core-free-icons";
-import { Icon } from "@/components/atoms/Icon/Icon";
-import { Text } from "@/components/atoms/Text/Text";
+import { RightPanelHeader } from "@/components/layout/RightPanel/RightPanelHeader";
+import { BubbleChatIcon, RefreshIcon } from "@hugeicons/core-free-icons";
 
 interface Props {
   onClose: () => void;
@@ -21,26 +16,19 @@ export function PanelHeader({
   onRevert,
 }: Props) {
   return (
-    <div className="flex items-center justify-between border-b border-separator px-4 py-3">
-      <div className="flex items-center gap-2">
-        <Icon icon={BubbleChatIcon} size={18} tone="brand" />
-        <Text
-          variant="body"
-          weight="semibold"
-          leading="5"
-          tone="body"
-          as="span"
-        >
-          Chat with Builder
-        </Text>
-      </div>
-      <div className="flex items-center gap-1">
-        {canRevert && (
+    <RightPanelHeader
+      title="Chat with Builder"
+      icon={BubbleChatIcon}
+      closeLabel="Close chat"
+      onClose={onClose}
+      actions={
+        canRevert ? (
           <Button
             variant="ghost"
-            size="small"
+            size="xs"
+            shape="soft"
             onClick={onRevert}
-            leftIcon={<Icon icon={RefreshIcon} size={14} />}
+            leadingIcon={RefreshIcon}
             aria-label={
               revertTargetVersion != null
                 ? `Revert to version ${revertTargetVersion}`
@@ -50,16 +38,8 @@ export function PanelHeader({
           >
             Revert
           </Button>
-        )}
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={onClose}
-          aria-label="Close"
-        >
-          <Icon icon={Cancel01Icon} size={16} />
-        </Button>
-      </div>
-    </div>
+        ) : null
+      }
+    />
   );
 }

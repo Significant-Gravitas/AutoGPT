@@ -34,6 +34,8 @@ interface Props {
    *  otherwise every pointer move would queue a tween and the handle would
    *  trail the cursor. */
   onResizingChange?: (isResizing: boolean) => void;
+  /** The edge the panel docks to; the handle sits on the other one. */
+  side?: "left" | "right";
 }
 
 // The panel's left edge, dragged to resize it. It looks and behaves like the
@@ -45,7 +47,9 @@ export function RightPanelResizeHandle({
   maxWidth,
   reservedWidth = RIGHT_PANEL_RESERVED_WIDTH,
   onResizingChange,
+  side = "right",
 }: Props) {
+  const isLeft = side === "left";
   const handleRef = useRef<HTMLDivElement>(null);
   const tooltipTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [isTooltipOpen, setIsTooltipOpen] = useState(false);
@@ -56,6 +60,7 @@ export function RightPanelResizeHandle({
       maxWidth,
       reservedWidth,
       onResizingChange,
+      side,
     });
 
   useEffect(() => {
@@ -83,13 +88,15 @@ export function RightPanelResizeHandle({
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    // The panel is on the right, so the arrow that points left widens it.
-    if (isKey(event, "ArrowLeft")) {
+    // The arrow that points away from the docked edge widens the panel.
+    const widen = isLeft ? "ArrowRight" : "ArrowLeft";
+    const narrow = isLeft ? "ArrowLeft" : "ArrowRight";
+    if (isKey(event, widen)) {
       event.preventDefault();
       resizeBy(event.currentTarget, RIGHT_PANEL_KEYBOARD_STEP);
       return;
     }
-    if (isKey(event, "ArrowRight")) {
+    if (isKey(event, narrow)) {
       event.preventDefault();
       resizeBy(event.currentTarget, -RIGHT_PANEL_KEYBOARD_STEP);
     }
@@ -114,7 +121,8 @@ export function RightPanelResizeHandle({
       onPointerCancel={onPointerUp}
       onKeyDown={handleKeyDown}
       className={cn(
-        "absolute inset-y-0 left-0 z-raised w-4 -translate-x-1/2 cursor-col-resize touch-none outline-none",
+        "absolute inset-y-0 z-raised w-4 cursor-col-resize touch-none outline-none",
+        isLeft ? "right-0 translate-x-1/2" : "left-0 -translate-x-1/2",
         resizeEdgeHighlightClass,
       )}
     >
@@ -122,12 +130,15 @@ export function RightPanelResizeHandle({
         <TooltipTrigger asChild>
           <span
             aria-hidden
-            className="pointer-events-none absolute top-(--sidebar-handle-y) left-0 size-px"
+            className={cn(
+              "pointer-events-none absolute top-(--sidebar-handle-y) size-px",
+              isLeft ? "right-0" : "left-0",
+            )}
           />
         </TooltipTrigger>
         <TooltipPortal>
           <TooltipContent
-            side="left"
+            side={isLeft ? "right" : "left"}
             sideOffset={12}
             updatePositionStrategy="always"
           >

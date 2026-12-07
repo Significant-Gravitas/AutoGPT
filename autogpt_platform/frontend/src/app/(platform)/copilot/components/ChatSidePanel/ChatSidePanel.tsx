@@ -1,40 +1,43 @@
 "use client";
 
-import { ArrowUpRight01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
-import { Button } from "@/components/atoms/Button/Button";
 import { RightPanel } from "@/components/layout/RightPanel/RightPanel";
 import { cn } from "@/lib/utils";
 import { PANEL_RESERVED_WIDTH } from "../../store";
 import { ComputerFace } from "./components/ComputerFace/ComputerFace";
 import { useArtifactFullscreen } from "../ArtifactPanel/useArtifactFullscreen";
-import { ArtifactsTab } from "../ContextPanel/components/ArtifactsTab/ArtifactsTab";
-import { IntegrationsTab } from "../ContextPanel/components/IntegrationsTab/IntegrationsTab";
 import { WorkspaceFileCards } from "../WorkspaceFileCards/WorkspaceFileCards";
 import { ActivityTab } from "./components/ActivityTab";
+import { PanelCornerActions } from "./components/PanelCornerActions";
+import { usePanelStack } from "./components/PanelStack/usePanelStack";
 import { ProfileFace } from "./components/ProfileFace/ProfileFace";
 import { FilePreviewFace } from "./components/FilePreviewFace";
+import type { RunRef } from "./components/RunDetail/helpers";
 import { SidePanelTabs } from "./components/SidePanelTabs";
 import { useChatSidePanel } from "./useChatSidePanel";
+import { useProfileToggle } from "./useProfileToggle";
 
 interface Props {
   sessionId: string;
 }
 
 /** The chat's one side panel: its files (a file opens in place), what it set
- *  running, its expert's tools and its computer, behind one row of tabs. */
+ *  running and, once it has one, its computer, behind one row of tabs. Who
+ *  the chat is with opens over them from the header. */
 export function ChatSidePanel({ sessionId }: Props) {
   const {
     isOpen,
     face,
     expert,
-    isComputerAvailable,
+    showComputerTab,
+    previewTab,
     selectFace,
     close,
     width,
     onWidthChange,
     minWidth,
     maxWidth,
-  } = useChatSidePanel();
+  } = useChatSidePanel(sessionId);
+  const { closeProfile } = useProfileToggle();
   const {
     fullscreenRef,
     isFullscreen,
@@ -42,14 +45,18 @@ export function ChatSidePanel({ sessionId }: Props) {
     toggleFullscreen,
     exitFullscreen,
   } = useArtifactFullscreen();
+  // A run opened from Activity; leaving the tab drops it.
+  const activityStack = usePanelStack<RunRef>();
+  if (face !== "activity" && activityStack.current) activityStack.reset();
+
   const canExpand =
     // The computer has its own large view, opened from its card.
     canFullscreen && face === "preview";
-  const isList =
-    face === "files" ||
-    face === "activity" ||
-    face === "integrations" ||
-    face === "profile";
+  const isList = face === "files" || face === "activity" || face === "profile";
+  // A view drilled into from the header or a tab takes the tab row's place,
+  // with its back control and the panel's own buttons in one top bar.
+  const isActivityDetail = face === "activity" && !!activityStack.current;
+  const hidesTabs = face === "profile" || isActivityDetail;
 
   function runAfterFullscreenExit(action: () => void) {
     if (document.fullscreenElement !== fullscreenRef.current) {
@@ -74,30 +81,31 @@ export function ChatSidePanel({ sessionId }: Props) {
       contentRef={fullscreenRef}
       isFullscreen={isFullscreen}
     >
-      {face !== "profile" && (
+      {!hidesTabs && (
         <SidePanelTabs
           face={face}
-          showTools={!!expert}
-          showComputer={isComputerAvailable}
+          previewTab={previewTab}
+          showComputer={showComputerTab}
           onSelect={(value) => runAfterFullscreenExit(() => selectFace(value))}
           onClose={() => runAfterFullscreenExit(close)}
           isFullscreen={isFullscreen}
           onToggleFullscreen={canExpand ? toggleFullscreen : undefined}
         />
       )}
-      {face === "preview" && <FilePreviewFace />}
+      {face === "preview" && <FilePreviewFace returnTab={previewTab} />}
       {face === "computer" && (
         <div className="flex min-h-0 flex-1 flex-col">
           <ComputerFace sessionId={sessionId} expert={expert} />
         </div>
       )}
-      {face === "artifacts" && <ArtifactsTab sessionId={sessionId} />}
       {isList && (
         <div
           data-panel-scroll
           className={cn(
-            "relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-3",
-            face === "profile" ? "pt-0" : "pt-4",
+            "relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto",
+            // Every tab's cards start at the same inset; the drill-in views
+            // keep the profile's, which hangs its badge from the top edge.
+            hidesTabs ? "p-3 pt-0" : "px-5 pt-4 pb-3",
           )}
         >
           {face === "files" && (
@@ -107,32 +115,19 @@ export function ChatSidePanel({ sessionId }: Props) {
               showActivity={false}
             />
           )}
-          {face === "activity" && <ActivityTab sessionId={sessionId} />}
-          {face === "integrations" && <IntegrationsTab />}
+          {face === "activity" && (
+            <ActivityTab sessionId={sessionId} stack={activityStack} />
+          )}
+          {isActivityDetail && (
+            <PanelCornerActions closeLabel="Close panel" onClose={close} />
+          )}
           {face === "profile" && (
             <>
-              {/* In the scrolling content, over the badge's corner: the
-                  strap still hangs from the top edge, and the buttons
-                  leave with the badge instead of covering what scrolls. */}
-              <div className="absolute top-2 right-2 z-raised flex items-center gap-0.5">
-                <Button
-                  as="NextLink"
-                  href={expert ? `/team/${expert.id}` : "/team/autopilot"}
-                  variant="ghost"
-                  size="icon-bar"
-                  shape="soft"
-                  leadingIcon={ArrowUpRight01Icon}
-                  aria-label="Open full profile"
-                />
-                <Button
-                  variant="ghost"
-                  size="icon-bar"
-                  shape="soft"
-                  leadingIcon={Cancel01Icon}
-                  onClick={close}
-                  aria-label="Close profile"
-                />
-              </div>
+              <PanelCornerActions
+                fullPageHref={expert ? `/team/${expert.id}` : "/team/autopilot"}
+                closeLabel="Close profile"
+                onClose={closeProfile}
+              />
               <ProfileFace expert={expert} />
             </>
           )}

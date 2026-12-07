@@ -12,7 +12,7 @@ interface Props {
 
 export function ScopeCard({ scopeExpertID, experts, onSelect }: Props) {
   return (
-    <div className="flex flex-col gap-3 rounded-large border border-border-base bg-surface px-4 py-4 shadow-message-table sm:flex-row sm:items-center sm:justify-between">
+    <div className="flex flex-col gap-3 rounded-large border border-border-base bg-surface px-4 py-4 shadow-message-table @xl:flex-row @xl:items-center @xl:justify-between">
       <div className="flex min-w-0 flex-col">
         <Text variant="body" weight="medium" as="span">
           Memory scope
@@ -21,7 +21,7 @@ export function ScopeCard({ scopeExpertID, experts, onSelect }: Props) {
           Choose whose memory you&apos;re looking at. Experts keep their own.
         </Text>
       </div>
-      <div className="w-full sm:w-[280px]">
+      <div className="w-full @xl:w-[280px]">
         <ScopeSelect
           scopeExpertID={scopeExpertID}
           experts={experts}

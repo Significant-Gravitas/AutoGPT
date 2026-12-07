@@ -40,7 +40,7 @@ export function OpenDecisionsCard({
         {decisions.map((proposal) => (
           <li
             key={proposal.id}
-            className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between"
+            className="flex flex-col gap-2 py-3 @xl:flex-row @xl:items-center @xl:justify-between"
           >
             <div className="min-w-0">
               <Text variant="small" weight="medium" as="span">

@@ -87,7 +87,8 @@ export const SuggestionContent = () => {
           <Text variant="body" weight="medium" tone="emphasis">
             Integrations
           </Text>
-          <div className="grid grid-cols-3 grid-rows-2 gap-2">
+          {/* As many columns as fit the panel, each at least 9rem. */}
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-2">
             {!isLoading && suggestions
               ? suggestions.providers.map((provider, index) => (
                   <IntegrationChip

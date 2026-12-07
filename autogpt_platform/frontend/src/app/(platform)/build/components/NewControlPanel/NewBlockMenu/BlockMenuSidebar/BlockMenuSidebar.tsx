@@ -5,6 +5,16 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { useBlockMenuStore } from "../../../../stores/blockMenuStore";
 import { DefaultStateType } from "../types";
+import { scrollbarStyles } from "@/components/styles/scrollbars";
+import { cn } from "@/lib/utils";
+
+// A row of chips that scrolls sideways in a narrow menu, a column in a wide
+// one (the container is BlockMenuContent).
+const sidebarLayout = cn(
+  scrollbarStyles,
+  "flex shrink-0 gap-1 overflow-x-auto px-3 py-2",
+  "@2xl:block @2xl:w-fit @2xl:space-y-2 @2xl:overflow-visible @2xl:px-4 @2xl:pt-4 @2xl:pb-0",
+);
 
 export const BlockMenuSidebar = () => {
   const { data, setDefaultState, defaultState, isLoading, isError, error } =
@@ -12,21 +22,21 @@ export const BlockMenuSidebar = () => {
   const setIntegration = useBlockMenuStore((state) => state.setIntegration);
   if (isLoading) {
     return (
-      <div className="w-fit space-y-2 px-4 pt-4">
-        <Skeleton className="h-12 w-[12.875rem]" />
-        <Skeleton className="h-12 w-[12.875rem]" />
-        <Skeleton className="h-12 w-[12.875rem]" />
-        <Skeleton className="h-12 w-[12.875rem]" />
-        <Skeleton className="h-12 w-[12.875rem]" />
-        <Skeleton className="h-12 w-[12.875rem]" />
+      <div className={sidebarLayout}>
+        {Array.from({ length: 6 }).map((_, index) => (
+          <Skeleton
+            key={index}
+            className="h-[2.375rem] w-28 shrink-0 @2xl:h-12 @2xl:w-[12.875rem]"
+          />
+        ))}
       </div>
     );
   }
   if (isError) {
     return (
-      <div className="w-fit space-y-2 px-4 pt-4">
+      <div className="px-4 pt-4 @2xl:w-fit">
         <ErrorCard
-          className="w-[12.875rem]"
+          className="w-full @2xl:w-[12.875rem]"
           isSuccess={false}
           responseError={error || undefined}
           context="block menu"
@@ -83,19 +93,19 @@ export const BlockMenuSidebar = () => {
       },
     },
     {
-      name: "Marketplace Workflows",
+      name: "Marketplace workflows",
       type: "marketplace_agents",
       number: blockCounts?.marketplace_agents,
     },
     {
-      name: "My Workflows",
+      name: "My workflows",
       type: "my_agents",
       number: blockCounts?.my_agents,
     },
   ];
 
   return (
-    <div className="w-fit space-y-2 px-4 pt-4">
+    <div className={sidebarLayout}>
       {topLevelMenuItems.map((item) => (
         <MenuItem
           key={item.type}
@@ -106,14 +116,14 @@ export const BlockMenuSidebar = () => {
           onClick={() => setDefaultState(item.type as DefaultStateType)}
         />
       ))}
-      <div className="ml-[0.5365rem] space-y-2 border-l border-foreground-base/10 pl-3">
+      <div className="contents @2xl:ml-[0.5365rem] @2xl:block @2xl:space-y-2 @2xl:border-l @2xl:border-foreground-base/10 @2xl:pl-3">
         {subMenuItems.map((item) => (
           <MenuItem
             key={item.type}
             name={item.name}
             number={item.number}
             menuItemType={item.type}
-            className="max-w-[11.5339rem]"
+            className="@2xl:max-w-[11.5339rem]"
             selected={defaultState === item.type}
             onClick={() => setDefaultState(item.type as DefaultStateType)}
           />

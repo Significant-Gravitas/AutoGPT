@@ -10,6 +10,7 @@ import {
   PinIcon,
   PinOffIcon,
   Share03Icon,
+  ComputerIcon,
 } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -22,6 +23,7 @@ import {
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { ShareChatDialog } from "../../../../sharing/ShareChatDialog";
 import { RenameChatDialog } from "./RenameChatDialog";
+import { useCopilotUIStore } from "../../../../store";
 import { useChatHeaderMenu } from "./useChatHeaderMenu";
 
 interface Props {
@@ -47,6 +49,9 @@ export function ChatHeaderMenu({ sessionId }: Props) {
     excludeFromLearning,
     requestDelete,
   } = useChatHeaderMenu(sessionId);
+  // A Local PC chat has no cloud computer to open.
+  const isComputerAvailable = useCopilotUIStore((s) => s.isComputerAvailable);
+  const openComputer = useCopilotUIStore((s) => s.openComputer);
 
   return (
     <>
@@ -93,6 +98,12 @@ export function ChatHeaderMenu({ sessionId }: Props) {
             <Icon icon={Share03Icon} className="mr-2 h-4 w-4" />
             Share chat
           </DropdownMenuItem>
+          {isComputerAvailable && (
+            <DropdownMenuItem onClick={openComputer}>
+              <Icon icon={ComputerIcon} className="mr-2 h-4 w-4" />
+              Open computer
+            </DropdownMenuItem>
+          )}
           {isLearningEnabled && (
             <DropdownMenuItem onClick={excludeFromLearning}>
               <Icon icon={BookOpen01Icon} className="mr-2 h-4 w-4" />

@@ -26,7 +26,7 @@ export function StackSection({
 }: Props) {
   return (
     <section className="flex min-w-0 flex-col">
-      <div className="mb-2 flex h-5 items-center gap-1.5 px-4">
+      <div className="mb-2 flex h-5 items-center gap-1.5">
         <Text tone="muted" variant="body">
           {title}
           {count === undefined ? "" : ` (${count})`}

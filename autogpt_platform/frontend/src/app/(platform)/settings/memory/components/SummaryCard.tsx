@@ -16,7 +16,7 @@ export function SummaryCard({
 }: Props) {
   const isAutoPilot = scopeExpertID === null;
   return (
-    <div className="flex flex-col gap-3 rounded-large border border-border-base bg-surface px-4 py-4 shadow-message-table sm:flex-row sm:items-center sm:justify-between">
+    <div className="flex flex-col gap-3 rounded-large border border-border-base bg-surface px-4 py-4 shadow-message-table @xl:flex-row @xl:items-center @xl:justify-between">
       <div className="flex min-w-0 flex-col">
         <Text variant="body" weight="medium" as="span">
           Memory summary
@@ -27,7 +27,12 @@ export function SummaryCard({
             : `Ask ${scopeName} what they know about you and their work. Opens a chat.`}
         </Text>
       </div>
-      <Button variant="primary" size="small" onClick={onViewSummary}>
+      <Button
+        variant="primary"
+        size="small"
+        className="shrink-0"
+        onClick={onViewSummary}
+      >
         {isAutoPilot ? "View my summary" : `View ${scopeName}'s summary`}
       </Button>
     </div>

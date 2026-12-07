@@ -1,60 +1,40 @@
 "use client";
 
-import {
-  CancelCircleIcon,
-  CheckmarkCircle02Icon,
-  ClockIcon,
-  Loading03Icon,
-  PlayIcon,
-  RepeatIcon,
-} from "@hugeicons/core-free-icons";
-import type { IconSvgElement } from "@hugeicons/react";
+import { ClockIcon, RepeatIcon } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 import { useGetV2GetLibraryAgent } from "@/app/api/__generated__/endpoints/library/library";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { formatWhen } from "../../ToolChain/resultHelpers";
-import type { SessionRun, SessionSchedule } from "../helpers";
+import { safeHumanizeCronExpression } from "@/lib/cron-expression-utils";
+import {
+  canOpenSessionRun,
+  getScheduleDetail,
+  type SessionRun,
+  type SessionSchedule,
+} from "../helpers";
+import { cn } from "@/lib/utils";
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import { Text } from "@/components/atoms/Text/Text";
-import type { Tone } from "@/components/styles/tones";
-
-interface RunStatus {
-  icon: IconSvgElement;
-  tone: Tone;
-  spin: boolean;
-}
-
-const RUN_STATUS: Record<string, RunStatus> = {
-  COMPLETED: {
-    icon: CheckmarkCircle02Icon,
-    tone: "success",
-    spin: false,
-  },
-  FAILED: { icon: CancelCircleIcon, tone: "error", spin: false },
-  RUNNING: { icon: Loading03Icon, tone: "brand-strong", spin: true },
-  QUEUED: {
-    icon: ClockIcon,
-    tone: "warning",
-    spin: false,
-  },
-};
-
-const FALLBACK_STATUS: RunStatus = {
-  icon: PlayIcon,
-  tone: "subtle",
-  spin: false,
-};
+import { getRunStatusDisplay } from "../runStatus";
 
 const LIST =
   "grid max-h-72 gap-0.5 overflow-y-auto scrollbar-thin scrollbar-track-transparent scrollbar-thumb-surface-active";
 
 /** Runs this chat triggered. Chrome-free (the section title lives outside the
  *  card) so the floating stack and the popover can each frame it. */
-export function RunsList({ runs }: { runs: SessionRun[] }) {
+export function RunsList({
+  runs,
+  onOpenRun,
+}: {
+  runs: SessionRun[];
+  /** Opens a run in place; rows without the ids to open it keep their link. */
+  onOpenRun?: (run: SessionRun) => void;
+}) {
   return (
     <div className={LIST}>
       {runs.map((run) => (
-        <RunRow key={run.executionId} run={run} />
+        <RunRow key={run.executionId} run={run} onOpenRun={onOpenRun} />
       ))}
     </div>
   );
@@ -71,7 +51,13 @@ export function SchedulesList({ schedules }: { schedules: SessionSchedule[] }) {
   );
 }
 
-function RunRow({ run }: { run: SessionRun }) {
+function RunRow({
+  run,
+  onOpenRun,
+}: {
+  run: SessionRun;
+  onOpenRun?: (run: SessionRun) => void;
+}) {
   // An in-flight run started by library-agent id has no name in its tool
   // input, so the row fetches it rather than showing a placeholder.
   const { data: fetchedName } = useGetV2GetLibraryAgent(
@@ -87,7 +73,7 @@ function RunRow({ run }: { run: SessionRun }) {
   const meta = run.startedAt ? formatWhen(run.startedAt) : null;
   // The leading icon carries the status on its own — a tick, a cross, or a
   // spinner reads faster than the word did, so the label is gone.
-  const status = RUN_STATUS[run.status?.toUpperCase() ?? ""] ?? FALLBACK_STATUS;
+  const status = getRunStatusDisplay(run.status);
   const content = (
     <>
       <Icon
@@ -98,14 +84,22 @@ function RunRow({ run }: { run: SessionRun }) {
         spin={status.spin}
         className="shrink-0"
       />
-      <div className="min-w-0 flex-1">
-        <Text variant="body" leading="5" tone="emphasis" className="truncate">
-          {name}
-        </Text>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <OverflowText
+          value={name}
+          variant="body"
+          leading="5"
+          tone="emphasis"
+          overflow="fade"
+        />
         {meta && (
-          <Text variant="small" leading="4" tone="subtle" className="truncate">
-            {meta}
-          </Text>
+          <OverflowText
+            value={meta}
+            variant="body"
+            leading="5"
+            tone="subtle"
+            overflow="fade"
+          />
         )}
       </div>
     </>
@@ -114,28 +108,39 @@ function RunRow({ run }: { run: SessionRun }) {
   // padding so row content lands on the card's content edge, with the hover
   // background spilling into the gutter.
   const rowClass =
-    "flex items-center gap-3 rounded-lg px-2.5 py-1.5 transition-colors hover:bg-surface-muted";
+    "flex min-w-0 items-center gap-3 rounded-lg px-2.5 py-1.5 transition-colors hover:bg-surface-muted";
 
+  if (onOpenRun && canOpenSessionRun(run)) {
+    return (
+      <button
+        type="button"
+        onClick={() => onOpenRun(run)}
+        className={cn(rowClass, "w-full text-left")}
+      >
+        {content}
+      </button>
+    );
+  }
   if (run.href) {
     return (
-      <Link href={run.href} title={name} className={rowClass}>
+      <Link href={run.href} className={rowClass}>
         {content}
       </Link>
     );
   }
-  return (
-    <div title={name} className={rowClass}>
-      {content}
-    </div>
-  );
+  return <div className={rowClass}>{content}</div>;
 }
 
 function ScheduleRow({ schedule }: { schedule: SessionSchedule }) {
   const when = schedule.nextRunTime
     ? `Next ${formatWhen(schedule.nextRunTime)}`
     : null;
+  const repeats = schedule.cron
+    ? safeHumanizeCronExpression(schedule.cron)
+    : null;
+  const detail = getScheduleDetail(schedule);
   return (
-    <div className="flex items-start gap-3 rounded-lg px-2.5 py-1.5 transition-colors hover:bg-surface-muted">
+    <div className="flex min-w-0 items-start gap-3 rounded-lg px-2.5 py-1.5 transition-colors hover:bg-surface-muted">
       <Icon
         icon={schedule.isRecurring ? RepeatIcon : ClockIcon}
         size={16}
@@ -146,27 +151,49 @@ function ScheduleRow({ schedule }: { schedule: SessionSchedule }) {
         <Text variant="body" leading="5" tone="emphasis" className="truncate">
           {schedule.name}
         </Text>
-        {schedule.detail && (
+        {detail && (
           <Text
             variant="small"
             leading="4"
             tone="muted"
             className="line-clamp-2"
           >
-            {schedule.detail}
+            {detail}
           </Text>
         )}
-        {(when || schedule.cron) && (
-          <p className="flex min-w-0 items-center gap-1.5 text-caption text-foreground-subtle">
-            {when && <span className="truncate">{when}</span>}
-            {when && schedule.cron && <span aria-hidden>·</span>}
-            {schedule.cron && (
-              <span className="shrink-0 font-mono">{schedule.cron}</span>
+        {(when || repeats) && (
+          // The next run is what the row is for, so it keeps its room and
+          // how often it repeats gives way.
+          <span className="flex min-w-0 items-center gap-1.5">
+            {when && (
+              <Text
+                as="span"
+                variant="small"
+                tone="subtle"
+                className="shrink-0"
+              >
+                {when}
+              </Text>
             )}
-            {schedule.timezone && (
-              <span className="shrink-0">{schedule.timezone}</span>
+            {when && repeats && (
+              <Text as="span" variant="small" tone="subtle" aria-hidden>
+                ·
+              </Text>
             )}
-          </p>
+            {repeats && (
+              <Text
+                as="span"
+                variant="small"
+                tone="subtle"
+                className="min-w-0 truncate"
+                title={[schedule.cron, schedule.timezone]
+                  .filter(Boolean)
+                  .join(" ")}
+              >
+                {repeats}
+              </Text>
+            )}
+          </span>
         )}
       </div>
     </div>

@@ -1,9 +1,13 @@
 import type { UIMessage } from "ai";
-import { getSessionActivity } from "../components/WorkspaceFileCards/helpers";
+import {
+  getSessionActivity,
+  getSessionUsage,
+} from "../components/WorkspaceFileCards/helpers";
 
 /**
  * What the subscribers of a message snapshot can read from it, as one
- * comparable string: the runs and schedules `useSessionActivity` mines, and
+ * comparable string: the runs and schedules `useSessionActivity` mines, the
+ * services and skills `useSessionUsage` mines, and
  * the parts `useSessionFiles` finds files in — file parts, and text that holds
  * a `workspace://` URI — with the id and role of their message. Two snapshots
  * with the same digest look the same to every subscriber, so a streamed token
@@ -27,5 +31,9 @@ export function getMessageSnapshotDigest(messages: UIMessage[]): string {
       fileSources.push([message.id, message.role, sources]);
     }
   }
-  return JSON.stringify([fileSources, getSessionActivity(messages)]);
+  return JSON.stringify([
+    fileSources,
+    getSessionActivity(messages),
+    getSessionUsage(messages),
+  ]);
 }

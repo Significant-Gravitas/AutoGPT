@@ -53,7 +53,7 @@ export const MarketplaceAgentBlock: MarketplaceAgentBlockComponent = ({
       )}
       {...rest}
     >
-      <div className="relative h-[3.125rem] w-[5.625rem] overflow-hidden rounded-md bg-surface">
+      <div className="relative h-[3.125rem] w-[5.625rem] shrink-0 overflow-hidden rounded-md bg-surface">
         {showImage && image_url && (
           <Image
             src={image_url}
@@ -66,7 +66,7 @@ export const MarketplaceAgentBlock: MarketplaceAgentBlockComponent = ({
           />
         )}
       </div>
-      <div className="flex flex-1 flex-col items-start gap-0.5">
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
         {title && (
           <Text
             variant="body"
@@ -143,7 +143,7 @@ export const MarketplaceAgentBlock: MarketplaceAgentBlockComponent = ({
       </div>
       <div
         className={cn(
-          "flex h-7 min-w-7 items-center justify-center rounded-lg bg-fill-bold group-disabled:bg-fill-subtle",
+          "flex h-7 min-w-7 shrink-0 items-center justify-center rounded-lg bg-fill-bold group-disabled:bg-fill-subtle",
         )}
       >
         {!loading ? (

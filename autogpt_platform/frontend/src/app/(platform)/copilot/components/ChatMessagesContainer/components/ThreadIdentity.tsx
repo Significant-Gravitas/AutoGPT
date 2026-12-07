@@ -23,6 +23,9 @@ interface Props {
   isResolvingExpertIdentity?: boolean;
   /** Name and title on one line, for a slim bar. */
   inline?: boolean;
+  /** False inside a control that already takes focus and names itself,
+   *  such as the header's profile button: one tab stop, not two. */
+  focusable?: boolean;
   className?: string;
 }
 
@@ -33,6 +36,7 @@ export function ThreadIdentity({
   expertIdentity,
   isResolvingExpertIdentity = false,
   inline = false,
+  focusable = true,
   className,
 }: Props) {
   const isResolving = isResolvingExpertIdentity && !expertIdentity;
@@ -46,7 +50,7 @@ export function ThreadIdentity({
       <Tooltip>
         <TooltipTrigger asChild>
           <div
-            tabIndex={0}
+            tabIndex={focusable ? 0 : undefined}
             aria-label={
               isResolving ? "Loading expert" : `${name} — ${roleLabel}`
             }

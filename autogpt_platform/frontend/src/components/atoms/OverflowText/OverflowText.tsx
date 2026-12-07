@@ -2,12 +2,14 @@ import { Text, type TextProps } from "@/components/atoms/Text/Text";
 import {
   Tooltip,
   TooltipContent,
+  TooltipPortal,
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { cn } from "@/lib/utils";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
+import { splitForMiddle } from "./helpers";
 
 interface Props extends Omit<TextProps, "children" | "variant"> {
   value: string | ReactNode;
@@ -18,23 +20,11 @@ interface Props extends Omit<TextProps, "children" | "variant"> {
   overflow?: "ellipsis" | "fade" | "middle";
   /** False when the caller shows the full value some other way. */
   tooltip?: boolean;
+  /** Render the tooltip at the page root: for text inside a container that
+   *  clips its children, which would crop a tooltip rendered in place. */
+  portalTooltip?: boolean;
   /** Take the size, weight and colour of the text around it. */
   inherit?: boolean;
-}
-
-// How many characters before the extension a `middle` cut keeps in view.
-const KEPT_BEFORE_EXTENSION = 3;
-const LONGEST_EXTENSION = 6;
-
-/** Splits a file name into the part that may be cut and the end that stays:
- *  "quarterly-report-final.png" gives "quarterly-report-fi" and "nal.png". */
-function splitForMiddle(name: string) {
-  const dot = name.lastIndexOf(".");
-  const hasExtension = dot > 0 && name.length - dot - 1 <= LONGEST_EXTENSION;
-  const stemEnd = hasExtension ? dot : name.length;
-  const cut = stemEnd - KEPT_BEFORE_EXTENSION;
-  if (cut <= 0) return null;
-  return { head: name.slice(0, cut), tail: name.slice(cut) };
 }
 
 export function OverflowText({
@@ -43,11 +33,19 @@ export function OverflowText({
   variant = "body",
   overflow = "ellipsis",
   tooltip = true,
+  portalTooltip = false,
   inherit = false,
   ...restProps
 }: Props) {
   const elementRef = useRef<HTMLSpanElement | null>(null);
+  const tailRef = useRef<HTMLSpanElement | null>(null);
   const [isTruncated, setIsTruncated] = useState(false);
+
+  const middle =
+    overflow === "middle" && typeof value === "string"
+      ? splitForMiddle(value)
+      : null;
+  const isSplit = middle !== null;
 
   function updateTruncation() {
     const element = elementRef.current;
@@ -56,11 +54,20 @@ export function OverflowText({
       return;
     }
 
-    // Both widths are rounded to whole pixels, so text that fits a
-    // fractional width exactly can read as one pixel over.
-    const hasOverflow = element.scrollWidth - element.clientWidth > 1;
+    // A split name is cut when its two parts do not fit the row. Measured
+    // against the row rather than the head's own box, which is narrower
+    // while the ellipsis is showing and would keep the cut after the name
+    // fits again.
+    const tail = tailRef.current;
+    const row = element.parentElement;
+    const needed = tail
+      ? element.scrollWidth + tail.offsetWidth
+      : element.scrollWidth;
+    const available = tail && row ? row.clientWidth : element.clientWidth;
 
-    setIsTruncated(hasOverflow);
+    // Widths are rounded to whole pixels, so text that fits a fractional
+    // width exactly can read as one pixel over.
+    setIsTruncated(needed - available > 1);
   }
 
   function setupResizeListener() {
@@ -89,6 +96,10 @@ export function OverflowText({
     const observer = new ResizeObserver(handleResizeObserver);
 
     observer.observe(element);
+    // A split name's head keeps its size while the row around it changes.
+    if (isSplit && element.parentElement) {
+      observer.observe(element.parentElement);
+    }
 
     return function disconnectObserver() {
       observer.disconnect();
@@ -100,7 +111,10 @@ export function OverflowText({
   }, [value]);
 
   useEffect(setupResizeListener, []);
-  useEffect(setupObserver, []);
+  // The measured element is another one for a split name, and it is
+  // mounted again when the tooltip wrapper comes or goes.
+  const hasTooltipWrapper = isTruncated && tooltip;
+  useEffect(setupObserver, [isSplit, hasTooltipWrapper]);
 
   function renderLabel(text: string | ReactNode) {
     if (inherit) {
@@ -123,30 +137,29 @@ export function OverflowText({
     );
   }
 
-  const middle =
-    overflow === "middle" && typeof value === "string"
-      ? splitForMiddle(value)
-      : null;
-
   const content = middle ? (
     <span
       data-slot="overflow-text"
       data-truncated={isTruncated}
       className="flex min-w-0 whitespace-nowrap"
     >
-      <span
-        ref={elementRef}
-        data-truncated={isTruncated}
-        className="min-w-0 overflow-hidden data-[truncated=true]:mask-r-from-60%"
-      >
-        {renderLabel(middle.head)}
-      </span>
-      {isTruncated && (
-        <span aria-hidden className="shrink-0">
-          {renderLabel("…")}
+      {/* The name in one piece for screen readers and text queries; the
+          pieces drawn beside it are only how it looks. */}
+      <span className="sr-only">{value}</span>
+      {/* Clips the kept end too when the row is narrower than it. */}
+      <span aria-hidden className="flex min-w-0 overflow-hidden">
+        <span
+          ref={elementRef}
+          data-truncated={isTruncated}
+          className="min-w-0 overflow-hidden data-[truncated=true]:mask-r-from-60%"
+        >
+          {renderLabel(middle.head)}
         </span>
-      )}
-      <span className="shrink-0">{renderLabel(middle.tail)}</span>
+        {isTruncated && <span className="shrink-0">{renderLabel("…")}</span>}
+        <span ref={tailRef} className="shrink-0">
+          {renderLabel(middle.tail)}
+        </span>
+      </span>
     </span>
   ) : (
     <span
@@ -155,7 +168,8 @@ export function OverflowText({
       data-truncated={isTruncated}
       className={cn(
         "block min-w-0 overflow-hidden whitespace-nowrap",
-        overflow === "ellipsis" && "text-ellipsis",
+        // A name too short to split still says it was cut.
+        (overflow === "ellipsis" || overflow === "middle") && "text-ellipsis",
         // Important: a parent that truncates its last child would bring the
         // ellipsis back.
         overflow === "fade" &&
@@ -166,18 +180,26 @@ export function OverflowText({
     </span>
   );
 
-  if (isTruncated && tooltip) {
+  const tooltipContent = (
+    <TooltipContent data-slot="overflow-text-tooltip">
+      {typeof value === "string" ? (
+        <p data-slot="overflow-text-tooltip-text">{value}</p>
+      ) : (
+        value
+      )}
+    </TooltipContent>
+  );
+
+  if (hasTooltipWrapper) {
     return (
       <TooltipProvider>
         <Tooltip>
           <TooltipTrigger asChild>{content}</TooltipTrigger>
-          <TooltipContent data-slot="overflow-text-tooltip">
-            {typeof value === "string" ? (
-              <p data-slot="overflow-text-tooltip-text">{value}</p>
-            ) : (
-              value
-            )}
-          </TooltipContent>
+          {portalTooltip ? (
+            <TooltipPortal>{tooltipContent}</TooltipPortal>
+          ) : (
+            tooltipContent
+          )}
         </Tooltip>
       </TooltipProvider>
     );

@@ -32,14 +32,14 @@ export function WorkspaceFileRow({
   const dayLabel = useReadEveryRender(() => formatDayLabel(item.created_at));
 
   return (
-    <div className="group flex items-center gap-3 rounded-lg px-2.5 py-2 transition-colors hover:bg-surface-hover/70">
+    <div className="group flex min-w-0 items-center gap-3 rounded-lg px-2.5 py-2 transition-colors hover:bg-surface-hover/70">
       <button
         type="button"
         onClick={() => onOpen(file)}
         className="flex min-w-0 flex-1 items-center gap-3 text-left"
       >
         <FileThumbnail file={item} />
-        <span className="flex min-w-0 flex-col">
+        <span className="flex min-w-0 flex-1 flex-col">
           <OverflowText
             value={item.name}
             tone="primary"
@@ -47,14 +47,24 @@ export function WorkspaceFileRow({
             weight="medium"
             overflow="middle"
           />
-          <Text
-            tone="muted"
-            variant="small"
-            as="span"
-            title={formatFullDate(item.created_at)}
-          >
-            {dayLabel} · {formatFileSize(item.size_bytes)}
-          </Text>
+          {/* The size keeps its unit; the date is what gives way. */}
+          <span className="flex min-w-0 items-center gap-1">
+            <OverflowText
+              value={dayLabel}
+              tone="muted"
+              variant="small"
+              overflow="fade"
+              title={formatFullDate(item.created_at)}
+            />
+            <Text
+              as="span"
+              variant="small"
+              tone="muted"
+              className="shrink-0 whitespace-nowrap"
+            >
+              · {formatFileSize(item.size_bytes)}
+            </Text>
+          </span>
         </span>
       </button>
       <FileRowActions

@@ -26,7 +26,7 @@ export const MenuItem: React.FC<Props> = ({
       data-id={menuItemType ? `menu-item-${menuItemType}` : undefined}
       className={cn(
         blockMenuButtonBase,
-        "flex h-[2.375rem] w-[12.875rem] justify-between rounded-lg bg-transparent p-2 pl-3 whitespace-normal",
+        "flex h-[2.375rem] w-auto shrink-0 justify-between gap-2 rounded-lg bg-transparent p-2 pl-3 whitespace-normal @2xl:w-[12.875rem]",
         "hover:cursor-default hover:bg-surface-hover",
         selected && "bg-surface-hover",
         className,

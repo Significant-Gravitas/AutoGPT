@@ -12,7 +12,7 @@ export const BlockMenuDefaultContent = () => {
   const defaultState = useBlockMenuStore((state) => state.defaultState);
 
   return (
-    <div className="h-full flex-1 overflow-hidden">
+    <div className="h-full min-h-0 flex-1 overflow-hidden">
       {defaultState == DefaultStateType.SUGGESTION && <SuggestionContent />}
       {defaultState == DefaultStateType.ALL_BLOCKS && <AllBlocksContent />}
       {defaultState == DefaultStateType.INPUT_BLOCKS && (

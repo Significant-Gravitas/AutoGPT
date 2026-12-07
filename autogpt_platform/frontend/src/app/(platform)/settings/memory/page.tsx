@@ -46,7 +46,7 @@ function MemorySettings() {
   const learning = useLearningHistory(scopeExpertID);
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="@container flex flex-col gap-4">
       <header className="flex min-w-0 flex-col pb-2 pl-4">
         <Text variant="h4" as="h1">
           Memory
