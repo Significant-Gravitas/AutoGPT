@@ -239,6 +239,46 @@ test("a later list refresh reads the runs the reconnect check never got to", asy
   expect(requested).toHaveLength(11);
 });
 
+test("a second reconnect check carries over the runs the first check never got to", async () => {
+  const runs = Array.from({ length: 15 }, (_, i) => running(`old-${i}`));
+  const requested: string[] = [];
+  server.use(
+    getGetV1GetExecutionDetailsMockHandler(({ params }) => {
+      requested.push(String(params.graphExecId));
+      return {
+        ...running(String(params.graphExecId)),
+        inputs: {},
+        outputs: {},
+      };
+    }),
+  );
+  const checker = createOmittedRunChecker();
+  const log = {
+    startRead: vi.fn(),
+    finishRead: vi.fn(() => ({ accepted: true })),
+    currentSequence: vi.fn(() => 0),
+  };
+  const args = { runs, log, onRead: vi.fn(), onGone: vi.fn() };
+  await checker.check(args);
+  expect(requested).toHaveLength(10);
+  expect(requested).not.toContain("old-10");
+  await checker.followUp(args);
+  expect(requested).toHaveLength(15);
+  // The second reconnect reads the ten read longest ago again.
+  await checker.check(args);
+  expect(requested).toHaveLength(25);
+  // Its follow-up reads the five the second check never got to again.
+  await checker.followUp(args);
+  expect(requested).toHaveLength(30);
+  expect(requested.slice(25)).toEqual([
+    "old-10",
+    "old-11",
+    "old-12",
+    "old-13",
+    "old-14",
+  ]);
+});
+
 test("a later list refresh retries a failed read, a bounded number of times", async () => {
   const runs = [running("run-1")];
   let requests = 0;

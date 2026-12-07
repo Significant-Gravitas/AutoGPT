@@ -275,6 +275,10 @@ export class BackendWebSocket {
         // rounds; this check runs after it, not instead of it.
         this.rereadAfterRetries = true;
         this.checkResubscribed(socket, generation);
+      } else {
+        // The check ended without asking again, so the next check gets
+        // its own three rounds, even when the notice never went out.
+        this.resubscribeRounds = 0;
       }
     }
   }

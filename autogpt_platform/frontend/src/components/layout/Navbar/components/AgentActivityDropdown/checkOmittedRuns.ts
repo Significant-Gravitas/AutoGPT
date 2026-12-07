@@ -50,6 +50,10 @@ export function createOmittedRunChecker() {
   // carry runs it never got to. Before any reconnect, live updates keep
   // the shown runs current, so no read is worth taking.
   let checked = false;
+  // Runs the latest reconnect check left unread, for the follow-up
+  // to read: the runs left out minus the ones the check read. `lastRead`
+  // only orders reads; it does not say which runs still need one.
+  const pending = new Set<string>();
   // Runs a newer check asked to read again once the read now out settles,
   // with the log's sequence when the check asked: a newer list or live
   // update that settles the run first drops the ask, but only when that
@@ -68,6 +72,7 @@ export function createOmittedRunChecker() {
     { log, onRead, onGone }: Pick<Args, "log" | "onRead" | "onGone">,
   ): Promise<void> {
     reading.add(run.id);
+    pending.delete(run.id);
     lastRead.set(run.id, ++reads);
     const token = log.startRead(run.id);
     let read: GraphExecutionMeta | undefined;
@@ -131,6 +136,14 @@ export function createOmittedRunChecker() {
         .slice(0, MAX_CHECKS_PER_LIST);
       // A run already being read gets a fresh read once that one settles:
       // its answer predates this check, so it can't satisfy this reconnect.
+      // The follow-up reads the runs this check left unread.
+      const dueIds = new Set(due.map((run) => run.id));
+      pending.clear();
+      for (const id of leftOut) {
+        if (!dueIds.has(id) && !reading.has(id)) {
+          pending.add(id);
+        }
+      }
       for (const run of runs) {
         if (reading.has(run.id)) queued.set(run.id, log.currentSequence());
       }
@@ -150,7 +163,7 @@ export function createOmittedRunChecker() {
         .filter((run) => !reading.has(run.id))
         .filter(
           (run) =>
-            (checked && !lastRead.has(run.id)) ||
+            (checked && pending.has(run.id)) ||
             (failures.has(run.id) &&
               (failures.get(run.id) ?? 0) < MAX_FAILED_ATTEMPTS),
         )

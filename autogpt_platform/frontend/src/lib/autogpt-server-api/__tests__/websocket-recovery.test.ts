@@ -422,6 +422,35 @@ describe("WebSocket recovery and logout", () => {
     expect(reconnected).toHaveBeenCalledTimes(2);
   });
 
+  it("gives a retry-driven re-check its own three ordering-ping rounds", async () => {
+    const { second, reconnected, refuseGraph1 } =
+      await driveToCappedNoticeWithLateRetry();
+    expect(reconnected).toHaveBeenCalledTimes(1);
+    // A retry is still waiting when the re-check's ping is answered, so
+    // the re-check ends without a notice and without asking again.
+    refuseGraph1();
+    second.pong();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reconnected).toHaveBeenCalledTimes(1);
+    // The refused retry goes out after 1 s and starts a fresh check.
+    await vi.advanceTimersByTimeAsync(1000);
+    // A view subscribes after each ordering ping. The fresh check gets
+    // its own three rounds, so each of these pongs asks again.
+    for (const graph of ["graph-4", "graph-5"]) {
+      void api.subscribeToGraphExecutions(graph as GraphID);
+      second.pong();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    // Five ordering pings went out before this check, one started it, and
+    // each of the two pongs asked again. Without the reset, the second
+    // pong would have ended the check instead of asking again.
+    const heartbeats = second.send.mock.calls.filter(
+      ([data]) => JSON.parse(data).method === "heartbeat",
+    ).length;
+    expect(heartbeats).toBe(8);
+    expect(reconnected).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the retry's attempt count when it survives the capped notice", async () => {
     const { second, refuseGraph1 } = await driveToCappedNoticeWithLateRetry();
     const subscribes = () =>

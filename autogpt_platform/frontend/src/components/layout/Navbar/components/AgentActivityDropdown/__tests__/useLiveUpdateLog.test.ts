@@ -212,4 +212,25 @@ describe("reads of a single run against live updates and lists", () => {
 
     expect(log.updatesNewerThan(1, [], false)).toEqual([completed]);
   });
+  test("a stale completion after a reset does not report the replacement read's superseded moment", () => {
+    const log = createLiveUpdateLog();
+    const stale = log.startRead(RUN);
+    log.reset();
+    // A replacement read starts after the reset, and a live update
+    // supersedes it. The sequence restarts at 0, so its superseded
+    // moment is smaller than any sequence from before the reset.
+    const replacement = log.startRead(RUN);
+    log.recordUpdate(status(RUN, AgentExecutionStatus.RUNNING));
+    expect(
+      log.finishRead(RUN, stale, status(RUN, AgentExecutionStatus.COMPLETED)),
+    ).toEqual({ accepted: false });
+    // The replacement read still reports where it was superseded.
+    expect(
+      log.finishRead(
+        RUN,
+        replacement,
+        status(RUN, AgentExecutionStatus.COMPLETED),
+      ),
+    ).toEqual({ accepted: false, supersededAt: 2 });
+  });
 });

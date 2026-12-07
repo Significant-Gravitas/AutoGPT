@@ -140,7 +140,7 @@ export function createLiveUpdateLog() {
     finishRead(runID: string, token: number, read?: RunStatus, gone = false) {
       const pending = reads.get(runID);
       if (!pending || pending.token !== token) {
-        return { accepted: false, supersededAt: pending?.supersededAt };
+        return { accepted: false };
       }
       reads.delete(runID);
       if (pending.superseded) {
