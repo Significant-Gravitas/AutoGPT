@@ -13,6 +13,13 @@ export function pointerLead(kind: PointerKind, name: string) {
   return LEADS[kind](name);
 }
 
+/** A title as the pointer quotes it, without a closing full stop of its
+ *  own: the sentence's stop goes after the quote, as on Home and in Otto's
+ *  email. */
+export function bareTitle(title: string) {
+  return title.trimEnd().replace(/\.+$/, "");
+}
+
 /** What a finished task left: " report.md is ready." for one file,
  *  " 3 files are ready." for more, nothing for none. */
 export function filesReady(files: ExpertTaskFile[]) {

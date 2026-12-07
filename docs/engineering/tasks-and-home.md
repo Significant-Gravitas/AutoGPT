@@ -709,7 +709,8 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   plain line it says "I finished “<title>”.", and the files and counts go
   under it. A title's own closing full stop goes outside the quote, and a
   title that ends in "?", "!" or the "…" of a trimmed title gets none
-  (`card_copy.result_ask`).
+  (`card_copy.result_ask`). The chat's end-of-chat pointer and Otto's email
+  quote a title the same way.
 - **The feed in a fixed number of reads.** The tasks that ask (NEEDS_YOU and
   STUCK, at most 500, the longest waiting first), the working and scheduled
   tasks (at most 100, newest first), the 50 newest finished, the week's
@@ -1159,8 +1160,10 @@ not sent later, and its tasks stay on Home.
   ("Max offers a next step: LinkedIn post every Monday. Say yes on Home or
   in the chat."), its first letter cased as Home's asks are
   (`words.lower_first`, which keeps a first word such as "LinkedIn"). A
-  quoted title or a next step that ends in ".", "?", "!" or the "…" of a
-  trimmed one gets no second full stop after it (the template's `stop`).
+  quoted title's own closing full stop goes outside the quote, as on Home
+  (the template's `bare`); a quoted title or a next step that ends in "?",
+  "!" or the "…" of a trimmed one gets no full stop after it, and a next
+  step that ends in "." gets no second one (the template's `stop`).
   With one task the button opens its chat at its card; with several, each
   task links to its card and the button opens Home.
 - **The link.** `/copilot?sessionId=<chat>&task=<task id>&from=task_email&email=<email id>&link=<button or task>#task-<task id>`

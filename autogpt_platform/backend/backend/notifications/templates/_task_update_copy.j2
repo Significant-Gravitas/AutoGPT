@@ -7,7 +7,10 @@
 {%- set single = (needs_count + ready_count) == 1 -%}
 {%- set first = tasks[0] -%}
 
-{%- macro quoted(t) -%}“{{ t.title }}”{%- endmacro -%}
+{#- A title quoted in a sentence. Its own closing full stop goes after the
+    quote, as on Home: “Write the report”. -#}
+{%- macro bare(t) -%}{{ t.title.rstrip().rstrip('.') }}{%- endmacro -%}
+{%- macro quoted(t) -%}“{{ bare(t) }}”{%- endmacro -%}
 
 {#- The full stop after words that do not end in a mark of their own ("?",
     "!", or "…" where they were cut). -#}
@@ -15,8 +18,8 @@
 
 {#- One sentence: who has the task and what happened. -#}
 {%- macro line(t) -%}
-{%- if t.kind == 'needs_you' -%}{{ t.expert ~ ' needs' if t.expert else 'I need' }} you to carry on with {{ quoted(t) }}{{ stop(t.title) }}
-{%- else -%}{{ t.expert if t.expert else 'I' }} finished {{ quoted(t) }}{{ stop(t.title) }}
+{%- if t.kind == 'needs_you' -%}{{ t.expert ~ ' needs' if t.expert else 'I need' }} you to carry on with {{ quoted(t) }}{{ stop(bare(t)) }}
+{%- else -%}{{ t.expert if t.expert else 'I' }} finished {{ quoted(t) }}{{ stop(bare(t)) }}
 {%- endif -%}
 {%- endmacro -%}
 

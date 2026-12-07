@@ -160,9 +160,10 @@ export function needLine(words: string) {
   return `I need ${said}${/[.!?]$/.test(said) ? "" : "."}`;
 }
 
-/** The full stop after a quoted title or ask, left out when the words end
- *  a sentence already: a question, an exclamation, or a title trimmed with
- *  "…". */
+/** The full stop after a quoted title or an ask, left out when the words
+ *  end a sentence already: a question, an exclamation, a title trimmed with
+ *  "…", or an ask's own full stop. A quoted title loses its own full stop
+ *  first (`bareTitle`), so this one goes after the quote. */
 export function closeSentence(text: string) {
   return /[.?!…]$/.test(text.trimEnd()) ? "" : ".";
 }

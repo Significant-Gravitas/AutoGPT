@@ -233,6 +233,25 @@ def test_a_title_that_ends_in_its_own_mark_gets_no_full_stop_after_it(kind, said
         assert "?”." not in part
 
 
+@pytest.mark.parametrize(
+    "kind, said",
+    [
+        ("ready", "Max finished “Write the weekly report”."),
+        ("needs_you", "Max needs you to carry on with “Write the weekly report”."),
+    ],
+)
+def test_a_titles_own_full_stop_goes_after_the_quote_as_on_home(kind, said):
+    email = _render(
+        TaskUpdateData(tasks=[_task(kind=kind, title="Write the weekly report.")])
+    )
+
+    assert said in email.text
+    assert said in email.html
+    assert email.preheader == said
+    for part in _parts(email):
+        assert ".”" not in part
+
+
 def test_a_title_cut_short_gets_no_full_stop_after_its_ellipsis():
     title = "Make a folder for each of my ten clients and put last…"
     email = _render(TaskUpdateData(tasks=[_task(kind="ready", title=title)]))

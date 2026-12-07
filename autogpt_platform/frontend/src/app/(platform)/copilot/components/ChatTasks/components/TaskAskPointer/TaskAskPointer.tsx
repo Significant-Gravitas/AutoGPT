@@ -8,7 +8,7 @@ import { ArrowUp02Icon } from "@hugeicons/core-free-icons";
 import { LeaveLine } from "../../../ExpertTaskCard/components/LeaveLine/LeaveLine";
 import { pointerKind } from "../../asks";
 import { closeSentence } from "../../helpers";
-import { filesReady, pointerLead } from "./helpers";
+import { bareTitle, filesReady, pointerLead } from "./helpers";
 
 interface Props {
   view: TaskView;
@@ -29,6 +29,7 @@ export function TaskAskPointer({
 }: Props) {
   const name = view.expert?.name || AUTOPILOT_NAME;
   const kind = pointerKind(view, chatRunning);
+  const title = bareTitle(view.title);
   const ask = kind === "offer" ? (view.next_step?.ask.trim() ?? "") : "";
   return (
     <div
@@ -41,9 +42,9 @@ export function TaskAskPointer({
           <Text variant="body" tone="secondary" className="break-words">
             {pointerLead(kind, name)}
             <Text as="span" variant="body" weight="medium" tone="primary">
-              {`“${view.title}”`}
+              {`“${title}”`}
             </Text>
-            {closeSentence(view.title)}
+            {closeSentence(title)}
             {kind === "offer" ? filesReady(view.result?.files ?? []) : null}
           </Text>
           {ask ? (

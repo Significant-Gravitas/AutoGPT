@@ -121,6 +121,14 @@ describe("the end-of-chat pointer's words", () => {
     expect(text).not.toContain("”.");
   });
 
+  test("a title's own full stop goes after the quote, as on Home and in the email", () => {
+    const text = pointerText({ ...offered, title: "Write the weekly report." });
+    expect(text).toContain(
+      "Max finished “Write the weekly report”. report.md is ready.",
+    );
+    expect(text).not.toContain(".”");
+  });
+
   test("a trimmed title ending in … gets no full stop after it", () => {
     const text = pointerText({
       ...stuck,
