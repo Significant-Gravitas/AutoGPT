@@ -1,93 +1,82 @@
-name: Next 16 integration validation
+name: Next 16 full image cache comparison
 
 on:
   workflow_dispatch:
-    inputs:
-      resolve-storybook:
-        type: boolean
-        default: false
-        description: Generate and validate the compatible Storybook patch lockfile
 
 permissions:
   contents: read
 
-defaults:
-  run:
-    shell: bash
-    working-directory: autogpt_platform/frontend
-
-env:
-  CI: "true"
-  NEXT_TELEMETRY_DISABLED: "1"
-  NODE_OPTIONS: --max-old-space-size=8192
-
 jobs:
-  quality:
-    if: ${{ !inputs.resolve-storybook }}
+  seed:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build seed from the production Dockerfile
+        run: >-
+          python3 .github/scripts/benchmark_next16_image_cache.py seed
+          --output "$RUNNER_TEMP/seed-report"
+          --archive "$RUNNER_TEMP/compiler-cache"
+      - name: Retain compiler cache for fresh hosted consumers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          package_json_file: autogpt_platform/frontend/package.json
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: "24.22.1"
-          package-manager-cache: false
-      - name: Install locked dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Generate API and route types
-        run: |
-          pnpm generate:api
-          pnpm exec next typegen
-      - name: Format
-        run: pnpm format > "$RUNNER_TEMP/next16-format.log" 2>&1
-      - name: Require formatting to leave the candidate unchanged
-        run: git diff --exit-code
-      - name: Lint
-        run: pnpm lint
-      - name: Check TypeScript
-        run: pnpm types
-      - name: Retain format evidence
+          name: next16-image-compiler-cache
+          path: ${{ runner.temp }}/compiler-cache
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Retain seed measurements
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: next16-format-evidence
-          path: ${{ runner.temp }}/next16-format.log
-          if-no-files-found: ignore
-  storybook:
+          name: next16-image-seed-report
+          path: |
+            ${{ runner.temp }}/seed-report/*.json
+            ${{ runner.temp }}/seed-report/*.log
+            ${{ runner.temp }}/seed-report/*.Dockerfile
+          if-no-files-found: error
+  comparison:
+    needs: seed
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [cold, transported]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Start transfer clock
+        run: echo "CACHE_TRANSFER_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Download compiler cache
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          package_json_file: autogpt_platform/frontend/package.json
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: "24.22.1"
-          package-manager-cache: false
-      - name: Resolve the compatible Storybook patch
-        id: resolve
-        if: inputs.resolve-storybook
-        run: pnpm add --save-dev --save-exact @storybook/nextjs@9.1.21 --lockfile-only
-      - name: Install locked dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Generate API client
-        run: pnpm generate:api
-      - name: Build Storybook
-        run: pnpm build-storybook
-      - name: Retain the generated candidate dependency inputs
-        if: ${{ always() && steps.resolve.outcome == 'success' }}
+          name: next16-image-compiler-cache
+          path: ${{ runner.temp }}/compiler-cache
+      - name: Record transfer time
+        run: |
+          mkdir -p "$RUNNER_TEMP/image-report"
+          echo "{\"download_seconds\":$(( $(date +%s) - CACHE_TRANSFER_STARTED ))}" > "$RUNNER_TEMP/image-report/transfer.json"
+      - name: Compare fresh Docker builds and verify source invalidation
+        run: >-
+          python3 .github/scripts/benchmark_next16_image_cache.py consume
+          --first "$FIRST"
+          --output "$RUNNER_TEMP/image-report"
+          --archive "$RUNNER_TEMP/compiler-cache"
+        env:
+          FIRST: ${{ matrix.first }}
+      - name: Retain image timings and inventories
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: next16-storybook-lock
+          name: next16-image-${{ matrix.first }}-first-report
           path: |
-            autogpt_platform/frontend/package.json
-            autogpt_platform/frontend/pnpm-lock.yaml
+            ${{ runner.temp }}/image-report/*.json
+            ${{ runner.temp }}/image-report/*.log
+            ${{ runner.temp }}/image-report/*.Dockerfile
           if-no-files-found: error
