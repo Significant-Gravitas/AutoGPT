@@ -46,11 +46,26 @@ function powerShellText(value: string) {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
-// Set-Content writes each value as a line. Its own encoding is left alone:
-// Windows PowerShell's "utf8" puts a byte-order mark first, and these lines
-// are plain ASCII in every encoding it would choose.
+// The lines of the app's settings file that say which AutoGPT it connects to.
+// The line below takes those out and puts this deployment's in; every other
+// line of the file is the person's own and is kept.
+const ADDRESS_LINES = "^\\s*platform_(ws_|oauth_)?url\\s*=";
+
+// The addresses go first: TOML reads a key as a table's once a table has
+// begun. The file is read and written through .NET, as UTF-8 with no
+// byte-order mark, which is what the app reads: Windows PowerShell's own
+// Get-Content and Set-Content go by the PC's legacy code page. In a block of
+// its own that stops at the first error, so a file that can't be read is
+// never written over without its other lines.
 function windowsSettingsCommand(lines: string[]) {
-  return `New-Item -ItemType Directory -Force "${WINDOWS_SETTINGS_FOLDER}" | Out-Null; Set-Content -LiteralPath "${WINDOWS_SETTINGS_FOLDER}\\config.toml" -Value ${lines.map(powerShellText).join(", ")}`;
+  return `& { ${[
+    "$ErrorActionPreference = 'Stop'",
+    `$folder = "${WINDOWS_SETTINGS_FOLDER}"`,
+    `$file = "$folder\\config.toml"`,
+    `$rest = @(if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllLines($file) | Where-Object { $_ -notmatch ${powerShellText(ADDRESS_LINES)} } })`,
+    "New-Item -ItemType Directory -Force $folder | Out-Null",
+    `[IO.File]::WriteAllLines($file, [string[]](@(${lines.map(powerShellText).join(", ")}) + $rest))`,
+  ].join("; ")} }`;
 }
 
 // A script piped to a shell is only as sound as the connection it came over,
