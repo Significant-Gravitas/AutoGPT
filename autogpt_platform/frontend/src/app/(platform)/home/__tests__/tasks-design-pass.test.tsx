@@ -421,7 +421,7 @@ describe("Names and labels on Home", () => {
       await screen.findByRole("button", { name: "3 more cards. See all" }),
     );
 
-    const list = await screen.findByRole("dialog", { name: "Needs you: 6" });
+    const list = await screen.findByRole("dialog", { name: "6 need you" });
     expect(
       within(list).getByRole("button", {
         name: "Follow up with lead 6, card 6 of 6",
@@ -457,7 +457,7 @@ describe("Names and labels on Home", () => {
 
     expect(
       await screen.findByRole("dialog", {
-        name: "Needs you: 3. New results: 1",
+        name: "3 need you, 1 new result",
       }),
     ).toBeDefined();
   });
@@ -483,9 +483,9 @@ describe("Names and labels on Home", () => {
     );
 
     expect(
-      await screen.findByRole("dialog", { name: "New results: 3" }),
+      await screen.findByRole("dialog", { name: "3 new results" }),
     ).toBeDefined();
-    expect(screen.queryByRole("dialog", { name: /Needs you/ })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: /need you/ })).toBeNull();
   });
 });
 

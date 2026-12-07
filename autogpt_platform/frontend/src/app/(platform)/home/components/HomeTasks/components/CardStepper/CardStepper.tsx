@@ -5,7 +5,7 @@ import {
   getStepName,
   getStepNumber,
   getVisibleSteps,
-  moveFocusBetweenSteps,
+  moveFocusWithKeys,
 } from "./helpers";
 import { StepChip } from "./StepChip";
 
@@ -37,7 +37,9 @@ export function CardStepper({
     <div
       role="group"
       aria-label="Cards"
-      onKeyDown={moveFocusBetweenSteps}
+      onKeyDown={(event) =>
+        moveFocusWithKeys(event, { next: "ArrowRight", prev: "ArrowLeft" })
+      }
       className="hidden flex-wrap justify-end gap-2 @min-[580px]:flex"
     >
       {doneCount > 0 ? <StepChip isDone label={`${doneCount} done`} /> : null}

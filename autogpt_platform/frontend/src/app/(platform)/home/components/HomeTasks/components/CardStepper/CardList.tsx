@@ -8,7 +8,13 @@ import { useId, useRef, useState, type ReactElement } from "react";
 import type { HomeTaskCardView } from "../../types";
 import { CardTag } from "../CardTag/CardTag";
 import { ExpertFace } from "../ExpertByline/ExpertByline";
-import { getListName, getListTitle, getStepNumber, revealRow } from "./helpers";
+import {
+  getListName,
+  getListTitle,
+  getStepNumber,
+  moveFocusWithKeys,
+  revealRow,
+} from "./helpers";
 
 interface Props {
   trigger: ReactElement;
@@ -73,7 +79,12 @@ export function CardList({
           </Text>
           {/* Each row is as wide as the list, which scrolls and so clips
               anything drawn outside a row: the focus ring is drawn inside. */}
-          <ul className="flex max-h-[min(24rem,calc(var(--radix-popover-content-available-height)-3rem))] flex-col overflow-y-auto">
+          <ul
+            onKeyDown={(event) =>
+              moveFocusWithKeys(event, { next: "ArrowDown", prev: "ArrowUp" })
+            }
+            className="flex max-h-[min(24rem,calc(var(--radix-popover-content-available-height)-3rem))] flex-col overflow-y-auto"
+          >
             {open.map((card) => {
               const number = getStepNumber(open, card, doneCount);
               return (

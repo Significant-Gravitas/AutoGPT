@@ -20,6 +20,10 @@ function cardHeading() {
   return screen.getByRole("heading", { level: 3, name: /\?$/ });
 }
 
+function focusedName() {
+  return document.activeElement?.getAttribute("aria-label");
+}
+
 describe("The card stepper", () => {
   test("shows three steps and the rest behind +N", () => {
     renderHomeTasks(lotsWaiting);
@@ -116,6 +120,31 @@ describe("The card stepper", () => {
     expect(cardHeading().textContent).toBe(
       "OK to refund Brightline Studio $240?",
     );
+  });
+
+  test("the list of every card moves with the arrow keys, Home and End", async () => {
+    const user = userEvent.setup();
+    renderHomeTasks(lotsWaiting);
+    await user.click(
+      screen.getByRole("button", { name: "2 more cards. See all" }),
+    );
+    const list = await screen.findByRole("dialog", { name: "5 need you" });
+    await waitFor(() => expect(focusedName()).toBe("10 emails, card 1 of 5"));
+
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(focusedName()).toBe("Headline, card 3 of 5");
+    await user.keyboard("{ArrowUp}");
+    expect(focusedName()).toBe("Refund, card 2 of 5");
+    await user.keyboard("{End}");
+    expect(focusedName()).toBe("Blog post, card 5 of 5");
+    await user.keyboard("{Home}");
+    expect(focusedName()).toBe("10 emails, card 1 of 5");
+
+    // The steps' own keys stay with the steps: left and right do not take
+    // focus out of the list.
+    await user.keyboard("{ArrowRight}");
+    expect(focusedName()).toBe("10 emails, card 1 of 5");
+    expect(list.contains(document.activeElement)).toBe(true);
   });
 
   test("Tab round the list of every card brings the focused row into view", async () => {

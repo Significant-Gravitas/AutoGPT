@@ -40,21 +40,32 @@ export function getListName(
 }
 
 /** The list's title says what it holds, counted as the heading counts:
- *  asks need you, results are new to look at. */
+ *  asks need you, results are new to look at ("3 need you, 1 new result"). */
 export function getListTitle(open: HomeTaskCardView[]) {
   const needs = open.filter(needsAnswer).length;
   const results = open.length - needs;
   const parts = [
-    needs > 0 ? `Needs you: ${needs}` : null,
-    results > 0 ? `New results: ${results}` : null,
+    needs > 0 ? `${needs} ${needs === 1 ? "needs" : "need"} you` : null,
+    results > 0
+      ? `${results} new ${results === 1 ? "result" : "results"}`
+      : null,
   ].filter(Boolean);
-  return parts.join(". ");
+  return parts.join(", ");
 }
 
-/** Left and right arrows move between the steps, Home and End to the ends. */
-export function moveFocusBetweenSteps(event: KeyboardEvent<HTMLElement>) {
-  const forward = isKey(event, "ArrowRight");
-  const back = isKey(event, "ArrowLeft");
+type MoveKey = "ArrowRight" | "ArrowLeft" | "ArrowDown" | "ArrowUp";
+
+/** The arrow keys move focus between the buttons inside, Home and End to
+ *  the ends, wrapping round: right and left between the steps, down and up
+ *  down the list of every card. Keys from a popover the group opened (it
+ *  sits in a portal) are left to that popover. */
+export function moveFocusWithKeys(
+  event: KeyboardEvent<HTMLElement>,
+  keys: { next: MoveKey; prev: MoveKey },
+) {
+  if (!event.currentTarget.contains(event.target as Node)) return;
+  const forward = isKey(event, keys.next);
+  const back = isKey(event, keys.prev);
   const first = isKey(event, "Home");
   const last = isKey(event, "End");
   if (!forward && !back && !first && !last) return;
