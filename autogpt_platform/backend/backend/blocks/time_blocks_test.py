@@ -228,3 +228,12 @@ def test_get_timezone_falls_back_when_user_timezone_missing():
     format_type = SimpleNamespace(timezone="Asia/Tokyo", use_user_timezone=True)
 
     assert str(_get_timezone(format_type, None)) == "Asia/Tokyo"
+
+
+def test_get_timezone_keeps_utc_fallback_for_unknown_stored_timezone():
+    """A stored profile value that is not a valid IANA zone used to be
+    normalized to UTC by the producers before the block ran; the raw
+    passthrough must keep that fallback instead of crashing execution."""
+    format_type = SimpleNamespace(timezone="Asia/Tokyo", use_user_timezone=True)
+
+    assert str(_get_timezone(format_type, "Mars/Olympus Base")) == "UTC"

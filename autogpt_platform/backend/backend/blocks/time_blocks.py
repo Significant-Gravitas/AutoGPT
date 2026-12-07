@@ -3,7 +3,7 @@ import time
 from asyncio import sleep
 from datetime import datetime, timedelta
 from typing import Any, Literal, Union
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel
 
@@ -85,8 +85,18 @@ def _get_timezone(
         and user_timezone
         and user_timezone != USER_TIMEZONE_NOT_SET
     ):
-        tz = ZoneInfo(user_timezone)
-        logger.debug(f"Using user timezone: {user_timezone}")
+        try:
+            tz = ZoneInfo(user_timezone)
+        except (ZoneInfoNotFoundError, ValueError):
+            # A stored profile value that is not a valid IANA zone used to be
+            # normalized to UTC by the producers before the block ran; the raw
+            # passthrough must keep that fallback instead of crashing.
+            logger.warning(
+                f"Invalid user timezone '{user_timezone}', falling back to UTC"
+            )
+            tz = ZoneInfo("UTC")
+        else:
+            logger.debug(f"Using user timezone: {user_timezone}")
     else:
         tz = ZoneInfo(format_type.timezone)
         logger.debug(f"Using specified timezone: {format_type.timezone}")
