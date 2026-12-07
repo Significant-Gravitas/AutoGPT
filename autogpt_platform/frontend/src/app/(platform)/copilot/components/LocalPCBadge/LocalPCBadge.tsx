@@ -48,15 +48,6 @@ export function LocalPCBadge({ sessionID, machineID, allowedRoot }: Props) {
             ? "Local PC disconnected"
             : "Local PC";
 
-  const consentLabel =
-    executor?.computer_use_consent === "approved"
-      ? "Computer control allowed for this session"
-      : executor?.computer_use_consent === "denied"
-        ? "Computer control denied for this session"
-        : executor?.computer_use_consent === "pending"
-          ? "Computer control awaiting your decision"
-          : null;
-
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -114,11 +105,6 @@ export function LocalPCBadge({ sessionID, machineID, allowedRoot }: Props) {
                 <div className="text-caption break-words text-foreground-secondary">
                   computer use: {executor.computer_use_driver},{" "}
                   {executor.computer_use_tools?.length ?? 0} tools
-                </div>
-              ) : null}
-              {consentLabel ? (
-                <div className="text-caption text-foreground-secondary">
-                  {consentLabel}
                 </div>
               ) : null}
               <div className="text-caption text-foreground-secondary">

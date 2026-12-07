@@ -101,6 +101,42 @@ describe("LocalPCBadge", () => {
     ).toBeDefined();
   });
 
+  test.each(["approved", "denied", "pending"] as const)(
+    "says nothing of a per-chat answer about computer use (%s)",
+    async (answer) => {
+      // Otto asks about computer use on an approval card now, and no chat
+      // keeps an answer of its own. The status still carries the old field.
+      const user = userEvent.setup();
+      server.use(
+        http.get(EXECUTOR_URL, () =>
+          HttpResponse.json({
+            kind: "shim",
+            computer_use_consent: answer,
+            platform: "windows",
+            arch: "x86_64",
+            machine_id: "abcdef1234567890",
+            capabilities: ["shell", "files", "computer_use"],
+            computer_use_driver: "cua-driver 0.38.0",
+            computer_use_tools: ["click", "get_window_state", "type_text"],
+          }),
+        ),
+      );
+
+      render(<LocalPCBadge sessionID={SESSION_ID} />);
+      await user.click(
+        await screen.findByRole("button", {
+          name: /local pc connected: windows x86_64/i,
+        }),
+      );
+
+      expect(
+        await screen.findByText(/computer use: cua-driver 0\.38\.0, 3 tools/i),
+      ).toBeDefined();
+      expect(screen.queryByText(/computer control/i)).toBeNull();
+      expect(screen.queryByText(/for this session/i)).toBeNull();
+    },
+  );
+
   test("shows a distinct loading status", () => {
     server.use(
       http.get(EXECUTOR_URL, async () => {
