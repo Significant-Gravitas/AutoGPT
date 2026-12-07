@@ -40,9 +40,9 @@ Search Google Maps Platform documentation and code samples and return the best-m
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Calls the `retrieve-google-maps-platform-docs` tool of the Maps Code Assist MCP server with one JSON-RPC `tools/call` request. Google publishes no REST API for it, and it needs no credentials. The server searches Maps Platform documentation, code samples, the architecture center, the trust center, the terms of service and Google's official GitHub repositories, and returns a handful of passages ranked by relevance. The optional product filter narrows the search, for example to `Places API`.
+Calls the `retrieve-google-maps-platform-docs` tool of the Maps Code Assist MCP server with one JSON-RPC `tools/call` request. Google publishes no REST API for it, and it needs no credentials. The server searches Maps Platform documentation, code samples, the architecture center, the trust center, the terms of service and Google's official GitHub repositories, and returns a handful of passages, each with a relevance score; they don't come sorted by it. The optional product filter narrows the search, for example to `Places API`.
 
-Each passage comes with its source link and the API's state as Google labels it (for example NEW, CURRENT or LEGACY). Documentation passages arrive with their line breaks escaped, so the block restores them to keep code samples usable. Show the source links with anything built from the results, as Google's terms require.
+Each passage comes with its source link and, when Google gives one, the release stage of the API it covers (`ga`, `preview`, `alpha`, `beta` or `deprecated`). The text is returned exactly as Google sends it, so a `\n` inside a code sample's string stays as written. Show the source links with anything built from the results, as Google's terms require.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -57,14 +57,14 @@ Each passage comes with its source link and the API's state as Google labels it 
 | Output | Description | Type |
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
-| results | Matching passages, most relevant first | List[MapsPlatformDocPassage] |
+| results | Matching passages, in the order Google returns them | List[MapsPlatformDocPassage] |
 | result | Each matching passage | MapsPlatformDocPassage |
 
 ### Possible use case
 <!-- MANUAL: use_case -->
 **Maps Coding Assistant**: Ground an AI block's Maps JavaScript or Places code in current documentation and official samples.
 
-**Migration Checks**: Find out whether an API you use is labelled LEGACY and what Google recommends instead.
+**Migration Checks**: Find Google's migration guide for an older API you still use, such as Distance Matrix to the Routes API.
 
 **Architecture Research**: Pull Google's architecture guidance for a store locator or route planner before designing one.
 <!-- END MANUAL -->

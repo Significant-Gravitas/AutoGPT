@@ -11,7 +11,6 @@ import pytest
 from backend.blocks.google._maps_code_assist_api import (
     MapsCodeAssistError,
     call_maps_code_assist,
-    clean_text,
     to_maps_passage,
 )
 from backend.blocks.google.maps_platform_docs import (
@@ -159,21 +158,29 @@ async def test_call_errors(monkeypatch, response: _Response, expected: str):
     assert expected in str(exc_info.value)
 
 
-def test_clean_text_unescapes_documentation_passages():
-    escaped = "Add a marker:\\n\\n```js\\ndocument.querySelector(\\'gmp-map\\');\\n```"
-    assert clean_text(escaped) == (
-        "Add a marker:\n\n```js\ndocument.querySelector('gmp-map');\n```"
-    )
-
-
-def test_clean_text_keeps_escaped_backslashes_literal():
-    assert clean_text("a\\\\nb\\nc") == "a\\nb\nc"
-
-
-def test_clean_text_leaves_passages_with_real_line_breaks_alone():
-    code = 'console.log("a\\nb");\nconsole.log("c");'
-    assert clean_text(code) == code
-    assert clean_text("no escapes here") == "no escapes here"
+@pytest.mark.parametrize(
+    "text, uri",
+    [
+        # A one-line GitHub sample whose string literal holds a backslash-n.
+        (
+            'const lines = text.split("\\n");',
+            "https://github.com/googlemaps/js-samples",
+        ),
+        # A one-line documentation passage holding a line of the Go sample on
+        # the Places client library page.
+        (
+            'fmt.Printf(" Display Name: %s (%s)\\n", name, lang)',
+            "https://developers.google.com/maps/documentation/places/web-service/client-library-examples",
+        ),
+        # A passage with real line breaks, as the live server sends them.
+        (
+            "Log the result:\n\n```js\nconsole.log(`\\nNo photos for ${id}`);\n```",
+            "https://developers.google.com/maps/documentation/places/web-service/client-library-examples",
+        ),
+    ],
+)
+def test_to_maps_passage_keeps_the_text_as_google_sent_it(text: str, uri: str):
+    assert to_maps_passage({"text": text, "documentationUri": uri}).text == text
 
 
 def test_to_maps_passage_adds_a_scheme_to_bare_links():
@@ -182,14 +189,14 @@ def test_to_maps_passage_adds_a_scheme_to_bare_links():
             "text": "Text",
             "score": 0.77,
             "documentationUri": "developers.google.com/maps/documentation/javascript/markers",
-            "apiState": "LEGACY",
+            "apiState": "deprecated",
         }
     )
     assert (
         passage.url
         == "https://developers.google.com/maps/documentation/javascript/markers"
     )
-    assert (passage.relevance_score, passage.api_state) == (0.77, "LEGACY")
+    assert (passage.relevance_score, passage.api_state) == (0.77, "deprecated")
 
     github = to_maps_passage(
         {"text": "x", "documentationUri": "https://github.com/googlemaps/js-samples"}

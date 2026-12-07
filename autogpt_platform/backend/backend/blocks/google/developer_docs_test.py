@@ -5,12 +5,15 @@ cover what those mocks skip.
 """
 
 import json
+import runpy
+from pathlib import Path
 
 import pytest
 
 from backend.blocks.google._developer_knowledge_api import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
+    UNREADABLE_REPLY,
     DeveloperKnowledgeError,
     build_filter,
     call_developer_knowledge,
@@ -26,10 +29,28 @@ from backend.blocks.google.developer_docs import (
     SearchGoogleDeveloperDocsBlock,
     search_params,
 )
+from backend.sdk.registry import AutoRegistry
 from backend.util.exceptions import BlockExecutionError, BlockInputError
 from backend.util.request import Requests
 
 API = "https://developerknowledge.googleapis.com"
+
+
+def test_provider_runs_only_on_each_users_own_key(monkeypatch: pytest.MonkeyPatch):
+    # A server-wide key would pool every user's daily answer quota, so none is
+    # offered even when the environment holds one.
+    monkeypatch.setenv("GOOGLE_DEVELOPER_DOCS_API_KEY", "server-key-not-to-share")
+    monkeypatch.setattr(AutoRegistry, "_providers", {})
+    monkeypatch.setattr(AutoRegistry, "_default_credentials", [])
+    monkeypatch.setattr(AutoRegistry, "_api_key_mappings", {})
+
+    runpy.run_path(str(Path(__file__).with_name("_developer_knowledge_api.py")))
+
+    provider = AutoRegistry.get_provider("google_developer_docs")
+    assert provider is not None
+    assert provider.supported_auth_types == {"api_key"}
+    assert provider.default_credentials == []
+    assert AutoRegistry.get_all_credentials() == []
 
 
 class _Response:
@@ -116,6 +137,32 @@ async def test_call_survives_errors_without_a_json_body(monkeypatch):
     assert exc_info.value.reason == ""
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body", [b"<html>Sign in to the proxy</html>", b"", b"[]", b"null"]
+)
+async def test_call_refuses_a_successful_reply_that_isnt_a_json_object(
+    monkeypatch, body: bytes
+):
+    _patch_requests(monkeypatch, _Response(200, body))
+    with pytest.raises(DeveloperKnowledgeError) as exc_info:
+        await call_developer_knowledge("GET", "v1/documents:batchGet", "key")
+    assert (exc_info.value.status, exc_info.value.reason) == (200, UNREADABLE_REPLY)
+
+
+@pytest.mark.asyncio
+async def test_search_reports_an_unreadable_reply_instead_of_no_results(monkeypatch):
+    _patch_requests(monkeypatch, _Response(200, b"<html>Sign in to the proxy</html>"))
+    block = SearchGoogleDeveloperDocsBlock()
+    outputs: dict[str, list] = {}
+    with pytest.raises(BlockExecutionError, match="couldn't be read"):
+        async for name, value in block.run(
+            _search_input(), credentials=TEST_CREDENTIALS
+        ):
+            outputs.setdefault(name, []).append(value)
+    assert outputs == {}
+
+
 @pytest.mark.parametrize(
     "status, reason, message, error_type, expected",
     [
@@ -168,6 +215,13 @@ async def test_call_survives_errors_without_a_json_body(monkeypatch):
             "Internal error.",
             BlockExecutionError,
             "API error 500: Internal error.",
+        ),
+        (
+            200,
+            UNREADABLE_REPLY,
+            "the reply isn't a JSON object",
+            BlockExecutionError,
+            "couldn't be read (HTTP 200: the reply isn't a JSON object)",
         ),
     ],
 )
@@ -304,6 +358,23 @@ def test_search_params():
 def test_search_query_is_capped_at_google_limit():
     with pytest.raises(ValueError):
         _search_input(query="x" * 501)
+
+
+@pytest.mark.asyncio
+async def test_search_sends_a_page_token_only_when_there_is_another_page():
+    # Optional in the schema, and never sent empty: an empty token wired back
+    # into Search would start again from the first page.
+    output_schema = SearchGoogleDeveloperDocsBlock.Output
+    assert "next_page_token" not in output_schema.get_required_fields()
+    block = SearchGoogleDeveloperDocsBlock()
+
+    async def last_page(api_key: str, params: dict[str, str]) -> dict:
+        return {"results": [{"parent": "documents/web.dev/a"}], "nextPageToken": ""}
+
+    block._search = last_page
+    outputs = await _outputs(block, _search_input())
+    assert "next_page_token" not in outputs
+    assert outputs["document_names"] == [["documents/web.dev/a"]]
 
 
 async def _outputs(block, input_data) -> dict[str, list]:

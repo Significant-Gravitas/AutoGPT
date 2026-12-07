@@ -6,7 +6,6 @@ stateless and its tools need no credentials, so each block sends one JSON-RPC
 ``tools/call`` request.
 """
 
-import re
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field
@@ -16,9 +15,6 @@ from backend.util.request import Requests, Response
 
 MCP_URL = "https://mapscodeassist.googleapis.com/mcp"
 CLIENT_SOURCE = "autogpt-platform"
-
-_ESCAPE = re.compile(r"\\([nrt'\"\\])")
-_UNESCAPED = {"n": "\n", "r": "\r", "t": "\t", "'": "'", '"': '"', "\\": "\\"}
 
 
 class MapsPlatformDocPassage(BaseModel):
@@ -35,8 +31,8 @@ class MapsPlatformDocPassage(BaseModel):
     api_state: Optional[str] = Field(
         default=None,
         description=(
-            "How current the API it covers is, as Google labels it, e.g. NEW, "
-            "CURRENT or LEGACY"
+            "The release stage of the API it covers, when Google gives one: ga, "
+            "preview, alpha, beta or deprecated"
         ),
     )
 
@@ -120,23 +116,15 @@ def content_text(result: dict[str, Any]) -> str:
 
 
 def to_maps_passage(context: dict[str, Any]) -> MapsPlatformDocPassage:
-    """Map a retrieved ``Context`` to a passage."""
+    """Map a retrieved ``Context`` to a passage.
+
+    The text is kept exactly as Google sends it: a backslash-n in it can be
+    part of the code (``fmt.Printf("%s\\n", name)``), so it is never unescaped.
+    """
     uri = context.get("documentationUri")
     return MapsPlatformDocPassage(
-        text=clean_text(context.get("text") or ""),
+        text=context.get("text") or "",
         url=(uri if "://" in uri else f"https://{uri}") if uri else None,
         relevance_score=context.get("score"),
         api_state=context.get("apiState"),
     )
-
-
-def clean_text(text: str) -> str:
-    """Undo the extra escaping on documentation passages.
-
-    Documentation passages (not GitHub ones) arrive with their line breaks and
-    quotes still escaped, as a literal backslash-n, which breaks the code
-    samples in them. A passage with real line breaks is left alone.
-    """
-    if "\n" in text or "\\n" not in text:
-        return text
-    return _ESCAPE.sub(lambda match: _UNESCAPED[match.group(1)], text)

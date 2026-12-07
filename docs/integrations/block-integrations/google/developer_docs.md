@@ -88,9 +88,9 @@ Search Google's developer documentation and return the best-matching passages wi
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Calls the Developer Knowledge API's `documents.searchDocumentChunks` method, which searches the sites in Google's corpus reference and returns passages ranked by relevance, each with a score from 0 to 1. Sites become a `data_source` filter, and the custom filter is ANDed with them in Google's filter syntax (for example `update_time >= "2026-01-01T00:00:00Z"`). Queries can be up to 500 characters.
+Calls the Developer Knowledge API's `documents.searchDocumentChunks` method, which searches the sites in Google's corpus reference and returns matching passages, each with a relevance score from 0 to 1. Sites become a `data_source` filter, and the custom filter is ANDed with them in Google's filter syntax (for example `update_time >= "2026-01-01T00:00:00Z"`). Queries can be up to 500 characters.
 
-Several passages can come from the same page, so the block also lists each page's document name once, in rank order; pass that list to Get Google Developer Docs for the full pages. Use `next_page_token` to get more results.
+Several passages can come from the same page, so the block also lists each page's document name once, in the order the passages came; pass that list to Get Google Developer Docs for the full pages. Use `next_page_token` to get more results.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -108,10 +108,10 @@ Several passages can come from the same page, so the block also lists each page'
 | Output | Description | Type |
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
-| results | Matching passages, most relevant first | List[DeveloperDocPassage] |
+| results | Matching passages, in the order Google returns them | List[DeveloperDocPassage] |
 | result | Each matching passage | DeveloperDocPassage |
 | document_names | The pages the passages come from, for Get Google Developer Docs | List[str] |
-| next_page_token | Token for the next page, when there are more results | str |
+| next_page_token | Token for the next page; only sent when there are more results | str |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

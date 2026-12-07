@@ -19,14 +19,14 @@ from ._maps_code_assist_api import (
 
 _TEST_CONTEXT = {
     "text": (
-        "Use markers to display single locations on a map.\\n\\n```js\\n"
-        "new AdvancedMarkerElement({ map, position });\\n```"
+        "Use markers to display single locations on a map.\n\n```js\n"
+        "new AdvancedMarkerElement({ map, position });\n```"
     ),
     "score": 0.77,
     "documentationUri": (
-        "developers.google.com/maps/documentation/javascript/advanced-markers/add-marker"
+        "https://developers.google.com/maps/documentation/javascript/advanced-markers/add-marker"
     ),
-    "apiState": "CURRENT",
+    "apiState": "ga",
 }
 _TEST_PASSAGE = to_maps_passage(_TEST_CONTEXT)
 _TEST_INSTRUCTIONS = [
@@ -53,7 +53,7 @@ class SearchGoogleMapsPlatformDocsBlock(Block):
 
     class Output(BlockSchemaOutput):
         results: list[MapsPlatformDocPassage] = SchemaField(
-            description="Matching passages, most relevant first"
+            description="Matching passages, in the order Google returns them"
         )
         result: MapsPlatformDocPassage = SchemaField(
             description="Each matching passage"

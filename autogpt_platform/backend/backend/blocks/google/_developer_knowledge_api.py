@@ -18,11 +18,15 @@ from backend.util.request import Requests, Response
 API_ROOT = "https://developerknowledge.googleapis.com"
 MAX_DOCUMENTS = 20
 CORPUS_URL = "https://developers.google.com/knowledge/reference/corpus-reference"
+# Our own reason for a successful reply we can't read; Google never sends it.
+UNREADABLE_REPLY = "UNREADABLE_REPLY"
 
+# Each user brings their own Google Cloud API key. The platform offers no
+# shared key: one would pool every user's daily answer quota.
 developer_docs = (
     ProviderBuilder("google_developer_docs")
     .with_description("Search and read Google's developer documentation")
-    .with_api_key("GOOGLE_DEVELOPER_DOCS_API_KEY", "Google Developer Knowledge API key")
+    .with_supported_auth_types("api_key")
     .build()
 )
 
@@ -127,8 +131,15 @@ async def call_developer_knowledge(
     )
     if not response.ok:
         raise api_error(response)
-    reply = loads(response.content, fallback=None) if response.content else {}
-    return reply if isinstance(reply, dict) else {}
+    # Every method answers with a JSON object, ``{}`` when it has nothing to
+    # return. Anything else (say, a proxy's HTML page) must not pass as "no
+    # results".
+    reply = loads(response.content, fallback=None) if response.content else None
+    if not isinstance(reply, dict):
+        raise DeveloperKnowledgeError(
+            response.status, "the reply isn't a JSON object", UNREADABLE_REPLY
+        )
+    return reply
 
 
 def api_error(response: Response) -> DeveloperKnowledgeError:
@@ -155,7 +166,14 @@ def developer_docs_error(
     quota_hint: str = "",
 ) -> BlockError:
     """Turn a Developer Knowledge API error into a message the user can act on."""
-    if exc.status == 401 or exc.reason == "API_KEY_INVALID":
+    if exc.reason == UNREADABLE_REPLY:
+        message = (
+            "The Developer Knowledge API sent a reply that couldn't be read "
+            f"(HTTP {exc.status}: {exc.message}). Try again; if it keeps "
+            "happening, something between AutoGPT and Google, such as a proxy, "
+            "is answering instead of Google."
+        )
+    elif exc.status == 401 or exc.reason == "API_KEY_INVALID":
         message = (
             "Google rejected the API key. Check the Google Developer Docs "
             "credential, or create a new key in the Google Cloud console under "
@@ -251,5 +269,5 @@ def to_developer_doc(document: dict[str, Any]) -> DeveloperDoc:
 
 
 def document_names(passages: list[DeveloperDocPassage]) -> list[str]:
-    """The pages behind a list of passages, once each, in rank order."""
+    """The pages behind a list of passages, once each, in the passages' order."""
     return list(dict.fromkeys(p.document_name for p in passages if p.document_name))

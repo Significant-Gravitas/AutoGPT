@@ -95,14 +95,15 @@ class SearchGoogleDeveloperDocsBlock(Block):
 
     class Output(BlockSchemaOutput):
         results: list[DeveloperDocPassage] = SchemaField(
-            description="Matching passages, most relevant first"
+            description="Matching passages, in the order Google returns them"
         )
         result: DeveloperDocPassage = SchemaField(description="Each matching passage")
         document_names: list[str] = SchemaField(
             description="The pages the passages come from, for Get Google Developer Docs"
         )
-        next_page_token: str = SchemaField(
-            description="Token for the next page, when there are more results"
+        next_page_token: str | None = SchemaField(
+            description="Token for the next page; only sent when there are more results",
+            default=None,
         )
 
     def __init__(self):
