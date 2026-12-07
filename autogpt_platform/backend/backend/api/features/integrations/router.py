@@ -1301,6 +1301,35 @@ async def create_credentials(
     ],
     credentials: Credentials,
 ) -> CredentialsMetaResponse:
+    check_new_credentials(provider, credentials)
+    try:
+        await creds_manager.create(user_id, credentials)
+    except InvalidInputError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except Exception:
+        logger.exception("Failed to store credentials")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to store credentials",
+        )
+    product_analytics.track_integration_connected(
+        user_id=user_id,
+        provider=provider.value,
+        credential_type=credentials.type,
+        method="manual",
+    )
+    resume_after_reconnect_in_background(user_id, provider.value)
+    return to_meta_response(credentials)
+
+
+def check_new_credentials(provider: ProviderName, credentials: Credentials) -> None:
+    """Refuse credentials a person may not create directly, then normalize
+    what they typed and bind them to *provider*.
+
+    Raises:
+        HTTPException: a reserved id, a Codex or provider-runtime sign-in, or
+            a login whose server scope is missing or invalid.
+    """
     if is_sdk_default(credentials.id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1325,24 +1354,32 @@ async def create_credentials(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error)
     normalize_user_supplied_credentials(credentials)
     credentials.provider = provider
-    try:
-        await creds_manager.create(user_id, credentials)
-    except InvalidInputError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-    except Exception:
-        logger.exception("Failed to store credentials")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to store credentials",
-        )
-    product_analytics.track_integration_connected(
-        user_id=user_id,
-        provider=provider.value,
-        credential_type=credentials.type,
-        method="manual",
-    )
-    resume_after_reconnect_in_background(user_id, provider.value)
-    return to_meta_response(credentials)
+
+
+async def revoke_provider_tokens(
+    provider: ProviderName, credentials: Credentials
+) -> bool | None:
+    """Ask *provider* to revoke a sign-in's tokens. Returns whether it did,
+    or None when there is nothing to revoke (an API key, a login, or a
+    manually configured MCP server)."""
+    if not isinstance(credentials, OAuth2Credentials) or (
+        provider_matches(provider.value, ProviderName.MCP.value)
+        and is_manual_mcp_credential(credentials)
+    ):
+        return None
+    if provider_matches(provider.value, ProviderName.MCP.value):
+        # MCP uses dynamic per-server OAuth: build the handler from the
+        # credentials' metadata.
+        handler = create_mcp_oauth_handler(credentials)
+    elif (
+        device_handler := DEVICE_HANDLERS_BY_NAME.get(provider_key(provider))
+    ) is not None:
+        # A device-code grant stores OAuth2Credentials too, but its handler
+        # lives in the other registry.
+        handler = device_handler()
+    else:
+        handler = _get_provider_oauth_handler(provider)
+    return await handler.revoke_tokens(credentials)
 
 
 class CredentialsDeletionResponse(BaseModel):
@@ -1567,26 +1604,7 @@ async def delete_and_revoke_credentials(
                             500, detail="Failed to delete credentials"
                         ) from None
 
-                tokens_revoked = None
-                if isinstance(current, OAuth2Credentials) and not (
-                    provider_matches(provider.value, ProviderName.MCP.value)
-                    and is_manual_mcp_credential(current)
-                ):
-                    if provider_matches(provider.value, ProviderName.MCP.value):
-                        # MCP uses dynamic per-server OAuth: build the handler
-                        # from the credentials' metadata.
-                        handler = create_mcp_oauth_handler(current)
-                    elif (
-                        device_handler := DEVICE_HANDLERS_BY_NAME.get(
-                            provider_key(provider)
-                        )
-                    ) is not None:
-                        # A device-code grant stores OAuth2Credentials too, but
-                        # its handler lives in the other registry.
-                        handler = device_handler()
-                    else:
-                        handler = _get_provider_oauth_handler(provider)
-                    tokens_revoked = await handler.revoke_tokens(current)
+                tokens_revoked = await revoke_provider_tokens(provider, current)
                 await lease.delete()
                 return tokens_revoked
 

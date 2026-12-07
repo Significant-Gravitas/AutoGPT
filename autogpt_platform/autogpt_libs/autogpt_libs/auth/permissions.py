@@ -27,6 +27,9 @@ class OrgAction(str, Enum):
     SHARE_RESOURCES = "SHARE_RESOURCES"
     # Delete what the organization itself owns (OwnerType.ORG).
     DELETE_RESOURCES = "DELETE_RESOURCES"
+    # Add or remove the organization's own connections, which every member
+    # may use; MANAGE_CREDENTIALS is a member's own.
+    MANAGE_ORG_CREDENTIALS = "MANAGE_ORG_CREDENTIALS"
 
 
 class TeamAction(str, Enum):
@@ -62,6 +65,7 @@ _ORG_PERMISSIONS: dict[OrgAction, set[str]] = {
     OrgAction.MANAGE_CREDENTIALS: {"owner", "admin", "member"},
     OrgAction.SHARE_RESOURCES: {"owner", "admin", "member"},
     OrgAction.DELETE_RESOURCES: {"owner", "admin"},
+    OrgAction.MANAGE_ORG_CREDENTIALS: {"owner", "admin"},
 }
 
 # Workspace permission map: action -> set of roles that are allowed.
