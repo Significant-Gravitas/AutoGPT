@@ -116,10 +116,10 @@ container prints SQL for the same row:
 
 ```bash
 poetry run oauth-tool generate-app \
-    --name "AutoGPT Local Executor" \
+    --name "AutoGPT Local PC Connection" \
     --client-id "autogpt-local-executor" \
     --public \
-    --description "Local PC shim for the AutoGPT hosted platform" \
+    --description "AutoGPT on a computer you connect, so Otto can work in the folders you choose there." \
     --redirect-uris \
       "http://localhost:41899/callback,http://localhost:41900/callback,\
 http://localhost:41901/callback,http://localhost:41902/callback,\
@@ -406,5 +406,6 @@ External API tools, and API keys cannot carry it. The WebSocket handshake
 requires that scope in addition to an active access token and session
 ownership. A token without the scope is refused with HTTP 403, and the shim
 asks for `autogpt-shim auth` to be run again. Individual executor capabilities
-remain opt-in through shim configuration, HELLO capability advertisement,
+are decided apart from the scope: by shim configuration (shell and computer
+use are on unless turned off there), HELLO capability advertisement,
 platform feature flags, and the per-session computer-use consent gate.
