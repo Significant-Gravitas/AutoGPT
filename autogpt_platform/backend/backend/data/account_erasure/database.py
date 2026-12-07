@@ -208,6 +208,14 @@ def _verification_deletion(subject: Subject) -> Deletion:
     )
 
 
+# The workflows a team or the organization itself owns, in orgs $1. The
+# schema prefix stays a placeholder for execute_raw_with_schema.
+_SHARED_GRAPHS_OF_ORGS = (
+    'SELECT "id" FROM {schema_prefix}"AgentGraph" '
+    'WHERE "organizationId" = ANY($1::text[]) AND "userId" IS NULL'
+)
+
+
 def _sole_org_deletions(org_ids: list[str]) -> list[Deletion]:
     """Orgs only this account belongs to. Their ledger and transfer rows would
     refuse the delete; everything else of theirs (teams, members, stored
@@ -216,6 +224,42 @@ def _sole_org_deletions(org_ids: list[str]) -> list[Deletion]:
         return []
     ids: list[SqlArg] = [org_ids]
     return [
+        # What the org, or one of its teams, owns names no person, so it
+        # didn't go with the account: it goes with the org. Its entries,
+        # presets and grants first, as they refuse their workflow's delete.
+        Deletion(
+            label="org_shared_library_agents",
+            table="LibraryAgent",
+            condition=f'"agentGraphId" IN ({_SHARED_GRAPHS_OF_ORGS})',
+            args=ids,
+        ),
+        Deletion(
+            label="org_shared_preset_inputs",
+            table="AgentNodeExecutionInputOutput",
+            condition=(
+                '"agentPresetId" IN (SELECT "id" FROM {schema_prefix}"AgentPreset" '
+                f'WHERE "agentGraphId" IN ({_SHARED_GRAPHS_OF_ORGS}))'
+            ),
+            args=ids,
+        ),
+        Deletion(
+            label="org_shared_presets",
+            table="AgentPreset",
+            condition=f'"agentGraphId" IN ({_SHARED_GRAPHS_OF_ORGS})',
+            args=ids,
+        ),
+        Deletion(
+            label="org_shared_graph_grants",
+            table="AgentGraphGrant",
+            condition=f'"agentGraphId" IN ({_SHARED_GRAPHS_OF_ORGS})',
+            args=ids,
+        ),
+        Deletion(
+            label="org_shared_graphs",
+            table="AgentGraph",
+            condition='"organizationId" = ANY($1::text[]) AND "userId" IS NULL',
+            args=ids,
+        ),
         Deletion(
             label="org_credit_transactions",
             table="OrgCreditTransaction",

@@ -66,8 +66,8 @@ from backend.data.graph import (
     get_graph_settings,
     get_store_listed_graphs,
     graph_in_library_filter,
-    graph_owner_id,
     is_graph_version_owner,
+    is_others_graph,
     make_graph_model,
     migrate_llm_models,
     validate_graph_execution_permissions,
@@ -962,6 +962,7 @@ def _sheets_graph_row(owner_id: str) -> AgentGraph:
         name="Sheets",
         description="",
         userId=owner_id,
+        ownerType="USER",
         isActive=True,
         createdAt=datetime.now(timezone.utc),
         visibility=ResourceVisibility.PRIVATE,
@@ -2688,12 +2689,14 @@ async def test_validate_graph_execution_permissions_owner_without_library_denied
     ]
     assert first_where["agentGraphVersion"] == graph_version
     assert second_where == {
-        "userId": requester_id,
         "agentGraphId": graph_id,
         "isDeleted": False,
         # No org context: only the owner's untagged library rows.
         "organizationId": None,
-        "OR": [{"teamId": None}, {"teamId": {"in": []}}],
+        "AND": [
+            {"OR": [{"userId": requester_id}, {"userId": None}]},
+            {"OR": [{"teamId": None}, {"teamId": {"in": []}}]},
+        ],
     }, "archiving hides an agent, it must not revoke the owner's run rights"
 
 
@@ -2738,12 +2741,14 @@ async def test_validate_graph_execution_permissions_owner_previous_archived_libr
     ]
     assert first_where["agentGraphVersion"] == graph_version
     assert second_where == {
-        "userId": requester_id,
         "agentGraphId": graph_id,
         "isDeleted": False,
         # No org context: only the owner's untagged library rows.
         "organizationId": None,
-        "OR": [{"teamId": None}, {"teamId": {"in": []}}],
+        "AND": [
+            {"OR": [{"userId": requester_id}, {"userId": None}]},
+            {"OR": [{"teamId": None}, {"teamId": {"in": []}}]},
+        ],
     }, "archiving hides an agent, it must not revoke the owner's run rights"
 
 
@@ -4048,6 +4053,7 @@ def test_graph_meta_from_db_carries_org_team():
         name="Org Graph",
         description="",
         userId="u1",
+        ownerType="USER",
         isActive=True,
         createdAt=datetime.now(),
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -4793,7 +4799,8 @@ async def test_a_graph_ids_owner_is_the_owner_of_its_first_version(
         }
     )
 
-    assert await graph_owner_id(owned.id) == owner.id
+    assert not await is_others_graph(owned.id, owner.id)
+    assert await is_others_graph(owned.id, other.id)
     saved = await db_create_graph(_graph("owned v3", graph_id=owned.id), owner.id)
     assert (saved.version, saved.user_id) == (3, owner.id)
 

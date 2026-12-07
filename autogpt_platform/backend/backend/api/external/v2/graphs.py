@@ -16,13 +16,14 @@ from starlette import status
 from backend.api.features.library import db as library_db
 from backend.api.features.store import db as store_db
 from backend.data import graph as graph_db
+from backend.data import ownership
 from backend.data.tenancy import writable_organization_ids
 from backend.integrations.webhooks.graph_lifecycle_hooks import (
     before_graph_activate,
     clear_unowned_auto_credentials,
     on_graph_deactivate,
 )
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
 from .integrations.helpers import get_credential_requirements
 from .models import (
@@ -105,7 +106,7 @@ async def get_graph(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Graph #{graph_id} not found.",
         )
-    return Graph.from_internal(_shared_if_not_owner(graph, auth.user_id))
+    return Graph.from_internal(await _shared_if_not_owner(graph, auth.user_id))
 
 
 @graphs_router.post(
@@ -183,7 +184,7 @@ async def update_graph(
 
     # Versions share the graph's id but not its owner: a colleague's append
     # would land under their own user id.
-    latest_version = owned_by_caller(
+    latest_version = await _changeable_by_caller(
         max(existing_versions, key=lambda g: g.version), auth, f"Graph #{graph_id}"
     )
     organization_ids = await _writable_organizations(graph_id, auth)
@@ -301,7 +302,10 @@ async def list_graph_versions(
             detail=f"Graph #{graph_id} not found.",
         )
     return page.paged(
-        [Graph.from_internal(_shared_if_not_owner(g, auth.user_id)) for g in graphs],
+        [
+            Graph.from_internal(await _shared_if_not_owner(g, auth.user_id))
+            for g in graphs
+        ],
         total_count,
     )
 
@@ -339,7 +343,7 @@ async def set_active_version(
             status.HTTP_404_NOT_FOUND,
             f"Graph #{graph_id} v{new_active_version} not found",
         )
-    owned_by_caller(new_active_graph, auth, f"Graph #{graph_id}")
+    await _changeable_by_caller(new_active_graph, auth, f"Graph #{graph_id}")
     organization_ids = await _writable_organizations(graph_id, auth)
 
     # Not `get_graph(version=None)`, which falls back to the newest version, a
@@ -579,9 +583,33 @@ async def _get_graph_version(
     )
 
 
-def _shared_if_not_owner(
+async def _changeable_by_caller(
+    graph: graph_db.GraphModel, auth: TenantContext, what: str
+) -> graph_db.GraphModel:
+    """Return the graph if the caller may change it: it's theirs, or it's its
+    team's or organization's and their role there allows editing it, as in
+    the app. A colleague's own graph is refused (`owned_by_caller`)."""
+    if not ownership.is_shared(graph.owner_type):
+        return owned_by_caller(graph, auth, what)
+    refusal = await ownership.shared_role_refusal(
+        auth.user_id,
+        graph.organization_id,
+        graph.team_id,
+        ownership.SharedAction.EDIT,
+    )
+    if refusal is not None:
+        raise NotAuthorizedError(refusal)
+    return graph
+
+
+async def _shared_if_not_owner(
     graph: graph_db.GraphModel, user_id: str
 ) -> graph_db.GraphModel:
-    """As the internal graph routes answer: anyone but the owner, a colleague
-    included, gets the copy without the owner's ids, credentials and secrets."""
-    return graph if graph.user_id == user_id else graph.shared_copy()
+    """As the internal graph routes answer: anyone but the owner gets the copy
+    without the owner's ids, credentials and secrets. A team's or
+    organization's graph reads whole to its members there."""
+    if await graph_db.reads_as_owner(
+        user_id, graph.owner_type, graph.user_id, graph.organization_id, graph.team_id
+    ):
+        return graph
+    return graph.shared_copy()

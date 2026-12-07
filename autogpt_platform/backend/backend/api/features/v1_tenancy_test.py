@@ -476,8 +476,8 @@ def _mock_update_graph_pipeline(
     )
     # The caller owns the graph ID, so the save adds a version, not a fork.
     mocker.patch(
-        "backend.api.features.graphs.routes.graph_db.graph_owner_id",
-        new=AsyncMock(return_value=saved.user_id),
+        "backend.api.features.graphs.routes.graph_db.is_others_graph",
+        new=AsyncMock(return_value=False),
     )
     mocker.patch(
         "backend.api.features.graphs.routes.graph_db.make_graph_model",

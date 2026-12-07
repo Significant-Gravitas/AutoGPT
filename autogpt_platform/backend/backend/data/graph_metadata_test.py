@@ -16,6 +16,7 @@ async def test_get_graph_metadata_returns_persisted_tenancy(mocker):
         name="Org Graph",
         description="",
         userId="u1",
+        ownerType="USER",
         isActive=True,
         createdAt=datetime.now(),
         visibility=prisma.enums.ResourceVisibility.PRIVATE,

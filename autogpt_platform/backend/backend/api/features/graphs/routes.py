@@ -26,6 +26,7 @@ from backend.api.live_auth import resolve_write_team_id
 from backend.api.model import CreateGraph, GraphExecutionSource, SetGraphActiveVersion
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
+from backend.data import ownership
 from backend.data.credit import get_credit_model
 from backend.data.entitlement import enforce_payment_paywall
 from backend.data.grants import resolve_graph_grant
@@ -247,7 +248,7 @@ async def get_graph(
         # Teammates and library members can read a graph they don't own; what
         # they get never carries the owner's stored secrets, trigger
         # subscription or identity, whatever `for_export` says.
-        return _shared_if_not_owner(graph, user_id)
+        return await _as_read_by(graph, user_id)
 
 
 @router.get(
@@ -274,16 +275,17 @@ async def get_graph_all_versions(
             raise HTTPException(
                 status_code=404, detail=f"Workflow #{graph_id} not found."
             )
-        return [_shared_if_not_owner(graph, user_id) for graph in graphs]
+        return [await _as_read_by(graph, user_id) for graph in graphs]
 
 
-def _shared_if_not_owner(
-    graph: graph_db.GraphModel, user_id: str
-) -> graph_db.GraphModel:
-    # An export comes back with its owner blanked, so an owner's own export
-    # takes the `shared_copy` branch too. That is harmless only as long as
-    # `shared_copy` removes nothing an export keeps.
-    return graph if graph.user_id == user_id else graph.shared_copy()
+async def _as_read_by(graph: graph_db.GraphModel, user_id: str) -> graph_db.GraphModel:
+    """The graph as *user_id* may read it: whole, or as a `shared_copy`
+    (`graph_db.reads_as_owner`)."""
+    if await graph_db.reads_as_owner(
+        user_id, graph.owner_type, graph.user_id, graph.organization_id, graph.team_id
+    ):
+        return graph
+    return graph.shared_copy()
 
 
 @router.post(
@@ -362,6 +364,8 @@ async def delete_graph(
         str | None, live_dependency(_live_graph_delete_dependency)
     ],
 ) -> DeleteGraphResponse:
+    if (placement := await graph_db.shared_graph_placement(graph_id)) is not None:
+        return await _delete_shared_graph(graph_id, user_id, ctx.org_id, *placement)
     # A caller who owns no version of the graph gets what they always got:
     # nothing deleted, no conflict, and no hint whether the graph exists.
     if not await graph_db.user_owns_graph(
@@ -408,6 +412,83 @@ async def delete_graph(
         raise HTTPException(status_code=409, detail=str(e)) from e
 
     return {"version_counts": version_counts}
+
+
+async def _delete_shared_graph(
+    graph_id: str,
+    user_id: str,
+    request_org_id: str,
+    organization_id: str,
+    team_id: str | None,
+) -> DeleteGraphResponse:
+    """Delete a graph its team or organization owns, for a member whose role
+    where it lives lets them delete it, once no one else's presets or
+    schedules drive it there. Anyone outside its organization or team gets
+    what a non-owner gets for a person's graph: nothing deleted, no hint."""
+    if organization_id != request_org_id:
+        return {"version_counts": 0}
+    refusal = await ownership.shared_role_refusal(
+        user_id, organization_id, team_id, ownership.SharedAction.DELETE
+    )
+    if refusal in (ownership.NOT_A_MEMBER, ownership.NOT_IN_THE_TEAM):
+        return {"version_counts": 0}
+    if refusal is not None:
+        raise HTTPException(status_code=403, detail=refusal)
+    if await library_db.others_drive_graph(
+        graph_id, user_id, organization_id=organization_id, team_id=team_id
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Workflow #{graph_id} still runs on presets or schedules other "
+                "members set up; they need to remove theirs before it can be "
+                "deleted."
+            ),
+        )
+    try:
+        await graph_db.assert_shared_graph_deletable(graph_id, organization_id)
+        if active_version := await graph_db.get_graph(
+            graph_id=graph_id,
+            version=None,
+            user_id=user_id,
+            organization_id=organization_id,
+            team_id=team_id,
+        ):
+            await on_graph_deactivate(active_version, user_id=user_id)
+            await library_db.cleanup_graph_for_permanent_delete(
+                graph_id, user_id, organization_id=organization_id, team_id=team_id
+            )
+        version_counts = await graph_db.delete_shared_graph_permanently(
+            graph_id, organization_id, team_id
+        )
+    except GraphInUseError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    return {"version_counts": version_counts}
+
+
+@router.post(
+    path="/graphs/{graph_id}/give-to-team",
+    summary="Give a graph to its team",
+)
+async def give_graph_to_team(
+    graph_id: str,
+    user_id: Annotated[str, Security(get_user_id)],
+    ctx: GraphChangeContext,
+) -> graph_db.GraphModel:
+    """Give one of the caller's graphs in the request's organization to the
+    team it lives in, or to the organization for one in the org's home, with
+    the graphs it runs that they own there. It then stays when they leave,
+    and members change it by their role there."""
+    async with agent_graph_attachment_barrier(graph_id):
+        await graph_db.give_graph_to_team(
+            graph_id, user_id=user_id, organization_id=ctx.org_id
+        )
+    graph = await graph_db.get_graph(
+        graph_id, None, user_id=user_id, organization_id=ctx.org_id
+    )
+    if graph is None:
+        raise HTTPException(status_code=404, detail=f"Workflow #{graph_id} not found.")
+    return graph
 
 
 @router.put(
@@ -497,7 +578,7 @@ async def update_graph(
     submitted_node_ids = graph.reassign_ids(user_id=user_id, reassign_graph_id=False)
     _validate_graph_to_save(graph, submitted_node_ids)
 
-    if await graph_db.graph_owner_id(graph_id) != user_id:
+    if await graph_db.is_others_graph(graph_id, user_id):
         return await _save_as_fork(
             requested_graph, latest_version, user_id, ctx, resolved_team_id
         )

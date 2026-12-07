@@ -18,6 +18,7 @@ import backend.api.features.store.image_gen as store_image_gen
 import backend.api.features.store.media as store_media
 import backend.data.graph as graph_db
 import backend.data.integrations as integrations_db
+import backend.data.ownership as ownership
 from backend.api.features.library.exceptions import (
     FolderAlreadyExistsError,
     FolderValidationError,
@@ -73,6 +74,7 @@ from backend.util.text_limits import MAX_INSTRUCTIONS_LENGTH, MAX_LONG_NAME_LENG
 from backend.util.url_redaction import mask_credential
 
 from . import model as library_model
+from . import shared_entries
 from ._add_to_library import (
     add_graph_to_library,
     library_scope_key,
@@ -82,6 +84,7 @@ from ._add_to_library import (
 )
 from ._schedule_info import _fetch_schedule_info
 from .embeddings import schedule_library_agent_embedding
+from .shared_entries import SHARED_ENTRY_IN_FOLDER
 
 logger = logging.getLogger(__name__)
 config = Config()
@@ -498,7 +501,6 @@ async def get_library_agent(
     candidate = await prisma.models.LibraryAgent.prisma().find_unique(where={"id": id})
     if (
         candidate is None
-        or candidate.userId != user_id
         or candidate.isDeleted
         or (organization_id is not None and candidate.organizationId != organization_id)
         or (team_id_restriction is not None and candidate.teamId != team_id_restriction)
@@ -506,6 +508,9 @@ async def get_library_agent(
             exact_scope
             and (candidate.organizationId, candidate.teamId)
             != (organization_id, team_id_restriction)
+        )
+        or not await shared_entries.may_use_entry(
+            candidate, user_id, ownership.SharedAction.VIEW
         )
     ):
         raise NotFoundError(f"Library agent #{id} not found")
@@ -524,7 +529,8 @@ async def get_library_agent(
             )
             if (
                 current is None
-                or current.userId != user_id
+                or (current.userId, current.ownerType)
+                != (candidate.userId, candidate.ownerType)
                 or current.isDeleted
                 or current.organizationId != candidate.organizationId
                 or current.teamId != candidate.teamId
@@ -536,6 +542,7 @@ async def get_library_agent(
                 user_id,
                 organization_id=candidate.organizationId,
                 team_id_restriction=candidate.teamId,
+                owner_where=shared_entries.entry_owner_where(candidate),
             )
 
 
@@ -544,6 +551,7 @@ async def _get_library_agent_locked(
     user_id: str,
     organization_id: str | None = None,
     team_id_restriction: str | None = None,
+    owner_where: prisma.types.LibraryAgentWhereInput | None = None,
 ) -> library_model.LibraryAgent:
     """
     Get a specific agent from the user's library.
@@ -561,7 +569,7 @@ async def _get_library_agent_locked(
     """
     where: prisma.types.LibraryAgentWhereInput = {
         "id": id,
-        "userId": user_id,
+        **(owner_where or {"userId": user_id}),
         "isDeleted": False,
     }
     where["organizationId"] = organization_id
@@ -693,7 +701,9 @@ async def get_library_agent_id_by_graph_id(
     agent = await prisma.models.LibraryAgent.prisma().find_first(
         where={
             "agentGraphId": graph_id,
-            "userId": user_id,
+            # The user's own entry, or their team's or organization's one
+            # there: whoever runs in this scope sees both.
+            "OR": [{"userId": user_id}, {"userId": None}],
             "organizationId": organization_id,
             "teamId": team_id,
             "isDeleted": False,
@@ -938,7 +948,9 @@ async def add_generated_agent_image(
     async def generate_and_attach() -> Optional[prisma.models.LibraryAgent]:
         exact_scope = {
             "id": library_agent_id,
-            "userId": user_id,
+            # The user's entry, or the one their team or organization keeps
+            # for its workflow, which they just saved.
+            "OR": [{"userId": user_id}, {"userId": None}],
             "organizationId": organization_id,
             "teamId": team_id,
             "agentGraphId": graph.id,
@@ -1084,8 +1096,25 @@ async def _create_library_agent_locked(
     )
 
     async with transaction() as tx:
+        # A version its team or organization owns, here, gets their one entry
+        # (`shared_entries`); any other gets the user's own.
+        shared_owners = [
+            await shared_entries.shared_owner_here(
+                tx, graph_entry.id, graph_entry.version, organization_id, team_id
+            )
+            for graph_entry in graph_entries
+        ]
+        if any(shared_owners):
+            await ownership.require_shared_role(
+                user_id, organization_id, team_id, ownership.SharedAction.EDIT, tx
+            )
+            if folder_id:
+                raise FolderValidationError(SHARED_ENTRY_IN_FOLDER)
         if graph.user_id == user_id:
-            for graph_entry in graph_entries:
+            # A version shared here was found so by `shared_owner_here`.
+            for graph_entry, shared_owner in zip(graph_entries, shared_owners):
+                if shared_owner is not None:
+                    continue
                 current = await prisma.models.AgentGraph.prisma(tx).find_first(
                     where={
                         "id": graph_entry.id,
@@ -1100,71 +1129,86 @@ async def _create_library_agent_locked(
                         f"Graph #{graph_entry.id} v{graph_entry.version} "
                         "is no longer owned in this workspace"
                     )
+        settings = GraphSettings(
+            human_in_the_loop_safe_mode=hitl_safe_mode,
+            sensitive_action_safe_mode=sensitive_action_safe_mode,
+        ).model_dump()
+        include = library_agent_include(
+            user_id, include_nodes=False, include_executions=False
+        )
         library_agents = await asyncio.gather(
             *(
-                prisma.models.LibraryAgent.prisma(tx).upsert(
-                    where={
-                        "userId_agentGraphId_agentGraphVersion_scopeKey": {
-                            "userId": user_id,
-                            "agentGraphId": graph_entry.id,
-                            "agentGraphVersion": graph_entry.version,
-                            "scopeKey": library_scope_key(organization_id, team_id),
-                        }
-                    },
-                    data={
-                        "create": prisma.types.LibraryAgentCreateInput(
-                            isCreatedByUser=(user_id == graph.user_id),
-                            isHidden=is_hidden,
-                            useGraphIsActiveVersion=True,
-                            scopeKey=library_scope_key(organization_id, team_id),
-                            User={"connect": {"id": user_id}},
-                            **(
-                                {"organizationId": organization_id}
-                                if organization_id
-                                else {}
-                            ),
-                            **(
-                                {"Team": {"connect": {"id": team_id}}}
-                                if team_id
-                                else {}
-                            ),
-                            AgentGraph={
-                                "connect": {
-                                    "graphVersionId": {
-                                        "id": graph_entry.id,
-                                        "version": graph_entry.version,
-                                    }
-                                }
-                            },
-                            settings=SafeJson(
-                                GraphSettings(
-                                    human_in_the_loop_safe_mode=hitl_safe_mode,
-                                    sensitive_action_safe_mode=sensitive_action_safe_mode,
-                                ).model_dump()
-                            ),
-                            **(
-                                {"Folder": {"connect": {"id": folder_id}}}
-                                if folder_id and graph_entry is graph
-                                else {}
-                            ),
-                        ),
-                        "update": {
-                            "isDeleted": False,
-                            "isArchived": False,
-                            "isHidden": is_hidden,
-                            "useGraphIsActiveVersion": True,
-                            **(
-                                {"Folder": {"connect": {"id": folder_id}}}
-                                if folder_id and graph_entry is graph
-                                else {}
-                            ),
+                (
+                    shared_entries.upsert_shared_entry(
+                        tx,
+                        graph_id=graph_entry.id,
+                        version=graph_entry.version,
+                        owner_type=shared_owner,
+                        organization_id=cast(str, organization_id),
+                        team_id=team_id,
+                        scope_key=library_scope_key(organization_id, team_id),
+                        is_hidden=is_hidden,
+                        settings=settings,
+                        include=include,
+                    )
+                    if shared_owner is not None
+                    else prisma.models.LibraryAgent.prisma(tx).upsert(
+                        where={
+                            "userId_agentGraphId_agentGraphVersion_scopeKey": {
+                                "userId": user_id,
+                                "agentGraphId": graph_entry.id,
+                                "agentGraphVersion": graph_entry.version,
+                                "scopeKey": library_scope_key(organization_id, team_id),
+                            }
                         },
-                    },
-                    include=library_agent_include(
-                        user_id, include_nodes=False, include_executions=False
-                    ),
+                        data={
+                            "create": prisma.types.LibraryAgentCreateInput(
+                                isCreatedByUser=(user_id == graph.user_id),
+                                isHidden=is_hidden,
+                                useGraphIsActiveVersion=True,
+                                scopeKey=library_scope_key(organization_id, team_id),
+                                User={"connect": {"id": user_id}},
+                                **(
+                                    {"organizationId": organization_id}
+                                    if organization_id
+                                    else {}
+                                ),
+                                **(
+                                    {"Team": {"connect": {"id": team_id}}}
+                                    if team_id
+                                    else {}
+                                ),
+                                AgentGraph={
+                                    "connect": {
+                                        "graphVersionId": {
+                                            "id": graph_entry.id,
+                                            "version": graph_entry.version,
+                                        }
+                                    }
+                                },
+                                settings=SafeJson(settings),
+                                **(
+                                    {"Folder": {"connect": {"id": folder_id}}}
+                                    if folder_id and graph_entry is graph
+                                    else {}
+                                ),
+                            ),
+                            "update": {
+                                "isDeleted": False,
+                                "isArchived": False,
+                                "isHidden": is_hidden,
+                                "useGraphIsActiveVersion": True,
+                                **(
+                                    {"Folder": {"connect": {"id": folder_id}}}
+                                    if folder_id and graph_entry is graph
+                                    else {}
+                                ),
+                            },
+                        },
+                        include=include,
+                    )
                 )
-                for graph_entry in graph_entries
+                for graph_entry, shared_owner in zip(graph_entries, shared_owners)
             )
         )
 
@@ -1240,8 +1284,11 @@ async def update_agent_version_in_library(
     )
     organization_id, team_id = await canonical_personal_scope(organization_id, team_id)
     scope_key = library_scope_key(organization_id, team_id)
+    owner = await _version_entry_owner(
+        user_id, agent_graph_id, agent_graph_version, organization_id, team_id
+    )
     entry: prisma.types.LibraryAgentWhereInput = {
-        "userId": user_id,
+        **owner,
         "agentGraphId": agent_graph_id,
         "scopeKey": scope_key,
     }
@@ -1267,7 +1314,7 @@ async def update_agent_version_in_library(
         # organization's isn't this call's to remove.
         conflicts = await prisma.models.LibraryAgent.prisma(tx).find_many(
             where={
-                "userId": user_id,
+                **owner,
                 "agentGraphId": agent_graph_id,
                 "agentGraphVersion": agent_graph_version,
                 "scopeKey": scope_key,
@@ -1333,6 +1380,32 @@ async def update_agent_version_in_library(
     return library_agent
 
 
+async def _version_entry_owner(
+    user_id: str,
+    graph_id: str,
+    version: int,
+    organization_id: str | None,
+    team_id: str | None,
+) -> prisma.types.LibraryAgentWhereInput:
+    """Whose entry for the graph here moving to *version* changes: the team's
+    or organization's own, when the version is theirs and lives here and the
+    user's role there allows editing it, or else the user's own.
+
+    Raises:
+        NotAuthorizedError: the version is a team's or organization's here,
+            and the user's role refuses editing it.
+    """
+    owner_type = await shared_entries.shared_owner_here(
+        None, graph_id, version, organization_id, team_id
+    )
+    if owner_type is None:
+        return {"userId": user_id}
+    await ownership.require_shared_role(
+        user_id, organization_id, team_id, ownership.SharedAction.EDIT
+    )
+    return {"userId": None, "ownerType": owner_type}
+
+
 async def create_graph_in_library(
     graph: graph_db.Graph,
     user_id: str,
@@ -1380,7 +1453,7 @@ async def _create_graph_in_library_locked(
     blanked, and ones the user added are kept (see
     `graph_db.clear_sub_graph_refs_owned_by`).
     """
-    if await graph_db.graph_owner_id(graph.id) not in (None, user_id):
+    if await graph_db.is_others_graph(graph.id, user_id):
         await graph_db.clear_sub_graph_refs_owned_by(
             graph, user_id, edited_from=graph.id
         )
@@ -1434,7 +1507,7 @@ async def update_graph_in_library(
     versions they run now.
     A graph ID belonging to somebody else is saved as the caller's own copy.
     """
-    if await graph_db.graph_owner_id(graph.id) not in (None, user_id):
+    if await graph_db.is_others_graph(graph.id, user_id):
         return await fork_graph_in_library(
             graph,
             user_id,
@@ -1610,7 +1683,16 @@ async def _assert_target_version(
     )
     if target is None:
         raise not_found
-    if target.userId != user_id:
+    if ownership.is_shared(target.ownerType):
+        # A team's or organization's version: one its members may edit.
+        await ownership.require_shared_role(
+            user_id,
+            target.organizationId,
+            target.teamId,
+            ownership.SharedAction.EDIT,
+            tx,
+        )
+    elif target.userId != user_id:
         installable = await prisma.models.StoreListingVersion.prisma(tx).find_first(
             where={
                 "agentGraphId": graph_id,
@@ -1648,12 +1730,16 @@ async def update_library_agent(
     )
     if (
         candidate is None
-        or candidate.userId != user_id
         or candidate.isDeleted
         or (organization_id is not None and candidate.organizationId != organization_id)
         or (team_id_restriction is not None and candidate.teamId != team_id_restriction)
+        or not await shared_entries.may_use_entry(
+            candidate, user_id, ownership.SharedAction.EDIT
+        )
     ):
         raise NotFoundError(f"Library agent #{library_agent_id} not found")
+    if folder_id is not None and ownership.is_shared(candidate.ownerType):
+        raise FolderValidationError(SHARED_ENTRY_IN_FOLDER)
 
     async with live_resource_access_barrier(
         user_id,
@@ -1669,7 +1755,8 @@ async def update_library_agent(
             )
             if (
                 current is None
-                or current.userId != user_id
+                or (current.userId, current.ownerType)
+                != (candidate.userId, candidate.ownerType)
                 or current.isDeleted
                 or current.organizationId != candidate.organizationId
                 or current.teamId != candidate.teamId
@@ -1690,6 +1777,7 @@ async def update_library_agent(
                 organization_id=candidate.organizationId,
                 team_id_restriction=candidate.teamId,
                 organization_ids=organization_ids,
+                owner_where=shared_entries.entry_owner_where(candidate),
             )
 
 
@@ -1707,6 +1795,7 @@ async def _update_library_agent_locked(
     organization_id: str | None = None,
     team_id_restriction: str | None = None,
     organization_ids: Optional[frozenset[str | None]] = None,
+    owner_where: prisma.types.LibraryAgentWhereInput | None = None,
 ) -> library_model.LibraryAgent:
     """
     Updates the specified LibraryAgent record.
@@ -1793,7 +1882,7 @@ async def _update_library_agent_locked(
         if update_fields:
             version_where: prisma.types.LibraryAgentWhereInput = {
                 "id": library_agent_id,
-                "userId": user_id,
+                **(owner_where or {"userId": user_id}),
             }
             if organization_id is not None:
                 version_where["organizationId"] = organization_id
@@ -1827,7 +1916,7 @@ async def _update_library_agent_locked(
 
     where: prisma.types.LibraryAgentWhereInput = {
         "id": library_agent_id,
-        "userId": user_id,
+        **(owner_where or {"userId": user_id}),
     }
     where["organizationId"] = organization_id
     where["teamId"] = team_id_restriction
@@ -1856,9 +1945,10 @@ async def delete_library_agent(
     library_agent = await prisma.models.LibraryAgent.prisma().find_unique(
         where={"id": library_agent_id}
     )
+    # Removing a team's or organization's entry removes their workflow from
+    # everyone's library there: it takes the role that deletes it.
     if (
         library_agent is None
-        or library_agent.userId != user_id
         or (
             organization_id is not None
             and library_agent.organizationId != organization_id
@@ -1866,6 +1956,9 @@ async def delete_library_agent(
         or (
             team_id_restriction is not None
             and library_agent.teamId != team_id_restriction
+        )
+        or not await shared_entries.may_use_entry(
+            library_agent, user_id, ownership.SharedAction.DELETE
         )
     ):
         raise NotFoundError(f"Library agent #{library_agent_id} not found")
@@ -1901,7 +1994,6 @@ async def _delete_library_agent_locked(
 
     if (
         not library_agent
-        or library_agent.userId != user_id
         or (
             organization_id is not None
             and library_agent.organizationId != organization_id
@@ -1910,8 +2002,12 @@ async def _delete_library_agent_locked(
             team_id_restriction is not None
             and library_agent.teamId != team_id_restriction
         )
+        or not await shared_entries.may_use_entry(
+            library_agent, user_id, ownership.SharedAction.DELETE
+        )
     ):
         raise NotFoundError(f"Library agent #{library_agent_id} not found")
+    owner_where = shared_entries.entry_owner_where(library_agent)
 
     graph_id = library_agent.agentGraphId
 
@@ -1950,7 +2046,7 @@ async def _delete_library_agent_locked(
     if soft_delete:
         where: prisma.types.LibraryAgentWhereInput = {
             "id": library_agent_id,
-            "userId": user_id,
+            **owner_where,
         }
         if organization_id is not None:
             where["organizationId"] = organization_id
@@ -1961,7 +2057,7 @@ async def _delete_library_agent_locked(
             data={"isDeleted": True},
         )
     else:
-        where = {"id": library_agent_id, "userId": user_id}
+        where = {"id": library_agent_id, **owner_where}
         if organization_id is not None:
             where["organizationId"] = organization_id
         if team_id_restriction is not None:
@@ -2148,6 +2244,37 @@ async def _cleanup_webhooks_for_graph(
             logger.exception(
                 f"Failed to unlink webhook {mask_credential(webhook.id)} from graph {graph_id}"
             )
+
+
+async def others_drive_graph(
+    graph_id: str,
+    user_id: str,
+    *,
+    organization_id: str,
+    team_id: str | None,
+) -> bool:
+    """Whether anyone but *user_id* has a live preset or a schedule on the
+    graph in this organization and team. Deleting a graph its team or
+    organization owns waits for them: their presets and schedules are still
+    theirs to stop."""
+    preset = await prisma.models.AgentPreset.prisma().find_first(
+        where={
+            "agentGraphId": graph_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
+            "isDeleted": False,
+            "userId": {"not": user_id},
+        }
+    )
+    if preset is not None:
+        return True
+    schedules = await get_scheduler_client().get_graph_execution_schedules(
+        graph_id=graph_id,
+        organization_id=organization_id,
+        team_ids=[team_id] if team_id is not None else [],
+        include_paused=True,
+    )
+    return any(schedule.user_id != user_id for schedule in schedules)
 
 
 async def cleanup_graph_for_permanent_delete(

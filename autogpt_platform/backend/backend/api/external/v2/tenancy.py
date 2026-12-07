@@ -258,17 +258,23 @@ def in_tenant(resource: Optional[T], auth: TenantContext, what: str) -> T:
 
 
 class OwnedRow(Protocol):
-    """Any resource row that records the user who owns it."""
+    """Any resource row that records the user who owns it: None for one its
+    team or organization owns."""
 
-    user_id: str
+    @property
+    def user_id(self) -> str | None: ...
 
 
 def owned_by_caller(resource: OwnedT, auth: TenantContext, what: str) -> OwnedT:
     """Return the resource, or 403 if another member of the org owns it.
 
     Org-visible reads show a colleague's rows; the writes beneath v2 match on
-    the owner's id, so refuse before any of them runs.
+    the owner's id, so refuse before any of them runs. A row its team or the
+    organization owns (no ``user_id``) is refused here too: a route that lets
+    members change one checks their role there itself.
     """
+    if resource.user_id is None:
+        raise NotAuthorizedError(f"{what} belongs to a team or the organization")
     if resource.user_id != auth.user_id:
         raise NotAuthorizedError(
             f"{what} belongs to another member of this organization"

@@ -16,7 +16,14 @@ vi.mock("nuqs", () => ({
   ]),
 }));
 
-let mockGraph: { id: string; user_id: string } | undefined;
+let mockGraph:
+  | {
+      id: string;
+      user_id: string | null;
+      owner_type?: "USER" | "TEAM" | "ORG";
+      organization_id?: string | null;
+    }
+  | undefined;
 let mockIsGraphError = false;
 vi.mock("@/app/api/__generated__/endpoints/graphs/graphs", () => ({
   getGetV1GetSpecificGraphQueryKey: vi.fn(() => ["specific-graph"]),
@@ -101,6 +108,32 @@ describe("useIsReadOnlyGraph", () => {
     const { result } = renderHook(() => useIsReadOnlyGraph());
 
     expect(result.current.isReadOnly).toBe(false);
+  });
+
+  it("is not read-only for a member reading their team's workflow whole", () => {
+    mockGraph = {
+      id: "graph-1",
+      user_id: null,
+      owner_type: "TEAM",
+      organization_id: "org-1",
+    };
+
+    const { result } = renderHook(() => useIsReadOnlyGraph());
+
+    expect(result.current.isReadOnly).toBe(false);
+  });
+
+  it("is read-only for a stripped copy of a team's workflow", () => {
+    mockGraph = {
+      id: "graph-1",
+      user_id: "",
+      owner_type: "TEAM",
+      organization_id: null,
+    };
+
+    const { result } = renderHook(() => useIsReadOnlyGraph());
+
+    expect(result.current.isReadOnly).toBe(true);
   });
 
   it("stays read-only for another user when fetching the graph again fails", () => {

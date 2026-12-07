@@ -7,7 +7,7 @@ from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.generic_webhook.triggers import GenericWebhookTriggerBlock
 from backend.copilot.tools.agent_generator.core import get_agent_as_json
 from backend.copilot.tools.agent_generator.validator import AgentValidator
-from backend.data.graph import GraphModel, NodeModel
+from backend.data.graph import GraphModel, NodeModel, reads_as_owner
 
 
 def _graph_owned_by(owner_id: str) -> GraphModel:
@@ -33,6 +33,8 @@ def _graph_owned_by(owner_id: str) -> GraphModel:
 async def _agent_json_for(user_id: str, graph: GraphModel) -> dict | None:
     db = MagicMock()
     db.get_graph = AsyncMock(return_value=graph)
+    # A person's graph: who reads it whole needs no database.
+    db.reads_as_owner = reads_as_owner
     with patch("backend.copilot.tools.agent_generator.core.graph_db", return_value=db):
         return await get_agent_as_json("graph-1", user_id)
 

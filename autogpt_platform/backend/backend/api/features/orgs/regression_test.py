@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException
+from prisma.enums import OwnerType
 
 from backend.api.features.store.db import create_store_submission
 from backend.blocks.agent import AgentExecutorBlock
@@ -58,6 +59,8 @@ def _make_graph_row(
     m.id = id
     m.version = version
     m.userId = userId
+    m.ownerType = "USER"
+    m.createdByUserId = userId
     m.isActive = isActive
     m.name = name
     m.description = description
@@ -2435,6 +2438,11 @@ class TestPR15MarketplaceOrg:
             patch(
                 "backend.data.graph.canonical_personal_scope",
                 side_effect=lambda org, team, _client=None: (org, team),
+            ),
+            # Who owns the fork there is not what this test is about.
+            patch(
+                "backend.data.graph.ownership.owner_type_for_new_row",
+                new=AsyncMock(return_value=OwnerType.USER),
             ),
             patch("backend.data.graph.transaction") as mock_transaction,
         ):

@@ -269,7 +269,8 @@ async def test_generated_thumbnail_upload_and_reuse(
             update.assert_awaited_with(
                 where={
                     "id": "library-agent-1",
-                    "userId": "test-user",
+                    # The user's entry, or their team's for a workflow it owns.
+                    "OR": [{"userId": "test-user"}, {"userId": None}],
                     "organizationId": _org("test-user"),
                     "teamId": None,
                     "agentGraphId": graph.id,

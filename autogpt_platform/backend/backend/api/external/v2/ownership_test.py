@@ -1,6 +1,7 @@
 """
 A member sees a colleague's org-home runs and graphs through v2, but the writes
 beneath these routes are the owner's, so each refuses a colleague before acting.
+A graph the organization itself owns is its members' to change by their role.
 
 These drive the real data layer: the defect sits between an org-visible read and
 an owner-scoped write, and a mocked database absorbs it.
@@ -43,8 +44,25 @@ async def colleagues(server: SpinTestServer) -> Colleagues:
         )
     ).id
     owner, mate = [await _member(org_id) for _ in range(2)]
-    graph = await graphs.create_graph(
-        GraphCreateRequest(name="Shared", nodes=[], links=[]), auth=owner
+    # The owner's own graph at the org's home, as one saved before the org
+    # owned new work: a v2 save there now makes the org's (test below).
+    graph = await prisma.models.AgentGraph.prisma().create(
+        data={
+            "userId": owner.user_id,
+            "createdByUserId": owner.user_id,
+            "name": "Shared",
+            "organizationId": org_id,
+        }
+    )
+    await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": owner.user_id,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "isCreatedByUser": True,
+            "useGraphIsActiveVersion": True,
+            "organizationId": org_id,
+        }
     )
     run = await execution_db.create_graph_execution(
         graph_id=graph.id,
@@ -137,6 +155,31 @@ async def test_a_colleague_cannot_activate_a_version(
     activate.assert_called_once()
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_member_appends_a_version_to_the_organizations_own_graph(
+    colleagues: Colleagues,
+) -> None:
+    created = await graphs.create_graph(
+        GraphCreateRequest(name="The org's", nodes=[], links=[]),
+        auth=colleagues.owner,
+    )
+    assert await _version_owners(created.id) == {1: None}
+
+    updated = await _call(
+        "PUT",
+        f"/graphs/{created.id}",
+        colleagues.mate,
+        json={"name": "The org's", "nodes": [], "links": []},
+    )
+
+    assert updated.status_code == 200, updated.text
+    assert await _version_owners(created.id) == {1: None, 2: None}
+    saved = await prisma.models.AgentGraph.prisma().find_unique_or_raise(
+        where={"graphVersionId": {"id": created.id, "version": 2}}
+    )
+    assert saved.createdByUserId == colleagues.mate.user_id
+
+
 async def _member(org_id: str) -> TenantContext:
     user_id = str(uuid4())
     await get_or_create_user({"sub": user_id, "email": f"{user_id}@example.com"})
@@ -172,6 +215,6 @@ async def _run_row(run_id: str) -> prisma.models.AgentGraphExecution:
     )
 
 
-async def _version_owners(graph_id: str) -> dict[int, str]:
+async def _version_owners(graph_id: str) -> dict[int, str | None]:
     versions = await prisma.models.AgentGraph.prisma().find_many(where={"id": graph_id})
     return {v.version: v.userId for v in versions}
