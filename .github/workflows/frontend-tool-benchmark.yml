@@ -6,7 +6,7 @@ on:
         description: Compare versions or transfer the candidate compiler cache
         type: choice
         default: native
-        options: [native, transfer, compatibility]
+        options: [native, transfer, container-transfer, compatibility]
 permissions:
   contents: read
 jobs:
@@ -66,7 +66,7 @@ jobs:
           if-no-files-found: error
 
   seed-cache:
-    if: inputs.experiment == 'transfer'
+    if: inputs.experiment == 'transfer' || inputs.experiment == 'container-transfer'
     name: Seed Next 16 compiler cache
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -82,6 +82,7 @@ jobs:
       NEXT_SKIP_BUILD_CHECKS: "true"
       NEXT_TELEMETRY_DISABLED: "1"
       NODE_OPTIONS: --max-old-space-size=8192
+      NEXT_CACHE_PROBE_CONTAINER: ${{ inputs.experiment == 'container-transfer' && '1' || '0' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -145,6 +146,7 @@ jobs:
       NEXT_SKIP_BUILD_CHECKS: "true"
       NEXT_TELEMETRY_DISABLED: "1"
       NODE_OPTIONS: --max-old-space-size=8192
+      NEXT_CACHE_PROBE_CONTAINER: ${{ inputs.experiment == 'container-transfer' && '1' || '0' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:

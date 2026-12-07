@@ -37,6 +37,11 @@ BUILD_ENV = (
     "NEXT_TELEMETRY_DISABLED",
     "NODE_OPTIONS",
 )
+NODE_IMAGE = "node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205"
+
+
+def container_build():
+    return os.environ.get("NEXT_CACHE_PROBE_CONTAINER") == "1"
 
 
 def digest(path):
@@ -56,6 +61,7 @@ def identity():
         "pnpm": output(["pnpm", "--version"]),
         "build_env": {name: os.environ.get(name) for name in BUILD_ENV},
         "env_sha256": digest(FRONTEND / ".env"),
+        "container_image": NODE_IMAGE if container_build() else None,
     }
 
 
@@ -122,10 +128,41 @@ def prepare(benchmark, *, frozen):
     assert (benchmark.output / "installed-version.log").read_text().strip() == "16.4.6"
     benchmark.run("generate-api", ["pnpm", "generate:api"], required=True)
     benchmark.run("vad-assets", ["pnpm", "run", "copy:vad-assets"], required=True)
+    if container_build():
+        benchmark.run(
+            "pull-build-container", ["docker", "pull", NODE_IMAGE], required=True
+        )
 
 
 def build(benchmark, name, *, edited):
-    benchmark.run(name, ["pnpm", "exec", "next", "build", "--turbopack"], required=True)
+    command = ["pnpm", "exec", "next", "build", "--turbopack"]
+    if container_build():
+        command = [
+            "docker",
+            "run",
+            "--rm",
+            "--network=none",
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
+            "--mount",
+            f"type=bind,src={FRONTEND},dst=/app",
+            "--workdir",
+            "/app",
+            "--env",
+            "HOME=/tmp",
+        ]
+        for variable in BUILD_ENV:
+            command.extend(["--env", variable])
+        command.extend(
+            [
+                NODE_IMAGE,
+                "node",
+                "node_modules/next/dist/bin/next",
+                "build",
+                "--turbopack",
+            ]
+        )
+    benchmark.run(name, command, required=True)
     report = build_report(FRONTEND)
     report["edited_marker_present"] = marker_present()
     if report["edited_marker_present"] != edited:
