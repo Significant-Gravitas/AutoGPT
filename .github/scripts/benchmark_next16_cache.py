@@ -191,6 +191,8 @@ def main():
                 benchmark.run(
                     f"{version}-css-and-router-compatibility",
                     [
+                        "env",
+                        "NODE_ENV=test",
                         "pnpm",
                         "exec",
                         "vitest",
