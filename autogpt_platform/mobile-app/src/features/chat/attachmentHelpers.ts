@@ -11,6 +11,13 @@ export const STORAGE_FULL_MESSAGE =
   "Your storage is full. Remove files on the web to attach more.";
 export const REJECTED_MESSAGE = "That file can't be attached.";
 export const UPLOAD_FAILED_MESSAGE = "Couldn't attach that file. Try again.";
+export const CAMERA_BLOCKED_MESSAGE =
+  "Allow camera access in Settings to take a photo.";
+
+// The chat's own cap for an image it reads (`MAX_IMAGE_DIMENSION`); the model
+// scales a larger one down anyway.
+export const MAX_PHOTO_SIDE = 2000;
+export const PHOTO_QUALITY = 0.8;
 
 export interface Attachment {
   id: string;
@@ -69,6 +76,25 @@ export function nameFromUri(uri: string, fallback: string) {
   } catch {
     return last || fallback;
   }
+}
+
+/**
+ * What a photo is saved as once shrunk: PNG keeps its transparency, every
+ * other still image (HEIC included) becomes JPEG. A GIF would lose its
+ * animation and an SVG has no pixels to shrink, so those stay as they are.
+ */
+export function shrinkFormat(mimeType: string): "png" | "jpeg" | null {
+  const type = mimeType.toLowerCase();
+  if (!type.startsWith("image/")) return null;
+  if (type === "image/gif" || type.startsWith("image/svg")) return null;
+  return type === "image/png" ? "png" : "jpeg";
+}
+
+/** The name with its extension swapped, or added when it had none. */
+export function withExtension(name: string, extension: string) {
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  return `${stem}.${extension}`;
 }
 
 /** True while the send button has to wait for an upload. */

@@ -6,6 +6,7 @@ import { uploadSessionFile } from "@/lib/api/workspace";
 
 import {
   admitPicks,
+  CAMERA_BLOCKED_MESSAGE,
   MAX_ATTACHMENTS,
   readyFiles,
   TOO_MANY_MESSAGE,
@@ -13,7 +14,7 @@ import {
   type Attachment,
   type PickedFile,
 } from "./attachmentHelpers";
-import { chooseAttachSource, pickFrom } from "./pickFiles";
+import { CameraBlockedError, chooseAttachSource, pickFrom } from "./pickFiles";
 
 type Item = Attachment & PickedFile;
 
@@ -51,7 +52,13 @@ export function useAttachments(sessionID: string | null) {
       setNotice(TOO_MANY_MESSAGE);
       return;
     }
-    const picked = await pickFrom(source, room).catch(() => []);
+    let picked: PickedFile[];
+    try {
+      picked = await pickFrom(source, room);
+    } catch (error) {
+      setNotice(error instanceof CameraBlockedError ? CAMERA_BLOCKED_MESSAGE : null);
+      return;
+    }
     const { accepted, notice: limitNotice } = admitPicks(items.length, picked);
     setNotice(limitNotice);
     const fresh: Item[] = accepted.map((file) => ({
