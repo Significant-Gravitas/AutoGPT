@@ -58,6 +58,10 @@ jest.mock("@/features/chat/components/Composer", () => {
     Composer: ({ placeholder }: { placeholder: string }) => <TextInput placeholder={placeholder} />,
   };
 });
+jest.mock("@/features/push/registerForPush", () => ({
+  pushStatus: jest.fn(),
+  registerForPush: jest.fn(),
+}));
 jest.mock("@/lib/api/experts", () => ({
   ...jest.requireActual("@/lib/api/experts"),
   listExperts: jest.fn(),
