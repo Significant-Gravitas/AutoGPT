@@ -29,7 +29,7 @@ describe("buildSoftwareApplication", () => {
     vi.unstubAllEnvs();
   });
 
-  test("describes the listing with only what its page shows: no price, no rating", () => {
+  test("describes the listing as free, without the rating its page doesn't show", () => {
     expect(buildSoftwareApplication(listing(), PATH)).toEqual({
       "@context": "https://schema.org",
       "@type": "SoftwareApplication",
@@ -38,6 +38,7 @@ describe("buildSoftwareApplication", () => {
       url: "https://platform.agpt.co/marketplace/agent/autogpt/lead-finder",
       applicationCategory: ["business"],
       operatingSystem: "Web",
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
       author: {
         "@type": "Person",
         name: "autogpt",

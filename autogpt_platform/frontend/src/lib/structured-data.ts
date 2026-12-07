@@ -8,6 +8,7 @@ export const AUTOGPT_ORGANIZATION = {
   "@type": "Organization",
   "@id": "https://agpt.co/#organization",
   name: "AutoGPT",
+  legalName: "Determinist Ltd",
   url: "https://agpt.co/",
   logo: {
     "@type": "ImageObject",
@@ -16,6 +17,22 @@ export const AUTOGPT_ORGANIZATION = {
     width: 790,
     height: 356,
   },
+  address: {
+    "@type": "PostalAddress",
+    streetAddress: "3rd Floor 1 Ashley Road",
+    addressLocality: "Altrincham",
+    addressRegion: "Cheshire",
+    postalCode: "WA14 2DT",
+    addressCountry: "GB",
+  },
+  contactPoint: [
+    {
+      "@type": "ContactPoint",
+      contactType: "customer support",
+      email: "contact@agpt.co",
+    },
+    { "@type": "ContactPoint", contactType: "sales", email: "sales@agpt.co" },
+  ],
   sameAs: [
     "https://github.com/Significant-Gravitas/AutoGPT",
     "https://discord.gg/autogpt",
@@ -28,7 +45,7 @@ export function buildSoftwareApplication(
   agent: StoreAgentDetails,
   path: string,
 ) {
-  const siteUrl = getSiteUrl();
+  const siteURL = getSiteUrl();
   const description = agent.description?.trim() || agent.sub_heading?.trim();
   const categories = (agent.categories ?? [])
     .map((category) => category.trim())
@@ -39,15 +56,17 @@ export function buildSoftwareApplication(
     "@type": "SoftwareApplication",
     name: agent.agent_name,
     ...(description ? { description } : {}),
-    url: new URL(path, siteUrl).toString(),
+    url: new URL(path, siteURL).toString(),
     ...(categories.length > 0 ? { applicationCategory: categories } : {}),
     operatingSystem: "Web",
+    // Listings are free; people pay only for the platform, or self-host it.
+    offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
     author: {
       "@type": "Person",
       name: agent.creator,
       url: new URL(
         `/marketplace/creator/${encodeURIComponent(agent.creator)}`,
-        siteUrl,
+        siteURL,
       ).toString(),
     },
   };

@@ -76,7 +76,7 @@ describe("marketplace agent page, server-rendered", () => {
     expect(screen.getByText("Last updated 2d ago")).toBeDefined();
   });
 
-  test("serves JSON-LD describing the listing as a web application by its creator", async () => {
+  test("serves JSON-LD describing the listing as a free web application by its creator", async () => {
     const { container } = await loadPage();
 
     const script = container.querySelector(
@@ -89,6 +89,7 @@ describe("marketplace agent page, server-rendered", () => {
         /\/marketplace\/agent\/autogpt\/business-ownerceo-finder$/,
       ),
       operatingSystem: "Web",
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
       author: { "@type": "Person", name: "AutoGPT" },
     });
   });
