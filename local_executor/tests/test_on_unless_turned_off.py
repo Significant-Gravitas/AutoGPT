@@ -883,6 +883,250 @@ async def test_a_grant_a_check_found_missing_brings_a_new_hello_only_once_it_is_
     assert ws.closed_with == (1000, "Computer use is available now")
 
 
+def _macos_says(monkeypatch: pytest.MonkeyPatch, *answers: tuple[bool, bool] | None) -> list[float]:
+    """Have each fresh look at what macOS allows find the next of
+    `answers` (Accessibility, Screen Recording; None for a look that could
+    not be made), and the last of them from then on. When each was made."""
+    from autogpt_local_executor import macos_grants
+
+    made: list[float] = []
+
+    async def look(seconds: float, driver: str | None = None) -> macos_grants.Looked | None:
+        found = answers[min(len(made), len(answers) - 1)]
+        made.append(asyncio.get_running_loop().time())
+        if found is None:
+            return None
+        return macos_grants.Looked(accessibility=found[0], screen_recording=found[1])
+
+    monkeypatch.setattr(macos_grants, "look_within", look)
+    return made
+
+
+async def test_a_permission_given_while_the_mac_is_connected_is_found_with_nothing_restarted_by_hand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path
+) -> None:
+    """macOS keeps a "no" in the process that was told it. The driver the
+    daemon started before a person switched Accessibility on went on
+    saying it was missing for as long as it ran, at every chat's check,
+    until the app was quit and opened again (SECRT-3999).
+
+    The machine's own connection asks macOS afresh, by a process started
+    for the asking. Once macOS says yes, the driver that was told no is
+    replaced, the new one is asked, and HELLO is said again with computer
+    use. The fake driver answers as macOS does: by what was so when its
+    process began."""
+    from autogpt_local_executor import daemon as daemon_module
+
+    monkeypatch.setattr(platform_info, "detect_platform", lambda: "darwin")
+    monkeypatch.setenv("FAKE_CUA_PERMISSIONS", json.dumps({"screen_recording": True}))
+    monkeypatch.setattr(daemon_module, "GRANTS_WATCH_SECONDS", 0.05)
+    made = _macos_says(monkeypatch, (False, True), (False, True), (True, True))
+    daemon = _a_machine(tmp_path, platform="darwin")
+    driver = daemon._computer_handler.driver
+    ws = _Socket()
+    daemon._ws = ws
+    watch: asyncio.Task[None] | None = None
+    try:
+        await daemon._preflight_or_raise()
+        await daemon._build_hello()
+        assert _waits_for(daemon) is _Until.THE_GRANTS
+        assert daemon._computer_use_problem == "accessibility"
+        told_no = driver.info
+        assert told_no is not None
+        # The person switches it on: a driver started from here on is told
+        # yes. The one that runs was told no, and says so again however
+        # often it is asked.
+        monkeypatch.delenv("FAKE_CUA_PERMISSIONS")
+        again = await driver.call_tool("check_permissions", {"prompt": False}, timeout=30)
+        assert again["structuredContent"].get("accessibility") is not True
+
+        watch = _watch(daemon, ws)
+        await ws.wait_closed()
+        await asyncio.wait_for(watch, 30)
+
+        assert ws.closed_with == (1000, "Computer use is available now")
+        assert driver.permissions_granted is True
+        # Two looks found it missing, and the third did not.
+        assert len(made) == 3
+        # The connection that follows is given computer use, and this
+        # computer's other programs are told that it works.
+        hello = await daemon._build_hello()
+        assert "computer_use" in hello.payload.capabilities
+        assert daemon._computer_use_problem is None
+    finally:
+        if watch is not None:
+            watch.cancel()
+        daemon._end_the_grants_check()
+        await daemon._computer_handler.close()
+
+    started = [
+        line
+        for line in fake_log.read_text(encoding="utf-8").splitlines()
+        if '"event": "initialize"' in line
+    ]
+    assert len(started) == 2, "the driver that was told no was replaced by one started after"
+
+
+async def test_one_permission_of_two_that_was_given_is_no_longer_said_to_be_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path
+) -> None:
+    """A person gives one and is still at the other: what this computer's
+    other programs are told is what is left, and the driver, which could
+    not be offered yet, is left as it is."""
+    from autogpt_local_executor import daemon as daemon_module
+
+    monkeypatch.setattr(platform_info, "detect_platform", lambda: "darwin")
+    monkeypatch.setattr(daemon_module, "GRANTS_WATCH_SECONDS", 0.05)
+    monkeypatch.setenv(
+        "FAKE_CUA_PERMISSIONS", json.dumps({"accessibility": False, "screen_recording": False})
+    )
+    made = _macos_says(monkeypatch, None, (False, False), (True, False))
+    daemon = _a_machine(tmp_path, platform="darwin")
+    ws = _Socket()
+    daemon._ws = ws
+    watch: asyncio.Task[None] | None = None
+    try:
+        await daemon._preflight_or_raise()
+        await daemon._build_hello()
+        assert daemon._computer_use_problem == "accessibility+screen_recording"
+        watch = _watch(daemon, ws)
+        for _moment in range(200):
+            if daemon._computer_use_problem == "screen_recording":
+                break
+            await asyncio.sleep(0.05)
+
+        assert daemon._computer_use_problem == "screen_recording"
+        assert len(made) >= 3 and ws.closed_with is None and not watch.done()
+        assert daemon._computer_handler.driver.permissions_granted is False
+    finally:
+        if watch is not None:
+            watch.cancel()
+        daemon._end_the_grants_check()
+        await daemon._computer_handler.close()
+
+    started = [
+        line
+        for line in fake_log.read_text(encoding="utf-8").splitlines()
+        if '"event": "initialize"' in line
+    ]
+    assert len(started) == 1
+
+
+async def test_macos_is_asked_often_while_a_person_may_be_at_it_and_seldom_from_then_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path
+) -> None:
+    """A connection lasts for days, and a Mac may be left without the
+    permissions for all of them: a look is a process started each time."""
+    from autogpt_local_executor import daemon as daemon_module
+
+    monkeypatch.setattr(platform_info, "detect_platform", lambda: "darwin")
+    monkeypatch.setenv("FAKE_CUA_PERMISSIONS", json.dumps({"accessibility": False}))
+    monkeypatch.setattr(daemon_module, "GRANTS_WATCH_SECONDS", 0.02)
+    monkeypatch.setattr(daemon_module, "GRANTS_QUICK_LOOKS", 3)
+    monkeypatch.setattr(daemon_module, "GRANTS_SLOW_SECONDS", 0.6)
+    made = _macos_says(monkeypatch, (False, True))
+    daemon = _a_machine(tmp_path, platform="darwin")
+    ws = _Socket()
+    daemon._ws = ws
+    watch: asyncio.Task[None] | None = None
+    try:
+        await daemon._preflight_or_raise()
+        await daemon._build_hello()
+        watch = _watch(daemon, ws)
+        for _moment in range(400):
+            if len(made) >= 5:
+                break
+            await asyncio.sleep(0.05)
+    finally:
+        if watch is not None:
+            watch.cancel()
+        daemon._end_the_grants_check()
+        await daemon._computer_handler.close()
+
+    between = [later - earlier for earlier, later in zip(made, made[1:])]
+    assert len(made) >= 5
+    assert all(gap < 0.5 for gap in between[:2]), between
+    assert all(gap >= 0.55 for gap in between[2:4]), between
+    assert (daemon_module.GRANTS_QUICK_LOOKS, daemon_module.GRANTS_SLOW_SECONDS) == (3, 0.6)
+
+
+def test_the_pace_of_the_looks_at_what_macos_allows() -> None:
+    """Every ten seconds for the first ten minutes, then once a minute."""
+    from autogpt_local_executor import daemon as daemon_module
+
+    assert daemon_module.GRANTS_WATCH_SECONDS == 10.0
+    assert daemon_module.GRANTS_QUICK_LOOKS == 60
+    assert daemon_module.GRANTS_SLOW_SECONDS == 60.0
+
+
+async def test_the_app_can_have_the_connection_look_now_and_not_at_its_next_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path
+) -> None:
+    """A person at the app's window switches the last thing on, and opens
+    a chat. The connection's own look could be a minute away by then. The
+    app, which saw macOS say yes, asks for a look (ask_to_look_again), and
+    the connection that follows has computer use within the moment."""
+    from autogpt_local_executor import daemon as daemon_module
+
+    monkeypatch.setattr(platform_info, "detect_platform", lambda: "darwin")
+    monkeypatch.setenv("FAKE_CUA_PERMISSIONS", json.dumps({"screen_recording": True}))
+    monkeypatch.setattr(daemon_module, "GRANTS_WATCH_SECONDS", 600.0)
+    made = _macos_says(monkeypatch, (True, True))
+    daemon = _a_machine(tmp_path, platform="darwin")
+    ws = _Socket()
+    daemon._ws = ws
+    watch: asyncio.Task[None] | None = None
+    try:
+        await daemon._preflight_or_raise()
+        await daemon._build_hello()
+        monkeypatch.delenv("FAKE_CUA_PERMISSIONS")
+        watch = _watch(daemon, ws)
+        await asyncio.sleep(0.5)
+        assert made == [] and not ws.closed_with, "the next look is ten minutes away"
+
+        state = DaemonState(tmp_path)
+        local_state.ask_to_look_again(tmp_path)
+        await daemon._do_as_asked(state, await state.tick())
+
+        await asyncio.wait_for(ws.wait_closed(), 30)
+        await asyncio.wait_for(watch, 30)
+        assert ws.closed_with == (1000, "Computer use is available now")
+        assert len(made) == 1
+        # Asked once: the look after that one is at its own time again.
+        assert (await state.tick()).look_again is False
+        assert not daemon._look_again.is_set()
+    finally:
+        if watch is not None:
+            watch.cancel()
+        daemon._end_the_grants_check()
+        await daemon._computer_handler.close()
+
+
+async def test_a_chats_session_leaves_the_asking_to_the_machines_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path
+) -> None:
+    """One driver for the machine and its chats, and one look for all of
+    them: a chat's watch waits for the machine's to find the permission,
+    and starts no process of its own."""
+    from autogpt_local_executor import daemon as daemon_module
+
+    monkeypatch.setattr(platform_info, "detect_platform", lambda: "darwin")
+    monkeypatch.setattr(daemon_module, "GRANTS_WATCH_SECONDS", 0.02)
+    made = _macos_says(monkeypatch, (True, True))
+    daemon = _a_machine(tmp_path, platform="darwin")
+    handler = daemon._computer_handler
+    monkeypatch.setattr(type(handler), "shares_a_driver", property(lambda _self: True))
+    try:
+        waiting = asyncio.create_task(daemon._wait_until(_Until.THE_GRANTS))
+        await asyncio.sleep(0.4)
+        assert made == [] and not waiting.done()
+        # As the machine's own connection does once it has found it.
+        handler.driver.permissions_granted = True
+        assert await asyncio.wait_for(waiting, 30) is True
+    finally:
+        await handler.close()
+
+
 async def test_a_grant_found_missing_while_hello_waits_for_the_driver_is_not_offered(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path
 ) -> None:

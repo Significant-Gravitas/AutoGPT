@@ -46,6 +46,10 @@ SCRIPTS: dict[str, tuple[str, str, int]] = {
     # The keychain's service and the account's name in it. On a Python the
     # import path follows; a packaged shim imports from itself alone.
     "keychain-look": ("autogpt_local_executor.audit", "_FRESH_KEYCHAIN_LOOK", 2),
+    # What to look at, what else, and the driver's path or "-"
+    # (macos_grants.py: what macOS allows this app, asked afresh). On a
+    # Python the import path follows.
+    "macos-look": ("autogpt_local_executor.macos_grants", "_LOOK", 3),
 }
 # What a build is asked after it is made, on each OS it is made for
 # (scripts/check_standalone.py): that the parts PyInstaller can't see the

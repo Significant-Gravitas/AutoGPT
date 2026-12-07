@@ -123,10 +123,12 @@ STOPPED = "stopped"
 IDLE = "idle"
 
 # For macOS, which asks a person before a program may see the screen or
-# control it: which of the two it has not allowed, and what to do.
+# control it: which of the two it has not allowed, and what to do. Nothing
+# is said of starting again: the daemon finds what was allowed since by
+# itself (daemon._macos_allows_it_now).
 _NOT_ALLOWED = (
     "Computer use is not working: macOS has not allowed it. In System Settings, under "
-    "Privacy & Security, allow {}, then start AutoGPT again."
+    "Privacy & Security, allow {}."
 )
 
 # Why the daemon isn't connected, by the word the file carries, in a
@@ -441,6 +443,25 @@ def stop_asked(where: Path, pid: int) -> bool:
         return False
 
 
+def ask_to_look_again(where: Path) -> None:
+    """Tell the daemon for this folder that what the OS allows this app may
+    have changed just now: a person switched something on in System
+    Settings, and the app saw it. A daemon that goes without a permission
+    then asks the OS afresh at once, and not at its next look
+    (daemon._macos_allows_it_now), so that the chat a person opens next is
+    given what they have just allowed."""
+    write_file(where / "look-again", b"")
+
+
+def look_again_asked(where: Path) -> bool:
+    """Whether a look is asked for, which is taken by this: asked once."""
+    try:
+        (where / "look-again").unlink()
+    except OSError:
+        return False
+    return True
+
+
 @dataclass(frozen=True)
 class IdleStop:
     """A stop asked of a daemon for as long as nothing is using this
@@ -627,6 +648,8 @@ class Asked:
     stop: bool
     # A stop that is asked for only if nothing is using this computer.
     if_idle: IdleStop | None = None
+    # A fresh look at what the OS allows (ask_to_look_again).
+    look_again: bool = False
 
 
 class DaemonState:
@@ -804,6 +827,7 @@ class DaemonState:
             paused=self._paused,
             stop=stop_asked(self.where, self._pid),
             if_idle=stop_if_idle_asked(self.where, self._pid, self.run),
+            look_again=look_again_asked(self.where),
         )
 
     def stands(self, ask: IdleStop) -> bool:
@@ -923,6 +947,7 @@ __all__ = [
     "DaemonState",
     "IdleStop",
     "State",
+    "ask_to_look_again",
     "ask_to_stop",
     "ask_to_stop_if_idle",
     "declined",
@@ -930,6 +955,7 @@ __all__ = [
     "folder",
     "is_paused",
     "on_or_off",
+    "look_again_asked",
     "pause_set",
     "own_folder",
     "pause",

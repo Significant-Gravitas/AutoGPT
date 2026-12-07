@@ -425,8 +425,25 @@ def test_the_helper_takes_no_folder_to_import_from(tmp_path: Path) -> None:
     assert refused.returncode == 2
     assert "takes 2 arguments, not 3" in refused.stderr
     assert not marker.exists()
-    for name, (_module, _constant, takes) in packaged.SCRIPTS.items():
-        assert takes == 2, name
+
+    # The same for the look at what macOS allows, whose script takes the
+    # import path after its three words.
+    theirs = tmp_path / "autogpt_local_executor"
+    theirs.mkdir()
+    (theirs / "__init__.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    refused = _packaged_main(
+        packaged.HELPER_OPTION, "macos-look", "grants", "-", "-", str(tmp_path)
+    )
+    assert refused.returncode == 2
+    assert "takes 3 arguments, not 4" in refused.stderr
+    assert not marker.exists()
+
+    # Each script's own arguments, and none that is a folder.
+    assert {name: takes for name, (_module, _constant, takes) in packaged.SCRIPTS.items()} == {
+        "consent-dialog": 2,
+        "keychain-look": 2,
+        "macos-look": 3,
+    }
 
 
 def test_without_the_helper_option_the_entry_point_is_the_command_line() -> None:

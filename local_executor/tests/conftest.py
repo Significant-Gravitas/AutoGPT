@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from autogpt_local_executor import doctor, handlers, install
+from autogpt_local_executor import doctor, handlers, install, macos_grants
 from autogpt_local_executor.computer_use import concealed
 from autogpt_local_executor.config import ShimConfig, environment_variable
 
@@ -76,6 +76,20 @@ def _away_from_an_installed_cua_driver(
     monkeypatch.setattr(handlers, "CuaDriverBridge", a_bridge)
     look = doctor.find_driver_binary
     monkeypatch.setattr(doctor, "find_driver_binary", lambda named=None: look(named or nowhere))
+
+
+@pytest.fixture(autouse=True)
+def _away_from_what_macos_allows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep every test from asking the real macOS what it allows: a daemon
+    that goes without a permission asks afresh, by a process of its own,
+    for as long as it runs (macos_grants.look_within). Here such a look
+    could not be made, which changes nothing, unless a test says what it
+    finds."""
+
+    async def no_look(seconds: float, driver: str | None = None) -> None:
+        return None
+
+    monkeypatch.setattr(macos_grants, "look_within", no_look)
 
 
 @pytest.fixture(autouse=True)

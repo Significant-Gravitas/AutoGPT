@@ -1330,6 +1330,23 @@ async def test_a_connection_being_made_when_the_pause_comes_is_closed_unused(
 
 
 @pytest.mark.asyncio
+async def test_a_look_asked_of_the_daemon_is_taken_once(tmp_path: Path) -> None:
+    """The app asks the daemon to look again at what the OS allows
+    (ask_to_look_again). The tick that sees the ask takes it: the daemon
+    looks once for it, and the ticks after that find nothing asked."""
+    state = DaemonState(tmp_path)
+    assert (await state.tick()).look_again is False
+    local_state.ask_to_look_again(tmp_path)
+    assert (await state.tick()).look_again is True
+    assert (await state.tick()).look_again is False
+    assert not (tmp_path / "look-again").exists()
+    # Asked twice before the daemon came to it, it is still one look.
+    local_state.ask_to_look_again(tmp_path)
+    local_state.ask_to_look_again(tmp_path)
+    assert (await state.tick()).look_again is True
+    assert (await state.tick()).look_again is False
+
+
 async def test_a_stop_asked_of_the_daemon_ends_it_as_its_signal_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

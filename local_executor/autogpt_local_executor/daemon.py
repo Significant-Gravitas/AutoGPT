@@ -576,8 +576,15 @@ DISPLAY_WATCH_SECONDS = 10.0
 HELLO_AGAIN_SECONDS = 1.0
 # How often a session whose HELLO went without a macOS grant looks whether a
 # check has found it since (every chat's session checks as it starts, and
-# tells the driver they share).
+# tells the driver they share), and how often the machine's own connection
+# asks macOS afresh meanwhile (_macos_allows_it_now): at that pace while a
+# person may be at System Settings, GRANTS_QUICK_LOOKS times, and then at
+# the slower one for as long as the connection lasts, which can be days.
 GRANTS_WATCH_SECONDS = 10.0
+GRANTS_QUICK_LOOKS = 60
+GRANTS_SLOW_SECONDS = 60.0
+# How long one such look has.
+GRANTS_LOOK_SECONDS = 15.0
 
 # When the shim received the request this task serves (loop time), set by
 # _dispatch: a computer-use call's deadline counts from it.
@@ -818,6 +825,10 @@ class ShimDaemon:
         self._stop_asked = False
         # Set when a pause comes or goes, which cuts a wait to reconnect short.
         self._pause_changed = asyncio.Event()
+        # This computer's app says macOS may have just been told yes to
+        # something (local_state.ask_to_look_again): the wait for the
+        # macOS permissions looks now, and not at its next turn.
+        self._look_again = asyncio.Event()
         # Whether the run is ending: a stop was taken, or its clean-up began.
         # On the machine's daemon, from then on no refresh of the sign-in
         # sends its request, its own or a chat's (_refresh_access_token).
@@ -1036,6 +1047,8 @@ class ShimDaemon:
         # stop, the audit log's last record) part way. A run a signal has
         # cancelled is ending too, before it says so: its session is still
         # letting its requests end.
+        if asked.look_again:
+            self._look_again.set()
         run = self._run_task
         if run is not None and not self._ending and not run.cancelling():
             if asked.stop:
@@ -2617,6 +2630,11 @@ class ShimDaemon:
         elif until is _Until.A_DISPLAY:
             await asyncio.sleep(DISPLAY_WATCH_SECONDS)
         elif until is _Until.THE_GRANTS:
+            looks = 0
+            # When the driver was last started again for a yes of macOS's
+            # (loop time): not at every look, should a new driver go on
+            # saying no to what macOS says yes to.
+            replaced: float | None = None
             while not driver.permissions_granted:
                 check = self._grants_check
                 if check is None and not handler.shares_a_driver:
@@ -2625,10 +2643,41 @@ class ShimDaemon:
                     check = self._the_machines_grants_check()
                 if check is not None and not check.done():
                     await asyncio.wait({check})
-                else:
-                    # A check found one missing. The next that passes (a
-                    # chat's session, as it starts) tells the driver.
-                    await asyncio.sleep(GRANTS_WATCH_SECONDS)
+                    continue
+                # A check found one missing. A person can give it at any
+                # time, and nothing tells the driver: macOS keeps a "no"
+                # in the process that was told it, so the driver that
+                # heard it goes on saying it with the switch on (a chat's
+                # check through that driver as well). So the machine's own
+                # connection asks macOS afresh, by a process started for
+                # the asking, and once macOS says yes the driver is
+                # replaced and asked again. A chat's session leaves that
+                # to the machine's, whose driver it shares.
+                quick = looks < GRANTS_QUICK_LOOKS
+                # Sooner where this computer's app has just seen macOS say
+                # yes: the chat a person opens next is then given it.
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(
+                        GRANTS_WATCH_SECONDS if quick else GRANTS_SLOW_SECONDS
+                    ):
+                        await self._look_again.wait()
+                self._look_again.clear()
+                looks += 1
+                if handler.shares_a_driver or driver.permissions_granted:
+                    continue
+                if not await self._macos_allows_it_now():
+                    replaced = None
+                    continue
+                now = asyncio.get_running_loop().time()
+                if replaced is None or now - replaced >= GRANTS_SLOW_SECONDS:
+                    replaced = now
+                    if await driver.start_afresh():
+                        logger.info(
+                            "macOS allows computer use now: cua-driver is started again, "
+                            "since the one that ran was told otherwise"
+                        )
+                self._end_the_grants_check()
+                await asyncio.wait({self._the_machines_grants_check()})
         else:
             # A start that failed is not tried again by a watch that only
             # waited for it.
@@ -3838,9 +3887,37 @@ class ShimDaemon:
             problem,
             f"{' and '.join(labels[name] for name in missing)} permission not granted to "
             "the app that runs the local executor. Run `autogpt-shim doctor` to have macOS "
-            "ask for it, grant it in System Settings, under Privacy & Security, then start "
-            "the shim again.",
+            "ask for it, and grant it in System Settings, under Privacy & Security. The "
+            "machine's connection looks for it from here on, and offers computer use once "
+            "macOS allows it.",
         )
+
+    async def _macos_allows_it_now(self) -> bool:
+        """Ask macOS afresh whether it allows what computer use needs
+        (macos_grants.look_within), and say what is still missing where
+        that is no longer what the last check found: a person who gave one
+        of two is told of the one that is left. False where the look could
+        not be made, which changes nothing."""
+        from . import macos_grants
+
+        try:
+            found = await macos_grants.look_within(GRANTS_LOOK_SECONDS)
+        except TimeoutError:
+            return False
+        if found is None or found.accessibility is None or found.screen_recording is None:
+            return False
+        answers = {"accessibility": found.accessibility, "screen_recording": found.screen_recording}
+        missing = [name for name, allowed in answers.items() if not allowed]
+        if not missing:
+            return True
+        problem = "+".join(missing)
+        if problem != self._computer_use_problem:
+            self._computer_use_works(
+                problem,
+                f"macOS has not granted {_GRANTS[problem]} to the app that runs the local "
+                "executor. Grant it in System Settings, under Privacy & Security.",
+            )
+        return False
 
     def _end_the_grants_check(self) -> None:
         """Cancel the machine's check of the macOS grants, if it is still
