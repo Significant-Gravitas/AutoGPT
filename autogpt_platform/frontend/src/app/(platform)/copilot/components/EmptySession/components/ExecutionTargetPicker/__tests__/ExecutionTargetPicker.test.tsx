@@ -473,14 +473,14 @@ describe("ExecutionTargetPicker", () => {
       expect(chosenSystem()).toBe(system);
       expect(
         screen.getByText(
-          "This AutoGPT deployment is reached over plain HTTP, which the Local PC executor refuses unless AutoGPT runs on that same computer. Serve it over HTTPS to connect a computer.",
+          "This AutoGPT is reached over plain HTTP. A computer can only connect over HTTPS, unless AutoGPT runs on that same computer.",
         ),
       ).toBeDefined();
       // No script is piped to a shell, no app is downloaded, and no file is
       // written to point one at this deployment.
       expect(actionsOnTheTab()).toEqual({ commands: 0, links: [] });
       expect(card.textContent).not.toMatch(
-        /install\.sh|Paste this|Set-Content|Point the app|Open the file|Mac app is coming/,
+        /install\.sh|Paste this|WriteAllLines|Point the app|Open the file|Mac app is coming|executor/,
       );
       // Nothing to open, and nothing to copy.
       expect(
@@ -693,19 +693,28 @@ describe("ExecutionTargetPicker", () => {
       "a self-hosted AutoGPT",
       "https://app.example.com",
       "https://api.example.com/api",
-      String.raw`New-Item -ItemType Directory -Force "$env:APPDATA\autogpt-local-executor" | Out-Null; Set-Content -LiteralPath "$env:APPDATA\autogpt-local-executor\config.toml" -Value 'platform_url = "https://api.example.com"', 'platform_oauth_url = "https://app.example.com/auth"'`,
+      windowsSettingsLine(
+        "https://api.example.com",
+        "https://app.example.com/auth",
+      ),
     ],
     [
       "the hosted backend behind another frontend",
       "https://dev-builder.agpt.co",
       "https://backend.agpt.co/api",
-      String.raw`New-Item -ItemType Directory -Force "$env:APPDATA\autogpt-local-executor" | Out-Null; Set-Content -LiteralPath "$env:APPDATA\autogpt-local-executor\config.toml" -Value 'platform_url = "https://backend.agpt.co"', 'platform_oauth_url = "https://dev-builder.agpt.co/auth"'`,
+      windowsSettingsLine(
+        "https://backend.agpt.co",
+        "https://dev-builder.agpt.co/auth",
+      ),
     ],
     [
       "the hosted frontend before another backend",
       "https://platform.agpt.co",
       "https://dev-server.agpt.co/api",
-      String.raw`New-Item -ItemType Directory -Force "$env:APPDATA\autogpt-local-executor" | Out-Null; Set-Content -LiteralPath "$env:APPDATA\autogpt-local-executor\config.toml" -Value 'platform_url = "https://dev-server.agpt.co"', 'platform_oauth_url = "https://platform.agpt.co/auth"'`,
+      windowsSettingsLine(
+        "https://dev-server.agpt.co",
+        "https://platform.agpt.co/auth",
+      ),
     ],
   ])(
     "first gives the line that points the app at %s",
@@ -722,7 +731,7 @@ describe("ExecutionTargetPicker", () => {
       const settings = screen.getByText("Point the app at this AutoGPT");
       expect(
         screen.getByText(
-          String.raw`The app connects to the hosted AutoGPT unless a settings file names another. Before you open it, run this in PowerShell. It writes that file (%APPDATA%\autogpt-local-executor\config.toml), in the place of one that is there.`,
+          String.raw`The app connects to the hosted AutoGPT unless a settings file names another. Before you open it, run this in PowerShell. It writes this AutoGPT's address into that file (%APPDATA%\autogpt-local-executor\config.toml) and keeps anything else that is in it.`,
         ),
       ).toBeDefined();
       expect(screen.getByText(command)).toBeDefined();
@@ -927,7 +936,10 @@ describe("ExecutionTargetPicker", () => {
     await user.click(copy);
 
     expect(await navigator.clipboard.readText()).toBe(
-      String.raw`New-Item -ItemType Directory -Force "$env:APPDATA\autogpt-local-executor" | Out-Null; Set-Content -LiteralPath "$env:APPDATA\autogpt-local-executor\config.toml" -Value 'platform_url = "https://api.example.com"', 'platform_oauth_url = "https://app.example.com/auth"'`,
+      windowsSettingsLine(
+        "https://api.example.com",
+        "https://app.example.com/auth",
+      ),
     );
     await waitFor(() => expect(shows(copy, Tick02Icon)).toBe(true));
   });
@@ -962,6 +974,33 @@ describe("ExecutionTargetPicker", () => {
       await act(() => vi.advanceTimersByTimeAsync(0));
       expect(shows(copy, Tick02Icon)).toBe(true);
       expect(said.textContent).toBe("Command copied.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts the two seconds from the last press, when the button is pressed again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    mockMachines([]);
+
+    try {
+      render(<ExecutionTargetPicker />);
+      await openTheSetupSteps(user);
+      const copy = screen.getByRole("button", { name: COPY_COMMAND });
+
+      // Only the test moves the clock from the first press on.
+      vi.setTimerTickMode("manual");
+      fireEvent.click(copy);
+      await act(() => vi.advanceTimersByTimeAsync(1_500));
+      fireEvent.click(copy);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      // 3.4 s after the first press, 1.9 s after the second.
+      await act(() => vi.advanceTimersByTimeAsync(1_900));
+      expect(shows(copy, Tick02Icon)).toBe(true);
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(shows(copy, Copy01Icon)).toBe(true);
     } finally {
       vi.useRealTimers();
     }
@@ -1379,6 +1418,12 @@ function inASuccessColour(root: HTMLElement) {
   return Array.from(root.querySelectorAll("*")).filter((element) =>
     /\bsuccess\b/.test(element.getAttribute("class") ?? ""),
   );
+}
+
+// The line that points the Windows app at a deployment, as the card gives
+// it: the same for every deployment but for its two addresses.
+function windowsSettingsLine(backend: string, signInPages: string) {
+  return String.raw`& { $ErrorActionPreference = 'Stop'; $folder = "$env:APPDATA\autogpt-local-executor"; $file = "$folder\config.toml"; $rest = @(if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllLines($file) | Where-Object { $_ -notmatch '^\s*platform_(ws_|oauth_)?url\s*=' } }); New-Item -ItemType Directory -Force $folder | Out-Null; [IO.File]::WriteAllLines($file, [string[]](@('platform_url = "${backend}"', 'platform_oauth_url = "${signInPages}"') + $rest)) }`;
 }
 
 function readOn(userAgent: string) {

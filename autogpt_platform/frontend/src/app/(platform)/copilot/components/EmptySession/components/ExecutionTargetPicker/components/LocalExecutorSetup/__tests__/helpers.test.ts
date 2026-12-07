@@ -1,4 +1,5 @@
 import { windowsAppFrom } from "@/app/api/local-pc/windows-app/helpers";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   computerSystemFrom,
@@ -239,14 +240,20 @@ describe("the deployment the Windows app connects to by itself", () => {
 });
 
 describe("the PowerShell line that points the Windows app at a deployment", () => {
-  it("writes both addresses to the settings file the app reads", () => {
-    expect(
-      localExecutorDeployment(
-        "https://api.example.com/api",
-        "https://app.example.com",
-      ).windowsSettingsCommand,
-    ).toBe(
-      String.raw`New-Item -ItemType Directory -Force "$env:APPDATA\autogpt-local-executor" | Out-Null; Set-Content -LiteralPath "$env:APPDATA\autogpt-local-executor\config.toml" -Value 'platform_url = "https://api.example.com"', 'platform_oauth_url = "https://app.example.com/auth"'`,
+  it("puts both addresses first in the settings file the app reads, and keeps the file's other lines", async () => {
+    const command = localExecutorDeployment(
+      "https://api.autogpt.example.com/api",
+      "https://autogpt.example.com",
+    ).windowsSettingsCommand;
+
+    expect(command).toBe(
+      String.raw`& { $ErrorActionPreference = 'Stop'; $folder = "$env:APPDATA\autogpt-local-executor"; $file = "$folder\config.toml"; $rest = @(if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllLines($file) | Where-Object { $_ -notmatch '^\s*platform_(ws_|oauth_)?url\s*=' } }); New-Item -ItemType Directory -Force $folder | Out-Null; [IO.File]::WriteAllLines($file, [string[]](@('platform_url = "https://api.autogpt.example.com"', 'platform_oauth_url = "https://autogpt.example.com/auth"') + $rest)) }`,
+    );
+    // Run for real on Windows, in both of its PowerShells, by
+    // local_executor/tests/test_windows_settings_line.py, which reads the
+    // line from this file.
+    await expect(`${command}\n`).toMatchFileSnapshot(
+      join(__dirname, "served", "windows-settings.ps1"),
     );
   });
 
@@ -257,7 +264,7 @@ describe("the PowerShell line that points the Windows app at a deployment", () =
         "https://app.example.com",
       ).windowsSettingsCommand,
     ).toContain(
-      `-Value 'platform_url = "https://user@api.example.com:8443/a$b;c&d|e,f+g=h"', 'platform_oauth_url = "https://app.example.com/auth"'`,
+      `@('platform_url = "https://user@api.example.com:8443/a$b;c&d|e,f+g=h"', 'platform_oauth_url = "https://app.example.com/auth"')`,
     );
   });
 
@@ -267,9 +274,29 @@ describe("the PowerShell line that points the Windows app at a deployment", () =
         "https://api.example.com/it's/api",
         "https://app.example.com",
       ).windowsSettingsCommand,
-    ).toBe(
-      String.raw`New-Item -ItemType Directory -Force "$env:APPDATA\autogpt-local-executor" | Out-Null; Set-Content -LiteralPath "$env:APPDATA\autogpt-local-executor\config.toml" -Value 'platform_url = "https://api.example.com/it''s"', 'platform_oauth_url = "https://app.example.com/auth"'`,
+    ).toContain(
+      `@('platform_url = "https://api.example.com/it''s"', 'platform_oauth_url = "https://app.example.com/auth"')`,
     );
+  });
+
+  it("is the same line for every deployment but for the two addresses", () => {
+    const one = localExecutorDeployment(
+      "https://api.example.com/api",
+      "https://app.example.com",
+    ).windowsSettingsCommand;
+    const other = localExecutorDeployment(
+      "https://dev-server.agpt.co/api",
+      "https://dev-builder.agpt.co",
+    ).windowsSettingsCommand;
+
+    expect(
+      one
+        .replace("https://api.example.com", "https://dev-server.agpt.co")
+        .replace(
+          "https://app.example.com/auth",
+          "https://dev-builder.agpt.co/auth",
+        ),
+    ).toBe(other);
   });
 });
 
