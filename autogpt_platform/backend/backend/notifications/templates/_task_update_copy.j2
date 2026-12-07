@@ -9,10 +9,14 @@
 
 {%- macro quoted(t) -%}“{{ t.title }}”{%- endmacro -%}
 
+{#- The full stop after words that do not end in a mark of their own ("?",
+    "!", or "…" where they were cut). -#}
+{%- macro stop(text) -%}{%- if text[-1:] not in '.?!…' -%}.{%- endif -%}{%- endmacro -%}
+
 {#- One sentence: who has the task and what happened. -#}
 {%- macro line(t) -%}
-{%- if t.kind == 'needs_you' -%}{{ t.expert ~ ' needs' if t.expert else 'I need' }} you to carry on with {{ quoted(t) }}.
-{%- else -%}{{ t.expert if t.expert else 'I' }} finished {{ quoted(t) }}.
+{%- if t.kind == 'needs_you' -%}{{ t.expert ~ ' needs' if t.expert else 'I need' }} you to carry on with {{ quoted(t) }}{{ stop(t.title) }}
+{%- else -%}{{ t.expert if t.expert else 'I' }} finished {{ quoted(t) }}{{ stop(t.title) }}
 {%- endif -%}
 {%- endmacro -%}
 
@@ -44,7 +48,7 @@
     payload cases it for the middle of this sentence. -#}
 {%- macro next_step_line(t) -%}
 {%- if t.kind == 'ready' and t.next_step -%}
-{{ (t.expert ~ ' offers a next step') if t.expert else 'I can do a next step' }}: {{ t.next_step }}. Say yes on Home or in the chat.
+{{ (t.expert ~ ' offers a next step') if t.expert else 'I can do a next step' }}: {{ t.next_step }}{{ stop(t.next_step) }} Say yes on Home or in the chat.
 {%- endif -%}
 {%- endmacro -%}
 

@@ -110,11 +110,15 @@ def approvals_ask(ask: str, parts: list[ApprovalPart]) -> str:
 
 def result_ask(view: TaskView) -> str:
     """The result line a model wrote; the plain one ("Finished", and the
-    files) is no ask, so the Expert says what they finished."""
+    files) is no ask, so the Expert says what they finished. A title that
+    ends in its own mark ("?", "!", or "…" where it was cut) closes the line;
+    any other gets one full stop, after the quote."""
     summary = view.result.summary if view.result is not None else ""
     if summary and summary != fallback_result(view.result):
         return summary
-    return f"I finished “{view.title}”."
+    title = view.title.rstrip().rstrip(".")
+    stop = "" if title.endswith(("?", "!", "…")) else "."
+    return f"I finished “{title}”{stop}"
 
 
 def result_why(view: TaskView) -> str:

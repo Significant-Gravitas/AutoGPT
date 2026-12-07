@@ -6,6 +6,7 @@ import pytest
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus, NotificationType
 
 from backend.copilot.tasks.card_link import task_card_path
+from backend.copilot.tasks.words import SIGN_IN
 from backend.data.expert_task_emails import TaskEmailDue
 from backend.data.expert_task_models import ExpertTaskFile, ExpertTaskResult
 from backend.notifications import task_updates
@@ -150,12 +151,7 @@ def test_words_that_count_cards_count_only_the_cards_still_waiting(ask, cards, t
     [
         ("question", "Your answer", 0, "Your answer"),
         ("question", "Your answer", 1, "Your answer and your OK on 1 action"),
-        (
-            "sign_in",
-            "You to connect an account",
-            2,
-            "You to connect an account and your OK on 2 actions",
-        ),
+        ("sign_in", SIGN_IN, 2, "A connected account and your OK on 2 actions"),
         (
             "unconfirmed",
             "Can't confirm 1. Please check.",
@@ -170,6 +166,30 @@ def test_the_words_of_another_ask_name_the_cards_waiting_behind_it(
     """The email records every card that waits: it names them too."""
     due = _due("a", ExpertTaskStatus.NEEDS_YOU, 0, waiting_on=words).model_copy(
         update={"ask": ask, "cards": cards}
+    )
+
+    [task] = task_updates.build_task_update([due], base_url=_BASE, max_tasks=5).tasks
+
+    assert task.waiting_on == told
+
+
+@pytest.mark.parametrize(
+    "cards, headline, told",
+    [
+        (0, None, "A connected account"),
+        (
+            1,
+            "Create library folder “Client notes”",
+            "A connected account and your OK to create library folder “Client notes”",
+        ),
+    ],
+)
+def test_a_sign_in_is_named_as_the_account_it_waits_for(cards, headline, told):
+    """The record's words ("You to connect an account") read on from "Waiting
+    on" on Home; the email says them after "Waiting on:" and "What Max needs
+    from you:", so it names the thing."""
+    due = _due("a", ExpertTaskStatus.NEEDS_YOU, 0, waiting_on=SIGN_IN).model_copy(
+        update={"ask": "sign_in", "cards": cards, "card_headline": headline}
     )
 
     [task] = task_updates.build_task_update([due], base_url=_BASE, max_tasks=5).tasks

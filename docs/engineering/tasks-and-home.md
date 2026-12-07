@@ -705,7 +705,9 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   do not, so the chat's card leaves it out (Otto's email makes the same
   check). Home's result card asks with a line a model wrote; with only the
   plain line it says "I finished “<title>”.", and the files and counts go
-  under it.
+  under it. A title's own closing full stop goes outside the quote, and a
+  title that ends in "?", "!" or the "…" of a trimmed title gets none
+  (`card_copy.result_ask`).
 - **The feed in a fixed number of reads.** The tasks that ask (NEEDS_YOU and
   STUCK, at most 500, the longest waiting first), the working and scheduled
   tasks (at most 100, newest first), the 50 newest finished, the week's
@@ -1126,9 +1128,12 @@ not sent later, and its tasks stay on Home.
   rather than risk a second one.
 - **What it says.** Tasks that need the person first, then results, oldest
   first within each; at most `TASK_EMAIL_MAX_TASKS` (5) are listed and the rest
-  counted. What a task waits on is in the words of its record, and it names
-  every item the email records: words counting approval cards count only the
-  cards that still wait (none, no words), and one card that still waits is
+  counted. What a task waits on is in the words of its record, but for a
+  sign-in, whose words ("You to connect an account") read on from Home's
+  "Waiting on": the email says them after a colon ("What Max needs from
+  you:", "Waiting on:"), so it names the thing, "A connected account". It
+  names every item the email records: words counting approval cards count
+  only the cards that still wait (none, no words), and one card that still waits is
   named by its headline, as Home and the chat ask it ("Your OK to create
   library folder “Client notes”"); the words of a question or another ask
   are followed by the cards waiting behind it ("Your answer and your OK to
@@ -1142,9 +1147,11 @@ not sent later, and its tasks stay on Home.
   answered is named after the result, in Otto's voice, with where to say yes
   ("Max offers a next step: LinkedIn post every Monday. Say yes on Home or
   in the chat."), its first letter cased as Home's asks are
-  (`words.lower_first`, which keeps a first word such as "LinkedIn"). With
-  one task the button opens its chat at its card; with several, each task
-  links to its card and the button opens Home.
+  (`words.lower_first`, which keeps a first word such as "LinkedIn"). A
+  quoted title or a next step that ends in ".", "?", "!" or the "…" of a
+  trimmed one gets no second full stop after it (the template's `stop`).
+  With one task the button opens its chat at its card; with several, each
+  task links to its card and the button opens Home.
 - **The link.** `/copilot?sessionId=<chat>&task=<task id>&from=task_email&email=<email id>&link=<button or task>#task-<task id>`
   (`backend/copilot/tasks/card_link.py`). The chat's task card uses
   `task-<task id>` as its element id. Each email has its own id

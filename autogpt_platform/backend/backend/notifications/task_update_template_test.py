@@ -1,13 +1,17 @@
 """Otto's task email as the person reads it, in HTML and plain text."""
 
 import re
+from datetime import UTC, datetime
 
 import pytest
-from prisma.enums import NotificationType
+from prisma.enums import ExpertTaskStatus, NotificationType
 
+from backend.copilot.tasks.words import SIGN_IN
+from backend.data.expert_task_emails import TaskEmailDue
 from backend.data.notifications import TaskUpdateData, TaskUpdateItem
 from backend.notifications.design_system_fixtures import URLS, scenarios
 from backend.notifications.renderer import RenderedEmail, render
+from backend.notifications.task_updates import build_task_update
 
 TASK_SCENARIOS = [
     s for s in scenarios() if s.notification_type == NotificationType.TASK_UPDATE
@@ -204,3 +208,89 @@ def test_a_next_step_is_printed_as_the_payload_cased_it():
 
     for body in (email.html, email.text):
         assert "Max offers a next step: LinkedIn post every Monday." in body
+
+
+def _parts(email: RenderedEmail) -> list[str]:
+    return [email.html, email.text, email.subject, email.preheader or ""]
+
+
+@pytest.mark.parametrize(
+    "kind, said",
+    [
+        ("ready", "Max finished “Can you find 20 agencies?”"),
+        ("needs_you", "Max needs you to carry on with “Can you find 20 agencies?”"),
+    ],
+)
+def test_a_title_that_ends_in_its_own_mark_gets_no_full_stop_after_it(kind, said):
+    email = _render(
+        TaskUpdateData(tasks=[_task(kind=kind, title="Can you find 20 agencies?")])
+    )
+
+    assert said in email.text
+    assert said in email.html
+    for part in _parts(email):
+        assert "?." not in part
+        assert "?”." not in part
+
+
+def test_a_title_cut_short_gets_no_full_stop_after_its_ellipsis():
+    title = "Make a folder for each of my ten clients and put last…"
+    email = _render(TaskUpdateData(tasks=[_task(kind="ready", title=title)]))
+
+    assert email.preheader == f"Max finished “{title}”"
+    for part in _parts(email):
+        assert "…." not in part
+        assert "…”." not in part
+
+
+def test_a_next_step_cut_short_gets_no_full_stop_after_its_ellipsis():
+    step = "write this report every week and send it to the whole…"
+    email = _render(TaskUpdateData(tasks=[_task(kind="ready", next_step=step)]))
+
+    for body in (email.html, email.text):
+        assert f"Max offers a next step: {step} Say yes on Home or in the chat." in (
+            body
+        )
+        assert "…." not in body
+
+
+def _sign_in(task_id: str, minutes: int) -> TaskEmailDue:
+    return TaskEmailDue(
+        task_id=task_id,
+        user_id="u1",
+        session_id=f"chat-{task_id}",
+        title=f"Connect {task_id}",
+        status=ExpertTaskStatus.NEEDS_YOU,
+        expert_name="Max",
+        waiting_on=SIGN_IN,
+        ask="sign_in",
+        result=None,
+        untold_at=datetime(2026, 12, 4, 9, minutes, tzinfo=UTC),
+        state_key=f"key-{task_id}",
+    )
+
+
+def _email(*due: TaskEmailDue) -> RenderedEmail:
+    data = build_task_update(
+        list(due), base_url="https://platform.example", max_tasks=5
+    )
+    return _render(data)
+
+
+def test_a_sign_in_names_the_account_it_waits_for():
+    email = _email(_sign_in("a", 0))
+
+    assert email.preheader == "Waiting on: A connected account"
+    assert "What Max needs from you: A connected account" in email.text
+    assert "WHAT MAX NEEDS FROM YOU" in email.html
+    assert "A connected account" in email.html
+    for part in _parts(email):
+        assert "You to connect" not in part
+
+
+def test_a_sign_in_in_a_list_names_the_account_it_waits_for():
+    email = _email(_sign_in("a", 0), _sign_in("b", 1))
+
+    for body in (email.html, email.text):
+        assert body.count("Waiting on: A connected account") == 2
+        assert "You to connect" not in body

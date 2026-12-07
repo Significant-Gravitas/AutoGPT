@@ -23,6 +23,7 @@ from backend.copilot.tasks.card_link import (
     task_email_home_path,
 )
 from backend.copilot.tasks.words import (
+    SIGN_IN,
     approvals_line,
     fallback_result,
     lower_first,
@@ -39,6 +40,9 @@ from backend.data.notifications import (
 )
 
 TITLE_MAX_CHARS = 80
+# The record's sign-in words read on from Home's "Waiting on"; the email says
+# them after a colon ("What Max needs from you:"), so it names the thing.
+SIGN_IN_WAIT = "A connected account"
 WAITING_ON_MAX_CHARS = 240
 SUMMARY_MAX_CHARS = 280
 FILES_NAMED = 3
@@ -132,15 +136,16 @@ def _waiting_on(task: TaskEmailDue) -> str | None:
     """The record's words, with the approval cards that still wait: words
     that count cards say only those (nothing when none waits), and the words
     of another ask are followed by them. Words of no known kind of ask are
-    the record's."""
+    the record's; a sign-in names the account it waits for."""
+    words = SIGN_IN_WAIT if task.waiting_on == SIGN_IN else task.waiting_on
     cards = _cards(task)
     if task.ask == APPROVAL_ASK:
         return cards
     if task.ask is None or cards is None:
-        return task.waiting_on
-    if not task.waiting_on:
+        return words
+    if not words:
         return cards
-    return _and(task.waiting_on, cards)
+    return _and(words, cards)
 
 
 def _cards(task: TaskEmailDue) -> str | None:

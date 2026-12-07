@@ -8,12 +8,12 @@ import pytest
 from backend.copilot.gate.headline import gated_tools, headline_for
 from backend.copilot.gate.reads import read_headline
 from backend.copilot.tasks.level1 import PAUSED
-from backend.copilot.tasks.words import lower_first
+from backend.copilot.tasks.words import fallback_title, lower_first
 from backend.copilot.turn_pause import TurnPause
 from backend.data.expert_task_models import ExpertTaskStep
 
 from .card_copy import WHY_NOW, approvals_ask, idea_ask
-from .feed_fixtures import S, compose, task_row
+from .feed_fixtures import NOW, S, compose, task_row
 from .models import ApprovalPart
 
 
@@ -133,3 +133,29 @@ def test_one_approval_asks_its_own_headline():
     assert approvals_ask("Create library folder", [part]) == (
         "OK to create library folder “Client notes”?"
     )
+
+
+_LONG_ASK = "Make a folder for each of my ten clients and put last month invoices in it"
+
+
+@pytest.mark.parametrize(
+    "title, ask",
+    [
+        ("Write the weekly report", "I finished “Write the weekly report”."),
+        ("Write the report.", "I finished “Write the report”."),
+        ("Can you find 20 agencies?", "I finished “Can you find 20 agencies?”"),
+        ("Hello!", "I finished “Hello!”"),
+        (
+            fallback_title([], _LONG_ASK),
+            "I finished “Make a folder for each of my ten clients and put last…”",
+        ),
+    ],
+)
+def test_a_finished_title_is_quoted_with_one_closing_mark(title, ask):
+    """A title that ends a sentence of its own ("?", "!", or "…" where it was
+    cut) closes the line; any other gets a full stop after the quote."""
+    done = task_row("t", S.DONE, finished_at=NOW, title=title)
+
+    [card] = compose([], finished=[done]).cards
+
+    assert card.ask == ask
