@@ -77,7 +77,7 @@ export function ExpertTaskCard({
   title,
   expert,
   status,
-  isLive = status === "working",
+  isLive,
   emailOn = false,
   steps,
   currentLine,
@@ -106,7 +106,7 @@ export function ExpertTaskCard({
 }: ExpertTaskCardProps) {
   const card = useExpertTaskCard({
     status,
-    isLive,
+    isLive: isLive ?? status === "working",
     expert,
     stepCount: steps.length,
     currentLine,
