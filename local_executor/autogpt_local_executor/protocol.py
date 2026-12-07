@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 import types
 import uuid
@@ -299,6 +300,23 @@ class ComputerDriverInfo(BaseModel):
     runtime: Literal["direct", "service"]
 
 
+# Why computer use that is turned on is not working, as HELLO and STATUS
+# carry it: a word of local_state.NO_COMPUTER_USE ("accessibility",
+# "missing"), or two of them joined by "+". The pattern is the wire's, so a
+# new word needs no new version of this.
+_PROBLEM_PATTERN = r"^[a-z][a-z_+]{0,63}$"
+
+
+def wire_problem(word: str | None) -> str | None:
+    """`word` as HELLO and STATUS carry it, or None for one the wire has no
+    shape for. Whoever builds either frame hands the word through this: a
+    payload refuses a field it can't take, and a reason that can't be said
+    must never be why a HELLO is not sent, or a STATUS."""
+    if word is None or re.fullmatch(_PROBLEM_PATTERN, word) is None:
+        return None
+    return word
+
+
 class HelloPayload(_Payload):
     shim_version: str
     machine_id: str
@@ -315,6 +333,11 @@ class HelloPayload(_Payload):
     # COMPUTER_TOOLS_REQUEST (see docs/CUA_DRIVER.md).
     computer_use_driver: ComputerDriverInfo | None = None
     computer_use_tools: list[str] = Field(default_factory=list)
+    # Why this HELLO leaves computer use out, where it is turned on and
+    # can't be offered (a macOS permission, a missing driver, no desktop):
+    # the platform's tools tell the model, which tells the person what to
+    # allow. None where it is offered, and where a person turned it off.
+    computer_use_problem: str | None = Field(default=None, pattern=_PROBLEM_PATTERN)
     # Workflow-recording advertisement (see docs/WORKFLOW_RECORDING.md §6).
     # `recording_channels` are the capture channels this shim can offer (floor
     # is universal; browser/desktop_ax light up as their enrichers land).
@@ -641,6 +664,10 @@ class StatusPayload(_Payload):
     queue_depth: int = 0
     audit_log_bytes: int = 0
     uptime_seconds: float = 0.0
+    # HELLO's `computer_use_problem` as it stands now: a connection lasts
+    # for days, and the reason can change under it (a part that was
+    # starting turns out to be missing) without a new HELLO.
+    computer_use_problem: str | None = Field(default=None, pattern=_PROBLEM_PATTERN)
 
 
 # ── Local LLM routing (see docs/LOCAL_LLM.md) ────────────────────────────────
@@ -1607,4 +1634,5 @@ __all__ = [
     "new_id",
     "now_ts",
     "parse_message",
+    "wire_problem",
 ]

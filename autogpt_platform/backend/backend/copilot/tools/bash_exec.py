@@ -35,6 +35,8 @@ from backend.copilot.constants import HUNG_TOOL_CAP_SECONDS
 from backend.copilot.context import (
     E2B_WORKDIR,
     get_bash_command_as_written,
+    get_current_hidden_tools,
+    get_current_local_pc_access,
     get_current_permissions,
     get_current_sandbox,
     get_workdir,
@@ -55,6 +57,7 @@ from backend.copilot.integration_creds import (
     placeholder_env,
     placeholder_grants,
 )
+from backend.copilot.local_pc_problems import commands_run_as, screen_also
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import allowed_providers
 from backend.copilot.sdk.env import config as chat_config
@@ -113,13 +116,25 @@ class BashExecTool(BaseTool):
                 if sandbox.platform.lower() == "windows"
                 else "the machine's POSIX shell"
             )
+            # Whose name the computer's system asks under, and that the
+            # screen has a tool of its own: a model told neither sent a Mac's
+            # owner to Terminal's permissions, and went on seeing the screen
+            # with `screencapture` in a chat that had computer use.
+            access = get_current_local_pc_access()
+            screen_tools = (
+                access.screen_tools_with(get_current_hidden_tools())
+                if access is not None
+                else frozenset()
+            )
+            also = [commands_run_as(sandbox.platform), screen_also(screen_tools)]
             return (
                 f"Execute a command with {shell} on the user's Local PC. "
                 "This is full user-level command execution; "
                 "the file API workspace jail does not confine shell commands. "
                 "The user can turn commands off on that computer: a call then "
                 "says so, and how they are turned on. "
-                f"Killed after `timeout` seconds, at most {COMMAND_TIMEOUT_SECONDS}."
+                + "".join(f"{sentence} " for sentence in also if sentence)
+                + f"Killed after `timeout` seconds, at most {COMMAND_TIMEOUT_SECONDS}."
             )
         return (
             "Execute a Bash command or script. Shares filesystem with SDK file tools. "

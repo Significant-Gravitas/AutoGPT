@@ -645,3 +645,69 @@ class TestShimHelloMetadataFlowsThrough:
             shim,
         )
         assert "C:\\Users\\alice\\autogpt-workspace" in out
+
+
+class TestAComputerThatSaidWhyComputerUseIsNotWorking:
+    """The computer refuses a computer use call it was sent while it does not
+    offer computer use. Where it also said why, the answer is that, and not
+    "turned off there or could not start" (SECRT-4001)."""
+
+    def test_what_macos_has_not_allowed_is_said_with_where_it_is_allowed(self):
+        shim = _make_shim()
+        shim.display_name = "Nicks-MacBook-Pro"
+        shim.computer_use_problem = "screen_recording"
+
+        text = translate_shim_error(
+            "CAPABILITY_NOT_GRANTED", "", {"required_capability": "computer_use"}, shim
+        )
+
+        assert text == (
+            'Nothing ran. Computer use is not working on "Nicks-MacBook-Pro": macOS '
+            "has not allowed it yet. The user allows it on that computer in System "
+            "Settings, under Privacy & Security: they turn AutoGPT on under Screen "
+            'Recording, then start AutoGPT again. It is in those lists as "AutoGPT"; '
+            "where AutoGPT was installed from a command line instead, it is there as "
+            "`autogpt-shim` or as the terminal that started it. After that this chat "
+            "asks the user to allow computer use, if it has not already, and then it "
+            "works. Tell the user what macOS has not allowed and where they allow "
+            "it, as said here."
+        )
+
+    def test_an_older_app_gives_no_reason_and_the_answer_is_as_it_was(self):
+        shim = _make_shim()
+        shim.display_name = "Nicks-MacBook-Pro"
+
+        text = translate_shim_error(
+            "CAPABILITY_NOT_GRANTED", "", {"required_capability": "computer_use"}, shim
+        )
+
+        assert text.startswith(
+            'Nothing ran. Computer use is off on "Nicks-MacBook-Pro": AutoGPT on that '
+            "computer is not offering it, which means it was turned off there or "
+            "could not start."
+        )
+        assert text.endswith(
+            "Tell the user what is off and how it is turned on, as said here."
+        )
+        assert "macOS" not in text
+
+    def test_the_word_is_about_computer_use_and_not_about_commands(self):
+        """Commands are a switch of AutoGPT's: macOS has nothing to allow."""
+        shim = _make_shim()
+        shim.computer_use_problem = "accessibility"
+
+        text = translate_shim_error(
+            "CAPABILITY_NOT_GRANTED", "", {"required_capability": "shell"}, shim
+        )
+
+        assert text.startswith("Nothing ran. Commands are off on ")
+        assert "macOS" not in text
+
+    def test_with_no_computer_to_ask_the_answer_is_as_it_was(self):
+        text = translate_shim_error(
+            "CAPABILITY_NOT_GRANTED", "", {"required_capability": "computer_use"}, None
+        )
+
+        assert text.startswith(
+            "Nothing ran. Computer use is off on the user's computer"
+        )

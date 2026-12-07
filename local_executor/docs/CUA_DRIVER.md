@@ -549,12 +549,19 @@ already made stays made. See [AUDIT_LOG.md](AUDIT_LOG.md).
 
 ## Permissions and preflight
 
-With computer use on, the daemon checks before it connects that a usable
-cua-driver is installed. If not, the failure is permanent: the shim exits 78,
-which the systemd unit doesn't restart, and under the LaunchAgent it exits 0
-so launchd doesn't restart it either. Once the driver is installed, restart
-the service (`launchctl kickstart -k gui/$(id -u)/co.agpt.shim`, or
-`systemctl --user restart autogpt-shim`). The look for the driver gets 5
+Computer use is on unless a person turned it off, so the daemon checks
+before it connects that a usable cua-driver is installed. If not, it
+connects without computer use, for files and commands, and says why: in
+its log (`Going on without computer use, for files and commands: ...`, with
+how to add the driver), and in its state on this computer, which
+`autogpt-shim status` and the tray program show
+([COMPUTER_USE.md](COMPUTER_USE.md#when-it-cant-work)). It used to exit 78
+for good there, when only a computer that had asked for computer use got
+that far; now that would keep every computer without a driver from
+connecting at all. Once the driver is installed, restart the service
+(`launchctl kickstart -k gui/$(id -u)/co.agpt.shim`, or
+`systemctl --user restart autogpt-shim`): the daemon also looks again each
+time it connects. The look for the driver gets 5
 seconds (a chat's session, 2): a folder on PATH, or one Python imports from,
 on a mount that isn't answering holds it, and the shim wouldn't connect at
 all, file and shell work included. Past that the session connects without
@@ -574,10 +581,12 @@ folders, not a dead one) never started a driver that was there: each
 request gave up on its own look and the next began another.
 
 On macOS the check before connecting then starts the driver, where one of
-another release fails the same way, and asks
+another release is said the same way, and asks
 `check_permissions` for Accessibility and Screen Recording without
-prompting; if either is missing it exits 78 and launchd starts it again
-later, as before. Each chat's session checks again when it starts,
+prompting; if either is missing, or the driver doesn't answer, the daemon
+connects without computer use and says which, as above, and HELLO leaves
+computer use out until a check has passed. Each chat's session checks
+again when it starts,
 through the same driver. The platform gives a new chat's session a few
 seconds to connect, so the check, its run as well as its start, ends
 within two of them: if another chat's call holds the driver that long, or
@@ -592,6 +601,42 @@ call starts another driver until the old one is gone),
 and as briefly for a driver that is starting again (after another chat's
 call overran, say), and then lists the tools the driver offered when it
 last ran, which its next start offers again.
+
+The connection never waits long for the driver. The platform closes a
+connection whose HELLO hasn't come in ten seconds, and a computer's files
+and commands wait for that connection, so everything HELLO waits for is
+inside one deadline of seven seconds from when it begins. The first five
+are for the look for the driver, the read of the desktop's display (a
+Linux service that started before the desktop) and the driver's start,
+together; the screen's size, asked of a driver that has started, has what
+is left to seven. Each of these is given what is left, and none a time of
+its own on top, and none is handed to the worker threads that file and
+audit work share, where it would wait behind them. A driver that has
+never started and isn't up by then (its
+first start, on a slow disk or behind a virus scan) is left out of that
+HELLO, which goes with files and commands. The start goes on by itself;
+once it is done and nothing is under way, the shim closes the connection
+to say HELLO again, and that HELLO offers computer use. The same for a
+look that is still under way when HELLO has to go (a folder on `PATH` on
+a slow mount): once it has found the driver, the driver is started, and
+HELLO is said again. One watch does this, from what HELLO left computer
+use out for: while the reason is one that can change (the look, the
+start, the desktop's display on a Linux service, a macOS permission),
+it waits, asks again what is in the way, and waits for that, until
+nothing is. A start that fails, or a look that finds no driver,
+brings no new HELLO: the log and `status` say why, and the next
+connection tries again. A `cua_driver_path` that can't be read (a folder
+this account can't search) is a driver that isn't there, with what the
+OS said of it in the log and in `doctor`: it never keeps the computer
+from connecting. The machine's start
+on macOS waits five seconds, likewise, for the driver to start and answer
+for the grants before it connects; past that it connects without computer
+use, the check goes on, and HELLO is said again once it has passed. A
+start that gave up on the look before any check was made has the check
+made once the driver is found. A check that finds a permission missing
+brings no new HELLO, and the connection goes on watching: once a later
+check finds it given (every chat's session checks as it starts), HELLO
+is said again.
 `autogpt-shim doctor` runs cua-driver's own
 `doctor` (on Windows and Linux; on macOS it asks the driver its version
 instead, see "A cua-driver the person installed themselves"), starts the

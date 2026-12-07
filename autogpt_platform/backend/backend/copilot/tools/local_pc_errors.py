@@ -37,6 +37,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Callable
 
 from backend.copilot.local_pc_access import Capability, LocalPCAccess, off_sentence
+from backend.copilot.local_pc_problems import not_working_sentence, not_working_tell
 
 if TYPE_CHECKING:
     from .local_pc_shim import LocalPCShim
@@ -251,6 +252,12 @@ def _capability_not_granted(
             name=shim.display_name if shim is not None else "",
             platform=shim.platform if shim is not None else "",
         )
+        problem = shim.computer_use_problem if shim is not None else ""
+        if switched == "screen" and problem:
+            # The computer said why: what it has not been allowed is not a
+            # switch of AutoGPT's that is off.
+            why = not_working_sentence(problem, computer.computer)
+            return f"Nothing ran. {why} {not_working_tell(problem)}"
         return (
             f"Nothing ran. {off_sentence(switched, 'not_offered', computer)} "
             "Tell the user what is off and how it is turned on, as said here."

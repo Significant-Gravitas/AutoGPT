@@ -34,6 +34,7 @@ from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.review import CARD_ARGUMENT_CHARS, card_shows_whole
 from backend.copilot.gate.subject import Subject
 from backend.copilot.local_pc_access import LocalPCAccess, OffReason, off_refusal
+from backend.copilot.local_pc_problems import not_working_refusal
 from backend.copilot.sdk.computer_use_approval import (
     UNREADABLE,
     computer_subject,
@@ -244,6 +245,12 @@ def _off(
         name=shim.display_name if shim is not None else "",
         platform=shim.platform if shim is not None else "",
     )
+    # The computer's own word for why computer use, turned on there, is not
+    # working, read from the connection when the call is made. A computer
+    # from before the word gives none, and the call says what it knows.
+    problem = shim.computer_use_problem if shim is not None else ""
+    if reason == "not_offered" and problem:
+        return err(code, not_working_refusal(name, problem, computer.computer), details)
     return err(code, off_refusal(name, "screen", reason, computer), details)
 
 
