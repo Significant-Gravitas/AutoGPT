@@ -235,6 +235,12 @@ export function useCopilotRuntimeStream({
   useInsertionEffect(() => {
     messagesRef.current = messages;
   });
+  // The side panel reads the chat from this snapshot (its files, runs and
+  // schedules), as it does on the AI SDK path.
+  useEffect(() => {
+    if (!sessionId || messages.length === 0) return;
+    useCopilotStreamStore.getState().setMessageSnapshot(sessionId, messages);
+  }, [sessionId, messages]);
   const turnStats = withLatestUser(
     messages,
     statsOfAssistantRuns(
