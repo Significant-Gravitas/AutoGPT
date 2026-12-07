@@ -98,7 +98,7 @@ class MyBlock(Block):
 
     def __init__(self):
         super().__init__(
-            id="paste-a-uuid-you-generated-once",
+            id="paste-a-uuid-you-generated-once",  # replace: python -c "import uuid; print(uuid.uuid4())"
             description="Brief description of what this block does",
             categories={BlockCategory.SEARCH},
             input_schema=self.Input,

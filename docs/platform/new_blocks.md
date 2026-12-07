@@ -63,7 +63,7 @@ class ReverseTextBlock(Block):
 
     def __init__(self):
         super().__init__(
-            id="paste-a-uuid-you-generated-once",  # see Block ID below
+            id="paste-a-uuid-you-generated-once",  # replace: python -c "import uuid; print(uuid.uuid4())"
             description="Reverses the characters of a piece of text.",
             categories={BlockCategory.TEXT},
             input_schema=ReverseTextBlock.Input,
@@ -96,7 +96,7 @@ Saved workflows and the marketplace refer to a block by its ID, so the ID must n
 - `EXTERNAL_JUDGED`: changes something outside the platform where a mistake is cheap, such as a chat message, a label or a draft.
 - `EXTERNAL`: changes something outside the platform that is hard to take back, or that reaches people or money in the user's name, such as an email, a payment or a public post.
 
-A `NONE` block can't take credentials, use a webhook or mock anything in its test. If the block's effect has reached someone outside the platform by the time it returns, as a sent message, a payment or a public post has, also pass `is_irreversible_action=True`.
+A `NONE` block must be a standard block, can't take credentials, use a webhook or cost credits, and can't mock anything in its test. If the block's effect has reached someone outside the platform by the time it returns, as a sent message, a payment or a public post has, also pass `is_irreversible_action=True`.
 
 ### Error handling
 
