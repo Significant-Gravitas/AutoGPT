@@ -51,6 +51,41 @@ jobs:
         run: pnpm lint
       - name: Check TypeScript
         run: pnpm types
+      - name: Reproduce the cached Library selection race before the fix
+        run: |
+          hook='src/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/useNewAgentLibraryView.ts'
+          test='src/app/(platform)/library/agents/[id]/__tests__/initial-selection.test.tsx'
+          cp "$hook" "$RUNNER_TEMP/selection-candidate.ts"
+          trap 'cp "$RUNNER_TEMP/selection-candidate.ts" "$hook"' EXIT
+          git show "760d4d0e48711f08fa0cca91fdc20df89ec86dd8:autogpt_platform/frontend/$hook" > "$hook"
+          set +e
+          pnpm exec vitest run "$test" --maxWorkers=1 --reporter=json --outputFile="$RUNNER_TEMP/selection-before.json"
+          result=$?
+          set -e
+          [[ "$result" -ne 0 ]]
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          report = json.loads((Path(os.environ['RUNNER_TEMP']) / 'selection-before.json').read_text())
+          failed = [test for suite in report['testResults'] for test in suite['assertionResults'] if test['status'] == 'failed']
+          assert len(failed) == 1, failed
+          assert failed[0]['title'] == 'reopening a cached schedule-only workflow never reads its schedule as a task', failed
+          PY
+      - name: Validate Library selection and deletion after the fix
+        run: |
+          pnpm exec vitest run \
+            'src/app/(platform)/library/agents/[id]/__tests__/initial-selection.test.tsx' \
+            'src/app/(platform)/library/agents/[id]/__tests__/delete-selected-run.test.tsx' \
+            'src/app/(platform)/library/agents/[id]/__tests__/delete-selected-schedule.test.tsx' \
+            'src/app/(platform)/library/agents/[id]/__tests__/delete-selected-preset.test.tsx' \
+            --maxWorkers=1 --reporter=json --outputFile="$RUNNER_TEMP/selection-after.json"
+      - name: Retain selection regression evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: next16-selection-evidence
+          path: ${{ runner.temp }}/selection-*.json
+          if-no-files-found: ignore
       - name: Retain format evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
