@@ -32,10 +32,15 @@ async def store_workspace_upload(
     """Write an uploaded file into the user's persistent workspace.
 
     Raises `fastapi.HTTPException` with the status each failure earns: 400 for
-    a virus or an over-long name, 409 for a name conflict, 413 for size or quota, 500 for a scanner
-    outage or a storage failure, whose details stay out of the response.
+    a virus, invalid/NUL characters, or an over-long name, 409 for a name conflict,
+    413 for size or quota, 500 for a scanner outage or a storage failure, whose
+    details stay out of the response.
     """
     filename = _sanitized_filename(file)
+    if session_id is not None and "\x00" in session_id:
+        raise fastapi.HTTPException(
+            status_code=400, detail="Session ID must not contain NUL characters"
+        )
     content = await read_within_size_limit(file, Config().max_file_size_mb)
 
     workspace = await get_or_create_workspace(user_id)
@@ -66,7 +71,12 @@ async def store_workspace_upload(
 
 def _sanitized_filename(file: UploadFile) -> str:
     """Basename only — a path in the filename must not steer the write."""
-    return os.path.basename(file.filename or "upload") or "upload"
+    raw_name = file.filename or "upload"
+    if "\x00" in raw_name:
+        raise fastapi.HTTPException(
+            status_code=400, detail="File name must not contain NUL characters"
+        )
+    return os.path.basename(raw_name) or "upload"
 
 
 async def read_within_size_limit(file: UploadFile, max_size_mb: int) -> bytes:

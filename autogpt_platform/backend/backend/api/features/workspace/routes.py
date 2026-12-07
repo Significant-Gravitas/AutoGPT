@@ -238,6 +238,8 @@ class RenameFileRequest(BaseModel):
     @classmethod
     def _plain_file_name(cls, value: str) -> str:
         name = value.strip()
+        if "\x00" in name:
+            raise ValueError("File name must not contain NUL characters")
         if not name or name in {".", ".."} or "/" in name or "\\" in name:
             raise ValueError("File name must be a plain name without slashes")
         return name

@@ -646,6 +646,29 @@ async def test_renaming_a_skill_file_reaches_the_owners_cached_skill_index():
         assert await list_user_skills("u-1", "expert-1") == []
 
 
+def test_upload_rejects_nul_in_filename(mocker):
+    mock_manager = mocker.patch(
+        "backend.api.features.workspace.service.WorkspaceManager"
+    )
+    response = _upload(filename="up\x00load.txt")
+    assert response.status_code == 400
+    assert "NUL" in response.text
+    mock_manager.assert_not_called()
+
+
+def test_upload_rejects_nul_in_session_id(mocker):
+    mock_manager = mocker.patch(
+        "backend.api.features.workspace.service.WorkspaceManager"
+    )
+    response = client.post(
+        "/files/upload?session_id=sess%001",
+        files={"file": ("hello.txt", io.BytesIO(b"Hello, world!"), "text/plain")},
+    )
+    assert response.status_code == 400
+    assert "NUL" in response.text
+    mock_manager.assert_not_called()
+
+
 def test_upload_write_file_too_large_returns_413(mocker):
     """write_file raises ValueError("File too large: …") → must map to 413."""
     mocker.patch(
@@ -1680,7 +1703,10 @@ def test_rename_file_conflict(mock_get_workspace, mock_rename, mocker):
     assert "already exists" in response.text
 
 
-@pytest.mark.parametrize("name", ["", "   ", ".", "..", "a/b.txt", "a\\b.txt"])
+@pytest.mark.parametrize(
+    "name",
+    ["", "   ", ".", "..", "a/b.txt", "a\\b.txt", "bad\x00name.txt", "\x00"],
+)
 @patch("backend.api.features.workspace.routes.rename_workspace_file")
 @patch("backend.api.features.workspace.routes.get_workspace")
 def test_rename_file_rejects_bad_names(mock_get_workspace, mock_rename, name):
