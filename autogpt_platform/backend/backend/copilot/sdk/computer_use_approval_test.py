@@ -1,23 +1,25 @@
-"""A computer-use call that reaches the disk runs only once the user approves it.
+"""A computer-use call runs only on the approval system's word.
 
-End to end through the real gate, its card and held call, the SDK's MCP
-wrapper and the computer-use handler, with the review table, the held-call
-store and the shim faked. The input is Otto's call; the output is what the
-shim is asked to run, and what Otto reads back.
+End to end through the real gate, its card, its held call and its rules, the
+SDK's MCP wrapper and the computer-use handler, with the review table, the
+held-call store, the rule store and the shim faked
+(``computer_use_approvals_harness_test``). The input is Otto's call; the
+output is the card the user sees, what the shim is asked to run, and what
+Otto reads back.
 """
 
 import base64
 import json
+from collections.abc import Iterator
 from datetime import UTC, datetime
-from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from prisma.enums import ReviewStatus
 
 import backend.copilot.sdk.computer_use_tools as tools
-from backend.copilot.gate import held
-from backend.copilot.gate import review as review_store
+from backend.copilot.gate import chat_rules, held
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.model import (
     AutopilotMode,
@@ -27,14 +29,26 @@ from backend.copilot.model import (
 )
 from backend.copilot.pending_messages import PendingMessage
 from backend.copilot.sdk import tool_adapter
-from backend.copilot.sdk.computer_use_approval import _ASKS, _WRITES, computer_subject
+from backend.copilot.sdk.computer_use_approval import (
+    _ASKS,
+    _WRITES,
+    Computer,
+    computer_subject,
+)
+from backend.copilot.sdk.computer_use_approvals_harness_test import Approvals
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.local_pc_shim import ComputerUseDriver, LocalPCShim
-from backend.copilot.trial_cost_context import TrialCostContext
-from backend.util.json import sanitize_json
 
 _GATE = "backend.copilot.gate"
-_TOOLS = ["click", "clipboard_write", "get_window_state", "launch_app", "run_script"]
+_TOOLS = [
+    "click",
+    "clipboard_read",
+    "clipboard_write",
+    "get_window_state",
+    "launch_app",
+    "run_script",
+    "type_text",
+]
 _CATALOG = {
     "driver": {"name": "cua-driver", "version": "0.38.0", "runtime": "direct"},
     "instructions": "cua-driver: background GUI automation.",
@@ -62,6 +76,16 @@ _CATALOG = {
             "name": "click",
             "description": "Click an element.",
             "input_schema": {"type": "object", "properties": {"element_token": {}}},
+        },
+        {
+            "name": "type_text",
+            "description": "Type text into a window.",
+            "input_schema": {"type": "object", "properties": {"text": {}}},
+        },
+        {
+            "name": "clipboard_read",
+            "description": "Read the clipboard.",
+            "input_schema": {"type": "object", "properties": {}},
         },
         {
             "name": "run_script",
@@ -96,66 +120,11 @@ _CATALOG = {
 }
 _FILE = {"tool": "clipboard_write", "arguments": {"file_path": "/home/me/cv.pdf"}}
 _CLICK = {"tool": "click", "arguments": {"element_token": "s1:4"}}
-
-
-class _Rows:
-    """The review table and the held-call store, as far as the gate uses them."""
-
-    def __init__(self):
-        self.rows: dict[str, SimpleNamespace] = {}
-        self.held: list[held.HeldCall] = []
-
-    async def find_review(self, review_id, user_id, session_id):
-        row = self.rows.get(review_id)
-        # A copy, as a read is: answering the card later leaves it as read.
-        return SimpleNamespace(**vars(row)) if row else None
-
-    async def consume(self, review, user_id):
-        # The row as read: answered differently or replaced since, it stays.
-        stored = self.rows.get(review.node_exec_id)
-        if stored is None or (stored.status, stored.created_at) != (
-            review.status,
-            review.created_at,
-        ):
-            return False
-        del self.rows[review.node_exec_id]
-        return True
-
-    async def discard(self, review, user_id):
-        await self.consume(review, user_id)
-
-    async def remember(self, session_id, call):
-        self.held.append(call)
-        return True
-
-    async def held_calls(self, session_id):
-        return {call.review_id: call for call in self.held}
-
-    async def claim(self, session_id, call):
-        kept = [held for held in self.held if held is not call]
-        claimed, self.held = len(kept) < len(self.held), kept
-        return claimed
-
-    async def get_reviews_by_node_exec_ids(self, ids, user_id):
-        return {i: self.rows[i] for i in ids if i in self.rows}
-
-    async def open_review_row(self, review_id, user_id, session, payload, message):
-        self.rows[review_id] = SimpleNamespace(
-            node_exec_id=review_id,
-            session_id=session.session_id,
-            status=ReviewStatus.WAITING,
-            created_at=datetime.now(UTC),
-            updated_at=None,
-            reviewed_at=None,
-            payload=sanitize_json(payload),
-        )
-        return True
-
-    def answer(self, status: ReviewStatus) -> SimpleNamespace:
-        (row,) = self.rows.values()
-        row.status = status
-        row.reviewed_at = datetime.now(UTC)
-        return row
+_SEE = {"tool": "get_window_state", "arguments": {"pid": 4}}
+_PASTE = {"tool": "clipboard_read", "arguments": {}}
+_COPY = {"tool": "clipboard_write", "arguments": {"text": "INV-2044"}}
+_USE = "local_pc_computer:use@machine-1"
+_OFFICE_PC = Computer(machine_id="machine-1", name="OFFICE-PC")
 
 
 @pytest.fixture(autouse=True)
@@ -165,44 +134,45 @@ def _user_in_the_computer_use_rollout(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def supervisor() -> AsyncMock:
-    """A supervisor that would let anything run: only the user's approval may
-    stand for a call that reaches the disk."""
-    return AsyncMock(return_value=Judgement(allowed=True, reason="looks fine"))
+def rows() -> Iterator[Approvals]:
+    """An account with the approval system, and nothing on record."""
+    with Approvals().in_place() as approvals:
+        yield approvals
 
 
 @pytest.fixture
-def rows(supervisor: AsyncMock):
-    fake = _Rows()
-    with (
-        patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=True)),
-        patch(f"{_GATE}.supervise", supervisor),
-        patch(
-            f"{_GATE}.capture_cost_context",
-            AsyncMock(return_value=TrialCostContext(user_id="user-1", trial_id=None)),
-        ),
-        patch(f"{_GATE}.chat_rules.rule_for", AsyncMock(return_value=None)),
-        patch(f"{_GATE}.chat_rules.set_ask", AsyncMock()),
-        patch.object(review_store, "find_review", fake.find_review),
-        patch.object(review_store, "consume", fake.consume),
-        patch.object(review_store, "discard", fake.discard),
-        patch.object(review_store, "open_review_row", fake.open_review_row),
-        patch.object(held, "remember", fake.remember),
-        patch.object(held, "_held", fake.held_calls),
-        patch.object(held, "_claim", fake.claim),
-        patch.object(held, "review_db", lambda: fake),
-    ):
-        yield fake
+def supervisor(rows: Approvals) -> AsyncMock:
+    """A supervisor that would let anything run: only the user's word may
+    stand for a call that asks."""
+    return rows.supervisor
+
+
+@pytest.fixture
+def old_answer() -> Iterator[AsyncMock]:
+    """Where a chat's answer to the dialog that used to ask was kept: this
+    chat said yes there, for this machine, driver and tool list."""
+    record = json.dumps(
+        {
+            "state": "approved",
+            "machine_id": "machine-1",
+            "driver": "cua-driver 0.38.0",
+            "tools": sorted(_TOOLS),
+        }
+    )
+    read = AsyncMock(return_value=MagicMock(get=AsyncMock(return_value=record)))
+    with patch("backend.api.features.local_executor.consent.get_redis_async", read):
+        yield read
 
 
 @pytest.fixture
 def computer(monkeypatch: pytest.MonkeyPatch) -> LocalPCShim:
-    """A connected shim offering computer use, consented to in this chat; the
-    read judge passes every result through."""
+    """A connected shim offering computer use; the read judge passes every
+    result through."""
     shim = LocalPCShim.__new__(LocalPCShim)
     shim.sandbox_id = "session-1"
     shim.platform = "linux"
     shim.machine_id = "machine-1"
+    shim.display_name = "OFFICE-PC"
     shim.allowed_root = "/home/me/workspace"
     shim.capabilities = ["computer_use"]
     shim.capability_set = frozenset(shim.capabilities)
@@ -221,9 +191,6 @@ def computer(monkeypatch: pytest.MonkeyPatch) -> LocalPCShim:
         }
     )
     monkeypatch.setattr(
-        tools, "get_computer_use_consent", AsyncMock(return_value="approved")
-    )
-    monkeypatch.setattr(
         tool_adapter, "release_non_registry_read", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(
@@ -234,9 +201,9 @@ def computer(monkeypatch: pytest.MonkeyPatch) -> LocalPCShim:
     return shim
 
 
-def _session(mode: AutopilotMode) -> ChatSession:
+def _session(mode: AutopilotMode, session_id: str = "session-1") -> ChatSession:
     return ChatSession(
-        session_id="session-1",
+        session_id=session_id,
         user_id="user-1",
         usage=[],
         started_at=datetime.now(UTC),
@@ -281,6 +248,16 @@ def _sent(shim: LocalPCShim) -> list[tuple[str, list[str]]]:
     ]
 
 
+def _held(result: dict[str, Any]) -> bool:
+    """Whether Otto was told the call waits for the user."""
+    return '"type": "approval_required"' in result["content"][0]["text"]
+
+
+def _refused(result: dict[str, Any]) -> dict[str, Any]:
+    assert result["isError"] is True
+    return json.loads(result["content"][0]["text"])
+
+
 @pytest.mark.parametrize("mode", ["auto", "ask_first"])
 async def test_a_disk_call_runs_once_the_user_approves_its_card(
     rows, computer, supervisor, mode: AutopilotMode
@@ -298,7 +275,7 @@ async def test_a_disk_call_runs_once_the_user_approves_its_card(
     assert headline["ask"] == "Copy a file on your computer to its clipboard"
     assert headline["object"] == "/home/me/cv.pdf"
 
-    rows.answer(ReviewStatus.APPROVED)
+    await rows.answer(ReviewStatus.APPROVED)
     heard, delivered = await _next_turn(session)
 
     assert _sent(computer) == [("clipboard_write", ["file_path"])]
@@ -319,7 +296,7 @@ async def test_a_declined_disk_call_never_runs(rows, computer):
     session = _session("auto")
     await _call_as_otto(session, computer)(_FILE)
 
-    rows.answer(ReviewStatus.REJECTED)
+    await rows.answer(ReviewStatus.REJECTED)
     _, delivered = await _next_turn(session)
 
     assert _sent(computer) == []
@@ -363,14 +340,375 @@ async def test_a_tool_list_that_changes_under_the_call_approves_nothing(rows, co
     assert _sent(computer) == []
 
 
-async def test_an_ordinary_call_in_auto_is_left_to_the_supervisor(
+@pytest.mark.parametrize("mode", ["auto", "ask_first"])
+@pytest.mark.parametrize("call", [_CLICK, _SEE], ids=["acting", "seeing"])
+async def test_computer_use_asks_on_a_card_and_runs_nothing_until_answered(
+    rows, computer, supervisor, old_answer, mode: AutopilotMode, call: dict
+):
+    """Each chat used to ask in a dialog of its own, and an Auto chat then
+    left every call to a supervisor that cannot see the screen. The ask is
+    the approval system's card now, in Auto as in Ask First, for seeing the
+    screen as for acting on it, and an answer to the old dialog counts for
+    nothing."""
+    parked = await _call_as_otto(_session(mode), computer)(call)
+
+    assert _held(parked)
+    assert _sent(computer) == []
+    supervisor.assert_not_awaited()
+    old_answer.assert_not_awaited()
+    (card,) = rows.rows.values()
+    assert card.message == "Use your computer “OFFICE-PC”"
+    assert card.payload["headline"] == {
+        "ask": "Use your computer",
+        "object": "OFFICE-PC",
+        "object_key": None,
+    }
+    assert card.payload["subject"] == {
+        "kind": "local_pc_computer",
+        "key": _USE,
+        "name": "computer use on “OFFICE-PC”",
+        "effect": "external",
+        "irreversible": False,
+        "block_id": None,
+    }
+    assert card.payload["reason_kind"] == "subject"
+    assert card.payload["reason"] == (
+        "Otto can see what is on this computer's screen, and click and type in "
+        "its apps. That reaches past the folder you shared, so he asks first."
+    )
+    # The menu's "from now on", for this subject: allow it, or let Otto judge.
+    assert card.payload["chat_rules_allowed"] == ["allow", "judge"]
+    # What this one call does stays on the card, under the ask.
+    assert card.payload["arguments"]["tool"] == call["tool"]
+    assert list(card.payload["arguments"]["arguments"]) == list(call["arguments"])
+
+
+async def test_a_plain_approve_covers_that_one_call_and_the_next_asks_again(
     rows, computer, supervisor
 ):
-    result = await _call_as_otto(_session("auto"), computer)(_CLICK)
+    """The approval system's own Approve: it is for the call on the card."""
+    session = _session("auto")
+    call = _call_as_otto(session, computer)
+    await call(_CLICK)
+
+    await rows.answer(ReviewStatus.APPROVED)
+    heard, delivered = await _next_turn(session)
+
+    assert _sent(computer) == [("click", [])]
+    assert heard == ["Running the action you approved: Use your computer “OFFICE-PC”"]
+    (late,) = delivered
+    assert late.metadata["held_call"]["outcome"] == "approved"
+    assert "Copied." in late.content
+    # Spent: the same call asks again, and so does another.
+    assert rows.rows == {}
+    assert _held(await call(_CLICK))
+    assert _held(await call(_SEE))
+    assert len(rows.rows) == 2 and len(_sent(computer)) == 1
+    supervisor.assert_not_awaited()
+
+
+@pytest.mark.parametrize("mode", ["auto", "ask_first"])
+@pytest.mark.parametrize("scope", ["chat", "expert", "team"])
+async def test_a_yes_from_now_on_covers_computer_use_on_that_computer(
+    rows, computer, supervisor, mode: AutopilotMode, scope
+):
+    """The menu's "Approve computer use on “OFFICE-PC” from now on": one
+    answer, and neither seeing the screen nor acting on it asks again."""
+    session = _session(mode)
+    call = _call_as_otto(session, computer)
+    await call(_SEE)
+
+    await rows.answer(ReviewStatus.APPROVED, rule="allow", scope=scope)
+    await _next_turn(session)
+    assert _sent(computer) == [("get_window_state", [])]
+
+    for later in (_CLICK, _SEE, {"tool": "type_text", "arguments": {"text": "hi"}}):
+        assert (await call(later))["isError"] is False
+    assert [tool for tool, _ in _sent(computer)] == [
+        "get_window_state",
+        "click",
+        "get_window_state",
+        "type_text",
+    ]
+    assert rows.rows == {}
+    supervisor.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("scope", "covered"), [("chat", False), ("expert", True), ("team", True)]
+)
+async def test_a_yes_holds_in_another_chat_only_at_the_scope_the_user_picked(
+    rows, computer, scope, covered: bool
+):
+    session = _session("auto")
+    await _call_as_otto(session, computer)(_SEE)
+    await rows.answer(ReviewStatus.APPROVED, rule="allow", scope=scope)
+    await _next_turn(session)
+
+    result = await _call_as_otto(_session("auto", "session-2"), computer)(_CLICK)
+
+    assert _held(result) is not covered
+    assert ("click", []) in _sent(computer) if covered else len(rows.rows) == 1
+
+
+@pytest.mark.parametrize("scope", ["chat", "expert", "team"])
+async def test_a_yes_for_one_computer_does_not_cover_another(rows, computer, scope):
+    """The rule names the computer it was given for. A second computer of the
+    same user asks for itself, whatever the scope of the first one's yes."""
+    session = _session("auto")
+    await _call_as_otto(session, computer)(_SEE)
+    await rows.answer(ReviewStatus.APPROVED, rule="allow", scope=scope)
+    await _next_turn(session)
+    computer.computer.call.reset_mock()
+
+    computer.machine_id = "machine-2"
+    computer.display_name = "LAPTOP"
+    parked = await _call_as_otto(session, computer)(_CLICK)
+
+    assert _held(parked)
+    assert _sent(computer) == []
+    (card,) = rows.rows.values()
+    assert card.message == "Use your computer “LAPTOP”"
+    assert card.payload["subject"]["key"] == "local_pc_computer:use@machine-2"
+    assert card.payload["subject"]["name"] == "computer use on “LAPTOP”"
+
+
+async def test_let_otto_judge_sends_each_call_to_the_supervisor(
+    rows, computer, supervisor
+):
+    """The menu's other choice. A supervisor that is not sure asks."""
+    session = _session("auto")
+    call = _call_as_otto(session, computer)
+    await call(_SEE)
+    await rows.answer(ReviewStatus.APPROVED, rule="judge")
+    await _next_turn(session)
+    supervisor.assert_not_awaited()
+
+    assert (await call(_CLICK))["isError"] is False
+    supervisor.assert_awaited_once()
+
+    supervisor.return_value = Judgement(allowed=False, reason="it sends a payment")
+    assert _held(await call({"tool": "click", "arguments": {"element_token": "s1:9"}}))
+    (card,) = rows.rows.values()
+    assert card.payload["reason_kind"] == "supervisor"
+    assert card.payload["reason"] == "it sends a payment"
+    assert [tool for tool, _ in _sent(computer)] == ["get_window_state", "click"]
+
+
+async def test_a_declined_card_runs_nothing_and_takes_back_a_wider_yes(rows, computer):
+    """A no on a card is the user's word on the subject from then on: it
+    turns an earlier "every chat" yes into an ask."""
+    await chat_rules.set_scoped_rule("expert", "user-1", None, _USE, "judge")
+    rows.supervisor.return_value = Judgement(allowed=False, reason="not asked for")
+    session = _session("auto")
+    call = _call_as_otto(session, computer)
+    await call(_CLICK)
+
+    await rows.answer(ReviewStatus.REJECTED)
+    _, delivered = await _next_turn(session)
+
+    assert _sent(computer) == []
+    (late,) = delivered
+    assert late.metadata["held_call"]["outcome"] == "rejected"
+    rows.supervisor.return_value = Judgement(allowed=True, reason="looks fine")
+    assert _held(await call(_SEE))
+    (card,) = rows.rows.values()
+    assert card.payload["reason"] == "You declined this action earlier in this chat."
+    assert _held(await _call_as_otto(_session("auto", "session-2"), computer)(_SEE))
+    assert _sent(computer) == []
+
+
+@pytest.mark.parametrize("call", [_PASTE, _COPY], ids=["read", "write"])
+@pytest.mark.parametrize("mode", ["auto", "ask_first"])
+async def test_the_clipboard_is_asked_for_by_name_whatever_was_said_of_computer_use(
+    rows, computer, supervisor, mode: AutopilotMode, call: dict
+):
+    """The clipboard is off on a computer until the user turns it on there,
+    maybe long after a yes to computer use. That yes was for what the
+    computer offered: it does not reach what the user copied."""
+    for scope in ("expert", "team"):
+        await chat_rules.set_scoped_rule(scope, "user-1", None, _USE, "allow")
+    session = _session(mode)
+    await chat_rules.set_rule(session.session_id, _USE, "allow")
+    as_otto = _call_as_otto(session, computer)
+    assert (await as_otto(_CLICK))["isError"] is False
+
+    parked = await as_otto(call)
+
+    assert _held(parked)
+    assert _sent(computer) == [("click", [])]
+    supervisor.assert_not_awaited()
+    (card,) = rows.rows.values()
+    assert card.message == "Use your computer's clipboard “OFFICE-PC”"
+    assert card.payload["subject"]["key"] == "local_pc_computer:clipboard@machine-1"
+    assert card.payload["subject"]["name"] == "clipboard use on “OFFICE-PC”"
+    assert card.payload["reason"] == (
+        "Otto can read this computer's clipboard and put text on it. Something "
+        "you copied may be there, so he asks about the clipboard apart from "
+        "computer use."
+    )
+
+    await rows.answer(ReviewStatus.APPROVED, rule="allow")
+    await _next_turn(session)
+    assert (await as_otto(_PASTE))["isError"] is False
+    assert (await as_otto(_COPY))["isError"] is False
+    # A file put on the clipboard reaches the disk: its own card still.
+    assert _held(await as_otto(_FILE))
+    assert [tool for tool, _ in _sent(computer)] == [
+        "click",
+        call["tool"],
+        "clipboard_read",
+        "clipboard_write",
+    ]
+
+
+@pytest.mark.parametrize(
+    "disk_call",
+    [_FILE, {"tool": "run_script", "arguments": {"script": "return 1"}}],
+    ids=["a file", "a script"],
+)
+async def test_a_yes_to_computer_use_does_not_cover_a_call_that_reaches_the_disk(
+    rows, computer, disk_call: dict
+):
+    session = _session("auto")
+    await chat_rules.set_rule(session.session_id, _USE, "allow")
+
+    parked = await _call_as_otto(session, computer)(disk_call)
+
+    assert _held(parked)
+    assert _sent(computer) == []
+    (card,) = rows.rows.values()
+    assert card.payload["subject"]["key"].startswith(
+        f"local_pc_computer:{disk_call['tool']}:"
+    )
+    assert card.payload["subject"]["key"].endswith("@machine-1")
+
+
+@pytest.mark.parametrize("call", [_CLICK, _SEE, _PASTE], ids=["act", "see", "paste"])
+async def test_an_unsupervised_chat_uses_the_computer_without_asking(
+    rows, computer, supervisor, call: dict
+):
+    """Unsupervised asks nothing, here as everywhere else."""
+    result = await _call_as_otto(_session("unsupervised"), computer)(call)
 
     assert result["isError"] is False
-    supervisor.assert_awaited_once()
-    assert _sent(computer) == [("click", [])]
+    assert _sent(computer) == [(call["tool"], [])]
+    assert rows.rows == {}
+    supervisor.assert_not_awaited()
+
+
+@pytest.mark.parametrize("mode", ["auto", "ask_first", "unsupervised"])
+@pytest.mark.parametrize("call", [_CLICK, _SEE, _PASTE, _FILE])
+async def test_an_account_without_the_approval_system_does_not_use_the_computer(
+    rows, computer, old_answer, mode: AutopilotMode, call: dict
+):
+    """Computer use needs the approval system. Where an account has not got
+    it, nothing can ask, so nothing runs, in any mode and whatever the chat
+    answered the dialog that used to ask. Otto is told it cannot ask."""
+    await chat_rules.set_rule("session-1", _USE, "allow")
+    with patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)):
+        result = await _call_as_otto(_session(mode), computer)(call)
+
+    refusal = _refused(result)
+    assert refusal["code"] == "APPROVAL_REQUIRED"
+    assert refusal["error"] == (
+        "`local_pc_computer` did not run. Computer use runs only once the user "
+        "has approved it, and this chat cannot ask them: approval requests are "
+        "not available here. Nothing the user can switch on changes that. Tell "
+        "the user that computer use needs their approval and that this chat "
+        "cannot ask for it, as said here, and offer no other way around it."
+    )
+    assert _sent(computer) == []
+    assert rows.rows == {}
+    old_answer.assert_not_awaited()
+
+
+async def test_an_account_without_the_approval_system_still_reads_the_tool_list(
+    rows, computer
+):
+    """The list is the driver's guidance and schemas, nothing from the
+    user's screen: it is how Otto learns what the computer offers."""
+    tool_adapter.set_execution_context("user-1", _session("auto"), sandbox=computer)
+    with patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)):
+        result = await _offered()[tools.LOCAL_PC_COMPUTER_TOOLS_TOOL]({})
+
+    assert result["isError"] is False
+    assert _sent(computer) == []
+
+
+async def test_an_approval_does_not_run_once_the_account_has_lost_the_approval_system(
+    rows, computer
+):
+    """A call held and approved replays on a later turn. If the account has
+    no approval system by then, the approval is spent and nothing runs."""
+    session = _session("auto")
+    await _call_as_otto(session, computer)(_CLICK)
+    await rows.answer(ReviewStatus.APPROVED)
+
+    with patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)):
+        _, delivered = await _next_turn(session)
+
+    assert _sent(computer) == []
+    (late,) = delivered
+    assert "`local_pc_computer` did not run" in late.content
+    assert "this chat cannot ask them" in late.content
+    # Spent with the answer it got: it does not run on a later turn either.
+    assert rows.rows == {}
+    _, again = await _next_turn(session)
+    assert again == [] and _sent(computer) == []
+
+
+async def test_the_handler_reached_without_the_gate_runs_nothing(rows, computer):
+    """The handler is the last thing between a call and the computer. Called
+    with no verdict of the gate on the call, it refuses."""
+    tool_adapter.set_execution_context(
+        "user-1", _session("unsupervised"), sandbox=computer
+    )
+
+    result = await tools._h_computer(_CLICK)
+
+    assert _refused(result)["code"] == "APPROVAL_REQUIRED"
+    assert _sent(computer) == []
+
+
+@pytest.mark.parametrize("key", ["local_pc_computer", "local_pc_computer:use@"])
+async def test_a_rule_from_before_names_no_computer_and_covers_none(
+    rows, computer, key: str
+):
+    """ "Approve “Use your computer” from now on" was kept under the tool's
+    own name, for every computer. Nothing is carried over: it asks."""
+    for scope in ("expert", "team"):
+        await chat_rules.set_scoped_rule(scope, "user-1", None, key, "allow")
+    await chat_rules.set_rule("session-1", key, "allow")
+
+    parked = await _call_as_otto(_session("auto"), computer)(_CLICK)
+
+    assert _held(parked)
+    assert _sent(computer) == []
+
+
+async def test_a_long_text_to_type_is_asked_about_and_under_a_yes_it_runs(
+    rows, computer
+):
+    """Only a call that reaches the disk is refused for being longer than a
+    card shows. Computer use is asked about as an ability, and under the
+    user's yes no card opens at all: a long text to type was refused there
+    for a card nobody would have seen."""
+    session = _session("auto")
+    call = _call_as_otto(session, computer)
+    long_text = {"tool": "type_text", "arguments": {"text": "word " * 8_000}}
+
+    parked = await call(long_text)
+
+    assert _held(parked)
+    (card,) = rows.rows.values()
+    assert card.payload["clipped"] == ["arguments"]
+
+    await rows.answer(ReviewStatus.APPROVED, rule="allow")
+    await _next_turn(session)
+    again = {"tool": "type_text", "arguments": {"text": "more " * 8_000}}
+    assert (await call(again))["isError"] is False
+    assert [tool for tool, _ in _sent(computer)] == ["type_text", "type_text"]
 
 
 async def test_a_screenshot_saved_to_disk_warns_it_cannot_be_undone(rows, computer):
@@ -412,7 +750,7 @@ async def test_a_script_runs_once_the_user_approves_it(
     )
     assert card.payload["subject"]["irreversible"] is False
 
-    rows.answer(ReviewStatus.APPROVED)
+    await rows.answer(ReviewStatus.APPROVED)
     await _next_turn(session)
 
     assert _sent(computer) == [("run_script", ["script"])]
@@ -479,22 +817,30 @@ async def test_a_launch_that_runs_a_command_line_asks_even_in_auto(
     )
     assert headline["object"] == "Google Chrome, --renderer-cmd-prefix=sh -c id"
 
-    rows.answer(ReviewStatus.APPROVED)
+    await rows.answer(ReviewStatus.APPROVED)
     await _next_turn(session)
 
     assert _sent(computer) == [("launch_app", ["additional_arguments"])]
 
 
-async def test_opening_an_app_by_name_is_left_to_the_supervisor(
-    rows, computer, supervisor
-):
+async def test_opening_an_app_by_name_is_computer_use(rows, computer, supervisor):
+    """It names an app and runs nothing out of sight, so it is asked about
+    as computer use and a yes to that covers it."""
+    session = _session("auto")
     opening = {"tool": "launch_app", "arguments": {"name": "Calculator"}}
+    call = _call_as_otto(session, computer)
 
-    result = await _call_as_otto(_session("auto"), computer)(opening)
+    assert _held(await call(opening))
+    (card,) = rows.rows.values()
+    assert card.payload["subject"]["key"] == _USE
 
-    assert result["isError"] is False
-    supervisor.assert_awaited_once()
-    assert _sent(computer) == [("launch_app", [])]
+    await rows.answer(ReviewStatus.APPROVED, rule="allow")
+    await _next_turn(session)
+    assert (await call({"tool": "launch_app", "arguments": {"name": "Notes"}}))[
+        "isError"
+    ] is False
+    supervisor.assert_not_awaited()
+    assert _sent(computer) == [("launch_app", []), ("launch_app", [])]
 
 
 def test_a_launch_is_asked_about_by_what_it_runs():
@@ -506,6 +852,7 @@ def test_a_launch_is_asked_about_by_what_it_runs():
         "launch_app",
         {"launch_path": "sh -c id", "additional_arguments": ["-x"]},
         spec,
+        _OFFICE_PC,
     )
 
     assert subject.name == "Run a program on your computer"
@@ -533,7 +880,7 @@ async def test_an_approved_screenshot_call_brings_its_image_back(rows, computer)
     }
     await _call_as_otto(session, computer)(shot)
 
-    rows.answer(ReviewStatus.APPROVED)
+    await rows.answer(ReviewStatus.APPROVED)
     _, delivered = await _next_turn(session)
 
     assert _sent(computer) == [("get_window_state", ["screenshot_out_file"])]
@@ -567,7 +914,7 @@ async def test_an_approved_script_brings_back_its_last_image_and_names_the_rest(
         {"tool": "run_script", "arguments": {"script": "return 1"}}
     )
 
-    rows.answer(ReviewStatus.APPROVED)
+    await rows.answer(ReviewStatus.APPROVED)
     _, delivered = await _next_turn(session)
 
     (late,) = delivered
@@ -583,7 +930,7 @@ async def test_a_held_call_does_not_run_once_computer_use_is_off(rows, computer)
     drove the computer on the next turn."""
     session = _session("ask_first")
     await _call_as_otto(session, computer)(_CLICK)
-    rows.answer(ReviewStatus.APPROVED)
+    await rows.answer(ReviewStatus.APPROVED)
 
     _heard, delivered = await _next_turn(session, computer_use=False)
 
@@ -603,9 +950,9 @@ async def test_an_ordinary_call_held_in_ask_first_runs_after_approval(rows, comp
     await call(_CLICK)
     (card,) = rows.rows.values()
     assert card.payload["headline"]["ask"] == "Use your computer"
-    assert card.payload["headline"]["object"] == "click"
+    assert card.payload["headline"]["object"] == "OFFICE-PC"
 
-    rows.answer(ReviewStatus.APPROVED)
+    await rows.answer(ReviewStatus.APPROVED)
     _, delivered = await _next_turn(session)
 
     assert _sent(computer) == [("click", [])]
@@ -634,6 +981,8 @@ async def test_reading_the_tool_list_never_asks(rows, computer):
             "screenshot_out_file": "writes the screenshot to this file"
         },
         "click": None,
+        "type_text": None,
+        "clipboard_read": None,
         "run_script": {
             "script": "runs this script, which drives apps and can save a "
             "screenshot to any file"
@@ -646,22 +995,23 @@ async def test_reading_the_tool_list_never_asks(rows, computer):
     }
 
 
+def _not_rolled_out(computer: LocalPCShim, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tools, "is_computer_use_enabled", AsyncMock(return_value=False))
+
+
+def _not_offered(computer: LocalPCShim, monkeypatch: pytest.MonkeyPatch) -> None:
+    computer.capability_set = frozenset({"files"})
+
+
 @pytest.mark.parametrize("mode", ["ask_first", "auto"])
-@pytest.mark.parametrize("consent", ["pending", "denied", None])
-async def test_a_call_while_screen_control_is_off_asks_nobody(
-    rows, computer, supervisor, monkeypatch: pytest.MonkeyPatch, mode, consent
+@pytest.mark.parametrize("off", [_not_rolled_out, _not_offered])
+async def test_a_call_while_computer_use_is_off_asks_nobody(
+    rows, computer, supervisor, monkeypatch: pytest.MonkeyPatch, mode, off
 ):
-    """The tool is in the turn's list whether or not screen control is on,
-    so a call can come while it is off. Ask First opened an approval card for
-    it and Auto paid a supervisor to judge it, and after the user's yes the
-    call was refused. It is refused first: nobody is asked about an action
-    that cannot run."""
-    if consent is None:
-        computer.capability_set = frozenset({"files"})
-    else:
-        monkeypatch.setattr(
-            tools, "get_computer_use_consent", AsyncMock(return_value=consent)
-        )
+    """The tool is in the turn's list whether or not computer use is on, so a
+    call can come while it is off. It is refused first: nobody is asked about
+    an action that cannot run."""
+    off(computer, monkeypatch)
 
     result = await _call_as_otto(_session(mode), computer)(_CLICK)
 
@@ -673,18 +1023,37 @@ async def test_a_call_while_screen_control_is_off_asks_nobody(
 
 
 @pytest.mark.parametrize("mode", ["ask_first", "auto"])
-@pytest.mark.parametrize("consent", ["pending", "denied", None])
-async def test_reading_the_tool_list_while_screen_control_is_off_asks_nobody(
-    rows, computer, supervisor, monkeypatch: pytest.MonkeyPatch, mode, consent
+@pytest.mark.parametrize(
+    ("call", "code"),
+    [
+        ({"tool": "kill_app", "arguments": {"pid": 1}}, "FEATURE_NOT_SUPPORTED"),
+        ({"tool": "Click"}, "INVALID_ARGUMENT"),
+        ({"tool": "click", "arguments": [1, 2]}, "INVALID_ARGUMENT"),
+        ({"tool": "click", "timeout_seconds": 0}, "INVALID_ARGUMENT"),
+    ],
+)
+async def test_a_call_the_computer_would_not_take_asks_nobody(
+    rows, computer, supervisor, mode, call: dict, code: str
+):
+    """A tool this computer does not offer, or a call it cannot read. Every
+    call asks now, so each of these opened a card for an action that could
+    not run, and was refused once the user had said yes."""
+    result = await _call_as_otto(_session(mode), computer)(call)
+
+    assert _refused(result)["code"] == code
+    assert rows.rows == {}
+    supervisor.assert_not_awaited()
+    assert _sent(computer) == []
+
+
+@pytest.mark.parametrize("mode", ["ask_first", "auto"])
+@pytest.mark.parametrize("off", [_not_rolled_out, _not_offered])
+async def test_reading_the_tool_list_while_computer_use_is_off_asks_nobody(
+    rows, computer, supervisor, monkeypatch: pytest.MonkeyPatch, mode, off
 ):
     """A read, so the gate never asks about it; the refusal names the tool
     that was called, not the one that acts."""
-    if consent is None:
-        computer.capability_set = frozenset({"files"})
-    else:
-        monkeypatch.setattr(
-            tools, "get_computer_use_consent", AsyncMock(return_value=consent)
-        )
+    off(computer, monkeypatch)
     tool_adapter.set_execution_context("user-1", _session(mode), sandbox=computer)
     read = _offered()[tools.LOCAL_PC_COMPUTER_TOOLS_TOOL]
 
@@ -695,6 +1064,54 @@ async def test_reading_the_tool_list_while_screen_control_is_off_asks_nobody(
     assert rows.rows == {}
     supervisor.assert_not_awaited()
     computer.computer.tools.assert_not_awaited()
+
+
+@pytest.mark.parametrize("mode", ["ask_first", "auto"])
+async def test_a_call_nobody_could_read_asks_and_only_its_own_approval_runs_it(
+    rows, computer, supervisor, mode
+):
+    """The tool list could not be read, so nobody can tell whether the call
+    reaches the disk. It asks as computer use on that computer does, says
+    why, and a yes "from now on" given there lets nothing else through."""
+    readable = computer.computer.tools
+    computer.computer.tools = AsyncMock(
+        side_effect=tools.ShimComputerUseError("SHIM_TIMEOUT", "no answer", {})
+    )
+    session = _session(mode)
+    call = _call_as_otto(session, computer)
+
+    assert _held(await call(_CLICK))
+    (card,) = rows.rows.values()
+    assert card.message == "Use your computer “OFFICE-PC”"
+    assert card.payload["subject"]["key"] == "local_pc_computer:unreadable@machine-1"
+    assert card.payload["reason"] == (
+        "Otto could not read which of this computer's tools reach its disk, "
+        "so he asks."
+    )
+
+    computer.computer.tools = readable
+    await rows.answer(ReviewStatus.APPROVED, rule="allow")
+    await _next_turn(session)
+    assert _sent(computer) == [("click", [])]
+    # The rule is on the call nobody could read: a readable one asks.
+    assert _held(await call(_SEE))
+    supervisor.assert_not_awaited()
+
+
+async def test_a_call_nobody_could_read_must_fit_its_card_whole(rows, computer):
+    """It may reach the disk, and it runs whole on the approval of what the
+    card showed."""
+    computer.computer.tools = AsyncMock(
+        side_effect=tools.ShimComputerUseError("SHIM_TIMEOUT", "no answer", {})
+    )
+    script = "return 1;\n" + "// padding\n" * 3_000 + 'cua.call("launch_app", {})'
+
+    refused = await _call_as_otto(_session("auto"), computer)(
+        {"tool": "run_script", "arguments": {"script": script}}
+    )
+
+    assert _refused(refused)["code"] == "TOO_LONG_TO_APPROVE"
+    assert rows.rows == {}
 
 
 _COMMAND = {"command": "del build"}
@@ -754,6 +1171,7 @@ def test_every_file_handed_to_a_page_is_named_on_the_card():
         "browser_set_input_files",
         {"ref": "p1:2", "files": ["/home/me/cv.pdf", "/home/me/letter.pdf"]},
         _UPLOAD,
+        _OFFICE_PC,
     )
 
     assert subject.preview is not None
@@ -765,7 +1183,9 @@ def test_every_file_handed_to_a_page_is_named_on_the_card():
 def test_a_long_list_of_files_is_cut_short_on_the_card():
     files = [f"/home/me/photos/{n:04}.jpg" for n in range(50)]
 
-    subject = computer_subject("browser_set_input_files", {"files": files}, _UPLOAD)
+    subject = computer_subject(
+        "browser_set_input_files", {"files": files}, _UPLOAD, _OFFICE_PC
+    )
 
     assert subject.preview is not None and subject.preview.object is not None
     assert len(subject.preview.object) == 300
@@ -776,10 +1196,10 @@ def test_an_empty_disk_argument_is_an_ordinary_call():
     spec = {"approval_arguments": {"screenshot_out_file": "writes it"}}
 
     subject = computer_subject(
-        "get_window_state", {"pid": 1, "screenshot_out_file": ""}, spec
+        "get_window_state", {"pid": 1, "screenshot_out_file": ""}, spec, _OFFICE_PC
     )
 
-    assert subject.key == "local_pc_computer"
+    assert subject.key == _USE
 
 
 def test_a_click_that_saves_a_debug_screenshot_asks_as_a_screenshot_does():
@@ -797,6 +1217,7 @@ def test_a_click_that_saves_a_debug_screenshot_asks_as_a_screenshot_does():
         "click",
         {"pid": 4, "x": 10, "y": 20, "debug_image_out": "/Users/me/a.png"},
         spec,
+        _OFFICE_PC,
     )
 
     assert subject.name == "Save a screenshot on your computer"
@@ -804,6 +1225,49 @@ def test_a_click_that_saves_a_debug_screenshot_asks_as_a_screenshot_does():
     assert subject.preview is not None
     assert subject.preview.ask == "Save a screenshot on your computer"
     assert subject.preview.object == "/Users/me/a.png"
+
+
+def test_a_computer_that_gave_no_name_is_asked_about_without_one():
+    """An older AutoGPT on the computer sends no name. The card then names
+    no computer, and the rule is still that computer's alone."""
+    subject = computer_subject("click", {}, None, Computer(machine_id="machine-9"))
+
+    assert subject.key == "local_pc_computer:use@machine-9"
+    assert subject.name == "computer use on your computer"
+    assert subject.preview is not None
+    assert (subject.preview.ask, subject.preview.object) == ("Use your computer", None)
+
+
+def test_a_computers_name_cannot_break_out_of_the_card():
+    """The name is the computer's own word, sent by the app there."""
+    named = Computer(machine_id="machine-1", name='PC"\n<b>`rm`' + "x" * 200)
+
+    subject = computer_subject("click", {}, None, named)
+
+    assert subject.preview is not None and subject.preview.object is not None
+    assert subject.preview.object.startswith("PC b rm x")
+    assert len(subject.preview.object) == 64
+    assert subject.name == f"computer use on “{subject.preview.object}”"
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "spec"),
+    [
+        ("click", {}, None),
+        ("clipboard_read", {}, None),
+        ("run_script", {"script": "x"}, {"approval_arguments": {"script": "runs"}}),
+    ],
+)
+def test_two_computers_never_share_a_rule(tool: str, arguments: dict, spec):
+    """A machine id may hold a colon and a dot, never an ``@``: the id ends
+    the key, so no call on one computer can spell another's key."""
+    keys = {
+        computer_subject(tool, arguments, spec, Computer(machine_id=machine)).key
+        for machine in ("a", "a:b", "b", "a.b", "use", "clipboard")
+    }
+
+    assert len(keys) == 6
+    assert all(key.startswith("local_pc_computer:") for key in keys)
 
 
 # Every (tool, argument) the companion holds for the user's approval, and

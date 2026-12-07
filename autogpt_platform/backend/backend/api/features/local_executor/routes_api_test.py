@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -112,10 +113,6 @@ def test_cloud_session_ignores_stale_local_executor_presence():
         patch(
             "backend.api.features.local_executor.routes.get_shim_manager",
             return_value=manager,
-        ),
-        patch(
-            "backend.api.features.local_executor.routes.get_computer_use_consent",
-            AsyncMock(return_value="pending"),
         ),
     ):
         response = _make_client().get("/api/copilot/sessions/session-1/executor")
@@ -350,7 +347,6 @@ def test_executor_status_is_behind_the_rollout_flag(
     rollout, while every other route here refused a user outside it."""
     manager = MagicMock()
     manager.get_hello_async = AsyncMock(return_value=None)
-    read_consent = AsyncMock(return_value="pending")
 
     with (
         patch(
@@ -374,10 +370,6 @@ def test_executor_status_is_behind_the_rollout_flag(
             AsyncMock(return_value=flag[0]),
         ),
         patch(
-            "backend.api.features.local_executor.routes.get_computer_use_consent",
-            read_consent,
-        ),
-        patch(
             "backend.api.features.local_executor.routes.get_shim_manager",
             return_value=manager,
         ),
@@ -389,17 +381,15 @@ def test_executor_status_is_behind_the_rollout_flag(
         assert response.json()["kind"] == "none"
         return
     # What every other Local PC route gives a user outside the rollout, and
-    # nothing about the session's computer or consent is read on the way.
+    # nothing about the session's computer is read on the way.
     assert response.status_code == 404
     assert response.json() == {"detail": "Local PC executor is not enabled"}
     manager.get_hello_async.assert_not_awaited()
-    read_consent.assert_not_awaited()
 
 
-def test_executor_status_lists_exactly_the_tools_consent_would_grant() -> None:
-    """The consent dialog describes these, so it never claims an action that
-    approving would not grant, such as clipboard access on a machine that
-    doesn't offer it."""
+def test_executor_status_lists_exactly_the_tools_the_computer_offers() -> None:
+    """The chat's Local PC chip counts these, so it never claims a tool the
+    machine doesn't offer, such as the clipboard where it is off."""
     manager = MagicMock()
     manager.get_hello_async = AsyncMock(
         return_value=ShimHello(
@@ -419,10 +409,6 @@ def test_executor_status_lists_exactly_the_tools_consent_would_grant() -> None:
             "backend.api.features.local_executor.routes.get_shim_manager",
             return_value=manager,
         ),
-        patch(
-            "backend.api.features.local_executor.routes.get_computer_use_consent",
-            AsyncMock(return_value="pending"),
-        ),
     ):
         response = _make_client().get("/api/copilot/sessions/session-1/executor")
 
@@ -436,9 +422,9 @@ def test_executor_status_lists_exactly_the_tools_consent_would_grant() -> None:
 
 
 def test_executor_status_shows_no_computer_use_outside_its_rollout() -> None:
-    """The consent dialog opens for a machine that offers computer use, so a
-    user outside the computer-use flag was asked to allow what nothing then
-    let Otto do."""
+    """The website shows computer use for a machine that offers it, so a
+    user outside the computer-use flag was shown what nothing then let Otto
+    do."""
     manager = MagicMock()
     manager.get_hello_async = AsyncMock(
         return_value=ShimHello(
@@ -449,7 +435,6 @@ def test_executor_status_shows_no_computer_use_outside_its_rollout() -> None:
             computer_use_tools=["click", "type_text"],
         )
     )
-    consent = AsyncMock(return_value="pending")
     with (
         patch(
             "backend.api.features.local_executor.routes.get_chat_session_metadata",
@@ -458,10 +443,6 @@ def test_executor_status_shows_no_computer_use_outside_its_rollout() -> None:
         patch(
             "backend.api.features.local_executor.routes.get_shim_manager",
             return_value=manager,
-        ),
-        patch(
-            "backend.api.features.local_executor.routes.get_computer_use_consent",
-            consent,
         ),
         patch(
             "backend.api.features.local_executor.routes.is_computer_use_enabled",
@@ -475,8 +456,7 @@ def test_executor_status_shows_no_computer_use_outside_its_rollout() -> None:
     assert body["kind"] == "shim"
     assert body["computer_use_driver"] is None
     assert body["computer_use_tools"] is None
-    assert consent.await_args.kwargs["driver"] is None
-    assert consent.await_args.kwargs["tools"] is None
+    assert body["computer_use_consent"] == "pending"
 
 
 @pytest.mark.parametrize("in_rollout", [False, True])
@@ -527,6 +507,60 @@ def test_computer_use_approval_refused_outside_its_rollout(in_rollout: bool) -> 
         stored.assert_not_awaited()
 
 
+@pytest.mark.parametrize("stored", [None, "denied", "approved"])
+def test_executor_status_never_reopens_the_dialog_that_used_to_ask(
+    stored: str | None,
+) -> None:
+    """A computer-use call asks through the approval system now, so no chat
+    keeps an answer. An open tab still has the dialog that asked per chat,
+    which opens while the status says anything but approved or denied: the
+    status says approved wherever computer use is offered, whatever an old
+    record says, and the old record is not read."""
+    manager = MagicMock()
+    manager.get_hello_async = AsyncMock(
+        return_value=ShimHello(
+            machine_id="machine-1",
+            allowed_root="C:\\Users\\Ada\\Projects",
+            capabilities=["files", "computer_use"],
+            computer_use_driver=_DRIVER,
+            computer_use_tools=["click", "type_text"],
+        )
+    )
+    record = (
+        None
+        if stored is None
+        else json.dumps(
+            {
+                "state": stored,
+                "machine_id": "machine-1",
+                "driver": "cua-driver 0.38.0",
+                "tools": ["click", "type_text"],
+            }
+        )
+    )
+    redis = MagicMock(get=AsyncMock(return_value=record))
+    with (
+        patch(
+            "backend.api.features.local_executor.routes.get_chat_session_metadata",
+            AsyncMock(return_value=_owned_session()),
+        ),
+        patch(
+            "backend.api.features.local_executor.routes.get_shim_manager",
+            return_value=manager,
+        ),
+        patch(
+            "backend.api.features.local_executor.consent.get_redis_async",
+            AsyncMock(return_value=redis),
+        ),
+    ):
+        response = _make_client().get("/api/copilot/sessions/session-1/executor")
+
+    assert response.status_code == 200
+    assert response.json()["computer_use_consent"] == "approved"
+    assert response.json()["computer_use_tools"] == ["click", "type_text"]
+    redis.get.assert_not_awaited()
+
+
 def test_executor_status_offers_no_tools_without_a_driver() -> None:
     manager = MagicMock()
     manager.get_hello_async = AsyncMock(
@@ -546,10 +580,6 @@ def test_executor_status_offers_no_tools_without_a_driver() -> None:
             "backend.api.features.local_executor.routes.get_shim_manager",
             return_value=manager,
         ),
-        patch(
-            "backend.api.features.local_executor.routes.get_computer_use_consent",
-            AsyncMock(return_value="pending"),
-        ),
     ):
         response = _make_client().get("/api/copilot/sessions/session-1/executor")
 
@@ -557,7 +587,7 @@ def test_executor_status_offers_no_tools_without_a_driver() -> None:
     assert response.json()["computer_use_tools"] is None
 
 
-def test_executor_status_includes_server_side_consent() -> None:
+def test_executor_status_without_a_computer_says_nothing_of_computer_use() -> None:
     client = _make_client()
     manager = MagicMock()
     manager.get_hello_async = AsyncMock(return_value=None)
@@ -566,10 +596,6 @@ def test_executor_status_includes_server_side_consent() -> None:
         patch(
             "backend.api.features.local_executor.routes.get_chat_session_metadata",
             AsyncMock(return_value=_owned_session()),
-        ),
-        patch(
-            "backend.api.features.local_executor.routes.get_computer_use_consent",
-            AsyncMock(return_value="denied"),
         ),
         patch(
             "backend.api.features.local_executor.routes.get_shim_manager",
@@ -581,7 +607,7 @@ def test_executor_status_includes_server_side_consent() -> None:
     assert response.status_code == 200
     assert response.json() == {
         "kind": "none",
-        "computer_use_consent": "denied",
+        "computer_use_consent": "pending",
         "platform": None,
         "arch": None,
         "allowed_root": None,
@@ -630,10 +656,6 @@ def test_executor_status_uses_persistent_machine_when_child_is_detached() -> Non
         patch(
             "backend.api.features.local_executor.routes.get_machine_presence",
             AsyncMock(return_value=presence),
-        ),
-        patch(
-            "backend.api.features.local_executor.routes.get_computer_use_consent",
-            AsyncMock(return_value="pending"),
         ),
         patch(
             "backend.api.features.local_executor.routes.get_shim_manager",

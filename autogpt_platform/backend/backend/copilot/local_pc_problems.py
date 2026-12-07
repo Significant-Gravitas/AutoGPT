@@ -62,8 +62,8 @@ def not_working_sentence(problem: str, computer: str) -> str:
             'start AutoGPT again. It is in those lists as "AutoGPT"; where '
             "AutoGPT was installed from a command line instead, it is there "
             f"as {_PROGRAM} or as the terminal that started it. After that "
-            "this chat asks the user to allow computer use, if it has not "
-            "already, and then it works."
+            "the user is asked to approve computer use on that computer "
+            "where they have not already, and then it works."
         )
     why = _NOT_WORKING.get(problem)
     if why is not None:

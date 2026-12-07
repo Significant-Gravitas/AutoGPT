@@ -11,6 +11,11 @@ Here the same turn runs for real, up to the model: the turn's own tool list,
 MCP handlers and CLI hook, and a computer that answers what its hello said.
 The model's part is the calls it made that day. Nothing in the prompt helps:
 it is the prompt ``dev`` has.
+
+That day each chat asked about computer use in a dialog of its own, which a
+chat's first turn began without. The ask is the approval system's card now
+(SECRT-3966): the last tests here run a chat's first message up to the card,
+and on from the user's yes.
 """
 
 import json
@@ -22,13 +27,18 @@ import pytest
 
 from backend.copilot.capabilities.registry import reset_registry
 from backend.copilot.config import ChatConfig
+from backend.copilot.gate import held
 from backend.copilot.local_pc_turn_harness_test import (
     ASKED,
     THE_USER_APPROVES,
+    THE_USER_APPROVES_FROM_NOW_ON,
+    USER,
+    a_yes_from_before,
     chat,
     computer,
 )
 from backend.copilot.prompting import get_local_pc_sdk_supplement
+from backend.copilot.sdk.computer_use_approvals_harness_test import Approvals
 
 _SCREEN_TOOLS = {"local_pc_computer", "local_pc_computer_tools"}
 # The capability's name, and one word each for what it does.
@@ -80,9 +90,8 @@ async def test_with_both_off_every_call_says_what_is_off_and_where_the_switch_is
     )
     assert "explicitly enabled" not in turn.descriptions["bash_exec"]
     assert (
-        "Computer use can be off on that computer or not yet allowed for this "
-        "chat: a call then says which, and what the user does."
-        in turn.descriptions["local_pc_computer_tools"]
+        "Computer use can be off on that computer: a call then says so, and "
+        "what the user does." in turn.descriptions["local_pc_computer_tools"]
     )
     assert (
         "If computer use is off, the call says why and what the user does."
@@ -123,9 +132,11 @@ async def test_with_both_off_every_call_says_what_is_off_and_where_the_switch_is
 
 
 async def test_with_both_on_the_same_calls_reach_the_computer():
+    """In a chat of a user who has said yes to computer use on this computer
+    from now on."""
     pc = computer(commands=True, screen=True)
 
-    turn = await chat(pc, _THAT_DAY)
+    turn = await chat(pc, _THAT_DAY, approvals=await a_yes_from_before(pc))
     search, screen, desktop, command = turn.answers
 
     assert {"bash_exec", *_SCREEN_TOOLS} <= turn.tools
@@ -160,23 +171,13 @@ async def test_nothing_in_the_prompt_tells_the_model_what_is_off():
     assert ASKED in turn.query
 
 
-@pytest.mark.parametrize(
-    ("offered", "consent", "says"),
-    [
-        (False, "approved", 'Computer use is off on \\"OFFICE-PC\\"'),
-        (True, "pending", "Computer use is off until the user allows it"),
-        (True, "denied", "was asked to allow it for this chat and said no"),
-    ],
-)
-async def test_the_screen_tools_are_there_whatever_is_off_and_a_call_says_which(
-    offered: bool, consent: str, says: str
-):
-    pc = computer(commands=True, screen=offered)
+async def test_the_screen_tools_are_there_while_the_computer_offers_none_of_it():
+    pc = computer(commands=True, screen=False)
 
-    turn = await chat(pc, _THAT_DAY[1:2], consent=consent)
+    turn = await chat(pc, _THAT_DAY[1:2], approvals=Approvals(USER))
 
     assert _SCREEN_TOOLS <= turn.tools
-    assert says in turn.answers[0]
+    assert 'Computer use is off on \\"OFFICE-PC\\"' in turn.answers[0]
     pc.computer.call.assert_not_awaited()
     # The tools being there is all that changed: the CLI subprocess starts as
     # it did for a turn without computer use.
@@ -205,7 +206,6 @@ async def test_outside_the_rollout_the_tools_are_not_shown_at_all():
         pc,
         [*(("find_capability", {"query": q}) for q in _SEARCHES), _THAT_DAY[2]],
         rolled_out=False,
-        consent="approved",
     )
     *searches, desktop = turn.answers
 
@@ -319,21 +319,151 @@ async def test_grep_does_not_send_the_model_to_a_file_tool_a_permission_took():
     )
 
 
-async def test_a_call_made_after_the_user_approves_in_the_same_turn_runs():
-    """The tools are registered when the turn begins and the approval is read
-    when a call is made, so a call that follows the user's yes is let through
-    by the same check that refused the one before it."""
+_SEE = _THAT_DAY[1]
+_READ_THE_TOOLS: tuple[str, dict[str, Any]] = ("local_pc_computer_tools", {})
+_CLICK: tuple[str, dict[str, Any]] = (
+    "local_pc_computer",
+    {"tool": "click", "arguments": {"element_token": "s1:4"}},
+)
+
+
+async def test_the_first_message_of_a_chat_leads_to_the_card_and_a_yes_runs_the_call():
+    """A chat's first turn began before its dialog could be answered, so it
+    had no computer use, and the yes changed nothing until a second message
+    (SECRT-3817). Nothing is kept per chat now: the first turn has the tools,
+    its first call opens the approval system's card, and the user's Approve
+    starts the turn that runs the call and hands Otto what came back. One
+    message, one answer."""
     pc = computer(commands=True, screen=True)
+    approvals = Approvals(USER)
+
+    asked = await chat(
+        pc, [_READ_THE_TOOLS, _SEE, THE_USER_APPROVES], approvals=approvals
+    )
+    listed, waiting = asked.answers
+
+    assert _SCREEN_TOOLS <= asked.tools
+    assert asked.cli_beta is True
+    # Reading what the computer offers asks nobody.
+    assert "Work window by window." in listed
+    # The call that sees a window waits for the user, and says so to Otto.
+    assert json.loads(waiting)["type"] == "approval_required"
+    assert "Held for the user's approval" in waiting
+    assert "the result arrives later as a <held_call_result>" in waiting
+    pc.computer.call.assert_not_awaited()
+    (card,) = approvals.rows.values()
+    assert card.message == "Use your computer “OFFICE-PC”"
+    assert card.payload["subject"]["name"] == "computer use on “OFFICE-PC”"
+    approvals.supervisor.assert_not_awaited()
+
+    # The answer wakes the chat: no second message from the user.
+    woken = await chat(pc, [], approvals=approvals, message=held.WAKE_MESSAGE)
+
+    pc.computer.call.assert_awaited_once()
+    assert pc.computer.call.await_args.args[:2] == ("get_window_state", {"pid": 1})
+    assert '<held_call_result tool="local_pc_computer"' in woken.query
+    assert "Inbox - Mail" in woken.query
+    # Spent on that call: nothing is left to run a second one.
+    assert approvals.rows == {} and approvals.held == []
+
+
+async def test_after_a_yes_from_now_on_the_same_turn_goes_on_using_the_computer():
+    """The menu's "Approve computer use on “OFFICE-PC” from now on", answered
+    while the turn that asked is still running: its next calls run at once,
+    and so does every later turn's."""
+    pc = computer(commands=True, screen=True)
+    approvals = Approvals(USER)
+    another_window = (_SEE[0], {"tool": "get_window_state", "arguments": {"pid": 2}})
 
     turn = await chat(
         pc,
-        [_THAT_DAY[1], THE_USER_APPROVES, _THAT_DAY[1]],
-        consent="pending",
+        [_SEE, THE_USER_APPROVES_FROM_NOW_ON, _CLICK, another_window],
+        approvals=approvals,
     )
+    waiting, clicked, seen = turn.answers
 
-    before, after = turn.answers
-    assert "Computer use is off until the user allows it" in before
-    assert "Inbox - Mail" in after
-    pc.computer.call.assert_awaited_once()
-    # Its CLI subprocess was started before the yes, without the beta.
-    assert turn.cli_beta is False
+    assert json.loads(waiting)["type"] == "approval_required"
+    assert "Inbox - Mail" in clicked and "Inbox - Mail" in seen
+    assert _ran(pc) == [("click", None), ("get_window_state", 2)]
+
+    later = await chat(pc, [_CLICK], approvals=approvals, message="and now?")
+
+    assert "Inbox - Mail" in later.answers[0]
+    # The call the card was for ran when the next turn began, and the click
+    # after it. No card was opened after the first.
+    assert _ran(pc)[2:] == [("get_window_state", 1), ("click", None)]
+    assert approvals.rows == {}
+    approvals.supervisor.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "answer", [THE_USER_APPROVES, THE_USER_APPROVES_FROM_NOW_ON], ids=["once", "always"]
+)
+async def test_the_call_made_again_after_the_yes_runs_in_that_turn_and_only_once(
+    answer: tuple[str, dict[str, Any]],
+):
+    """The user answers while the turn that asked still runs, and Otto makes
+    the same call again: it runs there and then, on the card's approval. That
+    approval is spent by it, so the turn the answer wakes runs nothing more."""
+    pc = computer(commands=True, screen=True)
+    approvals = Approvals(USER)
+
+    turn = await chat(pc, [_SEE, answer, _SEE], approvals=approvals)
+    waiting, seen = turn.answers
+
+    assert json.loads(waiting)["type"] == "approval_required"
+    assert "Inbox - Mail" in seen
+    assert _ran(pc) == [("get_window_state", 1)]
+
+    woken = await chat(pc, [], approvals=approvals, message=held.WAKE_MESSAGE)
+
+    assert _ran(pc) == [("get_window_state", 1)]
+    assert "held_call_result" not in woken.query
+    assert approvals.rows == {}
+
+
+def _ran(pc: Any) -> list[tuple[str, Any]]:
+    """What the computer was asked to do: each tool, and the window it named."""
+    return [
+        (call.args[0], call.args[1].get("pid"))
+        for call in pc.computer.call.await_args_list
+    ]
+
+
+async def test_an_unsupervised_chat_is_asked_nothing():
+    pc = computer(commands=True, screen=True)
+    approvals = Approvals(USER)
+
+    turn = await chat(pc, [_SEE, _CLICK], approvals=approvals, mode="unsupervised")
+
+    assert all("Inbox - Mail" in answer for answer in turn.answers)
+    assert pc.computer.call.await_count == 2
+    assert approvals.rows == {}
+
+
+async def test_an_account_without_the_approval_system_is_told_it_cannot_ask():
+    """Computer use needs the approval system. The tools are there, the
+    computer offers it, and a call says why it did not run."""
+    pc = computer(commands=True, screen=True)
+
+    turn = await chat(pc, [_READ_THE_TOOLS, _SEE])
+    listed, refused = turn.answers
+
+    assert _SCREEN_TOOLS <= turn.tools
+    assert "Work window by window." in listed
+    assert (
+        "`local_pc_computer` did not run. Computer use runs only once the user "
+        "has approved it, and this chat cannot ask them" in refused
+    )
+    pc.computer.call.assert_not_awaited()
+
+
+async def test_nothing_about_the_card_is_in_the_prompt_or_the_message():
+    """What Otto learns of the ask, it learns from the call that was held."""
+    pc = computer(commands=True, screen=True)
+
+    turn = await chat(pc, [_SEE], approvals=Approvals(USER))
+
+    for told in (turn.system_prompt, turn.query):
+        for phrase in ("from now on", "local_pc_computer", "OFFICE-PC", "omputer use"):
+            assert phrase not in told, phrase

@@ -33,8 +33,7 @@ from backend.copilot.local_pc_access import (
 SCREEN_REASONS: tuple[OffReason, ...] = (
     "not_rolled_out",
     "not_offered",
-    "not_approved",
-    "declined",
+    "cannot_ask",
 )
 PLATFORMS = ("windows", "darwin", "linux", "wsl2")
 EVERY_STATE = [
@@ -85,8 +84,9 @@ class TestOffSentences:
             "start. To turn it on, the user chooses AutoGPT's icon by the clock "
             'on that computer, then "Computer use"; where AutoGPT was started '
             "from a command line instead, the user starts it again without "
-            "`--disable-computer-use`. This chat then asks the user to allow it, "
-            "and once the user has, it works. If that is already done and "
+            "`--disable-computer-use`. Once it is on, the user is asked to "
+            "approve computer use on that computer where they have not "
+            "already, and then it works. If it was turned on already and "
             "computer use is still off here, it could not start, and nothing "
             "here says why."
         )
@@ -113,26 +113,33 @@ class TestOffSentences:
             "nothing the user can switch on to get it."
         )
 
-    def test_computer_use_waiting_for_approval_says_the_chat_asks(self):
-        assert off_sentence("screen", "not_approved", _access()) == (
-            "Computer use is off until the user allows it for this chat: the "
-            "computer offers it, and this chat asks the user, with the request "
-            "showing in the chat itself. Once the user has allowed it, it works."
+    def test_where_nothing_can_ask_the_user_it_says_so_and_names_no_switch(self):
+        """Computer use runs on the approval system's word (SECRT-3966). An
+        account that has not got that system has nothing to turn on."""
+        assert off_sentence("screen", "cannot_ask", _access()) == (
+            "Computer use runs only once the user has approved it, and this "
+            "chat cannot ask them: approval requests are not available here. "
+            "Nothing the user can switch on changes that."
         )
 
-    def test_computer_use_the_user_declined_says_this_chat_will_not_ask_again(self):
-        assert off_sentence("screen", "declined", _access()) == (
-            "Computer use is off because the user was asked to allow it for "
-            "this chat and said no (closing the request counts as no). This chat "
-            "does not ask again; a new chat on that computer does."
+    def test_where_nothing_can_ask_the_model_is_not_sent_round_it(self):
+        refusal = off_refusal("local_pc_computer", "screen", "cannot_ask", _access())
+
+        assert refusal.startswith("`local_pc_computer` did not run. Computer use ")
+        assert refusal.endswith(
+            "Tell the user that computer use needs their approval and that this "
+            "chat cannot ask for it, as said here, and offer no other way "
+            "around it."
         )
+        assert "how it is turned on" not in refusal
 
     @pytest.mark.parametrize("reason", SCREEN_REASONS)
-    def test_only_a_declined_request_sends_the_user_to_another_chat(self, reason):
-        """ "Open a chat where desktop access is enabled" was the wrong answer.
-        Only a declined request is put right by a new chat."""
+    def test_no_reason_sends_the_user_to_another_chat(self, reason):
+        """ "Open a chat where desktop access is enabled" was the wrong answer,
+        and no chat keeps an answer of its own for a new one to ask again."""
         sentence = off_sentence("screen", reason, _access())
-        assert ("a new chat" in sentence) == (reason == "declined")
+        assert "a new chat" not in sentence
+        assert "for this chat" not in sentence
         assert "not available in this session" not in sentence
 
     def test_a_computer_without_a_name_is_the_users_computer(self):
@@ -175,7 +182,7 @@ class TestTheToolsATurnHas:
         [
             (None, set(), SCREEN_TOOLS),
             ("not_offered", set(), SCREEN_TOOLS),
-            ("declined", {CATALOG}, {ACTS}),
+            ("not_offered", {CATALOG}, {ACTS}),
             (None, {ACTS}, {CATALOG}),
             (None, {ACTS, CATALOG}, set()),
             (None, {"bash_exec", "web_search"}, SCREEN_TOOLS),

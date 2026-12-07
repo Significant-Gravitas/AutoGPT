@@ -1,22 +1,28 @@
 """Tests for the workflow-recording MCP tool handlers.
 
 The handlers are thin over recording_skill + the shim's _RecordingProxy;
-these tests cover the gating (capability + consent), the start/stop/list
-lifecycle, the §8 confirmation gate surfaced through generate/dry_run, and
-the multi-row dry-run requirement.
+these tests cover the gating (capability + the approval system's word for a
+replay), the start/stop/list lifecycle, the §8 confirmation gate surfaced
+through generate/dry_run, and the multi-row dry-run requirement.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from prisma.enums import ReviewStatus
 
 import backend.copilot.sdk.recording_tools as rt
 from backend.api.features.local_executor.state import RecordingState
+from backend.copilot.gate import held
+from backend.copilot.gate.mcp_seam import CallRefused, approved_for
+from backend.copilot.model import ChatMessage, ChatSession, ChatSessionMetadata
+from backend.copilot.sdk import tool_adapter
+from backend.copilot.sdk.computer_use_approvals_harness_test import Approvals
 from backend.copilot.tools.local_pc_shim import (
     LocalPCShim,
     ShimConnectionGuard,
@@ -38,6 +44,8 @@ def _shim(*, capabilities=("recording", "computer_use")):
     shim = MagicMock(spec=LocalPCShim)
     shim.sandbox_id = "sess-1"
     shim.machine_id = "machine-1"
+    shim.display_name = "OFFICE-PC"
+    shim.platform = "windows"
     shim.capabilities = list(capabilities)
     shim.capability_set = frozenset(capabilities)
     guard = ShimConnectionGuard(
@@ -56,7 +64,9 @@ def _shim(*, capabilities=("recording", "computer_use")):
     return shim
 
 
-def _install(monkeypatch, shim):
+def _install(monkeypatch, shim, *, approved: bool = True):
+    """A turn on *shim*. *approved*: the gate let a replay through as
+    computer use on that computer, as it does under the user's rule."""
     monkeypatch.setattr(rt, "get_current_sandbox", lambda: shim)
     monkeypatch.setattr(rt, "is_computer_use_enabled", AsyncMock(return_value=True))
     monkeypatch.setattr(
@@ -64,11 +74,7 @@ def _install(monkeypatch, shim):
         "get_execution_context",
         lambda: ("user-1", SimpleNamespace(session_id=shim.sandbox_id)),
     )
-    monkeypatch.setattr(
-        rt,
-        "is_computer_use_approved",
-        AsyncMock(return_value=True),
-    )
+    monkeypatch.setattr(rt, "approved_for", lambda _key: approved)
     monkeypatch.setattr(
         rt,
         "get_recording_state",
@@ -487,56 +493,44 @@ class TestGenerateSkill:
 
 class TestDryRunSkill:
     @pytest.mark.asyncio
-    async def test_dry_run_reconnect_during_consent_check_blocks_replay(
+    async def test_dry_run_runs_only_on_the_gates_word_for_computer_use(
         self, monkeypatch
     ):
+        """A replay works the mouse and keyboard, so it is computer use on
+        that computer: the handler asks the gate's seam about that subject
+        and, without its word, replays nothing. It used to read the chat's
+        own answer to the dialog that asked."""
         shim = _shim()
+        shim.recording.fetch = AsyncMock(return_value=_two_row_recording())
         _install(monkeypatch, shim)
-        consent_started = asyncio.Event()
-        release_consent = asyncio.Event()
-
-        async def delayed_approval(*_args, **_kwargs):
-            consent_started.set()
-            await release_consent.wait()
-            return True
-
-        monkeypatch.setattr(rt, "is_computer_use_approved", delayed_approval)
-        task = asyncio.create_task(
-            rt._h_dry_run_skill({"recording_id": "rec_x", "data_rows": [{"a": 1}]})
-        )
-        await consent_started.wait()
-        shim.connection_guard_matches.return_value = False
-        release_consent.set()
-
-        out = await task
-
-        assert out["isError"] is True
-        assert _parse(out)["code"] == "COMPUTER_USE_CONNECTION_CHANGED"
-        shim.computer.call.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_dry_run_rechecks_revoked_computer_use_consent(self, monkeypatch):
-        shim = _shim()
-        _install(monkeypatch, shim)
-        monkeypatch.setattr(
-            rt,
-            "is_computer_use_approved",
-            AsyncMock(return_value=False),
-        )
+        _mark_reviewed(shim, "rec_2")
+        await rt._h_generate_skill({"recording_id": "rec_2"})
+        asked: list[str] = []
+        monkeypatch.setattr(rt, "approved_for", lambda key: asked.append(key) or False)
 
         out = await rt._h_dry_run_skill(
-            {"recording_id": "rec_x", "data_rows": [{"a": 1}]}
+            {
+                "recording_id": "rec_2",
+                "data_rows": [{"first_name": "Alice"}, {"first_name": "Bob"}],
+            }
         )
 
+        assert asked == ["local_pc_computer:use@machine-1"]
         assert out["isError"] is True
-        assert _parse(out)["code"] == "COMPUTER_USE_CONSENT_REQUIRED"
+        body = _parse(out)
+        assert body["code"] == "APPROVAL_REQUIRED"
+        assert body["error"].startswith(
+            "`dry_run_skill` did not run. Computer use runs only once the user "
+            "has approved it, and this chat cannot ask them"
+        )
+        shim.computer.call.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_dry_run_refuses_a_user_outside_the_computer_use_rollout(
         self, monkeypatch
     ):
-        """Replay drives the mouse and keyboard, but it checked only the
-        session's consent, so it ran with computer use turned off."""
+        """Replay drives the mouse and keyboard, so it needs computer use
+        turned on for the account, as Otto's own calls do."""
         shim = _shim()
         _install(monkeypatch, shim)
         monkeypatch.setattr(
@@ -696,3 +690,178 @@ class TestDryRunSkill:
             call.args[1]["target"] == {"kind": "desktop", "display_id": "primary"}
             for call in typed
         )
+
+
+_TWO_ROWS = {
+    "recording_id": "rec_2",
+    "data_rows": [{"first_name": "Alice"}, {"first_name": "Bob"}],
+}
+
+
+def _typed(shim) -> list[str]:
+    return [
+        call.args[1]["text"]
+        for call in shim.computer.call.await_args_list
+        if call.args[0] == "type_text"
+    ]
+
+
+class TestDryRunAsksThroughTheApprovalSystem:
+    """End to end through the real gate, its card, held call and rules and
+    the SDK's MCP wrapper (``computer_use_approvals_harness_test``): a dry
+    run is computer use on that computer, and asks as a click there does."""
+
+    @pytest.fixture
+    def approvals(self):
+        with Approvals().in_place() as approvals:
+            yield approvals
+
+    @pytest.fixture
+    async def dry_run(self, monkeypatch):
+        """``dry_run_skill`` as a turn registers it, on a computer with a
+        skill ready to replay; the read judge passes every result through."""
+        shim = _shim()
+        shim.recording.fetch = AsyncMock(return_value=_two_row_recording())
+        _install(monkeypatch, shim)
+        monkeypatch.setattr(rt, "approved_for", approved_for)
+        monkeypatch.setattr(
+            tool_adapter, "release_non_registry_read", AsyncMock(return_value=None)
+        )
+        monkeypatch.setattr(
+            tool_adapter,
+            "screen_non_registry_read",
+            AsyncMock(side_effect=lambda *args, **_kwargs: args[4]),
+        )
+        _mark_reviewed(shim, "rec_2")
+        await rt._h_generate_skill({"recording_id": "rec_2"})
+
+        def as_otto(mode: str):
+            session = ChatSession(
+                session_id="sess-1",
+                user_id="user-1",
+                usage=[],
+                started_at=datetime.now(UTC),
+                updated_at=datetime.now(UTC),
+                metadata=ChatSessionMetadata(origin="interactive", autopilot_mode=mode),
+                messages=[ChatMessage(role="user", content="try it on two rows")],
+            )
+            tool_adapter.set_execution_context("user-1", session, sandbox=shim)
+            return session, self._handlers()["dry_run_skill"]
+
+        yield shim, as_otto
+        tool_adapter.set_execution_context(None, None)
+
+    @staticmethod
+    def _handlers() -> dict:
+        return tool_adapter.held_call_handlers(
+            use_local_pc_computer=False, use_recording=True
+        )
+
+    @pytest.mark.parametrize("mode", ["auto", "ask_first"])
+    async def test_a_dry_run_asks_on_the_computer_use_card_and_a_yes_covers_the_next(
+        self, approvals, dry_run, mode
+    ):
+        shim, as_otto = dry_run
+        session, call = as_otto(mode)
+
+        parked = await call(_TWO_ROWS)
+
+        assert '"type": "approval_required"' in parked["content"][0]["text"]
+        assert _typed(shim) == []
+        approvals.supervisor.assert_not_awaited()
+        (card,) = approvals.rows.values()
+        assert card.message == "Use your computer “OFFICE-PC”"
+        assert card.payload["subject"]["key"] == "local_pc_computer:use@machine-1"
+        assert card.payload["subject"]["name"] == "computer use on “OFFICE-PC”"
+        assert card.payload["tool"] == "dry_run_skill"
+
+        await approvals.answer(ReviewStatus.APPROVED, rule="allow")
+        delivered: list = []
+        async for _status in held.resolve_answered(
+            "user-1", session, delivered.append, mcp_handlers=self._handlers()
+        ):
+            pass
+
+        assert _typed(shim) == ["Alice", "Bob"]
+        (late,) = delivered
+        assert late.metadata["held_call"]["outcome"] == "approved"
+        # The yes was to computer use on that computer: the next dry run runs.
+        again = await call({**_TWO_ROWS, "data_rows": [{"first_name": "Cy"}] * 2})
+        assert again["isError"] is False
+        assert _typed(shim) == ["Alice", "Bob", "Cy", "Cy"]
+        assert approvals.rows == {}
+
+    async def test_a_dry_run_in_an_unsupervised_chat_does_not_ask(
+        self, approvals, dry_run
+    ):
+        shim, as_otto = dry_run
+        _session, call = as_otto("unsupervised")
+
+        out = await call(_TWO_ROWS)
+
+        assert out["isError"] is False
+        assert _typed(shim) == ["Alice", "Bob"]
+        assert approvals.rows == {}
+
+    @pytest.mark.parametrize("mode", ["auto", "ask_first", "unsupervised"])
+    async def test_without_the_approval_system_a_dry_run_replays_nothing(
+        self, dry_run, mode
+    ):
+        shim, as_otto = dry_run
+        with Approvals(turned_on=False).in_place() as approvals:
+            _session, call = as_otto(mode)
+            out = await call(_TWO_ROWS)
+
+        assert _parse(out)["code"] == "APPROVAL_REQUIRED"
+        assert "this chat cannot ask them" in _parse(out)["error"]
+        assert _typed(shim) == []
+        assert approvals.rows == {}
+
+    async def test_a_dry_run_that_cannot_replay_asks_nobody(
+        self, approvals, dry_run, monkeypatch
+    ):
+        """Refused before the gate, as a computer-use call is: nobody is
+        asked to approve a replay that cannot run."""
+        shim, as_otto = dry_run
+        monkeypatch.setattr(
+            rt, "is_computer_use_enabled", AsyncMock(return_value=False)
+        )
+        _session, call = as_otto("ask_first")
+
+        out = await call(_TWO_ROWS)
+
+        assert _parse(out)["code"] == "COMPUTER_USE_DISABLED"
+        assert approvals.rows == {}
+        assert _typed(shim) == []
+
+
+class TestReplaySubject:
+    @pytest.mark.asyncio
+    async def test_a_dry_run_is_computer_use_on_the_computer_it_replays_on(
+        self, monkeypatch
+    ):
+        shim = _shim()
+        _install(monkeypatch, shim)
+
+        subject = await rt.replay_subject(_TWO_ROWS)
+
+        assert subject.key == "local_pc_computer:use@machine-1"
+        assert subject.effect.value == "external"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("capabilities", "code"),
+        [
+            (("computer_use",), "CAPABILITY_NOT_GRANTED"),
+            (("recording",), "CAPABILITY_NOT_GRANTED"),
+        ],
+    )
+    async def test_a_computer_that_cannot_replay_is_refused_before_anyone_is_asked(
+        self, monkeypatch, capabilities, code
+    ):
+        _install(monkeypatch, _shim(capabilities=capabilities))
+
+        with pytest.raises(CallRefused) as refused:
+            await rt.replay_subject(_TWO_ROWS)
+
+        assert _parse(refused.value.result)["code"] == code

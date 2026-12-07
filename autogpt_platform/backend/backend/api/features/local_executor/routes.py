@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Security, status
 from pydantic import ValidationError
 
 from backend.api.features.local_executor.consent import (
-    get_computer_use_consent,
+    ComputerUseConsent,
     set_computer_use_consent,
 )
 from backend.api.features.local_executor.gating import (
@@ -183,15 +183,15 @@ async def get_session_executor(
     session = await _require_owned_session(session_id, user_id)
     await _require_session_status_enabled(session, user_id)
     hello = await _get_session_executor_hello(session, user_id)
-    # Outside the computer-use rollout the machine shows no computer use, so
-    # the consent dialog never opens.
+    # Outside the computer-use rollout the machine shows no computer use.
     computer = hello if await is_computer_use_enabled(user_id) else None
-    consent = await get_computer_use_consent(
-        session_id,
-        user_id,
-        machine_id=hello.machine_id if hello else None,
-        driver=_computer_use_driver_label(computer),
-        tools=_grantable_computer_use_tools(computer),
+    # No chat keeps an answer about computer use any more: a call asks
+    # through the approval system (``copilot/sdk/computer_use_approval``).
+    # The field stays until the website stops reading it, and says
+    # "approved" wherever computer use is offered, so the dialog that used
+    # to ask, which opens on any other answer, stays shut in an open tab.
+    consent: ComputerUseConsent = (
+        "approved" if _grantable_computer_use_tools(computer) else "pending"
     )
     if hello is None:
         return ExecutorStatus(kind="none", computer_use_consent=consent)

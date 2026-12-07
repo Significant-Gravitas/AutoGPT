@@ -1,26 +1,47 @@
-"""Computer-use calls that reach the user's disk wait for their approval.
+"""What a computer-use call acts on, for the approval system.
 
-The shim names each tool's approval arguments in its tool list
-(``approval_arguments``): ``screenshot_out_file``, ``click.debug_image_out``,
-clipboard ``file_path`` and ``image_path``, ``browser_set_input_files.files``,
-``run_script.script``, whose calls inside the driver can save a screenshot to
-a file, and what ``launch_app`` runs out of sight (a command line, a
-program's path, extra arguments, links or files to open, an inspector port).
-A call that uses one is its own gate subject, an outward act, so it asks in
-Ask First and in Auto, on a card that shows the path, the script or what
-runs. The handler sends the argument to the shim as approved only when the
-gate decided on that subject or the user approved the exact call
-(``mcp_seam.approved_for``), and the shim refuses it otherwise.
+Computer use reaches past the folder the user shared, so every call of
+``local_pc_computer`` is an outward act: it asks in Ask First and in Auto
+until the user's rule says otherwise, on a card the approval system draws.
+Nothing else asks: a chat keeps no answer of its own.
+
+A call is one of four subjects, each keyed to the computer it would run on,
+so a rule the user sets holds for that computer and no other:
+
+- Computer use: seeing a window and working the mouse and keyboard, whatever
+  driver tool the call names. One subject, so "from now on" covers it all.
+- The clipboard (``clipboard_read``, ``clipboard_write``): asked for by name,
+  so it never runs on a yes to computer use given before it was turned on.
+- A call that reaches the disk. The shim names each tool's approval
+  arguments in its tool list (``approval_arguments``): ``screenshot_out_file``,
+  ``click.debug_image_out``, clipboard ``file_path`` and ``image_path``,
+  ``browser_set_input_files.files``, ``run_script.script``, whose calls
+  inside the driver can save a screenshot to a file, and what ``launch_app``
+  runs out of sight (a command line, a program's path, extra arguments,
+  links or files to open, an inspector port). A call that uses one asks on
+  a card that shows the path, the script or what runs.
+- A call made while the tool list could not be read.
+
+The handler runs a call only on a verdict the gate reached on that call's
+subject, or on the user's approval of the exact call
+(``mcp_seam.approved_for``), and the shim refuses a disk argument it was not
+sent as approved.
 """
 
 from typing import Any
+
+from pydantic import BaseModel, ConfigDict
 
 from backend.blocks._preview import ChangePreview
 from backend.copilot.constants import AUTOPILOT_NAME
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import Subject
+from backend.copilot.local_pc_access import one_line
 
 _KEY_PREFIX = "local_pc_computer"
+# Offered only where the user turned the clipboard on, maybe long after a yes
+# to computer use.
+CLIPBOARD_TOOLS = frozenset({"clipboard_read", "clipboard_write"})
 # What the card asks, per tool and argument; another approval argument gets a
 # general ask and the shim's own words in the reason. A call that uses more
 # than one is asked about by the first of them listed here.
@@ -54,54 +75,81 @@ _ONE_LINE = frozenset({"script"})
 _WRITES = frozenset({"screenshot_out_file", "debug_image_out"})
 _MAX_PATHS_CHARS = 300
 
-# The tool list could not be read, so nobody can tell whether the call
-# reaches the disk: it asks, as an unreadable run does.
-UNREADABLE = Subject(
-    key=f"{_KEY_PREFIX}:unreadable",
-    name="Use your computer",
-    effect=Effect.EXTERNAL,
-    reason=(
-        f"{AUTOPILOT_NAME} could not read which of this computer's tools reach "
-        "its disk, so he asks."
-    ),
-)
+
+class Computer(BaseModel):
+    """The computer a call would run on: the id a rule is keyed to, and the
+    name its card shows."""
+
+    model_config = ConfigDict(frozen=True)
+
+    machine_id: str
+    name: str = ""
+
+    @property
+    def shown(self) -> str:
+        """The name as a card shows it; empty for a computer that gave none."""
+        return one_line(self.name)
+
+    @property
+    def placed(self) -> str:
+        """Where a rule's name says the subject is."""
+        return f"on “{self.shown}”" if self.shown else "on your computer"
 
 
 def computer_subject(
-    tool: str, arguments: dict[str, Any], spec: dict[str, Any] | None
+    tool: str,
+    arguments: dict[str, Any],
+    spec: dict[str, Any] | None,
+    computer: Computer,
 ) -> Subject:
-    """The subject of one computer-use call: its own when it reaches the disk,
-    else the tool's, so the card names the driver tool either way."""
+    """The subject of one computer-use call on *computer*: its own when it
+    reaches the disk, the clipboard's for a clipboard tool, else computer
+    use."""
     used = used_approval_arguments(spec, arguments)
-    if not used:
-        return Subject(
-            key=_KEY_PREFIX,
-            name="Use your computer",
-            effect=Effect.PLATFORM,
-            preview=ChangePreview(ask="Use your computer", object=tool),
-        )
-    ranked = [argument for (named, argument) in _ASKS if named == tool]
-    ordered = sorted(
-        used, key=lambda a: ranked.index(a) if a in ranked else len(ranked)
-    )
-    lead = ordered[0]
-    ask = _ASKS.get((tool, lead), "Use a file on your computer")
-    why = approval_arguments(spec)[lead]
+    if used:
+        return _disk_subject(tool, arguments, spec, used, computer)
+    if tool in CLIPBOARD_TOOLS:
+        return _clipboard_subject(computer)
+    return use_subject(computer)
+
+
+def use_subject(computer: Computer) -> Subject:
+    """Seeing the screen of *computer* and working its mouse and keyboard."""
     return Subject(
-        key=disk_subject_key(tool, used),
-        name=ask,
+        key=use_subject_key(computer.machine_id),
+        name=f"computer use {computer.placed}",
         effect=Effect.EXTERNAL,
         reason=(
-            f"`{tool}` {why}. That reaches past the folders you shared, so "
-            f"{AUTOPILOT_NAME} asks first."
+            f"{AUTOPILOT_NAME} can see what is on this computer's screen, and "
+            "click and type in its apps. That reaches past the folder you "
+            "shared, so he asks first."
         ),
-        irreversible=any(argument in _WRITES for argument in used),
-        preview=ChangePreview(ask=ask, object=_shown(tool, arguments, ordered)),
+        preview=ChangePreview(ask="Use your computer", object=computer.shown or None),
     )
 
 
-def disk_subject_key(tool: str, used: list[str]) -> str:
-    return f"{_KEY_PREFIX}:{tool}:{','.join(sorted(used))}"
+def unreadable_subject(computer: Computer) -> Subject:
+    """The tool list could not be read, so nobody can tell whether the call
+    reaches the disk: it asks, as an unreadable run does."""
+    return Subject(
+        key=f"{_KEY_PREFIX}:unreadable@{computer.machine_id}",
+        name=f"computer use {computer.placed}",
+        effect=Effect.EXTERNAL,
+        reason=(
+            f"{AUTOPILOT_NAME} could not read which of this computer's tools reach "
+            "its disk, so he asks."
+        ),
+        preview=ChangePreview(ask="Use your computer", object=computer.shown or None),
+    )
+
+
+def use_subject_key(machine_id: str) -> str:
+    return f"{_KEY_PREFIX}:use@{machine_id}"
+
+
+def disk_subject_key(tool: str, used: list[str], machine_id: str) -> str:
+    # A machine id holds no ``@``, so the last one always ends the call's part.
+    return f"{_KEY_PREFIX}:{tool}:{','.join(sorted(used))}@{machine_id}"
 
 
 def approval_arguments(spec: dict[str, Any] | None) -> dict[str, str]:
@@ -131,6 +179,53 @@ def tool_spec(catalog: dict[str, Any], tool: str) -> dict[str, Any] | None:
             if isinstance(spec, dict) and spec.get("name") == tool
         ),
         None,
+    )
+
+
+def _clipboard_subject(computer: Computer) -> Subject:
+    return Subject(
+        key=_clipboard_subject_key(computer.machine_id),
+        name=f"clipboard use {computer.placed}",
+        effect=Effect.EXTERNAL,
+        reason=(
+            f"{AUTOPILOT_NAME} can read this computer's clipboard and put text "
+            "on it. Something you copied may be there, so he asks about the "
+            "clipboard apart from computer use."
+        ),
+        preview=ChangePreview(
+            ask="Use your computer's clipboard", object=computer.shown or None
+        ),
+    )
+
+
+def _clipboard_subject_key(machine_id: str) -> str:
+    return f"{_KEY_PREFIX}:clipboard@{machine_id}"
+
+
+def _disk_subject(
+    tool: str,
+    arguments: dict[str, Any],
+    spec: dict[str, Any] | None,
+    used: list[str],
+    computer: Computer,
+) -> Subject:
+    ranked = [argument for (named, argument) in _ASKS if named == tool]
+    ordered = sorted(
+        used, key=lambda a: ranked.index(a) if a in ranked else len(ranked)
+    )
+    lead = ordered[0]
+    ask = _ASKS.get((tool, lead), "Use a file on your computer")
+    why = approval_arguments(spec)[lead]
+    return Subject(
+        key=disk_subject_key(tool, used, computer.machine_id),
+        name=ask,
+        effect=Effect.EXTERNAL,
+        reason=(
+            f"`{tool}` {why}. That reaches past the folders you shared, so "
+            f"{AUTOPILOT_NAME} asks first."
+        ),
+        irreversible=any(argument in _WRITES for argument in used),
+        preview=ChangePreview(ask=ask, object=_shown(tool, arguments, ordered)),
     )
 
 

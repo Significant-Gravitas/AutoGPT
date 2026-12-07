@@ -44,7 +44,6 @@ from claude_agent_sdk import (
 from claude_agent_sdk.types import SystemPromptPreset
 from pydantic import BaseModel
 
-from backend.api.features.local_executor.consent import get_computer_use_consent
 from backend.api.features.local_executor.gating import is_computer_use_enabled
 from backend.copilot.local_executor import build_local_pc_env_context
 from backend.copilot.local_pc_access import LocalPCAccess, OffReason
@@ -5065,48 +5064,33 @@ async def _detach_turn_local_executor_unshielded(
         await shim.kill()
 
 
-async def _local_pc_access(
-    shim: LocalPCShim, session_id: str, user_id: str | None
-) -> LocalPCAccess:
+async def _local_pc_access(shim: LocalPCShim, user_id: str | None) -> LocalPCAccess:
     """The turn's view of its connected computer, read once when the turn
     begins: it decides the tools the turn has (``LocalPCAccess.hidden_tools``
     and ``screen_tools``). Whether a call then runs is checked when the call
-    is made, by the tool."""
+    is made: by the tool, and for computer use by the approval system."""
     return LocalPCAccess(
         name=shim.display_name,
         platform=shim.platform,
         commands="shell" in shim.capability_set,
-        screen_off=await _local_pc_screen_off(shim, session_id, user_id),
+        screen_off=await _local_pc_screen_off(shim, user_id),
     )
 
 
 async def _local_pc_screen_off(
-    shim: LocalPCShim, session_id: str, user_id: str | None
+    shim: LocalPCShim, user_id: str | None
 ) -> OffReason | None:
     """Why this turn begins without computer use, or None when it has it.
 
     The rollout flag comes first: while it is off the feature does not exist
     for the account, whatever the computer offers. Then what the computer
-    offers, then this chat's own approval, which covers the machine, its
-    driver release and the tools it listed.
+    offers. Nothing is kept per chat: whether the user allows a call is asked
+    when the call is made, so a chat's first turn begins with computer use.
     """
     if not user_id or not await is_computer_use_enabled(user_id):
         return "not_rolled_out"
-    guard = shim.capture_connection_guard()
-    scope = guard_scope(guard, shim.capability_set)
-    if scope is None:
+    if guard_scope(shim.capture_connection_guard(), shim.capability_set) is None:
         return "not_offered"
-    consent = await get_computer_use_consent(
-        session_id,
-        user_id,
-        machine_id=scope.machine_id,
-        driver=scope.driver,
-        tools=scope.tools,
-    )
-    if consent == "denied":
-        return "declined"
-    if consent != "approved" or not shim.connection_guard_matches(guard):
-        return "not_approved"
     return None
 
 
@@ -5869,24 +5853,23 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
         # The turn's view of its computer, read once. The computer use
         # tools are registered wherever the feature is rolled out to the
-        # account, whether or not the computer offers it or this chat was
-        # approved: the model finds what a connected computer can do in its
-        # tool list, and a call to one that is off says why and what the user
-        # does (``computer_use_tools._require_computer_use``, which checks
-        # every call as strictly as before). Registering grants nothing.
+        # account, whether or not the computer offers it: the model finds
+        # what a connected computer can do in its tool list, and a call to
+        # one that is off says why and what the user does
+        # (``computer_use_tools._require_computer_use``). Registering grants
+        # nothing: a call runs only on the approval system's word.
         local_pc_access = (
-            await _local_pc_access(e2b_sandbox, session_id, user_id)
+            await _local_pc_access(e2b_sandbox, user_id)
             if isinstance(e2b_sandbox, LocalPCShim)
             else None
         )
         use_local_pc_computer = (
             local_pc_access is not None and local_pc_access.screen_tools
         )
-        # The CLI subprocess's beta header still follows the whole gate, as it
-        # did: the flag, a computer that offers computer use and this chat's
-        # approval, all at the start of the turn. A turn that begins without
-        # one of them gets the OpenRouter-safe default env
-        # (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1), exactly as before.
+        # The CLI subprocess's beta header follows the flag and a computer
+        # that offers computer use, both at the start of the turn. A turn
+        # that begins without one of them gets the OpenRouter-safe default
+        # env (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1).
         computer_use_beta = (
             local_pc_access is not None and local_pc_access.screen_off is None
         )

@@ -254,7 +254,7 @@ class TestAToolTheTurnsPermissionsTook:
         assert "Commands" not in as_a_permission
 
     @pytest.mark.parametrize("name", [ACTS, CATALOG])
-    @pytest.mark.parametrize("screen_off", [None, "not_offered", "declined"])
+    @pytest.mark.parametrize("screen_off", [None, "not_offered"])
     async def test_a_computer_use_tool_is_not_said_to_be_off_on_the_computer(
         self, session, name, screen_off
     ):
@@ -394,7 +394,7 @@ class TestComputerUseByID:
     """A search lists computer use, whose two tools are in the model's own
     list and outside the registry these tools reach."""
 
-    @pytest.mark.parametrize("screen_off", [None, "not_offered", "not_approved"])
+    @pytest.mark.parametrize("screen_off", [None, "not_offered"])
     async def test_it_says_to_call_the_tool_by_name(
         self, session, tool, capability_id, screen_off
     ):

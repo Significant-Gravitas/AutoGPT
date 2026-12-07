@@ -667,10 +667,10 @@ class TestAComputerThatSaidWhyComputerUseIsNotWorking:
             "Settings, under Privacy & Security: they turn AutoGPT on under Screen "
             'Recording, then start AutoGPT again. It is in those lists as "AutoGPT"; '
             "where AutoGPT was installed from a command line instead, it is there as "
-            "`autogpt-shim` or as the terminal that started it. After that this chat "
-            "asks the user to allow computer use, if it has not already, and then it "
-            "works. Tell the user what macOS has not allowed and where they allow "
-            "it, as said here."
+            "`autogpt-shim` or as the terminal that started it. After that the user "
+            "is asked to approve computer use on that computer where they have not "
+            "already, and then it works. Tell the user what macOS has not allowed "
+            "and where they allow it, as said here."
         )
 
     def test_an_older_app_gives_no_reason_and_the_answer_is_as_it_was(self):

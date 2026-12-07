@@ -69,16 +69,19 @@ def _shim(*, capabilities: tuple[str, ...] = ("computer_use",)) -> LocalPCShim:
     return shim
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, shim: LocalPCShim | None) -> None:
+def _install(
+    monkeypatch: pytest.MonkeyPatch, shim: LocalPCShim | None, *, approved: bool = True
+) -> None:
+    """A turn on *shim*. *approved*: the gate let the call through on what it
+    acts on, as it does under the user's rule."""
     monkeypatch.setattr(tools, "get_current_sandbox", lambda: shim)
     monkeypatch.setattr(
         tools,
         "get_execution_context",
         lambda: ("user-1", SimpleNamespace(session_id="session-1")),
     )
-    monkeypatch.setattr(
-        tools, "get_computer_use_consent", AsyncMock(return_value="approved")
-    )
+    monkeypatch.setattr(tools, "approved_for", lambda _key: approved)
+    monkeypatch.setattr(tools.gate, "gate_active", AsyncMock(return_value=True))
 
 
 def _payload(result: dict) -> dict:
@@ -139,26 +142,106 @@ class TestGating:
         shim.computer.call.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_consent_is_checked_against_the_machine_driver_and_tools(
+    @pytest.mark.parametrize(
+        ("call", "key"),
+        [
+            ({"tool": "click"}, "local_pc_computer:use@machine-1"),
+            ({"tool": "clipboard_read"}, "local_pc_computer:clipboard@machine-1"),
+            (
+                {"tool": "get_window_state", "arguments": {"out": "/tmp/a.png"}},
+                "local_pc_computer:get_window_state:out@machine-1",
+            ),
+        ],
+    )
+    async def test_a_call_runs_only_on_the_gates_word_for_what_it_acts_on(
+        self, monkeypatch: pytest.MonkeyPatch, call: dict, key: str
+    ):
+        """The handler asks the gate's seam about the subject this call is on
+        this computer, as its tool list reads now, and runs on a yes."""
+        shim = _shim()
+        shim.computer_use_tools = [*_TOOLS, "clipboard_read"]
+        shim.computer.tools = AsyncMock(
+            return_value={
+                **_CATALOG,
+                "tools": [
+                    {
+                        "name": "get_window_state",
+                        "approval_arguments": {"out": "writes the screenshot"},
+                    }
+                ],
+            }
+        )
+        _install(monkeypatch, shim)
+        asked: list[str] = []
+        answer = [False]
+        monkeypatch.setattr(
+            tools, "approved_for", lambda key: asked.append(key) or answer[0]
+        )
+
+        refused = await tools._h_computer(call)
+
+        assert _payload(refused)["code"] == "APPROVAL_REQUIRED"
+        assert asked == [key]
+        shim.computer.call.assert_not_awaited()
+
+        answer[0] = True
+        assert (await tools._h_computer(call))["isError"] is False
+        shim.computer.call.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_call_the_gate_decided_as_something_else_is_told_to_call_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The gate is on and let a call through, on what the call was when
+        it read the tool list. The list reads differently now, so nothing
+        covers the call: Otto is told what happened, not that nobody can ask."""
+        shim = _shim()
+        _install(monkeypatch, shim, approved=False)
+
+        result = await tools._h_computer({"tool": "click"})
+
+        payload = _payload(result)
+        assert payload["code"] == "APPROVAL_REQUIRED"
+        assert payload["error"] == (
+            "`click` did not run: nothing approved this call as it stands. This "
+            "computer's tool list read differently when the call was checked "
+            "than when it was about to run, so what was approved is not what "
+            "would run. Nothing ran. Make the call again."
+        )
+        shim.computer.call.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_where_nothing_can_ask_a_call_says_so(
         self, monkeypatch: pytest.MonkeyPatch
     ):
         shim = _shim()
-        _install(monkeypatch, shim)
-        consent = AsyncMock(return_value="pending")
-        monkeypatch.setattr(tools, "get_computer_use_consent", consent)
+        shim.display_name = "OFFICE-PC"
+        _install(monkeypatch, shim, approved=False)
+        monkeypatch.setattr(tools.gate, "gate_active", AsyncMock(return_value=False))
 
-        result = await tools._h_computer({"tool": "click", "arguments": {}})
+        result = await tools._h_computer({"tool": "click"})
 
-        assert result["isError"] is True
-        assert _payload(result)["code"] == "COMPUTER_USE_CONSENT_REQUIRED"
-        consent.assert_awaited_once_with(
-            "session-1",
-            "user-1",
-            machine_id="machine-1",
-            driver="cua-driver 0.38.0",
-            tools=_TOOLS,
+        payload = _payload(result)
+        assert payload["code"] == "APPROVAL_REQUIRED"
+        assert payload["error"].startswith(
+            "`local_pc_computer` did not run. Computer use runs only once the "
+            "user has approved it, and this chat cannot ask them"
         )
         shim.computer.call.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_reading_the_tool_list_needs_no_ones_word(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The driver's guidance and schemas, nothing from the user's screen."""
+        shim = _shim()
+        _install(monkeypatch, shim, approved=False)
+        monkeypatch.setattr(tools.gate, "gate_active", AsyncMock(return_value=False))
+
+        result = await tools._h_computer_tools({})
+
+        assert result["isError"] is False
+        assert _payload(result)["driver"]["name"] == "cua-driver"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -169,12 +252,11 @@ class TestGating:
         ],
     )
     @pytest.mark.parametrize(
-        ("rolled_out", "capabilities", "consent", "code", "says"),
+        ("rolled_out", "capabilities", "code", "says"),
         [
             (
                 False,
                 ("computer_use",),
-                "approved",
                 "COMPUTER_USE_DISABLED",
                 "Computer use is not available for this account yet, and there "
                 "is nothing the user can switch on to get it.",
@@ -182,29 +264,13 @@ class TestGating:
             (
                 True,
                 ("files",),
-                "approved",
                 "CAPABILITY_NOT_GRANTED",
                 'Computer use is off on "OFFICE-PC": AutoGPT on that computer is '
                 "not offering it, which means it was turned off there or could "
                 "not start. To turn it on, the user starts AutoGPT on that "
-                "computer again without `--disable-computer-use`. This chat then "
-                "asks the user to allow it, and once the user has, it works.",
-            ),
-            (
-                True,
-                ("computer_use",),
-                "pending",
-                "COMPUTER_USE_CONSENT_REQUIRED",
-                "Computer use is off until the user allows it for this chat: the "
-                "computer offers it, and this chat asks the user, with the request "
-                "showing in the chat itself. Once the user has allowed it, it works.",
-            ),
-            (
-                True,
-                ("computer_use",),
-                "denied",
-                "COMPUTER_USE_CONSENT_REQUIRED",
-                "the user was asked to allow it for this chat and said no",
+                "computer again without `--disable-computer-use`. Once it is on, "
+                "the user is asked to approve computer use on that computer "
+                "where they have not already, and then it works.",
             ),
         ],
     )
@@ -215,7 +281,6 @@ class TestGating:
         name: str,
         rolled_out: bool,
         capabilities: tuple[str, ...],
-        consent: str,
         code: str,
         says: str,
     ):
@@ -229,9 +294,6 @@ class TestGating:
         _install(monkeypatch, shim)
         monkeypatch.setattr(
             tools, "is_computer_use_enabled", AsyncMock(return_value=rolled_out)
-        )
-        monkeypatch.setattr(
-            tools, "get_computer_use_consent", AsyncMock(return_value=consent)
         )
 
         result = await getattr(tools, handler)({"tool": "click"})
@@ -292,9 +354,9 @@ class TestGating:
             f"{switches}, then start AutoGPT again. It is in those lists as "
             '"AutoGPT"; where AutoGPT was installed from a command line instead, it '
             "is there as `autogpt-shim` or as the terminal that started it. After "
-            "that this chat asks the user to allow computer use, if it has not "
-            "already, and then it works. Tell the user what macOS has not allowed "
-            "and where they allow it, as said here."
+            "that the user is asked to approve computer use on that computer "
+            "where they have not already, and then it works. Tell the user what "
+            "macOS has not allowed and where they allow it, as said here."
         )
         shim.computer.call.assert_not_awaited()
         shim.computer.tools.assert_not_awaited()
@@ -318,11 +380,12 @@ class TestGating:
             '`local_pc_computer` did not run. Computer use is off on "Nicks-MacBook-Pro": '
             "AutoGPT on that computer is not offering it, which means it was turned "
             "off there or could not start. To turn it on, the user starts AutoGPT on "
-            "that computer again without `--disable-computer-use`. This chat then "
-            "asks the user to allow it, and once the user has, it works. If that is "
-            "already done and computer use is still off here, it could not start, "
-            "and nothing here says why. Tell the user what is off and how it is "
-            "turned on, as said here, and offer no other way around it."
+            "that computer again without `--disable-computer-use`. Once it is on, "
+            "the user is asked to approve computer use on that computer where they "
+            "have not already, and then it works. If it was turned on already and "
+            "computer use is still off here, it could not start, and nothing here "
+            "says why. Tell the user what is off and how it is turned on, as said "
+            "here, and offer no other way around it."
         )
         assert "macOS" not in payload["error"]
         shim.computer.call.assert_not_awaited()
@@ -374,11 +437,10 @@ class TestGating:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("rolled_out", "capabilities", "consent", "says"),
+        ("rolled_out", "capabilities", "can_ask", "says"),
         [
-            (False, ("files",), "approved", "not available for this account yet"),
-            (True, ("computer_use",), "pending", "off until the user allows it"),
-            (True, ("computer_use",), "denied", "said no"),
+            (False, ("files",), True, "not available for this account yet"),
+            (True, ("computer_use",), False, "this chat cannot ask them"),
         ],
     )
     async def test_a_word_the_computer_gave_explains_nothing_else(
@@ -386,21 +448,19 @@ class TestGating:
         monkeypatch: pytest.MonkeyPatch,
         rolled_out: bool,
         capabilities: tuple[str, ...],
-        consent: str,
+        can_ask: bool,
         says: str,
     ):
         """What macOS has not allowed is why a computer does not offer
         computer use. It is not why an account has no computer use, nor why a
-        chat that the computer offers it to was not allowed it."""
+        chat that the computer offers it to cannot ask for it."""
         shim = _shim(capabilities=capabilities)
         shim.computer_use_problem = "accessibility"
-        _install(monkeypatch, shim)
+        _install(monkeypatch, shim, approved=False)
         monkeypatch.setattr(
             tools, "is_computer_use_enabled", AsyncMock(return_value=rolled_out)
         )
-        monkeypatch.setattr(
-            tools, "get_computer_use_consent", AsyncMock(return_value=consent)
-        )
+        monkeypatch.setattr(tools.gate, "gate_active", AsyncMock(return_value=can_ask))
 
         error = _payload(await tools._h_computer({"tool": "click"}))["error"]
 
@@ -408,31 +468,35 @@ class TestGating:
         assert "macOS" not in error
 
     @pytest.mark.asyncio
-    async def test_reconnect_during_consent_check_blocks_dispatch(
+    async def test_a_call_goes_out_on_the_connection_it_was_checked_on(
         self, monkeypatch: pytest.MonkeyPatch
     ):
+        """The computer reconnects, offering more, while the call's tool list
+        is being read. The call carries the connection it was checked on, and
+        the request to the computer refuses one from another
+        (``local_pc_shim_test``, COMPUTER_USE_CONNECTION_CHANGED)."""
         shim = _shim()
         _install(monkeypatch, shim)
-        consent_started = asyncio.Event()
-        release_consent = asyncio.Event()
+        reading = asyncio.Event()
+        read = asyncio.Event()
 
-        async def delayed_approval(*_args, **_kwargs):
-            consent_started.set()
-            await release_consent.wait()
-            return "approved"
+        async def slow_list(**_kwargs):
+            reading.set()
+            await read.wait()
+            return _CATALOG
 
-        monkeypatch.setattr(tools, "get_computer_use_consent", delayed_approval)
+        shim.computer.tools = slow_list
         task = asyncio.create_task(tools._h_computer({"tool": "click"}))
-        await consent_started.wait()
+        await reading.wait()
         shim._connection_generation += 1
         shim.computer_use_tools = [*_TOOLS, "launch_app"]
-        release_consent.set()
+        read.set()
+        await task
 
-        result = await task
-
-        assert result["isError"] is True
-        assert _payload(result)["code"] == "COMPUTER_USE_CONNECTION_CHANGED"
-        shim.computer.call.assert_not_awaited()
+        sent_on = shim.computer.call.await_args.kwargs["_guard"]
+        assert sent_on.generation == 1
+        assert sent_on.computer_use_tools == _TOOLS
+        assert not shim.connection_guard_matches(sent_on)
 
     @pytest.mark.asyncio
     async def test_a_tool_the_shim_does_not_offer_never_reaches_it(

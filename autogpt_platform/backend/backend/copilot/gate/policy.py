@@ -181,8 +181,9 @@ MCP_FILE_READ_TOOLS = frozenset(
     {"Read", "glob", "grep", "read_file", "read_tool_result"}
 )
 # Registered the same way when a Local PC executor offers computer use: the
-# tool list it reads is a read. ``local_pc_computer`` stays unclassified, so it
-# is a platform edit unless its subject says a call reaches the disk.
+# tool list it reads is a read. ``local_pc_computer`` stays unclassified: its
+# subject decides every call that can run (``sdk/computer_use_approval``), an
+# outward act whether it sees the screen, acts on it or reaches the disk.
 MCP_COMPUTER_READ_TOOLS = frozenset({"local_pc_computer_tools"})
 
 _EFFECTS: dict[str, Effect] = {

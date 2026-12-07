@@ -975,7 +975,8 @@ def held_call_handlers(
     card the fold read just before the call runs (``spent_approval.FoldPass``).
     A call of a tool the turn doesn't offer (computer use turned off since, a
     permission taken away) has no handler here, so it doesn't run. Each
-    handler also re-checks its Local PC executor, capability and consent."""
+    handler also re-checks its Local PC executor and capability, and runs
+    computer use only on the gate's word."""
     return {
         name: _make_truncating_wrapper(handler, name, gate_subject=subject)
         for name, _desc, _schema, handler, subject in _offered_local_pc_tools(
@@ -998,7 +999,7 @@ def _offered_local_pc_tools(
     each with its gate subject: the one list the turn registers and replays
     held calls from, so the two can't disagree."""
     from .computer_use_tools import LOCAL_PC_COMPUTER_SUBJECTS, LOCAL_PC_COMPUTER_TOOLS
-    from .recording_tools import RECORDING_TOOLS
+    from .recording_tools import RECORDING_SUBJECTS, RECORDING_TOOLS
 
     consented = (
         frozenset(local_pc_computer_tool_names)
@@ -1014,7 +1015,7 @@ def _offered_local_pc_tools(
         ]
     if use_recording:
         offered += [
-            (name, desc, schema, handler, None)
+            (name, desc, schema, handler, RECORDING_SUBJECTS.get(name))
             for name, desc, schema, handler in RECORDING_TOOLS
             if name not in hidden
         ]

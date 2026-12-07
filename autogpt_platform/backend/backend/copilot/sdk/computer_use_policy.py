@@ -1,12 +1,12 @@
-"""What a connected Local PC executor offers for computer use, and what
-approving it grants.
+"""What a connected Local PC executor offers for computer use.
 
 The shim relays cua-driver's tools (autogpt-local-executor
 ``docs/CUA_DRIVER.md``). Otto reaches them through two MCP tools:
 ``local_pc_computer_tools`` reads the driver's guidance and the tools'
-schemas, and ``local_pc_computer`` calls one. Consent covers the machine,
-the driver release and the exact tool names its HELLO listed, so a shim
-that comes back offering more asks again.
+schemas, and ``local_pc_computer`` calls one. A connection offers computer
+use when its HELLO names the capability, a driver and at least one tool.
+Whether a call may run is the approval system's to say
+(``computer_use_approval``).
 """
 
 from pydantic import BaseModel, ConfigDict
@@ -23,7 +23,7 @@ LOCAL_PC_COMPUTER_TOOL_NAMES: frozenset[str] = frozenset(
 
 
 class ComputerUseScope(BaseModel):
-    """What approving computer use on one connection covers."""
+    """What one connection offers for computer use."""
 
     model_config = ConfigDict(frozen=True)
 

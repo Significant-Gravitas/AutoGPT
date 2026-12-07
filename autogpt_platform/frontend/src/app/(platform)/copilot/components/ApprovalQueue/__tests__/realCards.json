@@ -1790,5 +1790,140 @@
       "title": "Input",
       "type": "object"
     }
+  },
+  {
+    "story": "Computer Use",
+    "review": {
+      "node_exec_id": "copilot-node-gate-local_pc_computer:fd72338d5186d095",
+      "node_id": "copilot-node-gate-local_pc_computer",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "local_pc_computer",
+        "arguments": {
+          "tool": "get_window_state",
+          "arguments": {
+            "pid": 4821,
+            "window_id": 12
+          }
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "tool",
+            "label": "Tool",
+            "format": null
+          },
+          {
+            "key": "arguments",
+            "label": "Arguments",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-local_pc_computer",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "local_pc_computer",
+          "key": "local_pc_computer:use@machine-1",
+          "name": "computer use on “OFFICE-PC”",
+          "effect": "external",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Otto can see what is on this computer's screen, and click and type in its apps. That reaches past the folder you shared, so he asks first.",
+        "reason_kind": "subject",
+        "decided_by": null,
+        "chat_rules_allowed": ["allow", "judge"],
+        "headline": {
+          "ask": "Use your computer",
+          "object": "OFFICE-PC",
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": {
+          "ask": "Use your computer",
+          "object": "OFFICE-PC",
+          "tables": [],
+          "covers": []
+        }
+      },
+      "instructions": "Use your computer “OFFICE-PC”",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
+  },
+  {
+    "story": "Computer Use Clipboard",
+    "review": {
+      "node_exec_id": "copilot-node-gate-local_pc_computer:e8f0f56e433dc8d9",
+      "node_id": "copilot-node-gate-local_pc_computer",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "local_pc_computer",
+        "arguments": {
+          "tool": "clipboard_read",
+          "arguments": {}
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "tool",
+            "label": "Tool",
+            "format": null
+          },
+          {
+            "key": "arguments",
+            "label": "Arguments",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-local_pc_computer",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "local_pc_computer",
+          "key": "local_pc_computer:clipboard@machine-1",
+          "name": "clipboard use on “OFFICE-PC”",
+          "effect": "external",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Otto can read this computer's clipboard and put text on it. Something you copied may be there, so he asks about the clipboard apart from computer use.",
+        "reason_kind": "subject",
+        "decided_by": null,
+        "chat_rules_allowed": ["allow", "judge"],
+        "headline": {
+          "ask": "Use your computer's clipboard",
+          "object": "OFFICE-PC",
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": {
+          "ask": "Use your computer's clipboard",
+          "object": "OFFICE-PC",
+          "tables": [],
+          "covers": []
+        }
+      },
+      "instructions": "Use your computer's clipboard “OFFICE-PC”",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
   }
 ]

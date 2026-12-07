@@ -200,7 +200,7 @@ def _produced_texts() -> list[str]:
             ("OFFICE-PC", ""),
             ("windows", "darwin", "linux", "wsl2"),
             (True, False),
-            (None, "not_rolled_out", "not_offered", "not_approved", "declined"),
+            (None, "not_rolled_out", "not_offered", "cannot_ask"),
         )
     ]
     texts: list[str] = []
@@ -209,7 +209,7 @@ def _produced_texts() -> list[str]:
         texts += [
             off_refusal(name, "screen", reason, access)
             for name in SCREEN_TOOLS
-            for reason in ("not_rolled_out", "not_offered", "not_approved", "declined")
+            for reason in ("not_rolled_out", "not_offered", "cannot_ask")
         ]
         # With every tool, and without each one a permission can take that a
         # sentence would otherwise name (a file tool by the SDK's name).

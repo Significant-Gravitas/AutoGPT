@@ -27,6 +27,7 @@ from backend.copilot.gate.review import (
 )
 from backend.copilot.gate.subject import block_subject, workflow_subject
 from backend.copilot.gate.workflow import step_card_payload, step_subject
+from backend.copilot.sdk.computer_use_approval import Computer, computer_subject
 from backend.data.graph import GraphModel, NodeModel
 
 FIXTURE = (
@@ -150,11 +151,25 @@ _BLOCKS: list[tuple[str, Any, dict[str, Any]]] = [
 ]
 
 
+# Otto's calls on a user's own computer, as the tool takes them: the driver
+# tool, its arguments, and what that tool's entry in the computer's list says
+# of arguments that reach the disk.
+_COMPUTER_USE: list[tuple[str, dict[str, Any], dict[str, Any] | None]] = [
+    (
+        "Computer Use",
+        {"tool": "get_window_state", "arguments": {"pid": 4821, "window_id": 12}},
+        None,
+    ),
+    ("Computer Use Clipboard", {"tool": "clipboard_read", "arguments": {}}, None),
+]
+
+
 def build_cards() -> list[dict[str, Any]]:
     cards = [_block_card(*entry) for entry in _BLOCKS]
     cards.append(_workflow_card())
     cards.append(_sandbox_command_card())
     cards.append(_workflow_step_card())
+    cards += [_computer_use_card(*entry) for entry in _COMPUTER_USE]
     return json.loads(json.dumps(cards, default=str))
 
 
@@ -257,6 +272,18 @@ def _workflow_step_card() -> dict[str, Any]:
         },
         "schema": send.input_schema.jsonschema(),
     }
+
+
+def _computer_use_card(
+    story: str, call: dict[str, Any], spec: dict[str, Any] | None
+) -> dict[str, Any]:
+    """A call of the connected computer's tool, held as the gate holds it."""
+    office_pc = Computer(machine_id="machine-1", name="OFFICE-PC")
+    subject = computer_subject(call["tool"], call["arguments"], spec, office_pc)
+    row = _row("local_pc_computer", call, subject)
+    # The gate stores the card's own headline as the row's message.
+    row["instructions"] = payload_headline(row["payload"])
+    return {"story": story, "review": row, "schema": None}
 
 
 def _sandbox_command_card() -> dict[str, Any]:

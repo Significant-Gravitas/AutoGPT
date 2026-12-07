@@ -29,7 +29,6 @@ from typing import Any, Callable
 
 from pydantic import BaseModel, Field
 
-from backend.api.features.local_executor.consent import is_computer_use_approved
 from backend.api.features.local_executor.gating import is_computer_use_enabled
 from backend.api.features.local_executor.state import (
     get_recording_state,
@@ -42,6 +41,10 @@ from backend.copilot.context import (
     get_execution_context,
     is_local_pc_executor,
 )
+from backend.copilot.gate.mcp_seam import CallRefused, approved_for
+from backend.copilot.gate.subject import Subject
+from backend.copilot.local_pc_access import LocalPCAccess, off_refusal
+from backend.copilot.sdk.computer_use_approval import Computer, use_subject
 from backend.copilot.sdk.computer_use_policy import guard_scope
 from backend.copilot.tools.local_pc_shim import (
     LocalPCShim,
@@ -63,9 +66,11 @@ logger = logging.getLogger(__name__)
 
 
 # The cua-driver tools a dry run replays through. It calls the shim
-# directly, so the shim must offer them and the session must have approved
-# computer use, as Otto's own computer-use calls require.
+# directly, so the shim must offer them and the approval system must have
+# let the dry run through as computer use, as it must Otto's own
+# computer-use calls.
 _REPLAY_TOOLS = frozenset({"type_text", "click"})
+_DRY_RUN_TOOL = "dry_run_skill"
 
 
 # ---------------------------------------------------------------------------
@@ -356,45 +361,33 @@ def _require_recording() -> tuple[LocalPCShim | None, dict[str, Any] | None]:
     return shim, None
 
 
-async def _require_computer_use_consent(
-    shim: LocalPCShim,
-) -> tuple[ShimConnectionGuard | None, dict[str, Any] | None]:
-    """Revalidate revocable consent before replay drives local input."""
-    user_id, session = get_execution_context()
-    guard = shim.capture_connection_guard()
-    scope = guard_scope(guard, shim.capability_set)
-    if (
-        not user_id
-        or session is None
-        or scope is None
-        or not await is_computer_use_approved(
-            session.session_id,
-            user_id,
-            machine_id=scope.machine_id,
-            driver=scope.driver,
-            tools=scope.tools,
-        )
-    ):
-        return None, _err(
-            "COMPUTER_USE_CONSENT_REQUIRED",
-            "Computer control is not approved for this chat session. Stop and "
-            "ask the user to approve Local PC computer use in the AutoGPT UI.",
-        )
-    if not shim.connection_guard_matches(guard):
-        return None, _err(
-            "COMPUTER_USE_CONNECTION_CHANGED",
-            "The Local PC executor reconnected while computer access was being "
-            "checked. Retry after the current machine and capabilities are reviewed.",
-        )
-    return guard, None
+async def replay_subject(args: dict[str, Any]) -> Subject:
+    """What a dry run acts on, for the gate: it works the mouse and keyboard
+    through the computer's own tools, so it is computer use on that computer
+    and asks under the same rule (``computer_use_approval``). One that cannot
+    replay is refused here, before the gate asks anyone about it."""
+    shim, refusal = _require_recording()
+    if shim is None:
+        assert refusal is not None
+        raise CallRefused(refusal)
+    guard, refusal = await _require_replay_input(shim)
+    if guard is None:
+        assert refusal is not None
+        raise CallRefused(refusal)
+    return use_subject(_computer(shim, guard))
+
+
+def _computer(shim: LocalPCShim, guard: ShimConnectionGuard) -> Computer:
+    return Computer(machine_id=guard.machine_id, name=shim.display_name)
 
 
 async def _require_replay_input(
     shim: LocalPCShim,
 ) -> tuple[ShimConnectionGuard | None, dict[str, Any] | None]:
     """What computer use needs before replay drives the mouse and keyboard:
-    the computer-use flag, the `computer_use` capability, the replayed tools
-    among those the shim offers, and the session's consent."""
+    the computer-use flag, a computer that offers computer use, and the
+    replayed tools among those it offers. Whether the user allows it is the
+    gate's to say (:func:`replay_subject`)."""
     flag_user, _ = get_execution_context()
     if not flag_user or not await is_computer_use_enabled(flag_user):
         return None, _err(
@@ -402,17 +395,14 @@ async def _require_replay_input(
             "Computer control isn't turned on for this account, so a recorded "
             "skill can't be replayed.",
         )
-    if "computer_use" not in shim.capability_set:
+    guard = shim.capture_connection_guard()
+    if guard_scope(guard, shim.capability_set) is None:
         return None, _err(
             "CAPABILITY_NOT_GRANTED",
             "The connected shim did not advertise the `computer_use` capability, "
             "which replaying a skill needs.",
             details={"capabilities": list(shim.capabilities or [])},
         )
-    guard, consent_error = await _require_computer_use_consent(shim)
-    if consent_error:
-        return None, consent_error
-    assert guard is not None
     missing = sorted(_REPLAY_TOOLS - set(guard.computer_use_tools))
     if missing:
         return None, _err(
@@ -600,6 +590,19 @@ async def _h_dry_run_skill(args: dict[str, Any]) -> dict[str, Any]:
     if refusal:
         return refusal
     assert connection_guard is not None
+    # A replay drives the mouse and keyboard: it runs only on the gate's
+    # verdict on computer use on this computer, or the user's approval of
+    # this dry run. Where the gate cannot ask, nothing runs.
+    if not approved_for(use_subject(_computer(shim, connection_guard)).key):
+        return _err(
+            "APPROVAL_REQUIRED",
+            off_refusal(
+                _DRY_RUN_TOOL,
+                "screen",
+                "cannot_ask",
+                LocalPCAccess(name=shim.display_name, platform=shim.platform),
+            ),
+        )
     recording_id = args.get("recording_id")
     if not isinstance(recording_id, str) or not recording_id:
         return _err("INVALID_ARGUMENT", "recording_id is required")
@@ -711,7 +714,7 @@ RECORDING_TOOLS: list[
         _h_generate_skill,
     ),
     (
-        "dry_run_skill",
+        _DRY_RUN_TOOL,
         "Dry-run a generated skill over MULTIPLE data rows via the LocalPC "
         "shim, with per-step read-back asserts, before any unattended run. "
         "Multiple rows are required — a single-row dry-run can't catch a "
@@ -748,3 +751,6 @@ RECORDING_TOOLS: list[
 
 
 RECORDING_TOOL_NAMES: list[str] = [name for name, *_ in RECORDING_TOOLS]
+
+# What a call acts on, for the gate's seam in ``tool_adapter``.
+RECORDING_SUBJECTS = {_DRY_RUN_TOOL: replay_subject}

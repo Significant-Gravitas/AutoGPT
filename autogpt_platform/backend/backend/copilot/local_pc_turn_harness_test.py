@@ -4,8 +4,10 @@ a computer that answers what its hello said, and the model's part played by a
 list of the calls it makes. No tests of its own.
 
 Everything the service does between the user's message and the model runs
-for real. What stands in: the model, the computer at the other end of the
-connection, and the stores a unit test has not got.
+for real, the approval system included where a test hands one in
+(``sdk/computer_use_approvals_harness_test``). What stands in: the model, the
+computer at the other end of the connection, and the stores a unit test has
+not got.
 """
 
 import contextlib
@@ -16,11 +18,18 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from backend.copilot import context
 from backend.copilot.capabilities.ranking import ConnectionState
-from backend.copilot.model import ChatSession, LocalExecutionTargetMetadata
+from backend.copilot.gate import chat_rules, held
+from backend.copilot.model import (
+    AutopilotMode,
+    ChatSession,
+    LocalExecutionTargetMetadata,
+)
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.response_model import StreamError
 from backend.copilot.sdk import retry_scenarios_test as scenarios
 from backend.copilot.sdk.cli_prelaunch_turn_test import _patched_turn
+from backend.copilot.sdk.computer_use_approval import use_subject_key
+from backend.copilot.sdk.computer_use_approvals_harness_test import Approvals
 from backend.copilot.sdk.security_hooks import create_security_hooks
 from backend.copilot.sdk.service import stream_chat_completion_sdk
 from backend.copilot.sdk.tool_adapter import (
@@ -35,8 +44,15 @@ _SVC = "backend.copilot.sdk.service"
 _SCREEN = "backend.copilot.sdk.computer_use_tools"
 FOLDER = r"C:\Users\ada\AutoGPT"
 ASKED = "whats on my screen"
-# In place of a call: the user answers yes to this chat's request.
+USER = "test-user"
+# In place of a call, the user answers the card that waits in the chat:
+# Approve, or the menu's "Approve computer use on “OFFICE-PC” from now on".
 THE_USER_APPROVES = ("the user approves", {})
+THE_USER_APPROVES_FROM_NOW_ON = ("the user approves from now on", {})
+_ANSWERS = (THE_USER_APPROVES, THE_USER_APPROVES_FROM_NOW_ON)
+# The shared turn patches stand in for this lookup, which reads Redis; with
+# an approval system handed in, it reads that instead.
+_ANSWERED_CARDS = held.answered
 Call = tuple[str, dict[str, Any]]
 _CATALOG = {
     "driver": {"name": "cua-driver", "version": "0.38.0"},
@@ -107,6 +123,16 @@ def _answers(shim: LocalPCShim) -> None:
     )
 
 
+async def a_yes_from_before(shim: LocalPCShim) -> Approvals:
+    """The approval system of an account whose user once chose "Approve
+    computer use on “OFFICE-PC” from now on", for Otto in every chat."""
+    with Approvals(USER).in_place() as approvals:
+        await chat_rules.set_scoped_rule(
+            "expert", USER, None, use_subject_key(shim.machine_id), "allow"
+        )
+    return approvals
+
+
 class Turn:
     """What one turn gave the model, and what its calls came back with."""
 
@@ -164,53 +190,65 @@ async def chat(
     calls: list[Call],
     *,
     rolled_out: bool = True,
-    consent: str = "approved",
+    approvals: Approvals | None = None,
+    mode: AutopilotMode | None = None,
+    message: str = ASKED,
     taken: frozenset[str] = frozenset(),
 ) -> Turn:
     """One turn of a chat on *shim* in which the model makes *calls*.
-    *consent* is this chat's approval when the turn begins. *taken* are tools
+    *approvals* is the approval system as the account has it, kept from turn
+    to turn; without one the account has no approval system. *mode* is the
+    chat's, Auto when left out. *message* starts the turn. *taken* are tools
     the turn's permissions take away."""
     turns = scenarios.TestStreamChatCompletionRetryIntegration()
     turn = Turn()
     launches: list[dict] = []
     clients: list[Any] = []
-    answered = [consent]
     cli_env = MagicMock(return_value={})
 
     def client(*_args: Any, **kwargs: Any) -> Any:
         launches.append(kwargs)
         mock = turns._make_client_mock(result_message=turns._make_result_message())
-        clients.append(_calling(mock.__aenter__.return_value, turn, calls, answered))
+        clients.append(_calling(mock.__aenter__.return_value, turn, calls, approvals))
         return mock
 
-    session = _session_on_the_computer(turns)
+    session = _session_on_the_computer(turns, mode, message)
     events = []
     with contextlib.ExitStack() as stack:
         stack.enter_context(_patched_turn(client, session))
         for target, value in {
-            **_the_computer(shim, rolled_out, answered),
+            **_the_computer(shim, rolled_out),
             **_the_turns_own_parts(turn, cli_env),
-            **_stores_a_unit_test_has_not_got(),
+            **_stores_a_unit_test_has_not_got(approvals),
         }.items():
             stack.enter_context(patch(target, value))
+        if approvals is not None:
+            stack.enter_context(approvals.in_place())
+            stack.enter_context(patch.object(held, "answered", _ANSWERED_CARDS))
         with _context_cleared_after():
-            events = [event async for event in _stream(session, taken)]
+            events = [event async for event in _stream(session, message, taken)]
 
     assert not [e for e in events if isinstance(e, StreamError)], events
     assert len(clients) == 1
-    assert len(turn.answers) == len([c for c in calls if c is not THE_USER_APPROVES])
+    assert len(turn.answers) == len([c for c in calls if c not in _ANSWERS])
     turn.read(launches[0]["options"], clients[0].query.call_args.args[0], cli_env)
     return turn
 
 
-def _calling(inner: Any, turn: Turn, calls: list[Call], answered: list[str]) -> Any:
-    """The model: it makes *calls*, in order, before it replies."""
+def _calling(
+    inner: Any, turn: Turn, calls: list[Call], approvals: Approvals | None
+) -> Any:
+    """The model: it makes *calls*, in order, before it replies. The user
+    answers a card between two of them."""
     reply = inner.receive_response
 
     async def receive():
         for step in calls:
-            if step is THE_USER_APPROVES:
-                answered[0] = "approved"
+            if step in _ANSWERS:
+                assert approvals is not None
+                await approvals.answer(
+                    rule="allow" if step is THE_USER_APPROVES_FROM_NOW_ON else None
+                )
                 continue
             turn.answers.append(await turn.call(*step))
         async for message in reply():
@@ -220,13 +258,18 @@ def _calling(inner: Any, turn: Turn, calls: list[Call], answered: list[str]) -> 
     return inner
 
 
-def _session_on_the_computer(turns: Any) -> ChatSession:
+def _session_on_the_computer(
+    turns: Any, mode: AutopilotMode | None, message: str
+) -> ChatSession:
     session = turns._make_session()
     # The route saves the message before the turn runs, so the turn finds it
     # already in the session and doesn't save it again.
-    session.messages[-1].content = ASKED
+    session.messages[-1].content = message
     session.metadata = session.metadata.model_copy(
         update={
+            # A chat on a computer is one a person opened in the web app.
+            "origin": "interactive",
+            "autopilot_mode": mode,
             "execution_target": LocalExecutionTargetMetadata(
                 machine_id="machine-1",
                 directory_ref="directory-1",
@@ -234,26 +277,21 @@ def _session_on_the_computer(turns: Any) -> ChatSession:
                 root_fingerprint="a" * 64,
                 root_grant="grant-1",
                 revision=1,
-            )
+            ),
         }
     )
     return session
 
 
-def _the_computer(
-    shim: LocalPCShim, rolled_out: bool, answered: list[str]
-) -> dict[str, Any]:
-    """The connected computer, the account's rollout flag and this chat's
-    approval, as the turn reads them and as each call reads them again."""
+def _the_computer(shim: LocalPCShim, rolled_out: bool) -> dict[str, Any]:
+    """The connected computer and the account's rollout flag, as the turn
+    reads them and as each call reads them again."""
     flag = AsyncMock(return_value=rolled_out)
-    approval = AsyncMock(side_effect=lambda *_args, **_kwargs: answered[0])
     return {
         f"{_SVC}._setup_local_pc_executor": AsyncMock(return_value=shim),
         f"{_SVC}._detach_turn_local_executor": AsyncMock(),
         f"{_SVC}.is_computer_use_enabled": flag,
-        f"{_SVC}.get_computer_use_consent": approval,
         f"{_SCREEN}.is_computer_use_enabled": flag,
-        f"{_SCREEN}.get_computer_use_consent": approval,
     }
 
 
@@ -272,10 +310,26 @@ def _the_turns_own_parts(turn: Turn, cli_env: MagicMock) -> dict[str, Any]:
     }
 
 
-def _stores_a_unit_test_has_not_got() -> dict[str, Any]:
-    """No approval mode is on, and a search reads nothing of the user's."""
+def _stores_a_unit_test_has_not_got(approvals: Approvals | None) -> dict[str, Any]:
+    """A search reads nothing of the user's. Without *approvals* the account
+    has no approval system; with it the gate runs on its stores, and what a
+    result read from outside is judged by passes through."""
+    gate: dict[str, Any] = (
+        {"backend.copilot.gate.gate_active": AsyncMock(return_value=False)}
+        if approvals is None
+        else {
+            # In place of saving an answered card's result as a row of the chat.
+            f"{_SVC}.persist_pending_as_user_rows": AsyncMock(return_value=True),
+            "backend.copilot.sdk.tool_adapter.release_non_registry_read": AsyncMock(
+                return_value=None
+            ),
+            "backend.copilot.sdk.tool_adapter.screen_non_registry_read": AsyncMock(
+                side_effect=lambda *args, **_kwargs: args[4]
+            ),
+        }
+    )
     return {
-        "backend.copilot.gate.gate_active": AsyncMock(return_value=False),
+        **gate,
         "backend.copilot.tools.find_capability.load_connection_state": AsyncMock(
             return_value=ConnectionState()
         ),
@@ -296,12 +350,12 @@ def _context_cleared_after() -> Iterator[None]:
         context.set_execution_context(None, None)
 
 
-def _stream(session: ChatSession, taken: frozenset[str]) -> Any:
+def _stream(session: ChatSession, message: str, taken: frozenset[str]) -> Any:
     return stream_chat_completion_sdk(
         session_id="test-session-id",
-        message=ASKED,
+        message=message,
         is_user_message=True,
-        user_id="test-user",
+        user_id=USER,
         session=session,
         permissions=CopilotPermissions(tools=sorted(taken)) if taken else None,
     )

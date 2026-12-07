@@ -408,4 +408,6 @@ ownership. A token without the scope is refused with HTTP 403, and the shim
 asks for `autogpt-shim auth` to be run again. Individual executor capabilities
 are decided apart from the scope: by shim configuration (shell and computer
 use are on unless turned off there), HELLO capability advertisement,
-platform feature flags, and the per-session computer-use consent gate.
+platform feature flags, and, for computer use, the platform's approval
+system: a call asks the person on an approval card until a rule they set
+there says otherwise.

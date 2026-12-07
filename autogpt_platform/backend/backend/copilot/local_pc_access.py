@@ -32,9 +32,9 @@ Capability = Literal["commands", "screen"]
 # Why a capability is off, in the order a call checks them:
 # ``not_rolled_out``  the platform's rollout flag is off for the account;
 # ``not_offered``     the computer's hello does not offer it;
-# ``not_approved``    this chat has asked the user and has no answer yet;
-# ``declined``        the user answered no in this chat.
-OffReason = Literal["not_rolled_out", "not_offered", "not_approved", "declined"]
+# ``cannot_ask``      computer use runs on the user's approval, and nothing
+#                     in this chat can ask for one.
+OffReason = Literal["not_rolled_out", "not_offered", "cannot_ask"]
 
 SCREEN_TOOLS = frozenset({LOCAL_PC_COMPUTER_TOOLS_TOOL, LOCAL_PC_COMPUTER_TOOL})
 # A Local PC chat never has these: they start and drive a cloud box, which is
@@ -55,6 +55,11 @@ _SWITCH: dict[Capability, tuple[str, str]] = {
 _TELL = (
     "Tell the user what is off and how it is turned on, as said here, and "
     "offer no other way around it."
+)
+# The same, where there is no switch to send the user to.
+_TELL_CANNOT_ASK = (
+    "Tell the user that computer use needs their approval and that this chat "
+    "cannot ask for it, as said here, and offer no other way around it."
 )
 STAND_IN = (
     "Don't use a cloud tool from this list as a stand-in for the user's computer."
@@ -77,7 +82,7 @@ class LocalPCAccess(BaseModel):
     @property
     def computer(self) -> str:
         """How the computer is named in a sentence."""
-        name = _one_line(self.name)
+        name = one_line(self.name)
         return f'"{name}"' if name else "the user's computer"
 
     @property
@@ -87,8 +92,8 @@ class LocalPCAccess(BaseModel):
     @property
     def screen_tools(self) -> bool:
         """Whether the turn has the computer use tools: wherever the
-        feature is rolled out to the account, whatever the computer offers
-        and whether or not this chat was approved. A call says which."""
+        feature is rolled out to the account, whatever the computer offers.
+        A call to one that is off says why."""
         return self.screen_off != "not_rolled_out"
 
     def screen_tools_with(self, hidden: frozenset[str]) -> frozenset[str]:
@@ -118,16 +123,10 @@ def off_sentence(
             "Computer use is not available for this account yet, and there "
             "is nothing the user can switch on to get it."
         )
-    if reason == "declined":
-        return (
-            "Computer use is off because the user was asked to allow it for "
-            "this chat and said no (closing the request counts as no). This "
-            "chat does not ask again; a new chat on that computer does."
-        )
     return (
-        "Computer use is off until the user allows it for this chat: the "
-        "computer offers it, and this chat asks the user, with the request "
-        "showing in the chat itself. Once the user has allowed it, it works."
+        "Computer use runs only once the user has approved it, and this chat "
+        "cannot ask them: approval requests are not available here. Nothing "
+        "the user can switch on changes that."
     )
 
 
@@ -136,7 +135,8 @@ def off_refusal(
 ) -> str:
     """What a call to *name*, a tool the turn has, is answered with while
     *capability* is off."""
-    return f"`{name}` did not run. {off_sentence(capability, reason, access)} {_TELL}"
+    tell = _TELL_CANNOT_ASK if reason == "cannot_ask" else _TELL
+    return f"`{name}` did not run. {off_sentence(capability, reason, access)} {tell}"
 
 
 def tool_refusal(
@@ -227,7 +227,7 @@ def search_note(
 
 
 def _no_cloud_desktop(access: LocalPCAccess, hidden: frozenset[str]) -> str:
-    name = _one_line(access.name)
+    name = one_line(access.name)
     here = (
         "This chat works on the user's own computer"
         + (f', "{name}",' if name else ",")
@@ -273,9 +273,10 @@ def _not_offered(capability: Capability, access: LocalPCAccess) -> str:
             "Computer use is",
             "it was",
             "it",
-            "This chat then asks the user to allow it, and once the user has, "
-            "it works. If that is already done and computer use is still off "
-            "here, it could not start, and nothing here says why.",
+            "Once it is on, the user is asked to approve computer use on "
+            "that computer where they have not already, and then it works. "
+            "If it was turned on already and computer use is still off here, "
+            "it could not start, and nothing here says why.",
         )
     if access.is_windows:
         switch = (
@@ -295,7 +296,7 @@ def _not_offered(capability: Capability, access: LocalPCAccess) -> str:
     )
 
 
-def _one_line(value: str) -> str:
+def one_line(value: str) -> str:
     """*value* as one line that cannot close a quote, a code span or a tag."""
     cleaned = "".join(
         " " if not ch.isprintable() or ch in '"`<>' else ch for ch in value

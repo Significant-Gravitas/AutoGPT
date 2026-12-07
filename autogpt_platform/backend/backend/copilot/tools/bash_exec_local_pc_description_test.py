@@ -86,9 +86,7 @@ class TestWhoseNameACommandRunsUnder:
 
 class TestTheScreenHasAToolOfItsOwn:
     @pytest.mark.parametrize("platform", ["darwin", "windows", "linux"])
-    @pytest.mark.parametrize(
-        "screen_off", [None, "not_offered", "not_approved", "declined"]
-    )
+    @pytest.mark.parametrize("screen_off", [None, "not_offered"])
     def test_a_turn_that_has_the_tool_is_told_of_it_whatever_is_off(
         self, platform: str, screen_off: OffReason | None
     ):

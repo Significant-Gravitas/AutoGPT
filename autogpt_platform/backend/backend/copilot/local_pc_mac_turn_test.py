@@ -5,9 +5,12 @@ The Mac app had computer use turned on and macOS had not yet allowed it
 Asked what was on the screen, the model ran `screencapture` as a command,
 macOS asked for Screen Recording, and the model told him to allow it "for
 the app that runs me (Terminal or similar)". The app in his list was AutoGPT.
-After macOS had allowed it and he had allowed computer use for the chat, the
-two computer use tools were in the model's list for three turns, and it went
-on with `screencapture`.
+After macOS had allowed it and he had allowed computer use for the chat, in
+the dialog each chat then had, the two computer use tools were in the model's
+list for three turns, and it went on with `screencapture`.
+
+The dialog is gone: a call of the tool asks on the approval system's card
+(SECRT-3966). The last test here is that chat's next turn as it runs now.
 
 Here those turns run for real, up to the model: the turn's own tool list, MCP
 handlers and CLI hook, and a computer that answers what its hello said. What
@@ -22,7 +25,15 @@ import pytest
 
 from backend.copilot.capabilities.registry import reset_registry
 from backend.copilot.config import ChatConfig
-from backend.copilot.local_pc_turn_harness_test import chat, computer
+from backend.copilot.gate import held
+from backend.copilot.local_pc_turn_harness_test import (
+    THE_USER_APPROVES_FROM_NOW_ON,
+    USER,
+    a_yes_from_before,
+    chat,
+    computer,
+)
+from backend.copilot.sdk.computer_use_approvals_harness_test import Approvals
 from backend.copilot.tools.local_pc_shim import LocalPCShim
 
 _SEE_A_WINDOW: tuple[str, dict[str, Any]] = (
@@ -138,7 +149,9 @@ async def test_once_it_is_allowed_the_command_tool_points_at_the_screens_own_too
     `screencapture`. What it is given now, at the tool it reached for."""
     mac = _his_mac(allowed_by_macos=True)
 
-    turn = await chat(mac, [_SCREENCAPTURE, _SEE_A_WINDOW])
+    turn = await chat(
+        mac, [_SCREENCAPTURE, _SEE_A_WINDOW], approvals=await a_yes_from_before(mac)
+    )
     command, window = turn.answers
 
     assert {"bash_exec", "local_pc_computer", "local_pc_computer_tools"} <= turn.tools
@@ -172,3 +185,36 @@ async def test_a_windows_computer_is_told_nothing_of_macos():
     assert "macOS" not in turn.descriptions["bash_exec"]
     assert "Commands run as" not in turn.descriptions["bash_exec"]
     assert _ALSO in turn.descriptions["bash_exec"]
+
+
+async def test_his_chats_first_computer_use_call_asks_on_a_card_and_his_yes_runs_it():
+    """macOS has allowed AutoGPT, and this chat answered the dialog that used
+    to ask. That dialog is not the ask any more: the first call of the
+    screen's own tool waits on the approval system's card, a command goes on
+    working beside it, and after his "from now on" the same turn sees the
+    window."""
+    mac = _his_mac(allowed_by_macos=True)
+    approvals = Approvals(USER)
+
+    turn = await chat(
+        mac,
+        [_SCREENCAPTURE, _SEE_A_WINDOW, THE_USER_APPROVES_FROM_NOW_ON, _SEE_A_WINDOW],
+        approvals=approvals,
+    )
+    command, waiting, window = turn.answers
+
+    assert "Volume in drive C" in command
+    assert "Held for the user's approval" in waiting
+    assert "Inbox - Mail" in window
+    # The call made again ran on the card's approval, which it spent.
+    assert approvals.rows == {}
+    mac.computer.call.assert_awaited_once()
+
+    # His answer wakes the chat. The call it was for has run, once.
+    await chat(mac, [], approvals=approvals, message=held.WAKE_MESSAGE)
+
+    mac.computer.call.assert_awaited_once()
+    # And the next turn asks nothing: the yes was for this Mac from now on.
+    later = await chat(mac, [_SEE_A_WINDOW], approvals=approvals, message="and now?")
+    assert "Inbox - Mail" in later.answers[0]
+    assert approvals.rows == {}
