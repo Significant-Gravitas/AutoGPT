@@ -430,6 +430,7 @@ test("library happy path: user can edit a saved agent from Library and keep chan
 
   const builderTabPage = new BuildPage(builderPage);
   await builderTabPage.waitForNodeOnCanvas();
+  const savedGraph = builderTabPage.getSavedGraphRef();
   await builderTabPage.fillBlockInputByPlaceholder(
     "Enter string value...",
     editedValue,
@@ -444,6 +445,11 @@ test("library happy path: user can edit a saved agent from Library and keep chan
   await expect(saveAgentButton).toBeEnabled({ timeout: 10000 });
   await saveAgentButton.click();
   await expect(saveAgentButton).toBeHidden({ timeout: 15000 });
+  await expect(builderPage).toHaveURL(
+    (url) =>
+      url.searchParams.get("flowID") === savedGraph.graphId &&
+      Number(url.searchParams.get("flowVersion")) > savedGraph.graphVersion,
+  );
 
   await builderPage.reload();
   await builderTabPage.waitForNodeOnCanvas();
