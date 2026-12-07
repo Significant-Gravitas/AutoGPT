@@ -1,7 +1,5 @@
 name: Appliance combined scan comparison
 on:
-  push:
-    branches: [ntindle/secrt-3988-scan-and-fixture-diagnostic-20261207]
   workflow_dispatch:
 permissions:
   contents: read

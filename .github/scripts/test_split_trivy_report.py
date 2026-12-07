@@ -60,7 +60,8 @@ class SplitTrivyReportTests(unittest.TestCase):
         vulnerabilities, secrets = split_report(source)
         self.assertEqual(source, original)
         self.assertEqual(vulnerabilities["Results"][0]["Vulnerabilities"], [critical])
-        self.assertEqual(secrets["Results"], [secret])
+        self.assertEqual(secrets["Results"][-1], secret)
+        self.assertNotIn("Vulnerabilities", secrets["Results"][0])
         with tempfile.TemporaryDirectory() as directory:
             for name, report in (
                 ("trivy-critical.json", vulnerabilities),
@@ -78,6 +79,14 @@ class SplitTrivyReportTests(unittest.TestCase):
         ]
         vulnerabilities, _ = split_report(source)
         self.assertEqual(vulnerabilities["Results"][0]["Vulnerabilities"], [])
+
+    def test_both_reports_retain_the_scanned_package_inventory(self):
+        source = scan_report()
+        packages = [{"Name": "example", "Version": "1.0", "ID": "example@1.0"}]
+        source["Results"][0]["Packages"] = packages
+        for report in split_report(source):
+            self.assertEqual(report["Results"][0]["Packages"], packages)
+            self.assertEqual(report["Metadata"], source["Metadata"])
 
     def test_incomplete_or_unexpected_scan_cannot_become_clean_reports(self):
         malformed = [

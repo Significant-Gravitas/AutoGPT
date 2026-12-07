@@ -33,6 +33,9 @@ def split_report(document: dict) -> tuple[dict, dict]:
                 result.get(key) for key in ("Secrets", "Misconfigurations", "Licenses")
             ):
                 raise ValueError("Unexpected findings in a package result")
+            secret_packages = copy.deepcopy(result)
+            secret_packages.pop("Vulnerabilities", None)
+            secrets["Results"].append(secret_packages)
             if "Vulnerabilities" in result:
                 findings = result["Vulnerabilities"]
                 if not isinstance(findings, list):
