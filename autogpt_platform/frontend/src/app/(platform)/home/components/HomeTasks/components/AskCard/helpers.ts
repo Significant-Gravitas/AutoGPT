@@ -70,10 +70,13 @@ export function opensChat(card: HomeTaskCardView) {
   return actions.length === 1 && actions[0].kind === "open_chat";
 }
 
-/** The parts of a group by name, for where the list is not shown: "Client
- *  1, Client 2, Client 3 and 7 more". */
-export function partsLine(group: HomeTaskApprovalGroup) {
-  const titles = group.parts.map((part) => part.title);
+/** The ticked parts of a group by name, for where the list is not shown:
+ *  "Client 1, Client 2, Client 3 and 7 more". An unticked part is left out,
+ *  since approving will not act on it. */
+export function partsLine(group: HomeTaskApprovalGroup, tickedIds: string[]) {
+  const titles = group.parts
+    .filter((part) => tickedIds.includes(part.id))
+    .map((part) => part.title);
   if (titles.length <= 4) return listNames(titles);
   return `${titles.slice(0, 3).join(", ")} and ${titles.length - 3} more`;
 }

@@ -7,6 +7,8 @@ interface ActionButton {
   id: string;
   label: string;
   isPrimary: boolean;
+  /** Approves the ticked parts of a group. */
+  isApprove: boolean;
   isBusy: boolean;
   disabled: boolean;
   onClick: () => void;
@@ -16,9 +18,11 @@ interface Props {
   buttons: ActionButton[];
   reason: string | null;
   reasonId: string;
-  /** Ids of what the buttons act on, which describe them: the fact naming
-   *  the task, and a group's parts by name. */
+  /** Id of the fact naming the task, which describes every button. */
   namedBy?: string;
+  /** Id of the ticked parts by name, which describes only the approve
+   *  button: declining acts on every part. */
+  partsId?: string;
   /** Why the last answer did not land; the card stays for another try. */
   error?: string | null;
 }
@@ -29,6 +33,7 @@ export function AskActions({
   reason,
   reasonId,
   namedBy,
+  partsId,
   error,
 }: Props) {
   if (!buttons.length && !error) return null;
@@ -44,6 +49,7 @@ export function AskActions({
             loading={button.isBusy}
             aria-describedby={describedBy(
               namedBy,
+              button.isApprove ? partsId : undefined,
               button.disabled && reason ? reasonId : undefined,
             )}
             onClick={button.onClick}

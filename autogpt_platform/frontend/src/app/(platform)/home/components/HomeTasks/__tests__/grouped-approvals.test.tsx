@@ -176,9 +176,60 @@ describe("A group's parts are named in the card, not only in the work pane", () 
     const approve = within(card).getByRole("button", { name: "Create all 10" });
     expect(descriptionOf(approve)).toContain("Set up client folders");
     expect(descriptionOf(approve)).toContain(line);
+    // Declining acts on every part, so it is described by the task alone.
     expect(
       descriptionOf(
         within(card).getByRole("button", { name: "Don't create any" }),
+      ),
+    ).toBe("Set up client folders");
+  });
+
+  test("the parts unticked are left out of the line the approve button reads", async () => {
+    const user = userEvent.setup();
+    renderFolders(10);
+
+    await user.click(
+      screen.getByRole("checkbox", { name: "Include Client 3" }),
+    );
+    await user.click(
+      screen.getByRole("checkbox", { name: "Include Client 7" }),
+    );
+
+    const card = screen.getByRole("article", {
+      name: "OK to create these 10 library folders?",
+    });
+    const line = "Client 1, Client 2, Client 4 and 5 more";
+    expect(within(card).getByText(line)).toBeDefined();
+    const approve = within(card).getByRole("button", {
+      name: "Create 8 of 10",
+    });
+    expect(descriptionOf(approve)).toBe(`Set up client folders ${line}`);
+    expect(
+      descriptionOf(
+        within(card).getByRole("button", { name: "Don't create any" }),
+      ),
+    ).toBe("Set up client folders");
+  });
+
+  test("the sheet's card names only the parts still ticked", async () => {
+    const user = userEvent.setup();
+    renderFolders(10);
+
+    await user.click(
+      screen.getByRole("checkbox", { name: "Include Client 3" }),
+    );
+    await user.click(
+      within(screen.getByRole("region", { name: "Your team" })).getByRole(
+        "button",
+        { name: /^Max, Needs you/ },
+      ),
+    );
+    const sheet = await screen.findByRole("dialog", { name: /Max/ });
+    const line = "Client 1, Client 2, Client 4 and 6 more";
+    expect(within(sheet).getByText(line)).toBeDefined();
+    expect(
+      descriptionOf(
+        within(sheet).getByRole("button", { name: "Create 9 of 10" }),
       ),
     ).toContain(line);
   });

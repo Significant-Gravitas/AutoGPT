@@ -99,7 +99,20 @@ describe("A group's parts by name", () => {
     [5, "Priya Nair, Tom Becker, Aiko Tanaka and 2 more"],
     [10, "Priya Nair, Tom Becker, Aiko Tanaka and 7 more"],
   ])("with %i parts reads %s", (count, line) => {
-    expect(partsLine(groupOf(count))).toBe(line);
+    const group = groupOf(count);
+    const all = group.parts.map((part) => part.id);
+    expect(partsLine(group, all)).toBe(line);
+  });
+
+  test("leaves out the parts the person unticked", () => {
+    const group = groupOf(10);
+    const ticked = group.parts
+      .filter((part) => part.title !== "Tom Becker")
+      .map((part) => part.id);
+    expect(partsLine(group, ticked)).toBe(
+      "Priya Nair, Aiko Tanaka, Marcus Reed and 6 more",
+    );
+    expect(partsLine(group, [])).toBe("");
   });
 });
 

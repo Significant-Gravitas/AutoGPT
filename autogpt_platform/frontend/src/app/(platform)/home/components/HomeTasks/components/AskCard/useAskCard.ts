@@ -86,6 +86,7 @@ export function useAskCard(
       id: buttonId(key),
       label: getActionLabel(card, action, ticked),
       isPrimary: index === 0,
+      isApprove: action.kind === "approve",
       isBusy: busyKey === key,
       disabled: (action.kind === "approve" && noneTicked) || isBusy,
       onClick: () => {

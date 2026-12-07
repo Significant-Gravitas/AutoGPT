@@ -47,6 +47,7 @@ export function AskCard({
   const partsId = `${headingId}-parts`;
   const group =
     card.approvals && card.approvals.parts.length > 1 ? card.approvals : null;
+  const parts = group ? partsLine(group, ticks.tickedIds) : "";
   useFocusOnMount(headingId, autoFocus);
 
   const main = (
@@ -78,10 +79,10 @@ export function AskCard({
       </Text>
       {card.whyNow ? <WhyNowPill>{card.whyNow}</WhyNowPill> : null}
       {card.facts ? <FactTable facts={card.facts} namesId={namesId} /> : null}
-      {group ? (
-        // The parts by name, where the list with its ticks is not: on a
-        // narrow Home and in an Expert's sheet. On a wide Home only screen
-        // readers get it, so the buttons it describes say what they act on.
+      {parts ? (
+        // The ticked parts by name, where the list with its ticks is not: on
+        // a narrow Home and in an Expert's sheet. On a wide Home only screen
+        // readers get it, so the approve button says what it acts on.
         <Text
           id={partsId}
           variant="body-md"
@@ -91,7 +92,7 @@ export function AskCard({
             isHero && "@min-[580px]:sr-only",
           )}
         >
-          {partsLine(group)}
+          {parts}
         </Text>
       ) : null}
       {card.note ? (
@@ -119,10 +120,8 @@ export function AskCard({
         buttons={buttons}
         reason={reason}
         reasonId={reasonId}
-        namedBy={
-          [named, group ? partsId : undefined].filter(Boolean).join(" ") ||
-          undefined
-        }
+        namedBy={named}
+        partsId={parts ? partsId : undefined}
         error={error}
       />
       <QuietLinks
