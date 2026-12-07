@@ -80,7 +80,7 @@ jobs:
   check-api-types:
     if: inputs.e2e_suite != 'journeys'
     name: check API types
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
@@ -108,7 +108,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cache/pypoetry
-          key: poetry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('autogpt_platform/backend/poetry.lock') }}
+          key: poetry-${{ runner.os }}-${{ hashFiles('autogpt_platform/backend/poetry.lock') }}
 
       - name: Set up Backend - Install dependencies
         working-directory: autogpt_platform/backend
@@ -501,18 +501,18 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('autogpt_platform/frontend/pnpm-lock.yaml') }}
+          key: playwright-${{ runner.os }}-${{ hashFiles('autogpt_platform/frontend/pnpm-lock.yaml') }}
           restore-keys: |
-            playwright-${{ runner.os }}-${{ runner.arch }}-
+            playwright-${{ runner.os }}-
 
       - name: Set up tests - Restore Playwright browsers
         if: matrix.suite != 'smoke'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('autogpt_platform/frontend/pnpm-lock.yaml') }}
+          key: playwright-${{ runner.os }}-${{ hashFiles('autogpt_platform/frontend/pnpm-lock.yaml') }}
           restore-keys: |
-            playwright-${{ runner.os }}-${{ runner.arch }}-
+            playwright-${{ runner.os }}-
 
       - name: Set up tests - Install dependencies
         run: pnpm install --frozen-lockfile --prefer-offline
@@ -883,7 +883,7 @@ jobs:
     name: Validate complete smoke shards
     if: ${{ always() && !cancelled() && inputs.e2e_suite != 'journeys' }}
     needs: e2e_test
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     defaults:
       run:

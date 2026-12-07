@@ -292,7 +292,7 @@ jobs:
         uses: $/.github/actions/generate-prisma-client
 
       - name: Run Pyright
-        run: poetry run pyright --pythonversion ${{ matrix.python-version }}
+        run: poetry run pyright --pythonversion ${{ matrix.python-version }} --threads 4
         env:
           # Pyright 1.1.414 sits at Node's default heap limit on this codebase
           # and dies with "heap out of memory" on some runs.
@@ -396,6 +396,7 @@ jobs:
           - python-version: "3.12"
             test-shard: copilot
             partition: 7
+            runner: ubuntu-latest
           - python-version: "3.12"
             test-shard: copilot
             partition: 8
@@ -444,6 +445,7 @@ jobs:
           - python-version: "3.13"
             test-shard: copilot
             partition: 7
+            runner: ubuntu-latest
           - python-version: "3.13"
             test-shard: copilot
             partition: 8
@@ -492,7 +494,7 @@ jobs:
           - util-executor
           - api
           - remainder
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ inputs.test_layout == 'weighted' && 'ubuntu-latest' || matrix.runner || 'ubuntu-24.04-arm' }}
 
     steps:
       - name: Warn before the time limit
@@ -573,22 +575,6 @@ jobs:
             echo "RABBITMQ_VHOST=ci-${MATRIX_TEST_SHARD}"
             echo "REDIS_PORT=17000"
           } >> "$GITHUB_ENV"
-
-      - name: Install sandbox isolation tools
-        id: sandbox-tools
-        background: true
-        working-directory: /tmp
-        run: |
-          if [[ "$TEST_SHARD" != copilot-* ]]; then
-            exit 0
-          fi
-          if ! command -v bwrap >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends bubblewrap
-          fi
-          for tool in bwrap choom prlimit; do
-            command -v "$tool"
-          done
 
       - name: Start isolated stateful services
         id: stateful-services
@@ -862,9 +848,6 @@ jobs:
 
       - name: Generate Prisma Client
         uses: $/.github/actions/generate-prisma-client
-
-      - name: Wait for sandbox isolation tools
-        wait: sandbox-tools
 
       - name: Wait for isolated stateful services
         wait: stateful-services
