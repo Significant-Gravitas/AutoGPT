@@ -36,6 +36,7 @@ def test_corrupt_archive_is_refused(
             check_xlsx_unpacked_size(io.BytesIO(data), source="file_content_parser")
         refusal = refused_member.value
         public_message = str(refusal)
+        assert "zip the folder" not in public_message
     assert isinstance(refusal.__cause__, raised)
 
     library_message = str(refusal.__cause__)
