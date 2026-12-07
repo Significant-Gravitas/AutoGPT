@@ -1,5 +1,5 @@
 import { Fragment, memo } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { useMarkdown, type MarkedStyles } from "react-native-marked";
 
 import {
@@ -48,20 +48,22 @@ const MarkdownBlock = memo(function MarkdownBlock({ text }: Props) {
   );
 });
 
+const MONO = Platform.select({ ios: "Menlo", default: "monospace" });
+
 function buildMarkedStyles(colors: Colors): MarkedStyles {
   return {
     text: { ...type.body, color: colors.text },
     paragraph: { paddingVertical: spacing.xs },
     link: { color: colors.accentText },
     li: { ...type.body, color: colors.text },
-    codespan: { backgroundColor: colors.surface, color: colors.text },
+    codespan: { backgroundColor: colors.surface, color: colors.text, fontFamily: MONO },
     code: {
       backgroundColor: colors.surface,
       borderRadius: radius.sm,
       padding: spacing.md,
       marginVertical: spacing.xs,
     },
-    codeText: { ...type.small, color: colors.text },
+    codeText: { ...type.small, color: colors.text, fontFamily: MONO },
   };
 }
 
