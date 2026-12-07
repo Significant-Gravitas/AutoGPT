@@ -123,7 +123,8 @@ describe("picking the quote above an update", () => {
 
   test("when the start is not loaded yet, it is quoted from the list and the jump pages older messages in", async () => {
     serveChat({ tasks: chatTasks([{ ...TASK, start_text: ASK }]) });
-    const onLoadMore = vi.fn();
+    // Async, as the chat's own loader is.
+    const onLoadMore = vi.fn(async () => {});
     const view = renderChat(NEWER, { hasMoreMessages: true, onLoadMore });
     const quote = await screen.findByRole("button", {
       name: `Jump to where this task started: ${ASK}`,

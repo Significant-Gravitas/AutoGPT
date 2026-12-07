@@ -87,7 +87,9 @@ async function findPointer() {
 describe("a task whose card is above the loaded messages", () => {
   test("a finished task's offer is named at the end, and Go to the task pages its card in", async () => {
     serveChat({ tasks: chatTasks([DONE]) });
-    const onLoadMore = vi.fn();
+    // Async, as the chat's own loader is: the jump must not hand its promise
+    // to React as an effect's clean-up.
+    const onLoadMore = vi.fn(async () => {});
     const view = renderChat(NEWER, { hasMoreMessages: true, onLoadMore });
 
     const pointer = await findPointer();
@@ -111,6 +113,7 @@ describe("a task whose card is above the loaded messages", () => {
     const card = await screen.findByRole("article", { name: TITLE });
     await waitFor(() => expect(document.activeElement).toBe(card));
     expect(onLoadMore).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/Something went wrong/)).toBeNull();
   });
 
   test("a stuck task says so at the end", async () => {

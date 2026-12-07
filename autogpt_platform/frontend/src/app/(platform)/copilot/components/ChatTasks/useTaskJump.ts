@@ -50,7 +50,11 @@ export function useTaskJump(args: Args) {
       canPage: Boolean(onLoadMore),
     });
     if (step.kind === "wait") return;
-    if (step.kind === "page") return onLoadMore?.();
+    if (step.kind === "page") {
+      // The chat's loader is async: its promise is not a clean-up.
+      void onLoadMore?.();
+      return;
+    }
     target.current = null;
     releaseScroll.current?.();
     if (step.rowId && step.rowId !== "trailing") jumpRef.current?.(step.rowId);
