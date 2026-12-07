@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import logging
 import math
+import re
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -26,6 +29,26 @@ logger = logging.getLogger(__name__)
 # Message prefixes for important system messages that should be protected during compression
 MAIN_OBJECTIVE_PREFIX = "[Main Objective Prompt]: "
 _IMAGE_TOKEN_ESTIMATE = 4096
+
+# A PDF's input tokens per page: Anthropic and OpenAI read each page as its
+# text and an image of the page (Anthropic: 1,500-3,000 text tokens a page,
+# plus the image). A page count read from the file's bytes, not by parsing it.
+_PDF_PAGE_TOKEN_ESTIMATE = 3000
+_PDF_PAGE_OBJECT = re.compile(rb"/Type\s*/Page(?![a-zA-Z])")
+
+# A PDF part may carry its page count under this key, set by whoever counted
+# the pages properly (``backend.util.llm.attachments``). Without it, the
+# estimate counts the page objects it can see in the bytes, which misses
+# pages kept in compressed object streams. ``call_provider`` takes the key
+# off before a request leaves (``without_estimate_keys``).
+PDF_PAGES_KEY = "_pdf_pages"
+
+# Content part types that carry a file's bytes (images and PDFs), in the
+# Anthropic, OpenAI Responses and Chat Completions shapes. Compaction keeps
+# these parts whole: cutting the text of the parts would corrupt them.
+_IMAGE_PART_TYPES = frozenset({"image_url", "image", "input_image"})
+_PDF_PART_TYPES = frozenset({"document", "input_file", "file"})
+_FILE_PART_TYPES = _IMAGE_PART_TYPES | _PDF_PART_TYPES
 
 # Characters of a Responses API reasoning item's ``encrypted_content`` per
 # token OpenAI bills when the item is sent back as input. The blob is an
@@ -136,11 +159,77 @@ def _content_tokens(content: Any, enc) -> int:
             tokens += _content_tokens(item.get("content", ""), enc)
         elif item_type in ("text", "input_text", "output_text"):
             tokens += _tok_len(item.get("text") or item.get("content", ""), enc)
-        elif item_type in ("image_url", "image", "input_image"):
+        elif item_type in _IMAGE_PART_TYPES:
             tokens += _IMAGE_TOKEN_ESTIMATE
+        elif item_type in _PDF_PART_TYPES:
+            tokens += _pdf_part_tokens(item)
         elif "content" in item:
             tokens += _tok_len(item.get("content", ""), enc)
     return tokens
+
+
+def without_estimate_keys(messages: list[dict]) -> list[dict]:
+    """*messages* with ``PDF_PAGES_KEY`` taken off their parts, copying only
+    the messages that carry it; *messages* itself is left as it was."""
+    if not any(_has_estimate_key(m) for m in messages):
+        return messages
+    return [
+        (
+            {
+                **m,
+                "content": [
+                    (
+                        {k: v for k, v in part.items() if k != PDF_PAGES_KEY}
+                        if isinstance(part, dict)
+                        else part
+                    )
+                    for part in m["content"]
+                ],
+            }
+            if _has_estimate_key(m)
+            else m
+        )
+        for m in messages
+    ]
+
+
+def _has_estimate_key(message: dict) -> bool:
+    content = message.get("content")
+    return isinstance(content, list) and any(
+        isinstance(part, dict) and PDF_PAGES_KEY in part for part in content
+    )
+
+
+def _pdf_part_tokens(item: dict) -> int:
+    """Estimated input tokens of a PDF content part, from its page count."""
+    pages = item.get(PDF_PAGES_KEY)
+    if isinstance(pages, int) and pages > 0:
+        return pages * _PDF_PAGE_TOKEN_ESTIMATE
+    file = item.get("file")
+    source = item.get("source")
+    data = (
+        item.get("file_data")
+        or (file.get("file_data") if isinstance(file, dict) else None)
+        or (source.get("data") if isinstance(source, dict) else None)
+    )
+    if not isinstance(data, str):
+        return _IMAGE_TOKEN_ESTIMATE
+    _, _, payload = data.rpartition(",")
+    try:
+        raw = base64.b64decode(payload)
+    except (binascii.Error, ValueError):
+        return _IMAGE_TOKEN_ESTIMATE
+    # Pages kept in compressed object streams don't show; count one at least.
+    return max(len(_PDF_PAGE_OBJECT.findall(raw)), 1) * _PDF_PAGE_TOKEN_ESTIMATE
+
+
+def _has_file_parts(msg: dict) -> bool:
+    """Whether the message carries an image or a PDF as a content part."""
+    content = msg.get("content")
+    return isinstance(content, list) and any(
+        isinstance(item, dict) and item.get("type") in _FILE_PART_TYPES
+        for item in content
+    )
 
 
 def _is_reasoning_item(msg: dict) -> bool:
@@ -284,6 +373,29 @@ def estimate_token_count(
     enc = encoding_for_model(token_model)
     raw = sum(_msg_tokens(m, enc) for m in messages)
     return int(raw * _token_estimate_factor(model))
+
+
+def estimate_file_tokens(messages: list[dict], *, model: str = "gpt-4o") -> int:
+    """The part of ``estimate_token_count`` that is images and PDFs, which
+    compaction can't shorten, in tool results too."""
+    raw = sum(_file_tokens(message.get("content")) for message in messages)
+    return int(raw * _token_estimate_factor(model))
+
+
+def _file_tokens(content: Any) -> int:
+    if not isinstance(content, list):
+        return 0
+    tokens = 0
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") in _IMAGE_PART_TYPES:
+            tokens += _IMAGE_TOKEN_ESTIMATE
+        elif item.get("type") in _PDF_PART_TYPES:
+            tokens += _pdf_part_tokens(item)
+        elif item.get("type") == "tool_result":
+            tokens += _file_tokens(item.get("content"))
+    return tokens
 
 
 def estimate_token_count_str(
@@ -813,6 +925,7 @@ async def compress_context(
     floor_cap: int = 128,
     hard_limit_tokens: int | None = None,
     trim_to_fit: bool = False,
+    keep_file_messages: bool = False,
 ) -> CompressResult:
     """
     Unified context compression that combines summarization and truncation strategies.
@@ -852,6 +965,10 @@ async def compress_context(
                     messages down from ``start_cap``, cut the larger one by
                     just what is over the budget, so a single long prompt
                     keeps as much as fits.
+    keep_file_messages  Never delete a message that carries images or PDFs.
+                    The LLM blocks send the question and its files in one
+                    message; on a retry it sits mid-conversation, and
+                    deleting it would send the retry without them.
 
     Returns
     -------
@@ -967,7 +1084,7 @@ async def compress_context(
     # Always run this before truncation to ensure consistent token counting.
     for i, m in enumerate(msgs):
         if not isinstance(m.get("content"), str) and m.get("content") is not None:
-            if _is_tool_message(m):
+            if _is_tool_message(m) or _has_file_parts(m):
                 continue
             if i == 0 or i == len(msgs) - 1:
                 continue
@@ -1009,7 +1126,7 @@ async def compress_context(
                 _truncate_tool_message_content(m, enc, cap)
                 _recount(i)
                 continue
-            if _is_objective_message(m):
+            if _is_objective_message(m) or _has_file_parts(m):
                 continue
             content = m.get("content") or ""
             if _tok_len(content, enc) > cap:
@@ -1028,6 +1145,7 @@ async def compress_context(
                 msg is not None
                 and not _is_tool_message(msg)
                 and not _is_objective_message(msg)
+                and not (keep_file_messages and _has_file_parts(msg))
             ):
                 deletable.append(i)
         if not deletable:
@@ -1069,7 +1187,7 @@ async def compress_context(
     while over_budget() and cap >= floor_cap:
         for idx in (0, -1):
             msg = msgs[idx]
-            if msg is None:
+            if msg is None or _has_file_parts(msg):
                 continue
             if _is_tool_message(msg):
                 _truncate_tool_message_content(msg, enc, cap)

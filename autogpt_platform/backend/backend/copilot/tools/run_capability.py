@@ -463,7 +463,9 @@ async def _run_mcp(
     if (
         tool_name
         and not session.dry_run
-        and needs_review(tool_name, catalog_server=catalog_server)
+        and needs_review(
+            tool_name, catalog_server=catalog_server, server_url=server_url
+        )
         and not await gate_active(user_id, session)
     ):
         review = MCPReviewPayload(
