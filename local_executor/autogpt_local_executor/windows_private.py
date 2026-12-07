@@ -25,12 +25,15 @@ import functools
 import sys
 from ctypes import wintypes
 from pathlib import Path
+from typing import Any
 
 # TOKEN_QUERY, and the account a process runs as among what Windows says
 # of what the process runs with (TokenUser in winnt.h).
 _TOKEN_QUERY, _TOKEN_USER = 0x0008, 1
 # The one revision of a security descriptor written out as text (sddl.h).
 _SDDL_REVISION = 1
+# What Windows answers where the name is taken already (ERROR_ALREADY_EXISTS
+# in winerror.h).
 _ALREADY_THERE = 183
 # In the text Windows reads a folder's protection from: taking nothing
 # from the folder above (P), all rights (FA) for the system (SY), for the
@@ -54,11 +57,10 @@ def protection(account: str) -> str:
     return _FOR.format(account=account)
 
 
-def make(path: Path) -> None:
-    """Make the folder `path` for the account alone. Nothing is done
-    where the folder is there already. OSError where Windows could not
-    make it, and FileExistsError where something else is there by that
-    name."""
+@functools.lru_cache(maxsize=1)
+def _libraries() -> tuple[Any, Any]:
+    """Windows' two libraries this module calls, `advapi32` and `kernel32`,
+    with what each call takes and gives: loaded and described once."""
     if sys.platform != "win32":
         raise OSError("Windows only")
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -69,8 +71,34 @@ def make(path: Path) -> None:
         ctypes.POINTER(ctypes.c_void_p),
         ctypes.c_void_p,
     ]
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
     kernel32.CreateDirectoryW.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p]
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    return advapi32, kernel32
+
+
+def make(path: Path) -> None:
+    """Make the folder `path` for the account alone. Nothing is done
+    where the folder is there already. OSError where Windows could not
+    make it, and FileExistsError where something else is there by that
+    name."""
+    if sys.platform != "win32":
+        raise OSError("Windows only")
+    advapi32, kernel32 = _libraries()
     described = ctypes.c_void_p()
     if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
         protection(_account()), _SDDL_REVISION, ctypes.byref(described), None
@@ -95,24 +123,7 @@ def _account() -> str:
     out (S-1-5-21-…). OSError where Windows gave no answer."""
     if sys.platform != "win32":
         raise OSError("Windows only")
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    advapi32.OpenProcessToken.argtypes = [
-        wintypes.HANDLE,
-        wintypes.DWORD,
-        ctypes.POINTER(wintypes.HANDLE),
-    ]
-    advapi32.GetTokenInformation.argtypes = [
-        wintypes.HANDLE,
-        ctypes.c_int,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-        ctypes.POINTER(wintypes.DWORD),
-    ]
-    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32, kernel32 = _libraries()
     token = wintypes.HANDLE()
     this = kernel32.GetCurrentProcess()
     if not advapi32.OpenProcessToken(this, _TOKEN_QUERY, ctypes.byref(token)):

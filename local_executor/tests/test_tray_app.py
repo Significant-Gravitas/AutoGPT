@@ -5,16 +5,18 @@ account."""
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import itertools
 import json
 import logging
+import logging.handlers
 import os
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -3905,3 +3907,154 @@ def test_the_first_start_is_the_one_after_the_install_and_the_start_is_remembere
     # Where the sign-in for that address is kept, for the app's removal.
     config = load_config(overrides={"platform_url": ARGUMENTS[1]})
     assert hooks.remembered(program.own) == [KeychainTokenStore(config).kept()]
+
+
+# ── What is logged before the program has its log ────────────────────────────
+
+
+def _said_on_the_way_to_the_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have Windows refuse each folder the program's lock needs made for
+    the account by name, as only Windows can: the folder is then made by
+    its mode, and local_state says what that can come to. For the one
+    function alone, whatever OS this is."""
+    from autogpt_local_executor import windows_private
+
+    real = local_state._make_for_the_account
+
+    def refused(_folder: Path) -> None:
+        raise OSError("refused")
+
+    def as_on_windows(folder: Path) -> None:
+        with monkeypatch.context() as only_here:
+            only_here.setattr(local_state, "sys", SimpleNamespace(platform="win32"))
+            only_here.setattr(windows_private, "make", refused)
+            real(folder)
+
+    monkeypatch.setattr(local_state, "_make_for_the_account", as_on_windows)
+
+
+@contextlib.contextmanager
+def _no_other_log() -> Iterator[logging.Logger]:
+    """The root logger as a program finds it at its start: with nothing on
+    it, where the test runner keeps handlers of its own for as long as a
+    test runs (and with one there, the program's log is never set up).
+    What is left on it afterwards is closed and taken off, and the
+    runner's are put back."""
+    root = logging.getLogger()
+    kept, level = root.handlers[:], root.level
+    for handler in kept:
+        root.removeHandler(handler)
+    try:
+        yield root
+    finally:
+        for handler in root.handlers[:]:
+            root.removeHandler(handler)
+            handler.close()
+        for handler in kept:
+            root.addHandler(handler)
+        root.setLevel(level)
+
+
+def test_what_is_logged_on_the_way_to_the_lock_is_in_the_programs_log(
+    program: _Desk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The program has its log only once it holds its lock, and taking the
+    lock is what makes its folders: what that has to say is kept, and
+    written into the log once there is one, before anything else is. A
+    program with no console has nowhere else for it to go. And the log is
+    set up as it was: one file, with everything from INFO up."""
+    _said_on_the_way_to_the_lock(monkeypatch)
+
+    def run(tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
+        program.programs.daemon(1)
+
+    program.shell.run = run  # type: ignore[method-assign]
+    assert not (tmp_path / "own").exists()
+
+    with _no_other_log() as root:
+        assert app.main(ARGUMENTS) == 0
+
+        [log] = root.handlers
+        assert isinstance(log, logging.FileHandler)
+        assert Path(log.baseFilename) == tmp_path / "logs" / "tray.log"
+        assert root.level == logging.INFO
+        logging.getLogger("autogpt_local_executor.tray.app").info("said once the log is there")
+        log.flush()
+        written = (tmp_path / "logs" / "tray.log").read_text(encoding="utf-8").splitlines()
+
+    # The two folders on the way to the lock, outermost first, as they
+    # were logged: the first lines of the log.
+    assert len(written) >= 3
+    assert str(tmp_path / "own") in written[0] and str(program.own) not in written[0]
+    assert str(program.own) in written[1]
+    for line in written[:2]:
+        assert " WARNING autogpt_local_executor.local_state: Windows would not make " in line
+        assert "(refused)" in line and "may not be able to open the folder" in line
+    # Each is there once: not also where it would have gone with no log.
+    assert sum(str(program.own) in line for line in written) == 1
+    assert written[-1].endswith(" INFO autogpt_local_executor.tray.app: said once the log is there")
+
+
+@pytest.mark.parametrize("asked", [[], ["--quit"]], ids=["a second start", "--quit"])
+def test_a_start_that_has_no_log_writes_nothing_into_the_one_that_is_there(
+    program: _Desk,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    asked: list[str],
+) -> None:
+    """The log is the one tray program's that runs. A second start, which
+    finds the lock taken, and `--quit` leave it as it is: what they logged
+    on the way to the lock goes to the error stream, as it did before
+    anything kept it."""
+    real = local_state.take_lock
+
+    def take_lock(path: Path) -> Any:
+        local_state.logger.warning("said on the way to the lock")
+        return real(path)
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "tray.log").write_bytes(b"what the tray program that runs wrote\n")
+    running = None
+    if not asked:
+        running, free = real(program.own / "lock")
+        assert free and running is not None
+    monkeypatch.setattr(local_state, "take_lock", take_lock)
+    try:
+        assert app.main([*ARGUMENTS, *asked]) == 0
+    finally:
+        if running is not None:
+            running.close()
+
+    assert (logs / "tray.log").read_bytes() == b"what the tray program that runs wrote\n"
+    assert "said on the way to the lock" in capsys.readouterr().err
+    assert program.programs.started == []
+    assert not [
+        one
+        for one in logging.getLogger().handlers
+        if isinstance(one, logging.handlers.MemoryHandler)
+    ]
+
+
+def test_a_lock_that_cant_be_taken_still_says_what_was_logged_on_the_way(
+    program: _Desk, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The start fails as it did, with what was logged before it not lost
+    and nothing left holding the log."""
+
+    def take_lock(path: Path) -> Any:
+        local_state.logger.warning("said on the way to the lock")
+        raise PermissionError(13, "Access is denied", str(path.parent))
+
+    monkeypatch.setattr(local_state, "take_lock", take_lock)
+
+    with pytest.raises(PermissionError):
+        app.main(ARGUMENTS)
+
+    assert "said on the way to the lock" in capsys.readouterr().err
+    assert not [
+        one
+        for one in logging.getLogger().handlers
+        if isinstance(one, logging.handlers.MemoryHandler)
+    ]

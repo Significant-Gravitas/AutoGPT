@@ -500,7 +500,13 @@ released and unchanged. What that means for trust:
   which gives it to the account by name, as a new one is given. Both
   names in that line are whoever opened the prompt: in a prompt opened
   with another account's name and password, write the folder's path and
-  the account's name out in their place.
+  the account's name out in their place. Where Windows won't make a
+  folder for the account by name, it is made for its owner alone, and the
+  program says so, and that a later start without an administrator's
+  rights may then not be able to open it: in `tray.log` for the tray
+  program, which keeps what it logs before that log is open and writes it
+  there first, and on the error stream for `autogpt-shim` (`shim.err.log`
+  where the tray program runs it).
 - **What a look sends.** One request to github.com for the feed, whose
   address carries the installed version, the app's ID and a random ID
   that Velopack makes for each install. Nothing else leaves the computer

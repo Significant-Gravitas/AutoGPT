@@ -26,6 +26,18 @@ on_windows = pytest.mark.skipif(sys.platform != "win32", reason="calls into Wind
 # Windows' IDs for its own account for the system, for the administrators'
 # group, and for "the owner, whoever that is".
 SYSTEM, ADMINISTRATORS, OWNER = "S-1-5-18", "S-1-5-32-544", "S-1-3-4"
+# What `_run_as_a_person` asks of Windows, by Windows' own names (winnt.h
+# and winbase.h). To make a lesser one of what a process runs with and
+# start a program with it:
+TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TOKEN_ADJUST_DEFAULT = 0x1, 0x2, 0x8, 0x80
+# The lesser one Windows gives an administrator's ordinary programs, with
+# the administrators' group switched off.
+LUA_TOKEN = 0x4
+# Where a token's level is kept, what marks an ID as a level, and the
+# level of a program a person starts (medium), as an ID.
+TOKEN_INTEGRITY_LEVEL, SE_GROUP_INTEGRITY, MEDIUM_INTEGRITY = 25, 0x20, "S-1-16-8192"
+# A program started with no console window of its own.
+CREATE_NO_WINDOW = 0x08000000
 
 
 def test_a_folder_is_given_to_the_account_by_name_and_not_to_its_owner() -> None:
@@ -51,6 +63,21 @@ def _as_windows(monkeypatch: pytest.MonkeyPatch, make: object) -> None:
     for `sys` in its own module, and for what makes the folder there."""
     monkeypatch.setattr(local_state, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(windows_private, "make", make)
+
+
+def test_each_folder_that_is_not_there_yet_is_made_the_windows_way_outermost_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where the shim's folders are made (`_make_private`): every folder
+    on the way that is missing, the one above before the one inside it,
+    and none of them by `mkdir`'s mode. One that is there is left alone."""
+    made: list[Path] = []
+    _as_windows(monkeypatch, made.append)
+
+    local_state._make_private(tmp_path / "a" / "b" / "c")
+
+    assert made == [tmp_path / "a", tmp_path / "a" / "b", tmp_path / "a" / "b" / "c"]
+    assert not (tmp_path / "a").exists()
 
 
 def test_on_windows_the_shims_folders_are_made_for_the_account_by_name(
@@ -102,13 +129,20 @@ def test_a_file_where_the_folder_would_be_is_said(
 # ── On Windows ───────────────────────────────────────────────────────────────
 
 
-def _powershell(script: str) -> str:
+def _powershell(script: str, looked_at: Path | None = None) -> str:
+    """Run a line of PowerShell. A path it is to look at is handed to it
+    as `$env:LOOKED_AT`, never written into the line: a name with a quote
+    in it would end the line's own."""
+    env = dict(os.environ)
+    if looked_at is not None:
+        env["LOOKED_AT"] = str(looked_at)
     done = subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
         capture_output=True,
         text=True,
         timeout=120,
         check=True,
+        env=env,
     )
     return done.stdout.strip()
 
@@ -119,12 +153,13 @@ def _who_may(path: Path) -> tuple[bool, set[tuple[str, str, bool]]]:
     from the folder above."""
     said = json.loads(
         _powershell(
-            f"$a = Get-Acl -LiteralPath '{path}'; "
+            "$a = Get-Acl -LiteralPath $env:LOOKED_AT; "
             "$who = @($a.Access | ForEach-Object { @{ "
             "id = $_.IdentityReference.Translate("
             "[System.Security.Principal.SecurityIdentifier]).Value; "
             "rights = $_.FileSystemRights.ToString(); inherited = $_.IsInherited } }); "
-            "@{ alone = $a.AreAccessRulesProtected; who = $who } | ConvertTo-Json -Depth 4"
+            "@{ alone = $a.AreAccessRulesProtected; who = $who } | ConvertTo-Json -Depth 4",
+            path,
         )
     )
     return bool(said["alone"]), {
@@ -214,6 +249,7 @@ def _run_as_a_person(command_line: str, cwd: Path, seconds: float = 60) -> int |
     handle = ctypes.c_void_p
     kernel32.GetCurrentProcess.restype = handle
     kernel32.CloseHandle.argtypes = [handle]
+    kernel32.LocalFree.argtypes = [handle]
     kernel32.WaitForSingleObject.argtypes = [handle, ctypes.c_uint]
     kernel32.GetExitCodeProcess.argtypes = [handle, ctypes.c_void_p]
     kernel32.TerminateProcess.argtypes = [handle, ctypes.c_uint]
@@ -274,27 +310,27 @@ def _run_as_a_person(command_line: str, cwd: Path, seconds: float = 60) -> int |
             raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
 
     own, lesser, level = handle(), handle(), handle()
-    # To make a lesser one of what this process runs with and start a
-    # program with it: TOKEN_ASSIGN_PRIMARY, _DUPLICATE, _QUERY and
-    # _ADJUST_DEFAULT.
-    wanted = 0x0001 | 0x0002 | 0x0008 | 0x0080
+    wanted = TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT
     held(advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), wanted, ctypes.byref(own)))
     try:
         held(
             advapi32.CreateRestrictedToken(
-                own, 0x4, 0, None, 0, None, 0, None, ctypes.byref(lesser)
+                own, LUA_TOKEN, 0, None, 0, None, 0, None, ctypes.byref(lesser)
             )
         )
         try:
-            held(advapi32.ConvertStringSidToSidW("S-1-16-8192", ctypes.byref(level)))
-            label = Level(level, 0x20)
+            held(advapi32.ConvertStringSidToSidW(MEDIUM_INTEGRITY, ctypes.byref(level)))
+            label = Level(level, SE_GROUP_INTEGRITY)
             size = ctypes.sizeof(label) + advapi32.GetLengthSid(level)
-            held(advapi32.SetTokenInformation(lesser, 25, ctypes.byref(label), size))
+            held(
+                advapi32.SetTokenInformation(
+                    lesser, TOKEN_INTEGRITY_LEVEL, ctypes.byref(label), size
+                )
+            )
             startup, made = StartupInfo(), ProcessInformation()
             startup.cb = ctypes.sizeof(startup)
             line = ctypes.create_unicode_buffer(command_line)
-            # With no console window of its own (0x08000000), and this
-            # process's environment.
+            # With this process's environment.
             held(
                 advapi32.CreateProcessAsUserW(
                     lesser,
@@ -303,7 +339,7 @@ def _run_as_a_person(command_line: str, cwd: Path, seconds: float = 60) -> int |
                     None,
                     None,
                     False,
-                    0x08000000,
+                    CREATE_NO_WINDOW,
                     None,
                     str(cwd),
                     ctypes.byref(startup),
@@ -311,6 +347,10 @@ def _run_as_a_person(command_line: str, cwd: Path, seconds: float = 60) -> int |
                 )
             )
         finally:
+            # The level's ID is Windows' to make and this function's to
+            # give back.
+            if level:
+                kernel32.LocalFree(level)
             kernel32.CloseHandle(lesser)
     finally:
         kernel32.CloseHandle(own)
