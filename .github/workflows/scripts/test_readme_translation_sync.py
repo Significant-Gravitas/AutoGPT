@@ -4,6 +4,7 @@ checks and keeps its meaning, and never shows a token."""
 from __future__ import annotations
 
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -749,6 +750,21 @@ class Translate(unittest.TestCase):
                 [api.kind(r["body"]) for r in api.requests].count("translate"), 3
             )
 
+    def test_a_connection_dropped_mid_reply_is_tried_again(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Workspace(folder, CHINESE, source=OLD_ENGLISH)
+            api = FakeApi()
+            api.failures["translate"] = [
+                http.client.IncompleteRead(b"<readme>\n"),
+                ConnectionResetError("Connection reset by peer"),
+            ]
+            code, stdout, stderr = self.translate(workspace, api)
+            self.assertEqual(code, 0, stderr)
+            self.assertTrue((workspace.out / ZH.path).exists())
+            self.assertEqual(
+                [api.kind(r["body"]) for r in api.requests].count("translate"), 3
+            )
+
     def test_a_third_failure_gives_up(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             workspace = Workspace(folder, CHINESE, source=OLD_ENGLISH)
@@ -877,7 +893,31 @@ class Workflow(unittest.TestCase):
             self.jobs["translate"]["permissions"],
             {"contents": "read", "id-token": "write"},
         )
-        self.assertEqual(self.jobs["pull-request"]["permissions"], {"contents": "read"})
+        self.assertEqual(
+            self.jobs["pull-request"]["permissions"],
+            {"contents": "read", "pull-requests": "read"},
+        )
+
+    def test_an_open_sync_pr_closes_once_readme_matches_dev_again(self) -> None:
+        # After README.md is reverted, the translation on dev matches it again
+        # (stale is false), so an open sync PR would land a translation of
+        # what README.md no longer says.
+        job = self.jobs["pull-request"]
+        self.assertIn("needs.translate.outputs.stale == 'false'", job["if"])
+        close = next(
+            step
+            for step in job["steps"]
+            if step.get("name") == "Close the sync PR that README.md no longer matches"
+        )
+        self.assertEqual(close["if"], "steps.outdated.outputs.number != ''")
+        self.assertEqual(
+            close["env"]["GH_TOKEN"], "${{ steps.app-token.outputs.token }}"
+        )
+        self.assertIn("gh pr close", close["run"])
+        self.assertIn("--delete-branch", close["run"])
+        find = next(step for step in job["steps"] if step.get("id") == "outdated")
+        self.assertIn("automation/readme-translation-sync", find["run"])
+        self.assertEqual(find["if"], "needs.translate.outputs.changed != 'true'")
 
     def test_actions_are_pinned_and_the_pr_holds_only_translations(self) -> None:
         for job in self.jobs.values():

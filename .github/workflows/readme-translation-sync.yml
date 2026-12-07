@@ -17,7 +17,8 @@ name: Repo - Sync README translations
 # The pull request still needs a `/review` comment from a person (a bot's is
 # ignored); the PR reviewer bot's approval then lets it merge. Nothing here
 # bypasses dev's rules. A README.md change before it merges updates the same
-# pull request.
+# pull request, and if README.md goes back to what the translation on dev
+# already matches, the run closes it.
 #
 # Claude is reached through Anthropic workload identity federation: the
 # translate job's GitHub OIDC token is exchanged for a short-lived Claude API
@@ -53,6 +54,7 @@ jobs:
       contents: read
       id-token: write # exchanged for a short-lived Claude API token
     outputs:
+      stale: ${{ steps.status.outputs.stale }}
       changed: ${{ steps.translate.outputs.changed }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -133,20 +135,27 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Opens or updates the sync PR when the translate job changed a translation.
+  # When every translation already matches README.md, for example after
+  # README.md is reverted, it closes a sync PR that is still open, so a
+  # translation of what README.md no longer says can't merge.
   pull-request:
-    name: Open or update the pull request
+    name: Open, update or close the pull request
     needs: translate
-    if: needs.translate.outputs.changed == 'true'
+    if: needs.translate.outputs.changed == 'true' || needs.translate.outputs.stale == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
+      pull-requests: read # find an open sync PR
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: needs.translate.outputs.changed == 'true'
         with:
           persist-credentials: false
 
       - name: Fetch the translations the translate job made
+        if: needs.translate.outputs.changed == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: readme-translations
@@ -156,12 +165,24 @@ jobs:
       # before the App token exists. Only the translations' own files are
       # copied in.
       - name: Check the translations again and put them in place
+        if: needs.translate.outputs.changed == 'true'
         id: apply
         run: python3 .github/workflows/scripts/readme_translation_sync.py apply --from "$RUNNER_TEMP/readme-translations"
 
+      - name: Find an open sync PR that README.md no longer matches
+        if: needs.translate.outputs.changed != 'true'
+        id: outdated
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          number=$(gh pr list --repo "$GITHUB_REPOSITORY" --base dev \
+            --head automation/readme-translation-sync --state open \
+            --json number --jq '.[0].number // empty')
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
       # Minted after the files are checked, and handed only to the PR steps.
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        if: steps.apply.outputs.changed == 'true'
+        if: steps.apply.outputs.changed == 'true' || steps.outdated.outputs.number != ''
         id: app-token
         with:
           app-id: ${{ vars.BATCH_BOT_APP_ID }}
@@ -215,3 +236,12 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_NUMBER: ${{ steps.pr.outputs.pull-request-number }}
         run: gh pr merge "$PR_NUMBER" --auto --squash --repo "$GITHUB_REPOSITORY"
+
+      - name: Close the sync PR that README.md no longer matches
+        if: steps.outdated.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUMBER: ${{ steps.outdated.outputs.number }}
+        run: |
+          gh pr close "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --delete-branch \
+            --comment "README.md now matches the translation on dev, so this update is no longer needed."

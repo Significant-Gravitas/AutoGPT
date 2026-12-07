@@ -38,6 +38,7 @@ import dataclasses
 import difflib
 import hashlib
 import html
+import http.client
 import json
 import os
 import pathlib
@@ -1016,7 +1017,8 @@ class Claude:
                 raise SyncError(
                     f"Claude API: no answer for {READ_TIMEOUT} seconds."
                 ) from None
-            except OSError as error:  # the connection, not the API
+            # The connection, not the API, including one dropped mid-reply.
+            except (OSError, http.client.HTTPException) as error:
                 if not last:
                     _pause(attempt, None)
                     continue
