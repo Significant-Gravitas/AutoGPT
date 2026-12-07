@@ -5,6 +5,7 @@ import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMac
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
+import { Switch } from "@/components/atoms/Switch/Switch";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import {
@@ -14,6 +15,7 @@ import {
   Home01Icon,
   Alert02Icon,
 } from "@hugeicons/core-free-icons";
+import { useId } from "react";
 import { LocalExecutorSetup } from "../LocalExecutorSetup/LocalExecutorSetup";
 import { useLocalFolderPicker } from "./useLocalFolderPicker";
 
@@ -51,6 +53,7 @@ export function LocalFolderPicker({
   const machine =
     machines.find((item) => item.machine_id === selectedMachineID) ?? null;
   const browser = useLocalFolderPicker({ isOpen, machine, onStale });
+  const showHiddenID = useId();
   const canSelectDirectory =
     !!machine &&
     !!browser.directory?.current &&
@@ -133,6 +136,24 @@ export function LocalFolderPicker({
                 onOpenBreadcrumb={browser.openBreadcrumb}
               />
 
+              {browser.canShowHidden ? (
+                <div className="flex items-center justify-end gap-2">
+                  <Text
+                    as="label"
+                    htmlFor={showHiddenID}
+                    variant="small"
+                    tone="secondary"
+                  >
+                    Show hidden folders
+                  </Text>
+                  <Switch
+                    id={showHiddenID}
+                    checked={browser.showHidden}
+                    onCheckedChange={browser.setShowHidden}
+                  />
+                </div>
+              ) : null}
+
               <div
                 aria-busy={browser.isLoading}
                 className="min-h-0 flex-1 rounded-2xl border border-border-base bg-surface"
@@ -171,19 +192,22 @@ export function LocalFolderPicker({
                       Retry
                     </Button>
                   </div>
-                ) : (browser.directory?.entries.length ?? 0) === 0 ? (
+                ) : browser.folders.length === 0 &&
+                  !browser.directory?.next_cursor ? (
                   <div
                     role="status"
                     className="flex min-h-48 items-center justify-center p-6 text-center text-body text-foreground-tertiary"
                   >
-                    This folder has no subfolders.
+                    {(browser.directory?.entries.length ?? 0) === 0
+                      ? "This folder has no subfolders."
+                      : "This folder has only hidden folders."}
                   </div>
                 ) : (
                   <ul
                     aria-label="Folders"
                     className="max-h-[22rem] overflow-y-auto p-2"
                   >
-                    {browser.directory?.entries.map((entry) => (
+                    {browser.folders.map((entry) => (
                       <li key={entry.directory_ref}>
                         <button
                           type="button"

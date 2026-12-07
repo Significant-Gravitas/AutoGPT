@@ -26359,6 +26359,11 @@
             "maxLength": 32767,
             "minLength": 1,
             "title": "Path"
+          },
+          "hidden": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Hidden",
+            "description": "Whether the computer's file manager hides the folder. Null from a computer whose app doesn't say yet."
           }
         },
         "type": "object",
@@ -26431,7 +26436,15 @@
             "title": "Truncated",
             "default": false
           },
-          "expires_at": { "type": "number", "title": "Expires At" }
+          "expires_at": { "type": "number", "title": "Expires At" },
+          "home_ref": {
+            "anyOf": [
+              { "type": "string", "maxLength": 256, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Home Ref",
+            "description": "Among the roots, the entry that is the person's home folder. Null in a folder's listing, or where the computer names none."
+          }
         },
         "type": "object",
         "required": ["connection_id", "browse_id", "entries", "expires_at"],
