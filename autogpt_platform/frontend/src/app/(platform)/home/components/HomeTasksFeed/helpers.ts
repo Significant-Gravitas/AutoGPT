@@ -24,6 +24,15 @@ import {
 import { finishedThisWeek, nextRunText, toDate } from "./timeHelpers";
 import type { FeedCard } from "./useStickyCards";
 
+/** How often Home reads the feed: every minute, and every 15 seconds while
+ *  someone works, so a finished result shows soon after it lands. */
+export const REFRESH_MS = 60_000;
+export const WORKING_REFRESH_MS = 15_000;
+
+export function feedRefreshMs(feed: HomeFeed | null | undefined) {
+  return (feed?.summary?.working ?? 0) > 0 ? WORKING_REFRESH_MS : REFRESH_MS;
+}
+
 interface ViewOptions {
   /** When the feed was read: every "since" and "next" is said against it. */
   now: Date;

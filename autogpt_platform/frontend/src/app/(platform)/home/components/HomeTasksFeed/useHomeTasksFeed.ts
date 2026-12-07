@@ -7,11 +7,10 @@ import {
 import { okData } from "@/app/api/helpers";
 import type { useSuggestedTasks } from "@/app/(platform)/copilot/components/SuggestedTasks/useSuggestedTasks";
 import { useTrackFunnelViewOnce } from "@/services/experts/use-track-funnel-view-once";
-import { cardsById, toHomeTasksView } from "./helpers";
+import { cardsById, feedRefreshMs, toHomeTasksView } from "./helpers";
 import { useFeedCallbacks } from "./useFeedCallbacks";
 import { useStickyCards } from "./useStickyCards";
 
-const REFRESH_MS = 60_000;
 const REFRESH_AFTER_MS = 400;
 
 interface Args {
@@ -23,8 +22,9 @@ interface Args {
   isViewCounted?: boolean;
 }
 
-/** Home's tasks: the feed read every minute and on focus, kept steady under
- *  the person (nothing leaves without an answer), as the cards' view. */
+/** Home's tasks: the feed read every minute (sooner while someone works) and
+ *  on focus, kept steady under the person (nothing leaves without an answer),
+ *  as the cards' view. */
 export function useHomeTasksFeed({
   suggestions,
   canStartIdeas,
@@ -35,7 +35,7 @@ export function useHomeTasksFeed({
     query: {
       select: (response) => okData(response) ?? null,
       staleTime: 0,
-      refetchInterval: REFRESH_MS,
+      refetchInterval: (query) => feedRefreshMs(okData(query.state.data)),
       refetchOnWindowFocus: true,
     },
   });
