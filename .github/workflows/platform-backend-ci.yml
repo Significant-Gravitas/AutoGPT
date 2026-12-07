@@ -961,9 +961,7 @@ jobs:
       RUN_ENV: local
       PORT: 8080
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      # The job's own broker login and FalkorDB password. Service containers
-      # start before any step can generate a value, so both are derived from
-      # the run instead, with the same expression the services above use.
+      # The tests and background services share these run-scoped credentials.
       RABBITMQ_DEFAULT_USER: "rabbitmq_user_default"
       RABBITMQ_DEFAULT_PASS: "ci-${{ github.run_id }}-${{ github.run_attempt }}"
       GRAPHITI_FALKORDB_PASSWORD: "ci-${{ github.run_id }}-${{ github.run_attempt }}"
