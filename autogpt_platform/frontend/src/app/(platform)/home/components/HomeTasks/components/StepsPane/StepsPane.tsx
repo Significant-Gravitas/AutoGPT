@@ -1,7 +1,8 @@
 import {
   AlertCircleIcon,
-  CheckmarkCircle02Icon,
-  Loading03Icon,
+  CircleIcon,
+  Clock01Icon,
+  Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -17,21 +18,25 @@ interface Props {
   note?: string;
   /** A plan not started yet: every step reads at full strength. */
   plan?: boolean;
+  /** The card waits on the person: the step in progress is held by them. */
+  waiting?: boolean;
 }
 
-const STEP_LOOK: Record<
-  HomeTaskStepState,
-  { icon: IconSvgElement; iconTone: Tone; tone: Tone; label: string }
-> = {
-  done: {
-    icon: CheckmarkCircle02Icon,
-    iconTone: "success",
-    tone: "body",
-    label: "Done",
-  },
+interface StepLook {
+  icon: IconSvgElement;
+  iconTone: Tone;
+  tone: Tone;
+  label: string;
+}
+
+// The chat's step marks and words (StepRow), held still: Home never shows a
+// turn running. The name stays readable on a to-do (WCAG 1.4.3: `muted`
+// measures 3.6:1 on the pane, `secondary` passes).
+const STEP_LOOK: Record<HomeTaskStepState, StepLook> = {
+  done: { icon: Tick02Icon, iconTone: "success", tone: "body", label: "Done" },
   doing: {
-    icon: Loading03Icon,
-    iconTone: "info",
+    icon: CircleIcon,
+    iconTone: "brand",
     tone: "primary",
     label: "In progress",
   },
@@ -39,20 +44,31 @@ const STEP_LOOK: Record<
     icon: AlertCircleIcon,
     iconTone: "error",
     tone: "primary",
-    label: "Stopped here",
+    label: "Failed",
   },
-  // The faint mark says "not yet"; the name stays readable (WCAG 1.4.3:
-  // `muted` measures 3.6:1 on the pane, `secondary` passes).
   todo: {
-    icon: CheckmarkCircle02Icon,
-    iconTone: "disabled",
+    icon: CircleIcon,
+    iconTone: "subtle",
     tone: "secondary",
-    label: "Not started",
+    label: "To do",
   },
 };
 
+const WAITING_LOOK: StepLook = {
+  icon: Clock01Icon,
+  iconTone: "warning",
+  tone: "primary",
+  label: "Waiting on you",
+};
+
 /** The Expert's own to-do list, with the step that stopped marked. */
-export function StepsPane({ title, steps, note, plan = false }: Props) {
+export function StepsPane({
+  title,
+  steps,
+  note,
+  plan = false,
+  waiting = false,
+}: Props) {
   const view = getStepWindow(steps);
   return (
     <div className="flex flex-col">
@@ -67,7 +83,12 @@ export function StepsPane({ title, steps, note, plan = false }: Props) {
             <StepCount>{`${view.doneBefore} earlier steps done`}</StepCount>
           ) : null}
           {view.steps.map((step, index) => (
-            <StepRow key={`${index}-${step.name}`} step={step} plan={plan} />
+            <StepRow
+              key={`${index}-${step.name}`}
+              step={step}
+              plan={plan}
+              waiting={waiting}
+            />
           ))}
           {view.after > 0 ? (
             <StepCount>{`${view.after} more steps after these`}</StepCount>
@@ -79,15 +100,24 @@ export function StepsPane({ title, steps, note, plan = false }: Props) {
   );
 }
 
-function StepRow({ step, plan }: { step: HomeTaskStep; plan: boolean }) {
-  const look = STEP_LOOK[step.state];
+function StepRow({
+  step,
+  plan,
+  waiting,
+}: {
+  step: HomeTaskStep;
+  plan: boolean;
+  waiting: boolean;
+}) {
+  const look =
+    waiting && step.state === "doing" ? WAITING_LOOK : STEP_LOOK[step.state];
   return (
     <li className="flex gap-2.5">
       <Icon
         icon={look.icon}
-        size={16}
+        size={14}
         tone={look.iconTone}
-        className="mt-0.5 shrink-0"
+        className="mt-[5px] shrink-0"
         aria-hidden
       />
       <Text

@@ -23,6 +23,8 @@ export function AskWork({ card, ticks }: Props) {
         title={card.work.title}
         steps={card.work.steps}
         note={card.work.note}
+        // A stuck task shows where it failed; a result's task has finished.
+        waiting={card.kind !== "stuck" && card.kind !== "result"}
       />
     );
   }
