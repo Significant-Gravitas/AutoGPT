@@ -145,6 +145,24 @@ def content_text(result: dict[str, Any]) -> str:
     )
 
 
+def to_maps_passages(result: dict[str, Any]) -> list[MapsPlatformDocPassage]:
+    """The passages in a retrieval result. A null or non-list ``contexts``
+    has none, and entries that aren't objects are skipped."""
+    contexts = result.get("contexts")
+    if not isinstance(contexts, list):
+        return []
+    return [to_maps_passage(item) for item in contexts if isinstance(item, dict)]
+
+
+def instruction_text(result: dict[str, Any]) -> str:
+    """The instruction sections joined into one text, skipping any that are
+    empty or not text; a null or non-list ``systemInstructions`` gives ""."""
+    sections = result.get("systemInstructions")
+    if not isinstance(sections, list):
+        return ""
+    return "\n\n".join(s for s in sections if isinstance(s, str) and s)
+
+
 def to_maps_passage(context: dict[str, Any]) -> MapsPlatformDocPassage:
     """Map a retrieved ``Context`` to a passage.
 

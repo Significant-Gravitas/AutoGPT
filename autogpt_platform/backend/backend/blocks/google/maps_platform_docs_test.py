@@ -312,3 +312,41 @@ async def test_instructions_join_the_sections_and_ask_for_the_right_resource(
         "name": "retrieve-instructions",
         "arguments": {"name": "instructions"},
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "contexts, texts",
+    [(None, []), ("not a list", []), ([None, "x", {"text": "A"}], ["A"])],
+)
+async def test_search_reads_null_or_malformed_contexts_as_no_passages(
+    contexts: object, texts: list[str]
+):
+    block = SearchGoogleMapsPlatformDocsBlock()
+
+    async def retrieve(arguments: dict) -> dict:
+        return {"contexts": contexts}
+
+    block._retrieve = retrieve
+    outputs = await _outputs(block, SearchGoogleMapsPlatformDocsBlock.Input(query="q"))
+    assert [p.text for p in outputs["results"][0]] == texts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sections, expected",
+    [(None, ""), ("One", ""), (["One", 2, None, "", "Two"], "One\n\nTwo")],
+)
+async def test_instructions_skip_null_and_non_text_sections(
+    sections: object, expected: str
+):
+    block = GetGoogleMapsPlatformCodingInstructionsBlock()
+
+    async def retrieve_instructions() -> dict:
+        return {"systemInstructions": sections}
+
+    block._retrieve_instructions = retrieve_instructions
+    outputs = await _outputs(
+        block, GetGoogleMapsPlatformCodingInstructionsBlock.Input()
+    )
+    assert outputs["instructions"] == [expected]

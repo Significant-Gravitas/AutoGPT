@@ -12,7 +12,9 @@ from ._maps_code_assist_api import (
     CLIENT_SOURCE,
     MapsPlatformDocPassage,
     call_maps_code_assist,
+    instruction_text,
     to_maps_passage,
+    to_maps_passages,
 )
 
 _TEST_CONTEXT = {
@@ -82,7 +84,7 @@ class SearchGoogleMapsPlatformDocsBlock(Block):
         if product_filter := input_data.product_filter.strip():
             arguments["filter"] = product_filter
         result = await self._retrieve(arguments)
-        passages = [to_maps_passage(context) for context in result.get("contexts", [])]
+        passages = to_maps_passages(result)
         yield "results", passages
         for passage in passages:
             yield "result", passage
@@ -134,8 +136,7 @@ class GetGoogleMapsPlatformCodingInstructionsBlock(Block):
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
         result = await self._retrieve_instructions()
-        sections = result.get("systemInstructions") or []
-        yield "instructions", "\n\n".join(section for section in sections if section)
+        yield "instructions", instruction_text(result)
 
     @staticmethod
     async def _retrieve_instructions() -> dict:
