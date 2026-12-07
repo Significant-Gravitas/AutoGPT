@@ -873,6 +873,12 @@ class TestSDKDisallowedTools:
     def test_schedule_wakeup_tool_is_disallowed(self):
         assert "ScheduleWakeup" in SDK_DISALLOWED_TOOLS
 
+    def test_monitor_tool_is_disallowed(self):
+        """Monitor runs shell commands in the background. The CLI offers it
+        only beside Bash, so the offered-tools check never sees it."""
+        assert "Monitor" in get_sdk_disallowed_tools()
+        assert "Monitor" in BLOCKED_TOOLS
+
     def test_workflow_tool_is_disallowed(self):
         assert "Workflow" in get_sdk_disallowed_tools()
 

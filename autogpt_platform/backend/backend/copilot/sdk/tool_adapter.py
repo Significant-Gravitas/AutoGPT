@@ -1298,6 +1298,10 @@ _SDK_BUILTIN_TOOLS = [*_SDK_BUILTIN_FILE_TOOLS, *_SDK_BUILTIN_ALWAYS]
 # EnterWorktree/ExitWorktree/ReportFindings: Claude Code dev-loop tools.
 # TaskStop: unused here, and permissions cannot name it, so filtered sessions
 #   would drop it anyway.
+# Monitor: runs a shell command or watches a WebSocket in the background, the
+#   way Bash runs one in the foreground. The CLI offers it only beside Bash,
+#   so cli_builtin_tools_test.py never sees it; it is named here so that
+#   staying off does not depend on that.
 # A built-in in neither this list nor _SDK_BUILTIN_* is denied by
 # security_hooks and fails cli_builtin_tools_test.py.
 SDK_DISALLOWED_TOOLS = [
@@ -1322,6 +1326,7 @@ SDK_DISALLOWED_TOOLS = [
     "ExitWorktree",
     "ReportFindings",
     "TaskStop",
+    "Monitor",
 ]
 
 # Tools that are blocked entirely in security hooks (defence-in-depth).

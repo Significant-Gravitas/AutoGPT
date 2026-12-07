@@ -51,11 +51,9 @@ ANTHROPIC_PRICES: dict[str, Price] = {
     ),
 }
 
-# The bundled CLI's own copy, which the platform charges where no provider
-# reports a cost. CLI 2.1.337 prices Sonnet 5.5 at Anthropic's list prices;
-# 2.1.284 charged cache reads at $0.20 per million, twice Anthropic's rate.
-# A bundled CLI that prices these calls differently fails every row charged
-# from this copy.
+# The bundled CLI's own copy (CLI 2.1.337), which the platform charges where
+# no provider reports a cost. A bundled CLI that prices these calls
+# differently fails every row charged from this copy.
 CLI_ESTIMATE_PRICES: dict[str, Price] = {
     SONNET: Price(
         input=2.0, output=10.0, cache_read=0.1, cache_write_5m=2.5, cache_write_1h=4.0
