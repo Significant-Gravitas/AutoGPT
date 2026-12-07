@@ -70,6 +70,20 @@ jobs:
             const candidates = [...prByAuthor.values()]
               .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
 
+            // author_association can show a team member whose org membership is private as
+            // CONTRIBUTOR, so check their permission on the repository too.
+            const hasWriteAccess = async (login) => {
+              try {
+                const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+                  owner, repo, username: login,
+                });
+                return ['admin', 'write'].includes(data.permission);
+              } catch (error) {
+                if (error.status === 404) return false;
+                throw error;
+              }
+            };
+
             let invited = 0;
             let labelReady = false;
             for (const pr of candidates) {
@@ -78,6 +92,7 @@ jobs:
                 break;
               }
               const login = pr.user.login;
+              if (pr.labels.some((existing) => existing.name === label)) continue;
               const { data: invitedBefore } = await github.rest.issues.listForRepo({
                 owner, repo, creator: login, labels: label, state: 'all', per_page: 1,
               });
@@ -85,6 +100,7 @@ jobs:
                 core.info(`${login} was already invited on #${invitedBefore[0].number}`);
                 continue;
               }
+              if (await hasWriteAccess(login)) continue;
               invited++;
               if (dryRun) {
                 core.info(`Dry run: would invite ${login} on #${pr.number}`);
@@ -102,7 +118,7 @@ jobs:
               ].join('\n');
 
               // Label before commenting: if the comment fails, the run goes red and the author is
-              // never invited twice. To retry, remove the label while the PR is under 24 hours old.
+              // never invited twice. To retry, remove the label while the PR is inside LOOKBACK_HOURS.
               if (!labelReady) {
                 await github.rest.issues.createLabel({
                   owner, repo, name: label, color: '5865F2',
