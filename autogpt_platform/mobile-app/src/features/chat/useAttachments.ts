@@ -1,5 +1,5 @@
 import * as Crypto from "expo-crypto";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { ApiError } from "@/lib/api/client";
 import { uploadSessionFile } from "@/lib/api/workspace";
@@ -30,6 +30,8 @@ type Item = Attachment & PickedFile;
 export function useAttachments(sessionID: string | null) {
   const [items, setItems] = useState<Item[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  // Ids still in the list; a removed or cleared item must not upload.
+  const active = useRef(new Set<string>());
 
   function update(id: string, patch: Partial<Item>) {
     // A removed or sent item is gone from the list, so a late result is dropped.
@@ -41,7 +43,7 @@ export function useAttachments(sessionID: string | null) {
   // The chip reads "uploading" while a photo shrinks too, so nothing sends early.
   async function upload(item: Item) {
     const file = await prepare(item);
-    if (file) await send(item.id, file);
+    if (file && active.current.has(item.id)) await send(item.id, file);
   }
 
   /** The file to send: a photo once shrunk, or null when it can't go. */
@@ -90,7 +92,9 @@ export function useAttachments(sessionID: string | null) {
     try {
       picked = await pickFrom(source, room);
     } catch (error) {
-      setNotice(error instanceof CameraBlockedError ? CAMERA_BLOCKED_MESSAGE : null);
+      setNotice(
+        error instanceof CameraBlockedError ? CAMERA_BLOCKED_MESSAGE : null,
+      );
       return;
     }
     const { accepted, notice: limitNotice } = admitPicks(items.length, picked);
@@ -100,11 +104,13 @@ export function useAttachments(sessionID: string | null) {
       id: Crypto.randomUUID(),
       status: "uploading",
     }));
+    for (const item of fresh) active.current.add(item.id);
     setItems((prev) => [...prev, ...fresh]);
     // Photos shrink in turn, so the phone decodes one at a time; uploads overlap.
     for (const item of fresh) {
+      if (!active.current.has(item.id)) continue;
       const file = await prepare(item);
-      if (file) void send(item.id, file);
+      if (file && active.current.has(item.id)) void send(item.id, file);
     }
   }
 
@@ -115,11 +121,13 @@ export function useAttachments(sessionID: string | null) {
 
   function remove(id: string) {
     setNotice(null);
+    active.current.delete(id);
     setItems((prev) => prev.filter((item) => item.id !== id));
   }
 
   function clear() {
     setNotice(null);
+    active.current.clear();
     setItems([]);
   }
 
