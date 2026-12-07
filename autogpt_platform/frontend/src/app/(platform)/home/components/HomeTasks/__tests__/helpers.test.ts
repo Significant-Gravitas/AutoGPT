@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { partsLine } from "../components/AskCard/helpers";
 import { approveLabel } from "../components/GroupedApprovals/helpers";
 import { getStepWindow } from "../components/StepsPane/helpers";
 import {
@@ -83,6 +84,22 @@ describe("The approve label", () => {
   test("takes the verb from the group", () => {
     const group = { ...tenEmails.approvals!, verb: "Publish" };
     expect(approveLabel(group, 3)).toBe("Publish 3 of 10");
+  });
+});
+
+describe("A group's parts by name", () => {
+  const groupOf = (count: number) => ({
+    ...tenEmails.approvals!,
+    parts: tenEmails.approvals!.parts.slice(0, count),
+  });
+
+  test.each([
+    [2, "Priya Nair and Tom Becker"],
+    [4, "Priya Nair, Tom Becker, Aiko Tanaka and Marcus Reed"],
+    [5, "Priya Nair, Tom Becker, Aiko Tanaka and 2 more"],
+    [10, "Priya Nair, Tom Becker, Aiko Tanaka and 7 more"],
+  ])("with %i parts reads %s", (count, line) => {
+    expect(partsLine(groupOf(count))).toBe(line);
   });
 });
 

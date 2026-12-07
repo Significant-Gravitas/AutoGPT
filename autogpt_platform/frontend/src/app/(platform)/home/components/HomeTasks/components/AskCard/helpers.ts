@@ -1,4 +1,9 @@
-import type { HomeTaskAction, HomeTaskCardView } from "../../types";
+import { listNames } from "../../helpers";
+import type {
+  HomeTaskAction,
+  HomeTaskApprovalGroup,
+  HomeTaskCardView,
+} from "../../types";
 import {
   approveConfirmation,
   approveLabel,
@@ -63,4 +68,12 @@ export function hasWorkPane(card: HomeTaskCardView) {
 export function opensChat(card: HomeTaskCardView) {
   const actions = getCardActions(card);
   return actions.length === 1 && actions[0].kind === "open_chat";
+}
+
+/** The parts of a group by name, for where the list is not shown: "Client
+ *  1, Client 2, Client 3 and 7 more". */
+export function partsLine(group: HomeTaskApprovalGroup) {
+  const titles = group.parts.map((part) => part.title);
+  if (titles.length <= 4) return listNames(titles);
+  return `${titles.slice(0, 3).join(", ")} and ${titles.length - 3} more`;
 }

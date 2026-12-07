@@ -13,7 +13,7 @@ import { AskActions } from "./components/AskActions";
 import { AskWork } from "./components/AskWork";
 import { ChoiceList } from "./components/ChoiceList";
 import { QuietLinks } from "./components/QuietLinks";
-import { hasWorkPane, opensChat } from "./helpers";
+import { hasWorkPane, opensChat, partsLine } from "./helpers";
 import { type AutoFocus, useFocusOnMount } from "../../useFocusOnMount";
 import { useAskCard } from "./useAskCard";
 
@@ -44,6 +44,9 @@ export function AskCard({
   const isHero = variant === "hero";
   const namesId = `${headingId}-for`;
   const named = card.facts?.some((fact) => fact.names) ? namesId : undefined;
+  const partsId = `${headingId}-parts`;
+  const group =
+    card.approvals && card.approvals.parts.length > 1 ? card.approvals : null;
   useFocusOnMount(headingId, autoFocus);
 
   const main = (
@@ -75,6 +78,22 @@ export function AskCard({
       </Text>
       {card.whyNow ? <WhyNowPill>{card.whyNow}</WhyNowPill> : null}
       {card.facts ? <FactTable facts={card.facts} namesId={namesId} /> : null}
+      {group ? (
+        // The parts by name, where the list with its ticks is not: on a
+        // narrow Home and in an Expert's sheet. On a wide Home only screen
+        // readers get it, so the buttons it describes say what they act on.
+        <Text
+          id={partsId}
+          variant="body-md"
+          tone="secondary"
+          className={cn(
+            "mt-2.5 text-pretty break-words",
+            isHero && "@min-[580px]:sr-only",
+          )}
+        >
+          {partsLine(group)}
+        </Text>
+      ) : null}
       {card.note ? (
         <Text variant="body-sm" tone="secondary" className="mt-2.5 text-pretty">
           {card.note}
@@ -100,7 +119,10 @@ export function AskCard({
         buttons={buttons}
         reason={reason}
         reasonId={reasonId}
-        namedBy={named}
+        namedBy={
+          [named, group ? partsId : undefined].filter(Boolean).join(" ") ||
+          undefined
+        }
         error={error}
       />
       <QuietLinks

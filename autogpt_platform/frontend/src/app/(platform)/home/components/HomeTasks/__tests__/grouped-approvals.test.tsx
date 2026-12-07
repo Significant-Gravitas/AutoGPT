@@ -2,6 +2,8 @@ import { screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, test } from "vitest";
 import { lotsWaiting } from "../__fixtures__/moments";
+import { emptyView, max, needsYou } from "../__fixtures__/people";
+import type { HomeTaskCardView } from "../types";
 import { renderHomeTasks } from "./renderHomeTasks";
 
 function emailList() {
@@ -120,5 +122,106 @@ describe("A group of approvals from one task", () => {
     screen.getByRole("button", { name: "Send 9 of 10" }).focus();
     await user.keyboard("{Enter}");
     expect(callbacks.onAnswerApprovals.mock.calls[0][2]).toEqual(["b1-r3"]);
+  });
+});
+
+function folders(count: number): HomeTaskCardView {
+  return {
+    id: "f1",
+    kind: "approvals",
+    label: `${count} folders`,
+    expert: max,
+    ask: `OK to create these ${count} library folders?`,
+    facts: [{ label: "For", value: "Set up client folders", names: true }],
+    approvals: {
+      verb: "Create",
+      pastVerb: "created",
+      noun: { one: "library folder", many: "library folders" },
+      listTitle: `${count} library folders to create`,
+      note: "Untick any you don't want created. Pick one to read it.",
+      parts: Array.from({ length: count }, (_, index) => ({
+        id: `f1-r${index + 1}`,
+        title: `Client ${index + 1}`,
+        preview: { paragraphs: [`A folder for Client ${index + 1}.`] },
+      })),
+    },
+  };
+}
+
+function renderFolders(count: number) {
+  return renderHomeTasks(
+    emptyView({ cards: [folders(count)], team: [needsYou(max)] }),
+  );
+}
+
+/** What a screen reader reads after the button's name. jest-dom is not
+ *  registered here, so this follows aria-describedby by hand. */
+function descriptionOf(element: HTMLElement) {
+  return (element.getAttribute("aria-describedby") ?? "")
+    .split(" ")
+    .filter(Boolean)
+    .map((id) => document.getElementById(id)?.textContent ?? "")
+    .join(" ");
+}
+
+describe("A group's parts are named in the card, not only in the work pane", () => {
+  test("ten parts: the first three by name and how many more, and the buttons say so", () => {
+    renderFolders(10);
+
+    const card = screen.getByRole("article", {
+      name: "OK to create these 10 library folders?",
+    });
+    const line = "Client 1, Client 2, Client 3 and 7 more";
+    expect(within(card).getByText(line)).toBeDefined();
+    const approve = within(card).getByRole("button", { name: "Create all 10" });
+    expect(descriptionOf(approve)).toContain("Set up client folders");
+    expect(descriptionOf(approve)).toContain(line);
+    expect(
+      descriptionOf(
+        within(card).getByRole("button", { name: "Don't create any" }),
+      ),
+    ).toContain(line);
+  });
+
+  test("three parts are all named", () => {
+    renderFolders(3);
+
+    const card = screen.getByRole("article", {
+      name: "OK to create these 3 library folders?",
+    });
+    const line = "Client 1, Client 2 and Client 3";
+    expect(within(card).getByText(line)).toBeDefined();
+    expect(
+      descriptionOf(within(card).getByRole("button", { name: "Create all 3" })),
+    ).toContain(line);
+  });
+
+  test("the sheet's compact card, which has no work pane, names them too", async () => {
+    const user = userEvent.setup();
+    renderFolders(10);
+
+    await user.click(
+      within(screen.getByRole("region", { name: "Your team" })).getByRole(
+        "button",
+        { name: /^Max, Needs you/ },
+      ),
+    );
+    const sheet = await screen.findByRole("dialog", { name: /Max/ });
+    const line = "Client 1, Client 2, Client 3 and 7 more";
+    expect(within(sheet).getByText(line)).toBeDefined();
+    expect(
+      descriptionOf(
+        within(sheet).getByRole("button", { name: "Create all 10" }),
+      ),
+    ).toContain(line);
+  });
+
+  test("a single approval adds no names line", () => {
+    renderFolders(1);
+
+    expect(screen.queryByText(/ and \d+ more$/)).toBeNull();
+    expect(
+      descriptionOf(screen.getByRole("button", { name: "Create it" })),
+    ).toBe("Set up client folders");
   });
 });

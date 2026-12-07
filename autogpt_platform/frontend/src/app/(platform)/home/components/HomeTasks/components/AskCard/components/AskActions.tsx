@@ -16,7 +16,8 @@ interface Props {
   buttons: ActionButton[];
   reason: string | null;
   reasonId: string;
-  /** The fact naming the task the buttons act on, which describes them. */
+  /** Ids of what the buttons act on, which describe them: the fact naming
+   *  the task, and a group's parts by name. */
   namedBy?: string;
   /** Why the last answer did not land; the card stays for another try. */
   error?: string | null;
