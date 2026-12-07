@@ -34,7 +34,7 @@ ANSWER = "Your answer"
 ONE = "Your OK on 1 action"
 ONE_NEW = "Your OK on 1 new action"
 UNSURE = "Can't confirm 1. Please check."
-SIGN_IN = "You to connect an account"
+SIGN_IN = "A connected account"
 Q1 = "Question q1?"
 # What wakes the chat before the Expert asks again; none is the person.
 WAKES = {
