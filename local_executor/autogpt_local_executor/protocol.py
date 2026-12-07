@@ -130,6 +130,8 @@ class MessageType(StrEnum):
     HELLO_ACK = "HELLO_ACK"
     DIRECTORY_LIST_REQUEST = "DIRECTORY_LIST_REQUEST"
     DIRECTORY_LIST_RESPONSE = "DIRECTORY_LIST_RESPONSE"
+    DIRECTORY_CREATE_REQUEST = "DIRECTORY_CREATE_REQUEST"
+    DIRECTORY_CREATE_RESPONSE = "DIRECTORY_CREATE_RESPONSE"
     ATTACH_SESSION = "ATTACH_SESSION"
     SESSION_ATTACHED = "SESSION_ATTACHED"
     ACTIVATE_SESSION = "ACTIVATE_SESSION"
@@ -199,6 +201,10 @@ class ErrorCode(StrEnum):
     DEPENDENCY_MISSING = "DEPENDENCY_MISSING"
     DIRECTORY_REFERENCE_INVALID = "DIRECTORY_REFERENCE_INVALID"
     DIRECTORY_UNAVAILABLE = "DIRECTORY_UNAVAILABLE"
+    # Making a folder from the folder chooser (DIRECTORY_CREATE_REQUEST).
+    DIRECTORY_NAME_INVALID = "DIRECTORY_NAME_INVALID"
+    DIRECTORY_EXISTS = "DIRECTORY_EXISTS"
+    DIRECTORY_CREATE_LIMIT = "DIRECTORY_CREATE_LIMIT"
     ROOT_GRANT_INVALID = "ROOT_GRANT_INVALID"
     SESSION_NOT_ATTACHED = "SESSION_NOT_ATTACHED"
     SESSION_ALREADY_ACTIVE = "SESSION_ALREADY_ACTIVE"
@@ -372,6 +378,22 @@ class DirectoryListResponsePayload(_Payload):
     expires_at: float
     # In the listing of the roots, the entry that is the person's home folder.
     home_ref: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+class DirectoryCreateRequestPayload(_Payload):
+    browse_id: str = Field(min_length=1, max_length=256)
+    # The folder the new one goes in: a reference this shim handed out in
+    # that browse. There is no path here and none is taken.
+    directory_ref: str = Field(min_length=1, max_length=256)
+    # One name, as the person typed it. The shim judges it and answers a
+    # name it won't take in words (DIRECTORY_NAME_INVALID), so the limit
+    # here is only on what a frame may carry.
+    name: str = Field(max_length=1024)
+
+
+class DirectoryCreateResponsePayload(_Payload):
+    browse_id: str = Field(min_length=1, max_length=256)
+    created: DirectoryReferencePayload
 
 
 class AttachSessionPayload(_Payload):
@@ -986,6 +1008,16 @@ class DirectoryListResponseMessage(_Envelope):
     payload: DirectoryListResponsePayload
 
 
+class DirectoryCreateRequestMessage(_Envelope):
+    type: Literal[MessageType.DIRECTORY_CREATE_REQUEST] = MessageType.DIRECTORY_CREATE_REQUEST
+    payload: DirectoryCreateRequestPayload
+
+
+class DirectoryCreateResponseMessage(_Envelope):
+    type: Literal[MessageType.DIRECTORY_CREATE_RESPONSE] = MessageType.DIRECTORY_CREATE_RESPONSE
+    payload: DirectoryCreateResponsePayload
+
+
 class AttachSessionMessage(_Envelope):
     type: Literal[MessageType.ATTACH_SESSION] = MessageType.ATTACH_SESSION
     payload: AttachSessionPayload
@@ -1207,6 +1239,8 @@ Message = Annotated[
     | HelloAckMessage
     | DirectoryListRequestMessage
     | DirectoryListResponseMessage
+    | DirectoryCreateRequestMessage
+    | DirectoryCreateResponseMessage
     | AttachSessionMessage
     | SessionAttachedMessage
     | ActivateSessionMessage
@@ -1506,6 +1540,10 @@ __all__ = [
     "ComputerToolsResponsePayload",
     "DetachSessionMessage",
     "DetachSessionPayload",
+    "DirectoryCreateRequestMessage",
+    "DirectoryCreateRequestPayload",
+    "DirectoryCreateResponseMessage",
+    "DirectoryCreateResponsePayload",
     "DirectoryListRequestMessage",
     "DirectoryListRequestPayload",
     "DirectoryListResponseMessage",

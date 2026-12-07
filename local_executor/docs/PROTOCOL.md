@@ -122,6 +122,7 @@ on the platform side, the session SHOULD be torn down with code 4426).
     "screen_resolution": [2560, 1440],   // main display's logical size; null without computer_use
     "capabilities": [
       "directory_browse",          // control WS only
+      "directory_create",          // control WS only: one new folder from the folder chooser
       "shell",                     // unless turned off on the computer (--disable-shell)
       "files",                     // always present
       "computer_use"               // unless turned off (--disable-computer-use); cua-driver installed and started
@@ -227,10 +228,16 @@ request.
 
 ### Machine control and per-chat roots
 
-The base control connection advertises `directory_browse`. It accepts only the
-messages in this section; `FILE_*`, shell, computer-use, local-LLM, and recording
-messages are rejected until an isolated per-session data connection is active.
-All browse references are invalidated whenever the control WebSocket reconnects.
+The base control connection advertises `directory_browse`, and
+`directory_create` beside it. It accepts only the messages in this section;
+`FILE_*`, shell, computer-use, local-LLM, and recording messages are rejected
+until an isolated per-session data connection is active. All browse references
+are invalidated whenever the control WebSocket reconnects.
+
+One message of this section changes something on a disk:
+[`DIRECTORY_CREATE_REQUEST`](#directory_create_request--directory_create_response),
+which makes one empty folder. Every other one reads, or binds a chat to a
+folder that is already there.
 
 #### `DIRECTORY_LIST_REQUEST` / `DIRECTORY_LIST_RESPONSE`
 
@@ -350,6 +357,96 @@ The platform has to take such a path as well. It reads a chat's folder from
 that chat's HELLO (`allowed_root`) and tells the model where it works; a
 platform that refuses or rewrites every `C`-category character there can't
 run a chat in a folder that this lists.
+
+#### `DIRECTORY_CREATE_REQUEST` / `DIRECTORY_CREATE_RESPONSE`
+
+The folder chooser's New Folder: one new, empty folder in the folder the
+chooser has open, which the person then opens and can use for the chat. It
+needs the `directory_create` capability, which is its own so that neither
+side is asked for what it doesn't know:
+
+- A platform from before it doesn't know the capability, grants only what it
+  knows, and never sends the request. A shim asked without the grant answers
+  `CAPABILITY_NOT_GRANTED` and makes nothing.
+- A shim from before it doesn't advertise the capability. The platform must
+  not send the request to a shim that didn't: the folder chooser says that
+  the computer's AutoGPT needs an update instead.
+
+```json
+{
+  "type": "DIRECTORY_CREATE_REQUEST",
+  "id": "request-uuid",
+  "ts": 1234567890.0,
+  "version": "2.0",
+  "payload": {
+    "browse_id": "host-opaque-id",
+    "directory_ref": "host-opaque-ref",
+    "name": "Reports"
+  }
+}
+```
+
+```json
+{
+  "type": "DIRECTORY_CREATE_RESPONSE",
+  "id": "request-uuid",
+  "ts": 1234567890.1,
+  "version": "2.0",
+  "payload": {
+    "browse_id": "host-opaque-id",
+    "created": {
+      "directory_ref": "host-opaque-ref-of-the-new-folder",
+      "name": "Reports",
+      "path": "/Users/alice/Reports",
+      "hidden": false
+    }
+  }
+}
+```
+
+What it can make, and what it can't:
+
+- **Where.** In the folder `directory_ref` stands for: a reference the shim
+  handed out in that browse, as a listing's entry or its `current`. There is
+  no path in the request, and a payload with any other field is not this
+  message. The computer's top level (the roots) has no reference, so nothing
+  can be made there. The folder is looked at again first: it must still be
+  there, not be a link put in its place since it was listed, and be one the
+  account can write to (`DIRECTORY_UNAVAILABLE` otherwise). Where the system
+  can, the folder is made in the parent as it is opened, refusing a link.
+- **What.** Exactly one folder, one level down. No folder on the way is made
+  for it, and nothing else about it is set: it gets the mode and the owner
+  any folder the account makes there gets.
+- **Its name.** One name, never a path, judged by the shim before the disk
+  is touched. A name it won't take is answered with `DIRECTORY_NAME_INVALID`
+  and, as `message`, a sentence the chooser shows as it is. The spaces around
+  a name are dropped first. Refused on every system: an empty name; `/` or
+  `\` anywhere in it; `.` and `..`; a character of a Unicode `C` category
+  that a [listing](#directory_list_request--directory_list_response) would
+  leave a folder out for; a name longer than the system allows one name. And
+  by each system's own way
+  ([CROSS_PLATFORM.md](CROSS_PLATFORM.md#a-new-folders-name)): a name that
+  begins with a dot and a colon on macOS; the device names, `< > : " | ? *`
+  and a dot at the end on Windows.
+- **Nothing is overwritten or taken over.** A name already there, as a
+  folder, a file or a link, is answered with `DIRECTORY_EXISTS`. Whatever a
+  link of that name points at is left alone, and a folder a dangling link
+  names is not made.
+- **How many.** Twenty in one browse; the next is answered with
+  `DIRECTORY_CREATE_LIMIT` until the chooser is opened again.
+
+`created` is the new folder's entry, under `directory_ref` as its parent: the
+same browse can list it and attach it, and a listing of the parent gives it
+that same reference. The request shares the listing's
+[time limit](#a-folder-that-doesnt-answer); a folder on a share that stopped
+answering is answered `DIRECTORY_UNAVAILABLE` with `not_answering`, and may
+still be made once the share is back, by the look that was given up on.
+
+Every try is written to the audit log as `DIRECTORY_CREATE`, made or refused,
+one without the grant included: the browse, the folder it was asked for in
+(`parent`, or null where the reference wasn't one of the browse's), the name
+as it was asked for (its first 255 characters), and for a folder that was
+made its `path`. A refused try carries the error's code.
 
 #### `ATTACH_SESSION` / `SESSION_ATTACHED`
 
@@ -1387,7 +1484,12 @@ Error codes:
 - `DIRECTORY_UNAVAILABLE` — selected directory disappeared, changed into a
   link/junction, is no longer accessible, or didn't answer in time
   (`details.reason: "not_answering"`, see
-  [A folder that doesn't answer](#a-folder-that-doesnt-answer))
+  [A folder that doesn't answer](#a-folder-that-doesnt-answer)); or, for a
+  folder to be made, the account can't write there or the system refused
+- `DIRECTORY_NAME_INVALID` — the name a folder was to be made with is one the
+  shim doesn't take; `message` is the sentence the folder chooser shows
+- `DIRECTORY_EXISTS` — something of that name is already in the folder
+- `DIRECTORY_CREATE_LIMIT` — the browse has made as many folders as one may
 - `ROOT_GRANT_INVALID` — restore/activation grant is malformed, has an invalid
   HMAC or machine/session binding, or its directory fingerprint changed
 - `SESSION_NOT_ATTACHED` — activation was requested before folder attachment

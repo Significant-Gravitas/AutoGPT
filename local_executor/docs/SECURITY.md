@@ -172,6 +172,32 @@ permissions, symlinks/junctions, inaccessible directories, or recursive data.
 Control connections cannot execute data-plane operations; activated children
 use copied configuration and immutable session-bound audit contexts.
 
+One thing a control connection can change on a disk: the folder chooser's New
+Folder (`DIRECTORY_CREATE_REQUEST`) makes one empty folder. It is held to
+that:
+
+- The platform still submits no path. It names the folder the new one goes
+  in by a reference this computer handed out in that browse, and sends one
+  name. A name with a separator in it, `.` or `..` is refused before the disk
+  is touched, so the request can't reach outside the folder it names, and
+  the computer's top level has no reference to ask with.
+- That folder is looked at again first: still there, not a link put in its
+  place, and one the account can write to. Nothing is made through a link.
+- It makes exactly one folder and nothing on the way to it. A name that is
+  taken is refused; nothing is overwritten, opened, read, moved or removed,
+  and there is no request that removes or renames a folder.
+- At most twenty in one browse, so a platform at fault can't fill a disk
+  with them.
+- It needs its own capability, `directory_create`, which a platform from
+  before it never grants, and it is taken on the control connection alone:
+  a chat's connection can't make a folder this way (a chat makes folders
+  inside its own shared folder, through `FILE_WRITE` and commands).
+- Every try is in the audit log, made or refused.
+
+What it adds for a paired platform that turns against its user: empty folders,
+by names of its choosing, in folders the account can write to that it can
+already list. It reads nothing more than browsing does.
+
 #### Per-OS path attacks the shim must catch
 
 | OS | Attack vector | Defense |
@@ -256,6 +282,7 @@ normal network access. OS isolation and destination approval are future work.
 
 | Operation | Default | Override |
 |-----------|---------|----------|
+| Make one empty folder from the folder chooser, in a folder the chooser has open | ✅ | No setting: it is part of choosing a folder, and needs the platform to be granted `directory_create` |
 | Read files in allowed_root | ✅ | — |
 | Write files in allowed_root | ✅ | — |
 | Execute shell commands | ✅ unrestricted user-level access | `start --disable-shell`, `enable_shell = false`, or **Commands** in the Windows app's menu turns it off |
