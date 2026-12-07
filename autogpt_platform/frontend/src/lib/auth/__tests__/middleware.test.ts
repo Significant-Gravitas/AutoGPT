@@ -62,15 +62,25 @@ describe("authMiddleware", () => {
     expect(getSessionCookie).not.toHaveBeenCalled();
   });
 
-  it("redirects unauthenticated users on protected pages to login", async () => {
-    getSessionCookie.mockReturnValue(null);
+  it.each([
+    "/copilot?foo=bar",
+    "/pages",
+    "/pages/7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+  ])(
+    "redirects unauthenticated users on protected page %s to login",
+    async (path) => {
+      getSessionCookie.mockReturnValue(null);
 
-    const response = await authMiddleware(makeRequest("/copilot?foo=bar"));
+      const response = await authMiddleware(makeRequest(path));
 
-    const location = response.headers.get("location");
-    expect(location).toContain("/login");
-    expect(location).toContain(encodeURIComponent("/copilot?foo=bar"));
-  });
+      const location = new URL(
+        response.headers.get("location") ?? "",
+        "http://x",
+      );
+      expect(location.pathname).toBe("/login");
+      expect(location.searchParams.get("next")).toBe(path);
+    },
+  );
 
   it("lets unauthenticated users browse public pages", async () => {
     getSessionCookie.mockReturnValue(null);
