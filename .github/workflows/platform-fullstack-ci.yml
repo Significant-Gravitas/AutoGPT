@@ -53,6 +53,11 @@ on:
     - cron: "23 7 * * *"
   workflow_dispatch:
     inputs:
+      compiler_cache:
+        description: Compare the validated Next 16 compiler seed on this diagnostic branch
+        required: false
+        default: false
+        type: boolean
       publish_build_cache:
         description: Write this test commit's Docker build cache to GHCR
         required: false
@@ -225,6 +230,7 @@ jobs:
           ) }}
     permissions:
       contents: read
+      actions: read
       # Only dev pushes and the merge queue write the GHCR build cache. Every
       # other run just reads it, and fork PRs get a read-only token anyway.
       packages: write
@@ -459,16 +465,39 @@ jobs:
             --set '*.output=type=image,compression=uncompressed,push=false' \
             --set "*.args.APT_REFRESH=$apt_refresh" $targets
 
+      - name: Download the isolated Next 16 compiler seed
+        if: inputs.compiler_cache
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          started=$SECONDS
+          gh run download 47756673951 --repo "$GITHUB_REPOSITORY" \
+            --name next16-image-compiler-cache \
+            --dir "$RUNNER_TEMP/next16-compiler-seed"
+          python3 .github/scripts/prepare_next16_fullstack_cache.py \
+            --archive "$RUNNER_TEMP/next16-compiler-seed" \
+            --output "$RUNNER_TEMP/next16-compiler-cache"
+          printf '{"download_and_prepare_seconds":%d}\n' "$((SECONDS - started))" \
+            > "$RUNNER_TEMP/next16-compiler-cache/transfer.json"
+
       - name: Set up Platform - Build frontend Docker image
         id: platform-build-frontend
         working-directory: autogpt_platform
         background: true
         run: |
+          compiler_cache=()
+          if [[ "$USE_COMPILER_CACHE" == "true" ]]; then
+            compiler_cache=(-f "$RUNNER_TEMP/next16-compiler-cache/bake.json")
+          fi
           # Lint and type checks run in their own jobs, so the e2e build skips them
           docker buildx bake --allow=fs.read=.. -f docker-compose.resolved.yml \
+            --allow="fs.read=$RUNNER_TEMP/next16-compiler-cache" \
+            "${compiler_cache[@]}" \
             --set frontend.output=type=image,compression=uncompressed,push=false \
             --set frontend.args.NEXT_SKIP_BUILD_CHECKS=true frontend
         env:
+          USE_COMPILER_CACHE: ${{ inputs.compiler_cache }}
           NEXT_PUBLIC_PW_TEST: true
           NEXT_PUBLIC_SOURCEMAPS: true
 
@@ -870,6 +899,17 @@ jobs:
             autogpt_platform/frontend/coverage/e2e/cobertura-coverage.xml
           if-no-files-found: error
           retention-days: 3
+
+      - name: Retain full-stack compiler cache evidence
+        if: ${{ always() && inputs.compiler_cache }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: next16-fullstack-cache-${{ env.E2E_LEG }}
+          path: |
+            ${{ runner.temp }}/next16-compiler-cache/prepared.json
+            ${{ runner.temp }}/next16-compiler-cache/transfer.json
+            ${{ runner.temp }}/next16-compiler-cache/bake.json
+          if-no-files-found: error
 
       - name: Print Final Docker Compose logs
         if: always()
