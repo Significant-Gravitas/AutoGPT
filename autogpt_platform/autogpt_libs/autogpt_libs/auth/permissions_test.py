@@ -147,6 +147,12 @@ _ORG_EXPECTED: dict[OrgAction, dict[str, bool]] = {
         "billing_manager": False,
         "member": True,
     },
+    OrgAction.DELETE_RESOURCES: {
+        "owner": True,
+        "admin": True,
+        "billing_manager": False,
+        "member": False,
+    },
 }
 
 _ORG_ROLE_CTX = {

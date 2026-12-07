@@ -27,6 +27,7 @@ def _make_library_agent(
         id="la1",
         scopeKey="__scope__",
         userId="u1",
+        ownerType="USER",
         agentGraphId=graph_id,
         settings="{}",  # type: ignore
         agentGraphVersion=1,
@@ -49,6 +50,7 @@ def _make_library_agent(
             name="Agent",
             description="Desc",
             userId=graph_owner_id,
+            ownerType="USER",
             isActive=True,
             createdAt=datetime.datetime.now(),
             visibility=prisma.enums.ResourceVisibility.PRIVATE,

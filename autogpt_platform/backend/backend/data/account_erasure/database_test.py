@@ -41,8 +41,14 @@ def test_the_identity_goes_right_before_the_account_and_its_sole_orgs_after():
     labels = _labels(SUBJECT)
     assert labels.index("auth_identity") + 1 == labels.index("user")
     # The account's workflows in a sole org's teams would block the teams'
-    # delete, and the account's delete takes them.
+    # delete, and the account's delete takes them. What the org or its teams
+    # own goes with the org, ahead of it, its entries and presets first.
     assert labels[labels.index("user") + 1 :] == [
+        "org_shared_library_agents",
+        "org_shared_preset_inputs",
+        "org_shared_presets",
+        "org_shared_graph_grants",
+        "org_shared_graphs",
         "org_credit_transactions",
         "org_transfer_requests",
         "org_audit_logs",
@@ -253,8 +259,19 @@ async def test_the_identity_and_the_account_go_in_the_same_transaction(db):
         i for i, sql in enumerate(in_tx) if 'DELETE FROM {schema_prefix}"User"' in sql
     )
     assert identity < user
-    # Only its sole orgs go after the account (`planned_deletions`).
-    org_tables = ("OrgCreditTransaction", "TransferRequest", "AuditLog", "Organization")
+    # Only its sole orgs, and what they own, go after the account
+    # (`planned_deletions`).
+    org_tables = (
+        "LibraryAgent",
+        "AgentNodeExecutionInputOutput",
+        "AgentPreset",
+        "AgentGraphGrant",
+        "AgentGraph",
+        "OrgCreditTransaction",
+        "TransferRequest",
+        "AuditLog",
+        "Organization",
+    )
     assert in_tx[user + 1 :] and all(
         any(f'"{table}"' in sql for table in org_tables) for sql in in_tx[user + 1 :]
     )

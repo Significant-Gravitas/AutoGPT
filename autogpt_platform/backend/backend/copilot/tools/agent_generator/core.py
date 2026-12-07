@@ -786,8 +786,11 @@ async def get_agent_as_json(
     if not graph:
         return None
 
-    if graph.user_id != user_id:
+    if user_id is None or not await db.reads_as_owner(
+        user_id, graph.owner_type, graph.user_id, graph.organization_id, graph.team_id
+    ):
         # A library copy of someone else's workflow: the file the caller gets
-        # mustn't carry the owner's stored secrets or references.
+        # mustn't carry the owner's stored secrets or references. A team's
+        # workflow reads whole to its members there.
         graph = graph.shared_copy()
     return graph_to_json(graph)

@@ -53,6 +53,16 @@ def _under_the_preset_cap(mocker):
     mocker.patch.object(db, "check_preset_count", new=AsyncMock())
 
 
+@pytest.fixture(autouse=True)
+def _a_persons_workflows(mocker):
+    # These tests are about a person's library entries. A team's or
+    # organization's entry is proven against a real database in
+    # shared_entries_db_test.py.
+    mocker.patch.object(
+        db.shared_entries, "shared_owner_here", new=AsyncMock(return_value=None)
+    )
+
+
 @pytest.mark.parametrize("expert_id", [None, "expert-1"])
 @pytest.mark.asyncio
 async def test_list_presets_filters_exact_expert_scope(mocker, expert_id):
@@ -98,7 +108,7 @@ async def test_get_library_agent_id_by_graph_id_uses_exact_scope(mocker):
     client.find_first.assert_awaited_once_with(
         where={
             "agentGraphId": "graph-1",
-            "userId": "user-1",
+            "OR": [{"userId": "user-1"}, {"userId": None}],
             "organizationId": "org-1",
             "teamId": "team-b",
             "isDeleted": False,
@@ -154,6 +164,7 @@ async def test_get_library_agents(mocker):
             name="Test Agent 1",
             description="Test Description 1",
             userId="test-user",
+            ownerType="USER",
             isActive=True,
             createdAt=datetime.now(),
             visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -165,6 +176,7 @@ async def test_get_library_agents(mocker):
             id="ua1",
             scopeKey="__scope__",
             userId="test-user",
+            ownerType="USER",
             agentGraphId="agent2",
             settings="{}",  # type: ignore
             agentGraphVersion=1,
@@ -183,6 +195,7 @@ async def test_get_library_agents(mocker):
                 name="Test Agent 2",
                 description="Test Description 2",
                 userId="other-user",
+                ownerType="USER",
                 isActive=True,
                 createdAt=datetime.now(),
                 visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -359,6 +372,7 @@ async def test_list_library_agents_exposes_matching_store_version_id(mocker):
             id="ua1",
             scopeKey="__scope__",
             userId="test-user",
+            ownerType="USER",
             agentGraphId="agent2",
             settings=cast(prisma.fields.Json, "{}"),
             agentGraphVersion=3,
@@ -377,6 +391,7 @@ async def test_list_library_agents_exposes_matching_store_version_id(mocker):
                 name="Test Agent 2",
                 description="Test Description 2",
                 userId="other-user",
+                ownerType="USER",
                 isActive=True,
                 createdAt=datetime.now(),
                 visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -440,6 +455,7 @@ async def test_list_library_agents_store_version_lookup_fails_soft(mocker):
             id="ua1",
             scopeKey="__scope__",
             userId="test-user",
+            ownerType="USER",
             agentGraphId="agent2",
             settings=cast(prisma.fields.Json, "{}"),
             agentGraphVersion=1,
@@ -458,6 +474,7 @@ async def test_list_library_agents_store_version_lookup_fails_soft(mocker):
                 name="Test Agent 2",
                 description="Test Description 2",
                 userId="other-user",
+                ownerType="USER",
                 isActive=True,
                 createdAt=datetime.now(),
                 visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -517,6 +534,7 @@ async def test_add_agent_to_library(mocker):
             name="Test Agent",
             description="Test Description",
             userId="creator",
+            ownerType="USER",
             isActive=True,
             createdAt=datetime.now(),
             visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -527,6 +545,7 @@ async def test_add_agent_to_library(mocker):
         id="ua1",
         scopeKey="__scope__",
         userId="test-user",
+        ownerType="USER",
         agentGraphId=mock_store_listing_data.agentGraphId,
         settings="{}",  # type: ignore
         agentGraphVersion=1,
@@ -1231,8 +1250,8 @@ async def test_update_graph_in_library_allows_archived_library_agent(mocker):
     updated_library_agent = mocker.Mock()
 
     mocker.patch(
-        "backend.api.features.library.db.graph_db.graph_owner_id",
-        new=mocker.AsyncMock(return_value="test-user"),
+        "backend.api.features.library.db.graph_db.is_others_graph",
+        new=mocker.AsyncMock(return_value=False),
     )
     mocker.patch(
         "backend.api.features.library.db.graph_db.get_graph_all_versions",
@@ -1335,8 +1354,8 @@ async def test_update_graph_in_library_moves_webhook_presets_only_when_asked(
     )
     graph_model = mocker.Mock(is_active=True)
     mocker.patch(
-        "backend.api.features.library.db.graph_db.graph_owner_id",
-        new=mocker.AsyncMock(return_value="test-user"),
+        "backend.api.features.library.db.graph_db.is_others_graph",
+        new=mocker.AsyncMock(return_value=False),
     )
     mocker.patch(
         "backend.api.features.library.db.graph_db.get_graph_all_versions",
@@ -1394,8 +1413,8 @@ async def test_create_graph_in_library_tags_the_graph_and_entry_with_the_tenant(
     created_graph = mocker.Mock(id="graph-id", version=1)
     library_agent = mocker.Mock()
     mocker.patch(
-        "backend.api.features.library.db.graph_db.graph_owner_id",
-        new=mocker.AsyncMock(return_value=None),
+        "backend.api.features.library.db.graph_db.is_others_graph",
+        new=mocker.AsyncMock(return_value=False),
     )
     mocker.patch(
         "backend.api.features.library.db.graph_db.make_graph_model",
@@ -1529,6 +1548,7 @@ async def test_list_favorite_library_agents(mocker):
             id="fav1",
             scopeKey="__scope__",
             userId="test-user",
+            ownerType="USER",
             agentGraphId="agent-fav",
             settings="{}",  # type: ignore
             agentGraphVersion=1,
@@ -1547,6 +1567,7 @@ async def test_list_favorite_library_agents(mocker):
                 name="Favorite Agent",
                 description="My Favorite",
                 userId="other-user",
+                ownerType="USER",
                 isActive=True,
                 createdAt=datetime.now(),
                 visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -1746,6 +1767,7 @@ async def test_list_library_agents_skips_failed_agent(mocker):
             id="ua-bad",
             scopeKey="__scope__",
             userId="test-user",
+            ownerType="USER",
             agentGraphId="agent-bad",
             settings="{}",  # type: ignore
             agentGraphVersion=1,
@@ -1764,6 +1786,7 @@ async def test_list_library_agents_skips_failed_agent(mocker):
                 name="Bad Agent",
                 description="",
                 userId="other-user",
+                ownerType="USER",
                 isActive=True,
                 createdAt=datetime.now(),
                 visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -1835,6 +1858,7 @@ async def test_list_trigger_agents_filters_by_parent_graph_id(mocker):
         id="trig-1",
         scopeKey="__scope__",
         userId="test-user",
+        ownerType="USER",
         agentGraphId="trig-graph-id",
         settings="{}",  # type: ignore
         agentGraphVersion=1,
@@ -1853,6 +1877,7 @@ async def test_list_trigger_agents_filters_by_parent_graph_id(mocker):
             name="Trigger Agent",
             description="Watches for new stuff",
             userId="test-user",
+            ownerType="USER",
             isActive=True,
             createdAt=datetime.now(),
             visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -1958,6 +1983,7 @@ async def test_list_trigger_agents_propagates_schedule_info(mocker):
         id="trig-1",
         scopeKey="__scope__",
         userId="test-user",
+        ownerType="USER",
         agentGraphId="trig-graph-id",
         settings="{}",  # type: ignore
         agentGraphVersion=1,
@@ -1976,6 +2002,7 @@ async def test_list_trigger_agents_propagates_schedule_info(mocker):
             name="Trigger Agent",
             description="",
             userId="test-user",
+            ownerType="USER",
             isActive=True,
             createdAt=datetime.now(),
             visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -3304,6 +3331,7 @@ def _library_agent_prisma(
     return prisma.models.LibraryAgent(
         id=id,
         userId=user_id,
+        ownerType="USER",
         agentGraphId=graph_id,
         settings="{}",  # type: ignore
         agentGraphVersion=1,
@@ -3325,6 +3353,7 @@ def _library_agent_prisma(
             name="Agent",
             description="",
             userId=user_id,
+            ownerType="USER",
             isActive=True,
             createdAt=datetime.now(),
             visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -4221,8 +4250,8 @@ async def test_an_external_save_cannot_version_a_graph_outside_its_organization(
         new=AsyncMock(return_value=frozenset({"org-a"})),
     )
     mocker.patch(
-        "backend.api.features.library.db.graph_db.graph_owner_id",
-        new=mocker.AsyncMock(return_value="test-user"),
+        "backend.api.features.library.db.graph_db.is_others_graph",
+        new=mocker.AsyncMock(return_value=False),
     )
     mocker.patch(
         "backend.data.graph.get_graph_version_owners",

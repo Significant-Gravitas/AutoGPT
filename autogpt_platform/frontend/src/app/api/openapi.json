@@ -11009,6 +11009,44 @@
         }
       }
     },
+    "/api/graphs/{graph_id}/give-to-team": {
+      "post": {
+        "tags": ["v1", "graphs"],
+        "summary": "Give a graph to its team",
+        "description": "Give one of the caller's graphs in the request's organization to the\nteam it lives in, or to the organization for one in the org's home, with\nthe graphs it runs that they own there. It then stays when they leave,\nand members change it by their role there.",
+        "operationId": "postV1Give a graph to its team",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "graph_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Graph Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/GraphModel" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/graphs/{graph_id}/schedules": {
       "get": {
         "tags": ["v1", "schedules"],
@@ -31224,7 +31262,18 @@
             "anyOf": [{ "type": "integer" }, { "type": "null" }],
             "title": "Forked From Version"
           },
-          "user_id": { "type": "string", "title": "User Id" },
+          "user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "User Id"
+          },
+          "owner_type": {
+            "$ref": "#/components/schemas/OwnerType",
+            "default": "USER"
+          },
+          "created_by_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Created By User Id"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -31278,7 +31327,18 @@
             "anyOf": [{ "type": "integer" }, { "type": "null" }],
             "title": "Forked From Version"
           },
-          "user_id": { "type": "string", "title": "User Id" },
+          "user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "User Id"
+          },
+          "owner_type": {
+            "$ref": "#/components/schemas/OwnerType",
+            "default": "USER"
+          },
+          "created_by_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Created By User Id"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -31392,7 +31452,18 @@
             "anyOf": [{ "type": "integer" }, { "type": "null" }],
             "title": "Forked From Version"
           },
-          "user_id": { "type": "string", "title": "User Id" },
+          "user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "User Id"
+          },
+          "owner_type": {
+            "$ref": "#/components/schemas/OwnerType",
+            "default": "USER"
+          },
+          "created_by_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Created By User Id"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -35768,6 +35839,11 @@
         "type": "object",
         "required": ["version_id", "outcome"],
         "title": "OutcomeReportRequest"
+      },
+      "OwnerType": {
+        "type": "string",
+        "enum": ["USER", "TEAM", "ORG"],
+        "title": "OwnerType"
       },
       "Pagination": {
         "properties": {

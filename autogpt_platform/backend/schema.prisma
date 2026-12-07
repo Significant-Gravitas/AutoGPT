@@ -209,7 +209,8 @@ model User {
 
   // Relations
 
-  AgentGraphs          AgentGraph[]
+  AgentGraphs          AgentGraph[]             @relation("AgentGraphOwner")
+  AgentGraphsCreated   AgentGraph[]             @relation("AgentGraphCreatedBy")
   AgentGraphExecutions AgentGraphExecution[]
   AnalyticsDetails     AnalyticsDetails[]
   AnalyticsMetrics     AnalyticsMetrics[]
@@ -1240,11 +1241,15 @@ model AgentGraph {
 
   isActive Boolean @default(true)
 
-  // Link to User model
-  userId String
-  // FIX: Do not cascade delete the agent when the user is deleted
-  // This allows us to delete user data with deleting the agent which maybe in use by other users
-  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Who owns it (see OwnerType). The owning person when a person owns it;
+  // null when its team or organization does, so it stays when anyone leaves
+  // or deletes their account.
+  userId    String?
+  User      User?     @relation("AgentGraphOwner", fields: [userId], references: [id], onDelete: Cascade)
+  ownerType OwnerType @default(USER)
+  // Who saved this version. Kept when they leave; cleared with their account.
+  createdByUserId String?
+  CreatedBy       User?   @relation("AgentGraphCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
 
   forkedFromId      String?
   forkedFromVersion Int?
@@ -1270,6 +1275,7 @@ model AgentGraph {
   @@index([forkedFromId, forkedFromVersion])
   @@index([teamId, isActive, id, version])
   @@index([organizationId])
+  @@index([createdByUserId])
 }
 
 ////////////////////////////////////////////////////////////
@@ -1522,8 +1528,11 @@ model LibraryAgent {
   updatedAt DateTime  @default(now()) @updatedAt
   lastRunAt DateTime?
 
-  userId String
-  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Owned like its workflow (see OwnerType): the owning person, or null for
+  // the one entry a team or organization keeps for its own workflow.
+  userId    String?
+  User      User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ownerType OwnerType @default(USER)
 
   imageUrl String?
 
@@ -2690,6 +2699,16 @@ enum TeamJoinPolicy {
 
 enum ResourceVisibility {
   PRIVATE
+  TEAM
+  ORG
+}
+
+// Who owns a row: a person (its userId), the team it lives in (its teamId),
+// or its organization (its organizationId, in the org's home, teamId null).
+// A row a team or the organization owns has no userId, so it never goes with
+// a person's account; members act on it by their role there.
+enum OwnerType {
+  USER
   TEAM
   ORG
 }

@@ -193,22 +193,26 @@ async def resolve_execution_credentials_owner(
     if not owner_grants:
         return None
 
-    unconsented = [
-        grant for grant in owner_grants if grant.createdByUserId != graph.userId
-    ]
+    owner_id = graph.userId
+    if owner_id is None:
+        raise OwnerGrantConsentError(
+            f"Graph #{graph_id} belongs to a team or organization, which has no "
+            "credentials of its own for an OWNER grant to run on"
+        )
+    unconsented = [grant for grant in owner_grants if grant.createdByUserId != owner_id]
     if unconsented:
         grant_ids = ", ".join(grant.id for grant in unconsented)
         raise OwnerGrantConsentError(
             f"OWNER grants {grant_ids} were not consented to by graph "
             f"#{graph_id}'s current owner"
         )
-    if not await _is_active_org_member(graph.userId, graph.organizationId):
+    if not await _is_active_org_member(owner_id, graph.organizationId):
         raise OwnerGrantConsentError(
             f"Graph #{graph_id}'s current owner is no longer an active member "
             "of the grant organization"
         )
 
-    return graph.userId, owner_grants[0].id
+    return owner_id, owner_grants[0].id
 
 
 async def validate_execution_credentials_owner(

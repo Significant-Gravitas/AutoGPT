@@ -249,6 +249,7 @@ function saveVersion(graph: Graph, graphID = GRAPH_ID) {
     name: graph.name,
     description: graph.description,
     user_id: USER_ID,
+    owner_type: "USER",
     nodes,
     links,
     sub_graphs: [],

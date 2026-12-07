@@ -78,6 +78,14 @@ async def world() -> AsyncIterator[World]:
             if prisma.is_connected():
                 await prisma.agentpreset.delete_many(where={"userId": {"in": users}})
                 await prisma.user.delete_many(where={"id": {"in": users}})
+                # What the orgs or their teams own goes with no account, and a
+                # team's workflow would block its team's delete.
+                await prisma.libraryagent.delete_many(
+                    where={"organizationId": {"in": orgs}}
+                )
+                await prisma.agentgraph.delete_many(
+                    where={"organizationId": {"in": orgs}}
+                )
                 await prisma.organization.delete_many(where={"id": {"in": orgs}})
         finally:
             if connected_here and prisma.is_connected():
@@ -173,14 +181,19 @@ async def _personal_org(user_id: str, orgs: list[str]) -> tuple[str, str]:
 
 
 async def _workflow(user_id: str, org_id: str, team_id: str) -> graph_db.GraphModel:
-    graph = await graph_db.create_graph(
-        graph_db.make_graph_model(
-            graph_db.Graph(name="Briefing", description="Summarises the week"),
-            user_id,
-        ),
-        user_id,
-        organization_id=org_id,
-        team_id=team_id,
+    # The person's own workflow in the team, as saved before a team owned new
+    # work there: who sees it turns on where it lives, whoever owns it.
+    graph = graph_db.GraphModel.from_db(
+        await prisma.agentgraph.create(
+            data={
+                "userId": user_id,
+                "createdByUserId": user_id,
+                "name": "Briefing",
+                "description": "Summarises the week",
+                "organizationId": org_id,
+                "teamId": team_id,
+            }
+        )
     )
     # A run is only created for a workflow in its owner's library.
     await prisma.libraryagent.create(

@@ -11,6 +11,7 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { useBuilderTenantScope } from "./useBuilderTenantScope";
 import { retryUnlessClientError } from "../helpers/graphLoadError";
+import { canEditGraph } from "../helpers/graphOwnership";
 
 // Read-only detection is a UX affordance only — the backend is the security
 // boundary and already rejects mutations (save, etc.) from non-owners. This
@@ -61,7 +62,7 @@ export function useIsReadOnlyGraph() {
   // (window focus, a network blip) keeps the graph it had, so it changes none.
   const isReadOnly =
     (!!flowID && isGraphError && !graph) ||
-    (!!graph && !isUserLoading && (!user || graph.user_id !== user.id));
+    (!!graph && !isUserLoading && (!user || !canEditGraph(graph, user.id)));
 
   return { isReadOnly };
 }

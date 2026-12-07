@@ -271,6 +271,10 @@ async def migrate_legacy_triggered_graphs():
                 (trigger_node := graph.webhook_input_node) and trigger_node.webhook_id
             ):
                 continue
+            # A team's or organization's graph has no person to own the
+            # preset; it postdates the legacy node webhooks this migrates.
+            if graph.user_id is None:
+                continue
 
             # Use trigger node's inputs for the preset
             preset_credentials = {

@@ -98,10 +98,15 @@ def allow_live_scope(mocker: pytest_mock.MockFixture):
 
 
 @pytest.fixture(autouse=True)
-def caller_owns_every_graph_id(mocker: pytest_mock.MockFixture, test_user_id):
+def caller_owns_every_graph_id(mocker: pytest_mock.MockFixture):
     mocker.patch(
-        "backend.api.features.graphs.routes.graph_db.graph_owner_id",
-        new=AsyncMock(return_value=test_user_id),
+        "backend.api.features.graphs.routes.graph_db.is_others_graph",
+        new=AsyncMock(return_value=False),
+    )
+    # A person's graph, not a team's or organization's.
+    mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.shared_graph_placement",
+        new=AsyncMock(return_value=None),
     )
 
 
@@ -178,6 +183,7 @@ EXPECTED_OPERATIONS = {
     ("post", "/api/graphs/{graph_id}/execute/{graph_version}"): (
         "postV1Execute graph agent"
     ),
+    ("post", "/api/graphs/{graph_id}/give-to-team"): "postV1Give a graph to its team",
 }
 
 
@@ -243,6 +249,7 @@ def test_graph_surface_has_no_other_operations():
             "backend.api.features.graphs.routes",
         ),
         ("/api/graphs/{graph_id}/settings", "backend.api.features.graphs.routes"),
+        ("/api/graphs/{graph_id}/give-to-team", "backend.api.features.graphs.routes"),
         ("/api/graphs/{graph_id}/versions", "backend.api.features.graphs.routes"),
         (
             "/api/graphs/{graph_id}/versions/active",
