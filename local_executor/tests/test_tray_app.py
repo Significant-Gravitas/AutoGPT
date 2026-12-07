@@ -1637,7 +1637,7 @@ def test_the_first_start_says_what_is_off_in_its_own_dialog_and_in_no_second_one
     desk.settled()
 
     [asked] = desk.shell.dialogs
-    assert "Computer use and commands are off. To turn computer use or commands on" in (asked.text)
+    assert "Computer use and commands are off. To turn Computer use or Commands on" in (asked.text)
     assert desk.shell.told == []
 
 
@@ -2134,10 +2134,12 @@ def test_the_first_starts_dialog_says_what_is_on_for_this_computer(desk: _Desk) 
         starts_at_login=True,
         allowed=model.Allowed(computer_use=False, commands=False, computer_use_in_menu=False),
     )
-    assert (
-        "AutoGPT can work with files in the folders you choose on this computer. Computer "
-        "use and commands are off. To turn commands on, choose its icon, then Commands."
-    ) in asked.text
+    assert asked.window is not None
+    assert asked.window.does == ("Read and change files in the folders you choose",)
+    assert asked.window.notes[0] == (
+        "Computer use and commands are off. To turn Commands on, choose AutoGPT's icon by "
+        "the clock."
+    )
 
 
 def test_a_computer_already_signed_in_is_not_asked_to_sign_in(desk: _Desk) -> None:

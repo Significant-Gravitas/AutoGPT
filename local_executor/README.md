@@ -452,13 +452,16 @@ to hold a download to (`Get-FileHash AutoGPTLocalPC-win-x64-Setup.exe`).
 
 The app is the [tray program](#in-the-tray-windows): an icon by the clock,
 which Windows may keep behind the arrow there. The first time it starts,
-one dialog says so, and what the Start menu calls the app. It says what
-AutoGPT can do on this computer once it is connected (see the screen and
-control the mouse and keyboard, work with files in the folders you choose,
-run commands) and that the menu's **Computer use** and **Commands** turn
-the first and the last off. **Start at login** is turned on (the dialog
-says where to turn it off), and **Sign in** opens the browser, as the
-menu's entry does. Later starts show nothing. `autogpt-shim.exe` is in
+one window of the app's own says so, and what the Start menu calls the
+app. It lists what AutoGPT can do on this computer once it is connected
+(see your screen and control the mouse and keyboard, read and change files
+in the folders you choose, run commands), in the lines the page that
+approves the sign-in has, and says that the menu's **Computer use** and
+**Commands** turn the first and the last off. **Start at login** is turned
+on (the window says where to turn it off), and **Sign in** opens the
+browser, as the menu's entry does. A screen reader reads the window as it
+reads any dialog, and the keyboard alone answers it: Tab, Enter or Space,
+Escape. Later starts show nothing. `autogpt-shim.exe` is in
 the same folder
 as the tray program, `%LOCALAPPDATA%\AutoGPTLocalPC\current`, for a
 terminal. It is the same build as the `.zip` the command installs, and
@@ -1066,10 +1069,12 @@ choice of yours may be in there, and only a computer that has kept
 nothing starts with both on.
 
 The first window the app shows after Setup says the same before anything
-is connected: "While Otto is working for you, AutoGPT can see the screen
-and control the mouse and keyboard, work with files in the folders you
-choose, and run commands on this computer. To turn computer use or
-commands off, choose its icon, then Computer use or Commands."
+is connected: "While Otto is working for you, AutoGPT can:", then a line
+for each thing that is on ("See your screen and control the mouse and
+keyboard", "Read and change files in the folders you choose", "Run
+commands"), and under them "To turn Computer use or Commands off, choose
+AutoGPT's icon by the clock." A line for one that is off is not shown:
+the note says that it is off.
 
 The tray program runs `autogpt-shim start` itself, with no window, and
 starts it again when it exits to be started again. So it is the tray

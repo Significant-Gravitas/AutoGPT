@@ -724,10 +724,59 @@ def test_the_windows_tray_does_these_through_the_jobs(monkeypatch: pytest.Monkey
 # ── A question with buttons of its own ───────────────────────────────────────
 
 
-def _asked() -> Any:
+def _first() -> Any:
+    """The first start's question, which comes in parts."""
     from autogpt_local_executor.tray import model
 
     return model.welcome(signed_in=False, starts_at_login=True)
+
+
+def _asked() -> Any:
+    """A question with buttons of its own and no parts: asked in a dialog
+    that Windows draws."""
+    return dataclasses.replace(_first(), window=None)
+
+
+@pytest.mark.parametrize(("chosen", "answer"), [(100, "Sign in"), (101, "Not now"), (None, None)])
+def test_a_question_in_parts_is_asked_in_the_apps_own_window(
+    monkeypatch: pytest.MonkeyPatch, chosen: int | None, answer: str | None
+) -> None:
+    """The first start's: in the window of the app's own, with the app's
+    icon, and in no dialog of Windows' as well."""
+    shown: list[tuple[Any, list[int], Path]] = []
+
+    def show(asked: Any, numbers: Any, *, icon: Path) -> int | None:
+        shown.append((asked, list(numbers), icon))
+        return chosen
+
+    shell = WindowsShell()
+    monkeypatch.setattr(windows.first_window, "show", show)
+    monkeypatch.setattr(shell, "_task_dialog", lambda asked: pytest.fail("a second dialog"))
+
+    assert shell.ask(_first()) == answer
+    assert shown == [(_first(), [100, 101], windows.APP_ICON)]
+    assert windows.APP_ICON.is_file()
+
+
+def test_where_the_apps_own_window_cant_be_made_the_question_is_still_asked(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """In a dialog that Windows draws, with the same words: a first start
+    that showed nothing would offer the sign-in to nobody."""
+
+    def fails(asked: Any, numbers: Any, *, icon: Path) -> int | None:
+        raise OSError("no window")
+
+    shell = WindowsShell()
+    asked_plainly: list[Any] = []
+    monkeypatch.setattr(windows.first_window, "show", fails)
+    monkeypatch.setattr(shell, "_task_dialog", lambda asked: asked_plainly.append(asked) or 101)
+
+    with caplog.at_level("WARNING", logger="autogpt_local_executor.tray.windows"):
+        assert shell.ask(_first()) == "Not now"
+
+    assert asked_plainly == [_first()]
+    assert "Asked in a dialog of Windows' own" in caplog.text
 
 
 def test_a_task_dialogs_description_is_the_size_windows_goes_by() -> None:

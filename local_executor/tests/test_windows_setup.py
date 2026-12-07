@@ -2579,3 +2579,121 @@ def test_the_check_leaves_velopacks_log_as_it_found_it() -> None:
     after = script.index("velopack_log().write_bytes(log_before)")
     assert before < install < after
     assert "if log_before is None:\n                velopack_log().unlink()" in script
+
+
+# ── The first start's window, as the check reads it and photographs it ──────
+
+
+@pytest.fixture
+def desktop(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """The check's look at a Windows desktop, imported as the check
+    imports it."""
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    return importlib.import_module("windows_desktop")
+
+
+def test_what_the_check_expects_a_screen_reader_to_find_is_what_the_window_holds(
+    desktop: ModuleType,
+) -> None:
+    """The check holds what UI Automation says of the installed app's
+    window to what the app writes down of the question it asks. That is
+    the window's own parts for every case of it: each line a text and each
+    button a button, in the order the window makes them, and no logo."""
+    from autogpt_local_executor.tray import first_window, windows
+
+    for signed_in in (True, False):
+        for computer_use in (True, False):
+            for commands in (True, False):
+                asked = model.welcome(
+                    signed_in=signed_in,
+                    starts_at_login=True,
+                    allowed=model.Allowed(computer_use=computer_use, commands=commands),
+                )
+                written = {
+                    "heading": asked.heading,
+                    "text": asked.text,
+                    "buttons": list(asked.buttons),
+                }
+
+                assert desktop.asked_in_order(written) == [
+                    ("button" if part.kind == "button" else "text", part.text)
+                    for part in first_window.parts(asked, windows.button_ids(asked))
+                    if part.kind != "logo"
+                ]
+
+
+def test_the_checks_pictures_are_png_files(desktop: ModuleType) -> None:
+    """Made by the check itself, from the screen's pixels as Windows hands
+    them over (blue first): read back here pixel for pixel."""
+    import struct
+    import zlib
+
+    blue_green_red = bytes([10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 1, 2, 3, 255])
+
+    made = desktop.png(2, 2, blue_green_red)
+
+    assert made.startswith(b"\x89PNG\r\n\x1a\n")
+    chunks: dict[bytes, bytes] = {}
+    at = 8
+    while at < len(made):
+        (size,) = struct.unpack(">I", made[at : at + 4])
+        kind, data = made[at + 4 : at + 8], made[at + 8 : at + 8 + size]
+        (checked,) = struct.unpack(">I", made[at + 8 + size : at + 12 + size])
+        assert checked == zlib.crc32(kind + data), kind
+        chunks[kind] = data
+        at += 12 + size
+    assert struct.unpack(">IIBBBBB", chunks[b"IHDR"]) == (2, 2, 8, 2, 0, 0, 0)
+    assert zlib.decompress(chunks[b"IDAT"]) == bytes(
+        [0, 30, 20, 10, 60, 50, 40, 0, 90, 80, 70, 3, 2, 1]
+    )
+
+
+def test_the_check_goes_by_the_first_windows_own_names_and_numbers(
+    check: ModuleType, desktop: ModuleType
+) -> None:
+    from autogpt_local_executor.tray import first_window, hooks, windows
+
+    assert check.FIRST_RUN == hooks.FIRST_RUN_VARIABLE
+    assert check.WINDOW_PICTURES == (first_window.LOGO_ON_LIGHT, first_window.LOGO_ON_DARK)
+    asked = model.welcome(signed_in=True, starts_at_login=True)
+    # The one button of a computer that is signed in is the first.
+    assert windows.button_ids(asked) == [check.SIGN_IN_BUTTON]
+    # The address of the settings-file case is one the app is otherwise
+    # never started for, and not the one that must stay so.
+    assert len({check.A_THIRD_PLATFORM, check.ANOTHER_PLATFORM, check.NO_PLATFORM}) == 3
+    # The window is 440 pixels wide inside at 100%, which the check holds
+    # each scaling's window to.
+    assert first_window.WIDTH == 440
+    assert "inside == round(440 * scaling / 100)" in (
+        ROOT / "scripts" / "check_windows_setup.py"
+    ).read_text(encoding="utf-8")
+    # Every scaling the check asks for is one Settings offers.
+    assert {100, 150, 200} <= set(desktop.SCALINGS)
+    assert desktop.PERSONALIZE_KEY == first_window.PERSONALIZE_KEY
+    assert first_window.APPS_LIGHT in desktop.LIGHT_NAMES
+
+
+def test_what_reads_the_window_on_the_build_machine_is_pinned_and_is_not_in_the_build() -> None:
+    """One package, by its hash, installed for the check alone: the build
+    itself takes nothing but what its own list names."""
+    pinned = (PINS / "check-windows.txt").read_text(encoding="utf-8")
+    named = [line for line in pinned.splitlines() if line and not line.startswith(("#", " "))]
+
+    assert len(named) == 1 and re.fullmatch(r"comtypes==[\d.]+ \\", named[0]), named
+    assert pinned.count("--hash=sha256:") == 1
+    assert "comtypes" not in (PINS / "requirements.txt").read_text(encoding="utf-8")
+    assert "comtypes" not in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    workflow = (ROOT.parent / ".github" / "workflows" / "local-executor-standalone.yml").read_text(
+        encoding="utf-8"
+    )
+    installed = workflow.index(
+        "pip install --require-hashes --no-deps -r packaging/standalone/check-windows.txt"
+    )
+    checked = workflow.index('scripts/check_windows_setup.py "$ARCHIVE" --setup dist/setup')
+    assert installed < checked
+    # The pictures are kept also where the check failed: a picture says
+    # what was on the screen.
+    assert "--pictures dist/app-pictures" in workflow[checked : workflow.index("\n", checked)]
+    kept = workflow[workflow.index("Keep the pictures of the app's first window (Windows)") :]
+    assert "if: always() && runner.os == 'Windows'" in kept
+    assert "path: local_executor/dist/app-pictures" in kept

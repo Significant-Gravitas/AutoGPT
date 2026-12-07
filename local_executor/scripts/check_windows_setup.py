@@ -13,10 +13,22 @@ runs as, and then does what a person's computer does over the weeks after:
   cua-driver's programs still carry their maker's signature, the app is in
   Windows' list of installed apps and in the Start menu, and nothing is on
   the desktop.
-- The first start says that the app is here (one dialog, which is read and
-  answered here without a mouse) and turns start at login on. A later
-  start says nothing. A newer version that is fetched while that dialog
-  is up waits until it is answered.
+- The first start says that the app is here (one window of the app's
+  own, which is read and answered here without a mouse) and turns start
+  at login on. A later start says nothing. A newer version that is
+  fetched while that window is up waits until it is answered.
+- That window is read as a screen reader reads it, through UI Automation
+  (scripts/windows_desktop.py): it is a dialog by the app's name, every
+  line the app says it asks is there as text and every button as a
+  button, in the order they are read, and nothing else is; the keyboard
+  is on the first button, Tab moves it, and a button pressed through the
+  screen reader answers the window. Then it is shown again for each
+  thing it can have to say (a computer that is signed in, the switches
+  off, the computer's own settings, start at login that could not be
+  set, a settings file that names another AutoGPT), at each scaling of
+  the display that this machine's display takes, and light and dark.
+  Each is a picture too, into --pictures: nobody is at this machine, and
+  the pictures are what a person looks at.
 - A start of Velopack's own does its work where the app's log can't be
   opened: the install's, which leaves its note of a first start.
 - A look for a newer version that can't succeed is one line in the app's
@@ -130,6 +142,7 @@ from typing import Any, NamedTuple
 
 import check_standalone as build_check
 import pack_windows_setup as pack
+import windows_desktop as desktop
 from build_standalone import DRIVER, DRIVER_FOLDER, NAME, RELEASE_TAG, ROOT, TRAY
 from check_standalone import (
     NO_PLATFORM,
@@ -151,13 +164,28 @@ from check_standalone import (
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + pack.PACK_ID
 # The file Velopack keeps in an install that says which version it is.
 MANIFEST = "sq.version"
-# A dialog, as Windows names the kind of window, and the message that
-# presses a task dialog's button (TDM_CLICK_BUTTON).
+# A dialog, as Windows names the kind of window, and the message a button
+# in one sends its window when it is pressed (WM_COMMAND, with the
+# button's number).
 DIALOG = "#32770"
-CLICK_BUTTON = 0x0400 + 102
-# The numbers the first start's dialog gives its two buttons
+COMMAND = 0x0111
+# The numbers the first start's window gives its buttons, the first of
+# which is also the only one of a computer that is signed in
 # (FIRST_BUTTON_ID in autogpt_local_executor/tray/windows.py).
 SIGN_IN_BUTTON, NOT_NOW_BUTTON = 100, 101
+# What makes a start the first one, in the environment: Setup's own word
+# to the app it starts (FIRST_RUN_VARIABLE in tray/hooks.py).
+FIRST_RUN = "VELOPACK_FIRSTRUN"
+# The app's own pictures for its first window, in the install
+# (PICTURES in tray/first_window.py).
+WINDOW_PICTURES = ("logo-on-light.png", "logo-on-dark.png")
+# An address for the settings file of one case of the first window: not
+# ANOTHER_PLATFORM, which the app is never started for.
+A_THIRD_PLATFORM = "https://a-third-address.autogpt.example.test"
+# The display sizes the pictures are taken at, the first this machine's
+# display takes: room for the window at 150%, and at 200% (which Windows
+# allows only a display with 1200 lines or more).
+ROOMY, TALL = (1920, 1080), (1600, 1200)
 # What the tray program's menu holds, as its own folder says it.
 UPDATE_ENTRY = "An update is ready: install now"
 # What the app calls itself in its own dialogs (NAME in
@@ -877,9 +905,10 @@ def dialogs_of(pid: int) -> list[int]:
 
 
 def press(window: int, button: int) -> None:
-    """Press a task dialog's button, as a click on it does."""
+    """Press a dialog's button, as a click on it does: the button's own
+    word to its window."""
     assert _user32 is not None
-    _user32.PostMessageW(ctypes.c_void_p(window), CLICK_BUTTON, button, 0)
+    _user32.PostMessageW(ctypes.c_void_p(window), COMMAND, button, 0)
 
 
 class Watch:
@@ -1017,13 +1046,27 @@ class App:
         with contextlib.suppress(OSError):
             (self.logs / "audit.log").unlink()
 
-    def start(self, source: str | None) -> subprocess.Popen[bytes]:
+    def start(
+        self,
+        source: str | None,
+        *,
+        first: bool = False,
+        settings: dict[str, str] | None = None,
+        options: Sequence[str] | None = None,
+    ) -> subprocess.Popen[bytes]:
         """Start the tray program as a person's sign-in starts it, looking
-        for updates at `source`."""
+        for updates at `source`. With `first`, as Setup starts it once it
+        has installed it: told that this start is the first. `settings`
+        are the computer's own, in the environment, and `options` go in
+        the place of the ones that name the check's platform."""
         self.new_audit_log()
+        env = self.environment(source)
+        if first:
+            env[FIRST_RUN] = "true"
+        env.update(settings or {})
         return subprocess.Popen(
-            [str(self.tray), *self.platform],
-            env=self.environment(source),
+            [str(self.tray), *(self.platform if options is None else options)],
+            env=env,
             cwd=self.work,
             stdin=subprocess.DEVNULL,
         )
@@ -1731,6 +1774,98 @@ class Releases:
 # ── The check ────────────────────────────────────────────────────────────────
 
 
+# ── A window of the app's, as a screen reader and a person find it ──────────
+
+
+class Looks:
+    """How the check looks at a window of the app's: as a screen reader is
+    told of it, and in pictures, which go into `folder` where one is
+    given, each with a line that says what it shows."""
+
+    def __init__(self, folder: Path | None) -> None:
+        self.folder = folder
+        self.taken: list[str] = []
+        self.reader: desktop.ScreenReader | None = None
+        self.why_not = ""
+        try:
+            self.reader = desktop.ScreenReader()
+        except OSError as exc:
+            self.why_not = str(exc)
+
+    def read(
+        self, window: int, dialog: dict[str, Any], where: str, *, focus: str | None = None
+    ) -> None:
+        """Hold what a screen reader is told of `window` to what the app
+        says it asks there (`dialog`): a dialog by the app's name, with
+        each line as text and each button as a button, in the order they
+        are read, and nothing else in it: no picture that is read out and
+        says nothing."""
+        expect(
+            self.reader is not None and bool(window),
+            f"{where}: the window can be read as a screen reader reads it ({self.why_not})",
+        )
+        if self.reader is None or not window:
+            return
+        read = self.reader.read(window)
+        told = "; ".join(f"{kind} {name!r}" for kind, name in read.holds)
+        print(
+            f"note  {where}, as a screen reader is told it: {read.called} {read.name!r}: "
+            f"{told}. The keyboard is on {read.focus!r}.",
+            flush=True,
+        )
+        expect(
+            read.name == APP_SAYS and read.dialog,
+            f"{where}: a screen reader is told of a dialog called {APP_SAYS} "
+            f"({read.called} {read.name!r}, a dialog: {read.dialog})",
+        )
+        wanted = desktop.asked_in_order(dialog)
+        expect(
+            list(read.holds) == wanted,
+            f"{where}: and of each line the app asks there as text, then of each button, in "
+            f"the order they are read, and of nothing else ({list(read.holds)}, for {wanted})",
+        )
+        if focus is not None:
+            expect(
+                read.focus == focus,
+                f"{where}: the keyboard is on {focus} when the window opens ({read.focus!r})",
+            )
+
+    def focus_is(self, window: int, name: str, where: str) -> None:
+        if self.reader is None or not window:
+            return
+        found = self.reader.read(window).focus
+        expect(found == name, f"{where}, the keyboard is on {name} ({found!r})")
+
+    def press(self, window: int, name: str) -> bool:
+        """Press a button by its name, as a screen reader does for a
+        person."""
+        return self.reader is not None and self.reader.press(window, name)
+
+    def take(self, name: str, shows: str, window: int | None = None) -> None:
+        if self.folder is None:
+            return
+        file = self.folder / f"{len(self.taken) + 1:02d}-{name}.png"
+        try:
+            taken = desktop.picture(file, window)
+        except OSError as exc:
+            taken = False
+            print(f"note  no picture {file.name}: {exc}", flush=True)
+        if taken:
+            self.taken.append(file.name)
+            print(f"note  picture {file.name}: {shows}", flush=True)
+
+
+def window_scaling(window: int) -> tuple[int, int]:
+    """The scaling a window is drawn for, in dots to the inch (96 at
+    100%), and how wide it is inside, in the screen's own pixels."""
+    assert _user32 is not None
+    _user32.GetDpiForWindow.argtypes = [ctypes.c_void_p]
+    _user32.GetClientRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    inside = (ctypes.c_long * 4)()
+    _user32.GetClientRect(window, ctypes.byref(inside))
+    return int(_user32.GetDpiForWindow(window)), int(inside[2])
+
+
 def check_install(
     setup: Path,
     app: App,
@@ -1799,7 +1934,7 @@ def check_install(
     return True
 
 
-def check_first_start(app: App, version: str) -> None:
+def check_first_start(app: App, version: str, looks: Looks) -> None:
     """The first start, by a person, of an app a silent Setup installed."""
     where = "the first start"
     running = app.start(None)
@@ -1817,8 +1952,23 @@ def check_first_start(app: App, version: str) -> None:
         expect(
             dialog.get("heading") == f"{APP_SAYS} is on this computer"
             and "by the clock" in str(dialog.get("text"))
-            and "Sign in to connect this computer" in str(dialog.get("text")),
+            and f"Sign in to connect it to your {APP_SAYS} account." in str(dialog.get("text")),
             f"which says the app is here, where its icon is, and to sign in ({dialog})",
+        )
+        [window] = dialogs_of(running.pid) or [0]
+        looks.read(window, dialog, where, focus="Sign in")
+        looks.take("first-window-on-the-desktop", f"{where}: the whole screen")
+        looks.take("first-window", f"{where}: the window", window)
+        # The keyboard alone: Tab goes to the other button and back.
+        desktop.key(desktop.TAB)
+        looks.focus_is(window, "Not now", f"{where}: after Tab")
+        looks.take("first-window-keyboard-on-not-now", f"{where}: after Tab", window)
+        desktop.key(desktop.TAB, shift=True)
+        looks.focus_is(window, "Sign in", f"{where}: after Shift+Tab")
+        held = sorted(file.name for file in app.current.rglob("tray/pictures/*") if file.is_file())
+        expect(
+            held == sorted(WINDOW_PICTURES),
+            f"the install holds the window's own pictures ({held})",
         )
         expect(
             f"In the Start menu it is {pack.TITLE}." in str(dialog.get("text"))
@@ -1834,11 +1984,12 @@ def check_first_start(app: App, version: str) -> None:
         # connected, with nothing asked: the one window says so, and where
         # each is turned off, and the menu has both ticked.
         expect(
-            "AutoGPT can see the screen and control the mouse and keyboard, work with files "
-            "in the folders you choose, and run commands on this computer."
+            "While Otto is working for you, AutoGPT can:\n"
+            "See your screen and control the mouse and keyboard\n"
+            "Read and change files in the folders you choose\n"
+            "Run commands"
             in str(dialog.get("text"))
-            and "To turn computer use or commands off, choose its icon, then Computer use or "
-            "Commands."
+            and "To turn Computer use or Commands off, choose AutoGPT's icon by the clock."
             in str(dialog.get("text")),
             "and what AutoGPT can do on this computer, and where to turn it off",
         )
@@ -1917,6 +2068,212 @@ def check_later_start(app: App) -> None:
         expect(app.quit(), f"{where}'s app quits when asked ({app.running()})")
         if running.poll() is None:
             running.kill()
+
+
+def check_the_first_window_in_each_case(app: App, looks: Looks, scratch: Path) -> None:
+    """The first start's window again, for each thing it can have to say
+    and on each display it can be on: read as a screen reader reads it,
+    held to what the app says it asks, and photographed.
+
+    Each is a first start of the installed app, made one as Setup makes
+    it (FIRST_RUN). What the starts leave in the app's own folders and
+    among what starts at login is put back afterwards as it was: the
+    checks that follow go on from the one first start an install has."""
+    folder = app.state_folder()
+    expect(folder is not None, "the first window's cases: the app has its one state folder")
+    if folder is None:
+        return
+    kept = scratch / "own-before-the-cases"
+    shutil.copytree(app.own, kept)
+    at_login = kept_at_login()
+    plain: dict[str, Any] = {}
+
+    def show(
+        case: str,
+        shows: str,
+        holds: Callable[[dict[str, Any]], bool],
+        says: str,
+        *,
+        settings: dict[str, str] | None = None,
+        options: Sequence[str] | None = None,
+        by_name: str | None = None,
+        scaling: int | None = None,
+    ) -> dict[str, Any]:
+        where = f"the first window, {shows}"
+        running = app.start(None, first=True, settings=settings, options=options)
+        said: dict[str, Any] = {}
+        try:
+
+            def asked() -> bool:
+                said.clear()
+                said.update(app.said())
+                mine = said.get("pid") == running.pid
+                return mine and "dialog" in said and bool(dialogs_of(running.pid))
+
+            expect(until(asked, PATIENCE), f"{where}: it is shown ({said.get('dialog')})")
+            dialog = dict(said.get("dialog") or {})
+            windows = dialogs_of(running.pid)
+            if not dialog or len(windows) != 1:
+                return {}
+            expect(app.watch.expect_one_dialog(running.pid), f"{where}: and no second window")
+            [window] = windows
+            expect(holds(dialog), f"{where}: {says} ({dialog})")
+            looks.read(window, dialog, where)
+            if scaling is not None:
+                drawn_for, inside = window_scaling(window)
+                left, top, width, height = desktop.frame_of(window)
+                across, down = desktop.screen_size()
+                expect(
+                    drawn_for == round(96 * scaling / 100) and inside == round(440 * scaling / 100),
+                    f"{where}: it is drawn for {scaling}%, and is that much larger "
+                    f"({drawn_for} dots to the inch, {inside} pixels wide inside)",
+                )
+                expect(
+                    left >= 0 and top >= 0 and left + width <= across and top + height <= down,
+                    f"{where}: all of it is on the screen "
+                    f"({width} by {height} at {left}, {top}, on {across} by {down})",
+                )
+            looks.take(f"first-window-{case}", where, window)
+            buttons = list(dialog.get("buttons") or [])
+            if by_name is not None:
+                expect(
+                    looks.press(window, by_name),
+                    f"{where}: a screen reader finds {by_name} and presses it",
+                )
+
+            def closed() -> bool:
+                if by_name is None:
+                    for open_window in dialogs_of(running.pid):
+                        press(open_window, SIGN_IN_BUTTON + len(buttons) - 1)
+                return not dialogs_of(running.pid) and "dialog" not in app.said()
+
+            expect(until(closed, 30), f"{where}: its last button closes it")
+            expect(running.poll() is None, f"{where}: and the app runs on")
+            return dialog
+        finally:
+            expect(app.quit(), f"{where}: the app quits when asked ({app.running()})")
+            if running.poll() is None:
+                running.kill()
+
+    def text(dialog: dict[str, Any]) -> str:
+        return str(dialog.get("text"))
+
+    switches = folder / "tray.json"
+    display = desktop.Display()
+    try:
+        plain.update(
+            show(
+                "as-setup-starts-it",
+                "as Setup starts the app",
+                lambda dialog: dialog.get("buttons") == ["Sign in", "Not now"]
+                and "now starts when you sign in to Windows" in text(dialog),
+                "it offers the sign-in, and says that the app starts at login",
+                by_name="Not now",
+            )
+        )
+
+        # A computer that was connected from a terminal before Setup was
+        # opened: a daemon the app did not start says it is signed in.
+        connected = InUse(folder, busy=False)
+        try:
+            show(
+                "signed-in",
+                "on a computer that is signed in",
+                lambda dialog: dialog.get("buttons") == ["OK"]
+                and f"This computer is signed in to {APP_SAYS}." in text(dialog)
+                and "Sign in to connect" not in text(dialog),
+                "it says so, and offers no sign-in",
+                by_name="OK",
+            )
+        finally:
+            connected.stop()
+
+        switches.write_bytes(b'{"commands": false}')
+        show(
+            "commands-off",
+            "with commands turned off in the menu before",
+            lambda dialog: "Run commands" not in text(dialog)
+            and "Commands are off. To turn Computer use or Commands on or off, choose "
+            f"{APP_SAYS}'s icon by the clock."
+            in text(dialog),
+            "the list has no line for commands, and the note says they are off",
+        )
+        switches.write_bytes(b"not what the app wrote")
+        show(
+            "settings-not-read",
+            "where what the app kept of the two switches can't be read",
+            lambda dialog: "See your screen" not in text(dialog)
+            and "Run commands" not in text(dialog)
+            and "Computer use and commands are off. To turn Computer use or Commands on, "
+            in text(dialog),
+            "both are off, and the note says so and where to turn one on",
+        )
+        switches.unlink()
+        show(
+            "the-computers-own-settings",
+            "where the computer's own settings turn computer use off",
+            lambda dialog: "See your screen" not in text(dialog)
+            and f"Computer use is off. To turn Commands off, choose {APP_SAYS}'s icon by the "
+            "clock."
+            in text(dialog),
+            "the note says it is off, and names only the switch the menu can change",
+            settings={"AUTOGPT_SHIM_ENABLE_COMPUTER_USE": "false"},
+        )
+        # Options longer than Windows runs at a sign-in: start at login
+        # can't be turned on with them.
+        long = [*app.platform, "--platform-oauth-url", f"{NO_PLATFORM}/{'a' * 250}"]
+        show(
+            "not-at-login",
+            "where start at login could not be turned on",
+            lambda dialog: "could not be set to start when you sign in to Windows" in text(dialog)
+            and "now starts when you sign in" not in text(dialog),
+            "it says so, and where to try again",
+            options=long,
+        )
+        # A settings file that names another AutoGPT, as a computer has
+        # that was pointed at one before: the window is the same.
+        named = app.work / "another-autogpt.toml"
+        named.write_text(f'platform_url = "{A_THIRD_PLATFORM}"\n', encoding="utf-8")
+        show(
+            "a-settings-file-for-another-autogpt",
+            "started with a settings file that names another AutoGPT",
+            lambda dialog: bool(plain) and dialog == plain,
+            "it says what it says for any other",
+            options=["--config", str(named)],
+        )
+
+        # Each scaling of the display, light and dark. At 100% and 150% on
+        # a display with room for the window as it is; at 200% on the
+        # tallest this machine has, where the window closes up to fit.
+        sized = display.resize(*ROOMY)
+        expect(
+            sized, f"the display can be set to {ROOMY[0]} by {ROOMY[1]} ({sorted(display.sizes())})"
+        )
+        for percent, size in ((100, ROOMY), (150, ROOMY), (200, TALL)):
+            if not display.resize(*size):
+                expect(False, f"the display can be set to {size[0]} by {size[1]}")
+                continue
+            expect(display.scale(percent), f"the display's scaling can be set to {percent}%")
+            for dark in (False, True):
+                with desktop.apps_dark(dark):
+                    shade = "dark" if dark else "light"
+                    show(
+                        f"{percent}-percent-{shade}",
+                        f"on a display at {percent}%, {size[0]} by {size[1]}, with apps set to {shade}",
+                        lambda dialog: bool(plain) and dialog == plain,
+                        "it says the same",
+                        scaling=percent,
+                    )
+                    if dark and percent == 100:
+                        looks.take("desktop-dark", "the desktop with apps set to dark")
+    finally:
+        as_found("put the display back as it was", display.restore)
+        # The app's own folders and what starts at login, as the one first
+        # start of an install left them.
+        shutil.rmtree(app.own, ignore_errors=True)
+        shutil.copytree(kept, app.own)
+        if at_login is not None:
+            as_found("put back what starts at login", lambda: set_starts_at_login(*at_login))
 
 
 def check_a_look_that_fails(app: App, what: str, source: str, expected: str, version: str) -> None:
@@ -2674,6 +3031,13 @@ def main() -> None:
     parser.add_argument("--release", metavar="TAG", help="the release the build was made for")
     parser.add_argument("--build-number", type=int, default=0, metavar="N")
     parser.add_argument(
+        "--pictures",
+        type=Path,
+        metavar="DIR",
+        help="keep a picture of the first start's window here, for each thing it can have "
+        "to say, at each scaling and light and dark",
+    )
+    parser.add_argument(
         "--keep-next",
         type=Path,
         metavar="DIR",
@@ -2686,6 +3050,9 @@ def main() -> None:
     args = parser.parse_args()
     if sys.platform != "win32":
         raise SystemExit("Setup is for Windows, and is checked on Windows.")
+    # The check's own look at the screen is of its real pixels, at any
+    # scaling of the display.
+    desktop.see_real_pixels()
     if args.release is not None and not RELEASE_TAG.fullmatch(args.release):
         parser.error(f"{args.release!r} is not a release's tag as a build records one")
     for stream in (sys.stdout, sys.stderr):
@@ -2810,8 +3177,10 @@ def main() -> None:
         if check_install(
             setup, app, build, package, signing, scratch, version, target, at_login, signer
         ):
-            check_first_start(app, version)
+            looks = Looks(args.pictures.resolve() if args.pictures is not None else None)
+            check_first_start(app, version, looks)
             check_later_start(app)
+            check_the_first_window_in_each_case(app, looks, scratch)
             wanted_at_login = subprocess.list2cmdline([str(app.tray), *app.platform])
             changed = releases.with_a_package_that_is_not_the_feeds(1)
             check_a_look_that_fails(app, "no network", NO_NETWORK, "Network error", version)

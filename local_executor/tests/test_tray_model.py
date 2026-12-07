@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import time
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from autogpt_local_executor import local_state
+from autogpt_local_executor import local_state, what_is_on
 from autogpt_local_executor.local_state import (
     CONNECTED,
     CONNECTING,
@@ -921,44 +922,98 @@ def test_nothing_goes_in_by_itself_while_a_dialog_of_the_programs_is_up(
 # ── The first start after Setup ──────────────────────────────────────────────
 
 
-def test_the_first_starts_dialog_says_where_the_icon_is_and_offers_the_sign_in() -> None:
+ICON = (
+    "Its icon is in the notification area, by the clock. Windows may keep a new icon out of "
+    "sight: choose the arrow there to see it. In the Start menu it is AutoGPT Local PC."
+)
+AT_LOGIN = (
+    "AutoGPT now starts when you sign in to Windows. To turn that off, choose its icon, then "
+    "Start at login."
+)
+
+
+def test_the_first_starts_window_is_the_one_that_was_chosen() -> None:
+    """Word for word what the product owner chose (take B2 of the mocks):
+    the heading, the sign-in, the page's own list, and where the two
+    switches are. Under them, what the app said at its first start before
+    and still has to: where the icon is, and that it starts at login."""
     said = welcome(signed_in=False, starts_at_login=True)
 
     assert said.title == "AutoGPT"
     assert said.heading == "AutoGPT is on this computer"
-    assert said.text.split("\n\n") == [
-        "Its icon is in the notification area, by the clock. Windows may keep a new icon out "
-        "of sight: choose the arrow there to see it. In the Start menu it is AutoGPT Local PC.",
-        "While Otto is working for you, AutoGPT can see the screen and control the mouse and "
-        "keyboard, work with files in the folders you choose, and run commands on this "
-        "computer. To turn computer use or commands off, choose its icon, then Computer use "
-        "or Commands.",
-        "AutoGPT now starts when you sign in to Windows. To turn that off, choose its icon, "
-        "then Start at login.",
-        "Sign in to connect this computer to your AutoGPT account.",
-    ]
+    assert said.window == model.Window(
+        lead="Sign in to connect it to your AutoGPT account.",
+        intro="While Otto is working for you, AutoGPT can:",
+        does=(
+            "See your screen and control the mouse and keyboard",
+            "Read and change files in the folders you choose",
+            "Run commands",
+        ),
+        notes=(
+            "To turn Computer use or Commands off, choose AutoGPT's icon by the clock.",
+            ICON,
+            AT_LOGIN,
+        ),
+    )
     # The first is the one Enter presses.
     assert said.buttons == ("Sign in", "Not now")
 
 
-def test_the_dialog_says_start_at_login_is_on_only_when_it_is() -> None:
+def test_what_is_read_without_the_window_is_the_windows_own_text() -> None:
+    """A dialog of Windows' own, where the window can't be made, and a
+    check that reads what is asked: the same parts, a paragraph each, and
+    the list as lines of one."""
+    for signed_in in (True, False):
+        for allowed in EVERY_ALLOWED:
+            said = welcome(signed_in=signed_in, starts_at_login=True, allowed=allowed)
+            window = said.window
+
+            assert window is not None
+            assert said.text.split("\n\n") == [
+                window.lead,
+                "\n".join([window.intro, *window.does]),
+                *window.notes,
+            ]
+
+
+def test_the_list_is_the_one_the_page_that_approves_the_sign_in_has() -> None:
+    """Sign in opens that page next: a person reads the same lines twice,
+    and a line that differed would read as a second thing. Held to the
+    page itself where this checkout has the platform's frontend."""
+    said = welcome(signed_in=False, starts_at_login=False).window
+    assert said is not None
+    page = (
+        Path(__file__).resolve().parents[2]
+        / "autogpt_platform/frontend/src/app/(platform)/auth/authorize/components"
+        / "ConnectThisComputer.tsx"
+    )
+    if not page.is_file():
+        pytest.skip("the platform's frontend is not in this checkout")
+    source = " ".join(page.read_text(encoding="utf-8").split())
+
+    assert said.intro in source
+    for line in said.does:
+        assert f'"{line}"' in source, line
+
+
+def test_the_window_says_start_at_login_is_on_only_when_it_is() -> None:
     said = welcome(signed_in=False, starts_at_login=False)
 
     assert "starts when you sign in" not in said.text
     assert "Start at login" not in said.text
-    assert len(said.text.split("\n\n")) == 3
+    assert said.window is not None and len(said.window.notes) == 2
 
 
-def test_the_dialog_says_that_the_app_could_not_be_set_to_start_at_login() -> None:
+def test_the_window_says_that_the_app_could_not_be_set_to_start_at_login() -> None:
     """The first start turns it on. Where that failed, the dialog said
     nothing of starting at login at all, and what it came to was dropped."""
     said = welcome(signed_in=False, starts_at_login=False, could_not=True)
 
-    assert said.text.split("\n\n")[2:] == [
+    assert said.window is not None
+    assert said.window.notes[-1] == (
         "AutoGPT could not be set to start when you sign in to Windows. To try again, "
-        "choose its icon, then Start at login.",
-        "Sign in to connect this computer to your AutoGPT account.",
-    ]
+        "choose its icon, then Start at login."
+    )
     # And where it is on, there is nothing to explain.
     on = welcome(signed_in=False, starts_at_login=True, could_not=True)
     assert on == welcome(signed_in=False, starts_at_login=True)
@@ -968,87 +1023,104 @@ def test_a_computer_that_is_signed_in_already_is_not_asked_to_sign_in() -> None:
     """One that was connected from a terminal before Setup was opened."""
     said = welcome(signed_in=True, starts_at_login=True)
 
-    assert said.text.endswith("This computer is signed in to AutoGPT.")
+    assert said.window is not None
+    assert said.window.lead == "This computer is signed in to AutoGPT."
     assert "Sign in to connect" not in said.text
     assert said.buttons == ("OK",)
+    # Everything else is as it is for a computer that is not.
+    asked = welcome(signed_in=False, starts_at_login=True).window
+    assert asked is not None
+    assert (said.window.intro, said.window.does, said.window.notes) == (
+        asked.intro,
+        asked.does,
+        asked.notes,
+    )
 
 
-def test_the_menu_entry_the_dialog_names_is_the_menus_own() -> None:
+def test_the_menu_entry_the_window_names_is_the_menus_own() -> None:
     labels = [entry.label for entry in view(_facts(_state(CONNECTED))).menu]
 
     assert "Start at login" in labels
     assert "then Start at login." in model.WELCOME_AT_LOGIN
     assert "Computer use" in labels and "Commands" in labels
-    assert "then Computer use or Commands." in welcome(signed_in=True, starts_at_login=True).text
+    assert (
+        "To turn Computer use or Commands off" in welcome(signed_in=True, starts_at_login=True).text
+    )
 
 
-# What the dialog says a connected computer lets AutoGPT do, for each thing
-# it can have to say: its second paragraph.
+# What the window says of the two switches for each thing it can have to
+# say: the lines of its list, and the first note under it.
 WHAT_IT_CAN_DO = [
     (
         Allowed(),
-        "While Otto is working for you, AutoGPT can see the screen and control the mouse and "
-        "keyboard, work with files in the folders you choose, and run commands on this "
-        "computer. To turn computer use or commands off, choose its icon, then Computer use "
-        "or Commands.",
+        ("See your screen", "Read and change files", "Run commands"),
+        "To turn Computer use or Commands off, choose AutoGPT's icon by the clock.",
     ),
     (
         Allowed(commands=False),
-        "While Otto is working for you, AutoGPT can see the screen and control the mouse and "
-        "keyboard, and work with files in the folders you choose on this computer. Commands "
-        "are off. To turn computer use or commands on or off, choose its icon, then "
-        "Computer use or Commands.",
+        ("See your screen", "Read and change files"),
+        "Commands are off. To turn Computer use or Commands on or off, choose AutoGPT's icon "
+        "by the clock.",
     ),
     (
         Allowed(computer_use=False),
-        "While Otto is working for you, AutoGPT can work with files in the folders you choose "
-        "and run commands on this computer. Computer use is off. To turn computer use or "
-        "commands on or off, choose its icon, then Computer use or Commands.",
+        ("Read and change files", "Run commands"),
+        "Computer use is off. To turn Computer use or Commands on or off, choose AutoGPT's "
+        "icon by the clock.",
     ),
     (
         Allowed(computer_use=False, commands=False),
-        "While Otto is working for you, AutoGPT can work with files in the folders you choose "
-        "on this computer. Computer use and commands are off. To turn computer use or "
-        "commands on, choose its icon, then Computer use or Commands.",
+        ("Read and change files",),
+        "Computer use and commands are off. To turn Computer use or Commands on, choose "
+        "AutoGPT's icon by the clock.",
     ),
     # What the computer's own settings fix is not the menu's to change, and
-    # the dialog sends nobody to an entry that is greyed.
+    # the window sends nobody to an entry that is greyed.
     (
         Allowed(computer_use=False, computer_use_in_menu=False),
-        "While Otto is working for you, AutoGPT can work with files in the folders you choose "
-        "and run commands on this computer. Computer use is off. To turn commands off, "
-        "choose its icon, then Commands.",
+        ("Read and change files", "Run commands"),
+        "Computer use is off. To turn Commands off, choose AutoGPT's icon by the clock.",
     ),
     (
         Allowed(commands=False, commands_in_menu=False),
-        "While Otto is working for you, AutoGPT can see the screen and control the mouse and "
-        "keyboard, and work with files in the folders you choose on this computer. Commands "
-        "are off. To turn computer use off, choose its icon, then Computer use.",
+        ("See your screen", "Read and change files"),
+        "Commands are off. To turn Computer use off, choose AutoGPT's icon by the clock.",
     ),
     (
         Allowed(commands_in_menu=False),
-        "While Otto is working for you, AutoGPT can see the screen and control the mouse and "
-        "keyboard, work with files in the folders you choose, and run commands on this "
-        "computer. To turn computer use off, choose its icon, then Computer use.",
+        ("See your screen", "Read and change files", "Run commands"),
+        "To turn Computer use off, choose AutoGPT's icon by the clock.",
     ),
     (
+        Allowed(
+            computer_use=False, commands=False, computer_use_in_menu=False, commands_in_menu=False
+        ),
+        ("Read and change files",),
+        "Computer use and commands are off.",
+    ),
+    # Both on, and neither the menu's to change: nothing to say of them.
+    (
         Allowed(computer_use_in_menu=False, commands_in_menu=False),
-        "While Otto is working for you, AutoGPT can see the screen and control the mouse and "
-        "keyboard, work with files in the folders you choose, and run commands on this "
-        "computer.",
+        ("See your screen", "Read and change files", "Run commands"),
+        None,
     ),
 ]
 
 
-@pytest.mark.parametrize(("allowed", "says"), WHAT_IT_CAN_DO)
-def test_the_dialog_says_what_autogpt_can_do_here_and_where_to_turn_it_off(
-    allowed: Allowed, says: str
+@pytest.mark.parametrize(("allowed", "lines", "note"), WHAT_IT_CAN_DO)
+def test_the_window_lists_what_autogpt_can_do_here_and_says_where_to_turn_it_off(
+    allowed: Allowed, lines: tuple[str, ...], note: str | None
 ) -> None:
     """Computer use and commands are on from the start, so a person is
-    told at the start, and told where each is turned off."""
-    said = welcome(signed_in=False, starts_at_login=False, allowed=allowed)
+    told at the start, and told where each is turned off. A line for what
+    is off is not shown: what is off is said under the list."""
+    said = welcome(signed_in=False, starts_at_login=False, allowed=allowed).window
 
-    assert said.text.split("\n\n")[1] == says
+    assert said is not None
+    assert [line.startswith(start) for line, start in zip(said.does, lines, strict=True)] == [
+        True
+    ] * len(lines)
+    assert list(said.notes) == [*([note] if note else []), ICON]
 
 
 @pytest.mark.parametrize(
@@ -1081,15 +1153,22 @@ def test_what_is_said_of_saved_settings_that_cant_be_read(
     assert model.settings_not_read(allowed) == says
 
 
-def test_the_dialog_lists_only_what_is_on() -> None:
+def test_the_window_lists_only_what_is_on() -> None:
     for allowed in EVERY_ALLOWED:
-        text = welcome(signed_in=True, starts_at_login=False, allowed=allowed).text
+        said = welcome(signed_in=True, starts_at_login=False, allowed=allowed)
+        window, text = said.window, said.text
 
-        assert ("see the screen and control the mouse and keyboard" in text) is allowed.computer_use
-        assert ("run commands" in text) is allowed.commands
-        assert "work with files in the folders you choose" in text
+        assert window is not None
+        assert (what_is_on.SEES_AND_CONTROLS_LINE in window.does) is allowed.computer_use
+        assert (what_is_on.RUNS_COMMANDS_LINE in window.does) is allowed.commands
+        assert what_is_on.WORKS_WITH_FILES_LINE in window.does
+        # What is off is said, by the one name each has.
+        assert ("Computer use is off" in text or "Computer use and commands are off" in text) is (
+            not allowed.computer_use
+        )
+        assert ("ommands are off" in text) is (not allowed.commands)
         # An entry is named only where choosing it changes something.
-        # (The sentence that says it is off begins with its name, so the entry
-        # is told by what comes before it.)
-        assert ("then Computer use" in text) is allowed.computer_use_in_menu
-        assert ("then Commands" in text or "or Commands" in text) is allowed.commands_in_menu
+        turn = next((note for note in window.notes if "To turn " in note), "")
+        named = turn[turn.find("To turn ") :]
+        assert ("Computer use" in named) is allowed.computer_use_in_menu
+        assert ("Commands" in named) is allowed.commands_in_menu

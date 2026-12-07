@@ -11,8 +11,9 @@ message-only one: Explorer announces a new taskbar (`TaskbarCreated`, at a
 sign-in and when Explorer restarts) to top-level windows alone, and the
 icon has to be added again then.
 
-A question with buttons of its own (the first start's, after Setup) is a
-task dialog, which Windows draws: `TaskDialogIndirect`.
+A question that comes in parts (the first start's, after Setup) is a
+window of the app's own (first_window.py). One with buttons of its own
+and no parts is a task dialog, which Windows draws: `TaskDialogIndirect`.
 
 What decides anything is outside the calls and tested without them:
 `menu_rows` (what each entry looks like), `login_command` (what starts at
@@ -33,12 +34,17 @@ from pathlib import Path
 from typing import Any
 
 from .. import packaged, windows_jobs
+from . import first_window
 from .app import CantStartAtLogin
 from .model import LISTED_AS, NAME, Action, Asked, Icon, View
 
 logger = logging.getLogger(__name__)
 
 ICONS = Path(__file__).parent / "icons"
+# The app's own icon, in the title bar of a window of its own and on the
+# taskbar: the picture the program's file and Setup have
+# (packaging/standalone/autogpt-shim.spec, scripts/pack_windows_setup.py).
+APP_ICON = ICONS / "connected.ico"
 # Where Windows keeps what an account starts at its sign-in, which Task
 # Manager and Settings list under Startup apps.
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -477,7 +483,20 @@ class WindowsShell:
 
     def ask(self, asked: Asked) -> str | None:
         """Show `asked` and wait for its answer: the button chosen, or
-        None for a dialog that was closed without one."""
+        None for a dialog that was closed without one.
+
+        A question that comes in parts (the first start's) is a window of
+        the app's own. Where that can't be made, it is asked as any other
+        is, in a dialog of Windows' own: said in the log, and never left
+        unasked."""
+        ids = button_ids(asked)
+        if asked.window is not None:
+            try:
+                chosen = first_window.show(asked, ids, icon=APP_ICON)
+            except Exception:
+                logger.warning("Asked in a dialog of Windows' own", exc_info=True)
+            else:
+                return asked.buttons[ids.index(chosen)] if chosen in ids else None
         try:
             chosen = self._task_dialog(asked)
         except Exception as exc:
@@ -485,7 +504,6 @@ class WindowsShell:
             # to use Windows' newer controls, as a plain Python isn't.
             logger.warning("Asked in a plain dialog (%s)", exc)
             return self._plain_dialog(asked)
-        ids = button_ids(asked)
         return asked.buttons[ids.index(chosen)] if chosen in ids else None
 
     def _task_dialog(self, asked: Asked) -> int:
@@ -680,6 +698,7 @@ def _libraries() -> tuple[Any, Any]:
 
 
 __all__ = [
+    "APP_ICON",
     "FIRST_BUTTON_ID",
     "ICONS",
     "RUN_CHARACTERS",
