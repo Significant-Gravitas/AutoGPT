@@ -94,6 +94,7 @@ def _execution() -> prisma.models.AgentGraphExecution:
                 "version": 1,
                 "name": "Shared graph",
                 "userId": "owner-1",
+                "ownerType": "USER",
                 "createdAt": _T0,
                 "isActive": True,
                 "visibility": "PRIVATE",

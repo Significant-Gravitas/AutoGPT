@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from autogpt_libs.auth.models import RequestContext
+from prisma.enums import OwnerType
 from prisma.models import AgentGraph
 from pytest_mock import MockerFixture
 
@@ -158,6 +159,8 @@ def _version_row(version: int, is_active: bool) -> MagicMock:
     row = MagicMock(
         id="graph-id",
         userId="owner-user-id",
+        ownerType=OwnerType.USER,
+        createdByUserId="owner-user-id",
         version=version,
         isActive=is_active,
         description="",

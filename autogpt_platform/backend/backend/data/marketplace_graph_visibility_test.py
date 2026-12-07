@@ -34,7 +34,8 @@ async def test_marketplace_execution_permission_requires_live_public_version(
             "agentGraphVersion": 3,
             "submissionStatus": SubmissionStatus.APPROVED,
             "isDeleted": False,
-            "isAvailable": True,
+            # Not `isAvailable`: an approved listing's sub-workflows are
+            # published unavailable, and its installers' runs still start them.
             "StoreListing": {"is": {"isDeleted": False}},
         }
     )

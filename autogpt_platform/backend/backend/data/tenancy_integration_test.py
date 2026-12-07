@@ -5,6 +5,7 @@ from uuid import uuid4
 import prisma.errors as prisma_errors
 import pytest
 from prisma import Json
+from prisma.enums import OwnerType
 
 from backend.api.features.library import db as library_db
 from backend.api.features.orgs.db import create_org
@@ -137,7 +138,10 @@ async def test_a_cross_team_grant_runs_the_workflow_but_only_its_team_copies_it(
         where={"id": forked.graph_id, "version": forked.graph_version}
     )
     assert forked_graph is not None
-    assert forked_graph.userId == member_id
+    # New work in a team belongs to the team; the member is who made it.
+    assert forked_graph.userId is None
+    assert forked_graph.ownerType == OwnerType.TEAM
+    assert forked_graph.createdByUserId == member_id
     assert forked_graph.organizationId == org.id
     assert forked_graph.teamId == target_team.id
     assert forked.organization_id == org.id
