@@ -266,3 +266,18 @@ Warm coverage reports had the same 3,011 files, 33,975 executable lines and 8,40
 The [registry round-trip probe](https://github.com/Significant-Gravitas/AutoGPT/actions/runs/47737064486) published the production registry-cache format, restored it on a fresh read-only runner and verified the image's source revision and file bytes. An uncached build failed without a required execution sentinel; the cached build passed without receiving that sentinel, proving the layer was reused. The preceding probe checked the literal `CACHED` log label and failed when a remote layer download was instead reported as `DONE`; it is not counted as a passing probe.
 
 The five-minute complete-PR goal remains unproven. Before this builder change, head `d90a7950c15e85d83230da8c6fb96704e2d649d1` became green after a backend retry in 20m47s. The appliance's longest job was 15m11s and Python CodeQL took 9m16s. Those independent checks remain required, and their duration is not reduced by this full-stack builder change.
+
+## Python CodeQL on standard ARM runners
+
+Python CodeQL now uses the free `ubuntu-24.04-arm` runner and the native ARM64 bundle for the existing pinned CodeQL version. TypeScript retains its existing runner. The query configuration, uploads and failure gates are unchanged. Database cache keys already include runner architecture, so ARM never restores an AMD64 base; a cache miss still performs full analysis.
+
+Two hosted comparisons each ran two full uncached analyses per architecture on independent standard runners:
+
+| Comparison                                                                         | AMD64 complete jobs | ARM64 complete jobs |
+| ---------------------------------------------------------------------------------- | ------------------: | ------------------: |
+| [First](https://github.com/Significant-Gravitas/AutoGPT/actions/runs/47743129763)  |       7m38s, 11m04s |        7m00s, 7m09s |
+| [Repeat](https://github.com/Significant-Gravitas/AutoGPT/actions/runs/47744341408) |       8m54s, 11m35s |        7m02s, 5m34s |
+
+All eight analyses passed. Each comparison retained identical archived source contents, all 43 query rules and all 27 findings, including direct and cross-file command-injection controls. The first diagnostic summary missed rules stored under SARIF tool extensions; reprocessing all four retained reports with the corrected helper confirmed parity. The repeat used that corrected helper and passed its hosted equivalence gate. These are separate-runner job durations, including setup and artifact upload, not a controlled whole-PR speedup.
+
+Ten native cache policy and validation tests passed. A parsed-workflow check confirmed that only the Python runner and matching bundle URL/hash changed. Complete CI for this new head remains required; the preceding head `882fdb3feb` passed without retries in 16m17s, still above the five-minute target.

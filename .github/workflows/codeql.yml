@@ -30,14 +30,14 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     env:
-      CODEQL_BUNDLE_SHA256: ebdb5704296af9751b378a03b24fe1f7ede5727455905bb64a9a82939beb1b4b
-      CODEQL_BUNDLE_URL: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.6/codeql-bundle-linux64.tar.zst
+      CODEQL_BUNDLE_SHA256: 4d8da37ad4fc6527c95133c4097353cdc36d59c890be161d8c9efaa8c7381e91
+      CODEQL_BUNDLE_URL: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.6/codeql-bundle-linux-arm64.tar.zst
     # Runner size impacts CodeQL analysis time. To learn more, please see:
     #   - https://gh.io/recommended-hardware-resources-for-running-codeql
     #   - https://gh.io/supported-runners-and-hardware-resources
     #   - https://gh.io/using-larger-runners (GitHub.com only)
     # Consider using larger runners or machines with greater resources for possible analysis time improvements.
-    runs-on: ${{ (matrix.language == 'swift' && 'macos-latest') || 'ubuntu-latest' }}
+    runs-on: ${{ (matrix.language == 'python' && 'ubuntu-24.04-arm') || (matrix.language == 'swift' && 'macos-latest') || 'ubuntu-latest' }}
     permissions:
       # required for all workflows
       security-events: write
