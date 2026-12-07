@@ -28,9 +28,8 @@ export function ComputerSetup({
   if (deployment.installCommands === null) {
     return (
       <Text variant="body-sm" tone="body">
-        This AutoGPT deployment is reached over plain HTTP, which the Local PC
-        executor refuses unless AutoGPT runs on that same computer. Serve it
-        over HTTPS to connect a computer.
+        This AutoGPT is reached over plain HTTP. A computer can only connect
+        over HTTPS, unless AutoGPT runs on that same computer.
       </Text>
     );
   }

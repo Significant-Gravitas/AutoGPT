@@ -6,7 +6,7 @@ import { environment } from "@/services/environment";
 // holds the two together). The script says it to whoever runs the command
 // anyway.
 export const HTTPS_NEEDED =
-  "This AutoGPT deployment is reached over plain HTTP, which the Local PC executor refuses unless AutoGPT runs on that same computer. Serve it over HTTPS to connect a computer.";
+  "This AutoGPT is reached over plain HTTP. A computer can only connect over HTTPS, unless AutoGPT runs on that same computer.";
 
 // Said after a run that was told `install-only`. The installer can't say it:
 // run by its own address, it connects to nothing with the word left out.
