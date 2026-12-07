@@ -261,6 +261,15 @@ def _is_hosted_production() -> bool:
     )
 
 
+def sends_email() -> bool:
+    """Whether the notification service's EmailSender sends email at all.
+    Hosted production always does, since the service won't start there
+    without the Postmark token, so a process that holds no token can still
+    answer there. Anywhere else the service starts without one and sends
+    nothing, and this reads the token from this process's settings."""
+    return _is_hosted_production() or bool(settings.secrets.postmark_server_api_token)
+
+
 def _postmark_api_url() -> str:
     """Where both Postmark clients send. Hosted production sends only to
     Postmark itself: any other root, https or not, would be handed the server

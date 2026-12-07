@@ -19,14 +19,18 @@ from prisma.models import AuthAccount, AuthUser, SubscriptionTrial, User
 
 from backend.data import db, product_mail_audience, task_email_reach
 from backend.data.user import forget_user_email_verification
+from backend.notifications import email as delivery
 from backend.util.settings import Config, UserNotificationsAudience
 
 
 def turn_mail_on(monkeypatch: pytest.MonkeyPatch) -> Config:
-    """Notifications on, the subscribers audience and no allowlist. Returns
-    the audience's config, for a test to change."""
+    """Notifications on, Postmark configured, the subscribers audience and no
+    allowlist. Returns the audience's config, for a test to change."""
     monkeypatch.setattr(
         task_email_reach.settings.config, "enable_user_notifications", True
+    )
+    monkeypatch.setattr(
+        delivery.settings.secrets, "postmark_server_api_token", "test-token"
     )
     config = product_mail_audience.settings.config
     monkeypatch.setattr(

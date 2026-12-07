@@ -15,8 +15,14 @@ from prisma.models import User
 from backend.data import task_email_reach
 from backend.data.task_email_reach import task_email_reachable
 from backend.data.task_email_reach_fixtures import mail_account, turn_mail_on
+from backend.notifications import email as delivery
 from backend.util.exceptions import DatabaseError
-from backend.util.settings import Config, UserNotificationsAudience
+from backend.util.settings import (
+    AppEnvironment,
+    BehaveAs,
+    Config,
+    UserNotificationsAudience,
+)
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -71,6 +77,45 @@ async def test_notifications_off_on_the_server_reach_no_one(
     )
     async with mail_account() as user_id:
         assert await task_email_reachable(user_id, datetime.now(UTC)) is False
+
+
+@pytest.mark.parametrize(
+    "app_env, behave_as, token, reachable",
+    [
+        pytest.param(AppEnvironment.LOCAL, BehaveAs.LOCAL, "", False, id="self-hosted"),
+        pytest.param(
+            AppEnvironment.DEVELOPMENT,
+            BehaveAs.CLOUD,
+            "",
+            False,
+            id="multi-user single container",
+        ),
+        pytest.param(
+            AppEnvironment.LOCAL, BehaveAs.LOCAL, "token", True, id="token set"
+        ),
+        # The notification service won't start there without the token, so
+        # a REST server that holds none still answers.
+        pytest.param(
+            AppEnvironment.PRODUCTION,
+            BehaveAs.CLOUD,
+            "",
+            True,
+            id="hosted production",
+        ),
+    ],
+)
+async def test_without_postmark_outside_hosted_production_no_email_comes(
+    monkeypatch: pytest.MonkeyPatch,
+    app_env: AppEnvironment,
+    behave_as: BehaveAs,
+    token: str,
+    reachable: bool,
+):
+    monkeypatch.setattr(delivery.settings.config, "app_env", app_env)
+    monkeypatch.setattr(delivery.settings.config, "behave_as", behave_as)
+    monkeypatch.setattr(delivery.settings.secrets, "postmark_server_api_token", token)
+    async with mail_account() as user_id:
+        assert await task_email_reachable(user_id, datetime.now(UTC)) is reachable
 
 
 async def test_the_audience_settings_decide_as_the_sender_does(mail_on: Config):
