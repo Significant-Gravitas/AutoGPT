@@ -124,9 +124,18 @@ def test_each_system_goes_by_its_own_mark_and_no_other(
     assert _hidden_by_name(browser) == {"Marked": False}
 
 
-def test_a_folder_that_cannot_be_looked_at_is_shown_like_any_other(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("platform_name", ["darwin", "windows"])
+def test_a_hidden_mark_that_cannot_be_read_hides_nothing(
+    tmp_path: Path, platform_name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The look for the mark fails, as on a share that stopped answering
+    between two looks: the folder is shown like any other.
+
+    Only that look fails here. On Windows the look that tells a junction from
+    a folder reads the same status and comes first, and it leaves out a
+    folder it can't read (the test below), the home folder included: with
+    every look failing, as this test first had it, a real Windows listed no
+    roots at all."""
     (tmp_path / "Documents").mkdir()
 
     class Os:
@@ -137,10 +146,46 @@ def test_a_folder_that_cannot_be_looked_at_is_shown_like_any_other(
             raise PermissionError(13, "Permission denied")
 
     monkeypatch.setattr(directory_browser, "os", Os())
-    browser = DirectoryBrowser(platform_name="darwin", home=tmp_path)
+    monkeypatch.setattr(directory_browser, "_is_reparse_point", lambda _path: False)
+    monkeypatch.setattr(directory_browser, "_windows_drive_roots", lambda: [])
+    browser = DirectoryBrowser(platform_name=platform_name, home=tmp_path)
     monkeypatch.setattr(browser, "_children_of", lambda _parent: [])
 
     assert _hidden_by_name(browser) == {"Documents": False}
+
+
+def test_on_windows_a_folder_whose_status_cannot_be_read_is_left_out_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing new: the look that tells a junction from a folder takes a
+    status it can't read for a link, and a link is never listed. So such a
+    folder is not asked about a hidden mark at all."""
+    for name in ("Documents", "Locked"):
+        (tmp_path / name).mkdir()
+
+    class WindowsOs:
+        name = "nt"
+
+        def __getattr__(self, attribute: str) -> object:
+            return getattr(os, attribute)
+
+        def lstat(self, path: str | os.PathLike[str]) -> object:
+            if Path(path).name == "Locked":
+                raise PermissionError(13, "Permission denied")
+            return os.lstat(path)
+
+    monkeypatch.setattr(directory_browser, "os", WindowsOs())
+    monkeypatch.setattr(directory_browser, "_windows_drive_roots", lambda: [])
+    browser = DirectoryBrowser(platform_name="windows", home=tmp_path)
+
+    assert _hidden_by_name(browser) == {"Documents": False}
+
+
+def test_the_look_for_a_mark_says_no_for_a_folder_that_is_gone(tmp_path: Path) -> None:
+    gone = str(tmp_path / "gone")
+
+    assert directory_browser._lstat_has(gone, "st_flags", stat.UF_HIDDEN) is False
+    assert directory_browser._lstat_has(gone, "st_file_attributes", WINDOWS_HIDDEN) is False
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="the hidden flag is macOS's")
@@ -196,6 +241,24 @@ def test_hidden_folders_keep_their_place_in_the_order_and_the_pages(tmp_path: Pa
         ("b", False),
         ("C", False),
     ]
+
+
+def test_a_real_computer_names_its_own_home_folder_first_among_its_roots() -> None:
+    """Nothing stands in here: the system the tests run on (CI runs them on
+    Linux, macOS and Windows), the account's own home folder, its own disks
+    and every look at them. It is what the folder chooser opens in, and an
+    app from before `home_ref` is taken to list it first. Only the roots are
+    looked at: nothing inside the home folder is read."""
+    home = os.path.realpath(Path.home())
+    browser = DirectoryBrowser()
+
+    roots = browser.list_directories(None, None)
+
+    assert roots.entries, "this computer lists no roots at all"
+    first = roots.entries[0]
+    assert first.path == home
+    assert roots.home_ref == first.directory_ref
+    assert first.hidden is False
 
 
 @pytest.mark.parametrize("platform_name", ["darwin", "linux", "wsl2", "windows"])
