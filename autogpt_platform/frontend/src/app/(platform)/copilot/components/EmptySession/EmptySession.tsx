@@ -9,11 +9,7 @@ import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { cn } from "@/lib/utils";
 import { motion } from "framer-motion";
 import { useEffect, type ComponentProps, type ReactNode } from "react";
-import {
-  Flag,
-  useFlagStatus,
-  useGetFlag,
-} from "@/services/feature-flags/use-get-flag";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useCopilotUIStore } from "../../store";
 import type { WorkspaceAttachment } from "../../helpers/workspaceAttachments";
 import { ConnectionPicker } from "../ChatInput/components/ConnectionPicker/ConnectionPicker";
@@ -90,11 +86,9 @@ export function EmptySession({
   const { user } = useAuth();
   const greetingName = getGreetingName(user);
   const isLocalPCEnabled = useGetFlag(Flag.LOCAL_PC_EXECUTOR);
-  // Neither Home mounts before the tasks flag answers, so an account with
-  // tasks on never draws, or asks for, the old Home first.
-  const tasksFlag = useFlagStatus(Flag.EXPERT_TASKS);
-  const isTasksHome = tasksFlag.enabled;
-  const isHomeReady = tasksFlag.ready;
+  // Today's Home draws at once, as before tasks existed; the tasks Home
+  // takes its place only once the flag answers on.
+  const isTasksHome = useGetFlag(Flag.EXPERT_TASKS);
   const resetNewChatExecutionTarget = useCopilotUIStore(
     (state) => state.resetNewChatExecutionTarget,
   );
@@ -273,7 +267,6 @@ export function EmptySession({
               With tasks on, Home's cards offer the same tasks instead. */}
           {!intro.isVisible &&
             !intro.isAwaitingGreeting &&
-            isHomeReady &&
             !isTasksHome &&
             suggestions.isStored && (
               <SuggestedTasksBlock
@@ -287,7 +280,6 @@ export function EmptySession({
 
         {!intro.isVisible &&
           !intro.isAwaitingGreeting &&
-          isHomeReady &&
           (isTasksHome ? (
             <HomeTasksFeed
               suggestions={suggestions}

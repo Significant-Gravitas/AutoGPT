@@ -125,13 +125,20 @@ test.each([
   },
 );
 
-test("with tasks on, Home waits for the flag and never draws the old Home", async () => {
-  serveTasksOff(true, 300);
-  server.use(getGetHomeFeedMockHandler200(homeFeed()));
-  const drewOldHome = watchFor(
-    (root) =>
-      Boolean(root.querySelector('[aria-label="Loading Home…"]')) ||
-      /Your recap/.test(root.textContent ?? ""),
+test("with tasks off, Home draws today's Home before the flag answers", async () => {
+  let answerFlags = () => {};
+  const flagsAnswered = new Promise<void>((resolve) => {
+    answerFlags = resolve;
+  });
+  const flags: Record<string, unknown> = Object.fromEntries(
+    Object.values(Flag).map((flag) => [flag, null]),
+  );
+  flags[Flag.EXPERT_TASKS] = false;
+  server.use(
+    getGetFeatureFlagsMockHandler(async () => {
+      await flagsAnswered;
+      return { flags, configured: true };
+    }),
   );
   const Wrapper = withNuqsTestingAdapter({ searchParams: "" });
   try {
@@ -145,21 +152,40 @@ test("with tasks on, Home waits for the flag and never draws the old Home", asyn
       </Wrapper>,
     );
 
+    await waitFor(() =>
+      expect(requestedPaths).toContain("/api/proxy/api/feature-flags"),
+    );
     expect(
-      await screen.findByRole("region", { name: "Your tasks" }),
+      await screen.findByRole("heading", { name: "Your recap" }),
     ).toBeDefined();
-    expect(drewOldHome.seen).toBe(false);
+    expect(screen.queryByRole("region", { name: "Your tasks" })).toBeNull();
   } finally {
-    drewOldHome.stop();
+    answerFlags();
   }
+  expect(
+    await screen.findByRole("heading", { name: "Your recap" }),
+  ).toBeDefined();
+  expect(
+    requestedPaths.filter((path) => path.startsWith("/api/proxy/api/tasks")),
+  ).toEqual([]);
 });
 
-// Whether the page ever matched, from now on, render by render.
-function watchFor(match: (root: HTMLElement) => boolean) {
-  const state = { seen: false, stop: () => observer.disconnect() };
-  const observer = new MutationObserver(() => {
-    if (match(document.body)) state.seen = true;
-  });
-  observer.observe(document.body, { childList: true, subtree: true });
-  return state;
-}
+test("with tasks on, the tasks Home takes today's Home's place once the flag answers", async () => {
+  serveTasksOff(true, 300);
+  server.use(getGetHomeFeedMockHandler200(homeFeed()));
+  const Wrapper = withNuqsTestingAdapter({ searchParams: "" });
+  render(
+    <Wrapper>
+      <EmptySession
+        isCreatingSession={false}
+        onCreateSession={() => {}}
+        onSend={() => {}}
+      />
+    </Wrapper>,
+  );
+
+  expect(
+    await screen.findByRole("region", { name: "Your tasks" }),
+  ).toBeDefined();
+  expect(screen.queryByRole("heading", { name: "Your recap" })).toBeNull();
+});
