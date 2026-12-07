@@ -10,7 +10,6 @@ WORKDIR /app
 RUN corepack enable
 
 COPY autogpt_platform/frontend/package.json autogpt_platform/frontend/pnpm-lock.yaml ./
-COPY autogpt_platform/frontend/patches ./patches
 RUN --mount=type=cache,target=/root/.local/share/pnpm \
     pnpm install --frozen-lockfile
 
@@ -36,7 +35,7 @@ ENV NODE_ENV=production \
 ARG NEXT_SKIP_BUILD_CHECKS=false
 RUN pnpm run generate:api \
     && pnpm run copy:vad-assets \
-    && NODE_OPTIONS="--max-old-space-size=8192" pnpm exec next build --turbopack \
+    && NODE_OPTIONS="--max-old-space-size=8192" pnpm run build:next --turbopack \
     && rm -f .env .env.local .env.production
 
 FROM node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS node-runtime

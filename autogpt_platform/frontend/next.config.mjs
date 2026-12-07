@@ -80,7 +80,6 @@ const nextConfig = {
     ];
   },
   productionBrowserSourceMaps: enableSourceMaps,
-  eslint: { ignoreDuringBuilds: skipBuildChecks },
   typescript: { ignoreBuildErrors: skipBuildChecks },
   // Externalize OpenTelemetry packages to fix Turbopack HMR issues
   serverExternalPackages: [
@@ -89,23 +88,21 @@ const nextConfig = {
     "import-in-the-middle",
     "require-in-the-middle",
   ],
+  // The compiler stays limited to the same copilot and chat source folders.
+  reactCompiler: {
+    compilationMode: "infer",
+    sources: reactCompilerSources,
+  },
   experimental: {
+    turbopackFileSystemCacheForBuild: true,
     // Bounds each optimizer decode; a larger image is served unoptimized.
     imgOptMaxInputPixels: 25_000_000,
     serverActions: {
       bodySizeLimit: "256mb",
     },
-    middlewareClientMaxBodySize: "256mb",
+    proxyClientMaxBodySize: "256mb",
     // Limit parallel webpack workers to reduce peak memory during builds.
     cpus: 2,
-    // The React Compiler memoises components and hooks it can prove follow
-    // React's rules. Copilot only for now; every other folder builds exactly
-    // as before. Plain strings, since Turbopack only takes serialisable
-    // loader options; the compiler matches them against each file's path.
-    reactCompiler: {
-      compilationMode: "infer",
-      sources: reactCompilerSources,
-    },
   },
   // Work around cssnano "Invalid array length" bug in Next.js's bundled
   // cssnano-simple comment parser when processing very large CSS chunks.

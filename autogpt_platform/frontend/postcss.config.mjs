@@ -1,10 +1,8 @@
-import { createRequire } from "node:module";
+import { resolve } from "node:path";
 
 // An absolute path: Next.js resolves plugin names from the project folder, but
 // Storybook's postcss-loader does not.
-const tailwind3Compat = createRequire(import.meta.url).resolve(
-  "./postcss.tailwind3-compat.cjs",
-);
+const tailwind3Compat = resolve("postcss.tailwind3-compat.cjs");
 
 /** @type {import('postcss-load-config').Config} */
 const config = {

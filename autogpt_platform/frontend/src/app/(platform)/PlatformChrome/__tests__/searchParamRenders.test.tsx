@@ -34,6 +34,7 @@ interface URLState {
 }
 
 const router = {
+  bfcacheId: "test-router",
   push: vi.fn(),
   replace: vi.fn(),
   prefetch: vi.fn(),

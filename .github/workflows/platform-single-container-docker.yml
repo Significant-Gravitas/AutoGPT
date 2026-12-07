@@ -112,7 +112,7 @@ jobs:
         run: python3 ../../.github/scripts/frontend_typecheck.py
 
       - name: Lint frontend
-        run: pnpm exec next lint
+        run: pnpm lint:eslint
 
   authorize-publication:
     name: Evaluate publication eligibility
