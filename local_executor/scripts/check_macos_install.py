@@ -9,7 +9,12 @@ It does what a person's Mac does with the one file they downloaded, in
 the account it runs as, and then what that Mac does in the weeks after:
 
 - macOS's Installer installs the app for the account, with no
-  administrator, into the account's Applications folder, and opens it.
+  administrator, into the account's Applications folder, and opens it:
+  only once the Installer is done with it, so that macOS has no reason
+  to ask "Installer.app would like to modify apps on your Mac". The
+  check holds that order, and that macOS's privacy log has no word of
+  such a question. The question itself can come up only on a Mac whose
+  System Integrity Protection is on, which a build machine's is not.
   Every file of the installed app is the checked app's byte for byte, but
   for the two Velopack adds: its updater and its note of the version.
 - The first start says that the app is here, in its window, and turns
@@ -50,6 +55,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
 import hashlib
 import os
 import plistlib
@@ -118,6 +124,14 @@ TAKEN_BY = (
     "Installer, and the app it installed in the machine's account, which is started for "
     "a platform nothing answers at and looks for a newer version in a folder the check made."
 )
+# macOS's log of its installs, and the line it writes when one has ended:
+# after everything the Installer does to what it installed.
+INSTALL_LOG = Path("/var/log/install.log")
+END_OF_INSTALL = "PackageKit: ----- End install -----"
+# What macOS's privacy log calls being asked whether a program may change
+# other apps (App Management): the question "Installer.app would like to
+# modify apps on your Mac" is that service's.
+MODIFY_APPS = "kTCCServiceSystemPolicyAppBundles"
 # How long the app has for each thing it does by itself.
 PATIENCE = 180.0
 
@@ -182,6 +196,92 @@ def version_noted(app: Path) -> str | None:
 
 # What the account's session is told with.
 LAUNCHCTL = "/bin/launchctl"
+
+
+def installs_ended(log: str) -> list[datetime.datetime]:
+    """When macOS ended each install its log tells of, by the log's own
+    times, which count in whole seconds and say their zone."""
+    ended = []
+    for line in log.splitlines():
+        stamp = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)([+-]\d\d)(\d\d)?\s", line)
+        if stamp is not None and END_OF_INSTALL in line:
+            written = f"{stamp[1]}{stamp[2]}{stamp[3] or '00'}"
+            ended.append(datetime.datetime.strptime(written, "%Y-%m-%d %H:%M:%S%z"))
+    return ended
+
+
+def began_at(lstart: str) -> datetime.datetime | None:
+    """When a process began, from what `ps -o lstart=` says of it: in this
+    computer's own time, to the second. None where it says nothing."""
+    try:
+        began = datetime.datetime.strptime(" ".join(lstart.split()), "%a %b %d %H:%M:%S %Y")
+    except ValueError:
+        return None
+    return began.astimezone()
+
+
+def opened_once_done(
+    log: str, began: datetime.datetime | None, since: datetime.datetime
+) -> tuple[bool, str]:
+    """Whether the app, whose program began at `began`, was opened only
+    after macOS's Installer had ended the install it made since `since`,
+    and what there is to say of it.
+
+    An app that was opened is one macOS asks its person about before
+    another program changes it, and the Installer is not done with the
+    app when its scripts end. Opened by the installer's own script, the
+    app made macOS ask "Installer.app would like to modify apps on your
+    Mac" (SECRT-4000). Both clocks count in whole seconds, so the app is
+    held to a later second than the install's end."""
+    ended = [at for at in installs_ended(log) if at >= since]
+    if not ended:
+        return False, "macOS's log tells of no install that ended since the check began"
+    if began is None:
+        return False, "when the app's program began could not be told"
+    said = f"the install ended at {ended[-1]:%H:%M:%S%z}, and the app began at {began:%H:%M:%S%z}"
+    return began > ended[-1], said
+
+
+def asked_to_modify_apps(log: str) -> list[str]:
+    """The lines of macOS's privacy log in which it was asked whether a
+    program may change other apps. Not those of a reset of that answer,
+    which a person makes by hand (`tccutil`)."""
+    return [
+        line
+        for line in log.splitlines()
+        if MODIFY_APPS in line and "tccutil[" not in line and "TCCAccessReset" not in line
+    ]
+
+
+def privacy_log(since: datetime.datetime) -> str | None:
+    """What macOS's privacy log says of changing apps since `since`. None
+    where the log could not be read, with or without the administrator."""
+    show = ["/usr/bin/log", "show", "--info", "--style", "compact"]
+    show += ["--start", since.astimezone().strftime("%Y-%m-%d %H:%M:%S")]
+    show += [
+        "--predicate",
+        f'subsystem == "com.apple.TCC" AND eventMessage CONTAINS "{MODIFY_APPS}"',
+    ]
+    for command in (show, ["/usr/bin/sudo", "-n", *show]):
+        try:
+            read = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=300,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if read.returncode == 0:
+            return read.stdout
+    return None
+
+
+def now() -> datetime.datetime:
+    """This moment, to the second, as the logs the check reads count it."""
+    return datetime.datetime.now().astimezone().replace(microsecond=0)
 
 
 class Session:
@@ -286,6 +386,18 @@ class Installed(App):
         said = (read_json(path) for path in (self.own / "state").glob("*/status.json"))
         kept = ("phase", "reason", "problem", "pid", "written_at")
         return [{name: word.get(name) for name in kept if name in word} for word in said]
+
+    def began(self) -> datetime.datetime | None:
+        """When the app's program that runs now began."""
+        said = subprocess.run(
+            ["/bin/ps", "-o", "lstart=", "-p", str(self.pid())],
+            stdin=subprocess.DEVNULL,
+            env=dict(os.environ, LC_ALL="C"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return began_at(said.stdout)
 
     def open(self) -> None:
         """Open the app as a person does."""
@@ -402,6 +514,7 @@ def check_install(
 ) -> None:
     """The Installer puts the app in the account's Applications folder and
     opens it, and the app's first start does what a first start does."""
+    since = now()
     installed = subprocess.run(
         ["/usr/sbin/installer", "-pkg", str(setup), "-target", "CurrentUserHomeDirectory"],
         capture_output=True,
@@ -430,6 +543,7 @@ def check_install(
         f"the Installer opened the app, which runs from where it was installed "
         f"({app.said().get('tooltip')!r})",
     )
+    check_opened_once_done(app, since, "the app")
     expect(
         app.version() == version,
         f"the app that runs knows it is installed, as version {version} ({app.version()!r})",
@@ -448,6 +562,48 @@ def check_install(
         and held.get("ProgramArguments") == [str(app.program)],
         f"its first start turned start at login on, for the app where the Installer put it "
         f"({held.get('ProgramArguments')})",
+    )
+
+
+def check_opened_once_done(app: Installed, since: datetime.datetime, what: str) -> None:
+    """The order that keeps macOS from asking "Installer.app would like to
+    modify apps on your Mac" (opened_once_done)."""
+    try:
+        log = INSTALL_LOG.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        log = ""
+        print(f"note  macOS's install log could not be read: {exc}", flush=True)
+    ok, said = opened_once_done(log, app.began(), since)
+    expect(
+        ok,
+        f"{what} was opened only once macOS's Installer had ended the install, so that the "
+        f"Installer changes nothing of an app that was opened ({said})",
+    )
+
+
+def check_nothing_asked_to_modify_apps(since: datetime.datetime) -> None:
+    """macOS was not asked, while the check installed, updated and
+    removed, whether a program may change other apps: neither as a
+    question on the screen nor as one answered for the person."""
+    protects = subprocess.run(
+        ["/usr/bin/csrutil", "status"], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    if "enabled" not in protects:
+        print(
+            "note  System Integrity Protection is off on this Mac "
+            f"({protects!r}). macOS then asks nothing before an app is changed, so its "
+            "question can't come up here: what this run holds is the order that causes it.",
+            flush=True,
+        )
+    log = privacy_log(since)
+    if log is None:
+        print("note  macOS's privacy log could not be read here", flush=True)
+        return
+    asked = asked_to_modify_apps(log)
+    expect(
+        not asked,
+        f"macOS was not asked whether anything may modify apps while the app was installed, "
+        f"updated and removed ({asked[:3]})",
     )
 
 
@@ -537,6 +693,7 @@ def check_a_second_install(app: Installed, setup: Path, later: str) -> None:
         any((app.home / FETCHED).rglob("*.nupkg")),
         f"the version the app fetched is kept outside the app, in {app.home / FETCHED}",
     )
+    since = now()
     installed = subprocess.run(
         ["/usr/sbin/installer", "-pkg", str(setup), "-target", "CurrentUserHomeDirectory"],
         capture_output=True,
@@ -548,6 +705,9 @@ def check_a_second_install(app: Installed, setup: Path, later: str) -> None:
         f"the installer, opened again, has the app that runs quit and installs over it "
         f"({installed.returncode}: {(installed.stdout + installed.stderr)[-300:]!r})",
     )
+    # The app the installer opened, before it updates itself and is another.
+    if until(lambda: app.pid() not in (0, before) and app.runs(app.pid()), PATIENCE):
+        check_opened_once_done(app, since, "the app it then opened")
     back = until(lambda: app.pid() not in (0, before) and app.version() == later, PATIENCE)
     expect(
         back and app.logged(UPDATED) is not None,
@@ -723,6 +883,7 @@ def main() -> None:
             PLATFORM: NO_PLATFORM,
             KEYRING: "keyring.backends.null.Keyring",
         }
+        began = now()
         with as_it_was(home), Session(told) as session:
             app = Installed(installed_at, scratch, session, work)
             check_the_installer_opens(setup, pictures)
@@ -732,6 +893,7 @@ def main() -> None:
                     check_update(app, later, pictures)
                     check_a_second_install(app, setup, later)
                     check_removal(app, later)
+                check_nothing_asked_to_modify_apps(began)
             if failures:
                 say_the_logs(home)
     finally:

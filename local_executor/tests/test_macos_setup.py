@@ -9,6 +9,7 @@ before that is held here, where it runs on every OS.
 
 from __future__ import annotations
 
+import datetime
 import importlib
 import json
 import os
@@ -419,7 +420,7 @@ def test_the_installer_puts_the_packed_app_in_applications_and_opens_it(
         assert text.startswith("#!/bin/sh\n") and text.rstrip().endswith("exit 0")
     assert (scripts / "postinstall").read_text(encoding="utf-8") == pack.POSTINSTALL
     assert (scripts / "preinstall").read_text(encoding="utf-8") == pack.PREINSTALL
-    assert '/usr/bin/open "$2/AutoGPT.app"\n' in pack.POSTINSTALL
+    assert '    /usr/bin/open "$2/AutoGPT.app"\n' in pack.POSTINSTALL
 
 
 # ── The Installer's two scripts, by what they do ─────────────────────────────
@@ -691,36 +692,84 @@ def test_the_installers_script_asks_ps_as_the_app_does(pack: ModuleType) -> None
     assert '"--quit", action="store_true"' in said
 
 
-def _after_an_install(
-    pack: ModuleType, folder: Path, target: Path | str, home_said: Path, *, deletes: bool = True
-) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    """Run the script the Installer runs once the app is in place, with a
-    stand-in for `open`, in an environment whose HOME is `home_said`. The
-    script's end, and what `open` was given. Without `deletes`, what the
-    script would delete is only written down, in `would-delete`."""
-    opened, stand_in = folder / "opened", folder / "open"
-    stand_in.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{opened}"\n', encoding="utf-8")
-    stand_in.chmod(0o755)
-    assert pack.POSTINSTALL.count("/usr/bin/open") == 1
-    script = pack.POSTINSTALL.replace("/usr/bin/open", f'"{stand_in}"')
-    if not deletes:
-        noted, notes = folder / "would-delete", folder / "rm"
-        notes.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{noted}"\n', encoding="utf-8")
-        notes.chmod(0o755)
-        assert script.count("    rm -rf ") == 1
-        script = script.replace("    rm -rf ", f'    "{notes}" -rf ')
-    file = folder / "postinstall"
-    file.write_text(script, encoding="utf-8")
-    done = subprocess.run(
-        ["/bin/sh", str(file), "AutoGPT.pkg", str(target), "/", "/"],
-        env={"HOME": str(home_said), "PATH": "/usr/bin:/bin"},
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    return done, opened.read_text(encoding="utf-8").splitlines() if opened.exists() else []
+class _AfterAnInstall:
+    """The script the Installer runs once the app is in place, run as the
+    Installer runs it, with stand-ins: for `open`, which writes down what
+    it was given, for the history macOS's Installer writes as it ends an
+    install, which is a file of the test's, and for how macOS's `stat`
+    is asked for that file's time. Without `deletes`, what the script
+    would delete is only written down, in `would-delete`."""
+
+    def __init__(
+        self,
+        pack: ModuleType,
+        folder: Path,
+        *,
+        deletes: bool = True,
+        looks: int = 2,
+        after: str = "0.05",
+        history: bool = True,
+    ) -> None:
+        self.folder, self.opened = folder, folder / "opened"
+        self.history = folder / "InstallHistory.plist"
+        if history:
+            self.history.write_bytes(b"what the installs before this one left")
+            os.utime(self.history, (1_000_000_000, 1_000_000_000))
+        stand_in, stat = folder / "open", folder / "stat"
+        stand_in.write_text(
+            f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{self.opened}"\n', encoding="utf-8"
+        )
+        # A file's time as a number: `-f %m` is how macOS's stat is asked.
+        stat.write_text(
+            '#!/bin/sh\n[ "$1 $2" = "-f %m" ] || exit 64\n'
+            'stat -c %Y "$3" 2>/dev/null || /usr/bin/stat -f %m "$3"\n',
+            encoding="utf-8",
+        )
+        script = pack.POSTINSTALL
+        swaps = [
+            ("/usr/bin/open", f'"{stand_in}"', 1),
+            ("/usr/bin/stat -f %m", f'"{stat}" -f %m', 2),
+            (f"history={pack.INSTALL_HISTORY}\n", f'history="{self.history}"\n', 1),
+            (f"    looks={pack.OPEN_LOOKS}\n", f"    looks={looks}\n", 1),
+            (f"    /bin/sleep {pack.OPEN_AFTER_SECONDS}\n", f"    /bin/sleep {after}\n", 1),
+        ]
+        if not deletes:
+            noted, notes = folder / "would-delete", folder / "rm"
+            notes.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{noted}"\n', encoding="utf-8")
+            notes.chmod(0o755)
+            swaps.append(("    rm -rf ", f'    "{notes}" -rf ', 1))
+        for old, new, times in swaps:
+            assert script.count(old) == times, (old, script.count(old))
+            script = script.replace(old, new)
+        for made in (stand_in, stat):
+            made.chmod(0o755)
+        self.file = folder / "postinstall"
+        self.file.write_text(script, encoding="utf-8")
+
+    def run(self, target: Path | str, home_said: Path) -> subprocess.CompletedProcess[str]:
+        """Run it as the Installer does, which waits for the script's end
+        and for its output to be closed, in an environment whose HOME is
+        `home_said`."""
+        return subprocess.run(
+            ["/bin/sh", str(self.file), "AutoGPT.pkg", str(target), "/", "/"],
+            env={"HOME": str(home_said), "PATH": "/usr/bin:/bin"},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+
+    def the_installer_ends_the_install(self) -> None:
+        self.history.write_bytes(b"with this install in it")
+        os.utime(self.history, (1_000_000_500, 1_000_000_500))
+
+    def opened_with(self, seconds: float = 30) -> list[str]:
+        """What `open` was given, once it was asked."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline and not self.opened.exists():
+            time.sleep(0.02)
+        return self.opened.read_text(encoding="utf-8").splitlines() if self.opened.exists() else []
 
 
 def _fetched(home: Path, app: str = "AutoGPTLocalPC") -> Path:
@@ -729,6 +778,86 @@ def _fetched(home: Path, app: str = "AutoGPTLocalPC") -> Path:
     package.parent.mkdir(parents=True, exist_ok=True)
     package.write_bytes(b"fetched")
     return package
+
+
+@posix_only
+def test_the_app_is_opened_only_once_the_installer_has_ended_the_install(
+    pack: ModuleType, tmp_path: Path
+) -> None:
+    """From the moment an app has been opened, macOS asks its person before
+    another program changes anything of it. The Installer is not done with
+    the app when its scripts end: it then marks the app as touched. With
+    the app opened by the script itself, that was a change to an opened
+    app, and macOS asked "Installer.app would like to modify apps on your
+    Mac" on top of the app's first window.
+
+    So the script ends at once, with the app not opened and none of its
+    output held open (the Installer waits for both), and what it left
+    running opens the app once the Installer has written its history,
+    which is the last thing it does."""
+    target = tmp_path / "the home" / "Applications"
+    after = _AfterAnInstall(pack, tmp_path, looks=pack.OPEN_LOOKS, after="0.2")
+
+    began = time.monotonic()
+    done = after.run(target, tmp_path)
+    took = time.monotonic() - began
+
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+    # Not for as long as its looks last: the Installer goes on at once.
+    assert took < pack.OPEN_LOOKS * 0.25 / 2
+    time.sleep(1.0)
+    assert not after.opened.exists(), "opened while the Installer was still at work"
+    after.the_installer_ends_the_install()
+    assert after.opened_with() == [f"{target}/AutoGPT.app"]
+
+
+@posix_only
+def test_the_app_is_opened_a_moment_after_the_install_ended_and_not_at_once(
+    pack: ModuleType, tmp_path: Path
+) -> None:
+    """The Installer still tells macOS of the app it installed once its
+    history is written: the app is opened a moment later than that."""
+    target = tmp_path / "Applications"
+    after = _AfterAnInstall(pack, tmp_path, looks=pack.OPEN_LOOKS, after="1.5")
+    after.run(target, tmp_path)
+
+    after.the_installer_ends_the_install()
+    time.sleep(0.9)
+    assert not after.opened.exists()
+    assert after.opened_with() == [f"{target}/AutoGPT.app"]
+    assert pack.OPEN_AFTER_SECONDS >= 2
+
+
+@posix_only
+@pytest.mark.parametrize("history", [True, False], ids=["never-written", "not-there"])
+def test_where_the_installer_writes_no_history_the_app_is_opened_when_the_looks_run_out(
+    pack: ModuleType, tmp_path: Path, history: bool
+) -> None:
+    """A macOS that keeps no such history, or one that could not be
+    read: the app is opened all the same, once the looks have run out,
+    by which time the Installer has long been done. Ten seconds of them."""
+    target = tmp_path / "Applications"
+    after = _AfterAnInstall(pack, tmp_path, looks=6, history=history)
+
+    began = time.monotonic()
+    after.run(target, tmp_path)
+
+    assert after.opened_with() == [f"{target}/AutoGPT.app"]
+    assert time.monotonic() - began >= 6 * 0.25
+    assert pack.OPEN_LOOKS * 0.25 == 10
+
+
+def test_the_script_waits_for_the_history_macos_writes_as_an_install_ends(
+    pack: ModuleType,
+) -> None:
+    """`Successfully wrote install history to
+    /Library/Receipts/InstallHistory.plist` is what macOS's Installer
+    logs after `Touched bundle`, as the last of an install."""
+    assert pack.INSTALL_HISTORY == "/Library/Receipts/InstallHistory.plist"
+    assert f"history={pack.INSTALL_HISTORY}\n" in pack.POSTINSTALL
+    # Nothing of the script opens the app but what it leaves running.
+    waiting = pack.POSTINSTALL[pack.POSTINSTALL.index("(\n") : pack.POSTINSTALL.index("\n) ")]
+    assert pack.POSTINSTALL.count("/usr/bin/open") == waiting.count("/usr/bin/open") == 1
 
 
 @posix_only
@@ -744,13 +873,15 @@ def test_an_install_takes_away_what_an_earlier_install_had_fetched(
     target = home / "Applications"
     ours, theirs, elsewhere = _fetched(home), _fetched(home, "AnotherApp"), _fetched(said)
     assert ours.parent.parent == hooks.fetched_folder(home)
+    after = _AfterAnInstall(pack, tmp_path)
 
-    done, opened = _after_an_install(pack, tmp_path, target, said)
+    done = after.run(target, said)
 
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+    # By the time the script has ended, and not by what it left running.
     assert not hooks.fetched_folder(home).exists()
     assert theirs.is_file() and elsewhere.is_file()
-    assert opened == [f"{target}/AutoGPT.app"]
+    assert after.opened_with() == [f"{target}/AutoGPT.app"]
 
 
 @posix_only
@@ -763,12 +894,13 @@ def test_where_it_was_installed_to_is_no_applications_folder_of_a_home_nothing_i
     there, under it, or at the top of the disk, which is what is left of
     `/Applications` once that folder's name is taken off."""
     monkeypatch.chdir(tmp_path)
+    after = _AfterAnInstall(pack, tmp_path, deletes=False)
 
-    done, opened = _after_an_install(pack, tmp_path, target, tmp_path, deletes=False)
+    done = after.run(target, tmp_path)
 
     assert done.returncode == 0
+    assert after.opened_with() == [f"{target}/AutoGPT.app"]
     assert not (tmp_path / "would-delete").exists()
-    assert opened == [f"{target}/AutoGPT.app"]
 
 
 @posix_only
@@ -776,9 +908,11 @@ def test_what_an_install_deletes_is_the_one_folder_of_the_home_it_installed_for(
     pack: ModuleType, tmp_path: Path
 ) -> None:
     home = tmp_path / "the home"
+    after = _AfterAnInstall(pack, tmp_path, deletes=False)
 
-    _after_an_install(pack, tmp_path, home / "Applications", tmp_path / "another", deletes=False)
+    after.run(home / "Applications", tmp_path / "another")
 
+    assert after.opened_with()
     assert (tmp_path / "would-delete").read_text(encoding="utf-8").splitlines() == [
         "-rf",
         str(hooks.fetched_folder(home)),
@@ -1368,3 +1502,213 @@ def test_the_checks_clean_up_ends_what_runs_from_the_app_and_nothing_else(
 
     assert asked == [["/bin/ps", "-axo", "pid=,comm="]]
     assert signalled == [(101, signal.SIGTERM), (102, signal.SIGTERM)]
+
+
+# ── What the check holds of the order of an install ──────────────────────────
+
+_INSTALL_LOG = """\
+2026-12-07 10:49:12+00 Mac installd[1725]: PackageKit: ----- Begin install -----
+2026-12-07 10:49:13+00 Mac package_script_service[1730]: PackageKit: Executing script "postinstall" in /tmp/x
+2026-12-07 10:49:13+00 Mac installd[1725]: PackageKit: Touched bundle /Users/runner/Applications/AutoGPT.app
+2026-12-07 10:49:13+00 Mac installd[1725]: Successfully wrote install history to /Library/Receipts/InstallHistory.plist
+2026-12-07 10:49:13+00 Mac installd[1725]: PackageKit: ----- End install -----
+2026-12-07 04:23:27-06 Mac installd[1725]: PackageKit: ----- End install -----
+a line that is no line of the log's ----- End install -----
+"""
+
+
+def test_the_check_reads_when_macos_ended_each_install(check: ModuleType) -> None:
+    """By the log's own times, each with the zone the log wrote it in."""
+    utc = datetime.UTC
+    assert check.installs_ended(_INSTALL_LOG) == [
+        datetime.datetime(2026, 12, 7, 10, 49, 13, tzinfo=utc),
+        datetime.datetime(2026, 12, 7, 10, 23, 27, tzinfo=utc),
+    ]
+    assert check.installs_ended("") == []
+    assert check.END_OF_INSTALL in _INSTALL_LOG
+
+
+def test_the_check_reads_when_a_process_began(check: ModuleType) -> None:
+    """As `ps -o lstart=` writes it, in this computer's own time: with two
+    spaces before a day of one digit."""
+    began = check.began_at("Mon Dec  7 10:52:21 2026\n")
+
+    assert began is not None and began.tzinfo is not None
+    assert (began.year, began.month, began.day) == (2026, 12, 7)
+    assert began.replace(tzinfo=None) == datetime.datetime(2026, 12, 7, 10, 52, 21)
+    assert check.began_at("") is None and check.began_at("no such process") is None
+
+
+def test_the_check_fails_an_app_that_was_opened_before_the_installer_was_done(
+    check: ModuleType,
+) -> None:
+    """What made macOS ask "Installer.app would like to modify apps on
+    your Mac": the app was opened in the second the Installer ended its
+    install, or before. Held to at least a second after, by the two
+    clocks the check has, which count in whole seconds."""
+    utc = datetime.UTC
+    since = datetime.datetime(2026, 12, 7, 10, 49, 0, tzinfo=utc)
+    ended = datetime.datetime(2026, 12, 7, 10, 49, 13, tzinfo=utc)
+
+    def began(second: int) -> datetime.datetime:
+        return datetime.datetime(2026, 12, 7, 10, 49, second, tzinfo=utc)
+
+    # As it was: opened by the script, in the same second.
+    assert check.opened_once_done(_INSTALL_LOG, began(13), since)[0] is False
+    assert check.opened_once_done(_INSTALL_LOG, began(12), since)[0] is False
+    # As it is: a moment after.
+    ok, said = check.opened_once_done(_INSTALL_LOG, began(15), since)
+    assert ok is True and "10:49:13" in said and "10:49:15" in said
+    # An install the check did not make is none to go by, and neither is
+    # a process whose beginning can't be told.
+    assert (
+        check.opened_once_done(_INSTALL_LOG, began(15), ended + datetime.timedelta(seconds=1))[0]
+        is False
+    )
+    assert check.opened_once_done(_INSTALL_LOG, None, since)[0] is False
+    assert check.opened_once_done("", began(15), since)[0] is False
+
+
+def test_the_check_tells_macos_being_asked_about_changing_apps(check: ModuleType) -> None:
+    """Any word of that service in macOS's privacy log while the check
+    installed: a question to the person, or one answered for them. Not
+    the lines of a reset someone made by hand."""
+    log = (
+        "2026-12-07 10:49:13.300 I  tccd[385:2027] [com.apple.TCC:access] AUTHREQ_CTX: msgID=1.1, "
+        "function=TCCAccessRequest, service=kTCCServiceSystemPolicyAppBundles\n"
+        "2026-12-07 10:49:03.021 I  tccutil[1693:2078] [com.apple.TCC:access] SEND: function="
+        "TCCAccessResetInternal, service=kTCCServiceSystemPolicyAppBundles,\n"
+        "2026-12-07 10:49:03.023 I  tccd[385:2027] [com.apple.TCC:access] REQUEST_MSG: msgID=1693.1\n"
+        '    service="kTCCServiceSystemPolicyAccessibility"\n'
+    )
+
+    assert check.MODIFY_APPS == "kTCCServiceSystemPolicyAppBundles"
+    assert check.asked_to_modify_apps(log) == [log.splitlines()[0]]
+    assert check.asked_to_modify_apps("") == []
+
+
+def _failures(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What the checks that run from here on say failed."""
+    standalone = importlib.import_module("check_standalone")
+    failed: list[str] = []
+    monkeypatch.setattr(standalone, "failures", failed)
+    return failed
+
+
+@pytest.mark.parametrize(("second", "fails"), [(13, True), (15, False)])
+def test_the_check_holds_each_install_to_that_order(
+    check: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, second: int, fails: bool
+) -> None:
+    log = tmp_path / "install.log"
+    log.write_text(_INSTALL_LOG, encoding="utf-8")
+    monkeypatch.setattr(check, "INSTALL_LOG", log)
+    failed = _failures(monkeypatch)
+    began = datetime.datetime(2026, 12, 7, 10, 49, second, tzinfo=datetime.UTC)
+    app = SimpleNamespace(began=lambda: began)
+
+    check.check_opened_once_done(app, began.replace(second=0), "the app")
+
+    assert bool(failed) is fails
+    if fails:
+        assert "only once macOS's Installer had ended the install" in failed[0]
+
+
+def test_an_install_log_that_cant_be_read_fails_the_order_and_says_so(
+    check: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Not known is not in order."""
+    monkeypatch.setattr(check, "INSTALL_LOG", tmp_path / "no-such-log")
+    failed = _failures(monkeypatch)
+    began = datetime.datetime(2026, 12, 7, 10, 49, 15, tzinfo=datetime.UTC)
+
+    check.check_opened_once_done(SimpleNamespace(began=lambda: began), began, "the app")
+
+    assert len(failed) == 1
+    assert "macOS's install log could not be read" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("logged", "fails"),
+    [
+        ("", False),
+        ("10:49:13.300 I tccd[385] AUTHREQ_CTX: service=kTCCServiceSystemPolicyAppBundles\n", True),
+        (
+            "10:49:03.021 I tccutil[1693] TCCAccessResetInternal, service=kTCCServiceSystemPolicyAppBundles\n",
+            False,
+        ),
+        (None, False),
+    ],
+    ids=["nothing", "asked", "a-reset-by-hand", "log-not-read"],
+)
+def test_the_check_fails_where_macos_was_asked_whether_something_may_modify_apps(
+    check: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    logged: str | None,
+    fails: bool,
+) -> None:
+    """The alert "Installer.app would like to modify apps on your Mac" is
+    macOS asking this, and so is the same question answered for the
+    person. On a Mac whose System Integrity Protection is off macOS asks
+    nothing of the kind, and the check says that this is such a Mac."""
+    asked_since: list[datetime.datetime] = []
+
+    def privacy_log(since: datetime.datetime) -> str | None:
+        asked_since.append(since)
+        return logged
+
+    def csrutil(command: list[str], **_how: Any) -> subprocess.CompletedProcess[str]:
+        assert command == ["/usr/bin/csrutil", "status"]
+        return subprocess.CompletedProcess(
+            command, 0, "System Integrity Protection status: disabled.\n", ""
+        )
+
+    monkeypatch.setattr(check, "privacy_log", privacy_log)
+    monkeypatch.setattr(check.subprocess, "run", csrutil)
+    failed = _failures(monkeypatch)
+    since = datetime.datetime(2026, 12, 7, 10, 49, 0, tzinfo=datetime.UTC)
+
+    check.check_nothing_asked_to_modify_apps(since)
+
+    assert asked_since == [since]
+    assert bool(failed) is fails
+    said = capsys.readouterr().out
+    assert "System Integrity Protection is off on this Mac" in said
+    assert ("privacy log could not be read" in said) is (logged is None)
+
+
+def test_the_privacy_log_is_asked_for_that_service_since_the_check_began(
+    check: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As the account, and as the administrator where the account may
+    not read it. None where neither could."""
+    ran: list[list[str]] = []
+    answers = iter([1, 0])
+
+    def log(command: list[str], **_how: Any) -> subprocess.CompletedProcess[str]:
+        ran.append(command)
+        return subprocess.CompletedProcess(command, next(answers), "what it says\n", "")
+
+    monkeypatch.setattr(check.subprocess, "run", log)
+    since = datetime.datetime(2026, 12, 7, 10, 49, 0).astimezone()
+
+    assert check.privacy_log(since) == "what it says\n"
+    plain, as_administrator = ran
+    assert plain[:2] == ["/usr/bin/log", "show"] and as_administrator == [
+        "/usr/bin/sudo",
+        "-n",
+        *plain,
+    ]
+    assert plain[plain.index("--start") + 1] == "2026-12-07 10:49:00"
+    assert plain[plain.index("--predicate") + 1] == (
+        'subsystem == "com.apple.TCC" AND eventMessage CONTAINS "kTCCServiceSystemPolicyAppBundles"'
+    )
+
+    def cant(command: list[str], **_how: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(command, 1, "", "log: Could not open local log store")
+
+    monkeypatch.setattr(check.subprocess, "run", cant)
+    assert check.privacy_log(since) is None

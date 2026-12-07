@@ -31,7 +31,8 @@ with the rights of the account the app runs as, and is told to ask
 nothing, so an app installed that way would never be updated. This one
 installs for the account that opens it, and offers nothing else
 (DOMAINS). Run again over an app that is running, it has that app quit
-first (PREINSTALL).
+first (PREINSTALL). It opens the app only once macOS's Installer is done
+with it (POSTINSTALL), so that macOS has nothing to ask.
 
 `vpk` is a .NET tool, so this needs `dotnet` on PATH (a GitHub macOS
 runner has it). The tool is fetched and checked as for Windows.
@@ -166,6 +167,14 @@ fi
 [ -z "$left" ] || exit 1
 exit 0
 """
+# What macOS's Installer writes when an install has ended, after all it does
+# to what it installed (`Successfully wrote install history` in
+# /var/log/install.log), and how long the script that opens the app waits
+# for that: OPEN_LOOKS looks a quarter of a second apart, and then
+# OPEN_AFTER_SECONDS more.
+INSTALL_HISTORY = "/Library/Receipts/InstallHistory.plist"
+OPEN_LOOKS = 40
+OPEN_AFTER_SECONDS = 2
 # What the Installer runs once the app is in place, as the account it
 # installed for: an earlier install's fetched packages are taken away (a
 # version fetched for that one must not go in over this one), and the app
@@ -173,12 +182,36 @@ exit 0
 # and the account's home is that without the folder the app goes into
 # (INSTALL_LOCATION): not `$HOME`, which is whatever the Installer's
 # script was started with. Where `$2` is anything else, nothing is deleted.
+#
+# The app is opened only once the Installer has ended the install, and
+# never by this script while it runs. From the moment an app has been
+# opened, macOS asks its person before another program changes anything
+# of it (App Management). The Installer is not done with the app when its
+# scripts end: it then marks the app as touched and writes its receipt.
+# With the app opened from here, that was a change to an opened app, and
+# macOS asked "Installer.app would like to modify apps on your Mac", with
+# Don't Allow as the button Return presses, on top of the app's own first
+# window (SECRT-4000). So a part of this script that is left running
+# waits until the Installer has written its history, which is the last it
+# does, and opens the app a moment after. It holds none of the script's
+# output open, or the Installer would wait for it. Where the history is
+# never written, the app is opened when the looks have run out.
 POSTINSTALL = f"""#!/bin/sh
 home="${{2%{INSTALL_LOCATION}}}"
 if [ -n "$home" ] && [ "$home" != "$2" ]; then
     rm -rf "$home/Library/Caches/velopack/{PACK_ID}"
 fi
-/usr/bin/open "$2/{MAC_APP}"
+history={INSTALL_HISTORY}
+was=$(/usr/bin/stat -f %m "$history" 2>/dev/null)
+(
+    looks={OPEN_LOOKS}
+    while [ "$looks" -gt 0 ] && [ "$(/usr/bin/stat -f %m "$history" 2>/dev/null)" = "$was" ]; do
+        /bin/sleep 0.25
+        looks=$((looks - 1))
+    done
+    /bin/sleep {OPEN_AFTER_SECONDS}
+    /usr/bin/open "$2/{MAC_APP}"
+) </dev/null >/dev/null 2>&1 &
 exit 0
 """
 

@@ -498,7 +498,13 @@ machine's own account, so run it only on an account that doesn't have the
 app: macOS's Installer installs the app, the app starts, fetches a later
 version from a folder laid out as a release is, waits for its first
 window to be answered, updates itself, comes back as the later version in
-the same place, and is removed. It takes pictures as it goes. CI runs both
+the same place, and is removed. It holds that the app was opened only
+after macOS's Installer had ended each install (the order that keeps macOS
+from asking "Installer.app would like to modify apps on your Mac"), and
+that macOS's privacy log has no word of that question. The question itself
+comes up only where System Integrity Protection is on, which a build
+machine's is not: on one's own Mac the same check would see it. It takes
+pictures as it goes. CI runs both
 scripts on every change and keeps the three files
 (`local-executor-app-installer-macos-arm64`) and the pictures
 (`local-executor-app-installer-pictures-macos-arm64`) with the run.

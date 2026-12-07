@@ -466,8 +466,15 @@ not looked for:
   whatever the home folder is called. Where that can't be told, the
   install stops with nothing changed. After: the versions an earlier
   install had fetched are deleted, in the home that was installed for and
-  nowhere else, and the app is opened. Nothing is installed for the whole
-  Mac.
+  nowhere else, and the app is opened, once macOS's Installer has ended
+  the install. Nothing is installed for the whole Mac.
+- **macOS asks before another program changes an app that was opened**
+  (App Management, since macOS 13). The installer is made so that it has
+  nothing to ask at a first install: the Installer is done with the app
+  before the app is opened. Run again over an app that was opened, and at
+  each update the app makes of itself, something does change an opened
+  app. Whether macOS then asks has been seen on no Mac yet: a build
+  machine can't show it, since its System Integrity Protection is off.
 - **An update is checked as the Windows app's is**, by the same code:
   the feed is asked of github.com over https, the feed's entry is held to
   the Mac packer's own name for its package before anything is fetched,
