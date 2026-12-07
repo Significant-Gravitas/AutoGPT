@@ -987,6 +987,13 @@ and asks for no tasks.
   on" and "Finished this week" (this week's only, as its count), each row
   opening its chat at the task, and says they are free only when every list
   is empty.
+- **Headings and keys.** Home's heading ("3 things need you", "You're
+  clear") is an h2, the card's question under it an h3 (so is a card in an
+  Expert's sheet, under the sheet's title), and a pane's title in the card
+  ("What Maria did", "The email") an h4; each keeps its look. The list of
+  every card, behind "+N" or the phone's dots, is titled as people say it
+  ("3 need you, 1 new result") and moves with the up and down arrows, Home
+  and End, as the steps do with left and right; Tab still goes round it.
 - **The first visit's starter** shows "What Max will do" only when the
   starter has steps. Suggested tasks (`onboarding_dump/suggested_tasks.py`)
   carry a title, a prompt, why and an owner, but no plan, so today the pane
