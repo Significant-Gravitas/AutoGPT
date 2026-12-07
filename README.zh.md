@@ -1,3 +1,4 @@
+<!-- readme-translation-sync: translated from README.md blob 7641cd0fdf39f29a5c4f68d68858a2242827868f -->
 <p align="center">
   <a href="https://platform.agpt.co/signup?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=autogpt_readme_zh&amp;utm_content=hero_banner">
     <img src="docs/content/imgs/readme/experts-team.webp" alt="AutoGPT：你的抱负。背后有一支 AI 团队。认识 Otto、Maria、Max 和 Frankie。" width="100%" />
