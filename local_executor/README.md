@@ -1189,7 +1189,8 @@ folder dialog lists each connected computer by its `display_name` and its
 operating system. The display name is the computer's hostname unless you
 set another, with `display_name = "Work laptop"` in the config file or
 `AUTOGPT_SHIM_DISPLAY_NAME`; two computers with the same hostname look the
-same in that list until one of them gets a name of its own.
+same in that list until one of them gets a name of its own. The page that
+asks you to approve a sign-in shows the same name.
 
 Behind the name, the platform knows each computer by its `machine_id`: a
 UUID the shim derives for itself from the operating system's own

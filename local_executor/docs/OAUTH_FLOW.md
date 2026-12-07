@@ -197,6 +197,7 @@ User                    Shim                         AutoGPT Platform
  |                       |      redirect_uri=http://localhost:41899/callback
  |                       |      code_challenge=...        |
  |                       |      scope=CONNECT_LOCAL_EXECUTOR
+ |                       |      computer_name=alices-laptop
  |                       |                                |
  |     [Browser opens]   |                                |
  |<====================================================-->|
@@ -216,6 +217,38 @@ User                    Shim                         AutoGPT Platform
  |    Auth complete       |                                |
  |<----------------------|                                |
 ```
+
+### The computer's name on the approval page
+
+The address the shim opens also carries `computer_name`: the label HELLO
+sends as `display_name`, which is the hostname unless the person set
+another, so the approval page and the folder dialog call the computer the
+same. `auth`, `connect` and the apps all sign in this way. A label that is
+blank, or has a character in it that shows as nothing or changes the order
+of what is shown, is left out, and so the page names no computer.
+
+The platform treats the name as the asker's own word, since anyone can
+write such an address:
+
+- Before the page loads, the platform sends the browser to the same address
+  without `computer_name` and keeps the name in a cookie that only the
+  approval page is given, for ten minutes and for that one request (it is
+  kept beside the request's PKCE challenge). A hostname often carries a
+  person's name, and a page's address is what analytics records of it; this
+  way the address the page loads at never has the name. The first request
+  does reach the server that serves the page, as every address does.
+- The page shows the name in a tag of its own under "AutoGPT wants to use
+  this computer", never inside a sentence, and only on the page for
+  AutoGPT's own app. It shows a name of 1 to 128 characters with nothing
+  hidden in it, and otherwise none. Markup in it is shown as the characters
+  it is.
+- The page still says to continue only for a sign-in the person just
+  started on this computer. A name proves nothing about who is asking.
+
+A platform older than this ignores `computer_name`, and a shim older than
+this sends none: either way the page is the one that names no computer. An
+older platform also leaves the name in the address its page loads at, so
+it is recorded wherever that deployment records addresses.
 
 ---
 

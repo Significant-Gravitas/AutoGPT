@@ -39,6 +39,7 @@ import keyring
 from . import sign_in_pages
 from .audit import _fallback_path
 from .config import ShimConfig, _canonical_endpoint
+from .hidden_characters import has_hidden_character
 
 logger = logging.getLogger(__name__)
 
@@ -917,6 +918,27 @@ def _oauth_error_text(params: dict[str, list[str]]) -> str:
     return "".join(char for char in text if char.isprintable())[:_OAUTH_ERROR_CHARS]
 
 
+# What the approval page's address calls the computer's label. The page shows
+# it beside "this computer", takes it out of the address before anything on
+# the page reads one, and goes without it where a platform is older than that.
+COMPUTER_NAME_PARAMETER = "computer_name"
+
+
+def name_for_the_approval_page(display_name: str) -> str | None:
+    """The computer's label as the approval page is given it: the one HELLO
+    carries (`display_name`), so the page and the folder dialog call the
+    computer the same. None where the label is one a page should not show,
+    blank or with a character in it that shows as nothing or reorders what
+    is shown (hidden_characters); the page then names no computer, as it
+    does for a program that sends no name. The page decides for itself what
+    it shows, since anyone can write an address: this only keeps such a
+    label out of one."""
+    name = display_name.strip()
+    if not name or has_hidden_character(name):
+        return None
+    return name
+
+
 class OAuthFlow:
     """
     Runs the Authorization Code + PKCE flow against the AutoGPT OAuth provider.
@@ -1124,6 +1146,9 @@ class OAuthFlow:
             "code_challenge_method": "S256",
             "state": state or secrets.token_urlsafe(32),
         }
+        name = name_for_the_approval_page(self.config.display_name)
+        if name is not None:
+            params[COMPUTER_NAME_PARAMETER] = name
         return self._scope.authorize_url + "?" + urllib.parse.urlencode(params)
 
     def _bind_callback_server(
