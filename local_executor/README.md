@@ -472,10 +472,13 @@ addresses, `platform_url` and `platform_oauth_url`
 ([Which platform](#which-platform)). The setup card of an AutoGPT that is
 not the hosted one gives a PowerShell line to run before the app is first
 opened: it puts the two addresses at the top of that file and keeps every
-other line of it. The app reads the file when it starts. To point a PC
-back at the hosted AutoGPT, take those two lines out of the file (and
-`platform_ws_url`, if it is there), choose **Quit** in the icon's menu,
-and open the app again from the Start menu.
+other line of it. The app reads the file when it starts. The hosted
+AutoGPT's card gives the same line with its own two addresses, under
+"Connected this PC to another AutoGPT before?", which points a PC back at
+the hosted one. Taking those two lines out of the file (and
+`platform_ws_url`, if it is there) does the same. Either way, choose
+**Quit** in the icon's menu afterwards and open the app again from the
+Start menu.
 
 **It keeps itself up to date.** The app looks for a newer version when it
 starts and about every six hours, at the newest platform release's files.

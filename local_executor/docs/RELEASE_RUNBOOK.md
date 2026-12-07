@@ -157,13 +157,19 @@ The card asks its own deployment whether that release has the file
 `HEAD` requests, following no redirect, so the file itself is never
 fetched: `releases/latest/download/AutoGPTLocalPC-win-x64-Setup.exe`
 answers with the newest release's own address for the file, and that
-address answers 404 while the file is not there. The answer is one of:
+address answers 404 while the file is not there. A deployment keeps a yes
+or a no for a minute, and asks GitHub once for every card that asks
+meanwhile: GitHub limits how often one address may ask. Until the
+deployment has answered, the tab offers nothing to press. The answer is
+one of:
 
 - **available**, with the release's own address, which the card links to;
 - **not yet**, in the minutes before a release's downloads arrive: the
   card says so in the button's place and looks again each minute;
 - **unknown**, where GitHub could not be asked: the card links to the
   `releases/latest/download/` address, which GitHub sends on to the file.
+  Nothing keeps this answer, so the next card to ask gets a look of its
+  own.
 
 Only an address of the shape
 `<releases>/download/<tag>/AutoGPTLocalPC-win-x64-Setup.exe` is followed
