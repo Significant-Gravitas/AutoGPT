@@ -697,6 +697,7 @@ def _make_for_the_account(folder: Path) -> None:
     folder (windows_private). Where Windows won't make the folder for the
     account by name, it is made by its mode, and the log says what that
     can come to."""
+    refused: OSError | None = None
     if sys.platform == "win32":
         from . import windows_private
 
@@ -704,16 +705,22 @@ def _make_for_the_account(folder: Path) -> None:
             windows_private.make(folder)
             return
         except FileExistsError:
+            # A file is where the folder would be. That is no refusal to
+            # make it by name, and it is said as it is.
             raise
         except OSError as exc:
-            logger.warning(
-                "Windows would not make %s for this account by name (%s), so it is made for "
-                "its owner alone. If this start was made as an administrator, a later start "
-                "without an administrator's rights may not be able to open the folder.",
-                folder,
-                exc,
-            )
+            refused = exc
     folder.mkdir(mode=0o700, exist_ok=True)
+    if refused is not None:
+        # Said once the folder is there: where it could not be made either
+        # way (no folder above it, say), that error is the one to read.
+        logger.warning(
+            "Windows would not make %s for this account by name (%s), so it is made for "
+            "its owner alone. If this start was made as an administrator, a later start "
+            "without an administrator's rights may not be able to open the folder.",
+            folder,
+            refused,
+        )
 
 
 class AlreadyRunning(Exception):

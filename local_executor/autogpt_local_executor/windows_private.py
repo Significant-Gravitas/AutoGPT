@@ -113,6 +113,9 @@ def make(path: Path) -> None:
         kernel32.LocalFree(described)
     if error != _ALREADY_THERE:
         raise ctypes.WinError(error)
+    # Made by another start of the program between the caller's look and
+    # this call, the same way: taken as it is, as `mkdir(exist_ok=True)`
+    # takes one.
     if not path.is_dir():
         raise FileExistsError(error, "A file is where the folder would be", str(path))
 

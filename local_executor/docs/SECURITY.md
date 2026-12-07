@@ -491,10 +491,10 @@ released and unchanged. What that means for trust:
   started as an administrator, which is how Setup opened with "Run as
   administrator" starts the app, and the same account's programs, started
   as any program is, have no way into a folder that is its owner's alone
-  ("Access is denied"). Nobody can open the app's folders who could not
-  before this was so, but that account itself. A folder an earlier build
-  made as an administrator stays closed, and the app does not open it by
-  itself. The account the folder belongs to opens it, from a prompt that
+  ("Access is denied"). Besides the system and the administrators' group,
+  only that account has an entry on the app's folders. A folder an earlier
+  build made as an administrator stays closed, and the app does not open
+  it by itself. The account the folder belongs to opens it, from a prompt that
   account opened as an administrator, with
   `icacls "%USERPROFILE%\.autogpt-local-executor" /grant "%USERNAME%:(OI)(CI)F" /T`,
   which gives it to the account by name, as a new one is given. Both

@@ -113,6 +113,26 @@ def test_where_windows_wont_make_it_so_the_folder_is_still_its_owners_alone(
     assert "may not be able to open the folder" in caplog.text
 
 
+def test_a_folder_that_could_be_made_neither_way_is_not_said_to_be_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With no folder above it, Windows refuses it by name and `mkdir`
+    refuses it too. The log does not say it was made for its owner alone:
+    the error is the one thing said."""
+
+    def refused(_folder: Path) -> None:
+        raise OSError("refused")
+
+    _as_windows(monkeypatch, refused)
+
+    with caplog.at_level(logging.WARNING, logger="autogpt_local_executor.local_state"):
+        with pytest.raises(FileNotFoundError):
+            local_state._make_for_the_account(tmp_path / "none" / "own")
+
+    assert not (tmp_path / "none").exists()
+    assert "would not make" not in caplog.text
+
+
 def test_a_file_where_the_folder_would_be_is_said(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

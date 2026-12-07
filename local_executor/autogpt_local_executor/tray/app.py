@@ -58,8 +58,9 @@ START_AGAIN = 75
 QUIT_SECONDS = 30.0
 # Past this size a log is set aside, once, when the tray program starts.
 LOG_BYTES = 5 * 1024 * 1024
-# How many lines the program keeps of what is logged before it has its log
-# (_hold_what_is_logged): there are a few at most.
+# The size the program gives what holds the lines logged before it has its
+# log (_hold_what_is_logged). It is no bound: with nowhere to write them yet,
+# what holds them lets none go. There are a few at most.
 HELD_RECORDS = 1000
 # No console window for anything the tray program starts (Windows).
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -1497,10 +1498,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         _write_what_was_held(held, None)
         return _quit_the_one_that_runs(own, free) if args.quit else 0
     packaged.restore_environment_for_children()
-    logs = install.default_stdout_log().parent
-    logs.mkdir(parents=True, exist_ok=True)
-    _set_large_logs_aside(logs)
-    log = logging.FileHandler(logs / "tray.log", encoding="utf-8")
+    try:
+        logs = install.default_stdout_log().parent
+        logs.mkdir(parents=True, exist_ok=True)
+        _set_large_logs_aside(logs)
+        log = logging.FileHandler(logs / "tray.log", encoding="utf-8")
+    except BaseException:
+        # No log to write it into: a start that fails here still says what
+        # was logged before it.
+        _write_what_was_held(held, None)
+        raise
     log.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     # `basicConfig` does nothing while the root logger has a handler, and
     # what holds the early lines is one: taken off first.

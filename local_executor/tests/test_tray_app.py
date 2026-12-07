@@ -3784,7 +3784,10 @@ def _no_other_log() -> Iterator[logging.Logger]:
 
 
 def test_what_is_logged_on_the_way_to_the_lock_is_in_the_programs_log(
-    program: _Desk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    program: _Desk,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The program has its log only once it holds its lock, and taking the
     lock is what makes its folders: what that has to say is kept, and
@@ -3818,8 +3821,9 @@ def test_what_is_logged_on_the_way_to_the_lock_is_in_the_programs_log(
     for line in written[:2]:
         assert " WARNING autogpt_local_executor.local_state: Windows would not make " in line
         assert "(refused)" in line and "may not be able to open the folder" in line
-    # Each is there once: not also where it would have gone with no log.
+    # Each is there once, and not also where it would have gone with no log.
     assert sum(str(program.own) in line for line in written) == 1
+    assert "Windows would not make" not in capsys.readouterr().err
     assert written[-1].endswith(" INFO autogpt_local_executor.tray.app: said once the log is there")
 
 
@@ -3881,6 +3885,44 @@ def test_a_lock_that_cant_be_taken_still_says_what_was_logged_on_the_way(
         app.main(ARGUMENTS)
 
     assert "said on the way to the lock" in capsys.readouterr().err
+    assert not [
+        one
+        for one in logging.getLogger().handlers
+        if isinstance(one, logging.handlers.MemoryHandler)
+    ]
+
+
+@pytest.mark.parametrize(
+    "in_the_way", ["logs", "logs/tray.log"], ids=["no folder for the log", "no log file"]
+)
+def test_a_log_that_cant_be_opened_still_says_what_was_logged_on_the_way(
+    program: _Desk,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    in_the_way: str,
+) -> None:
+    """A start that holds the lock and cannot have its log fails as it
+    did. What was logged before it is on the error stream, as it was
+    before anything kept it, and nothing is left holding the log."""
+    real = local_state.take_lock
+
+    def take_lock(path: Path) -> Any:
+        local_state.logger.warning("said on the way to the lock")
+        return real(path)
+
+    monkeypatch.setattr(local_state, "take_lock", take_lock)
+    # A file where the log's folder would be, or a folder where the log would.
+    if in_the_way == "logs":
+        (tmp_path / "logs").write_bytes(b"")
+    else:
+        (tmp_path / "logs" / "tray.log").mkdir(parents=True)
+
+    with pytest.raises(OSError):
+        app.main(ARGUMENTS)
+
+    assert "said on the way to the lock" in capsys.readouterr().err
+    assert program.programs.started == []
     assert not [
         one
         for one in logging.getLogger().handlers
