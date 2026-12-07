@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
+from time import sleep
 
 from pika.adapters.blocking_connection import BlockingChannel
 from pika.exceptions import AMQPChannelError, AMQPConnectionError
@@ -22,6 +23,7 @@ import backend.data.llm_registry
 from backend.blocks import get_blocks
 from backend.copilot import after_turn, engine_switch, stream_registry
 from backend.copilot.executor.utils import schedule_turn
+from backend.copilot.turn_metrics import turns_counter
 from backend.data import redis_client as redis
 from backend.data.rabbitmq import SyncRabbitMQ
 from backend.executor.cluster_lock import ClusterLock
@@ -32,15 +34,18 @@ from backend.util.process import AppProcess, freeze_startup_heap
 from backend.util.retry import continuous_retry
 from backend.util.settings import Settings
 
+from .cli_warmup import start_cli_warmup
 from .processor import execute_copilot_turn, init_worker
 from .utils import (
     COPILOT_EXECUTION_QUEUE_NAME,
     GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS,
+    SESSION_RELEASED_TTL_SECONDS,
     CancelCoPilotEvent,
     CoPilotExecutionEntry,
     create_copilot_queue_config,
     declare_pod_cancel_queue,
     get_session_lock_key,
+    get_session_released_key,
     start_legacy_cancel_queue_reaper,
 )
 
@@ -74,6 +79,16 @@ utilization_gauge = Gauge(
     "copilot_executor_utilization_ratio",
     "Ratio of active tasks to pool size",
 )
+# People's turns on the platform's engines, exported at 0 from the start.
+# Prometheus's increase() can't count a series' first sample, so a series
+# that first appears at 1 would hide the first turn of its kind after every
+# restart, and alerts that need a handful of failures would see one fewer.
+for _outcome in ("completed", "cancelled", "failed"):
+    for _engine in ("sdk", "baseline", "none"):
+        for _origin in ("chat", "scheduled", "spawned", "automation", "system"):
+            turns_counter.labels(
+                outcome=_outcome, engine=_engine, origin=_origin, load_test=""
+            )
 
 
 class CoPilotExecutor(AppProcess):
@@ -117,7 +132,20 @@ class CoPilotExecutor(AppProcess):
         logger.info(f"Pod assigned executor_id: {self.executor_id}")
         logger.info(f"Spawn max-{self.pool_size} workers...")
 
+        # First: the liveness probe connects here and the loads below take seconds.
+        # Work comes only through RabbitMQ, so an early open routes nothing to us.
+        # Deliberate reuse of pyro_host: despite the legacy name it is the
+        # bind address for every service's internal listener (see
+        # backend.util.service). Metrics follow the same interface as the RPC
+        # server — 0.0.0.0 under docker-compose (PYRO_HOST is set there for
+        # cross-container scraping), loopback in the single-container runtime.
+        start_http_server(
+            settings.config.copilot_executor_port,
+            addr=settings.config.pyro_host,
+        )
+
         _load_catalog()
+        start_cli_warmup()
         # Load the block registry before taking turns. A turn's first tool call
         # loads it otherwise, and the collections over the grown heap stall every turn.
         load_started = time.monotonic()
@@ -136,21 +164,12 @@ class CoPilotExecutor(AppProcess):
 
         pool_size_gauge.set(self.pool_size)
         self._update_metrics()
-        # Deliberate reuse of pyro_host: despite the legacy name it is the
-        # bind address for every service's internal listener (see
-        # backend.util.service). Metrics follow the same interface as the RPC
-        # server — 0.0.0.0 under docker-compose (PYRO_HOST is set there for
-        # cross-container scraping), loopback in the single-container runtime.
-        start_http_server(
-            settings.config.copilot_executor_port,
-            addr=settings.config.pyro_host,
-        )
 
         self.cancel_thread.start()
         self.run_thread.start()
 
         while True:
-            time.sleep(1e5)
+            sleep(1e5)
 
     def cleanup(self):
         """Graceful shutdown — mirrors ``backend.executor.manager`` pattern.
@@ -222,7 +241,7 @@ class CoPilotExecutor(AppProcess):
                 logger.info(
                     f"{prefix} {len(self.active_tasks)} tasks still active, waiting..."
                 )
-                time.sleep(10.0)
+                sleep(10.0)
 
             if self.active_tasks:
                 logger.warning(
@@ -368,6 +387,9 @@ class CoPilotExecutor(AppProcess):
             return
         if session_id not in self.active_tasks:
             logger.debug(f"Cancel received for {session_id} but not active")
+            return
+        if request.turn_id and self._active_turn_ids.get(session_id) != request.turn_id:
+            logger.info(f"Cancel for {session_id} names a turn that is not running")
             return
 
         _, cancel_event = self.active_tasks[session_id]
@@ -536,6 +558,7 @@ class CoPilotExecutor(AppProcess):
                     self._task_locks[session_id].release()
                     del self._task_locks[session_id]
                 self._cleanup_completed_tasks()
+                _mark_released(session_id, entry.turn_id)
                 _dispatch_after_turn(session_id, entry.turn_id, error_msg)
 
         future.add_done_callback(on_run_done)
@@ -771,6 +794,20 @@ _REJECTED_TURN_MESSAGE = "This reply could not start. Please try again."
 class _TurnIds(BaseModel):
     session_id: str
     turn_id: str
+
+
+def _mark_released(session_id: str, turn_id: str) -> None:
+    """Tell a message waiting out a Stop that this pod no longer holds the chat."""
+    if not turn_id:
+        return
+    try:
+        redis.get_redis().set(
+            get_session_released_key(session_id),
+            turn_id,
+            ex=SESSION_RELEASED_TTL_SECONDS,
+        )
+    except Exception as e:
+        logger.warning(f"Could not mark {session_id} released by {turn_id}: {e}")
 
 
 def _close_rejected_turn(session_id: str, turn_id: str) -> None:

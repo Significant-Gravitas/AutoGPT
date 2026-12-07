@@ -14,7 +14,6 @@ import { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflow
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { CopilotSkillInfo } from "@/app/api/__generated__/models/copilotSkillInfo";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import { formatDistanceToNow } from "date-fns";
 
 /** Section headings sit outside the cards, so they need the cards' own content
  *  inset (1px border-box padding + p-4, matching AutopilotCard's p-5) to line
@@ -23,7 +22,8 @@ export const SECTION_INSET_CLASS = "px-4";
 
 /** The Button atom's `xs` size for components that style a raw trigger instead
  *  of taking Button props (schedule rows, the edit-schedule modal trigger). */
-export const ACTION_BUTTON_CLASS = "h-7 min-w-0 !rounded-md px-2.5 text-xs";
+export const ACTION_BUTTON_CLASS =
+  "h-7 min-w-0 !rounded-md px-2.5 text-caption";
 
 interface PodGroup {
   pod: ExpertPod;
@@ -49,7 +49,7 @@ export const AUTOPILOT_BLURB =
   "Your built-in generalist. It answers questions, runs workflows, and delegates work across your hired experts.";
 
 export const AUTOPILOT_PILL_CLASS =
-  "border border-zinc-200 bg-zinc-50 text-zinc-700";
+  "border border-border-base bg-surface-muted text-foreground-body";
 
 /** Otto owns whatever no hired expert does: every library workflow that
  *  is not installed on an expert, shaped like an expert workflow so the expert
@@ -149,15 +149,14 @@ export function groupExpertsByPods(
   };
 }
 
-export function getLastRunLabel(expert: Expert) {
+export function getLastRun(expert: Expert) {
   if (!expert.last_run_at) return null;
-  const when = formatDistanceToNow(new Date(expert.last_run_at), {
-    addSuffix: true,
-  });
+  const at = expert.last_run_at;
   if (expert.last_run_status === "COMPLETED")
-    return `Last run succeeded ${when}`;
-  if (expert.last_run_status === "FAILED") return `Last run failed ${when}`;
-  return `Last run ${when}`;
+    return { label: "Last run succeeded", at };
+  if (expert.last_run_status === "FAILED")
+    return { label: "Last run failed", at };
+  return { label: "Last run", at };
 }
 
 export function getWeeklySpend(expert: Expert) {
@@ -424,11 +423,11 @@ export function chunkLibraryAgentIDs(workflows: ExpertWorkflowRef[]) {
 
 // The expert and Otto pages' tabs: a segmented control with a white pill
 // that slides to the active tab (TabsLine's indicator, restyled). The list
-// sets no z-index, so its grey track paints first, the pill (z-10) over it
-// and the labels (z-20) on top.
+// sets no z-index, so its grey track paints first, the pill (z-raised) over it
+// and the labels (z-sticky) on top.
 export const PROFILE_TABS_LIST_CLASS =
-  "relative w-full gap-0.5 overflow-x-auto rounded-full border-b-0 bg-zinc-100/80 p-1 [&>button]:flex-1";
+  "relative w-full gap-0.5 overflow-x-auto rounded-pill border-b-0 bg-surface-hover/80 p-1 [&>button]:flex-1";
 export const PROFILE_TABS_INDICATOR_CLASS =
-  "pointer-events-none z-10 bottom-1 top-1 h-auto rounded-full bg-white shadow-sm ring-1 ring-zinc-200/70";
+  "pointer-events-none z-raised bottom-1 top-1 h-auto rounded-pill bg-surface shadow-sm ring-1 ring-border-base/70";
 export const PROFILE_TABS_TRIGGER_CLASS =
-  "z-20 rounded-full px-3.5 py-1.5 text-[15px] max-sm:px-2 text-zinc-500 transition-colors hover:text-zinc-900 data-[state=active]:text-zinc-900 [&_svg]:!size-4";
+  "z-sticky rounded-pill px-3.5 py-1.5 text-body-md leading-inherit max-sm:px-2 text-foreground-tertiary transition-colors hover:text-foreground-strong data-[state=active]:text-foreground-strong [&_svg]:!size-4";

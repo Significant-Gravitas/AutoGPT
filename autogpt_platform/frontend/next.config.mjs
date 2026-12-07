@@ -1,4 +1,5 @@
-import { withSentryConfig } from "@sentry/nextjs";
+import { withPostHogConfig } from "@posthog/nextjs-config";
+import { withSentryConfig } from "@sentry/nextjs/config";
 
 // Allow Docker builds to skip source-map generation (halves memory usage).
 // Defaults to true so Vercel/local builds are unaffected.
@@ -7,6 +8,27 @@ const enableSourceMaps = process.env.NEXT_PUBLIC_SOURCEMAPS !== "false";
 // CI's e2e image build skips lint and type checks; CI runs `pnpm lint` and
 // `pnpm types` as their own jobs.
 const skipBuildChecks = process.env.NEXT_SKIP_BUILD_CHECKS === "true";
+
+// Only production may be indexed: every other deployment sends noindex here.
+// robots.txt must keep allowing crawls there, or search engines never see it.
+// This mirrors environment.isProd() and isVercelPreview(), since branch
+// previews build with production's app env.
+const vercelTargetEnv = process.env.VERCEL_TARGET_ENV;
+const isVercelBranchPreview =
+  process.env.VERCEL_ENV === "preview" &&
+  (!vercelTargetEnv || vercelTargetEnv === "preview");
+const isProductionDeployment =
+  process.env.NEXT_PUBLIC_BEHAVE_AS === "CLOUD" &&
+  ["prod", "production"].includes(process.env.NEXT_PUBLIC_APP_ENV) &&
+  !isVercelBranchPreview;
+
+// Read by the React Compiler coverage test too, so both cover the same files.
+export const reactCompilerSources = [
+  "/src/app/(platform)/copilot/",
+  "/src/components/organisms/Conversation/",
+  "/src/components/organisms/Message/",
+  "/src/components/organisms/PromptInput/",
+];
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
@@ -42,6 +64,21 @@ const nextConfig = {
       },
     ];
   },
+  // These /profile pages have no page left for the layout's redirect to run on.
+  async redirects() {
+    return [
+      {
+        source: "/profile",
+        destination: "/settings/profile",
+        permanent: false,
+      },
+      {
+        source: "/profile/integrations",
+        destination: "/settings/integrations",
+        permanent: false,
+      },
+    ];
+  },
   productionBrowserSourceMaps: enableSourceMaps,
   eslint: { ignoreDuringBuilds: skipBuildChecks },
   typescript: { ignoreBuildErrors: skipBuildChecks },
@@ -53,12 +90,22 @@ const nextConfig = {
     "require-in-the-middle",
   ],
   experimental: {
+    // Bounds each optimizer decode; a larger image is served unoptimized.
+    imgOptMaxInputPixels: 25_000_000,
     serverActions: {
       bodySizeLimit: "256mb",
     },
     middlewareClientMaxBodySize: "256mb",
     // Limit parallel webpack workers to reduce peak memory during builds.
     cpus: 2,
+    // The React Compiler memoises components and hooks it can prove follow
+    // React's rules. Copilot only for now; every other folder builds exactly
+    // as before. Plain strings, since Turbopack only takes serialisable
+    // loader options; the compiler matches them against each file's path.
+    reactCompiler: {
+      compilationMode: "infer",
+      sources: reactCompilerSources,
+    },
   },
   // Work around cssnano "Invalid array length" bug in Next.js's bundled
   // cssnano-simple comment parser when processing very large CSS chunks.
@@ -89,6 +136,17 @@ const nextConfig = {
     return config;
   },
   images: {
+    // Only public/ images go through the optimizer (Next adds static imports).
+    // Root files by image extension, the rest by directory, so a new route or
+    // rewrite stays out by default.
+    localPatterns: [
+      { pathname: "/*.{avif,gif,ico,jpeg,jpg,png,svg,webp}" },
+      { pathname: "/autogpt-characters/**" },
+      { pathname: "/experts/**" },
+      { pathname: "/images/**" },
+      { pathname: "/integrations/**" },
+      { pathname: "/storybook/**" },
+    ],
     domains: [
       // We dont need to maintain alphabetical order here
       // as we are doing logical grouping of domains
@@ -143,6 +201,9 @@ const nextConfig = {
           },
           // Enables Sentry browser JS self-profiling.
           { key: "Document-Policy", value: "js-profiling" },
+          ...(isProductionDeployment
+            ? []
+            : [{ key: "X-Robots-Tag", value: "noindex" }]),
         ],
       },
       // Self-hosted Next.js fonts are served from `/_next/static/media/`.
@@ -190,7 +251,7 @@ const skipSentryPlugin =
   !enableSourceMaps ||
   !process.env.SENTRY_AUTH_TOKEN;
 
-export default skipSentryPlugin
+const configWithSentry = skipSentryPlugin
   ? nextConfig
   : withSentryConfig(nextConfig, {
       // For all available options, see:
@@ -208,7 +269,7 @@ export default skipSentryPlugin
       // Upload a larger set of source maps for prettier stack traces (increases build time)
       widenClientFileUpload: true,
 
-      // Automatically annotate React components to show their full name in breadcrumbs and session replay
+      // Automatically annotate React components to show their full name in breadcrumbs
       reactComponentAnnotation: {
         enabled: true,
       },
@@ -227,12 +288,37 @@ export default skipSentryPlugin
         deleteSourcemapsAfterUpload: false, // Source is public anyway :)
       },
 
-      // Automatically tree-shake Sentry logger statements to reduce bundle size
-      disableLogger: true,
+      webpack: {
+        // Automatically tree-shake Sentry logger statements to reduce bundle size
+        treeshake: { removeDebugLogging: true },
 
-      // Enables automatic instrumentation of Vercel Cron Monitors. (Does not yet work with App Router route handlers.)
-      // See the following for more information:
-      // https://docs.sentry.io/product/crons/
-      // https://vercel.com/docs/cron-jobs
-      automaticVercelMonitors: true,
+        // Enables automatic instrumentation of Vercel Cron Monitors. (Does not yet work with App Router route handlers.)
+        // See the following for more information:
+        // https://docs.sentry.io/product/crons/
+        // https://vercel.com/docs/cron-jobs
+        automaticVercelMonitors: true,
+      },
     });
+
+// Build-only credentials, never NEXT_PUBLIC_ and never in `env` above, so they
+// stay out of the browser bundle. Named apart from the backend's public
+// POSTHOG_API_KEY so the two keys can't be mixed up.
+const postHogUploadConfigured = Boolean(
+  process.env.NODE_ENV === "production" &&
+    enableSourceMaps &&
+    process.env.POSTHOG_SOURCEMAP_UPLOAD_KEY &&
+    process.env.POSTHOG_SOURCEMAP_PROJECT_ID,
+);
+
+export default postHogUploadConfigured
+  ? withPostHogConfig(configWithSentry, {
+      personalApiKey: process.env.POSTHOG_SOURCEMAP_UPLOAD_KEY,
+      projectId: process.env.POSTHOG_SOURCEMAP_PROJECT_ID,
+      host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
+      sourcemaps: {
+        enabled: enableSourceMaps,
+        // Sentry also uploads these maps; neither plugin should delete them first.
+        deleteAfterUpload: false,
+      },
+    })
+  : configWithSentry;

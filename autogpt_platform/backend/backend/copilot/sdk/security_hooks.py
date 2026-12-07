@@ -4,10 +4,8 @@ This module provides security hooks that validate tool calls before execution,
 ensuring multi-user isolation and preventing unauthorized operations.
 """
 
-import json
 import logging
-import re
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from typing import Any, cast
 
 from claude_agent_sdk.types import HookEvent, HookMatcher
@@ -15,11 +13,13 @@ from claude_agent_sdk.types import HookEvent, HookMatcher
 from backend.copilot.ai_spans import ToolSpanTimer
 from backend.copilot.context import get_execution_context, is_allowed_local_path
 from backend.copilot.pending_messages import drain_and_format_for_injection
+from backend.copilot.tools import deferred_name_message, is_deferred_name_slip
+from backend.copilot.tools.capability_gates import tool_refused_message
 
+from .after_compaction_handout import after_compaction_matcher
 from .governor import TurnGovernor
 from .tool_adapter import (
     BLOCKED_TOOLS,
-    DANGEROUS_PATTERNS,
     MCP_TOOL_PREFIX,
     WORKSPACE_SCOPED_TOOLS,
     stash_pending_tool_output,
@@ -27,6 +27,14 @@ from .tool_adapter import (
 from .tool_display import SDKToolDisplayBridge
 
 logger = logging.getLogger(__name__)
+
+# ``SessionStart`` is missing from the Python SDK's ``HookEvent`` literal, but
+# the CLI runs SDK callback hooks for it: with matcher ``compact`` it fires
+# right after the CLI compacts the conversation, and its
+# ``additionalContext`` is saved into the session (an ``attachment`` line that
+# ``strip_for_upload`` keeps), so later ``--resume`` turns still carry it.
+# ``after_compaction_cli_test.py`` drives the pinned CLI through compactions.
+_SESSION_START_EVENT = cast(HookEvent, "SessionStart")
 
 # The SDK CLI uses "Task" in older versions and "Agent" in v2.x+.
 # Shared across all sessions — used by security hooks for sub-agent detection.
@@ -72,7 +80,7 @@ def _deny(reason: str) -> dict[str, Any]:
     }
 
 
-def _landing_refusal(governor: TurnGovernor | None) -> str | None:
+async def _landing_refusal(governor: TurnGovernor | None) -> str | None:
     """The governor's refusal for the next tool call, if it is landing the turn.
 
     A governor failure lets the call run: the CLI's own budget and turn limits
@@ -81,6 +89,7 @@ def _landing_refusal(governor: TurnGovernor | None) -> str | None:
     if governor is None:
         return None
     try:
+        await governor.keep_up()
         return governor.refusal()
     except Exception:
         logger.warning("[SDK] Turn governor could not decide a refusal", exc_info=True)
@@ -138,28 +147,19 @@ def _validate_tool_access(
     if tool_name in WORKSPACE_SCOPED_TOOLS:
         return _validate_workspace_path(tool_name, tool_input, sdk_cwd)
 
-    # Check for dangerous patterns in tool input
-    # Use json.dumps for predictable format (str() produces Python repr)
-    input_str = json.dumps(tool_input) if tool_input else ""
-
-    for pattern in DANGEROUS_PATTERNS:
-        if re.search(pattern, input_str, re.IGNORECASE):
-            logger.warning(
-                f"Blocked dangerous pattern in tool input: {pattern} in {tool_name}"
-            )
-            return _deny(
-                "[SECURITY] Input contains a blocked pattern. "
-                "This is enforced by the platform and cannot be bypassed."
-            )
-
     return {}
 
 
 def _deny_unlisted(tool_name: str) -> dict[str, Any]:
     logger.warning(f"Blocked tool outside the session's allowed set: {tool_name}")
+    name = tool_name.removeprefix(MCP_TOOL_PREFIX)
+    # Defensive: deferred tools are never registered on the MCP server, so
+    # the CLI is likely to answer a named one before this hook runs.
+    if is_deferred_name_slip(name):
+        return _deny(deferred_name_message(name))
     return _deny(
-        f"[SECURITY] Tool '{tool_name}' is not available in this session. "
-        "This is enforced by the platform and cannot be bypassed."
+        f"[SECURITY] {tool_refused_message(name)} This is enforced by the "
+        "platform and cannot be bypassed."
     )
 
 
@@ -204,6 +204,7 @@ def create_security_hooks(
     builtin_tool_spans: bool = True,
     *,
     allowed_tools: Iterable[str],
+    context_after_compaction: Callable[[], Awaitable[list[str]]] | None = None,
 ) -> dict[HookEvent, list[HookMatcher]]:
     """Create the security hooks configuration for Claude Agent SDK.
 
@@ -212,6 +213,8 @@ def create_security_hooks(
     - PostToolUse: Log successful tool executions
     - PostToolUseFailure: Log and handle failed tool executions
     - PreCompact: Log context compaction events (SDK handles compaction automatically)
+    - SessionStart (``compact``): Re-send the context the compaction summary
+      dropped (``context_after_compaction``)
     - SubagentStart: Log sub-agent lifecycle start
     - SubagentStop: Log sub-agent lifecycle end
 
@@ -228,6 +231,9 @@ def create_security_hooks(
             built-in tools (``ChatConfig.posthog_builtin_tool_spans``).
         allowed_tools: The ``allowed_tools`` passed to ``ClaudeAgentOptions``;
             every other tool is denied.
+        context_after_compaction: Returns what to hand the model right after
+            the CLI compacts the conversation, as parts within the CLI's
+            hook-output cap; ``None`` registers no ``SessionStart`` hook.
 
     Returns:
         Hooks configuration dict for ClaudeAgentOptions
@@ -273,7 +279,7 @@ def create_security_hooks(
             tool_name = cast(str, input_data.get("tool_name", ""))
             tool_input = cast(dict[str, Any], input_data.get("tool_input", {}))
 
-            refusal = _landing_refusal(governor)
+            refusal = await _landing_refusal(governor)
             if governor is not None and refusal is not None:
                 logger.info(
                     "[SDK] Refusing %s: turn is landing (%s), user=%s",
@@ -304,8 +310,8 @@ def create_security_hooks(
             is_copilot_tool = tool_name.startswith(MCP_TOOL_PREFIX)
             clean_name = tool_name.removeprefix(MCP_TOOL_PREFIX)
 
-            # Our MCP tools sandbox themselves, so they skip the path and
-            # pattern checks — but not the allowed set.
+            # Our MCP tools sandbox themselves, so they skip the path checks —
+            # but not the allowed set.
             if not is_copilot_tool:
                 result = _validate_tool_access(
                     clean_name, tool_input, sdk_cwd, allowed_tools=allowed
@@ -521,7 +527,7 @@ def create_security_hooks(
             )
             return cast(SyncHookJSONOutput, {})
 
-        return {
+        hooks: dict[HookEvent, list[HookMatcher]] = {
             "PreToolUse": [HookMatcher(matcher="*", hooks=[pre_tool_use_hook])],
             "PostToolUse": [HookMatcher(matcher="*", hooks=[post_tool_use_hook])],
             "PostToolUseFailure": [
@@ -531,6 +537,11 @@ def create_security_hooks(
             "SubagentStart": [HookMatcher(matcher="*", hooks=[subagent_start_hook])],
             "SubagentStop": [HookMatcher(matcher="*", hooks=[subagent_stop_hook])],
         }
+        if context_after_compaction is not None:
+            hooks[_SESSION_START_EVENT] = [
+                after_compaction_matcher(context_after_compaction, user_id)
+            ]
+        return hooks
     except ImportError:
         # Fallback for when SDK isn't available - return empty hooks
         logger.warning("claude-agent-sdk not available, security hooks disabled")

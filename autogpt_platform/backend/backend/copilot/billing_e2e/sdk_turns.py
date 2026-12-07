@@ -2,9 +2,9 @@
 
 The CLI really runs and really talks to the fake provider, directly or
 through the Codex gateway. Stubbed: persistence, locks, transcript storage,
-the copilot's own tools and hooks, and per-user flag lookups. Model
-resolution, the CLI environment, retries, resume and every cost decision run
-as in production.
+memory, skill learning, the copilot's own tools and hooks, and per-user flag
+lookups. Model resolution, the CLI environment, retries, resume and every cost
+decision run as in production.
 """
 
 import base64
@@ -19,12 +19,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
-from openai import AsyncOpenAI
 from pydantic import SecretStr
 
 from backend.copilot.budget_gate import AutoContinueGate
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatSession
+from backend.copilot.response_model import StreamBaseResponse
 from backend.copilot.sdk import env as sdk_env
 from backend.copilot.sdk import openrouter_cost
 from backend.copilot.sdk import service as sdk_service
@@ -66,18 +66,26 @@ class SdkTurns:
         # The turn of each launch, and the CLI session it resumed (None for a
         # fresh one).
         self.resumed: list[tuple[int, str | None]] = []
+        # Everything the turns streamed, in order: what the person was shown.
+        self.events: list[StreamBaseResponse] = []
         self._governors: list[tuple[int, TurnGovernor]] = []
         self._turn = -1
         # The CLI inherits these, and the platform reads the CLI's session
         # files from the same place.
         monkeypatch.setenv("HOME", str(tmp_path / "home"))
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(self._config_dir))
-        # Where a direct-Anthropic CLI sends its requests; the key is never
-        # checked. OpenRouter and Codex turns override both.
+        # Where a direct-Anthropic CLI sends its requests, which that route
+        # carries over from this process; the key is never checked.
+        # OpenRouter and Codex turns override both.
         monkeypatch.setenv("ANTHROPIC_BASE_URL", f"{provider.url}/anthropic")
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-billing-e2e")
-        if cli_max_retries is not None:
-            monkeypatch.setenv("CLAUDE_CODE_MAX_RETRIES", str(cli_max_retries))
+        # The CLI keeps nothing else of this process's environment, so a
+        # setting for it goes in the launch's own.
+        self._cli_env = (
+            {"CLAUDE_CODE_MAX_RETRIES": str(cli_max_retries)}
+            if cli_max_retries is not None
+            else {}
+        )
         monkeypatch.setattr(sdk_env, "config", config)
         monkeypatch.setattr(
             openrouter_cost,
@@ -95,7 +103,7 @@ class SdkTurns:
         with ExitStack() as stack:
             for name, value in self._stubs(session).items():
                 stack.enter_context(patch.object(sdk_service, name, value))
-            async for _ in sdk_service.stream_chat_completion_sdk(
+            async for event in sdk_service.stream_chat_completion_sdk(
                 session_id=session.session_id,
                 message=prompt,
                 is_user_message=True,
@@ -106,7 +114,7 @@ class SdkTurns:
                 ),
                 credential_lease=self._lease,
             ):
-                pass
+                self.events.append(event)
 
     @property
     def metered(self) -> dict[int, float]:
@@ -127,21 +135,25 @@ class SdkTurns:
             "upsert_chat_session": AsyncMock(return_value=session),
             "download_transcript": AsyncMock(side_effect=self._download),
             "upload_transcript": AsyncMock(side_effect=self._upload),
+            "delete_transcript": AsyncMock(side_effect=self._delete),
             "compact_transcript": AsyncMock(return_value=None),
             "get_redis_async": AsyncMock(),
-            "propagate_attributes": MagicMock(),
             "_build_system_prompt": AsyncMock(
                 return_value=("You are a test assistant. Reply briefly.", None)
             ),
-            "build_skills_context": AsyncMock(return_value=""),
+            "skills_context_block": AsyncMock(return_value=None),
             "build_skills_update_notice": AsyncMock(return_value=None),
             "build_session_context": AsyncMock(return_value=""),
+            # A first turn reads the user's team from the database manager,
+            # which these tests don't run.
+            "first_message_expert_context": AsyncMock(return_value=""),
             "inject_user_context": AsyncMock(return_value=None),
+            "_graphiti_enabled": MagicMock(return_value=False),
+            "capture_chat_turn": AsyncMock(),
             "create_copilot_mcp_server": MagicMock(),
             "create_security_hooks": MagicMock(),
             "get_copilot_tool_names": MagicMock(return_value=[]),
             "get_sdk_disallowed_tools": MagicMock(return_value=[]),
-            "get_user_tier": AsyncMock(return_value=None),
             # Well above any turn here, so the governor never lands one.
             "resolve_turn_budget": AsyncMock(
                 return_value=TurnBudget(usd=100.0, limiting="task")
@@ -167,6 +179,7 @@ class SdkTurns:
         options.hooks = None
         options.allowed_tools = []
         options.disallowed_tools = []
+        options.env = {**options.env, **self._cli_env}
         return ClaudeSDKClient(*args, options=options, **kwargs)
 
     def _governor(self, **kwargs: Any) -> TurnGovernor:
@@ -191,6 +204,9 @@ class SdkTurns:
         self, user_id: str, session_id: str, *_: Any, **__: Any
     ) -> TranscriptDownload | None:
         return self._transcripts.get(session_id)
+
+    async def _delete(self, user_id: str, session_id: str) -> None:
+        self._transcripts.pop(session_id, None)
 
 
 def _lock(*_: Any, owner_id: str = "", **__: Any) -> MagicMock:
@@ -223,7 +239,7 @@ class _CodexAccount(CodexAgentSession):
 
 def _codex_lease(provider: FakeProvider) -> CodexCredentialLease:
     credentials = _codex_credentials()
-    client = AsyncOpenAI(api_key="codex-billing-e2e", base_url=f"{provider.url}/codex")
+    client = provider.openai_client("/codex", api_key="codex-billing-e2e")
     session = CodexHttpSession(
         credentials,
         turn_timeout_seconds=120,

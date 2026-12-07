@@ -14,7 +14,7 @@ Protocol
     - ``workspace://<file_id>#<mime>`` — same, MIME hint is ignored for reads
     - ``workspace:///<path>`` — workspace file by virtual path
     - ``/absolute/local/path`` — ephemeral or sdk_cwd file (validated by
-      :func:`~backend.copilot.sdk.tool_adapter.is_allowed_local_path`)
+      :func:`~backend.copilot.context.resolve_allowed_local_path`)
     - Any absolute path that resolves inside the E2B sandbox
       (``/home/user/...``) when a sandbox is active
 
@@ -31,20 +31,24 @@ Examples
     @@agptfile:/home/user/script.sh
 """
 
+import asyncio
 import itertools
 import logging
-import os
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
+
+import sentry_sdk
 
 from backend.copilot.context import (
     get_current_sandbox,
     get_sdk_cwd,
     get_workspace_manager,
-    is_allowed_local_path,
-    resolve_sandbox_path,
+    is_local_pc_executor,
+    resolve_allowed_local_path,
+    resolve_executor_path,
 )
+from backend.copilot.host_fs import open_no_follow
 from backend.copilot.model import ChatSession
 from backend.util.file import parse_workspace_uri
 from backend.util.file_content_parser import (
@@ -54,6 +58,7 @@ from backend.util.file_content_parser import (
     infer_format_from_uri,
     parse_file_content,
 )
+from backend.util.sandbox_output import read_sandbox_file
 from backend.util.type import MediaFileType
 
 
@@ -80,10 +85,23 @@ _FILE_REF_RE = re.compile(
 
 # Maximum characters returned for a single file reference expansion.
 _MAX_EXPAND_CHARS = 200_000
-# Maximum total characters across all @@agptfile: expansions in one string.
+# Maximum total characters across all @@agptfile: expansions in one tool call.
 _MAX_TOTAL_EXPAND_CHARS = 1_000_000
 # Maximum raw byte size for bare ref structured parsing (10 MB).
 _MAX_BARE_REF_BYTES = 10_000_000
+# Most references one tool call may read.
+_MAX_REFS_PER_CALL = 20
+# Total size of the bare references one tool call may expand.
+_MAX_TOTAL_BARE_REF_SIZE = 2 * _MAX_BARE_REF_BYTES
+
+# Each limit's hits group into one Sentry issue under this name.
+_Limit = Literal[
+    "refs_per_call",
+    "bare_total_bytes",
+    "inline_total_chars",
+    "file_bytes",
+    "file_chars",
+]
 
 
 @dataclass
@@ -96,6 +114,16 @@ class FileRef:
 # ---------------------------------------------------------------------------
 # Public API  (top-down: main functions first, helpers below)
 # ---------------------------------------------------------------------------
+
+
+def text_outside_file_refs(text: str) -> str | None:
+    """Return *text* with every ``@@agptfile:`` reference cut out.
+
+    Returns None when *text* is nothing but references, since the expanded
+    content then stands in for the whole text.
+    """
+    rest = _FILE_REF_RE.sub(" ", text)
+    return rest if rest.strip() else None
 
 
 def parse_file_ref(text: str) -> FileRef | None:
@@ -154,19 +182,21 @@ async def read_file_bytes(
         # NOTE: Workspace API does not support pre-read size checks;
         # the full file is loaded before the size guard below.
         if len(data) > _MAX_BARE_REF_BYTES:
+            _report_limit_hit("file_bytes", len(data), _MAX_BARE_REF_BYTES, user_id)
             raise ValueError(
                 f"File too large ({len(data)} bytes, limit {_MAX_BARE_REF_BYTES})"
             )
         return data
 
-    if is_allowed_local_path(plain, get_sdk_cwd()):
-        resolved = os.path.realpath(os.path.expanduser(plain))
+    resolved = resolve_allowed_local_path(plain, get_sdk_cwd())
+    if resolved is not None:
         try:
             # Read with a one-byte overshoot to detect files that exceed the limit
             # without a separate os.path.getsize call (avoids TOCTOU race).
-            with open(resolved, "rb") as fh:
+            with open(resolved, "rb", opener=open_no_follow) as fh:
                 data = fh.read(_MAX_BARE_REF_BYTES + 1)
             if len(data) > _MAX_BARE_REF_BYTES:
+                _report_limit_hit("file_bytes", len(data), _MAX_BARE_REF_BYTES, user_id)
                 raise ValueError(
                     f"File too large (>{_MAX_BARE_REF_BYTES} bytes, "
                     f"limit {_MAX_BARE_REF_BYTES})"
@@ -180,13 +210,18 @@ async def read_file_bytes(
     sandbox = get_current_sandbox()
     if sandbox is not None:
         try:
-            remote = resolve_sandbox_path(plain)
+            # A Local PC's folder, or E2B's /home/user and /tmp.
+            remote = resolve_executor_path(plain, sandbox)
         except ValueError as exc:
             raise ValueError(
                 f"Path is not allowed (not in workspace, sdk_cwd, or sandbox): {plain}"
             ) from exc
         try:
-            data = bytes(await sandbox.files.read(remote, format="bytes"))
+            data = (
+                await sandbox.files.read_capped(remote, _MAX_BARE_REF_BYTES)
+                if is_local_pc_executor(sandbox)
+                else await read_sandbox_file(sandbox, remote, _MAX_BARE_REF_BYTES)
+            )
         except (FileNotFoundError, OSError, UnicodeDecodeError) as exc:
             raise ValueError(f"Failed to read from sandbox: {plain}: {exc}") from exc
         except Exception as exc:
@@ -206,12 +241,9 @@ async def read_file_bytes(
             # Re-raise unexpected exceptions (TypeError, AttributeError, etc.)
             # so they surface as real bugs rather than being silently masked.
             raise
-        # NOTE: E2B sandbox API does not support pre-read size checks;
-        # the full file is loaded before the size guard below.
         if len(data) > _MAX_BARE_REF_BYTES:
-            raise ValueError(
-                f"File too large ({len(data)} bytes, limit {_MAX_BARE_REF_BYTES})"
-            )
+            _report_limit_hit("file_bytes", len(data), _MAX_BARE_REF_BYTES, user_id)
+            raise ValueError(f"File too large (limit {_MAX_BARE_REF_BYTES} bytes)")
         return data
 
     raise ValueError(
@@ -235,6 +267,7 @@ async def expand_file_refs_in_string(
     session: ChatSession,
     *,
     raise_on_error: bool = False,
+    budget: "_CallBudget | None" = None,
 ) -> str:
     """Expand all ``@@agptfile:...`` tokens in *text*, returning the substituted string.
 
@@ -247,13 +280,16 @@ async def expand_file_refs_in_string(
     If *raise_on_error* is ``True``, any resolution failure raises
     :class:`FileRefExpansionError` immediately so the caller can block the
     operation and surface a clean error to the model.
+
+    *budget* is shared by every string of one tool call; without it, *text*
+    gets a budget of its own.
     """
     if FILE_REF_PREFIX not in text:
         return text
 
+    budget = budget or _CallBudget(user_id)
     result: list[str] = []
     last_end = 0
-    total_chars = 0
     for m in _FILE_REF_RE.finditer(text):
         result.append(text[last_end : m.start()])
         start = int(m.group(2)) if m.group(2) else None
@@ -272,20 +308,28 @@ async def expand_file_refs_in_string(
             result.append(f"[file-ref error: {msg}]")
             last_end = m.end()
             continue
+        if budget.inline_chars <= 0:
+            # The reference is not read, so its size is unknown.
+            budget.hit("inline_total_chars", None, _MAX_TOTAL_EXPAND_CHARS)
+            result.append("[file-ref budget exhausted: total expansion limit reached]")
+            last_end = m.end()
+            continue
         ref = FileRef(uri=m.group(1), start_line=start, end_line=end)
         try:
+            budget.take_ref()
             content = await resolve_file_ref(ref, user_id, session)
             if len(content) > _MAX_EXPAND_CHARS:
+                budget.hit("file_chars", len(content), _MAX_EXPAND_CHARS)
                 content = content[:_MAX_EXPAND_CHARS] + "\n... [truncated]"
-            remaining = _MAX_TOTAL_EXPAND_CHARS - total_chars
-            # remaining == 0 means the budget was exactly exhausted by the
-            # previous ref.  The elif below (len > remaining) won't catch
-            # this since 0 > 0 is false, so we need the <= 0 check.
-            if remaining <= 0:
-                content = "[file-ref budget exhausted: total expansion limit reached]"
-            elif len(content) > remaining:
-                content = content[:remaining] + "\n... [total budget exhausted]"
-            total_chars += len(content)
+            if len(content) > budget.inline_chars:
+                spent = _MAX_TOTAL_EXPAND_CHARS - budget.inline_chars
+                budget.hit(
+                    "inline_total_chars", spent + len(content), _MAX_TOTAL_EXPAND_CHARS
+                )
+                content = (
+                    content[: budget.inline_chars] + "\n... [total budget exhausted]"
+                )
+            budget.inline_chars -= len(content)
             result.append(content)
         except ValueError as exc:
             logger.warning("file-ref expansion failed for %r: %s", m.group(0), exc)
@@ -335,6 +379,7 @@ async def expand_file_refs_in_args(
         return args
 
     properties = (input_schema or {}).get("properties", {})
+    budget = _CallBudget(user_id)
 
     async def _expand(
         value: Any,
@@ -364,11 +409,13 @@ async def expand_file_refs_in_args(
                 # workspace file manager's metadata for format detection.
                 if fmt is None and ref.uri.startswith("workspace://"):
                     fmt = await _infer_format_from_workspace(ref.uri, user_id, session)
-                return await _expand_bare_ref(ref, fmt, user_id, session, prop_schema)
+                return await _expand_bare_ref(
+                    ref, fmt, user_id, session, prop_schema, budget
+                )
 
             # Not a bare ref — do normal inline expansion.
             return await expand_file_refs_in_string(
-                value, user_id, session, raise_on_error=True
+                value, user_id, session, raise_on_error=True, budget=budget
             )
         if isinstance(value, dict):
             # When the schema says this is (or can be) an object but doesn't
@@ -411,6 +458,71 @@ async def expand_file_refs_in_args(
 # ---------------------------------------------------------------------------
 
 
+class _CallBudget:
+    """What one tool call's file references may still expand."""
+
+    def __init__(self, user_id: str | None) -> None:
+        self.user_id = user_id
+        self.refs = _MAX_REFS_PER_CALL
+        self.inline_chars = _MAX_TOTAL_EXPAND_CHARS
+        self.bare_size = _MAX_TOTAL_BARE_REF_SIZE
+        self._hits: set[_Limit] = set()
+
+    def take_ref(self) -> None:
+        if self.refs <= 0:
+            self.hit("refs_per_call", _MAX_REFS_PER_CALL + 1, _MAX_REFS_PER_CALL)
+            raise ValueError(
+                f"Too many file references in one call (limit {_MAX_REFS_PER_CALL});"
+                " split the work across calls"
+            )
+        self.refs -= 1
+
+    def take_bare(self, content: str | bytes) -> None:
+        size = len(content.encode()) if isinstance(content, str) else len(content)
+        if size > _MAX_BARE_REF_BYTES:
+            self.hit("file_bytes", size, _MAX_BARE_REF_BYTES)
+            raise ValueError(
+                f"File too large for structured parsing "
+                f"({size} bytes, limit {_MAX_BARE_REF_BYTES})"
+            )
+        if size > self.bare_size:
+            spent = _MAX_TOTAL_BARE_REF_SIZE - self.bare_size
+            self.hit("bare_total_bytes", spent + size, _MAX_TOTAL_BARE_REF_SIZE)
+            raise ValueError(
+                "File references in one call are too large in total "
+                f"(limit {_MAX_TOTAL_BARE_REF_SIZE} bytes); split the work across calls"
+            )
+        self.bare_size -= size
+
+    def hit(self, limit: _Limit, requested: int | None, allowed: int) -> None:
+        """Report *limit* once per call, however many references it stops."""
+        if limit not in self._hits:
+            self._hits.add(limit)
+            _report_limit_hit(limit, requested, allowed, self.user_id)
+
+
+def _report_limit_hit(
+    limit: _Limit, requested: int | None, allowed: int, user_id: str | None
+) -> None:
+    """Log at ERROR so Sentry gets an event, grouped into one issue per limit."""
+    fields = {
+        "file_ref_limit": limit,
+        "requested": requested,
+        "allowed": allowed,
+        "user_id": user_id,
+    }
+    with sentry_sdk.isolation_scope() as scope:
+        # Earlier log lines ride along as breadcrumbs, and some name a file.
+        scope.clear_breadcrumbs()
+        scope.set_tag("file_ref_limit", limit)
+        scope.fingerprint = ["copilot-file-ref-limit", limit]
+        if user_id:
+            scope.set_user({"id": user_id})
+        logger.error(
+            f"Copilot file-reference limit hit: {limit}", extra={"json_fields": fields}
+        )
+
+
 def _apply_line_range(text: str, start: int | None, end: int | None) -> str:
     """Slice *text* to the requested 1-indexed line range (inclusive).
 
@@ -435,42 +547,6 @@ def _to_str(content: str | bytes) -> str:
     if isinstance(content, str):
         return content
     return content.decode("utf-8", errors="replace")
-
-
-def _check_content_size(content: str | bytes) -> None:
-    """Raise :class:`ValueError` if *content* exceeds the byte limit.
-
-    Raises ``ValueError`` (not ``FileRefExpansionError``) so that the caller
-    (``_expand_bare_ref``) can unify all resolution errors into a single
-    ``except ValueError`` → ``FileRefExpansionError`` handler, keeping the
-    error-flow consistent with ``read_file_bytes`` and ``resolve_file_ref``.
-
-    For ``bytes``, the length is the byte count directly.  For ``str``,
-    we encode to UTF-8 first because multi-byte characters (e.g. emoji)
-    mean the byte size can be up to 4x the character count.
-    """
-    if isinstance(content, bytes):
-        size = len(content)
-    else:
-        char_len = len(content)
-        # Fast lower bound: UTF-8 byte count >= char count.
-        # If char count already exceeds the limit, reject immediately
-        # without allocating an encoded copy.
-        if char_len > _MAX_BARE_REF_BYTES:
-            size = char_len  # real byte size is even larger
-        # Fast upper bound: each char is at most 4 UTF-8 bytes.
-        # If worst-case is still under the limit, skip encoding entirely.
-        elif char_len * 4 <= _MAX_BARE_REF_BYTES:
-            return
-        else:
-            # Edge case: char count is under limit but multibyte chars
-            # might push byte count over. Encode to get exact size.
-            size = len(content.encode("utf-8"))
-    if size > _MAX_BARE_REF_BYTES:
-        raise ValueError(
-            f"File too large for structured parsing "
-            f"({size} bytes, limit {_MAX_BARE_REF_BYTES})"
-        )
 
 
 async def _infer_format_from_workspace(
@@ -530,6 +606,7 @@ async def _expand_bare_ref(
     user_id: str | None,
     session: ChatSession,
     prop_schema: dict[str, Any] | None,
+    budget: "_CallBudget",
 ) -> Any:
     """Resolve and parse a bare ``@@agptfile:`` reference.
 
@@ -542,6 +619,7 @@ async def _expand_bare_ref(
     ``_expand`` to avoid unnecessary format inference and file I/O.
     """
     try:
+        budget.take_ref()
         if fmt is not None and fmt in BINARY_FORMATS:
             # Binary formats need raw bytes, not UTF-8 text.
             # Line ranges are meaningless for binary formats (parquet/xlsx)
@@ -562,13 +640,9 @@ async def _expand_bare_ref(
     except ValueError as exc:
         raise FileRefExpansionError(str(exc)) from exc
 
-    # For known formats this rejects files >10 MB before parsing.
-    # For unknown formats _MAX_EXPAND_CHARS (200K chars) below is stricter,
-    # but this check still guards the parsing path which has no char limit.
-    # _check_content_size raises ValueError, which we unify here just like
-    # resolution errors above.
+    # In bytes, per file and per call: parsing below has no character limit.
     try:
-        _check_content_size(content)
+        budget.take_bare(content)
     except ValueError as exc:
         raise FileRefExpansionError(str(exc)) from exc
 
@@ -592,7 +666,9 @@ async def _expand_bare_ref(
         # file) instead of silently returning garbled bytes.
         strict = fmt in BINARY_FORMATS
         try:
-            parsed = parse_file_content(content, fmt, strict=strict)
+            parsed = await asyncio.to_thread(
+                parse_file_content, content, fmt, strict=strict
+            )
         except PARSE_EXCEPTIONS as exc:
             raise FileRefExpansionError(f"Failed to parse {fmt} file: {exc}") from exc
         # Normalize bytes fallback to str so tools never
@@ -606,6 +682,7 @@ async def _expand_bare_ref(
     # to prevent injecting unexpectedly large content.
     text = _to_str(content)
     if len(text) > _MAX_EXPAND_CHARS:
+        budget.hit("file_chars", len(text), _MAX_EXPAND_CHARS)
         text = text[:_MAX_EXPAND_CHARS] + "\n... [truncated]"
     return text
 

@@ -2,18 +2,25 @@ import asyncio
 import logging
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Literal, cast
 from zoneinfo import ZoneInfo
 
+import httpx
 import prisma.enums
 import prisma.errors
 import prisma.models
 import prisma.types
 from prisma.enums import ResourceVisibility
-from pydantic import BaseModel, JsonValue, ValidationError
+from pydantic import BaseModel, JsonValue
 
-from backend.api.features.experts import raise_attachments, scheduling
+from backend.api.features.experts import (
+    raise_attachments,
+    raise_profile,
+    scheduling,
+    starter_skills,
+)
+from backend.api.features.experts.avatar_generation import GenerationCategory
 
 # Re-exported so `db_accessors.experts_db()` resolves the same attribute name
 # on both branches: the module here, and the RPC client stub in db_manager.
@@ -31,6 +38,9 @@ from backend.api.features.experts.credentials import (
     revoke_expert_credential as revoke_expert_credential,
 )
 from backend.api.features.experts.credentials import (
+    seeded_expert_credential_ids as seeded_expert_credential_ids,
+)
+from backend.api.features.experts.credentials import (
     settle_credential_seed as settle_credential_seed,
 )
 from backend.api.features.experts.errors import (
@@ -46,6 +56,7 @@ from backend.api.features.experts.errors import (
 )
 from backend.api.features.experts.models import (
     PROTECTED_SOUL_RULES,
+    CheckedExpert,
     Expert,
     ExpertActivity,
     ExpertActivityDay,
@@ -63,6 +74,7 @@ from backend.api.features.experts.models import (
     ExpertWorkflowRef,
     HireResult,
     HireSurface,
+    HireVia,
     RaiseAttachment,
     RaiseResult,
     decode_day_one,
@@ -84,6 +96,11 @@ from backend.api.features.experts.routines import enable_routine as enable_routi
 from backend.api.features.experts.routines import get_routine as get_routine
 from backend.api.features.experts.routines import install_routines
 from backend.api.features.experts.routines import list_routines as list_routines
+from backend.api.features.experts.visibility import (
+    TEMPLATE_ROWS,
+    template_visible,
+    visible_templates,
+)
 from backend.api.features.experts.workflow_chain import (
     build_workflow_chain,
     integration_providers,
@@ -104,6 +121,7 @@ from backend.copilot.tools.skills import (
     delete_user_skill,
     find_user_skill_slugs,
     get_default_skill_with_body,
+    invalidate_skills_index_cache,
     skill_name_key,
 )
 from backend.data.db import prisma as db_client
@@ -114,10 +132,12 @@ from backend.data.expert_attribution import (
 from backend.data.expert_run_output import (
     OutputType,
     classify_run_output,
+    moderation_cleared_io,
     reconstruct_run_outputs,
 )
 from backend.data.expert_spend import get_weekly_spend
-from backend.data.model import NodeExecutionStats
+from backend.data.onboarding import complete_onboarding_step
+from backend.data.onboarding_steps import OnboardingStep
 from backend.data.user import get_user_by_id
 from backend.util import type as type_utils
 from backend.util.background import spawn_background_task
@@ -128,9 +148,9 @@ from backend.util.exceptions import (
     ExpertWriteNotReadableError,
     NotFoundError,
 )
-from backend.util.feature_flag import Flag, is_feature_enabled
 from backend.util.funnel_analytics import emit_funnel_event
 from backend.util.posthog_events import PostHogEvent
+from backend.util.sql import escape_like
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
 logger = logging.getLogger(__name__)
@@ -151,6 +171,10 @@ def _raised_identity(name: str) -> str:
 # Postgres promises no row order without this, so the profile's workflow grid
 # could reshuffle between loads; createdAt keeps the roster's authored order.
 _WORKFLOW_ORDER = [{"createdAt": "asc"}, {"id": "asc"}]
+# A row whose library agent the owner deleted would link to a page that 404s.
+LIVE_WORKFLOWS: prisma.types.ExpertWorkflowWhereInput = {
+    "OR": [{"libraryAgentId": None}, {"LibraryAgent": {"is": {"isDeleted": False}}}]
+}
 
 _WORKFLOW_ROW_INCLUDE: prisma.types.ExpertWorkflowInclude = {
     # AgentGraph carries the name/description of a user-created library agent;
@@ -159,10 +183,15 @@ _WORKFLOW_ROW_INCLUDE: prisma.types.ExpertWorkflowInclude = {
     "StoreListingVersion": True,
 }
 _WORKFLOW_INCLUDE = {
-    "Workflows": {"include": _WORKFLOW_ROW_INCLUDE, "order_by": _WORKFLOW_ORDER}
+    "Workflows": {
+        "where": LIVE_WORKFLOWS,
+        "include": _WORKFLOW_ROW_INCLUDE,
+        "order_by": _WORKFLOW_ORDER,
+    }
 }
 _ROSTER_WORKFLOW_INCLUDE: prisma.types.ExpertInclude = {
     "Workflows": {
+        "where": LIVE_WORKFLOWS,
         "include": {
             "LibraryAgent": {"include": {"AgentGraph": True}},
             "StoreListingVersion": True,
@@ -290,11 +319,13 @@ def _to_model(
         boundaries=row.boundaries,
         protected_soul_rules=list(PROTECTED_SOUL_RULES),
         is_template=row.isTemplate,
+        is_draft=row.isDraft,
+        access_flag=row.accessFlag,
         source_template_id=row.sourceTemplateId,
         is_archived=row.isArchived,
         workflows=[_to_workflow_ref(w) for w in row.Workflows or []],
         last_run_at=latest_run.createdAt if latest_run else None,
-        last_run_status=(str(latest_run.executionStatus) if latest_run else None),
+        last_run_status=run_status(latest_run) if latest_run else None,
         weekly_budget=scheduling.effective_weekly_budget(row),
         weekly_spend=weekly_spend,
         schedules_paused_at=row.schedulesPausedAt,
@@ -322,7 +353,7 @@ async def set_expert_learning_paused(
             "isTemplate": False,
             "isArchived": False,
         },
-        data={"learningPausedAt": datetime.now(timezone.utc) if paused else None},
+        data={"learningPausedAt": datetime.now(UTC) if paused else None},
     )
     if updated == 0:
         return None
@@ -333,10 +364,27 @@ def _setup_status(row: prisma.models.Expert) -> ExpertSetupStatus:
     # A job whose lease ran out died with its process; show it as retryable.
     if row.setupStatus == prisma.enums.ExpertSetupStatus.INSTALLING and (
         row.setupStartedAt is None
-        or row.setupStartedAt < datetime.now(timezone.utc) - SETUP_LEASE
+        or row.setupStartedAt < datetime.now(UTC) - SETUP_LEASE
     ):
         return "failed"
     return cast(ExpertSetupStatus, row.setupStatus.lower())
+
+
+def run_status(execution: prisma.models.AgentGraphExecution) -> str:
+    """The run's status as an expert surface reports it.
+
+    A step that fails without a typed reason (a bad credential, say) leaves
+    the run COMPLETED (executor/manager.py), but a run with a failed step
+    must never read as done, so it reports FAILED."""
+    status = str(execution.executionStatus)
+    stats = execution.stats if isinstance(execution.stats, dict) else {}
+    try:
+        failed_steps = int(stats.get("node_error_count") or 0)
+    except (TypeError, ValueError):
+        failed_steps = 0
+    if status == prisma.enums.AgentExecutionStatus.COMPLETED and failed_steps > 0:
+        return str(prisma.enums.AgentExecutionStatus.FAILED)
+    return status
 
 
 async def _latest_runs(
@@ -356,7 +404,21 @@ async def _latest_runs(
 async def list_templates(
     search_query: str | None = None,
     category: str | None = None,
+    *,
+    user_id: str | None = None,
 ) -> list[Expert]:
+    """The roster templates *user_id* may see; None is a signed-out caller."""
+    return await visible_templates(
+        await list_all_templates(search_query, category), user_id
+    )
+
+
+async def list_all_templates(
+    search_query: str | None = None,
+    category: str | None = None,
+) -> list[Expert]:
+    """Every template, drafts and flagged ones included: only for a cache that
+    every user shares, and that filters each read with ``visible_templates``."""
     rows = await prisma.models.Expert.prisma().find_many(
         where=_template_where(search_query, category),
         include=_TEMPLATE_WORKFLOW_INCLUDE,
@@ -364,24 +426,57 @@ async def list_templates(
     return [_to_model(row) for row in rows]
 
 
-async def get_template(template_id: str) -> Expert | None:
+async def get_template(template_id: str, user_id: str | None = None) -> Expert | None:
     """One live roster template, read by id rather than found in the roster."""
-    row = await prisma.models.Expert.prisma().find_first(
-        where={"id": template_id, "isTemplate": True, "isArchived": False},
-        include=_TEMPLATE_WORKFLOW_INCLUDE,
-    )
+    row = await _visible_template(template_id, user_id, _TEMPLATE_WORKFLOW_INCLUDE)
     return _to_model(row) if row else None
+
+
+async def _visible_template(
+    template_id: str, user_id: str | None, include: prisma.types.ExpertInclude
+) -> prisma.models.Expert | None:
+    row = await _template_row(template_id, include)
+    if row is None or not await template_visible(row.isDraft, row.accessFlag, user_id):
+        return None
+    return row
+
+
+async def get_held_template(template_id: str, user_id: str) -> Expert | None:
+    """The live template behind an active hire *user_id* holds, whether or
+    not they may still see it: re-hiring that hire starts its failed setup
+    again, which ``hire_expert`` allows."""
+    held = await prisma.models.Expert.prisma().count(
+        where={
+            "ownerUserId": user_id,
+            "sourceTemplateId": template_id,
+            "isArchived": False,
+            "visibility": ResourceVisibility.PRIVATE,
+        }
+    )
+    if not held:
+        return None
+    row = await _template_row(template_id, _TEMPLATE_WORKFLOW_INCLUDE)
+    return _to_model(row) if row else None
+
+
+async def _template_row(
+    template_id: str, include: prisma.types.ExpertInclude
+) -> prisma.models.Expert | None:
+    """One live template, hidden or not: callers filter it."""
+    return await prisma.models.Expert.prisma().find_first(
+        where={"id": template_id, **TEMPLATE_ROWS}, include=include
+    )
 
 
 def _template_where(
     search_query: str | None, category: str | None
 ) -> prisma.types.ExpertWhereInput:
-    where: prisma.types.ExpertWhereInput = {"isTemplate": True, "isArchived": False}
+    where: prisma.types.ExpertWhereInput = {**TEMPLATE_ROWS}
     if category:
         # Not `category_filter_values`: with the canonical-category setting
         # on, that one hides uncategorised experts from the unfiltered roster.
         where["categories"] = {"has_some": category_match_values(category)}
-    if search_query and (needle := search_query.strip()):
+    if search_query and (needle := escape_like(search_query.strip())):
         where["OR"] = [
             {"name": {"contains": needle, "mode": "insensitive"}},
             {"role": {"contains": needle, "mode": "insensitive"}},
@@ -397,7 +492,7 @@ async def with_bundled_skills(
 ) -> list[ExpertTemplate]:
     """Attach to each template the live Skills Hub listings it bundles —
     exactly what ``hire_expert`` installs."""
-    bundled = await _live_bundled_skills(user_id, [t.id for t in templates])
+    bundled = await _live_bundled_skills([t.id for t in templates])
     return [
         ExpertTemplate(
             **template.model_dump(), bundled_skills=bundled.get(template.id, [])
@@ -407,12 +502,9 @@ async def with_bundled_skills(
 
 
 async def _live_bundled_skills(
-    user_id: str | None, template_ids: list[str]
+    template_ids: list[str],
 ) -> dict[str, list[ExpertBundledSkill]]:
     """Per template id, the live Hub listings it bundles, in roster order."""
-    # The Hub routes' key, so nothing is linked or installed that would 404.
-    if not await is_feature_enabled(Flag.SKILLS_HUB, user_id or "anonymous"):
-        return {}
     rows = await prisma.models.ExpertSkillListing.prisma().find_many(
         where={"expertId": {"in": template_ids}}, order={"position": "asc"}
     )
@@ -535,7 +627,8 @@ async def list_expert_identities(user_id: str) -> list[ExpertIdentity]:
                    WHEN "autopilotMode" IN ('ask_first', 'auto', 'unsupervised')
                    THEN "autopilotMode"
                    ELSE NULL
-               END AS "autopilot_mode"
+               END AS "autopilot_mode",
+               "createdAt" AS "created_at"
         FROM {schema_prefix}"Expert"
         WHERE "ownerUserId" = $1 AND "isTemplate" = false
         """,
@@ -687,15 +780,17 @@ async def list_expert_runs(
     # Exact per-execution review state (WAITING reviews for exactly these
     # ids) — a page of the user's newest reviews could miss an older run
     # that is still genuinely blocked.
-    waiting_reviews = await prisma.models.PendingHumanReview.prisma().find_many(
-        where={
-            "userId": user_id,
-            "status": prisma.enums.ReviewStatus.WAITING,
-            "graphExecId": {"in": execution_ids},
-        }
+    waiting_reviews, classified = await asyncio.gather(
+        prisma.models.PendingHumanReview.prisma().find_many(
+            where={
+                "userId": user_id,
+                "status": prisma.enums.ReviewStatus.WAITING,
+                "graphExecId": {"in": execution_ids},
+            }
+        ),
+        _classify_run_outputs(execution_ids),
     )
     reviewing = {review.graphExecId for review in waiting_reviews}
-    classified = await _classify_run_outputs(execution_ids)
 
     return [
         _to_expert_run(
@@ -790,7 +885,7 @@ async def _classify_run_outputs(
     execution_ids: list[str],
 ) -> dict[str, tuple[OutputType, str | None]]:
     """Batch-classify run outputs: one bounded query for the OUTPUT-block
-    node executions (plus their small name/value input rows) of all listed
+    node executions (plus their input and output rows) of all listed
     executions, instead of a full ``get_graph_execution`` per run.
 
     ``execution_ids`` must already be user-scoped by the caller (they come
@@ -804,7 +899,7 @@ async def _classify_run_outputs(
             "Node": {"is": {"agentBlockId": {"in": list(get_output_block_ids())}}},
             "executionStatus": {"not": prisma.enums.AgentExecutionStatus.INCOMPLETE},
         },
-        include={"Input": True},
+        include={"Input": True, "Output": True},
     )
     by_execution: dict[str, list[prisma.models.AgentNodeExecution]] = defaultdict(list)
     for node_exec in node_execs:
@@ -830,7 +925,12 @@ def _outputs_from_node_execs(
 ) -> dict[str, list[JsonValue]]:
     return reconstruct_run_outputs(
         [
-            (node_exec.queuedTime, node_exec.addedTime, _node_exec_inputs(node_exec))
+            (
+                node_exec.queuedTime,
+                node_exec.addedTime,
+                _node_exec_inputs(node_exec),
+                _node_exec_outputs(node_exec),
+            )
             for node_exec in node_execs
         ]
     )
@@ -844,16 +944,9 @@ def _node_exec_inputs(
     Input rows. Skipping the cleared branch would drop the name/value pins of a
     moderated OUTPUT node and misclassify the run as ``unknown``.
     """
-    try:
-        stats = NodeExecutionStats.model_validate(node_exec.stats or {})
-    except (ValueError, ValidationError):
-        stats = NodeExecutionStats()
-
-    if stats.cleared_inputs:
-        return {
-            name: (messages[-1] if messages else "")
-            for name, messages in stats.cleared_inputs.items()
-        }
+    cleared_inputs, _ = moderation_cleared_io(node_exec.stats)
+    if cleared_inputs is not None:
+        return cleared_inputs
     if node_exec.executionData is not None:
         return cast(
             dict[str, JsonValue],
@@ -863,6 +956,18 @@ def _node_exec_inputs(
         row.name: type_utils.convert(row.data, JsonValue)
         for row in node_exec.Input or []
     }
+
+
+def _node_exec_outputs(
+    node_exec: prisma.models.AgentNodeExecution,
+) -> dict[str, list[JsonValue]]:
+    _, cleared_outputs = moderation_cleared_io(node_exec.stats)
+    if cleared_outputs is not None:
+        return cleared_outputs
+    outputs: dict[str, list[JsonValue]] = defaultdict(list)
+    for row in node_exec.Output or []:
+        outputs[row.name].append(type_utils.convert(row.data, JsonValue))
+    return outputs
 
 
 def _run_source(execution: prisma.models.AgentGraphExecution) -> ExpertRunSource:
@@ -896,7 +1001,7 @@ def _to_expert_run(
         graph_id=execution.agentGraphId,
         agent_name=agent_name,
         library_agent_id=library_agent_id,
-        status=cast(ExpertRunStatus, str(execution.executionStatus).lower()),
+        status=cast(ExpertRunStatus, run_status(execution).lower()),
         output_type=output_type,
         output_key=output_key,
         needs_review=needs_review,
@@ -944,6 +1049,83 @@ async def resolve_private_expert_tenancy(
     those future scopes fail-closed instead of silently moving them into the
     owner's personal organization.
     """
+    await _active_private_expert_row(user_id, expert_id)
+    return await _private_expert_owner_scope(user_id, expert_id)
+
+
+async def check_private_expert(user_id: str, expert_id: str) -> CheckedExpert:
+    """The owner's active PRIVATE expert and the scope its work belongs to.
+
+    Everything an expert's turn needs to know about its expert before the
+    model runs, in one call: that the expert is still the owner's own (the
+    rules of :func:`resolve_private_expert_tenancy`), the personal
+    organization and team it works in, how far its hire setup got, and the
+    columns its identity prompt is built from. The latest run and the weekly
+    spend that :func:`get_expert` adds for the roster are not read.
+
+    The owner's scope doesn't depend on the expert's row, so the two are read
+    side by side; when both fail, the missing expert is the error.
+    """
+    scope = asyncio.create_task(_private_expert_owner_scope(user_id, expert_id))
+    row: prisma.models.Expert | None = None
+    row_error: BaseException | None = None
+    cancellation: asyncio.CancelledError | None = None
+    row_read = asyncio.gather(
+        _active_private_expert_row(user_id, expert_id), return_exceptions=True
+    )
+    try:
+        row_outcome = (await row_read)[0]
+    except asyncio.CancelledError as error:
+        cancellation = error
+    else:
+        if isinstance(row_outcome, BaseException):
+            row_error = row_outcome
+        else:
+            row = row_outcome
+
+    scope_result, scope_error, cancellation = await _settle_private_expert_scope(
+        scope, cancellation
+    )
+    if cancellation is not None:
+        raise cancellation
+    if row_error is not None:
+        raise row_error
+    if scope_error is not None:
+        raise scope_error
+
+    assert row is not None
+    assert scope_result is not None
+    organization_id, team_id = scope_result
+    return CheckedExpert(
+        expert=_to_model(row), organization_id=organization_id, team_id=team_id
+    )
+
+
+async def _settle_private_expert_scope(
+    scope: asyncio.Task[tuple[str, str | None]],
+    cancellation: asyncio.CancelledError | None,
+) -> tuple[
+    tuple[str, str | None] | None,
+    BaseException | None,
+    asyncio.CancelledError | None,
+]:
+    """Finish and observe the owned scope task before restoring cancellation."""
+    settled = asyncio.gather(scope, return_exceptions=True)
+    while not settled.done():
+        try:
+            await asyncio.shield(settled)
+        except asyncio.CancelledError as error:
+            cancellation = cancellation or error
+
+    outcome = settled.result()[0]
+    if isinstance(outcome, BaseException):
+        return None, outcome, cancellation
+    return outcome, None, cancellation
+
+
+async def _active_private_expert_row(
+    user_id: str, expert_id: str
+) -> prisma.models.Expert:
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
@@ -955,7 +1137,12 @@ async def resolve_private_expert_tenancy(
     )
     if expert is None:
         raise ExpertNotFoundError(expert_id)
+    return expert
 
+
+async def _private_expert_owner_scope(
+    user_id: str, expert_id: str
+) -> tuple[str, str | None]:
     organization_id, team_id = await get_user_default_team(user_id)
     if organization_id is None:
         raise ExpertPrivateTenancyNotFoundError(expert_id)
@@ -967,6 +1154,7 @@ async def hire_expert(
     template_id: str,
     name: str | None,
     surface: HireSurface | None = None,
+    via: HireVia | None = None,
 ) -> HireResult:
     """Hire *template_id* and return as soon as the expert's row exists.
 
@@ -975,7 +1163,7 @@ async def hire_expert(
     whose setup failed or was abandoned starts that setup again.
     """
     try:
-        return await _hire_expert_impl(user_id, template_id, name, surface)
+        return await _hire_expert_impl(user_id, template_id, name, surface, via)
     except Exception:
         emit_funnel_event(
             user_id,
@@ -986,14 +1174,20 @@ async def hire_expert(
 
 
 async def _hire_expert_impl(
-    user_id: str, template_id: str, name: str | None, surface: HireSurface | None
+    user_id: str,
+    template_id: str,
+    name: str | None,
+    surface: HireSurface | None,
+    via: HireVia | None = None,
 ) -> HireResult:
-    template = await prisma.models.Expert.prisma().find_first(
-        where={"id": template_id, "isTemplate": True, "isArchived": False},
-        include=_WORKFLOW_INCLUDE,
-    )
+    template = await _template_row(template_id, _WORKFLOW_INCLUDE)
     if template is None:
         raise ExpertTemplateNotFoundError(template_id)
+    # A template the user may not see takes no new hire, but a hire of it they
+    # already hold can still start its failed setup again.
+    held_only = not await template_visible(
+        template.isDraft, template.accessFlag, user_id
+    )
 
     # Copy the plain description, never the template's sample envelope: a hire
     # that skips the voice pick must not leave raw JSON in the prompt, and the
@@ -1023,21 +1217,32 @@ async def _hire_expert_impl(
     if template.toolProfile is not None:
         create_data["toolProfile"] = template.toolProfile
     create_data["setupStatus"] = prisma.enums.ExpertSetupStatus.INSTALLING
-    create_data["setupStartedAt"] = datetime.now(timezone.utc)
+    create_data["setupStartedAt"] = datetime.now(UTC)
 
     try:
-        expert, state = await _reserve_hired_expert(user_id, template_id, create_data)
+        expert, state = await _reserve_hired_expert(
+            user_id, template_id, create_data, held_only=held_only
+        )
     except prisma.errors.UniqueViolationError:
         # A caller running older code may not participate in the advisory lock.
         # Retry after the failed transaction so its winning row is handled by
         # the same capacity-aware path.
-        expert, state = await _reserve_hired_expert(user_id, template_id, create_data)
+        expert, state = await _reserve_hired_expert(
+            user_id, template_id, create_data, held_only=held_only
+        )
 
     if state == "revived":
         # Resuming the revived expert's schedules resumes its memory crons.
         expert = await _resume_revived_hire(expert)
     elif state == "created":
         _schedule_expert_memory(user_id, expert.id)
+    # A hire the user made themselves ticks the wallet's marketplace step and the
+    # onboarding wizard's picks don't; recording it never fails the hire.
+    if state != "existing" and surface in ("expert_page", "copilot"):
+        spawn_background_task(
+            complete_onboarding_step(user_id, OnboardingStep.MARKETPLACE_ADD_AGENT),
+            name=f"marketplace-step-{expert.id}",
+        )
     # A hire that runs setup is counted by its job, once its preloads are
     # known; an idempotent re-hire of an already-active expert is not a hire.
     if state == "created" or await _claim_setup(expert.id):
@@ -1048,14 +1253,15 @@ async def _hire_expert_impl(
                 template.id,
                 count_hire=state != "existing",
                 surface=surface,
+                via=via,
             ),
             name=f"hire-setup-{expert.id}",
         )
         if state != "created":
             expert = await _reload_expert(expert)
     elif state == "revived":
-        _emit_expert_hired(user_id, expert, template.id, 0, surface)
-    return HireResult(expert=_to_model(expert))
+        _emit_expert_hired(user_id, expert, template.id, 0, surface, via)
+    return HireResult.of(_to_model(expert), joined=state != "existing")
 
 
 def _schedule_expert_memory(user_id: str, expert_id: str) -> None:
@@ -1078,6 +1284,7 @@ def _emit_expert_hired(
     template_id: str,
     failed_preloads_count: int,
     surface: HireSurface | None,
+    via: HireVia | None = None,
 ) -> None:
     hired: dict[str, str | int] = {
         "expert_id": expert.id,
@@ -1087,6 +1294,8 @@ def _emit_expert_hired(
     }
     if surface is not None:
         hired["surface"] = surface
+    if via is not None:
+        hired["via"] = via
     emit_funnel_event(user_id, PostHogEvent.EXPERT_HIRED, hired)
 
 
@@ -1102,7 +1311,7 @@ async def _claim_setup(expert_id: str) -> bool:
 
     One conditional update, so two concurrent re-hires start one job.
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     claimed = await prisma.models.Expert.prisma().update_many(
         where={
             "id": expert_id,
@@ -1129,6 +1338,7 @@ async def _run_hire_setup(
     *,
     count_hire: bool = False,
     surface: HireSurface | None = None,
+    via: HireVia | None = None,
 ) -> None:
     """Install a hire's workflows, skills and routines, retrying what failed.
 
@@ -1169,7 +1379,9 @@ async def _run_hire_setup(
         },
     )
     if count_hire and settled is not None:
-        _emit_expert_hired(user_id, settled, template_id, len(failed_preloads), surface)
+        _emit_expert_hired(
+            user_id, settled, template_id, len(failed_preloads), surface, via
+        )
 
 
 async def _uninstalled_preloads(expert_id: str, template_id: str) -> list[str]:
@@ -1234,12 +1446,16 @@ async def _reserve_hired_expert(
     user_id: str,
     template_id: str,
     create_data: prisma.types.ExpertCreateInput,
+    *,
+    held_only: bool = False,
 ) -> tuple[prisma.models.Expert, Literal["existing", "revived", "created"]]:
     """Atomically get, revive, or create one hired expert.
 
     Hires share the same per-user lock and active-team capacity check as
     raised experts. An idempotent retry of an already-active hire does not
-    consume capacity, while reviving an archived hire does.
+    consume capacity, while reviving an archived hire does. With *held_only*,
+    for a template the user may no longer see, only their active hire comes
+    back; reviving or creating one is refused as if the template were gone.
     """
     async with transaction() as tx:
         await _lock_expert_creation(tx, user_id)
@@ -1255,6 +1471,8 @@ async def _reserve_hired_expert(
                 raise ExpertNotFoundError(existing.id)
             if not existing.isArchived:
                 return existing, "existing"
+            if held_only:
+                raise ExpertTemplateNotFoundError(template_id)
             await _ensure_active_expert_capacity(tx, user_id)
             revived = await tx.expert.update(
                 where={"id": existing.id},
@@ -1265,6 +1483,8 @@ async def _reserve_hired_expert(
                 raise ExpertNotFoundError(existing.id)
             return revived, "revived"
 
+        if held_only:
+            raise ExpertTemplateNotFoundError(template_id)
         await _ensure_active_expert_capacity(tx, user_id)
         created = await tx.expert.create(
             data=create_data,
@@ -1375,6 +1595,7 @@ async def create_raised_expert(
     boundaries: str | None = None,
     weekly_budget: int | None = None,
     attachments: list[RaiseAttachment] | None = None,
+    category: GenerationCategory | None = None,
 ) -> RaiseResult:
     """Raise a blank expert owned by *user_id*.
 
@@ -1382,8 +1603,17 @@ async def create_raised_expert(
     NULL. Capacity checks and creation share a per-user advisory lock.
     Attachments are validated before creation. A workflow or marketplace-skill
     install failure remains non-fatal and is reported in the result.
+
+    With a *category* the expert also starts with that area's skills
+    (``starter_skills``) and, when no *about* came with it, a profile written
+    from its name (``raise_profile``).
     """
-    resolved = await raise_attachments.resolve_attachments(user_id, attachments or [])
+    starters = await starter_skills.starter_skills(category) if category else []
+    resolved = await raise_attachments.resolve_attachments(
+        user_id,
+        attachments or [],
+        starter_skill_slugs=[skill.slug for skill in starters],
+    )
     expert = await _create_raised_expert_row(
         user_id,
         name,
@@ -1397,22 +1627,27 @@ async def create_raised_expert(
         boundaries=boundaries,
         weekly_budget=weekly_budget,
         skills=resolved.skill_names,
+        categories=starter_skills.stored_categories(category),
     )
     _schedule_expert_memory(user_id, expert.id)
     failed_skill_installs = await raise_attachments.install_marketplace_skills(
         user_id, expert.id, resolved.skills
     )
-    # Keyed on the whole attachment, not the bare id: the same slug can be
-    # attached from both the Hub and the user's own library, and a failed Hub
-    # install must not drop the library copy that succeeded.
-    uninstalled = {(f.kind, f.source, f.id) for f in failed_skill_installs}
-    dropped_skills = set(
-        await _copy_library_skills(user_id, expert.id, resolved.library_skill_names)
-    ) | {
-        s.name
-        for s in resolved.skills
-        if (s.attachment.kind, s.attachment.source, s.attachment.id) in uninstalled
+    failed_marketplace_slugs = {
+        failure.id.strip().lower() for failure in failed_skill_installs
     }
+    installed_marketplace = {
+        skill.marketplace_slug
+        for skill in resolved.skills
+        if skill.marketplace_slug is not None
+        and skill.marketplace_slug not in failed_marketplace_slugs
+    }
+    installed_library = set(resolved.library_skill_names).difference(
+        await _copy_library_skills(user_id, expert.id, resolved.library_skill_names)
+    )
+    dropped_skills = (
+        set(resolved.skill_names) - installed_marketplace - installed_library
+    )
     if dropped_skills:
         expert = (
             await prisma.models.Expert.prisma().update(
@@ -1430,6 +1665,14 @@ async def create_raised_expert(
         user_id, expert.id, resolved.workflows
     )
     failed_attachments = failed_skill_installs + failed_workflows
+    if category and not about:
+        profile = await raise_profile.draft_profile(
+            expert.name,
+            category,
+            [skill for skill in starters if skill.slug in installed_marketplace],
+        )
+        if profile is not None:
+            expert = await _write_drafted_profile(expert, profile)
     if resolved.workflows and len(failed_workflows) < len(resolved.workflows):
         hydrated = await get_expert(user_id, expert.id)
         if hydrated is None:
@@ -1437,6 +1680,39 @@ async def create_raised_expert(
     else:
         hydrated = _to_model(expert)
     return RaiseResult(expert=hydrated, failed_attachments=failed_attachments)
+
+
+async def _write_drafted_profile(
+    expert: prisma.models.Expert,
+    profile: raise_profile.DraftedProfile,
+) -> prisma.models.Expert:
+    """Write the profile only if the expert still matches the draft's input."""
+    client = prisma.models.Expert.prisma()
+    try:
+        await client.update_many(
+            where={
+                "id": expert.id,
+                "name": expert.name,
+                "identity": expert.identity,
+                "tagline": expert.tagline,
+                "jobTitle": expert.jobTitle,
+                "isArchived": False,
+            },
+            data={
+                "jobTitle": expert.jobTitle or profile.job_title,
+                "tagline": expert.tagline or profile.tagline,
+                "identity": profile.identity,
+            },
+        )
+        return (
+            await client.find_unique(where={"id": expert.id}, include=_WORKFLOW_INCLUDE)
+            or expert
+        )
+    except (prisma.errors.PrismaError, httpx.HTTPError):
+        logger.warning(
+            f"Could not save the drafted profile for expert #{expert.id}", exc_info=True
+        )
+        return expert
 
 
 async def _copy_library_skills(
@@ -1483,6 +1759,7 @@ async def _create_raised_expert_row(
     boundaries: str | None = None,
     weekly_budget: int | None = None,
     skills: list[str] | None = None,
+    categories: list[str] | None = None,
 ) -> prisma.models.Expert:
     async with transaction() as tx:
         await _lock_expert_creation(tx, user_id)
@@ -1510,6 +1787,7 @@ async def _create_raised_expert_row(
                 "boundaries": boundaries or "",
                 "weeklyBudget": weekly_budget,
                 "skills": skills or [],
+                "categories": categories or [],
             },
             include=_WORKFLOW_INCLUDE,
         )
@@ -1578,33 +1856,39 @@ async def update_skills(
             f"Skills cannot be both attached and removed: {', '.join(both)}"
         )
     resolved: list[str] = []
-    for canonical, folder in plan:
-        if folder is not None:
-            # Idempotent: also heals a name kept from before skills were
-            # owned per expert, which had no copy in the expert's folder.
-            if await copy_skill_to_expert(user_id, expert_id, folder) is None:
-                # Resolved moments ago and gone now. Keeping the name would
-                # leave the row listing a skill the expert cannot read, which
-                # is the one state this whole path exists to prevent.
-                logger.warning(
-                    f"Skill {canonical!r} vanished before it could be copied "
-                    f"to expert #{expert_id}; dropping it from the list"
-                )
-                continue
-        resolved.append(canonical)
-    for name in marketplace:
-        if name.lower() not in {r.lower() for r in resolved}:
-            resolved.append(name)
-    for dropped in [n for n in current.values() if skill_name_key(n) in removed]:
-        # delete_user_skill drops the row name itself — except for a built-in,
-        # where it raises first and _detach_expert_skill swallows that.
-        await _detach_expert_skill(user_id, expert_id, dropped)
-        await remove_expert_skill_name(user_id, expert_id, dropped)
-    # Per-name writes that each re-read the row, not one set computed up front:
-    # the expert can append to its own row with store_skill while the copies
-    # above run, and an overwrite from the pre-copy read would silently drop it.
-    for name in resolved:
-        await add_expert_skill_name(user_id, expert_id, name)
+    try:
+        for canonical, folder in plan:
+            if folder is not None:
+                # Idempotent: also heals a name kept from before skills were
+                # owned per expert, which had no copy in the expert's folder.
+                if await copy_skill_to_expert(user_id, expert_id, folder) is None:
+                    # Resolved moments ago and gone now. Keeping the name would
+                    # leave the row listing a skill the expert cannot read, which
+                    # is the one state this whole path exists to prevent.
+                    logger.warning(
+                        f"Skill {canonical!r} vanished before it could be copied "
+                        f"to expert #{expert_id}; dropping it from the list"
+                    )
+                    continue
+            resolved.append(canonical)
+        for name in marketplace:
+            if name.lower() not in {r.lower() for r in resolved}:
+                resolved.append(name)
+        for dropped in [n for n in current.values() if skill_name_key(n) in removed]:
+            # delete_user_skill drops the row name itself — except for a built-in,
+            # where it raises first and _detach_expert_skill swallows that.
+            await _detach_expert_skill(user_id, expert_id, dropped)
+            await remove_expert_skill_name(user_id, expert_id, dropped)
+        # Per-name writes that each re-read the row, not one set computed up front:
+        # the expert can append to its own row with store_skill while the copies
+        # above run, and an overwrite from the pre-copy read would silently drop it.
+        for name in resolved:
+            await add_expert_skill_name(user_id, expert_id, name)
+    finally:
+        # Row-only assignments also change the index. A rebuild can copy an
+        # assigned name only when its personal-library package exists.
+        # Partially applied row updates must invalidate as well.
+        await invalidate_skills_index_cache(user_id, expert_id)
     expert = await get_expert(user_id, expert_id)
     if expert is None:
         raise ExpertNotFoundError(expert_id)
@@ -2133,7 +2417,7 @@ async def _install_bundled_skills(
     Each install records its name on the row; a failed one is logged and
     leaves no name, so the hire never lists a skill it does not have.
     """
-    bundled = await _live_bundled_skills(user_id, [template_id])
+    bundled = await _live_bundled_skills([template_id])
     missing = [s for s in bundled.get(template_id, []) if s.slug not in installed]
     if not missing:
         return []
@@ -2240,7 +2524,10 @@ async def _install_marketplace_workflow(
         include=_WORKFLOW_ROW_INCLUDE,
     )
     if existing is not None:
-        return _to_workflow_ref(existing)
+        if existing.LibraryAgent is not None and not existing.LibraryAgent.isDeleted:
+            return _to_workflow_ref(existing)
+        # Its library copy was deleted: drop the stale row and its job, install afresh.
+        await remove_workflow(user_id, expert_id, existing.id)
 
     library_agent = await library_db.add_store_agent_to_library(
         store_listing_version_id, user_id, track_listing_added=False

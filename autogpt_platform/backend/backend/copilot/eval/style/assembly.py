@@ -21,6 +21,7 @@ from backend.api.features.experts.roster import load_roster
 from backend.api.features.experts.roster_types import RosterEntry
 from backend.api.features.store.skill_catalog_checkout import catalog_checkout
 from backend.copilot.config import ChatConfig
+from backend.copilot.context_blocks import ContextBlock, render_context_blocks
 from backend.copilot.engine import resolve_use_sdk
 from backend.copilot.expert_context import (
     render_account_standing_work_block,
@@ -50,10 +51,8 @@ BASELINE_PATH = STYLE_DIR / "baseline.json"
 # runs under, the judge's own prompt, and the rules that decide which rows are
 # scored at all.
 HARNESS_MODULES = ("generation.py", "runner.py", "scorer.py")
-# The state every scored turn is sent in. An expert exists only because
-# hire-experts was on when it was hired, so that is the state its writing is
-# measured in; turning the flag off afterwards leaves a session this check
-# does not cover, which the baseline records rather than implies.
+# Historical score files record this field; authenticated expert sessions
+# always have delegation available.
 DELEGATION_ENABLED = True
 
 
@@ -65,13 +64,15 @@ class RoutedModel(BaseModel):
 
 
 def roster_experts(names: list[str] | None = None) -> list[Expert]:
-    """The catalog roster as hired copies. Reads ``SKILLS_CATALOG_PATH`` or
-    downloads the configured catalog ref into the local cache."""
+    """The catalog roster as hired copies, from ``autogpt_platform/catalog``
+    unless ``SKILLS_CATALOG_PATH`` or a configured ref names another. Drafts
+    are left out until they launch."""
     wanted = {n.lower() for n in names} if names else None
     return [
         roster_expert(entry)
         for entry in load_roster(catalog_checkout().root)
-        if wanted is None or entry["name"].lower() in wanted
+        if not entry.get("is_draft")
+        and (wanted is None or entry["name"].lower() in wanted)
     ]
 
 
@@ -127,28 +128,30 @@ def user_prefix(expert: Expert | None, roster: list[Expert]) -> str:
         # eval fixture has no account. ``<standing_work>`` is static text every
         # Otto turn carries, so leaving it out here would make this check pass
         # while production and the harness disagreed.
-        return (
-            render_team_context(roster, delegation_enabled=DELEGATION_ENABLED)
-            + render_account_standing_work_block()
+        return _render(
+            render_team_context(roster), render_account_standing_work_block()
         )
     # ``<expert_computer>`` is only rendered when E2B actually backs the
     # sandbox, so it is empty wherever E2B is unconfigured — which is why its
     # absence here went unnoticed: CI has no E2B and both sides read "".
-    return (
-        render_expert_workflows_block(expert)
-        + render_expert_computer_block()
-        + render_team_context(
+    return _render(
+        render_expert_workflows_block(expert),
+        render_expert_computer_block(),
+        render_team_context(
             roster,
-            delegation_enabled=DELEGATION_ENABLED,
             exclude_expert_id=expert.id,
-        )
+        ),
     )
+
+
+def _render(*blocks: ContextBlock | None) -> str:
+    return render_context_blocks(block for block in blocks if block is not None)
 
 
 def chat_system_prompt(expert: Expert | None) -> str:
     """The SDK engine's system prompt for an expert session (the assembly in
     ``sdk/service.py``) with the flags such a session has on in production:
-    cloud sandbox, hire-experts, memory. ``None`` is plain Otto."""
+    cloud sandbox and memory. ``None`` is plain Otto."""
     suffix = render_expert_identity_suffix(expert) if expert else ""
     return (
         CACHEABLE_SYSTEM_PROMPT
@@ -169,8 +172,8 @@ def chat_system_prompt(expert: Expert | None) -> str:
 
 async def resolve_chat_model(config: ChatConfig) -> RoutedModel:
     """The model an expert turn runs on: the engine decision, then the
-    router's ``(mode, standard)`` cell. No user id, so LaunchDarkly is
-    skipped and this is the catalog/env layer; a proposed LD value is
+    router's ``(mode, standard)`` cell. No user id, so the per-user flag is
+    skipped and this is the catalog/env layer; a proposed flag value is
     checked by hand with ``--model``."""
     use_sdk = await resolve_use_sdk(
         None,

@@ -18,28 +18,6 @@ import {
   VOICE_SKIPPED_LABEL,
 } from "../helpers";
 
-const { setFlagStatusMock } = vi.hoisted(() => ({
-  setFlagStatusMock: vi.fn(() => ({ enabled: true, ready: true })),
-}));
-
-vi.mock("@/services/feature-flags/use-get-flag", async (importActual) => {
-  const actual =
-    await importActual<
-      typeof import("@/services/feature-flags/use-get-flag")
-    >();
-  return {
-    ...actual,
-    useFlagStatus: (flag: string) => {
-      if (flag === "hire-experts") return setFlagStatusMock();
-      // The Hub is on here so the flow runs in the configuration production
-      // will be in: leaving it to the real hook disabled the listing query
-      // and left "Hub on and empty" — the case that drops the beat — untested.
-      if (flag === "skills-hub") return { enabled: true, ready: true };
-      return actual.useFlagStatus(flag as never);
-    },
-  };
-});
-
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({ isLoggedIn: true, user: { id: "user-1" } }),
 }));
@@ -58,7 +36,7 @@ vi.mock("@/services/experts/invalidate-experts", () => ({
 }));
 
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: pushMock }),
+  useRouter: () => ({ push: pushMock, replace: vi.fn() }),
   usePathname: () => "/raise",
   useSearchParams: () => new URLSearchParams(),
   useParams: () => ({}),
@@ -130,7 +108,7 @@ function mockReducedMotion() {
 }
 
 function seedAtBudget(name = "Otto") {
-  saveDraft({
+  saveDraft("user-1", {
     step: "budget",
     hasStarted: true,
     category: "marketing",
@@ -151,7 +129,7 @@ function seedAtSkills(
   name = "Otto",
   budget: { credits: number | null } = { credits: null },
 ) {
-  saveDraft({
+  saveDraft("user-1", {
     step: "skills",
     hasStarted: true,
     category: "marketing",
@@ -171,7 +149,7 @@ function seedAtSkills(
 beforeEach(() => {
   window.sessionStorage.clear();
   mockReducedMotion();
-  setFlagStatusMock.mockReturnValue({ enabled: true, ready: true });
+
   pushMock.mockClear();
   notFoundMock.mockClear();
   // One library skill is enough to keep the skills beat in the flow; with
@@ -197,13 +175,14 @@ test.each([null, "finance"])(
     window.sessionStorage.setItem(
       "raise-expert-draft",
       JSON.stringify({
-        ...loadDraft(),
+        ...loadDraft("user-1"),
+        ownerId: "user-1",
         category,
         role: "Invoice chaser",
         jobTitle: "Accounts Receivable Specialist",
       }),
     );
-    saveDraft(loadDraft());
+    saveDraft("user-1", loadDraft("user-1"));
     renderRaise();
 
     await userEvent.click(
@@ -220,14 +199,10 @@ test.each([null, "finance"])(
   },
 );
 
-test("calls notFound when the experts feature is disabled", () => {
-  setFlagStatusMock.mockReturnValue({ enabled: false, ready: true });
-
-  try {
-    renderRaise();
-  } catch {}
-
-  expect(notFoundMock).toHaveBeenCalled();
+test("opens expert creation without a rollout flag", async () => {
+  renderRaise();
+  expect(await screen.findByText(/name/i)).toBeDefined();
+  expect(notFoundMock).not.toHaveBeenCalled();
 });
 
 test("skips remaining kit steps, posts null budget and empty attachments, and opens copilot", async () => {
@@ -292,7 +267,7 @@ test("posts null when the job title was skipped", async () => {
   );
 
   seedAtSkills();
-  saveDraft({ ...loadDraft(), jobTitle: "" });
+  saveDraft("user-1", { ...loadDraft("user-1"), jobTitle: "" });
   renderRaise();
   await userEvent.click(
     await screen.findByRole("button", { name: /Bring Otto to life/ }),
@@ -441,7 +416,7 @@ test("toasts failed attachments and still opens copilot", async () => {
 });
 
 test("picking a job title records it and asks for a name", async () => {
-  saveDraft({
+  saveDraft("user-1", {
     ...EMPTY_DRAFT,
     hasStarted: true,
     category: "marketing",
@@ -464,14 +439,14 @@ test("picking a job title records it and asks for a name", async () => {
       { timeout: 5000 },
     ),
   ).toBeDefined();
-  expect(loadDraft()).toMatchObject({
+  expect(loadDraft("user-1")).toMatchObject({
     jobTitle: "Marketing Manager",
     step: "name",
   });
 });
 
 test("typing a job title trims it and asks for a name", async () => {
-  saveDraft({
+  saveDraft("user-1", {
     ...EMPTY_DRAFT,
     hasStarted: true,
     category: "research",
@@ -492,14 +467,14 @@ test("typing a job title trims it and asks for a name", async () => {
       { timeout: 5000 },
     ),
   ).toBeDefined();
-  expect(loadDraft()).toMatchObject({
+  expect(loadDraft("user-1")).toMatchObject({
     jobTitle: "Chief of Staff",
     step: "name",
   });
 });
 
 test("skipping a job title records it and asks for a name", async () => {
-  saveDraft({
+  saveDraft("user-1", {
     ...EMPTY_DRAFT,
     hasStarted: true,
     category: "marketing",
@@ -519,7 +494,7 @@ test("skipping a job title records it and asks for a name", async () => {
       { timeout: 5000 },
     ),
   ).toBeDefined();
-  expect(loadDraft()).toMatchObject({ jobTitle: "", step: "name" });
+  expect(loadDraft("user-1")).toMatchObject({ jobTitle: "", step: "name" });
 });
 
 test("picking a weekly budget advances to marketplace workflows", async () => {
@@ -541,8 +516,6 @@ test("picking a weekly budget advances to marketplace workflows", async () => {
 
 test("drops the skills beat and raises from the marketplace step when there is nothing to add", async () => {
   let captured: unknown = null;
-  // The Hub is on for this file, so this is an empty catalogue plus an empty
-  // library — not a disabled flag.
   server.use(
     getListCopilotSkillsMockHandler([]),
     getCreateRaisedExpertMockHandler(async (info) => {
@@ -650,7 +623,7 @@ test("back returns to the previous step and the draft survives", async () => {
     await screen.findByRole("button", { name: "Skip for now" }),
   ).toBeDefined();
 
-  const draft = loadDraft();
+  const draft = loadDraft("user-1");
   expect(draft.step).toBe("voice");
   expect(draft.voiceLabel).toBeNull();
   expect(draft).toMatchObject({
@@ -692,7 +665,7 @@ test.each([400, 422, 503])(
       ),
     );
     seedAtSkills();
-    const draft = loadDraft();
+    const draft = loadDraft("user-1");
     renderRaise();
     const finish = await screen.findByRole("button", {
       name: /Bring Otto to life/,
@@ -703,7 +676,7 @@ test.each([400, 422, 503])(
         "Upload this image again through the appearance picker so it can be reviewed.",
       ),
     ).toBeDefined();
-    expect(loadDraft()).toEqual(draft);
+    expect(loadDraft("user-1")).toEqual(draft);
     expect(pushMock).not.toHaveBeenCalled();
     expect(finish.hasAttribute("disabled")).toBe(false);
   },

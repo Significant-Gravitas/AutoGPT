@@ -4,6 +4,7 @@ import {
   AlertTitle,
 } from "@/components/molecules/Alert/Alert";
 import Link from "next/link";
+import { Text } from "@/components/atoms/Text/Text";
 import { useGetV2GetLibraryAgentByGraphId } from "@/app/api/__generated__/endpoints/library/library";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { useQueryStates, parseAsString } from "nuqs";
@@ -27,7 +28,10 @@ export const TriggerAgentBanner = () => {
   );
 
   return (
-    <Alert className="absolute bottom-4 left-1/2 z-20 w-auto -translate-x-1/2 select-none rounded-xlarge">
+    <Alert
+      shape="builder"
+      className="absolute bottom-4 left-1/2 z-sticky w-auto -translate-x-1/2 select-none"
+    >
       <AlertTitle>You are building a Trigger Workflow</AlertTitle>
       <AlertDescription>
         Your workflow will listen for its trigger and will run when the time is
@@ -40,7 +44,9 @@ export const TriggerAgentBanner = () => {
           }
           className="underline"
         >
-          Workflow Library
+          <Text variant="body" leading="5" as="span" tone="inherit">
+            Workflow Library
+          </Text>
         </Link>
         .
       </AlertDescription>

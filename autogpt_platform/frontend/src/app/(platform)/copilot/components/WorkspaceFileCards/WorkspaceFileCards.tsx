@@ -63,11 +63,13 @@ export function WorkspaceFileCards({ sessionId, expert = null }: Props) {
             files.length > 0 && (
               <Button
                 variant="ghost"
-                size="icon"
+                tone="quiet-subtle"
+                size="icon-2xs"
+                shape="soft"
+                withTooltip={false}
                 onClick={handleDownloadAll}
                 loading={isZipping}
                 aria-label="Download all"
-                className="size-6 rounded-lg !p-0 text-zinc-400"
               >
                 <Icon icon={Download01Icon} size={14} />
               </Button>

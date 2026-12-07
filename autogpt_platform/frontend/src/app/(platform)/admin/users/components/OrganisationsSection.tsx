@@ -32,7 +32,7 @@ export function OrganisationsSection({ userId }: Props) {
         </div>
       ) : !organisations ? (
         <div className="flex items-center justify-between gap-4">
-          <Text variant="small" className="text-zinc-500">
+          <Text variant="small" tone="muted">
             Couldn&apos;t load organisations.
           </Text>
           <Button
@@ -44,24 +44,30 @@ export function OrganisationsSection({ userId }: Props) {
           </Button>
         </div>
       ) : organisations.length === 0 ? (
-        <Text variant="small" className="text-zinc-500">
+        <Text variant="small" tone="muted">
           No organisations.
         </Text>
       ) : (
-        <ul className="divide-y divide-zinc-200">
+        <ul className="divide-y divide-border-base">
           {organisations.map((organisation) => (
             <li
               key={organisation.id}
               className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
             >
               <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                <Text variant="body-medium" as="span" className="truncate">
+                <Text
+                  variant="body"
+                  weight="medium"
+                  as="span"
+                  className="truncate"
+                >
                   {organisation.name}
                 </Text>
                 <Text
                   variant="small"
+                  mono
                   as="span"
-                  className="font-mono text-zinc-500"
+                  tone="muted"
                   translate="no"
                 >
                   {organisation.slug}
@@ -72,11 +78,7 @@ export function OrganisationsSection({ userId }: Props) {
                   </Badge>
                 ) : null}
               </div>
-              <Text
-                variant="small"
-                as="span"
-                className="shrink-0 text-zinc-500"
-              >
+              <Text variant="small" as="span" className="shrink-0" tone="muted">
                 {formatMonth(new Date(organisation.created_at))}
               </Text>
             </li>
