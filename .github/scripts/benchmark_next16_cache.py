@@ -18,7 +18,7 @@ def write_json(path, value):
 def candidate_configuration(package, config):
     package = json.loads(package)
     assert package["dependencies"]["next"] == "15.5.28"
-    package["dependencies"]["next"] = "16.5.0"
+    package["dependencies"]["next"] = "16.4.6"
     patches = package["pnpm"]["patchedDependencies"]
     assert patches.pop("next@~15.5.28") == "patches/next@15.5.28.patch"
     if not patches:
@@ -86,7 +86,7 @@ def main():
                 else None
                 for name, content in original.items()
             },
-            "next_versions": {"baseline": "15.5.28", "candidate": "16.5.0"},
+            "next_versions": {"baseline": "15.5.28", "candidate": "16.4.6"},
             "scope": "Native compiler experiment; no Docker transfer or whole-PR claim",
         },
     )
@@ -120,7 +120,7 @@ def main():
                     ["node", "-e", "console.log(require('next/package.json').version)"],
                     required=True,
                 )
-                expected = "15.5.28" if version == "baseline" else "16.5.0"
+                expected = "15.5.28" if version == "baseline" else "16.4.6"
                 assert (
                     benchmark.output / f"{version}-installed-version.log"
                 ).read_text().strip() == expected
