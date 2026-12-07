@@ -53,6 +53,13 @@ on:
     - cron: "23 7 * * *"
   workflow_dispatch:
     inputs:
+      e2e_suite:
+        description: Compare the required smoke workflow or both existing suites
+        type: choice
+        default: all
+        options:
+          - all
+          - smoke
       compiler_cache:
         description: Compare the validated Next 16 compiler seed on this diagnostic branch
         required: false
