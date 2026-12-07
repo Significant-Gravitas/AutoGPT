@@ -158,7 +158,7 @@ Read [Build your own Blocks](../../docs/platform/new_blocks.md) first. It names 
 Quick steps:
 
 1. Copy the closest example block from the guide's table into `backend/blocks/`
-2. Configure the provider using `ProviderBuilder` in `_config.py`
+2. If the block uses a provider, configure it with `ProviderBuilder` in `_config.py`
 3. Inherit from `Block` and define the input/output schemas with `BlockSchemaInput`, `BlockSchemaOutput` and `SchemaField`
 4. Implement the async `run` method
 5. Give the block a fixed ID: generate a version 4 UUID once (`python -c "import uuid; print(uuid.uuid4())"`) and paste it in as a string literal. Never compute it in code; a new ID on every start breaks every saved workflow that uses the block
