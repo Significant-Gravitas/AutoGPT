@@ -277,7 +277,9 @@ class DirectoryBrowser:
             directory_ref=self._add_ref(session, made, parent_ref=directory_ref),
             name=self._display_name(made),
             path=str(made),
-            hidden=self._hidden(made.name, str(made)),
+            # A folder just made has no hidden attribute or flag: only its
+            # name can hide it, where a name does.
+            hidden=self.platform_name != "windows" and name.startswith("."),
         )
 
     def resolve(self, browse_id: str, directory_ref: str) -> Path:
@@ -373,7 +375,7 @@ class DirectoryBrowser:
                         child = self._canonical_accessible_directory(Path(entry.path))
                     except DirectoryBrowseError:
                         continue
-                    candidates.append((child, self._hidden(entry.name, entry.path)))
+                    candidates.append((child, self._hidden(entry)))
         except OSError as exc:
             raise DirectoryBrowseError(
                 "DIRECTORY_UNAVAILABLE",
@@ -441,19 +443,25 @@ class DirectoryBrowser:
                 return False
         return _valid_wire_name(entry.name)
 
-    def _hidden(self, name: str, path: str) -> bool:
+    def _hidden(self, entry: os.DirEntry[str]) -> bool:
         """Whether this system's own file manager hides the folder until it
         is asked to show hidden ones: on Windows the hidden attribute, which
         is what Explorer goes by (a name that begins with a dot is an
         ordinary name there); everywhere else a name that begins with a dot,
         and on macOS also the `hidden` flag Finder goes by, which `~/Library`
         carries. It is said of the folder alone: one inside a hidden folder
-        is not hidden for that."""
+        is not hidden for that.
+
+        The mark is read from the scan's own entry, with no further look at
+        the folder. On Windows the scan already holds each folder's
+        attributes, so a listing of a thousand folders on a share asks the
+        share nothing more for them; on macOS the entry reads the folder's
+        status once."""
         if self.platform_name == "windows":
-            return _lstat_has(path, "st_file_attributes", stat.FILE_ATTRIBUTE_HIDDEN)
-        if name.startswith("."):
+            return _entry_has(entry, "st_file_attributes", stat.FILE_ATTRIBUTE_HIDDEN)
+        if entry.name.startswith("."):
             return True
-        return self.platform_name == "darwin" and _lstat_has(path, "st_flags", stat.UF_HIDDEN)
+        return self.platform_name == "darwin" and _entry_has(entry, "st_flags", stat.UF_HIDDEN)
 
     def _canonical_accessible_directory(self, path: Path, *, to_share: bool = False) -> Path:
         """`path` as a folder the person can open: not a link, and one their
@@ -632,13 +640,13 @@ def _make_one_folder(parent: Path, name: str) -> None:
         raise DirectoryBrowseError("DIRECTORY_UNAVAILABLE", COULD_NOT_MAKE_FOLDER) from exc
 
 
-def _lstat_has(path: str, field: str, bit: int) -> bool:
-    """Whether the folder itself (never what a link points at) has `bit`
-    set in a field of its status that only some systems have. False where
-    the system has no such field, or the folder can't be looked at: it is
-    then shown like any other."""
+def _entry_has(entry: os.DirEntry[str], field: str, bit: int) -> bool:
+    """Whether a scanned folder itself (never what a link points at) has
+    `bit` set in a field of its status that only some systems have. False
+    where the system has no such field, or the status can't be read: the
+    folder is then shown like any other."""
     try:
-        return bool(getattr(os.lstat(path), field, 0) & bit)
+        return bool(getattr(entry.stat(follow_symlinks=False), field, 0) & bit)
     except OSError:
         return False
 

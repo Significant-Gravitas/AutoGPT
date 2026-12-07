@@ -8,6 +8,8 @@ import json
 import os
 import stat
 import sys
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -39,21 +41,62 @@ def _hidden_by_name(browser: DirectoryBrowser) -> dict[str, bool]:
     return {entry.name: entry.hidden for entry in listing.entries}
 
 
-def _a_system_whose_folders_have(
-    monkeypatch: pytest.MonkeyPatch, field: str, bits: dict[str, int]
+class _Scanned:
+    """A folder as a scan of the folder it is in hands it over, with a
+    status that is the test's to give."""
+
+    def __init__(self, real: os.DirEntry[str], status: Callable[[os.DirEntry[str]], object]):
+        self._real = real
+        self._status = status
+        self.name = real.name
+        self.path = real.path
+
+    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+        return self._real.is_dir(follow_symlinks=follow_symlinks)
+
+    def is_symlink(self) -> bool:
+        return self._real.is_symlink()
+
+    def stat(self, *, follow_symlinks: bool = True) -> object:
+        assert follow_symlinks is False, "the folder's own status, never a link's target"
+        return self._status(self._real)
+
+
+def _scans_report(
+    monkeypatch: pytest.MonkeyPatch, status: Callable[[os.DirEntry[str]], object]
 ) -> None:
-    """Folders as a system that has `field` in a folder's status reports
-    them: those named in `bits` with that value, every other with 0."""
+    """Have every scan of a folder hand the browser entries whose status is
+    `status(entry)`, as the scan of a system that reports it would.
+
+    A look at a folder by its path, apart from the scan, fails the test:
+    the hidden mark is the scan's to give. (The look that tells a junction
+    from a folder is such a look on Windows, so it is stood in for.)"""
+
+    @contextmanager
+    def scandir(folder: str | os.PathLike[str]) -> Iterator[list[_Scanned]]:
+        with os.scandir(folder) as entries:
+            yield [_Scanned(entry, status) for entry in entries]
+
+    def lstat(path: str | os.PathLike[str]) -> object:
+        raise AssertionError(f"a look at {path} apart from the scan")
 
     class Os:
         def __getattr__(self, attribute: str) -> object:
             return getattr(os, attribute)
 
-        def lstat(self, path: str | os.PathLike[str]) -> object:
-            real = os.lstat(path)
-            return SimpleNamespace(st_mode=real.st_mode, **{field: bits.get(Path(path).name, 0)})
+    stand_in = Os()
+    stand_in.scandir = scandir  # type: ignore[attr-defined]
+    stand_in.lstat = lstat  # type: ignore[attr-defined]
+    monkeypatch.setattr(directory_browser, "os", stand_in)
+    monkeypatch.setattr(directory_browser, "_is_reparse_point", lambda _path: False)
 
-    monkeypatch.setattr(directory_browser, "os", Os())
+
+def _a_system_whose_folders_have(
+    monkeypatch: pytest.MonkeyPatch, field: str, bits: dict[str, int]
+) -> None:
+    """Folders as a system that has `field` in a folder's status reports
+    them: those named in `bits` with that value, every other with 0."""
+    _scans_report(monkeypatch, lambda entry: SimpleNamespace(**{field: bits.get(entry.name, 0)}))
 
 
 @pytest.mark.parametrize("platform_name", ["darwin", "linux", "wsl2"])
@@ -128,25 +171,15 @@ def test_each_system_goes_by_its_own_mark_and_no_other(
 def test_a_hidden_mark_that_cannot_be_read_hides_nothing(
     tmp_path: Path, platform_name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The look for the mark fails, as on a share that stopped answering
-    between two looks: the folder is shown like any other.
-
-    Only that look fails here. On Windows the look that tells a junction from
-    a folder reads the same status and comes first, and it leaves out a
-    folder it can't read (the test below), the home folder included: with
-    every look failing, as this test first had it, a real Windows listed no
-    roots at all."""
+    """The folder's status can't be read when the mark is asked for, as on
+    a share that stopped answering after the scan: the folder is shown like
+    any other."""
     (tmp_path / "Documents").mkdir()
 
-    class Os:
-        def __getattr__(self, attribute: str) -> object:
-            return getattr(os, attribute)
+    def unreadable(_entry: os.DirEntry[str]) -> object:
+        raise PermissionError(13, "Permission denied")
 
-        def lstat(self, path: str | os.PathLike[str]) -> object:
-            raise PermissionError(13, "Permission denied")
-
-    monkeypatch.setattr(directory_browser, "os", Os())
-    monkeypatch.setattr(directory_browser, "_is_reparse_point", lambda _path: False)
+    _scans_report(monkeypatch, unreadable)
     monkeypatch.setattr(directory_browser, "_windows_drive_roots", lambda: [])
     browser = DirectoryBrowser(platform_name=platform_name, home=tmp_path)
     monkeypatch.setattr(browser, "_children_of", lambda _parent: [])
@@ -154,12 +187,13 @@ def test_a_hidden_mark_that_cannot_be_read_hides_nothing(
     assert _hidden_by_name(browser) == {"Documents": False}
 
 
-def test_on_windows_a_folder_whose_status_cannot_be_read_is_left_out_as_before(
+def test_on_windows_a_folder_whose_status_cannot_be_read_is_not_listed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Nothing new: the look that tells a junction from a folder takes a
-    status it can't read for a link, and a link is never listed. So such a
-    folder is not asked about a hidden mark at all."""
+    """The look that tells a junction from a folder takes a status it can't
+    read for a link, and a link is never listed. So such a folder is not
+    asked about a hidden mark at all, and where every look fails, the home
+    folder's included, a Windows computer lists no roots."""
     for name in ("Documents", "Locked"):
         (tmp_path / name).mkdir()
 
@@ -181,11 +215,45 @@ def test_on_windows_a_folder_whose_status_cannot_be_read_is_left_out_as_before(
     assert _hidden_by_name(browser) == {"Documents": False}
 
 
-def test_the_look_for_a_mark_says_no_for_a_folder_that_is_gone(tmp_path: Path) -> None:
-    gone = str(tmp_path / "gone")
+def test_a_folder_gone_since_the_scan_has_no_mark(tmp_path: Path) -> None:
+    (tmp_path / "gone").mkdir()
+    with os.scandir(tmp_path) as scan:
+        [entry] = list(scan)
+    (tmp_path / "gone").rmdir()
 
-    assert directory_browser._lstat_has(gone, "st_flags", stat.UF_HIDDEN) is False
-    assert directory_browser._lstat_has(gone, "st_file_attributes", WINDOWS_HIDDEN) is False
+    assert directory_browser._entry_has(entry, "st_flags", stat.UF_HIDDEN) is False
+    assert directory_browser._entry_has(entry, "st_file_attributes", WINDOWS_HIDDEN) is False
+
+
+def test_the_mark_is_the_scans_own_and_costs_no_look_at_each_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows the scan of a folder already holds each entry's
+    attributes. A listing of many folders reads the mark from there, once
+    for each, and asks nothing more of a slow share."""
+    for number in range(50):
+        (tmp_path / f"folder {number:02}").mkdir()
+    read: list[str] = []
+
+    def status(entry: os.DirEntry[str]) -> object:
+        read.append(entry.name)
+        hidden = WINDOWS_HIDDEN if entry.name.endswith("7") else 0
+        return SimpleNamespace(st_file_attributes=hidden | WINDOWS_DIRECTORY)
+
+    _scans_report(monkeypatch, status)
+    monkeypatch.setattr(directory_browser, "_windows_drive_roots", lambda: [])
+    browser = DirectoryBrowser(platform_name="windows", home=tmp_path)
+
+    marks = _hidden_by_name(browser)
+
+    assert sorted(name for name, hidden in marks.items() if hidden) == [
+        "folder 07",
+        "folder 17",
+        "folder 27",
+        "folder 37",
+        "folder 47",
+    ]
+    assert sorted(read) == sorted(marks) and len(marks) == 50
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="the hidden flag is macOS's")
@@ -249,7 +317,13 @@ def test_a_real_computer_names_its_own_home_folder_first_among_its_roots() -> No
     and every look at them. It is what the folder chooser opens in, and an
     app from before `home_ref` is taken to list it first. Only the roots are
     looked at: nothing inside the home folder is read."""
-    home = os.path.realpath(Path.home())
+    try:
+        account_home = Path.home()
+    except RuntimeError:
+        pytest.skip("this account has no home folder")
+    if not os.path.isdir(account_home) or not os.access(account_home, os.R_OK | os.X_OK):
+        pytest.skip("this account's home folder is not one it can open")
+    home = os.path.realpath(account_home)
     browser = DirectoryBrowser()
 
     roots = browser.list_directories(None, None)
@@ -381,7 +455,7 @@ async def test_the_computer_sends_both_with_a_listing(tmp_path: Path) -> None:
 
 
 def test_a_listing_without_either_still_reads_as_one() -> None:
-    """A listing as it was before either was sent: nothing hidden, no home
+    """A listing from an app that sends neither: nothing hidden, no home
     folder named."""
     payload = DirectoryListResponsePayload.model_validate(
         {
