@@ -129,7 +129,9 @@ async def test_chatgpts_client_is_stored_with_only_the_grant_types_served_here(
 
     await find_metadata_document_client(CHATGPT_CLIENT_ID, USER)
 
-    saved = save.await_args.kwargs if save.await_args else {}
+    save.assert_awaited_once()
+    assert save.await_args is not None
+    saved = save.await_args.kwargs
     assert saved["name"] == "ChatGPT"
     assert saved["redirect_uris"] == CHATGPT_DOCUMENT["redirect_uris"]
     assert saved["grant_types"] == ["authorization_code", "refresh_token"]

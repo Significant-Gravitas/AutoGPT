@@ -206,8 +206,7 @@ async def find_metadata_document_client(
         client_id=client_id,
         name=_name(document, client_id),
         redirect_uris=document.redirect_uris,
-        # One the token endpoint doesn't support, such as ChatGPT's
-        # jwt-bearer, is left out rather than refused.
+        # Only grant types the token endpoint supports are stored.
         grant_types=[g for g in SUPPORTED_GRANT_TYPES if g in document.grant_types],
         scopes=[APIKeyPermission(s) for s in mcp_scopes()],
     )
@@ -316,9 +315,9 @@ def _document_problem(
     """Why the document can't be used, or None."""
     if document.client_id != client_id:
         return "its client_id isn't the URL it was fetched from"
-    # A client without a secret can sign in here only with `none`. ChatGPT
-    # prefers private_key_jwt, which this server doesn't advertise, and lists
-    # none among the methods it can use, so it signs in as a public client.
+    # A client here has no secret, so it can sign in only with none: as its
+    # preferred method, or as one it lists when it prefers a method this
+    # server doesn't advertise.
     if "none" not in (
         document.token_endpoint_auth_method,
         *document.token_endpoint_auth_methods_supported,
