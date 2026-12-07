@@ -83,8 +83,8 @@ def _days(field: str, *, short: bool) -> str:
     if len(days) <= 2:
         names = (_DAY_NAMES[day][:3] if short else _DAY_NAMES[day] for day in days)
         return "every " + " and ".join(names)
-    short = [_DAY_NAMES[day][:3] for day in days]
-    return f"every {', '.join(short[:-1])} and {short[-1]}"
+    abbreviations = [_DAY_NAMES[day][:3] for day in days]
+    return f"every {', '.join(abbreviations[:-1])} and {abbreviations[-1]}"
 
 
 def _number(text: str) -> bool:
