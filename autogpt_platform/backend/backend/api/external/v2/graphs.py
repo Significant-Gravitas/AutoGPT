@@ -23,6 +23,7 @@ from backend.integrations.webhooks.graph_lifecycle_hooks import (
     on_graph_deactivate,
 )
 from backend.util.exceptions import NotFoundError
+from backend.util.models import MAX_GRAPH_VERSION
 
 from .integrations.helpers import get_credential_requirements
 from .models import (
@@ -85,6 +86,8 @@ async def get_graph(
     graph_id: str,
     version: Optional[int] = Query(
         default=None,
+        ge=1,
+        le=MAX_GRAPH_VERSION,
         description="Specific version to retrieve (default: active version)",
     ),
     auth: TenantContext = Security(
