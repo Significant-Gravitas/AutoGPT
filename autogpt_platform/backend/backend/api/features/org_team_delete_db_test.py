@@ -10,7 +10,9 @@ from typing import AsyncIterator
 import prisma.models
 import pytest
 import pytest_asyncio
+from prisma.enums import OwnerType
 
+from backend.api.features.library._add_to_library import library_scope_key
 from backend.api.features.orgs import db as orgs_db
 from backend.api.features.orgs import team_db
 from backend.data.execution import (
@@ -43,15 +45,17 @@ async def test_a_deleted_private_teams_agents_and_runs_stay_in_it(
         organization_id=org.id,
         team_id=team.id,
     )
-    # A run is only created for a workflow in its author's library.
+    # A run is only created for a workflow in a library. New work in a team
+    # belongs to the team, so the entry is the team's, not its author's.
     await prisma.models.LibraryAgent.prisma().create(
         data={
-            "userId": author,
+            "ownerType": OwnerType.TEAM,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
             "isCreatedByUser": True,
             "organizationId": org.id,
             "teamId": team.id,
+            "scopeKey": library_scope_key(org.id, team.id),
         }
     )
     run = await create_graph_execution(
@@ -95,9 +99,17 @@ async def people(server: SpinTestServer) -> AsyncIterator[tuple[str, str, str]]:
         memberships = await prisma.models.OrgMember.prisma().find_many(
             where={"userId": {"in": users}}
         )
+        orgs = [m.orgId for m in memberships]
         await prisma.models.User.prisma().delete_many(where={"id": {"in": users}})
+        # A team's workflows and entries have no person to go with.
+        await prisma.models.LibraryAgent.prisma().delete_many(
+            where={"organizationId": {"in": orgs}}
+        )
+        await prisma.models.AgentGraph.prisma().delete_many(
+            where={"organizationId": {"in": orgs}}
+        )
         await prisma.models.Organization.prisma().delete_many(
-            where={"id": {"in": [m.orgId for m in memberships]}}
+            where={"id": {"in": orgs}}
         )
 
 

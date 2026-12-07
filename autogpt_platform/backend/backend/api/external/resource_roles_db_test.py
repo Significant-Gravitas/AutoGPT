@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 import pytest_asyncio
-from prisma.enums import APIKeyPermission
+from prisma.enums import APIKeyPermission, OwnerType
 from pydantic import BaseModel
 
 from backend.api.external import rate_limit
@@ -25,6 +25,7 @@ from backend.api.external.v2.mcp_server import (
     ExternalAPITokenVerifier,
     TenantedAccessToken,
 )
+from backend.api.features.library._add_to_library import library_scope_key
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data.auth import api_key
@@ -66,8 +67,24 @@ async def world() -> AsyncIterator[World]:
     finally:
         try:
             if prisma.is_connected():
-                await prisma.libraryagent.delete_many(where={"userId": {"in": users}})
-                await prisma.agentgraph.delete_many(where={"userId": {"in": users}})
+                # A team's or the org's workflows and entries have no person,
+                # so they go by their organization.
+                await prisma.libraryagent.delete_many(
+                    where={
+                        "OR": [
+                            {"userId": {"in": users}},
+                            {"organizationId": {"in": orgs}},
+                        ]
+                    }
+                )
+                await prisma.agentgraph.delete_many(
+                    where={
+                        "OR": [
+                            {"userId": {"in": users}},
+                            {"organizationId": {"in": orgs}},
+                        ]
+                    }
+                )
                 await prisma.user.delete_many(where={"id": {"in": users}})
                 await prisma.organization.delete_many(where={"id": {"in": orgs}})
         finally:
@@ -113,15 +130,17 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
         organization_id=org.id,
         team_id=team.id,
     )
-    # A run is only created for a workflow in its owner's library.
+    # A run is only created for a workflow in a library. New work in a team
+    # belongs to the team, so the entry is the team's, not its author's.
     await prisma.libraryagent.create(
         data={
-            "userId": owner,
+            "ownerType": OwnerType.TEAM,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
             "isCreatedByUser": True,
             "organizationId": org.id,
             "teamId": team.id,
+            "scopeKey": library_scope_key(org.id, team.id),
         }
     )
     return World(
@@ -358,7 +377,10 @@ async def test_an_mcp_token_carries_the_role_its_tools_are_held_to(world: World)
 
 
 async def _workflows(user_id: str, organization_id: str, team_id: str | None = None):
-    where = {"userId": user_id, "organizationId": organization_id}
+    """The workflows *user_id* made there. New work in a team organization
+    belongs to its team or to the org, so it has no `userId`; its maker is
+    `createdByUserId`."""
+    where = {"createdByUserId": user_id, "organizationId": organization_id}
     if team_id:
         where["teamId"] = team_id
     return await prisma.agentgraph.count(where=where)

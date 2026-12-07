@@ -195,6 +195,7 @@ def _graph(row: dict[str, Any]) -> dict[str, Any]:
         "name": "Shared agent",
         "description": None,
         "userId": row["userId"],
+        "ownerType": "USER",
         "createdAt": row["createdAt"],
         "isActive": True,
         "visibility": "PRIVATE",

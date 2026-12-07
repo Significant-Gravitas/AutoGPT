@@ -52,7 +52,7 @@ def _patch_library_write_barriers(mocker, library_db) -> None:
 @pytest.fixture(autouse=True)
 def caller_owns_every_graph_id(mocker):
     mocker.patch(
-        "backend.data.graph.graph_owner_id", new=AsyncMock(return_value="user-1")
+        "backend.data.graph.is_others_graph", new=AsyncMock(return_value=False)
     )
 
 
