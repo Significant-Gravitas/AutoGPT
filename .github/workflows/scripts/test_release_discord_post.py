@@ -44,6 +44,12 @@ HIGHLIGHTS_BODY = (
 MESSAGE = "123456789012345678"
 PING = {"ANNOUNCE_ENVIRONMENT": "discord-announcements", "DISCORD_PING_ROLE_ID": ALERT_ROLE}
 PRODUCTION_RECORDS = "discord-announcements-record"
+NOTICE_ID = "923456789012345678"
+NOTICE_TOKEN = "N0t1c3" + "y" * 62
+NOTICE_WEBHOOK = f"https://discord.com/api/webhooks/{NOTICE_ID}/{NOTICE_TOKEN}"
+NOTIFY = {"DISCORD_NOTICE_WEBHOOK_URL": NOTICE_WEBHOOK}
+RUN_LINK = "<https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42>"
+NOTES_LINK = "Notes: <https://github.com/Significant-Gravitas/AutoGPT/releases/tag/autogpt-platform-beta-v0.12.1>"
 
 
 def fixture(version: str) -> str:
@@ -83,6 +89,14 @@ class FakeWorld:
         self.retry_after = 0.5
         self.status_write_failures = 0
         self.force_mentions: dict | None = None
+        # The team notice webhook.
+        self.notices: list[dict] = []
+        self.notice_mode = "ok"  # ok, refuse, timeout, 500
+        self.post_channel = "323456789012345678"
+        self.notice_channel = "423456789012345678"
+        self.unreadable_webhooks: set[str] = set()  # "post", "notice"
+        self.ledger_write_failures = 0
+        self.ledger_unreadable = False
 
     # -- setup helpers --
 
@@ -101,11 +115,12 @@ class FakeWorld:
         return release
 
     def add_record(self, tag: str, release_id: int, *descriptions: str, creator: str = rdp.BOT_LOGIN,
-                   environment: str = "discord-announcements-test-record", created_at: str = "2026-12-06T11:00:01Z") -> int:
+                   environment: str = "discord-announcements-test-record", created_at: str = "2026-12-06T11:00:01Z",
+                   task: str = rdp.TASK) -> int:
         deployment_id = self.next_id
         self.next_id += 1
         self.deployments.append({
-            "id": deployment_id, "ref": tag, "task": rdp.TASK, "environment": environment,
+            "id": deployment_id, "ref": tag, "task": task, "environment": environment,
             "payload": {"release_id": release_id}, "creator": {"login": creator}, "created_at": created_at,
         })
         # Newest first, as GitHub returns them.
@@ -155,6 +170,8 @@ class FakeWorld:
                 return self._json(404, {"message": "Not Found"})
             return self._json(200, release)
         if method == "GET" and parsed.path == "deployments":
+            if self.ledger_unreadable and query["task"] == rdp.NOTICE_TASK:
+                return self._json(500, {"message": "Server Error"})
             found = [d for d in self.deployments
                      if d["ref"] == query["ref"] and d["task"] == query["task"] and d["environment"] == query["environment"]]
             return self._json(200, list(reversed(found)))
@@ -178,6 +195,9 @@ class FakeWorld:
             if self.status_write_failures and payload["description"].startswith("v1 posted"):
                 self.status_write_failures -= 1
                 return self._json(502, {"message": "Bad Gateway"})
+            if self.ledger_write_failures and payload["description"].startswith("v1 noticed"):
+                self.ledger_write_failures -= 1
+                return self._json(502, {"message": "Bad Gateway"})
             self.statuses[int(match[1])].insert(0, {
                 "description": payload["description"], "state": payload["state"],
                 "environment_url": payload.get("environment_url"), "creator": {"login": rdp.BOT_LOGIN},
@@ -186,6 +206,9 @@ class FakeWorld:
         raise AssertionError(f"unexpected GitHub call {method} {path}")
 
     def _discord(self, method, path, payload):
+        notice_base = f"/webhooks/{NOTICE_ID}/{NOTICE_TOKEN}"
+        if path.startswith(notice_base):
+            return self._notice(method, path[len(notice_base):], payload)
         base = f"/webhooks/123456789012345678/{TOKEN}"
         assert path.startswith(base), "the script must build Discord URLs from the webhook"
         rest = path[len(base):]
@@ -194,7 +217,9 @@ class FakeWorld:
             self.rate_limits -= 1
             return self._json(429, {"retry_after": self.retry_after, "global": False})
         if method == "GET" and rest == "":
-            return self._json(200, {"guild_id": "223456789012345678", "channel_id": "323456789012345678"})
+            if "post" in self.unreadable_webhooks:
+                return self._json(404, {"message": "Unknown Webhook"})
+            return self._json(200, {"guild_id": "223456789012345678", "channel_id": self.post_channel})
         if method == "POST" and rest == "?wait=true":
             if self.create_mode == "refuse":
                 return self._json(400, {"message": "Invalid Form Body"})
@@ -215,6 +240,31 @@ class FakeWorld:
             del self.messages[match[1]]
             return rdp.Response(204, b"")
         raise AssertionError(f"unexpected Discord call {method} {rest}")
+
+    def _notice(self, method, rest, payload):
+        self.calls.append((method, "notice:" + rest))
+        if method == "GET" and rest == "":
+            if "notice" in self.unreadable_webhooks:
+                return self._json(404, {"message": "Unknown Webhook"})
+            return self._json(200, {"guild_id": "523456789012345678", "channel_id": self.notice_channel})
+        if method == "POST" and rest == "?wait=true":
+            if self.notice_mode == "refuse":
+                return self._json(400, {"message": "Invalid Form Body"})
+            if self.notice_mode == "timeout":
+                raise rdp.TransportError()
+            if self.notice_mode == "500":
+                return self._json(500, {"message": "oops"})
+            self.notices.append(payload)
+            return self._json(200, {"id": "999999999999999999", "content": payload["content"]})
+        raise AssertionError(f"unexpected team notice call {method} {rest}")
+
+    def ledger(self) -> list[str]:
+        """The ledger's statuses, oldest first, for every ledger deployment."""
+        return [
+            status["description"]
+            for deployment in self.deployments if deployment["task"] == rdp.NOTICE_TASK
+            for status in reversed(self.statuses[deployment["id"]])
+        ]
 
     def _message(self, message_id, payload):
         allowed = payload.get("allowed_mentions", {})
@@ -1085,6 +1135,278 @@ class CheckMode(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 10)
 
 
+def deadline(published_at: str) -> int:
+    when = datetime.datetime.fromisoformat(published_at.replace("Z", "+00:00"))
+    return int((when + rdp.FRESH_WINDOW).timestamp())
+
+
+class TeamNotices(unittest.TestCase):
+    """The line in a team channel when a release needs a person."""
+
+    NAME = "AutoGPT Platform v0.12.1"
+    WAITING = (
+        "**AutoGPT Platform v0.12.1 is not announced in Discord yet.** Its release notes have no Highlights "
+        "section. Add a `## Highlights` section before <t:{due}:f> and it is announced automatically. "
+        "Nothing worth highlighting? Then nothing needs doing. " + NOTES_LINK
+    )
+
+    def setUp(self):
+        self.world = FakeWorld()
+        self.runner = Runner(self.world)
+
+    def run_job(self, **overrides) -> int:
+        return self.runner.run(**{**NOTIFY, **overrides})
+
+    def texts(self, world: FakeWorld | None = None) -> list[str]:
+        return [notice["content"] for notice in (world or self.world).notices]
+
+    def assert_plain(self, payload: dict) -> None:
+        self.assertEqual(payload["allowed_mentions"], {"parse": []})
+        for key in ("username", "avatar_url", "embeds"):
+            self.assertNotIn(key, payload)
+        self.assertEqual(set(re.findall(r"(.)https://", payload["content"])), {"<"}, "every link inside < >")
+
+    def ledger_reads(self, world: FakeWorld | None = None) -> int:
+        return sum(1 for call in (world or self.world).calls if call == ("GET", "github:deployments"))
+
+    # Test 26: each outcome and its text.
+
+    def test_waiting(self):
+        self.world.add_release(body=fixture("v0.12.2"))
+        self.assertEqual(self.run_job(), 0)
+        self.assertEqual(self.texts(), [self.WAITING.format(due=deadline("2026-12-06T11:00:00Z"))])
+        self.assert_plain(self.world.notices[0])
+        self.assertEqual(self.world.ledger(), ["v1 noticed waiting"])
+
+    def test_unusable(self):
+        self.world.add_release(body=body_with_highlights("odd ](x) text"))
+        self.assertEqual(self.run_job(), 0)
+        due = deadline("2026-12-06T11:00:00Z")
+        self.assertEqual(self.texts(), [
+            f"**{self.NAME} is not announced in Discord yet.** Its Highlights section has nothing that can be "
+            f"posted. Fix it before <t:{due}:f> and it is announced automatically. What was left out: "
+            f"{RUN_LINK} {NOTES_LINK}"
+        ])
+
+    def test_late(self):
+        self.world.add_release(published_at=hours_ago(25))
+        self.assertEqual(self.run_job(ANNOUNCE_EVENT="edited"), 0)
+        self.assertEqual(self.texts(), [
+            f"**{self.NAME} has highlights but is not announced.** It was published over 24 hours ago, so it "
+            "takes a manual run, with no ping: <https://github.com/Significant-Gravitas/AutoGPT/actions/"
+            "workflows/platform-release-announce.yml> (tag, target test, action sync)."
+        ])
+        self.assert_plain(self.world.notices[0])
+
+    def test_lost(self):
+        release = self.world.add_release()
+        self.assertEqual(self.run_job(), 0)
+        self.assertEqual(self.world.notices, [])
+        release["body"] = fixture("v0.12.2")
+        self.assertEqual(self.run_job(ANNOUNCE_EVENT="edited"), 0)
+        self.assertEqual(self.texts(), [
+            f"**The #announcements post for {self.NAME} now shows only its headline.** Its notes no longer "
+            f"have a Highlights section. Put it back and the post is updated. {NOTES_LINK}"
+        ])
+
+    def test_failed(self):
+        self.world.add_release()
+        self.world.create_mode = "refuse"
+        self.assertEqual(self.run_job(), 1)
+        self.assertEqual(self.texts(), [f"**The Discord post for {self.NAME} needs a person.** Discord refused the post. {RUN_LINK}"])
+        self.assert_plain(self.world.notices[0])
+
+    def test_clean_and_quiet_runs_send_nothing(self):
+        self.world.add_release()
+        self.assertEqual(self.run_job(), 0)  # posted
+        self.assertEqual(self.run_job(ANNOUNCE_EVENT="released"), 0)  # unchanged
+        quiet = FakeWorld()
+        quiet.add_release(body=fixture("v0.12.2"), published_at=hours_ago(25))
+        self.assertEqual(Runner(quiet).run(ANNOUNCE_EVENT="edited", **NOTIFY), 0)
+        for world in (self.world, quiet):
+            self.assertEqual(world.notices, [])
+            self.assertEqual(world.ledger(), [])
+
+    # Test 27.
+
+    def test_nothing_from_the_release_reaches_a_notice(self):
+        self.world.add_release(
+            body="## Notes\n\n@everyone <@123456789012345678> https://evil.example [x](https://evil.example)\n",
+            name="@here <@&1> https://evil.example", author={"login": "evil<@123>"},
+        )
+        self.assertEqual(self.run_job(), 0)
+        self.assertEqual(self.texts(), [self.WAITING.format(due=deadline("2026-12-06T11:00:00Z"))])
+
+    # Test 28.
+
+    def test_a_waiting_release_is_noticed_once(self):
+        self.world.add_release(body=fixture("v0.12.2"))
+        for event in ("published", "released", "edited", "edited"):
+            self.assertEqual(self.run_job(ANNOUNCE_EVENT=event), 0, event)
+        self.assertEqual(len(self.world.notices), 1)
+
+    def test_lost_restored_lost_is_noticed_twice(self):
+        release = self.world.add_release()
+        self.run_job()
+        for body in (fixture("v0.12.2"), HIGHLIGHTS_BODY, fixture("v0.12.2")):
+            release["body"] = body
+            self.assertEqual(self.run_job(ANNOUNCE_EVENT="edited"), 0)
+        self.assertEqual([text.split("**")[1] for text in self.texts()],
+                         [f"The #announcements post for {self.NAME} now shows only its headline."] * 2)
+        self.assertEqual(self.world.ledger(), ["v1 noticed lost", "v1 clear", "v1 noticed lost"])
+
+    def test_different_failures_are_noticed_and_repeats_are_not(self):
+        self.world.add_release()
+        self.world.create_mode = "refuse"
+        self.assertEqual(self.run_job(), 1)
+        self.world.create_mode = "500"
+        self.assertEqual(self.run_job(ANNOUNCE_EVENT="edited"), 1)  # post state unknown
+        self.assertEqual(self.run_job(ANNOUNCE_EVENT="edited"), 1)  # the same again
+        self.assertEqual(len(self.world.notices), 2)
+        self.assertIn("Discord refused the post.", self.texts()[0])
+        self.assertIn("Post state unknown", self.texts()[1])
+
+    # Tests 29 and 30.
+
+    def test_a_clean_run_clears_once(self):
+        release = self.world.add_release(body=fixture("v0.12.2"))
+        self.run_job()
+        release["body"] = HIGHLIGHTS_BODY
+        self.assertEqual(self.run_job(ANNOUNCE_EVENT="edited"), 0)  # posts
+        self.assertEqual(self.run_job(ANNOUNCE_EVENT="edited"), 0)  # unchanged
+        self.assertEqual(self.world.ledger(), ["v1 noticed waiting", "v1 clear"])
+        self.assertEqual(len(self.world.notices), 1)
+
+    def test_a_quiet_run_neither_sends_nor_clears(self):
+        release = self.world.add_release(body=fixture("v0.12.2"))
+        self.run_job()
+        release["published_at"] = hours_ago(25)
+        self.assertEqual(self.run_job(ANNOUNCE_EVENT="edited"), 0)
+        self.assertEqual(self.world.ledger(), ["v1 noticed waiting"])
+        self.assertEqual(len(self.world.notices), 1)
+
+    def test_manual_runs_never_send_and_a_clean_one_clears(self):
+        release = self.world.add_release(body=fixture("v0.12.2"))
+        self.run_job()
+        self.assertEqual(self.run_job(ANNOUNCE_EVENT="manual"), 1)  # no highlights
+        self.assertEqual(len(self.world.notices), 1)
+        release["body"] = HIGHLIGHTS_BODY
+        self.assertEqual(self.run_job(ANNOUNCE_EVENT="manual"), 0)
+        self.assertEqual(len(self.world.notices), 1)
+        self.assertEqual(self.world.ledger(), ["v1 noticed waiting", "v1 clear"])
+
+    # Test 31.
+
+    def test_off_switches(self):
+        self.world.add_release(body=fixture("v0.12.2"))
+        self.assertEqual(self.runner.run(), 0)  # no notice secret
+        self.assertIn("Team notices are off", self.runner.summary)
+        self.assertEqual(self.ledger_reads(), 1)  # the post records only
+        self.assertFalse([call for call in self.world.calls if call[1].startswith("notice:")])
+        self.assertEqual(self.run_job(DISCORD_WEBHOOK_URL=""), 0)  # no post secret
+        self.assertEqual(self.world.notices, [])
+        calls = len(self.world.calls)
+        self.assertEqual(self.runner.check(**NOTIFY, DISCORD_WEBHOOK_URL=WEBHOOK), 1)
+        self.assertFalse([call for call in self.world.calls[calls:] if not call[1].startswith("github:")])
+
+    # Test 32.
+
+    def test_the_guard(self):
+        for setup in (
+            lambda world: {"DISCORD_NOTICE_WEBHOOK_URL": WEBHOOK},
+            lambda world: setattr(world, "notice_channel", world.post_channel),
+            lambda world: world.unreadable_webhooks.add("post"),
+            lambda world: world.unreadable_webhooks.add("notice"),
+        ):
+            world = FakeWorld()
+            world.add_release(body=fixture("v0.12.2"))
+            runner = Runner(world)
+            overrides = setup(world) or {}
+            self.assertEqual(runner.run(**{**NOTIFY, **overrides}), 1)
+            self.assertEqual(world.notices, [])
+            self.assertFalse([call for call in world.calls if call[0] == "POST" and "wait" in call[1]])
+            self.assertIn("The team notice could not be sent.", runner.out.getvalue())
+            self.assertEqual(world.ledger(), [])
+
+    # Test 33.
+
+    def test_a_notice_that_fails_leaves_the_post_alone(self):
+        for mode in ("refuse", "timeout", "500"):
+            world = FakeWorld()
+            release = world.add_release()
+            runner = Runner(world)
+            runner.run(**NOTIFY)
+            [record] = world.deployments
+            release["body"] = fixture("v0.12.2")
+            world.notice_mode = mode
+            self.assertEqual(runner.run(ANNOUNCE_EVENT="edited", **NOTIFY), 1, mode)
+            [message] = world.messages.values()
+            self.assertEqual(message["embeds"], [], mode)  # the edit still happened
+            self.assertTrue(world.newest_state(record["id"]).startswith("v1 posted"), mode)
+            self.assertEqual(world.ledger(), [], mode)
+
+    def test_a_notice_whose_ledger_write_fails_is_sent_again(self):
+        self.world.add_release(body=fixture("v0.12.2"))
+        self.world.ledger_write_failures = 3
+        self.assertEqual(self.run_job(), 1)
+        self.assertEqual(self.run_job(ANNOUNCE_EVENT="released"), 0)
+        self.assertEqual(len(self.world.notices), 2)
+
+    def test_an_unreadable_ledger_still_sends(self):
+        self.world.add_release(body=fixture("v0.12.2"))
+        self.world.ledger_unreadable = True
+        self.assertEqual(self.run_job(), 1)
+        self.assertEqual(len(self.world.notices), 1)
+        self.assertIn("its ledger could not be read", self.runner.out.getvalue())
+
+    # Test 34.
+
+    def test_ledger_and_post_records_stay_apart(self):
+        release = self.world.add_release()
+        github = rdp.GitHub("ghs_test", self.world.transport, lambda _: None)
+        post_record = self.world.add_record(TAG, release["id"], posted())
+        ledger = self.world.add_record(TAG, release["id"], "v1 noticed waiting", task=rdp.NOTICE_TASK)
+        environment = "discord-announcements-test-record"
+        self.assertEqual([r.deployment_id for r in rdp.read_records(github, TAG, environment, release["id"])], [post_record])
+        self.assertEqual(rdp.read_ledger(github, TAG, environment, release["id"]), (ledger, "v1 noticed waiting"))
+
+    def test_a_ledger_doesnt_change_the_ping(self):
+        world = FakeWorld()
+        release = world.add_release()
+        world.add_record(TAG, release["id"], "v1 noticed lost", task=rdp.NOTICE_TASK, environment=PRODUCTION_RECORDS)
+        Runner(world).run(**PING)
+        [message] = world.messages.values()
+        self.assertTrue(message["content"].endswith(f"<@&{ALERT_ROLE}>"))
+
+    # Test 35.
+
+    def test_the_notice_secret_is_kept_like_the_other(self):
+        self.world.add_release(body=fixture("v0.12.2"))
+        self.world.notice_mode = "timeout"
+        self.run_job()
+        output = self.runner.out.getvalue()
+        self.assertIn(f"::add-mask::{NOTICE_TOKEN}", output)
+        self.assertNotIn("discord.com", output)
+        for line in output.splitlines():
+            if NOTICE_TOKEN in line:
+                self.assertTrue(line.startswith("::add-mask::"))
+        self.assertFalse(hasattr(rdp.NoticeWebhook, "edit"))
+        self.assertFalse(hasattr(rdp.NoticeWebhook, "delete"))
+        self.assertFalse(hasattr(rdp.NoticeWebhook, "create"))
+
+    # Test 36.
+
+    def test_a_failure_for_a_deleted_release_is_noticed_without_a_ledger(self):
+        release = self.world.add_release()
+        self.world.add_record(TAG, release["id"], "v1 pending")
+        del self.world.releases[TAG]
+        self.assertEqual(self.run_job(ANNOUNCE_EVENT="deleted"), 1)
+        self.assertEqual(len(self.world.notices), 1)
+        self.assertIn("Post state unknown", self.texts()[0])
+        self.assertEqual(self.ledger_reads(), 1)  # the post records only
+        self.assertEqual(self.world.ledger(), [])
+
+
 class Records(unittest.TestCase):
     def setUp(self):
         self.world = FakeWorld()
@@ -1327,6 +1649,7 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("env", checkout)
         self.assertEqual(script["env"]["ANNOUNCE_ENVIRONMENT"], expression)
         self.assertEqual(script["env"]["DISCORD_WEBHOOK_URL"], "${{ secrets.DISCORD_WEBHOOK_URL }}")
+        self.assertEqual(script["env"]["DISCORD_NOTICE_WEBHOOK_URL"], "${{ secrets.DISCORD_NOTICE_WEBHOOK_URL }}")
         self.assertTrue(script["run"].startswith("python3 -I "))
         self.assertNotIn("env", post)
 

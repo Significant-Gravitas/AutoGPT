@@ -128,6 +128,7 @@ jobs:
       - name: Sync the post with the release
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_NOTICE_WEBHOOK_URL: ${{ secrets.DISCORD_NOTICE_WEBHOOK_URL }}
           DISCORD_PING_ROLE_ID: ${{ vars.DISCORD_PING_ROLE_ID }}
           GH_TOKEN: ${{ github.token }}
           ANNOUNCE_TAG: ${{ inputs.tag }}

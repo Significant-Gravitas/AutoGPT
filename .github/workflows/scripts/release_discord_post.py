@@ -49,7 +49,11 @@ ALLOWED_PING_ROLE_IDS = {
 ENVIRONMENTS = tuple(ALLOWED_PING_ROLE_IDS)
 RECORD_SUFFIX = "-record"
 TASK = "discord-release-post"
+# The ledger of team notices: its own task, so the post records and the
+# ledger are never read as each other.
+NOTICE_TASK = "discord-release-notice"
 BOT_LOGIN = "github-actions[bot]"
+WORKFLOW_URL = f"https://github.com/{REPOSITORY}/actions/workflows/platform-release-announce.yml"
 
 MODES = ("", "check")
 ACTIONS = ("sync", "remove")
@@ -83,6 +87,9 @@ WEBHOOK_RE = re.compile(
 STATUS_RE = re.compile(
     r"v1 (?:(posted) ([0-9]{17,20}) sha256:([0-9a-f]{64})|(removed)|(unposted)|(pending))"
 )
+# What a run can leave for the team notice, and the ledger's status forms.
+NOTICE_KINDS = ("waiting", "unusable", "late", "lost")
+LEDGER_RE = re.compile(r"v1 (?:noticed (?:waiting|unusable|late|lost|failed [0-9a-f]{8})|clear)")
 
 USER_AGENT = f"DiscordBot (https://github.com/{REPOSITORY}, 1)"
 ZWSP = "​"
@@ -639,9 +646,9 @@ class GitHub:
             raise AnnounceError("Could not read the release from GitHub.")
         return data
 
-    def deployments(self, tag: str, environment: str) -> list[dict]:
+    def deployments(self, tag: str, environment: str, task: str = TASK) -> list[dict]:
         query = urllib.parse.urlencode(
-            {"ref": tag, "task": TASK, "environment": environment, "per_page": 100}
+            {"ref": tag, "task": task, "environment": environment, "per_page": 100}
         )
         response = self._call("GET", f"/repos/{REPOSITORY}/deployments?{query}")
         data = response.json()
@@ -659,21 +666,22 @@ class GitHub:
             raise AnnounceError("Could not read a post record's statuses from GitHub.")
         return [item for item in data if isinstance(item, dict)]
 
-    def create_deployment(self, tag: str, environment: str, release_id: int) -> int:
+    def create_deployment(self, tag: str, environment: str, release_id: int, task: str = TASK,
+                          description: str = "Discord post for this release") -> int:
         # Not retried: a retry after a lost answer could leave a second record.
         response = self._call(
             "POST",
             f"/repos/{REPOSITORY}/deployments",
             {
                 "ref": tag,
-                "task": TASK,
+                "task": task,
                 "environment": environment,
                 "payload": {"release_id": release_id},
                 "auto_merge": False,
                 "required_contexts": [],
                 "transient_environment": False,
                 "production_environment": False,
-                "description": "Discord post for this release",
+                "description": description,
             },
             retry=False,
         )
@@ -695,11 +703,15 @@ class GitHub:
             raise AnnounceError("Could not write the post record's status on GitHub.")
 
 
-class Discord:
+class _Webhook:
+    """A channel webhook: the URL's checks, its masking and its HTTP calls."""
+
+    secret_name = "DISCORD_WEBHOOK_URL"
+
     def __init__(self, webhook_url: str, transport: Transport, sleep: Callable[[float], None]):
         match = WEBHOOK_RE.fullmatch(webhook_url)
         if not match:
-            raise AnnounceError("DISCORD_WEBHOOK_URL is not a Discord webhook URL.")
+            raise AnnounceError(f"{self.secret_name} is not a Discord webhook URL.")
         self.webhook_id, self.token = match.group(1), match.group(2)
         self.base = f"{DISCORD_API}/webhooks/{self.webhook_id}/{self.token}"
         self.transport = transport
@@ -735,6 +747,36 @@ class Discord:
             self.sleep(float(retry_after))
             waited += float(retry_after)
         raise DiscordRefused("Discord kept rate-limiting the request.")
+
+    def channel_id(self) -> str | None:
+        """The channel the webhook posts to, read from the webhook. Never fails."""
+        try:
+            response = self._call("GET", "")
+        except AnnounceError:
+            return None
+        data = response.json()
+        if response.status != 200 or not isinstance(data, dict):
+            return None
+        channel = str(data.get("channel_id") or "")
+        return channel if ID_RE.fullmatch(channel) else None
+
+
+class NoticeWebhook(_Webhook):
+    """The team channel's webhook. It only sends; it never edits or deletes."""
+
+    secret_name = "DISCORD_NOTICE_WEBHOOK_URL"
+
+    def send(self, text: str) -> None:
+        response = self._call("POST", "?wait=true", {"content": text, "allowed_mentions": {"parse": []}})
+        if response.status == 200:
+            return
+        if 400 <= response.status < 500:
+            raise DiscordRefused("Discord refused the team notice.")
+        raise DiscordUnclear("Discord's answer to the team notice was not understood.")
+
+
+class Discord(_Webhook):
+    """The #announcements webhook."""
 
     def channel_link_base(self) -> str | None:
         """For the record's "View deployment" link only. Never fails: it runs
@@ -872,6 +914,11 @@ class Context:
     out: object
     summary: list[str]
     now: datetime.datetime
+    # For the team notice: what the post work ended as ("clean", one of
+    # NOTICE_KINDS, or "quiet"), its fixed failure message, and the release.
+    outcome: str = "clean"
+    failure: str | None = None
+    release: dict | None = None
 
     def say(self, text: str) -> None:
         """Fixed text and validated values only: never anything from the notes."""
@@ -1009,6 +1056,7 @@ def edit(ctx: Context, release: dict, rendered: Rendered, record: Record) -> Non
         ctx.log_url,
     )
     if rendered.embed is None:
+        ctx.outcome = "lost"
         ctx.say(f"Edited message {record.message_id} down to its headline: the notes have no usable highlights.")
     else:
         ctx.say(f"Edited message {record.message_id} to match the release notes.")
@@ -1046,6 +1094,7 @@ def sync(ctx: Context) -> None:
         return
 
     release = ctx.github.release(ctx.tag)
+    ctx.release = release
     live = release is not None and not release.get("draft") and not release.get("prerelease")
     if not live:
         release_id = release.get("id") if release and isinstance(release.get("id"), int) else None
@@ -1089,15 +1138,21 @@ def sync(ctx: Context) -> None:
     if record is not None and record.state == "removed" and ctx.event not in REPOST_EVENTS:
         ctx.say("The post was removed, and this event does not post it again.")
         return
+    never_announced = record is None or (record.state == "unposted" and not record.reached)
     if not has_highlights:
-        ctx.say(
-            "Waiting for a Highlights section in the notes: nothing was posted."
-            if fresh
-            else "Not posted: the notes have no Highlights section, and the release was published over 24 hours ago."
-        )
+        if fresh:
+            ctx.say("Waiting for a Highlights section in the notes: nothing was posted.")
+            if never_announced:
+                ctx.outcome = "unusable" if rendered.found else "waiting"
+        else:
+            ctx.say("Not posted: the notes have no Highlights section, and the release was published over 24 hours ago.")
+            if never_announced:
+                ctx.outcome = "quiet"  # the team was told while it was fresh
         return
     if not fresh:
         ctx.say("Not posted: the release was published over 24 hours ago, so it takes a manual sync.")
+        if never_announced:
+            ctx.outcome = "late"
         return
     post(ctx, release, rendered, record)
 
@@ -1131,6 +1186,158 @@ def check_release(github: GitHub, tag: str, record_environment: str, now: dateti
     if record is not None and record.half_written:
         raise AnnounceError(UNKNOWN_STATE)
     raise AnnounceError(LATE)
+
+
+# --- Team notices ------------------------------------------------------------
+
+
+def deadline_of(release: dict | None) -> int | None:
+    """When the 24 hours for an automatic post end, as a Unix time."""
+    published = str((release or {}).get("published_at") or "")
+    try:
+        when = datetime.datetime.fromisoformat(published.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return int((when + FRESH_WINDOW).timestamp())
+
+
+def notice_text(ctx: Context, kind: str) -> str:
+    """One team notice: fixed text, the validated tag, links the script
+    builds and one number. Nothing from the release notes, its title or its
+    author."""
+    name = f"AutoGPT Platform {version_text(parse_tag(ctx.tag))}"
+    notes = f"Notes: <{RELEASE_URL}{ctx.tag}>"
+    run_link = f"<{ctx.log_url}>" if ctx.log_url else ""
+    deadline = deadline_of(ctx.release)
+    before = f"before <t:{deadline}:f>" if deadline else "within 24 hours of publishing"
+    if kind == "waiting":
+        return (
+            f"**{name} is not announced in Discord yet.** Its release notes have no Highlights section. "
+            f"Add a `## Highlights` section {before} and it is announced automatically. "
+            f"Nothing worth highlighting? Then nothing needs doing. {notes}"
+        )
+    if kind == "unusable":
+        left_out = f" What was left out: {run_link}" if run_link else ""
+        return (
+            f"**{name} is not announced in Discord yet.** Its Highlights section has nothing that can be "
+            f"posted. Fix it {before} and it is announced automatically.{left_out} {notes}"
+        )
+    if kind == "late":
+        target = "production" if ctx.environment == "discord-announcements" else "test"
+        return (
+            f"**{name} has highlights but is not announced.** It was published over 24 hours ago, so it "
+            f"takes a manual run, with no ping: <{WORKFLOW_URL}> (tag, target {target}, action sync)."
+        )
+    if kind == "lost":
+        return (
+            f"**The #announcements post for {name} now shows only its headline.** Its notes no longer have "
+            f"a Highlights section. Put it back and the post is updated. {notes}"
+        )
+    return f"**The Discord post for {name} needs a person.** {ctx.failure} {run_link}".rstrip()
+
+
+def read_ledger(github: GitHub, tag: str, environment: str, release_id: int) -> tuple[int | None, str | None]:
+    """This release's notice ledger: its deployment id, and its newest state
+    such as "v1 noticed waiting" or "v1 clear". Read like a post record."""
+    counting = [
+        deployment
+        for deployment in github.deployments(tag, environment, NOTICE_TASK)
+        if (deployment.get("creator") or {}).get("login") == BOT_LOGIN
+        and deployment.get("ref") == tag
+        and deployment.get("task") == NOTICE_TASK
+        and isinstance(deployment.get("id"), int)
+        and _release_id(deployment) == release_id
+    ]
+    if not counting:
+        return None, None
+    counting.sort(key=lambda deployment: (str(deployment.get("created_at", "")), deployment["id"]))
+    ledger_id = counting[0]["id"]
+    for status in github.statuses(ledger_id):  # newest first
+        if (status.get("creator") or {}).get("login") != BOT_LOGIN:
+            continue
+        description = str(status.get("description") or "")
+        if LEDGER_RE.fullmatch(description):
+            return ledger_id, description
+    return ledger_id, None
+
+
+def _clear_ledger(ctx: Context, release_id: int) -> None:
+    try:
+        ledger_id, newest = read_ledger(ctx.github, ctx.tag, ctx.record_environment, release_id)
+        if ledger_id is not None and newest and newest.startswith("v1 noticed"):
+            ctx.github.add_status(ledger_id, "inactive", "v1 clear", None, ctx.log_url)
+    except AnnounceError:
+        ctx.say("The team notice ledger could not be updated.")
+
+
+def notify(ctx: Context, notice_url: str, transport: Transport, sleep: Callable[[float], None]) -> int:
+    """Runs after the post work, which it can't change: sends at most one
+    team notice and keeps the ledger. Returns the exit code it adds."""
+    if ctx.failure is not None:
+        state = "failed " + hashlib.sha256(ctx.failure.encode()).hexdigest()[:8]
+        kind = "failed"
+    elif ctx.outcome in NOTICE_KINDS:
+        state = kind = ctx.outcome
+    elif ctx.outcome == "clean":
+        state = kind = None
+    else:
+        return 0  # quiet: the team was told while the release was fresh
+    release_id = (ctx.release or {}).get("id")
+    release_id = release_id if isinstance(release_id, int) else None
+    if kind is None or ctx.event == "manual":
+        # Manual runs never send. A clean run, manual or automatic, clears.
+        if kind is None and release_id is not None:
+            _clear_ledger(ctx, release_id)
+        return 0
+
+    ledger_id, newest, ledger_read = None, None, True
+    if release_id is not None:
+        try:
+            ledger_id, newest = read_ledger(ctx.github, ctx.tag, ctx.record_environment, release_id)
+        except AnnounceError:
+            ledger_read = False  # send anyway
+    if newest == f"v1 noticed {state}":
+        ctx.say("The team was already told about this release.")
+        return 0
+
+    try:
+        notifier = NoticeWebhook(notice_url, transport, sleep)
+        post_channel, notice_channel = ctx.discord.channel_id(), notifier.channel_id()
+        if (
+            post_channel is None
+            or notice_channel is None
+            or notifier.webhook_id == ctx.discord.webhook_id
+            or notice_channel == post_channel
+        ):
+            raise AnnounceError(
+                "Its webhook could not be read, or it posts to the release post's channel."
+            )
+        notifier.send(notice_text(ctx, kind))
+    except AnnounceError as error:
+        return _failed(ctx.out, ctx.summary, f"The team notice could not be sent. {error}")
+
+    if release_id is None:
+        ctx.say("Sent the team notice.")
+        return 0
+    if not ledger_read:
+        return _failed(ctx.out, ctx.summary, "Sent the team notice, but its ledger could not be read, so the next run may send it again.")
+    try:
+        if ledger_id is None:
+            ledger_id = ctx.github.create_deployment(
+                ctx.tag, ctx.record_environment, release_id, task=NOTICE_TASK,
+                description="Team notices for this release",
+            )
+        ctx.github.add_status(ledger_id, "inactive", f"v1 noticed {state}", None, ctx.log_url)
+    except AnnounceError:
+        return _failed(ctx.out, ctx.summary, "Sent the team notice, but it could not be recorded, so the next run may send it again.")
+    ctx.say("Sent the team notice.")
+    return 0
+
+
+def _failed(out, summary: list[str], text: str) -> int:
+    out.write(f"::error::{text}\n")
+    summary.append(text)
+    return 1
 
 
 def _summary_of_render(rendered: Rendered) -> list[str]:
@@ -1183,6 +1390,11 @@ def run(
             return 0
         discord = Discord(webhook, transport, sleep)
         discord.mask(out)
+        # The team notice's webhook: masked now, used only after the post work.
+        notice_url = env.get("DISCORD_NOTICE_WEBHOOK_URL", "").strip()
+        notice_match = WEBHOOK_RE.fullmatch(notice_url)
+        if notice_match:
+            out.write(f"::add-mask::{notice_match.group(2)}\n")
         ping_role, ignored = ping_role_for(env, environment)
         if ignored:
             text = "DISCORD_PING_ROLE_ID is not one of the allowed roles, so posts don't ping."
@@ -1206,20 +1418,28 @@ def run(
             now=now or datetime.datetime.now(datetime.timezone.utc),
         )
         ctx.say(f"{tag}: {action} after {event}, in {environment}.")
-        sync(ctx)
-        return 0
+        code = 0
+        try:
+            sync(ctx)
+        except AnnounceError as error:
+            ctx.failure = str(error)
+            code = _failed(out, summary, f"Failed: {error}")
+        except Exception as error:
+            # An unexpected error's message could quote the release notes or
+            # a URL holding the webhook token, so only its type is logged.
+            ctx.failure = f"Unexpected {type(error).__name__}; no details are logged."
+            code = _failed(out, summary, f"Failed: unexpected {type(error).__name__}; no details are logged.")
+        if notice_url:
+            code = max(code, notify(ctx, notice_url, transport, sleep))
+        else:
+            ctx.say("Team notices are off: there is no DISCORD_NOTICE_WEBHOOK_URL secret.")
+        return code
     except AnnounceError as error:
-        text = f"Failed: {error}"
-        out.write(f"::error::{text}\n")
-        summary.append(text)
-        return 1
+        return _failed(out, summary, f"Failed: {error}")
     except Exception as error:
         # An unexpected error's message could quote the release notes or a
         # URL holding the webhook token, so only its type is logged.
-        text = f"Failed: unexpected {type(error).__name__}; no details are logged."
-        out.write(f"::error::{text}\n")
-        summary.append(text)
-        return 1
+        return _failed(out, summary, f"Failed: unexpected {type(error).__name__}; no details are logged.")
     finally:
         _write_summary(env, summary)
 

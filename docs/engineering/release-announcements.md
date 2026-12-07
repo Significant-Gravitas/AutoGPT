@@ -34,6 +34,17 @@ The code:
 
 The `post` job keeps a record of which Discord message belongs to which release as a GitHub deployment on the release's tag, in the `discord-announcements-record` environment. Each record's "View deployment" link on the repository's Deployments page opens its post.
 
+## Team notices
+
+When a release needs a person, the `post` job also posts one line in a team channel, through a second webhook. Each line says what to do:
+
+- **Not announced yet:** the notes have no usable Highlights section. Fix it within 24 hours of publishing and the post goes out by itself.
+- **Has highlights but isn't announced:** it was published over 24 hours ago. Run a `sync` by hand.
+- **Cut to its headline:** the Highlights section was removed from a posted release. Put it back.
+- **Needs a person:** the post run failed. The line links the run.
+
+The same line isn't sent twice in a row for one release. Manual runs send none. The job keeps which line it sent last as a GitHub deployment in the same record environment.
+
 #announcements is an Announcement channel. The job doesn't send its posts on to servers that follow the channel. Pressing Publish on a post does, and the job's later edits then change those copies too.
 
 ## Setup
@@ -42,12 +53,13 @@ Two environments, in the repository's settings:
 
 | Environment | Deployment branches and tags | Holds |
 |---|---|---|
-| `discord-announcements` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, the #announcements webhook. Optional variable `DISCORD_PING_ROLE_ID` |
-| `discord-announcements-test` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, a webhook in a private test server |
+| `discord-announcements` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, the #announcements webhook. Secret `DISCORD_NOTICE_WEBHOOK_URL`, a webhook in a team channel. Optional variable `DISCORD_PING_ROLE_ID` |
+| `discord-announcements-test` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, a webhook in a private test server. Secret `DISCORD_NOTICE_WEBHOOK_URL`, a webhook in another channel of that server |
 
 The job's first post creates `discord-announcements-record` (or `discord-announcements-test-record`), with no rules, for its records. Leave those empty.
 
-- **On and off:** the job posts nothing until its environment has `DISCORD_WEBHOOK_URL`. The `check` job runs either way.
+- **On and off:** the job posts nothing until its environment has `DISCORD_WEBHOOK_URL`, and sends no team notices until it also has `DISCORD_NOTICE_WEBHOOK_URL`. The `check` job runs either way. Add the notice secret first.
+- **The notice webhook:** make it in a different channel from the post webhook. The job sends nothing through it otherwise.
 - **Existing environments:** if `discord-announcements` or `discord-announcements-test` already exists, check that its only deployment branch is `master` before pasting a secret.
 - **The ping:** set `DISCORD_PING_ROLE_ID` in `discord-announcements` to `1143463625097494538`, the Alert role. Each release's first post then pings it.
 - **The webhook:** create it in the channel's settings, under Integrations, then Webhooks. Name it "AutoGPT" and give it the server's icon. Paste its URL straight into the secret field and nowhere else.
