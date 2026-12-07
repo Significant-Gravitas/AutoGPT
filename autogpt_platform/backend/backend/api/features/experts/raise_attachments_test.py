@@ -176,22 +176,29 @@ async def test_resolve_skill_addresses_a_hub_listing_by_slug():
     assert resolved.library_skill_names == []
 
 
-async def test_starter_does_not_replace_an_explicit_library_skill_of_the_same_name():
-    attachment = RaiseAttachment(kind="skill", source="library", id="seo-playbook")
+@pytest.mark.parametrize(
+    "library_id, library_name",
+    [("seo-playbook", "seo-playbook"), (" SEO-Playbook ", "SEO Playbook")],
+)
+async def test_starter_does_not_replace_an_explicit_library_skill_in_its_folder(
+    library_id: str, library_name: str
+):
+    attachment = RaiseAttachment(kind="skill", source="library", id=library_id)
     with patch.object(
         raise_attachments,
         "_resolve_skill",
         return_value=raise_attachments.ResolvedSkill(
-            attachment=attachment, name="seo-playbook"
+            attachment=attachment, name=library_name
         ),
     ):
         resolved = await raise_attachments.resolve_attachments(
-            "user-1", [attachment], starter_skill_slugs=["seo-playbook"]
+            "user-1",
+            [attachment],
+            starter_skill_slugs=["seo-playbook", "invoice-reminders"],
         )
 
-    assert resolved.skill_names == ["seo-playbook"]
-    assert resolved.library_skill_names == ["seo-playbook"]
-    assert len(resolved.skills) == 1
+    assert resolved.skill_names == [library_name, "invoice-reminders"]
+    assert resolved.library_skill_names == [library_name]
 
 
 async def test_resolve_skill_rejects_a_listing_that_is_not_there():

@@ -98,9 +98,15 @@ async def resolve_attachments(
             workflows.append(await _resolve_workflow(user_id, attachment))
             continue
         skills.append(await _resolve_skill(user_id, attachment))
-    explicit_skill_names = {skill.name for skill in skills}
+    # A library skill's folder is its slug, and its name can differ from it
+    # ("SEO Playbook" in seo-playbook/); a starter must yield to either.
+    taken = {skill.name for skill in skills} | {
+        _dedupe_key(skill.attachment)[2]
+        for skill in skills
+        if skill.marketplace_slug is None
+    }
     for slug in starter_skill_slugs:
-        if slug in explicit_skill_names:
+        if slug in taken:
             continue
         attachment = RaiseAttachment(kind="skill", source="marketplace", id=slug)
         key = _dedupe_key(attachment)
