@@ -247,7 +247,7 @@ Each tool is listed with a title and four hints about what it does, which client
 
 ## Call the tools from code
 
-An assistant learns each tool's arguments from the server, so you only need this section to call the tools from your own code. A tool returns one JSON object, sent as text in the first content part of its result. The object's `type` says what kind of answer it is and its `message` describes it in words. Results also carry a `session_id`, which changes on every call; you never send it back.
+An assistant learns each tool's arguments from the server, so you only need this section to call the tools from your own code. A tool returns one JSON object, sent as text in the first content part of its result. The object's `type` says what kind of answer it is and its `message` describes it in words.
 
 Running an agent takes three calls:
 
