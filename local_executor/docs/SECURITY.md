@@ -46,7 +46,7 @@ Each of these turns one off without the other:
 |---|---|---|
 | Config file | `enable_shell = false` | `enable_computer_use = false` |
 | Environment | `AUTOGPT_SHIM_ENABLE_SHELL=false` | `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=false` |
-| `autogpt-shim start`, and `install` for the service | `--disable-shell` | `--disable-computer-use` |
+| `autogpt-shim start`, and `connect` or `install` for the service | `--disable-shell` | `--disable-computer-use` |
 | The Windows app's menu | **Commands** | **Computer use** |
 
 Turned off, the shim does not offer the capability to the platform, and
@@ -355,9 +355,9 @@ nothing back. Only choosing the entry in the menu turns it on again.
   again at every start.
 - **A service's entry that can't be read (macOS).** On a Mac the service's
   entry is a file in the account's `LaunchAgents`, so the app knows that
-  one is there even where it can't read what the entry starts. Today that
-  is every such entry, since nothing reads a LaunchAgent's command yet;
-  later it is one that `autogpt-shim install` did not write. Every entry
+  one is there even where it can't read what the entry starts: a file
+  that `autogpt-shim install` did not write, or one that can't be opened.
+  Every entry
   a login could start the terminal's service from counts, and not only
   the one whose command is read: the one under the service's label, the
   one under the label it had before (`FORMER_LAUNCHD_LABEL` in
@@ -391,6 +391,38 @@ nothing back. Only choosing the entry in the menu turns it on again.
 - **macOS.** A permission check that finds Accessibility or Screen
   Recording gone takes back the yes an earlier check gave, so computer use
   stops being offered.
+- **`autogpt-shim connect`**, which the setup card's one command runs on a
+  Mac and on Linux. It writes `--disable-shell` and
+  `--disable-computer-use` into the start-at-login entry, where it is
+  given one or the terminal turns one off, and it reads the entry that is
+  in place before it writes: a run that names neither option for a switch
+  leaves it as that entry has it. It takes the rest of that entry's
+  command as its own too, wherever the run does not say otherwise, and
+  first of all the config file the entry names (`--config`). The card's
+  command names no config file, and an entry written without the one that
+  was there would start AutoGPT with whatever that file turned off. Where
+  it can't take the entry over (the file is gone or can't be opened, or
+  the entry is for one chat) it changes nothing and says why. A run that
+  names another config file leaves the first one's lines behind, so each
+  off among them is written into the new entry as an option. A config
+  file the run names is the run's own word, as an option or a setting of
+  its terminal is, and nothing of the entry's is put over it: not the
+  entry's addresses (the run connects to the AutoGPT its file names), not
+  its folder, and not an `--enable-...` or `--enable-clipboard` it held
+  where that file has the same thing off. On a Mac all
+  of this holds for an earlier version's LaunchAgent as well, which this
+  version's entry replaces. So the card's command, pasted again to
+  update, keeps an off, where `install` run again would not. Only
+  `--enable-shell` and `--enable-computer-use` turn one on again. A
+  variable that asks for one (`AUTOGPT_SHIM_ENABLE_SHELL=true`) in the
+  terminal `connect` runs in is never written into the entry, where it
+  would outrank an off the config file holds: it changes nothing, and
+  `connect` says so where that leaves the switch off. An entry it can't
+  read (a unit or a LaunchAgent that is not as this program writes it) is
+  not taken for one that turns nothing off: `connect` changes nothing
+  until it is given the options that say. The commands it prints for a
+  person to start AutoGPT by hand carry the entry's options, since a
+  start by hand reads no entry.
 
 An off can still be lost in these ways, which this version does not close:
 
@@ -440,8 +472,14 @@ An off can still be lost in these ways, which this version does not close:
   options it was started with, so it goes on running what was just
   turned off until it restarts. What `install` prints restarts it
   (Linux), or says how to stop it and start it again (macOS, Windows).
-- A program that runs as the same account writes `tray.json` or the config
-  file, as above.
+- `autogpt-shim uninstall` removes the start-at-login entry, and with it
+  an off that only the entry held (`connect --disable-shell`). The card's
+  command run after that finds no entry, and sets the computer up with
+  both on. An off in the config file at the default place is kept across
+  it. One in a file that only the entry named (`--config`) goes with the
+  entry, unless the next command names that file again.
+- A program that runs as the same account writes `tray.json`, the config
+  file or the start-at-login entry, as above.
 - An install from before 2026-12 had both off unless asked for, and
   nothing written down said so. Updated, it has both on
   ([What a connected computer allows](#what-a-connected-computer-allows)).
@@ -493,17 +531,20 @@ not looked for:
   on from the start and ask nothing either way, they are kept in the same
   `tray.json`, and what this page says of the Windows app's menu holds for
   it.
-- **Beside the terminal's service, both start off.** The app can't yet
-  read what a LaunchAgent that `autogpt-shim install` wrote starts, so it
-  can't tell whether that service was set up without commands or computer
-  use, nor which AutoGPT it is for. Where such an entry is in the
-  account's `LaunchAgents`, the app turns both off for its own
-  connection, says so once that connection is the one the Mac has, and
-  leaves the entry in place
+- **Beside the terminal's service, the app goes by what that service was
+  set up with**, as the Windows app does: it reads the service's command
+  from its LaunchAgent, keeps off what the service ran without, and only
+  then takes the service's place.
+- **Beside an entry of that service that it can't read, both start off.**
+  That is an entry under the label the service had before, one launchd
+  has loaded though its file is gone, or a file `autogpt-shim install`
+  did not write: the app can't tell whether it was set up without
+  commands or computer use, nor which AutoGPT it is for. It turns both
+  off for its own connection, says so once that connection is the one
+  the Mac has, and leaves the entry in place
   ([What keeps an off](#what-keeps-an-off-and-where-one-can-still-be-lost)).
-  That is true of every Mac that has the terminal's service, also one set
-  up with both on and one whose service is for another AutoGPT: a person
-  turns them on in the app's menu, once.
+  That is so also where the entry was set up with both on, or is for
+  another AutoGPT: a person turns them on in the app's menu, once.
 - **It is not signed** with an Apple Developer ID, and not notarized. Its
   signature is ad hoc, made by the build, which says nothing of who built
   it: macOS refuses a copy a browser downloaded until a person allows it.

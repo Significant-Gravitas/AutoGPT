@@ -188,4 +188,4 @@ This project segment is licensed under the MIT License - see the [LICENSE](../LI
 
 ## Documentation
 
-Please refer to the [documentation](https://docs.agpt.co) for more detailed information about the project's architecture and concepts.
+Please refer to the [documentation](https://agpt.co/docs/classic) for more detailed information about the project's architecture and concepts.

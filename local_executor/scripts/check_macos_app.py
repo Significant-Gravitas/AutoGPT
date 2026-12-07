@@ -1169,9 +1169,10 @@ def check_what_the_app_says(app: App, pictures: Pictures) -> None:
 
 def a_terminals_entry(home: Path, holds: str) -> Path:
     """Put an entry of the terminal's service in the account's
-    LaunchAgents: one the app can't read what it starts from, as it can
-    read none today, and as it never can one that `autogpt-shim install`
-    did not write. `holds` makes it another entry than one before."""
+    LaunchAgents: one the app can't read what it starts from, since
+    `autogpt-shim install` did not write it. (One that `install` wrote is
+    read, and the app takes that service's place.) `holds` makes it
+    another entry than one before."""
     entry = home / SERVICE_AGENT
     entry.parent.mkdir(parents=True, exist_ok=True)
     entry.write_bytes(plistlib.dumps({"Label": SERVICE_AGENT.stem, "Comment": holds}))

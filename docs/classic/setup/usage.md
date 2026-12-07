@@ -133,6 +133,8 @@ To exit the program, press Ctrl+C
 
 With `serve`, the application exposes an Agent Protocol compliant API, by default on
 `http://localhost:8000`. You can configure the port it is served on with the `AP_SERVER_PORT` environment variable.
+It listens on localhost only unless you set the `AP_SERVER_HOST` environment variable to another address.
+The server has no authentication, so only set `AP_SERVER_HOST=0.0.0.0` on a network you trust.
 
 <details>
 
