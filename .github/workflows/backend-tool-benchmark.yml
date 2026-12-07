@@ -1,72 +1,64 @@
-name: Backend tool benchmark
+name: Backend image installer comparison
 
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
+  packages: read
 
-concurrency:
-  group: backend-tool-benchmark-${{ github.ref }}
-  cancel-in-progress: true
+cache-mode: none
 
 jobs:
-  benchmark:
-    name: Benchmark tooling (${{ matrix.python-version }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+  compare:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
           persist-credentials: false
-
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: "0.13.6"
-          enable-cache: false
-
-      - name: Test benchmark report validation
-        run: python -m unittest discover -s .github/scripts -p test_backend_tool_benchmark.py
-
-      - name: Lint benchmark scripts
+          filter: blob:none
+      - name: Lint the comparison helper
         run: |
-          version=$(python .github/workflows/scripts/get_package_version_from_lockfile.py ruff autogpt_platform/backend/poetry.lock)
-          uv tool run --from "ruff==$version" ruff check --select E4,E7,E9,F,I \
-            .github/scripts/benchmark_backend_tools.py \
-            .github/scripts/test_backend_tool_benchmark.py
-
-      - name: Install Poetry
-        working-directory: autogpt_platform/backend
+          version=$(python3 .github/workflows/scripts/get_package_version_from_lockfile.py ruff autogpt_platform/backend/poetry.lock)
+          pipx run --spec "ruff==$version" ruff check --select E4,E7,E9,F,I .github/scripts/benchmark_backend_image_install.py
+      - name: Prepare production dependency stage
         run: |
-          version=$(python ../../.github/workflows/scripts/get_package_version_from_lockfile.py poetry)
-          bash "$GITHUB_WORKSPACE/.github/workflows/scripts/install_poetry.sh" "$version"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      - name: Measure tools and retain compatibility diagnostics
-        run: python .github/scripts/benchmark_backend_tools.py run --output "$RUNNER_TEMP/tool-benchmark"
-        env:
-          CI: "true"
-          PLAIN_OUTPUT: "true"
-          POETRY_VIRTUALENVS_IN_PROJECT: "true"
-          POETRY_CACHE_DIR: ${{ runner.temp }}/poetry-benchmark-cache
-          UV_CACHE_DIR: ${{ runner.temp }}/uv-benchmark-cache
-          UV_TOOL_DIR: ${{ runner.temp }}/uv-benchmark-tools
-          BLACK_CACHE_DIR: ${{ runner.temp }}/black-benchmark-cache
-          NODE_OPTIONS: --max-old-space-size=8192
-
-      - name: Upload timings, inventories, and diagnostics
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          python3 .github/scripts/benchmark_backend_image_install.py prepare --output "$RUNNER_TEMP/backend-image-installer"
+          key="$(python3 .github/scripts/apt_refresh.py)"
+          echo "APT_REFRESH=$key" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          name: backend-tool-benchmark-${{ matrix.python-version }}
-          path: ${{ runner.temp }}/tool-benchmark
+          version: v0.36.0
+          driver: docker
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build the identical Debian and Poetry environment
+        run: |
+          docker buildx build --load --progress plain \
+            --file "$RUNNER_TEMP/backend-image-installer/Dockerfile" \
+            --build-context "bench_input=$RUNNER_TEMP/backend-image-installer" \
+            --build-arg "APT_REFRESH=$APT_REFRESH" \
+            --cache-from type=registry,ref=ghcr.io/significant-gravitas/autogpt-platform-e2e-buildcache:backend-server \
+            --tag backend-installer-benchmark .
+      - name: Compare fresh dependency installs in both orders
+        run: |
+          docker run --rm -e GITHUB_ACTIONS=true \
+            --volume "$RUNNER_TEMP/backend-image-installer:/results" backend-installer-benchmark
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: backend-image-installer-${{ matrix.arch }}
+          path: ${{ runner.temp }}/backend-image-installer
           if-no-files-found: error
