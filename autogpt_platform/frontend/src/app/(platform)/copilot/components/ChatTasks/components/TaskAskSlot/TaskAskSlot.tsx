@@ -44,7 +44,7 @@ export function TaskAskSlot({ view }: Props) {
   }
   if (slot.items.length === 0 && slot.answered.length === 0) {
     return (
-      <Text variant="body" tone="muted" className="mx-1">
+      <Text variant="body" tone="secondary" className="mx-1">
         Already answered. {slot.name} picks it up from here.
       </Text>
     );

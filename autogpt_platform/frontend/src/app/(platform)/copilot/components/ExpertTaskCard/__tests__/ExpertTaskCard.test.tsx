@@ -47,9 +47,9 @@ function currentStage() {
 
 describe("ExpertTaskCard status", () => {
   test.each([
-    ["working", "Status: Working, step 2 of 4", "Working"],
-    ["needs_you", "Status: Your call, step 3 of 4", "Your call"],
-    ["done", "Status: Done, step 4 of 4", "Done"],
+    ["working", "Status: Working, stage 2 of 4", "Working"],
+    ["needs_you", "Status: Your call, stage 3 of 4", "Your call"],
+    ["done", "Status: Done, stage 4 of 4", "Done"],
   ] as const)("%s fills the track up to its stage", (status, spoken, stage) => {
     renderCard({ status });
     expect(screen.getByText(spoken)).toBeDefined();

@@ -52,14 +52,14 @@ export function CancelledNotice({
         </Text>
       </div>
       {untracked ? (
-        <Text variant="body" tone="muted">
+        <Text variant="body" tone="secondary">
           {elsewhere
             ? `It stays in ${expertName}'s chat, and nothing shows on Home.`
             : `${expertName} will answer here in the chat and nothing shows on Home.`}
         </Text>
       ) : null}
       {moved ? (
-        <Text variant="body" tone="muted">
+        <Text variant="body" tone="secondary">
           It runs in {moved.name}&apos;s chat now.
         </Text>
       ) : null}

@@ -43,7 +43,7 @@ describe("TaskPointerCard", () => {
     ).toBeDefined();
     expect(screen.getByText("Max, Sales Development Rep")).toBeDefined();
     expect(screen.getByText("Reading the 8 requests")).toBeDefined();
-    expect(screen.getByText("Status: Working, step 2 of 4")).toBeDefined();
+    expect(screen.getByText("Status: Working, stage 2 of 4")).toBeDefined();
     expect(screen.getByText("It runs in Max's chat.")).toBeDefined();
     expect(screen.queryByText(/^You can leave/)).toBeNull();
   });

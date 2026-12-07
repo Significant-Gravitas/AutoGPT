@@ -89,7 +89,7 @@ describe("the task card in its chat", () => {
     ).toBeTruthy();
     expect(within(card).getByText("Max, Sales Development Rep")).toBeDefined();
     expect(
-      within(card).getByText("Status: Working, step 2 of 4"),
+      within(card).getByText("Status: Working, stage 2 of 4"),
     ).toBeDefined();
     expect(tasksRequests).toEqual([`/api/proxy/api/tasks/chat/${SESSION}`]);
   });
@@ -101,7 +101,7 @@ describe("the task card in its chat", () => {
         live_status: "NEEDS_YOU",
         waiting_on: "Which list should I use?",
       },
-      "Status: Your call, step 3 of 4",
+      "Status: Your call, stage 3 of 4",
       "Which list should I use?",
     ],
     [

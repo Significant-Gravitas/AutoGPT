@@ -119,7 +119,7 @@ export function statusText(
       ? cancelledLabel(cancelReason ?? "cancelled", movedTo)
       : statusLabel(status, cancelReason);
   if (index === null) return `Status: ${label}`;
-  return `Status: ${label}, step ${index + 1} of ${TRACK_STAGES.length}`;
+  return `Status: ${label}, stage ${index + 1} of ${TRACK_STAGES.length}`;
 }
 
 export function isOpenStatus(status: ExpertTaskStatus) {
