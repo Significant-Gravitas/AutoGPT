@@ -102,34 +102,22 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for feature flag usage patterns, local 
 
 ## 🚚 Deploy
 
-### Docker (Recommended)
-
-The frontend is deployed as a Docker container. See the [platform deployment guide](../../README.md#docker-compose-commands) for general Docker Compose commands.
+The frontend runs as the `frontend` service of the platform's Docker Compose stack, on port 3000. To rebuild and restart only the frontend:
 
 ```bash
-# Build and run frontend container
-docker build -t autogpt-frontend .
-docker run -p 3000:3000 autogpt-frontend
-
-# Or use Docker Compose from platform root
-docker compose up frontend
+# on `autogpt_platform`
+docker compose build frontend
+docker compose up -d --no-deps frontend
 ```
 
-### Production Build
+To build the image without Compose, run `docker build` from the repository root, because the Dockerfile copies files from `autogpt_platform/`:
 
 ```bash
-# Build for production
-pnpm build
-
-# Start production server
-pnpm start
+# on the repository root
+docker build -f autogpt_platform/frontend/Dockerfile --target prod -t autogpt-frontend .
 ```
 
-The production build uses standalone mode with `node server.js`. Ensure environment variables are configured in `.env.production` before building.
-
-### Environment Variables
-
-For production deployments, create a `.env.production` file based on `.env.default`. The Dockerfile automatically merges `.env.default` with your production environment file.
+For the other Docker Compose commands, see the [platform README](../README.md#docker-compose-commands). To serve the platform to other machines, see [Deployment Environment Variables](https://agpt.co/docs/platform/self-hosting/deployment-environment-variables).
 
 ## 📙 Storybook
 
