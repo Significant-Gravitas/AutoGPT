@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 
 import { ApiError } from "@/lib/api/client";
 import { uploadSessionFile } from "@/lib/api/workspace";
+import { sessionMark } from "@/lib/auth/token";
 
 import {
   admitPicks,
@@ -24,7 +25,8 @@ import {
   shrinkPhoto,
 } from "./pickFiles";
 
-type Item = Attachment & PickedFile;
+// `session` is the sign-in the item was picked under.
+type Item = Attachment & PickedFile & { session: string | null };
 
 /** Files picked for the next message; each uploads at once, into the chat's folder when there is a chat. */
 export function useAttachments(sessionID: string | null) {
@@ -32,6 +34,11 @@ export function useAttachments(sessionID: string | null) {
   const [notice, setNotice] = useState<string | null>(null);
   // Ids still in the list; a removed or cleared item must not upload.
   const active = useRef(new Set<string>());
+
+  // Nor may one picked before a sign-out, which would land in the next account.
+  function stillWanted(item: Item) {
+    return active.current.has(item.id) && sessionMark() === item.session;
+  }
 
   function update(id: string, patch: Partial<Item>) {
     // A removed or sent item is gone from the list, so a late result is dropped.
@@ -43,7 +50,7 @@ export function useAttachments(sessionID: string | null) {
   // The chip reads "uploading" while a photo shrinks too, so nothing sends early.
   async function upload(item: Item) {
     const file = await prepare(item);
-    if (file && active.current.has(item.id)) await send(item.id, file);
+    if (file && stillWanted(item)) await send(item.id, file);
   }
 
   /** The file to send: a photo once shrunk, or null when it can't go. */
@@ -103,14 +110,15 @@ export function useAttachments(sessionID: string | null) {
       ...file,
       id: Crypto.randomUUID(),
       status: "uploading",
+      session: sessionMark(),
     }));
     for (const item of fresh) active.current.add(item.id);
     setItems((prev) => [...prev, ...fresh]);
     // Photos shrink in turn, so the phone decodes one at a time; uploads overlap.
     for (const item of fresh) {
-      if (!active.current.has(item.id)) continue;
+      if (!stillWanted(item)) continue;
       const file = await prepare(item);
-      if (file && active.current.has(item.id)) void send(item.id, file);
+      if (file && stillWanted(item)) void send(item.id, file);
     }
   }
 
