@@ -771,6 +771,44 @@ async def test_subagent_hooks_sanitize_inputs(_subagent_hooks, caplog):
     assert "/tmp/maliciouspath" in caplog.text
 
 
+# -- PreCompact: the chat's own compactions only ------------------------------
+
+
+@pytest.mark.skipif(not _sdk_available(), reason="claude_agent_sdk not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "agent, compacted",
+    [
+        ({"agent_id": "a1", "agent_type": "general-purpose"}, []),
+        ({"agent_type": "general-purpose"}, ["/tmp/t.jsonl"]),
+        ({}, ["/tmp/t.jsonl"]),
+    ],
+    ids=["sub-agent", "main thread started with --agent", "main thread"],
+)
+async def test_only_the_chats_own_compaction_reaches_on_compact(agent, compacted):
+    """``on_compact`` opens the chat's compaction row and reads its
+    transcript, so a sub-agent's compaction (``agent_id`` set) skips it.
+    ``agent_type`` alone is a main thread started with ``--agent``."""
+    seen: list[str] = []
+    pre_compact = create_security_hooks(
+        user_id="u1", on_compact=seen.append, allowed_tools=ALLOWED
+    )["PreCompact"][0].hooks[0]
+
+    result = await pre_compact(
+        {
+            "hook_event_name": "PreCompact",
+            "trigger": "auto",
+            "transcript_path": "/tmp/t.jsonl",
+            **agent,
+        },
+        None,
+        {"signal": None},
+    )
+
+    assert result == {}
+    assert seen == compacted
+
+
 # -- PostToolUse: mid-turn pending-message drain ------------------------------
 
 
@@ -960,6 +998,8 @@ def _spans(monkeypatch):
     yield capture
     set_turn_trace_id(None)
     ai_spans.set_turn_span(None)
+    # A sync fixture sets these for every later test in the process.
+    ctx_mod.set_execution_context(user_id=None, session=None)
 
 
 @pytest.mark.skipif(not _sdk_available(), reason="claude_agent_sdk not installed")

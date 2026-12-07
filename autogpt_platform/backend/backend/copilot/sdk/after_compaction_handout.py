@@ -33,6 +33,8 @@ _ORDER_WAIT_S = 2.0
 # The CLI waits on these callbacks before it carries on after the summary, so
 # they are bounded; a timeout only costs the re-sent context, never the turn.
 _HOOK_TIMEOUT_S = 30.0
+# How much of a sub-agent's id and type the log keeps.
+_LOGGED_ID_CHARS = 100
 
 
 def after_compaction_matcher(
@@ -71,9 +73,24 @@ def after_compaction_matcher(
             right after the summary in the order they answer; ``handout``
             rebuilds the context once per compaction and lets the parts
             answer in order.
+
+            A sub-agent's compaction (``agent_id`` set) gets nothing back:
+            these blocks are the chat's, not the sub-agent's.
             """
             _ = context, tool_use_id
             if input_data.get("source") != "compact":
+                return cast(SyncHookJSONOutput, {})
+            agent_id = input_data.get("agent_id")
+            if agent_id:
+                if part == 0:
+                    # ``%r`` escapes control and invisible characters.
+                    logger.info(
+                        "[SDK] Not re-sending context after a sub-agent's"
+                        " compaction: agent_id=%r, type=%r, user=%s",
+                        str(agent_id)[:_LOGGED_ID_CHARS],
+                        str(input_data.get("agent_type", "?"))[:_LOGGED_ID_CHARS],
+                        user_id,
+                    )
                 return cast(SyncHookJSONOutput, {})
             text = await handout.part(part)
             if not text:

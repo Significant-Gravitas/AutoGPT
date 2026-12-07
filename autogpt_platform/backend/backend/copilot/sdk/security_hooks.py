@@ -222,8 +222,9 @@ def create_security_hooks(
         user_id: Current user ID for isolation validation
         sdk_cwd: SDK working directory for workspace-scoped tool validation
         max_subtasks: Maximum concurrent sub-agent spawns allowed per session
-        on_compact: Callback invoked when SDK starts compacting context.
-            Receives the transcript_path from the hook input.
+        on_compact: Callback invoked when SDK starts compacting context,
+            the chat's own and never a sub-agent's. Receives the
+            transcript_path from the hook input.
         governor: The turn's spend and step governor. Once it is landing the
             turn, every tool call -- the main agent's and its sub-agents' --
             is refused with a reason that asks for a checkpoint.
@@ -467,10 +468,23 @@ def create_security_hooks(
             """Log when SDK triggers context compaction.
 
             The SDK automatically compacts conversation history when it grows too large.
-            This hook provides visibility into when compaction happens.
+            This hook provides visibility into when compaction happens.  A
+            sub-agent's compaction (``agent_id`` set) is only logged: the
+            compaction row, the transcript and the count are the chat's.
             """
             _ = context, tool_use_id
             trigger = _sanitize(str(input_data.get("trigger", "auto")), max_len=50)
+            agent_id = input_data.get("agent_id")
+            if agent_id:
+                logger.info(
+                    "[SDK] Sub-agent context compaction: %s, agent_id=%s, type=%s,"
+                    " user=%s",
+                    trigger,
+                    _sanitize(str(agent_id)),
+                    _sanitize(str(input_data.get("agent_type", "?"))),
+                    user_id,
+                )
+                return cast(SyncHookJSONOutput, {})
             # Sanitize untrusted input: strip control chars for logging AND
             # for the value passed downstream.  read_compacted_entries()
             # validates against projects_base() as defence-in-depth, but

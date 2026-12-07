@@ -39,19 +39,21 @@ def _session_start_matcher(context_after_compaction):
     return matcher
 
 
-async def _fire_hooks(hooks, source: str = "compact", *, start_order=None):
+async def _fire_hooks(
+    hooks, source: str = "compact", *, start_order=None, **fields: str
+):
     """Run one compaction's callbacks the way the CLI and SDK do: every
     callback in its own task, all in flight together.
 
     Returns each callback's result by part, and the parts in the order their
     callbacks answered. ``start_order`` is the order the callbacks start in
-    (registration order when not given).
+    (registration order when not given); ``fields`` go into the hook input.
     """
     answered: list[int] = []
 
     async def run(part: int) -> dict:
         result = await hooks[part](
-            {"hook_event_name": "SessionStart", "source": source},
+            {"hook_event_name": "SessionStart", "source": source, **fields},
             None,
             {"signal": None},
         )
@@ -63,9 +65,9 @@ async def _fire_hooks(hooks, source: str = "compact", *, start_order=None):
     return [results[order.index(part)] for part in range(len(hooks))], answered
 
 
-async def _fire(context_after_compaction, source: str) -> list[dict]:
+async def _fire(context_after_compaction, source: str, **fields: str) -> list[dict]:
     results, _ = await _fire_hooks(
-        _session_start_matcher(context_after_compaction).hooks, source
+        _session_start_matcher(context_after_compaction).hooks, source, **fields
     )
     return results
 
@@ -197,6 +199,45 @@ async def test_other_session_starts_send_nothing(source):
 
     assert await _fire(_context, source) == [{}] * AFTER_COMPACTION_MAX_PARTS
     assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("part", range(AFTER_COMPACTION_MAX_PARTS))
+async def test_a_subagents_compaction_gets_nothing(part, caplog):
+    """The blocks are the chat's, so a sub-agent's compaction (``agent_id``
+    set) starts no rebuild in any callback, and part 0 alone logs it, with
+    the CLI's values escaped."""
+    rebuilds: list[int] = []
+
+    async def _context() -> list[str]:
+        rebuilds.append(1)
+        return ["ctx"]
+
+    callback = _session_start_matcher(_context).hooks[part]
+    with caplog.at_level(logging.INFO, logger=after_compaction_handout.__name__):
+        (result,), _ = await _fire_hooks(
+            [callback], agent_id="a1\n-forged‮", agent_type="general-purpose"
+        )
+
+    assert result == {}
+    assert rebuilds == []
+    logged = [r.getMessage() for r in caplog.records if "sub-agent" in r.getMessage()]
+    assert len(logged) == (1 if part == 0 else 0)
+    assert not [line for line in logged if "\n" in line or "‮" in line]
+
+
+@pytest.mark.asyncio
+async def test_a_main_thread_with_an_agent_type_still_gets_its_context():
+    """A main thread started with ``--agent`` has an ``agent_type`` but no
+    ``agent_id``: it is the chat, so its context comes back."""
+
+    async def _context() -> list[str]:
+        return ["ctx"]
+
+    first, *rest = await _fire(_context, "compact", agent_type="general-purpose")
+
+    assert first == _resent("ctx")
+    assert rest == [{}] * (AFTER_COMPACTION_MAX_PARTS - 1)
 
 
 @pytest.mark.asyncio

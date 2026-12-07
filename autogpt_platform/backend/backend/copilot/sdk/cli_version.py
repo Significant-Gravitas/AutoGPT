@@ -14,6 +14,10 @@ logger = logging.getLogger(__name__)
 # First CLI release that honours ``client_composed`` on a user message, which
 # ``ClaudeAgentOptions.verbatim_prompts`` sets. Older releases ignore the field
 # without an error, so the version is checked here instead.
+# Not raised for sub-agent compactions. The compaction hooks tell one by the
+# ``agent_id`` in their input, which CLI 2.1.323 started sending on
+# SessionStart (seen on PreCompact in 2.1.337). An older CLI sends none, so
+# there a sub-agent's compaction counts as the chat's own.
 MIN_CLI_VERSION = (2, 1, 248)
 
 _VERSION_PROBE_TIMEOUT_SECONDS = 10
