@@ -644,7 +644,7 @@ def _start_session(options: Any) -> Exception | None:
 
 
 def _overloaded() -> AssistantMessage:
-    """How the bundled CLI (2.1.284) reports a 529 once its retries are spent."""
+    """How CLI 2.1.284 reports a 529 once its retries are spent."""
     return AssistantMessage(
         content=[
             TextBlock(

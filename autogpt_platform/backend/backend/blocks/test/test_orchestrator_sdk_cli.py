@@ -4,22 +4,28 @@ Runs ``_execute_tools_sdk_mode`` end to end: the block's own key relay
 forwards the CLI's model calls to a fake Anthropic API, which records them.
 The model must be handed the graph's tools as ordinary tools, not hidden
 behind the CLI's ToolSearch, and no call may carry what an OpenRouter
-endpoint refuses. Skips only when the SDK wheel bundles no CLI.
+endpoint refuses. The CLI starts with the copilot's hardened settings
+(``cli_flags.py``). Skips only when the SDK wheel bundles no CLI.
 """
 
 import asyncio
 import json
 import os
+from collections.abc import Callable
 from unittest.mock import MagicMock
 
 import pytest
+from claude_agent_sdk import ClaudeAgentOptions
 from pydantic import SecretStr
 
+from backend.blocks import orchestrator
 from backend.blocks.orchestrator import OrchestratorBlock
+from backend.copilot.sdk.cli_flags import hardened_cli_flags
 from backend.copilot.sdk.fake_anthropic_test_support import (
     CapturedRequest,
     start_fake_anthropic_api,
 )
+from backend.copilot.sdk.launch_env import launch_options
 from backend.copilot.sdk.real_cli_test_support import (
     bundled_cli_path,
     scan_request_for_forbidden_patterns,
@@ -52,8 +58,12 @@ async def test_sdk_mode_hands_the_model_its_graph_tools(
     # A run inside Claude Code inherits its CLAUDE_* flags.
     for key in [k for k in os.environ if k.startswith("CLAUDE")]:
         monkeypatch.delenv(key)
+    launched: list[ClaudeAgentOptions] = []
+    monkeypatch.setattr(orchestrator, "launch_options", _recording(launched))
     calls = await asyncio.wait_for(_model_calls(monkeypatch), _HANG_SECONDS)
 
+    (options,) = launched
+    assert hardened_cli_flags().items() <= options.env.items()
     graph_tool = f"mcp__{OrchestratorBlock._SDK_MCP_SERVER_NAME}__search_web"
     offered = [
         [tool["name"] for tool in json.loads(body).get("tools", [])]
@@ -101,3 +111,15 @@ async def _model_calls(
         for request in captured
         if request.path.rstrip("/").endswith("/v1/messages")
     ]
+
+
+def _recording(
+    launched: list[ClaudeAgentOptions],
+) -> Callable[[ClaudeAgentOptions], ClaudeAgentOptions]:
+    """``launch_options``, also keeping what each launch got."""
+
+    def record(options: ClaudeAgentOptions) -> ClaudeAgentOptions:
+        launched.append(launch_options(options))
+        return launched[-1]
+
+    return record

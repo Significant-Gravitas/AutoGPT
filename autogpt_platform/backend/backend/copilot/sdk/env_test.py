@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from backend.copilot.config import ChatConfig
+from backend.copilot.sdk.cli_flags import hardened_cli_flags
 from backend.copilot.sdk.env import build_sdk_env, cli_prompt_text, cli_user_message
 
 # ---------------------------------------------------------------------------
@@ -486,6 +487,19 @@ class TestBackgroundTasksDisabled:
         result = _build_in_mode(overrides, kwargs)
 
         assert result["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+
+
+class TestHardenedCliFlags:
+    """Every mode starts the CLI with the hardened settings (cli_flags.py);
+    only computer use keeps the experimental betas on
+    (TestComputerUseBetaEnablement)."""
+
+    @pytest.mark.parametrize("overrides, kwargs", _EVERY_MODE)
+    @patch("backend.copilot.sdk.env.validate_subscription")
+    def test_set_in_every_mode(self, _mock_validate, overrides, kwargs):
+        result = _build_in_mode(overrides, kwargs)
+
+        assert hardened_cli_flags().items() <= result.items()
 
 
 class TestSubagentsRunOnTheTurnsModel:

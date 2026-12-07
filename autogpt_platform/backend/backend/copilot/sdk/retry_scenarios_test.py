@@ -3040,7 +3040,7 @@ class TestStreamChatCompletionRetryIntegration:
         "error, text",
         [
             ("rate_limit", "rate limit exceeded (status code 429)"),
-            # How the bundled CLI (2.1.284) words a 529: no status-code
+            # How CLI 2.1.284 words a 529: no status-code
             # phrase for the text patterns to find, only the category.
             (
                 "server_error",

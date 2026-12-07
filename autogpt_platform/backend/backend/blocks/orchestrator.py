@@ -28,6 +28,7 @@ from backend.blocks._base import (
 )
 from backend.blocks.agent import AgentExecutorBlock
 from backend.copilot.sdk.anthropic_key_relay import ANTHROPIC_API_URL, AnthropicKeyRelay
+from backend.copilot.sdk.cli_flags import hardened_cli_flags
 from backend.copilot.sdk.cli_io import send_user_text
 from backend.copilot.sdk.cli_version import require_verbatim_prompts_cli
 from backend.copilot.sdk.env import DISABLE_SLASH_COMMANDS_FLAG
@@ -1822,16 +1823,13 @@ class OrchestratorBlock(Block):
 
         sdk_error: Exception | None = None
         try:
-            # As the copilot's ``build_sdk_env`` does: the CLI's experimental
-            # betas hide MCP tools behind its ToolSearch (the model then sees
-            # none of the graph's tools until it searches) and send the
-            # context-management beta OpenRouter refuses, and its nonessential
-            # traffic turns on built-ins such as DesignSync.
-            sdk_env = {
-                **await key_relay.start(),
-                "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
-                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-            }
+            # The copilot's hardened settings (cli_flags.py). Among them: the
+            # CLI's experimental betas hide MCP tools behind its ToolSearch
+            # (the model then sees none of the graph's tools until it
+            # searches) and send the context-management beta OpenRouter
+            # refuses, and its nonessential traffic turns on built-ins such
+            # as DesignSync.
+            sdk_env = {**await key_relay.start(), **hardened_cli_flags()}
             # Build SDK options
             options = ClaudeAgentOptions(
                 system_prompt=input_data.sys_prompt or "",
