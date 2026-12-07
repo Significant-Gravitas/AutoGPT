@@ -20,7 +20,9 @@ ADVISORY_CHECK_RUNS = {
     # platform-release-announce.yml's jobs report on a release's notes and its
     # Discord post, and run on the release's tagged commit or on master's
     # head. A failure there would otherwise hold any pull request opened from
-    # that commit, such as a merge of master back into dev.
+    # that commit, such as a merge of master back into dev. Older tags' runs
+    # keep the job names they were tagged with: if a job is renamed, keep its
+    # old name here too.
     "Ask master to post",
     "Release notes have a Highlights section",
     "Post, edit or remove the release's message",

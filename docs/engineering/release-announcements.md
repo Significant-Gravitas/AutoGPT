@@ -16,6 +16,7 @@ A level-2 heading with "Highlights" in it, such as `## ✨ Highlights`, with the
 - **Add the section within 24 hours of publishing** and the post goes out by itself.
 - **After 24 hours,** add the section, then run a `sync` by hand (below).
 - **Removing the section** from a posted release cuts its post down to the headline and link. Putting it back restores the post.
+- **A prerelease** is announced when it's promoted to a full release. Promotion keeps the time it was first published, so one promoted more than 24 hours after that needs a `sync` by hand.
 
 GitHub emails you about the failed run only if your notification settings include failed workflow runs: on github.com, open Settings, then Notifications, then Actions under System.
 
@@ -37,17 +38,17 @@ The `post` job keeps a record of which Discord message belongs to which release 
 
 ## Setup
 
-Four environments, in the repository's settings:
+Two environments, in the repository's settings:
 
 | Environment | Deployment branches and tags | Holds |
 |---|---|---|
 | `discord-announcements` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, the #announcements webhook. Optional variable `DISCORD_PING_ROLE_ID` |
 | `discord-announcements-test` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, a webhook in a private test server |
-| `discord-announcements-record` | No rules | Nothing |
-| `discord-announcements-test-record` | No rules | Nothing |
+
+The job's first post creates `discord-announcements-record` (or `discord-announcements-test-record`), with no rules, for its records. Leave those empty.
 
 - **On and off:** the job posts nothing until its environment has `DISCORD_WEBHOOK_URL`. The `check` job runs either way.
-- **Existing environments:** GitHub creates an environment, with no rules, the first time something uses it. Before pasting a secret into `discord-announcements` or `discord-announcements-test`, check that its only deployment branch is `master`.
+- **Existing environments:** if `discord-announcements` or `discord-announcements-test` already exists, check that its only deployment branch is `master` before pasting a secret.
 - **The ping:** set `DISCORD_PING_ROLE_ID` in `discord-announcements` to `1143463625097494538`, the Alert role. Each release's first post then pings it.
 - **The webhook:** create it in the channel's settings, under Integrations, then Webhooks. Name it "AutoGPT" and give it the server's icon. Paste its URL straight into the secret field and nowhere else.
 - **Mention permission:** in #announcements, deny @everyone the "Mention @everyone, @here and All Roles" permission.

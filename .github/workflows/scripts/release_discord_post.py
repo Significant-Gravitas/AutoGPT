@@ -138,9 +138,8 @@ DOMAIN_RE = re.compile(r"(?i)\b((?:[a-z0-9-]+\.)+[a-z]{2,})\b")
 IMAGE_RE = re.compile(r"!\[[^\]\n]*\]\([^)\n]*\)")
 HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
 HTML_TAG_RE = re.compile(r"</?[A-Za-z][^>\n]*>")
-# The heading's text is group 2 with trailing spaces and #s stripped
-# (heading_text); stripping in the pattern would take quadratic time on a
-# long line.
+# Group 2 is the heading's text; its trailing spaces and #s are stripped in
+# heading_text, not in the pattern.
 HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*)$")
 THEMATIC_BREAK_RE = re.compile(r"^[ \t]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
 FENCE_RE = re.compile(r"^[ \t]*(?:```|~~~)")
@@ -341,7 +340,11 @@ def convert_section(lines: list[str]) -> tuple[str, _Links]:
     links = _Links()
     text = HTML_COMMENT_RE.sub("", "\n".join(lines))
     text = strip_invisible(text)
-    text = text[:SECTION_CHARS]
+    if len(text) > SECTION_CHARS:
+        text = text[:SECTION_CHARS]
+        line_break = text.rfind("\n")
+        if line_break > 0:
+            text = text[:line_break]  # a whole line, so the cut never splits a link
     kept_lines = []
     for line in text.split("\n"):
         if FENCE_RE.match(line):
@@ -428,7 +431,9 @@ def section_after(lines: list[str], start: int, stop_level: int) -> list[str]:
     `stop_level` or higher, or a thematic break, outside code fences and
     HTML comments."""
     hidden = hidden_lines(lines)
-    body = []
+    # A comment the heading line leaves open hides the lines after it, so the
+    # body starts with that opening and the comment is stripped with them.
+    body = ["<!--"] if _comment_open_after(lines[start], False) else []
     for index in range(start + 1, len(lines)):
         line = lines[index]
         if not hidden[index]:
@@ -459,6 +464,8 @@ def blocks_within(text: str, budget: int) -> str:
         if utf16_len(candidate) > room:
             break
         kept.append(block)
+    if not tidy("\n".join(kept)):
+        return ""  # not even the first item fits
     return (tidy("\n".join(kept)) + "\n\n" + MORE_LINE).strip()
 
 
@@ -492,7 +499,10 @@ def render(tag: str, body: str | None) -> Rendered:
     )
     if highlights is not None:
         description, links = convert_section(section_after(lines, highlights, 2))
-        description = blocks_within(description, DESCRIPTION_BUDGET) if description else ""
+        if description:
+            description = blocks_within(description, DESCRIPTION_BUDGET)
+            if not description:
+                links.removed.append("the whole highlights text: its first item is too long for Discord")
 
     if description and not output_is_clean(description, links):
         links.removed.append("the whole highlights text: a link could not be checked")
@@ -818,7 +828,7 @@ def read_records(github: GitHub, tag: str, environment: str, release_id: int | N
     records = []
     for deployment in counting:
         record = Record(deployment["id"], "unknown")
-        newest = True
+        newer = None  # the state of the status read just before, one step newer
         for page in range(1, STATUS_PAGES + 1):
             statuses = github.statuses(deployment["id"], page)
             for status in statuses:  # newest first
@@ -828,11 +838,13 @@ def read_records(github: GitHub, tag: str, environment: str, release_id: int | N
                 if not match:
                     continue
                 state = "posted" if match.group(1) else next(group for group in match.groups()[3:] if group)
-                if newest:
+                if newer is None:
                     record = Record(deployment["id"], state, match.group(2), match.group(3))
-                    newest = False
-                if state in ("posted", "removed"):
+                # A pending followed by another pending is a try whose answer
+                # was lost, so its post may have gone out.
+                if state in ("posted", "removed") or (state == "pending" and newer == "pending"):
                     record.reached = True
+                newer = state
             if len(statuses) < 100:
                 break
         else:

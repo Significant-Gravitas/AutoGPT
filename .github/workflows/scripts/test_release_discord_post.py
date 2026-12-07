@@ -315,6 +315,32 @@ class RenderFixtures(unittest.TestCase):
             self.assertIsNone(rendered.embed, body)
             self.assertTrue(rendered.found, body)
 
+    def test_a_comment_opened_on_the_heading_line_hides_its_lines(self):
+        body = "## Highlights <!-- draft\n- not ready to announce\n-->\n- **Real.** Highlight.\n"
+        text = description(rdp.render(TAG, body))
+        self.assertIn("Real.", text)
+        self.assertNotIn("not ready", text)
+        self.assertNotIn("-->", text)
+
+    def test_a_first_item_too_long_for_discord_is_not_posted(self):
+        rendered = rdp.render(TAG, body_with_highlights("x" * 5000))
+        self.assertIsNone(rendered.embed)
+        self.assertTrue(rendered.found)
+        self.assertTrue(any("too long" in item for item in rendered.removed))
+
+    def test_the_section_cut_never_splits_a_link(self):
+        head = "- **Kept.** Text.\n"
+        image = "![i](https://agpt.co/i.png)\n"
+        link = "- See [the docs](https://docs.agpt.co/platform/getting-started) now."
+        images = (rdp.SECTION_CHARS - 200) // len(image)
+        # A plain line pads the text so the cut falls ten characters into the link's URL.
+        pad = rdp.SECTION_CHARS - 10 - link.index("](") - 1 - len(head) - images * len(image)
+        section = head + image * images + "p" * pad + "\n" + link + "\n"
+        self.assertTrue(len(section) - len(link) - 1 < rdp.SECTION_CHARS < len(section))
+        text = description(rdp.render(TAG, "## Highlights\n" + section))
+        self.assertIn("Kept.", text)
+        self.assertNotIn("the docs", text)
+
     def test_a_comment_inside_the_section_does_not_end_it(self):
         body = "## Highlights\n\n- **One.** Text.\n<!--\n## Hidden\n---\n-->\n- **Two.** Text.\n\n## Next\n"
         text = description(rdp.render(TAG, body))
@@ -891,6 +917,7 @@ class PingRule(unittest.TestCase):
         ("edited", 1, None, True),
         ("edited", 23, ("v1 pending", "v1 unposted"), True),
         ("released", 1, ("v1 pending", "v1 unposted", "v1 pending", "v1 unposted"), True),
+        ("edited", 1, ("v1 pending", "v1 pending", "v1 unposted"), False),  # a lost answer
         ("published", 1, ("v1 pending", posted(), "v1 pending", "v1 unposted"), False),
         ("published", 1, ("v1 pending", posted(), "v1 removed"), False),
         ("edited", 1, ("v1 removed", "v1 pending", "v1 unposted"), False),
@@ -1106,6 +1133,18 @@ class Records(unittest.TestCase):
         [record] = rdp.read_records(rdp.GitHub("ghs_test", world.transport, lambda _: None), TAG,
                                     "discord-announcements-test-record", release["id"])
         self.assertEqual((record.state, record.reached), ("unposted", False))
+
+    def test_a_try_whose_answer_was_lost_counts_as_reached(self):
+        for history, reached in (
+            (("v1 pending", "v1 pending", "v1 unposted"), True),
+            (("v1 pending", "v1 unposted", "v1 pending", "v1 unposted"), False),
+        ):
+            world = FakeWorld()
+            release = world.add_release()
+            world.add_record(TAG, release["id"], *history)
+            [record] = rdp.read_records(rdp.GitHub("ghs_test", world.transport, lambda _: None), TAG,
+                                        "discord-announcements-test-record", release["id"])
+            self.assertEqual((record.state, record.reached), ("unposted", reached), history)
 
     def test_a_long_history_is_read_to_the_end(self):
         self.world.add_record(TAG, self.release["id"], "v1 pending", posted(), *(["v1 pending", "v1 unposted"] * 100))
