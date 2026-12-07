@@ -150,7 +150,7 @@ class MyBlock(Block):
 **Run method:**
 
 - Implement your block logic in `process_data()` helper method
-- Use `credentials.api_key.get_secret_value()` to access the API key
+- Use `credentials.api_key.get_secret_value()` to read an API key, or `credentials.access_token.get_secret_value()` for OAuth credentials. See [Multiple Auth Types](#multiple-auth-types).
 - Use `yield` to output results
 - **Don't wrap your logic in a catch-all try/except.** Raise `BlockInputError` or `BlockExecutionError` for errors the user can fix, and let unexpected errors propagate so the executor reports them. See [Error handling](new_blocks.md#error-handling).
 

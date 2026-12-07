@@ -17,7 +17,7 @@ Blocks live in [`autogpt_platform/backend/backend/blocks/`](https://github.com/S
 
 | Your block… | Start from | Look at |
 | --- | --- | --- |
-| only works on its inputs: no network, no credentials | [`count_words_and_char_block.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/blocks/count_words_and_char_block.py) | `effect=BlockEffect.NONE`, `test_input` and `test_output` |
+| only works on its inputs: no network, no credentials | [`code_extraction_block.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/blocks/code_extraction_block.py), or the [minimal block](#a-minimal-block) below | `effect=BlockEffect.NONE`, `test_input` and `test_output` |
 | calls a public API that needs no key | `GetWikipediaSummaryBlock` in [`search.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/blocks/search.py) | the `GetRequest` helper, and `test_mock` standing in for the network call |
 | calls an API with an API key | [`tavily/`](https://github.com/Significant-Gravitas/AutoGPT/tree/master/autogpt_platform/backend/backend/blocks/tavily) | `_config.py` (`ProviderBuilder` with `.with_api_key`), `tavily.credentials_field()` and `tavily.get_test_credentials()` |
 | signs in with OAuth | [`linear/`](https://github.com/Significant-Gravitas/AutoGPT/tree/master/autogpt_platform/backend/backend/blocks/linear) | `_config.py` (`.with_oauth`) and `_oauth.py`, a `BaseOAuthHandler` |
@@ -100,7 +100,7 @@ A `NONE` block must be a standard block, can't take credentials, use a webhook o
 
 ### Error handling
 
-Raise `BlockInputError` when the user has to change an input, and `BlockExecutionError` for a failure they can do something about, such as a rejected key, a missing resource or a rate limit. Both are in `backend.util.exceptions`, and a plain `ValueError` counts as a `BlockExecutionError`. The platform shows these to the user as theirs to fix. Catch an exception only to raise one of these with a clearer message. Let everything else through, such as running out of credits or a database failure, so it's reported as a platform fault.
+Raise `BlockInputError` when the user has to change an input, and `BlockExecutionError` for a failure they can do something about, such as a rejected key, a missing resource or a rate limit. Both are in `backend.util.exceptions`, and a plain `ValueError` counts as a `BlockExecutionError`. The platform shows these to the user as theirs to fix. Catch an exception only to raise one of these with a clearer message. Let everything else through, such as running out of credits or a database failure, so it's reported as a platform fault. Many existing blocks don't follow this yet and catch every exception, `GetWikipediaSummaryBlock` among them; leave that catch-all out of the code you copy.
 
 ### HTTP requests
 
@@ -128,7 +128,7 @@ For an input that takes one of several shapes, use a union of Pydantic models wi
 
 ## Test your block
 
-`backend/blocks/test/test_block.py` runs every block. It calls `run` with `test_input` and `test_credentials`, replaces each method named in `test_mock` with the function you gave, and compares what the block yields with `test_output`. In `test_output`, a type in place of a value, as in `("summary", str)`, accepts any value of that type, and a function is called with the value and must return true. The same file checks the effect rules.
+`backend/blocks/test/test_block.py` runs every block. It calls `run` with `test_input` and `test_credentials`, replaces each method named in `test_mock` with the function you gave, and compares what the block yields with `test_output`. If `test_input` or `test_output` is empty, the test passes without running the block, so give a block that takes no input `test_input=[{}]`. In `test_output`, a type in place of a value, as in `("summary", str)`, accepts any value of that type, and a function is called with the value and must return true. The same file checks the effect rules.
 
 ```bash
 cd autogpt_platform/backend
