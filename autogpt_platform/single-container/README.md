@@ -135,7 +135,7 @@ Graphiti memory is enabled by the image's default feature configuration; memory
 extraction also needs a configured chat model and embedding provider.
 
 The image supports `linux/amd64` and `linux/arm64`. Test installations used
-about 5–6 GiB of memory during startup and steady-state health checks, though
+about 2.8–3.4 GiB of memory during startup and steady-state health checks, though
 actual usage depends on enabled services and workloads. On Docker Desktop, give
 its VM more memory than that (Settings → Resources, or `.wslconfig` with the
 Windows WSL 2 backend).

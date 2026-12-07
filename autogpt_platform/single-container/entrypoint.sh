@@ -214,6 +214,12 @@ configure_environment() {
   export VAPID_CLAIM_EMAIL="${VAPID_CLAIM_EMAIL:-mailto:admin@localhost}"
   export AUTH_REQUIRE_EMAIL_VERIFICATION=false
   export NODE_ENV=production
+  # Bound glibc per-thread malloc arenas and release freed startup heap promptly
+  # across the co-located backend services; operators may override any of these.
+  export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+  export MALLOC_TRIM_THRESHOLD_="${MALLOC_TRIM_THRESHOLD_:-65536}"
+  export MALLOC_MMAP_THRESHOLD_="${MALLOC_MMAP_THRESHOLD_:-131072}"
+  export FASTAPI_THREAD_POOL_SIZE="${FASTAPI_THREAD_POOL_SIZE:-40}"
   # Python imports this directory's sitecustomize module before each service
   # entry point, suppressing HTTP access targets and redacting WS query tokens.
   export PYTHONPATH="${AUTOGPT_ASSET_DIR}/python"
