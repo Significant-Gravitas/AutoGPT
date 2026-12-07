@@ -131,4 +131,13 @@ it("publishes the chat's messages for the side panel to read", async () => {
     backend.refuse();
     await send;
   });
+
+  // The refused send's row is dropped from the chat, and from the snapshot
+  // with it.
+  await waitFor(() => expect(result.current.messages).toEqual([]));
+  await waitFor(() =>
+    expect(
+      useCopilotStreamStore.getState().getMessageSnapshot(SESSION_ID),
+    ).toEqual([]),
+  );
 });
