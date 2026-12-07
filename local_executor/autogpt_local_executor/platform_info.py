@@ -26,6 +26,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
+from enum import Enum
 from functools import lru_cache
 from pathlib import Path
 
@@ -83,9 +84,17 @@ def detect_capabilities(
 ) -> list[str]:
     """Return the list of capabilities to advertise in HELLO.
 
-    Defaults gate optional capabilities behind config flags so a shim never
-    advertises something the user didn't opt in to. `driver_found` is
-    can_do_computer_use's.
+    The caller says which are on: the daemon, from its settings, which
+    have the shell and computer use on unless a person turned one off
+    (config.ShimConfig). Nothing is advertised that this call wasn't told
+    is on. `driver_found` is can_do_computer_use's.
+
+    The daemon asks for computer use apart from the rest (it leaves
+    `enable_computer_use` out here): whether that can be offered takes a
+    look for the driver, a read of the desktop's display and the driver's
+    start, each of which HELLO waits for only so long, and what is left
+    out, and why, decides what is watched for afterwards
+    (ShimDaemon._computer_use_for_hello).
     """
     caps: list[str] = []
     if enable_shell:
@@ -110,6 +119,42 @@ def available_recording_channels() -> list[str]:
     return []
 
 
+class Desktop(Enum):
+    """Whether this computer has a desktop cua-driver can drive
+    (desktop_for_computer_use)."""
+
+    THERE = "there"
+    # None, and none will come to this process: WSL2, which has none for
+    # Windows' apps, and a Linux session started without a display that
+    # follows nobody's.
+    NEVER = "never"
+    # None yet: the Linux systemd service, started at login before the
+    # desktop exported its display, which takes it from the user manager
+    # once it is there (SessionDisplay).
+    NOT_YET = "not_yet"
+
+
+def desktop_for_computer_use() -> Desktop:
+    """The desktop computer use has to drive, from one look at this
+    process's display as it is now.
+
+    One look, and one answer that says both whether a display is there
+    and, where it isn't, whether one can still come. The two used to be
+    asked apart (can_do_computer_use, then whether the session waits for a
+    display), with a wait between them: a display that came up in that
+    time was missing at the first and there at the second, which read as
+    "no display, and none to wait for", and nothing looked again.
+
+    It reads nothing from the manager: a caller that wants the newest
+    waits for `session_display.refresh()` first, for as long as it can."""
+    plat = detect_platform()
+    if plat == "wsl2":
+        return Desktop.NEVER
+    if plat != "linux" or linux_display_problem() is None:
+        return Desktop.THERE
+    return Desktop.NOT_YET if session_display.following() else Desktop.NEVER
+
+
 def can_do_computer_use(
     cua_driver_path: str | None = None, *, driver_found: bool | None = None
 ) -> bool:
@@ -117,32 +162,23 @@ def can_do_computer_use(
     Linux, has a display it can drive (linux_display_problem). WSL2 has none
     for Windows apps. The daemon advertises it only once the driver starts.
     `driver_found` says whether the driver is installed, for a caller that
-    looked for it itself (HELLO, which bounds the look); otherwise it is
-    looked for here."""
+    looked for it itself; otherwise it is looked for here.
+
+    This waits for the read of the desktop's display for
+    MANAGER_WAIT_SECONDS, in the caller's thread. HELLO does not come this
+    way: it waits for that read on the event loop, to its own deadline
+    (ShimDaemon._computer_use_for_hello)."""
     from .computer_use.driver import find_driver_binary
 
-    plat = detect_platform()
-    if plat == "wsl2":
+    if detect_platform() == "wsl2":
         return False
     if driver_found is None:
         driver_found = find_driver_binary(cua_driver_path) is not None
     if not driver_found:
         return False
-    if plat == "linux":
+    if detect_platform() == "linux":
         session_display.follow()
-        return linux_display_problem() is None
-    return True
-
-
-def computer_use_waits_for_a_display() -> bool:
-    """Whether computer use is off only until the desktop exports its
-    display: the Linux systemd service, started without one, that has none
-    yet (SessionDisplay). The daemon then says HELLO again once it is up."""
-    return (
-        detect_platform() == "linux"
-        and session_display.following()
-        and linux_display_problem() is not None
-    )
+    return desktop_for_computer_use() is Desktop.THERE
 
 
 def linux_display_problem(environ: Mapping[str, str] | None = None) -> str | None:
@@ -791,11 +827,13 @@ __all__ = [
     "MANAGER_WAIT_SECONDS",
     "SESSION_DISPLAY_VARIABLES",
     "SessionDisplay",
+    "Desktop",
     "can_do_computer_use",
     "available_recording_channels",
     "default_allowed_root",
     "default_audit_log_path",
     "detect_arch",
+    "desktop_for_computer_use",
     "detect_capabilities",
     "os_machine_identifier",
     "machine_identifier_files",

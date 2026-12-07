@@ -69,19 +69,24 @@ OPENROUTER_PRICES: dict[str, Price] = {
         input=2.2, output=11.0, cache_read=0.11, cache_write_5m=2.75, cache_write_1h=4.4
     ),
     KIMI: Price(
-        input=0.66,
-        output=3.08,
+        input=1.2375,
+        output=5.775,
+        # A discounted cache read, as a real invoice has; the fallback has none.
         cache_read=0.165,
-        cache_write_5m=0.66,
-        cache_write_1h=0.66,
+        cache_write_5m=1.2375,
+        cache_write_1h=1.2375,
     ),
 }
 
 # The rate card the platform falls back to for Kimi K2.6 when it has no
-# invoice: cache tokens count as input. Mirrors ``moonshot.py``'s documented
-# default rather than importing it.
+# invoice: cache tokens count as input. Mirrors K2.6's catalog
+# ``provider_*_usd_per_1m`` rather than importing it.
 MOONSHOT_FALLBACK = Price(
-    input=0.60, output=2.80, cache_read=0.60, cache_write_5m=0.60, cache_write_1h=0.60
+    input=1.125,
+    output=5.25,
+    cache_read=1.125,
+    cache_write_5m=1.125,
+    cache_write_1h=1.125,
 )
 
 

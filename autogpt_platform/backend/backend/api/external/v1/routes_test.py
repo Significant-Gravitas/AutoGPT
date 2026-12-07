@@ -391,6 +391,25 @@ def test_execute_block_context_carries_key_org_and_team(
     assert (ctx.organization_id, ctx.team_id) == ("org-a", "team-a")
 
 
+def test_execute_block_context_carries_the_personal_organization(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A credential naming no organization runs the block in its owner's
+    personal one, as execute_graph's runs do, rather than in none."""
+    captured: dict = {}
+    block = _stub_block(name="FreeBlock", capture=captured)
+    monkeypatch.setattr("backend.blocks.get_block", lambda _: block)
+    monkeypatch.setattr(
+        "backend.executor.utils.block_usage_cost", lambda *_a, **_k: (0, {})
+    )
+
+    response = client.post(f"/blocks/{block.id}/execute", json={})
+
+    assert response.status_code == 200, f"got {response.status_code}: {response.text}"
+    ctx = captured["execution_context"]
+    assert (ctx.organization_id, ctx.team_id) == ("personal-org", None)
+
+
 def test_unknown_block_returns_404(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("backend.blocks.get_block", lambda _: None)
     response = client.post("/blocks/00000000-0000-0000-0000-deadbeef/execute", json={})
