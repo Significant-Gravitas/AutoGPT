@@ -76,6 +76,7 @@ from backend.util.openai_responses import (
     extract_responses_tool_calls,
     extract_responses_usage,
 )
+from backend.util.prompt import without_estimate_keys
 from backend.util.request import parse_url, validate_url_host
 from backend.util.settings import Settings
 
@@ -330,6 +331,8 @@ async def call_provider(
     """
     if timeout_seconds is None:
         timeout_seconds = DEFAULT_REQUEST_TIMEOUT_SECONDS
+    # Keys the token estimate reads are not part of any provider's API.
+    messages = without_estimate_keys(messages)
     if execution_mode == "batch":
         if not custom_id:
             raise ValueError(

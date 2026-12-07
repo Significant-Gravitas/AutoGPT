@@ -31,11 +31,13 @@ function installCommandsFrom(frontendOrigin: string) {
 }
 
 export function localExecutorDeployment(
-  serverURL: string,
+  apiURL: string,
   frontendOrigin: string,
 ) {
-  const backend = new URL(serverURL, frontendOrigin);
-  backend.pathname = backend.pathname.replace(/\/$/, "");
+  const backend = new URL(apiURL, frontendOrigin);
+  backend.pathname = backend.pathname
+    .replace(/\/api\/?$/, "")
+    .replace(/\/$/, "");
   backend.search = "";
   backend.hash = "";
   const platformURL = backend.toString().replace(/\/$/, "");
@@ -46,6 +48,7 @@ export function localExecutorDeployment(
   const deploymentArguments = `--platform-url ${shellArgument(platformURL)} --platform-oauth-url ${shellArgument(oauthURL)}`;
 
   return {
+    oauthURL,
     platformURL,
     installCommands: installCommandsFrom(frontendOrigin),
     authCommand: `autogpt-shim ${deploymentArguments} auth`,
