@@ -1,4 +1,11 @@
-# OAuth Integration Flow Documentation
+---
+description: How the AutoGPT Platform connects people's third-party accounts over OAuth 2.0, from the popup flow and state and PKCE checks to encrypted token storage and refresh.
+layout:
+  description:
+    visible: false
+---
+
+# OAuth integration flow
 
 ## Overview
 
@@ -417,7 +424,7 @@ plan, and is usable once there is one.
 
 - **Microsoft** offers the `microsoft` connection (mail, calendar, files,
   and for work accounts Teams, Microsoft 365 Copilot and Work IQ); see
-  [Microsoft connection and sign-in](microsoft-local-e2e.md).
+  [Microsoft connection and sign-in](https://github.com/Significant-Gravitas/AutoGPT/blob/dev/docs/engineering/microsoft-local-e2e.md).
 - **Google** offers one `google` connection for Gmail, Drive and Calendar. It
   asks for the scopes the Google blocks require (`GOOGLE_SERVICES` in
   `lib/google-access.ts`), so the connection covers all of them. A contract
