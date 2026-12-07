@@ -103,7 +103,16 @@ class Shop:
         monkeypatch.setattr(routes, "get_usage_status", self.status)
         monkeypatch.setattr(routes, "find_reset_purchase", self.earlier)
         monkeypatch.setattr(
-            routes, "get_user_credit_model", AsyncMock(return_value=self.credits)
+            "backend.data.usage_reset_card.get_user_credit_model",
+            AsyncMock(return_value=self.credits),
+        )
+        monkeypatch.setattr(
+            "backend.data.usage_reset_card.card_resets_blocked",
+            AsyncMock(return_value=False),
+        )
+        monkeypatch.setattr(
+            "backend.data.usage_reset_card.existing_card_reset_customer",
+            AsyncMock(return_value="cus_test"),
         )
         monkeypatch.setattr(routes, "buy_reset_with_credits", self.buy)
         monkeypatch.setattr(routes, "start_card_reset", self.checkout)
@@ -535,6 +544,19 @@ async def test_a_purchase_stands_when_usage_cannot_be_read_back(shop: Shop):
     response = await buy_usage_reset(REQUEST, "user-1")
 
     assert response.status == "granted" and response.usage is None
+
+
+@pytest.mark.asyncio
+async def test_a_purchase_with_no_payment_method_never_checks_out(
+    shop: Shop, monkeypatch
+):
+    shop.balance(0)
+    monkeypatch.setattr(
+        "backend.data.usage_reset_card.existing_card_reset_customer",
+        AsyncMock(return_value=None),
+    )
+
+    assert _code(await _refused(shop)) == "card_resets_blocked"
 
 
 @pytest.mark.asyncio

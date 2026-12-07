@@ -18,11 +18,17 @@ from prisma.types import UsageResetWhereInput
 from pydantic import BaseModel
 
 from backend.data.account_deletion import refuse_closed_account
+from backend.data.credit import get_user_credit_model
 from backend.data.pro_activation import get_usage_activation_state
 from backend.data.stripe_client import stripe_call
 from backend.data.stripe_invoice_payments import stripe_id
 from backend.data.subscription_checkout import expire_if_account_closed
-from backend.data.usage_reset import ResetPurchase, announce_reset, find_reset_purchase
+from backend.data.usage_reset import (
+    PaidWith,
+    ResetPurchase,
+    announce_reset,
+    find_reset_purchase,
+)
 from backend.data.user import get_user_by_id
 from backend.util import posthog_client
 from backend.util.posthog_events import PostHogEvent
@@ -406,6 +412,18 @@ async def card_resets_blocked(user_id: str) -> bool:
         }
     )
     return reversed_grant is not None
+
+
+async def choose_reset_payer(user_id: str, price_credits: int) -> PaidWith | None:
+    """Select credits when they cover the price, otherwise an available card."""
+    credits = await get_user_credit_model(user_id)
+    if await credits.get_credits(user_id) >= price_credits:
+        return "credits"
+    if await card_resets_blocked(user_id) or not await existing_card_reset_customer(
+        user_id
+    ):
+        return None
+    return "card"
 
 
 async def existing_card_reset_customer(user_id: str) -> str | None:

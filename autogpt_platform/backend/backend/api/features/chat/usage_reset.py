@@ -23,7 +23,7 @@ import stripe
 from autogpt_libs import auth
 from fastapi import APIRouter, Depends, HTTPException, Security
 from prisma.enums import SubscriptionTier as PrismaTier
-from prisma.errors import UniqueViolationError
+from prisma.errors import PrismaError, UniqueViolationError
 from redis.exceptions import RedisClusterException, RedisError
 
 from backend.api.features.chat.usage_reset_models import (
@@ -43,7 +43,6 @@ from backend.copilot.rate_limit import (
     get_usage_status,
 )
 from backend.copilot.trial_reads import forget_usage_state
-from backend.data.credit import get_user_credit_model
 from backend.data.redis_client import get_redis_async
 from backend.data.usage_reset import (
     CreditReset,
@@ -57,6 +56,7 @@ from backend.data.usage_reset_card import (
     CheckoutPaymentReversed,
     CheckoutRefundDue,
     CheckoutUnsettled,
+    choose_reset_payer,
     start_card_reset,
 )
 from backend.data.usage_reset_settlement import settle_card_reset
@@ -157,13 +157,18 @@ async def buy_usage_reset(
         if existing is not None:
             return existing
     _refuse_unless_sold(user_id, request, status)
-    covered = earlier is None and await _balance_covers(user_id, status.reset_price)
-    if earlier is None and request.pay_with not in (None, _payer(covered)):
-        # They confirmed one way of paying and it would now be the other
-        # (a top-up landed, or the balance was spent). Neither credits nor
-        # the card is charged on a confirmation that named the other.
+    if earlier is not None:
+        return await _pay_by_card(user_id, request, status, now, (daily, weekly))
+    try:
+        payer = await choose_reset_payer(user_id, status.reset_price)
+    except (PrismaError, ConnectionError, TimeoutError) as error:
+        raise _unavailable() from error
+    if payer is None:
+        _refuse(user_id, "card_resets_blocked", status.tier.value)
+    if request.pay_with not in (None, payer):
+        # The customer only consented to the payment method they saw.
         _refuse(user_id, "payment_changed", status.tier.value)
-    if covered:
+    if payer == "credits":
         bought = await _pay_with_credits(user_id, request, status, now)
         if bought is not None:
             return _granted(
@@ -194,10 +199,6 @@ async def _answer_existing(
     if purchase.status == "granted":
         return _granted(purchase, 0, await _usage_now(user_id, *limits))
     return None
-
-
-def _payer(covered: bool) -> Literal["credits", "card"]:
-    return "credits" if covered else "card"
 
 
 async def _status_again(
@@ -263,11 +264,6 @@ def _refuse_unless_sold(
         _refuse(user_id, status.reset_refusal, tier)
     if request.price_credits != status.reset_price:
         _refuse(user_id, "price_changed", tier)
-
-
-async def _balance_covers(user_id: str, price_credits: int) -> bool:
-    credits = await get_user_credit_model(user_id)
-    return await credits.get_credits(user_id) >= price_credits
 
 
 async def _pay_with_credits(

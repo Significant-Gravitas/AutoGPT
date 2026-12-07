@@ -230,14 +230,10 @@ from backend.copilot.transports import (
     save_default_chat_route,
 )
 from backend.copilot.trial_reads import sharing_trial_reads
-from backend.data.credit import get_user_credit_model
 from backend.data.db_accessors import background_task_db
 from backend.data.redis_client import get_redis_async
 from backend.data.understanding import get_business_understanding
-from backend.data.usage_reset_card import (
-    card_resets_blocked,
-    existing_card_reset_customer,
-)
+from backend.data.usage_reset_card import choose_reset_payer
 from backend.data.workspace import build_files_block
 from backend.data.workspace_folder import resolve_attachable_workspace_folders
 from backend.integrations.codex.access import enforce_codex_access_http
@@ -2051,28 +2047,13 @@ async def get_copilot_usage(
 
 
 async def _priced_for(user_id: str, offer: UsageResetOffer) -> UsageResetOffer | None:
-    """The offer with how this customer would pay it: from credits when the
-    balance covers the whole price, otherwise by card. Read only when there
-    is an offer; a balance that can't be read means the card."""
+    """Include an offer only when we can confirm how the customer would pay."""
     try:
-        credits = await get_user_credit_model(user_id)
-        covered = await credits.get_credits(user_id) >= offer.price_credits
+        payer = await choose_reset_payer(user_id, offer.price_credits)
     except (PrismaError, ConnectionError, TimeoutError):
-        logger.warning(
-            "Could not read the credit balance for a reset offer", exc_info=True
-        )
-        covered = False
-    if covered:
-        return offer.model_copy(update={"pay_with": "credits"})
-    try:
-        if await card_resets_blocked(user_id) or not await existing_card_reset_customer(
-            user_id
-        ):
-            return None
-    except (PrismaError, ConnectionError, TimeoutError):
-        logger.warning("Could not check card reset eligibility", exc_info=True)
+        logger.warning("Could not check payment eligibility for a reset", exc_info=True)
         return None
-    return offer.model_copy(update={"pay_with": "card"})
+    return offer.model_copy(update={"pay_with": payer}) if payer is not None else None
 
 
 class RateLimitResetResponse(BaseModel):
