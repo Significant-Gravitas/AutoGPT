@@ -141,7 +141,6 @@ def build(benchmark, name, *, edited):
             "docker",
             "run",
             "--rm",
-            "--network=none",
             "--user",
             f"{os.getuid()}:{os.getgid()}",
             "--mount",
