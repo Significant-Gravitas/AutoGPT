@@ -12,6 +12,7 @@ import ast
 import asyncio
 import importlib.util
 import json
+import logging
 import subprocess
 import sys
 from collections.abc import Callable
@@ -69,6 +70,43 @@ class Keychain:
 @pytest.fixture
 def held(monkeypatch: pytest.MonkeyPatch) -> Keychain:
     return Keychain(monkeypatch)
+
+
+def _autogpt_takes_every_revocation(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Stand in for the address a sign-out asks AutoGPT at: each token
+    that is sent, in order."""
+    sent: list[str] = []
+
+    class Client:
+        async def __aenter__(self) -> Client:
+            return self
+
+        async def __aexit__(self, *_exc: object) -> None:
+            return None
+
+        async def post(self, _url: str, *, json: dict[str, str]) -> SimpleNamespace:
+            sent.append(json["token"])
+            return SimpleNamespace(raise_for_status=lambda: None)
+
+    monkeypatch.setattr(auth.httpx, "AsyncClient", Client)
+    return sent
+
+
+class _Clock:
+    """Stands in for the clock a start's look is timed by."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    clock = _Clock()
+    monkeypatch.setattr(KeychainTokenStore, "_clock", staticmethod(clock))
+    return clock
 
 
 def _config(tmp_path: Path) -> ShimConfig:
@@ -227,20 +265,7 @@ def test_a_sign_out_reads_the_sign_in_once(
     config = _config(tmp_path)
     store = KeychainTokenStore(config)
     held.held[(SERVICE, store._record_key)] = store._record("access", "refresh")
-    sent: list[str] = []
-
-    class Client:
-        async def __aenter__(self) -> Client:
-            return self
-
-        async def __aexit__(self, *_exc: object) -> None:
-            return None
-
-        async def post(self, _url: str, *, json: dict[str, str]) -> SimpleNamespace:
-            sent.append(json["token"])
-            return SimpleNamespace(raise_for_status=lambda: None)
-
-    monkeypatch.setattr(auth.httpx, "AsyncClient", Client)
+    sent = _autogpt_takes_every_revocation(monkeypatch)
 
     assert asyncio.run(OAuthFlow(config, store).revoke_tokens()) is True
 
@@ -319,22 +344,83 @@ def test_a_start_reads_its_sign_in_once(
     assert len(held.reads()) == 2
 
 
+@pytest.mark.parametrize("said", [True, False], ids=["its reads done", "never said so"])
 def test_a_look_that_is_no_longer_young_is_not_what_a_connection_goes_by(
     tmp_path: Path,
     held: Keychain,
-    monkeypatch: pytest.MonkeyPatch,
+    clock: _Clock,
     the_real_look_for_a_start: None,
+    said: bool,
 ) -> None:
-    """A daemon that started paused connects much later, and another
-    program may have signed this computer out by then."""
+    """A daemon that is paused before it connects does so much later, and
+    another program may have signed this computer out by then. A look
+    whose start never said that its reads were done ages from the look
+    itself."""
     store = KeychainTokenStore(_config(tmp_path))
     held.held[(SERVICE, store._record_key)] = store._record("access", "refresh")
     assert store.look_for_a_start() is True
+    if said:
+        store.start_reads_done()
     del held.held[(SERVICE, store._record_key)]
 
-    monkeypatch.setattr(auth, "START_LOOK_SECONDS", -1.0)
+    clock.now += auth.START_LOOK_SECONDS + 1
 
     assert asyncio.run(store.get_access_token()) is None
+
+
+def test_the_looks_time_is_counted_from_when_the_starts_reads_are_done(
+    tmp_path: Path, held: Keychain, clock: _Clock, the_real_look_for_a_start: None
+) -> None:
+    store = KeychainTokenStore(_config(tmp_path))
+    held.held[(SERVICE, store._record_key)] = store._record("access", "refresh")
+    assert store.look_for_a_start() is True
+
+    clock.now += 600.0  # a person, at the question about the audit log's key
+    store.start_reads_done()
+    clock.now += auth.START_LOOK_SECONDS - 1
+
+    assert asyncio.run(store.get_access_token()) == "access"
+    assert held.reads() == [(SERVICE, store._record_key)]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_answer_about_the_audit_key_costs_no_second_read_of_the_sign_in(
+    tmp_path: Path,
+    held: Keychain,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: _Clock,
+    the_real_look_for_a_start: None,
+) -> None:
+    """On a Mac the read of the audit log's key can wait for a person, and
+    it comes after the start's look at the sign-in. Counted from the look,
+    ten minutes at that question used the look up, and the first
+    connection read the sign-in again: one more question, for whoever had
+    pressed Allow and not Always Allow."""
+    import autogpt_local_executor.daemon as daemon_module
+
+    config = _config(tmp_path)
+    record = KeychainTokenStore(config)._record_key
+    held.held[(SERVICE, record)] = KeychainTokenStore(config)._record("access", "refresh")
+    held.held[(SERVICE, AUDIT_KEY)] = "ab" * 32
+    answer = held._get
+
+    def a_person_takes_ten_minutes(service: str, account: str) -> str | None:
+        if account == AUDIT_KEY:
+            clock.now += 600.0
+        return answer(service, account)
+
+    monkeypatch.setattr(keyring, "get_password", a_person_takes_ten_minutes)
+    connected_with: list[str | None] = []
+
+    async def to_its_first_connection(daemon: daemon_module.ShimDaemon) -> None:
+        connected_with.append(await daemon._get_access_token(refresh_on_fail=False))
+
+    monkeypatch.setattr(daemon_module.ShimDaemon, "run", to_its_first_connection)
+
+    assert await cli._cmd_start(config) == 0
+
+    assert connected_with == ["access"]
+    assert held.reads() == [(SERVICE, record), (SERVICE, AUDIT_KEY)]
 
 
 def test_a_sign_out_after_the_look_is_not_undone_by_it(
@@ -376,7 +462,11 @@ async def test_a_start_with_no_sign_in_reads_no_audit_key(
     assert await cli._cmd_start(config) == 77
 
     assert "No credentials for this deployment" in capsys.readouterr().err
-    assert set(held.reads()) == {(SERVICE, record), (EARLIER_SERVICE, record)}
+    # The sign-in's own name, the same again in the record's turn, and the
+    # name an earlier version kept one under: none is there, and an item
+    # that is not there asks nothing. One read more would be of something
+    # the earlier install left, and on a Mac a question on the screen.
+    assert held.reads() == [(SERVICE, record), (SERVICE, record), (EARLIER_SERVICE, record)]
     assert held.held == left_behind
     assert not config.audit_log_path.exists()
 
@@ -453,16 +543,22 @@ async def test_a_paused_start_looks_for_no_sign_in_and_stays_running(
 
 
 def test_a_start_whose_keychain_cannot_be_asked_is_the_daemons_to_end(
-    the_real_look_for_a_start: None,
+    the_real_look_for_a_start: None, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Only a keychain that answers, and holds no sign-in, ends a start
-    before its daemon is built."""
+    before its daemon is built. What kind of failure it was is in the
+    log, and never its text."""
 
     class Store:
         def look_for_a_start(self) -> bool:
-            raise keyring.errors.KeyringLocked("locked")
+            raise keyring.errors.KeyringLocked("what the keychain said")
 
-    cli._end_where_no_sign_in_is_kept(Store())
+    caplog.set_level(logging.DEBUG, logger="autogpt_local_executor.cli")
+
+    assert cli._end_where_no_sign_in_is_kept(Store()) is False  # type: ignore[arg-type]
+
+    assert "could not be asked: KeyringLocked" in caplog.text
+    assert "what the keychain said" not in caplog.text
 
 
 # ── The audit log's key ──────────────────────────────────────────────────────
@@ -543,24 +639,40 @@ class _Refused(Exception):
     """What keyring's macOS backend raises from, with macOS's status."""
 
 
-def _refusing(held: Keychain, status: int, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+_Tool = Callable[[list[str]], "subprocess.CompletedProcess[bytes]"]
+
+
+def _refusing(
+    held: Keychain,
+    status: int,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    own: frozenset[tuple[str, str]] = frozenset(),
+    tool: _Tool | None = None,
+) -> list[list[str]]:
     """Have the keychain refuse, with `status`, a write over and a delete
     of what it holds, as macOS does to a program that did not write the
-    item, and note each run of macOS's own tool, which deletes it."""
+    item, and note each run of macOS's own tool. The items in `own` are
+    this program's, which it may write over and delete. The tool deletes
+    what it is asked to, unless the test hands in a `tool` of its own."""
     ran: list[list[str]] = []
 
     def write(service: str, account: str, value: str) -> None:
-        if (service, account) in held.held:
+        if (service, account) in held.held and (service, account) not in own:
             raise keyring.errors.PasswordSetError("refused") from _Refused(status, "Unknown Error")
         held.held[(service, account)] = value
 
     def delete(service: str, account: str) -> None:
-        if (service, account) in held.held:
+        if (service, account) not in held.held:
+            raise keyring.errors.PasswordDeleteError("none") from _Refused(-25300, "Item not found")
+        if (service, account) not in own:
             raise keyring.errors.PasswordDeleteError("refused") from _Refused(status, "Unknown")
-        raise keyring.errors.PasswordDeleteError("none") from _Refused(-25300, "Item not found")
+        del held.held[(service, account)]
 
     def security(arguments: list[str]) -> subprocess.CompletedProcess[bytes]:
         ran.append(arguments)
+        if tool is not None:
+            return tool(arguments)
         gone = held.held.pop((arguments[2], arguments[4]), None)
         return subprocess.CompletedProcess(arguments, 0 if gone is not None else 44)
 
@@ -568,6 +680,25 @@ def _refusing(held: Keychain, status: int, monkeypatch: pytest.MonkeyPatch) -> l
     monkeypatch.setattr(keyring, "delete_password", delete)
     monkeypatch.setattr(keychain, "_run_security", security)
     return ran
+
+
+def _ends_with_an_error(arguments: list[str]) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.CompletedProcess(arguments, 1)
+
+
+def _takes_too_long(arguments: list[str]) -> subprocess.CompletedProcess[bytes]:
+    raise subprocess.TimeoutExpired(arguments, 15.0)
+
+
+# The two ways macOS's own tool can fail to delete an item.
+_the_tool_fails = pytest.mark.parametrize(
+    ("tool", "logged"),
+    [
+        (_ends_with_an_error, "macOS's keychain tool deleted nothing (it ended with 1)"),
+        (_takes_too_long, "macOS's keychain tool could not be run: TimeoutExpired"),
+    ],
+    ids=["ends with an error", "takes too long"],
+)
 
 
 def test_on_a_mac_a_version_stores_over_what_the_one_before_it_wrote(
@@ -612,8 +743,9 @@ def test_on_a_mac_what_another_version_wrote_is_deleted_and_an_absent_item_asks_
     held.held[(EARLIER_SERVICE, "oauth_v1_x")] = "an earlier version's"
     ran = _refusing(held, -25244, monkeypatch)
 
-    keychain.forget(keyring, EARLIER_SERVICE, "oauth_v1_x")
-    keychain.forget(keyring, EARLIER_SERVICE, "oauth_v1_x")
+    # Gone both times: deleted, and then not there to be deleted.
+    assert keychain.forget(keyring, EARLIER_SERVICE, "oauth_v1_x") is True
+    assert keychain.forget(keyring, EARLIER_SERVICE, "oauth_v1_x") is True
 
     assert held.held == {}
     assert ran == [["delete-generic-password", "-s", EARLIER_SERVICE, "-a", "oauth_v1_x"]]
@@ -633,8 +765,146 @@ def test_a_tool_that_cannot_be_run_leaves_the_failure_as_it_was(
 
     with pytest.raises(keyring.errors.PasswordSetError):
         keychain.write(keyring, SERVICE, "oauth_v1_x", "new")
-    keychain.forget(keyring, SERVICE, "oauth_v1_x")
+    assert keychain.forget(keyring, SERVICE, "oauth_v1_x") is False
     assert held.held == {(SERVICE, "oauth_v1_x"): "what is there"}
+
+
+@_the_tool_fails
+def test_an_item_macos_own_tool_did_not_delete_is_not_said_to_be_gone(
+    held: Keychain,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tool: _Tool,
+    logged: str,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    held.held[(EARLIER_SERVICE, "oauth_v1_x")] = "an earlier version's"
+    ran = _refusing(held, -25244, monkeypatch, tool=tool)
+
+    assert keychain.forget(keyring, EARLIER_SERVICE, "oauth_v1_x") is False
+
+    assert held.held == {(EARLIER_SERVICE, "oauth_v1_x"): "an earlier version's"}
+    assert ran == [["delete-generic-password", "-s", EARLIER_SERVICE, "-a", "oauth_v1_x"]]
+    assert logged in caplog.text
+
+
+def test_on_a_mac_a_delete_that_fails_for_another_reason_leaves_the_item_and_says_so(
+    held: Keychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A keychain that is locked, say: not macOS's word for an item that
+    is not there, and not one the tool is run for."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    held.held[(SERVICE, "oauth_v1_x")] = "what is there"
+    ran = _refusing(held, -25308, monkeypatch)
+
+    assert keychain.forget(keyring, SERVICE, "oauth_v1_x") is False
+    assert (held.held, ran) == ({(SERVICE, "oauth_v1_x"): "what is there"}, [])
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
+def test_an_item_the_keychain_does_not_hold_is_gone(
+    held: Keychain, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    """As every keychain but macOS's says it, with no status: on the Mac
+    jobs too, where the tests' stand-ins say it so."""
+    monkeypatch.setattr(sys, "platform", platform)
+
+    assert keychain.forget(keyring, SERVICE, "never-stored") is True
+
+
+@_the_tool_fails
+def test_a_move_says_in_its_log_that_the_earlier_sign_in_is_still_there(
+    tmp_path: Path,
+    held: Keychain,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tool: _Tool,
+    logged: str,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    store = KeychainTokenStore(_config(tmp_path))
+    record = store._record("the-access", "the-refresh")
+    held.held[(EARLIER_SERVICE, store._record_key)] = record
+    _refusing(held, -25244, monkeypatch, tool=tool)
+
+    assert asyncio.run(store.get_access_token()) == "the-access"
+
+    assert held.held == {
+        (SERVICE, store._record_key): record,
+        (EARLIER_SERVICE, store._record_key): record,
+    }
+    assert "could not be removed (it is still there)" in caplog.text
+    assert "the-access" not in caplog.text and "the-refresh" not in caplog.text
+
+
+@_the_tool_fails
+def test_a_sign_out_fails_where_the_earlier_sign_in_is_still_there(
+    tmp_path: Path,
+    held: Keychain,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tool: _Tool,
+    logged: str,
+) -> None:
+    """Said to be done, the sign-out was undone by the next read, which
+    found the earlier sign-in and carried it over: the computer read as
+    signed in, with a sign-in AutoGPT had just ended. It fails with the
+    words it has for any sign-in it could not remove."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    config = _config(tmp_path)
+    store = KeychainTokenStore(config)
+    new, earlier = (SERVICE, store._record_key), (EARLIER_SERVICE, store._record_key)
+    held.held[new] = held.held[earlier] = store._record("access", "refresh")
+    ran = _refusing(held, -25244, monkeypatch, own=frozenset({new}), tool=tool)
+    sent = _autogpt_takes_every_revocation(monkeypatch)
+
+    assert asyncio.run(cli._cmd_revoke(config)) == 1
+
+    assert "Token revocation did not complete" in capsys.readouterr().out
+    assert sent == ["access", "refresh"]
+    assert held.held == {earlier: store._record("access", "refresh")}
+    assert ran == [["delete-generic-password", "-s", EARLIER_SERVICE, "-a", store._record_key]]
+
+
+def test_a_sign_out_tries_each_name_though_one_is_still_there(
+    tmp_path: Path, held: Keychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    store = KeychainTokenStore(_config(tmp_path))
+    new, earlier = (SERVICE, store._record_key), (EARLIER_SERVICE, store._record_key)
+    held.held[new] = held.held[earlier] = store._record("access", "refresh")
+
+    def deletes_the_earlier_one_alone(arguments: list[str]) -> subprocess.CompletedProcess[bytes]:
+        if arguments[2] == SERVICE:
+            return subprocess.CompletedProcess(arguments, 1)
+        del held.held[(arguments[2], arguments[4])]
+        return subprocess.CompletedProcess(arguments, 0)
+
+    _refusing(held, -25244, monkeypatch, tool=deletes_the_earlier_one_alone)
+
+    with pytest.raises(keyring.errors.PasswordDeleteError, match="could not be removed"):
+        asyncio.run(store.clear_tokens())
+
+    assert held.held == {new: store._record("access", "refresh")}
+
+
+@_the_tool_fails
+def test_removal_does_not_say_deleted_of_a_sign_in_that_is_still_there(
+    held: Keychain,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tool: _Tool,
+    logged: str,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    kept = KeptSignIn(SERVICE, "oauth_v1_x", "https://example.com/revoke", "a-client")
+    held.held[(SERVICE, kept.entry)] = "not a sign-in that can be revoked"
+    _refusing(held, -25244, monkeypatch, tool=tool)
+
+    assert auth.end_kept_sign_in(kept, seconds=5) == auth.Ended("kept", in_turn=True)
+
+    assert held.held == {(SERVICE, kept.entry): "not a sign-in that can be revoked"}
+    assert "could not be deleted from this computer's keychain" in caplog.text
 
 
 def test_every_test_is_kept_from_macos_own_keychain_tool() -> None:

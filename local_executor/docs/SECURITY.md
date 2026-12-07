@@ -589,7 +589,8 @@ What follows from it, and what the shim does about each:
   Always Allow, and at every read where they choose Allow. So the shim reads
   as few items as it can, each as seldom as it can: a start reads its sign-in
   once (the look that ends a start with no sign-in is the read its first
-  connection would make), then the audit log's key, and nothing else; a
+  connection would make, however long the question about the key that comes
+  after it is left unanswered), then the audit log's key, and nothing else; a
   sign-out reads the sign-in once. The recording key is read only when a
   recording begins, which a running daemon never reaches while recording is
   not offered, and the `access_token` and `refresh_token` items of the
@@ -614,7 +615,10 @@ What follows from it, and what the shim does about each:
   stores again (`keychain.write`). That tool is handed the item's two names
   and reads nothing. It can delete any item of the account's login keychain
   for any program that runs it, the shim or not: being refused a delete was
-  never what kept an item safe.
+  never what kept an item safe. Where the tool fails as well, the item is
+  still there, and nothing goes on as if it were gone: a move says so in the
+  log, a sign-out fails as it does for any sign-in it could not remove, and
+  the app's removal never calls it deleted (`keychain.forget`).
 
 An access list that names no program ("any application") does not spare the
 question: the item is still kept apart for the version that wrote it. What
@@ -631,6 +635,12 @@ and not a setting.
 | Linux (GUI session, GNOME / KDE) | Secret Service (`gnome-keyring`, `kwallet`) via D-Bus | Depends on session setup | Configure a supported keyring |
 | Linux (headless server, no D-Bus, no `pass`) | none | OAuth token storage fails | Configure a supported keyring |
 | WSL2 (most distros) | none by default | OAuth token storage fails | Configure a supported keyring |
+
+On Windows the keyring library keeps the first of AutoGPT's items under the
+bare address `AutoGPT` in Credential Manager, and each other one as
+`<account>@AutoGPT`. A generic credential that another program kept under the
+bare address `AutoGPT` would share it: the library moves what it finds there to
+`<its user name>@AutoGPT` before it writes. No such program is known.
 
 **OAuth tokens have no file fallback.** A legacy audit-key-only fallback uses
 `AUTOGPT_SHIM_KEYCHAIN_PASSPHRASE` and `audit-key.enc` under

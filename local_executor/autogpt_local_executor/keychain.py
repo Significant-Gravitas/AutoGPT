@@ -46,8 +46,10 @@ EARLIER_SERVICE = "autogpt-local-executor"
 _SECURITY = "/usr/bin/security"
 _SECURITY_SECONDS = 15.0
 # What macOS answers a program that deletes an item another program wrote
-# (errSecInvalidOwnerEdit).
+# (errSecInvalidOwnerEdit), and one that deletes an item that is not there
+# (errSecItemNotFound).
 _ANOTHERS_ITEM = -25244
+_NOT_THERE = -25300
 
 
 def write(keyring: Any, service: str, account: str, value: str) -> None:
@@ -74,24 +76,48 @@ def write(keyring: Any, service: str, account: str, value: str) -> None:
         keyring.set_password(service, account, value)
 
 
-def forget(keyring: Any, service: str, account: str) -> None:
-    """Delete an item, and do nothing where there is none. On macOS one
-    that another version wrote is deleted through macOS's own tool
-    (write says why)."""
+def forget(keyring: Any, service: str, account: str) -> bool:
+    """Delete an item, and say whether it is gone: deleted now, or not
+    there to be deleted. On macOS one that another version wrote is
+    deleted through macOS's own tool (write says why).
+
+    False where the item is still there as far as can be told: that tool
+    ended with an error, took too long or could not be run, or macOS
+    failed the delete for another reason than that the item is not there
+    (a keychain that is locked). Whoever goes on as if the item were gone
+    has to say so where it is not. A sign-in said to be removed, with an
+    earlier copy of it left behind, is found again by the next read and
+    carried over, and the computer then reads as signed in, with a
+    sign-in AutoGPT no longer takes."""
     try:
         keyring.delete_password(service, account)
     except keyring.errors.PasswordDeleteError as exc:
-        # Not there, or, on macOS, not this program's to delete.
         if _is_anothers(exc):
-            _deleted_by_macos_own_tool(service, account)
+            return _deleted_by_macos_own_tool(service, account)
+        return _was_not_there(exc)
+    return True
+
+
+def _status(exc: BaseException) -> object:
+    """The status macOS gave the keyring package for a call that failed,
+    which the package keeps as the failure's cause, or None where the
+    failure has none."""
+    given = getattr(exc.__cause__, "args", ())
+    return given[0] if given else None
 
 
 def _is_anothers(exc: BaseException) -> bool:
     """Whether a failed write or delete was macOS refusing this program an
-    item another program wrote: the status the keyring package was given,
-    which it keeps as the failure's cause."""
-    status = getattr(exc.__cause__, "args", ())[:1]
-    return sys.platform == "darwin" and status == (_ANOTHERS_ITEM,)
+    item another program wrote."""
+    return sys.platform == "darwin" and _status(exc) == _ANOTHERS_ITEM
+
+
+def _was_not_there(exc: BaseException) -> bool:
+    """Whether a failed delete was of an item the keychain does not hold.
+    On macOS the status says, where there is one. Every other keychain
+    fails a delete this way for an item it does not hold (KWallet for an
+    unlock that was cancelled as well, which can't be told apart)."""
+    return sys.platform != "darwin" or _status(exc) in (None, _NOT_THERE)
 
 
 def _deleted_by_macos_own_tool(service: str, account: str) -> bool:
@@ -105,6 +131,8 @@ def _deleted_by_macos_own_tool(service: str, account: str) -> bool:
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("macOS's keychain tool could not be run: %s", type(exc).__name__)
         return False
+    if done.returncode != 0:
+        logger.warning("macOS's keychain tool deleted nothing (it ended with %s)", done.returncode)
     return done.returncode == 0
 
 

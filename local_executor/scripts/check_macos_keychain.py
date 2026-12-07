@@ -21,7 +21,9 @@ What it holds:
 - carrying over an earlier version's audit key, and its sign-in, asks once
   each, of the earlier item, and of nothing else;
 - a version stores over a sign-in the one before it wrote, which macOS
-  refuses it outright and with no dialog, and takes an earlier one away.
+  refuses it outright and with no dialog, and takes an earlier one away;
+- a sign-out fails, and says so, where an earlier version's sign-in could
+  not be taken away, and the item is still there.
 
 What it can't hold, and only a person at a Mac can: what the dialog looks
 like, and that Always Allow is remembered for the version that was allowed.
@@ -57,7 +59,7 @@ WOULD_ASK, ANOTHERS = -25293, -25244
 # Run in a process of its own for each step: the package's code, with the
 # dialog off and every keychain call noted. It prints one JSON object.
 STEP = r"""
-import asyncio, ctypes, ctypes.util, json, sys
+import asyncio, ctypes, ctypes.util, json, subprocess, sys
 from pathlib import Path
 
 security = ctypes.CDLL(ctypes.util.find_library("Security"))
@@ -124,8 +126,14 @@ try:
     elif step == "store over":
         keychain.write(keyring, keychain.SERVICE, store._record_key, store._record("new", "new"))
         said = asyncio.run(store.get_access_token())
+    elif step == "sign out, the tool fails":
+        def fails(arguments):
+            ran.append([arguments, 1])
+            return subprocess.CompletedProcess(arguments, 1)
+        keychain._run_security = fails
+        asyncio.run(store.clear_tokens())
     elif step == "take away":
-        keychain.forget(keyring, keychain.EARLIER_SERVICE, store._record_key)
+        said = keychain.forget(keyring, keychain.EARLIER_SERVICE, store._record_key)
     else:
         raise SystemExit(f"no such step: {step}")
     failed = None
@@ -292,10 +300,26 @@ class Check:
         )
         held(over["said"] == "new", "and what was stored is read back, unasked")
 
+        print("\nA sign-out, where macOS's own tool fails", flush=True)
+        out = self.step("sign out, the tool fails")
+        held(out["failed"] == ["PasswordDeleteError", None], f"it fails ({out['failed']})")
+        held(
+            out["calls"]
+            == [
+                ["delete", SERVICE, self.record, "ok"],
+                ["delete", EARLIER_SERVICE, self.record, ANOTHERS],
+            ],
+            "it deleted its own item, and macOS refused it the earlier version's",
+        )
+        held(
+            not self.there(SERVICE, self.record) and self.there(EARLIER_SERVICE, self.record),
+            "the earlier sign-in is still there, as the sign-out said",
+        )
+
         print("\nAn earlier version's sign-in, taken away", flush=True)
-        held(self.there(EARLIER_SERVICE, self.record), "it is there")
-        self.step("take away")
-        held(not self.there(EARLIER_SERVICE, self.record), "it is gone")
+        taken = self.step("take away")
+        held(taken["said"] is True, "the delete says the item is gone")
+        held(not self.there(EARLIER_SERVICE, self.record), "and it is")
 
 
 def main() -> int:
