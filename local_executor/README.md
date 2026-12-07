@@ -367,6 +367,31 @@ terminal's settings above, or anything
 status. On Windows `connect` only says that AutoGPT is an
 [app](#the-windows-app) there, which does all this itself.
 
+**Run as root.** The command is for your own account, with no `sudo` in
+front of it. Run as root it says so first, before it downloads anything,
+and then goes on as it does for anybody: it refuses nothing, leaves no
+step out and ends with the same status. With `sudo` in front it says:
+
+```text
+Warning: you are running this as root, so AutoGPT and anything a chat does on this computer will have full control of it. To set it up for your own account instead, run this again without sudo.
+```
+
+Logged in as root, it says the first sentence alone. The warning goes to
+standard error, once for a run of the command; `autogpt-shim connect` run
+as root by itself says it before the sign-in. AutoGPT set up as root is
+root's: the install is in root's home folder, the sign-in in root's
+keychain, and it starts at root's login, so the shim and a chat's commands
+run as root ([SECURITY.md](docs/SECURITY.md#what-a-connected-computer-allows)).
+
+What `sudo` in front comes to depends on the `sudo`. One that gives the
+command root's home folder, as Debian's and Ubuntu's do, installs there
+and reaches neither your keychain nor your login's service manager: the
+run ends with status 1, saying that no keychain can be reached, and
+nothing of your own account has changed. One that keeps your `HOME`
+leaves `~/.local` and the install in it belonging to root, and the command
+run again without `sudo` then fails ("could not create a working folder")
+until they are yours again: `sudo chown -R "$(id -un)" ~/.local`.
+
 **A build from before `connect`.** Your deployment serves the script, and
 the build is the newest release's, so the two are of different ages: a
 deployment can serve this script while the newest release is from before

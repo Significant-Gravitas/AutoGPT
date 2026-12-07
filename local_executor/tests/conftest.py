@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from autogpt_local_executor import doctor, handlers, install
+from autogpt_local_executor import connect, doctor, handlers, install
 from autogpt_local_executor.computer_use import concealed
 from autogpt_local_executor.config import ShimConfig, environment_variable
 
@@ -114,6 +114,15 @@ def _away_from_the_real_browser(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.fail(f"a test opened a real browser: {address}")
 
     monkeypatch.setattr("webbrowser.open", opened)
+
+
+@pytest.fixture(autouse=True)
+def _as_an_ordinary_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`connect` says a warning first where it is run as root. No test is
+    to say one, or to say none, because of who runs the tests: every test
+    runs it as an ordinary account, and one about the warning stands in
+    for root itself."""
+    monkeypatch.setattr(connect, "_effective_user", lambda: 1000)
 
 
 # ── The account's own home, of whoever runs the tests ────────────────────────

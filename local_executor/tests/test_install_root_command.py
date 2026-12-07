@@ -30,8 +30,12 @@ import pytest
 from tests.test_install_script_connect import (
     _BEFORE_CONNECT,
     _HAS_CONNECT,
+    _SAYS_WHAT_THE_PROGRAM_SAYS_OF_ROOT,
     NOT_CONNECTED,
+    WARNED_WITH_SUDO,
     _starts,
+    run_by_root,
+    the_programs_own_python,
 )
 from tests.test_install_scripts import (
     _STAND_IN_WGET,
@@ -510,6 +514,31 @@ def test_the_command_ends_as_the_build_ended(over_https: _Deployment, status: in
     run = over_https.paste(over_https.command(), STAND_IN_CONNECT_STATUS=str(status))
 
     assert run.returncode == status
+
+
+@posix
+def test_pasted_by_root_the_command_shows_the_warning_once(over_https: _Deployment) -> None:
+    """Three programs run one after the other: the command at the
+    deployment's root, the installer it fetches, and the build that one
+    starts. Somebody who put `sudo` in front of the pasted command reads
+    the warning once, from the installer, and the command then does all
+    it does for anybody."""
+    computer = over_https.computer
+    computer.released(
+        _archive(computer.folder / "dist", program=_SAYS_WHAT_THE_PROGRAM_SAYS_OF_ROOT)
+    )
+    run_by_root(computer)
+
+    run = over_https.paste(over_https.command(), SUDO_UID="1000", **the_programs_own_python())
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stderr == WARNED_WITH_SUDO
+    assert run.stdout.endswith("\n\nThis computer is connected to AutoGPT.\n")
+    assert over_https.asked_of_curl()[:2] == [
+        f"{ORIGIN}/install.sh",
+        f"{ORIGIN}/local-pc/install.sh",
+    ]
+    assert list(over_https.temporary.iterdir()) == []
 
 
 # ── A computer with no curl ──────────────────────────────────────────────────

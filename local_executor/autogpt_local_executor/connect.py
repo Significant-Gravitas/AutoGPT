@@ -84,6 +84,11 @@ itself, and `connect` says so there.
 
 What it prints is read by people: AutoGPT, this computer, sign-in,
 keychain. A command is named only where the person has to type it.
+
+Run as root it says so first, once, and goes on as for anybody: whose
+computer it is decides that, and nothing is refused, skipped or ended
+differently for it (root_warning). The installer says the same sentence
+before it downloads anything, and a run it starts does not say it again.
 """
 
 from __future__ import annotations
@@ -305,6 +310,50 @@ def says_how_to_unlock(platform: str, *, connects_by_itself: bool = False) -> st
     return "Unlock the keychain by logging in at this computer's own desktop, then run this again:"
 
 
+# ── Run as root ──────────────────────────────────────────────────────────────
+
+# What a run as root is told before anything else, on the stream a refusal
+# goes to: what it says otherwise is word for word what anybody's run says.
+# install.sh says the same two sentences (a test holds them together).
+SAYS_AS_ROOT = (
+    "Warning: you are running this as root, so AutoGPT and anything a chat does on this "
+    "computer will have full control of it."
+)
+# After it, for somebody who put `sudo` in front: they have an account of
+# their own to run it from. Somebody logged in as root may have no other.
+SAYS_WITHOUT_SUDO = "To set it up for your own account instead, run this again without sudo."
+# Where the installer leaves its process ID once it has said the warning,
+# for the build it goes on to start. Only that build's own parent is taken
+# at its word, so a value left in a shell's profile, or carried into
+# another terminal, silences nothing.
+WARNED_OF_ROOT_BY = "AUTOGPT_SHIM_WARNED_OF_ROOT_BY"
+
+
+def _effective_user() -> int | None:
+    """The ID of the account this run acts as. None on Windows, which has
+    no such ID, and has the app in this command's place."""
+    asked = getattr(os, "geteuid", None)
+    return None if asked is None else asked()
+
+
+def root_warning(environ: Mapping[str, str]) -> str | None:
+    """What a run as root says first, or None where there is nothing to
+    say: the run is not root's, or the installer that started it said it
+    already.
+
+    A warning and no more. Whoever sets a computer up as root may mean to,
+    so the run goes on as any other does."""
+    if _effective_user() != 0:
+        return None
+    if environ.get(WARNED_OF_ROOT_BY) == str(os.getppid()):
+        return None
+    # sudo names the account it was run from, and root can run it too.
+    came_from = environ.get("SUDO_UID", "")
+    if came_from.isascii() and came_from.isdigit() and int(came_from) != 0:
+        return f"{SAYS_AS_ROOT} {SAYS_WITHOUT_SUDO}"
+    return SAYS_AS_ROOT
+
+
 # ── The command ──────────────────────────────────────────────────────────────
 
 
@@ -327,6 +376,11 @@ def run(args: Any) -> int:
     # out ahead of it. (The program's own warning is not among it: a run
     # of `connect` prints none, cli.main.)
     sys.stdout.flush()
+    warning = root_warning(os.environ)
+    if warning is not None:
+        # Before the sign-in, the entry and the start it is about, with a
+        # line of its own after it.
+        print(f"{warning}\n", file=sys.stderr, flush=True)
     platform = install._current_platform_for_install()
     typed = typed_with(args, _as_options(cli_switches(args)))
     if platform == "windows":
@@ -682,10 +736,13 @@ class Terminal(enum.Enum):
     NOTED = "noted: the service runs without it, and the config file can hold it"
     NOTED_NO_FILE = "noted: the service runs without it, and no config file holds it"
     THE_ENTRYS_OWN = "nothing: the entry sets it for the service itself"
+    THE_INSTALLERS_WORD = (
+        "nothing: no setting, but what the installer tells the run it starts (root_warning)"
+    )
 
 
 # One decision for each setting the program reads from its environment: the
-# config's settings, by the variable that sets each, and the three it reads
+# config's settings, by the variable that sets each, and the four it reads
 # as they are. tests/test_connect.py walks the config's settings and the
 # variables the program's source names, so that one added later is decided
 # here before it can be forgotten.
@@ -707,6 +764,7 @@ TERMINAL_SETTINGS: dict[str, Terminal] = {
     "AUTOGPT_SHIM_FALLBACK_DIR": Terminal.ANOTHER_FOLDER,
     "AUTOGPT_SHIM_KEYCHAIN_PASSPHRASE": Terminal.NOTED_NO_FILE,
     "AUTOGPT_SHIM_SUPERVISOR": Terminal.THE_ENTRYS_OWN,
+    WARNED_OF_ROOT_BY: Terminal.THE_INSTALLERS_WORD,
     "AUTOGPT_SHIM_ENABLE_SHELL": Terminal.SWITCH,
     "AUTOGPT_SHIM_ENABLE_COMPUTER_USE": Terminal.SWITCH,
     "AUTOGPT_SHIM_ENABLE_LOCAL_LLM": Terminal.NOTED,

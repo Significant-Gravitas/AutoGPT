@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -47,12 +48,14 @@ from tests.test_install_scripts import (
     _refused,
     _text,
     posix,
+    proof,
 )
 
 # A build that has `connect`. Every start is written down, one a line, with
 # \037 after each argument. Asked for the command's help it says nothing
 # is done, as the real one; asked to connect, it keeps what it was given to
-# read, says a last line, and ends as STAND_IN_CONNECT_STATUS says.
+# read, writes down which run it was told had warned of root, says a last
+# line, and ends as STAND_IN_CONNECT_STATUS says.
 _HAS_CONNECT = r"""#!/bin/sh
 here=$(dirname "$0")
 if [ -n "${STAND_IN_LOG:-}" ]; then
@@ -72,6 +75,7 @@ esac
 for last in "$@"; do :; done
 if [ "$last" = connect ]; then
     cat > "$STAND_IN_LOG.read"
+    echo "${AUTOGPT_SHIM_WARNED_OF_ROOT_BY-nothing}" > "$STAND_IN_LOG.warned-by"
     echo "This computer is connected to AutoGPT."
     exit "${STAND_IN_CONNECT_STATUS:-0}"
 fi
@@ -1079,6 +1083,267 @@ def test_a_failed_install_is_not_followed_by_a_connect(computer: Computer) -> No
     assert _starts(computer) == []
 
 
+# ── Run as root ──────────────────────────────────────────────────────────────
+
+# What the script says first to root, on the stream its failures go to, with
+# a line of its own after it: to somebody logged in as root, and to somebody
+# who put `sudo` in front.
+WARNED = f"{connect.SAYS_AS_ROOT}\n\n"
+WARNED_WITH_SUDO = f"{connect.SAYS_AS_ROOT} {connect.SAYS_WITHOUT_SUDO}\n\n"
+
+# A build that says what the program says of root, as the process the
+# script started: the script's stand-in for a build hands over to a Python
+# that asks the program itself, with root stood in for there too.
+_SAYS_WHAT_THE_PROGRAM_SAYS_OF_ROOT = r"""#!/bin/sh
+case "$*" in
+    --version)
+        echo "autogpt-shim VERSION (LABEL)"
+        exit 0
+        ;;
+    "connect --help")
+        exit 0
+        ;;
+esac
+exec "$STAND_IN_PYTHON" -c '
+import os, sys
+from autogpt_local_executor import connect
+connect._effective_user = lambda: 0
+warning = connect.root_warning(os.environ)
+if warning is not None:
+    print(f"{warning}\n", file=sys.stderr)
+print("This computer is connected to AutoGPT.")
+'
+"""
+
+
+def run_by_root(computer: Computer) -> None:
+    """Stand in for root on this computer: the script asks `id` who runs
+    it. No test is root's, and none needs to be."""
+    computer.stand_in("id", "echo 0")
+
+
+def the_programs_own_python() -> dict[str, str]:
+    """What a build of _SAYS_WHAT_THE_PROGRAM_SAYS_OF_ROOT is run with:
+    this Python and this package, and where that Python finds its own
+    libraries, on a runner that has to say (the script's own environment
+    here holds nothing of the tests')."""
+    its_libraries = {
+        name: os.environ[name]
+        for name in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
+        if name in os.environ
+    }
+    return {"STAND_IN_PYTHON": sys.executable, "PYTHONPATH": str(ROOT), **its_libraries}
+
+
+def test_the_script_and_the_program_warn_root_in_the_same_words() -> None:
+    """Whichever of the two says it, a person reads one sentence. And the
+    script leaves its process ID where the program looks for it."""
+    script = _text(INSTALL_SH)
+
+    assert f"    warning='{connect.SAYS_AS_ROOT}'\n" in script
+    assert f'warning="$warning {connect.SAYS_WITHOUT_SUDO}"' in script
+    assert f"    export {connect.WARNED_OF_ROOT_BY}=$$\n" in script
+    # No setting of the program's: nothing a config file or a service gets.
+    assert connect.WARNED_OF_ROOT_BY.startswith(config.ShimConfig.model_config["env_prefix"])
+    setting = connect.WARNED_OF_ROOT_BY.removeprefix(config.ShimConfig.model_config["env_prefix"])
+    assert setting.lower() not in config.ShimConfig.model_fields
+
+
+@posix
+def test_run_as_root_the_script_warns_before_it_downloads_anything(computer: Computer) -> None:
+    """So that there is still time for Ctrl+C. The warning is all the
+    script has said on that stream when its first download begins, and it
+    is not said a second time."""
+    _connects(computer)
+    run_by_root(computer)
+    # A curl that keeps what the script had said when it was first asked
+    # for anything, and then hands out the release's files.
+    releases = proof.stand_in_curl(computer.folder / "releases-curl")
+    computer.stand_in(
+        "curl",
+        '[ -e "$SAID.at-the-first-download" ] || cp "$SAID" "$SAID.at-the-first-download"\n'
+        'exec "$RELEASES_CURL" "$@"',
+    )
+    said = computer.folder / "said"
+    typed = computer.stand_in(
+        "typed", 'exec /bin/sh "$INSTALLER" "$@" 2>"$SAID"', folder=computer.folder
+    )
+
+    run = computer.install(
+        "connect",
+        SCRIPT=str(typed),
+        INSTALLER=str(INSTALL_SH),
+        SAID=str(said),
+        RELEASES_CURL=str(releases),
+        SUDO_UID="1000",
+    )
+
+    assert run.returncode == 0, run.stdout + said.read_text(encoding="utf-8")
+    assert len(computer.curl_calls()) == 2
+    at_the_first_download = Path(f"{said}.at-the-first-download").read_text(encoding="utf-8")
+    assert at_the_first_download == WARNED_WITH_SUDO
+    assert said.read_text(encoding="utf-8") == WARNED_WITH_SUDO
+
+
+@posix
+@pytest.mark.parametrize(
+    ("sudo_says", "has_an_account_of_their_own"),
+    [
+        ("1000", True),
+        ("501", True),
+        # Logged in as root, with no sudo anywhere.
+        (None, False),
+        # Root ran sudo: there is no other account to run it from.
+        ("0", False),
+        ("00", False),
+        # Nothing sudo writes.
+        ("", False),
+        ("-1", False),
+        ("1000 ", False),
+        ("tester", False),
+        ("１０００", False),
+    ],
+)
+def test_the_script_tells_only_a_run_through_sudo_to_run_it_again_without(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sudo_says: str | None,
+    has_an_account_of_their_own: bool,
+) -> None:
+    """As the program tells them apart (tests/test_connect.py): by the
+    account sudo says it was run from. The two never differ."""
+    computer = Computer(tmp_path)
+    run_by_root(computer)
+
+    # Refused, so that nothing is downloaded: the warning comes all the same.
+    run = computer.install("--no-such-option", SUDO_UID=sudo_says)
+
+    warned = WARNED_WITH_SUDO if has_an_account_of_their_own else WARNED
+    assert run.returncode == 1
+    assert run.stderr.startswith(f"{warned}\n{FAILED} ")
+    assert run.stderr.count(connect.SAYS_AS_ROOT) == 1
+    monkeypatch.setattr(connect, "_effective_user", lambda: 0)
+    assert f"{connect.root_warning({} if sudo_says is None else {'SUDO_UID': sudo_says})}\n\n" == (
+        warned
+    )
+
+
+@posix
+@pytest.mark.parametrize(
+    ("options", "program", "settings", "ends"),
+    [
+        (("connect",), _HAS_CONNECT, {}, 0),
+        (("connect",), _HAS_CONNECT, {"STAND_IN_CONNECT_STATUS": "78"}, 78),
+        (("connect",), _BEFORE_CONNECT, {}, 1),
+        (("install-only",), _HAS_CONNECT, {}, 0),
+        ((), _HAS_CONNECT, {}, 0),
+        (("--no-such-option",), _HAS_CONNECT, {}, 1),
+    ],
+    ids=[
+        "connects",
+        "a setting the build refuses",
+        "a build from before connect",
+        "install-only",
+        "nothing after it",
+        "an option it does not take",
+    ],
+)
+def test_for_root_the_script_does_what_it_does_for_anybody(
+    tmp_path: Path, options: tuple[str, ...], program: str, settings: dict[str, str], ends: int
+) -> None:
+    """A warning, and nobody is turned away: the same steps, the same
+    status and the same other lines, however the run ends."""
+
+    def run_by(who: str) -> tuple[int, str, str, list[list[str]], str]:
+        folder = tmp_path / who
+        folder.mkdir()
+        computer = _Connecting(folder) if options[:1] == ("connect",) else Computer(folder)
+        computer.released(_archive(folder / "dist", program=program))
+        if who == "root":
+            run_by_root(computer)
+        run = computer.install(*options, **settings)
+        return (
+            run.returncode,
+            run.stdout.replace(str(folder), "<folder>"),
+            run.stderr.replace(str(folder), "<folder>"),
+            _starts(computer),
+            computer.says() if computer.link.exists() else "nothing is installed",
+        )
+
+    status, out, err, starts, installed = run_by("anybody")
+    assert status == ends, out + err
+    assert connect.SAYS_AS_ROOT not in out + err
+
+    assert run_by("root") == (status, out, WARNED + err, starts, installed)
+
+
+@posix
+@pytest.mark.parametrize("shell", ["/bin/sh", "bash --posix"])
+def test_the_build_is_told_which_run_warned_and_only_where_one_did(
+    tmp_path: Path, shell: str
+) -> None:
+    """The script leaves its own process ID for the build it starts, which
+    takes the word of the process that started it and of no other
+    (tests/test_connect.py). A run that did not warn leaves nothing."""
+    if shell != "/bin/sh" and not shutil.which("bash"):
+        pytest.skip("this computer has no bash")
+    told = {}
+    for who in ("anybody", "root"):
+        (tmp_path / who).mkdir()
+        computer = _Connecting(tmp_path / who)
+        _connects(computer)
+        if who == "root":
+            run_by_root(computer)
+        run = computer.install("connect", RUN_WITH=shell)
+        assert run.returncode == 0, run.stdout + run.stderr
+        was_told = Path(f"{computer.log}.warned-by").read_text(encoding="utf-8").strip()
+        told[who] = (was_told, str(computer.process))
+
+    assert told["anybody"][0] == "nothing"
+    assert told["root"][0] == told["root"][1]
+
+
+@posix
+def test_the_script_and_the_build_it_starts_warn_root_once_between_them(
+    computer: Computer,
+) -> None:
+    """The script warns before it downloads, and the build would warn
+    before it signs in. A run of the command shows the warning once."""
+    computer.released(
+        _archive(computer.folder / "dist", program=_SAYS_WHAT_THE_PROGRAM_SAYS_OF_ROOT)
+    )
+    run_by_root(computer)
+
+    run = computer.install("connect", SUDO_UID="1000", **the_programs_own_python())
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stderr == WARNED_WITH_SUDO
+    assert run.stdout.endswith("\n\nThis computer is connected to AutoGPT.\n")
+
+
+@posix
+def test_a_build_that_is_root_under_a_script_that_was_not_warns_itself(
+    computer: Computer,
+) -> None:
+    """Nothing but the script that started it keeps a build quiet: not a
+    script that had no reason to warn, and not a value of that variable
+    from another run, which another process left."""
+    computer.released(
+        _archive(computer.folder / "dist", program=_SAYS_WHAT_THE_PROGRAM_SAYS_OF_ROOT)
+    )
+
+    run = computer.install(
+        "connect",
+        SUDO_UID="1000",
+        **{connect.WARNED_OF_ROOT_BY: str(os.getpid())},
+        **the_programs_own_python(),
+    )
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stderr == WARNED_WITH_SUDO
+    assert run.stdout.endswith("\n\nThis computer is connected to AutoGPT.\n")
+
+
 # ── The docs give the command, and the lines it ends with ────────────────────
 
 _README = ROOT / "README.md"
@@ -1125,6 +1390,10 @@ def test_the_readme_gives_the_command_that_connects_and_what_it_says() -> None:
         connect.SAYS_UNDER_ANOTHER_SIGN_IN,
     ):
         assert f"```text\n{said}\n```" in section, said
+    # What it says first to somebody who put `sudo` in front, and that it
+    # then goes on.
+    assert f"```text\n{connect.SAYS_AS_ROOT} {connect.SAYS_WITHOUT_SUDO}\n```" in section
+    assert "it refuses nothing, leaves no step out and ends with the same status" in told
     # The statuses it ends with.
     assert (connect.CONNECTED, connect.NOT_CONNECTED, connect.SETTING) == (0, 1, 78)
     assert "It ends with status 0 when" in section and "1 when something is left" in section
@@ -1133,6 +1402,9 @@ def test_the_readme_gives_the_command_that_connects_and_what_it_says() -> None:
     assert "one-command-that-also-connects-the-computer" in (
         ROOT / "docs" / "CROSS_PLATFORM.md"
     ).read_text(encoding="utf-8")
+    security = " ".join((ROOT / "docs" / "SECURITY.md").read_text(encoding="utf-8").split())
+    assert "warn once when they are run as root" in security
+    assert "(../README.md#one-command-that-also-connects-the-computer)" in security
 
 
 @posix

@@ -86,6 +86,27 @@ fail() {
     exit 1
 }
 
+warn_of_root() {
+    # Run as root, this says so before anything else, and goes on as for
+    # anybody: nothing is refused, left out or ended differently for it.
+    # Whose computer it is decides whether AutoGPT is set up as root.
+    [ "$(id -u 2>/dev/null || true)" = 0 ] || return 0
+    warning='Warning: you are running this as root, so AutoGPT and anything a chat does on this computer will have full control of it.'
+    # sudo names the account it was run from, by its number, and that
+    # account can run the command by itself. Somebody logged in as root may
+    # have no other, and root can run sudo too.
+    case "${SUDO_UID:-}" in
+        '' | *[!0-9]*) ;;
+        *[1-9]*) warning="$warning To set it up for your own account instead, run this again without sudo." ;;
+    esac
+    printf '%s\n\n' "$warning" >&2
+    # The build says the same before it signs a computer in, where it is
+    # run as root by itself (`autogpt-shim connect`). It is told that this
+    # run has said it by this run's own process ID, and takes that from the
+    # process that started it and from no other.
+    export AUTOGPT_SHIM_WARNED_OF_ROOT_BY=$$
+}
+
 cleanup() {
     if [ -n "$new_link" ]; then
         rm -f "$new_link" 2>/dev/null || true
@@ -872,6 +893,8 @@ connect_this_computer() {
 }
 
 main() {
+    # Before anything is read, downloaded or written.
+    warn_of_root
     read_options "$@"
     find_target
     if [ -z "${HOME:-}" ]; then
