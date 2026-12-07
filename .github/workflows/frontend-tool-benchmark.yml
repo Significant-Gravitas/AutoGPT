@@ -1,6 +1,11 @@
-name: Compare warm full-stack Docker builders
+name: Compare full-stack Docker builders
 "on":
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      cold_cache:
+        description: Use missing run-scoped image caches to validate the cold fallback
+        type: boolean
+        default: false
 concurrency:
   group: warm-builder-pair-${{ github.run_id }}
   cancel-in-progress: false
@@ -84,7 +89,7 @@ jobs:
       WRITE_BUILD_CACHE: "false"
       BUILDKIT_IMAGE: docker.io/moby/buildkit:v0.32.0@sha256:1f8167fcb0eca5b7126353d35299386945cbb8949cc516c592a49f80cfce4fa2
       E2E_LEG: ${{ matrix.suite }}${{ matrix.shard_index && format('-{0}', matrix.shard_index) || '' }}
-      CACHE_SCOPE: ci-warm-builder-61a15f1efbbbad8974bff2efccfb8bff81c2873f
+      CACHE_SCOPE: ${{ inputs.cold_cache && format('ci-cold-builder-{0}', github.run_id) || 'ci-warm-builder-61a15f1efbbbad8974bff2efccfb8bff81c2873f' }}
       BUILD_OUTPUT:
         ${{ matrix.driver == 'docker' && 'type=image,compression=uncompressed,push=false' || 'type=docker,compression=uncompressed'
         }}
@@ -289,12 +294,21 @@ jobs:
           cleanup: false
           driver: ${{ matrix.driver }}
           driver-opts: ${{ matrix.driver == 'docker-container' && format('image={0}', env.BUILDKIT_IMAGE) || '' }}
-      - name: Verify the isolated registry caches exist
+      - name: Verify the expected isolated cache state
         working-directory: /tmp
+        env:
+          COLD_CACHE: ${{ inputs.cold_cache }}
         run: |
           set -euo pipefail
           while IFS= read -r ref; do
-            docker buildx imagetools inspect "$ref" > /dev/null
+            if [[ "$COLD_CACHE" == true ]]; then
+              if docker buildx imagetools inspect "$ref" >/dev/null 2>&1; then
+                echo 'Unexpected existing cache in cold comparison' >&2
+                exit 1
+              fi
+            else
+              docker buildx imagetools inspect "$ref" > /dev/null
+            fi
           done < "$RUNNER_TEMP/build-cache-refs.txt"
       - name: Set up Platform - Log runner memory
         id: memory-log
@@ -731,7 +745,7 @@ jobs:
       WRITE_BUILD_CACHE: "false"
       BUILDKIT_IMAGE: docker.io/moby/buildkit:v0.32.0@sha256:1f8167fcb0eca5b7126353d35299386945cbb8949cc516c592a49f80cfce4fa2
       E2E_LEG: ${{ matrix.suite }}${{ matrix.shard_index && format('-{0}', matrix.shard_index) || '' }}
-      CACHE_SCOPE: ci-warm-builder-61a15f1efbbbad8974bff2efccfb8bff81c2873f
+      CACHE_SCOPE: ${{ inputs.cold_cache && format('ci-cold-builder-{0}', github.run_id) || 'ci-warm-builder-61a15f1efbbbad8974bff2efccfb8bff81c2873f' }}
       BUILD_OUTPUT:
         ${{ matrix.driver == 'docker' && 'type=image,compression=uncompressed,push=false' || 'type=docker,compression=uncompressed'
         }}
@@ -936,12 +950,21 @@ jobs:
           cleanup: false
           driver: ${{ matrix.driver }}
           driver-opts: ${{ matrix.driver == 'docker-container' && format('image={0}', env.BUILDKIT_IMAGE) || '' }}
-      - name: Verify the isolated registry caches exist
+      - name: Verify the expected isolated cache state
         working-directory: /tmp
+        env:
+          COLD_CACHE: ${{ inputs.cold_cache }}
         run: |
           set -euo pipefail
           while IFS= read -r ref; do
-            docker buildx imagetools inspect "$ref" > /dev/null
+            if [[ "$COLD_CACHE" == true ]]; then
+              if docker buildx imagetools inspect "$ref" >/dev/null 2>&1; then
+                echo 'Unexpected existing cache in cold comparison' >&2
+                exit 1
+              fi
+            else
+              docker buildx imagetools inspect "$ref" > /dev/null
+            fi
           done < "$RUNNER_TEMP/build-cache-refs.txt"
       - name: Set up Platform - Log runner memory
         id: memory-log
