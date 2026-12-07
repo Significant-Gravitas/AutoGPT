@@ -147,9 +147,10 @@ def api_error(response: Response) -> DeveloperKnowledgeError:
     reply = loads(response.content, fallback=None) if response.content else None
     error = reply.get("error") if isinstance(reply, dict) else None
     error = error if isinstance(error, dict) else {}
+    details = error.get("details")
     reasons = [
         detail["reason"]
-        for detail in error.get("details", [])
+        for detail in (details if isinstance(details, list) else [])
         if isinstance(detail, dict) and detail.get("reason")
     ]
     return DeveloperKnowledgeError(
@@ -225,11 +226,15 @@ def build_filter(sites: list[str], custom_filter: str) -> str:
 
 
 def site_host(value: str) -> str:
-    """Accept a site as a host name or a URL: both give ``firebase.google.com``."""
-    value = value.strip().lower()
+    """Accept a site as a host name or a URL: both give ``firebase.google.com``.
+
+    Only the host name counts: a port or user name in a link would never match
+    a data source.
+    """
+    value = value.strip()
     if not value:
         return ""
-    return urlsplit(value if "://" in value else f"https://{value}").netloc
+    return urlsplit(value if "://" in value else f"https://{value}").hostname or ""
 
 
 def to_document_name(value: str) -> str:
@@ -238,7 +243,7 @@ def to_document_name(value: str) -> str:
     if value.startswith("documents/"):
         return value
     parts = urlsplit(value if "://" in value else f"https://{value}")
-    return f"documents/{parts.netloc.lower()}{parts.path}"
+    return f"documents/{parts.hostname or ''}{parts.path}"
 
 
 def to_passage(chunk: dict[str, Any]) -> DeveloperDocPassage:

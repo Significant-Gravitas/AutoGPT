@@ -103,6 +103,7 @@ async def test_call_sends_the_key_in_a_header_not_the_url(monkeypatch):
     )
 
     assert result == {"results": []}
+    assert len(calls) == 1
     call = calls[0]
     assert call["url"] == f"{API}/v1/documents:searchDocumentChunks"
     assert call["headers"] == {"X-Goog-Api-Key": "secret-key"}
@@ -135,6 +136,23 @@ async def test_call_survives_errors_without_a_json_body(monkeypatch):
         await call_developer_knowledge("POST", "v1:answerQuery", "key", body={})
     assert (exc_info.value.status, exc_info.value.message) == (502, "Bad Gateway")
     assert exc_info.value.reason == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("details", [None, "not a list", [None, "x", {}]])
+async def test_call_keeps_the_message_when_error_details_are_malformed(
+    monkeypatch, details: object
+):
+    _patch_requests(
+        monkeypatch,
+        _Response(
+            403, {"error": {"message": "Forbidden.", "details": details}}, "Forbidden"
+        ),
+    )
+    with pytest.raises(DeveloperKnowledgeError) as exc_info:
+        await call_developer_knowledge("GET", "v1/documents:batchGet", "key")
+    error = exc_info.value
+    assert (error.status, error.message, error.reason) == (403, "Forbidden.", "")
 
 
 @pytest.mark.asyncio
@@ -256,6 +274,11 @@ def test_quota_hint_is_only_added_to_quota_errors():
             "",
             'data_source = "firebase.google.com" OR data_source = "web.dev"',
         ),
+        (
+            ["https://firebase.google.com:443/docs/auth"],
+            "",
+            'data_source = "firebase.google.com"',
+        ),
         ([], 'uri != "x"', 'uri != "x"'),
         (["web.dev"], 'uri != "x"', '(data_source = "web.dev") AND (uri != "x")'),
     ],
@@ -286,6 +309,10 @@ def test_build_filter(sites, custom_filter, expected):
         (
             "https://developer.chrome.com/docs/extensions/",
             "documents/developer.chrome.com/docs/extensions/",
+        ),
+        (
+            "https://firebase.google.com:443/docs/auth",
+            "documents/firebase.google.com/docs/auth",
         ),
     ],
 )
@@ -435,6 +462,7 @@ async def test_get_rejects_empty_and_oversized_requests(names, expected):
 async def test_batch_get_repeats_the_names_parameter(monkeypatch):
     calls = _patch_requests(monkeypatch, _Response(200, {"documents": []}))
     await GetGoogleDeveloperDocsBlock._batch_get("key", ["documents/a", "documents/b"])
+    assert len(calls) == 1
     assert calls[0]["method"] == "GET"
     assert calls[0]["url"] == f"{API}/v1/documents:batchGet"
     assert calls[0]["params"] == [("names", "documents/a"), ("names", "documents/b")]
@@ -444,6 +472,7 @@ async def test_batch_get_repeats_the_names_parameter(monkeypatch):
 async def test_answer_posts_once_without_retries(monkeypatch):
     calls = _patch_requests(monkeypatch, _Response(200, {"answer": {}}))
     await AskGoogleDeveloperDocsBlock._answer("key", {"query": "q"})
+    assert len(calls) == 1
     assert calls[0]["method"] == "POST"
     assert calls[0]["url"] == f"{API}/v1:answerQuery"
     assert calls[0]["json"] == {"query": "q"}

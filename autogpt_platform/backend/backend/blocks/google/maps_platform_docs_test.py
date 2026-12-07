@@ -65,6 +65,7 @@ async def test_call_sends_one_tools_call_request(monkeypatch):
         "retrieve-google-maps-platform-docs", {"llmQuery": "q"}
     )
     assert result == _CONTEXTS
+    assert len(calls) == 1
     assert calls[0]["url"] == MCP_URL
     assert calls[0]["headers"] == {"Accept": "application/json, text/event-stream"}
     assert calls[0]["json"] == {
@@ -95,15 +96,26 @@ async def test_call_reads_results_sent_as_text_only(monkeypatch):
     assert await call_maps_code_assist("tool", {}) == _CONTEXTS
 
 
+_REPLY = {"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": _CONTEXTS}}
+_PROGRESS = {"jsonrpc": "2.0", "method": "notifications/progress", "params": {}}
+
+
 @pytest.mark.asyncio
-async def test_call_reads_server_sent_event_replies(monkeypatch):
-    reply = json.dumps(
-        {"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": _CONTEXTS}}
-    )
-    _patch_post(
-        monkeypatch,
-        _Response(200, f"event: message\ndata: {reply}\n\n", "text/event-stream"),
-    )
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"event: message\ndata: {json.dumps(_REPLY)}\n\n",
+        # One event whose JSON spans several data lines.
+        "event: message\ndata: "
+        + json.dumps(_REPLY, indent=1).replace("\n", "\ndata: ")
+        + "\n\n",
+        # A notification first: the reply is the last event.
+        f"data: {json.dumps(_PROGRESS)}\n\ndata: {json.dumps(_REPLY)}\n\n",
+        f"event: message\r\ndata: {json.dumps(_REPLY)}\r\n\r\n",
+    ],
+)
+async def test_call_reads_server_sent_event_replies(monkeypatch, body: str):
+    _patch_post(monkeypatch, _Response(200, body, "text/event-stream"))
     assert await call_maps_code_assist("tool", {}) == _CONTEXTS
 
 
@@ -272,6 +284,7 @@ async def test_instructions_join_the_sections_and_ask_for_the_right_resource(
         block, GetGoogleMapsPlatformCodingInstructionsBlock.Input()
     )
     assert outputs["instructions"] == ["One\n\nTwo"]
+    assert len(calls) == 1
     assert calls[0]["json"]["params"] == {
         "name": "retrieve-instructions",
         "arguments": {"name": "instructions"},

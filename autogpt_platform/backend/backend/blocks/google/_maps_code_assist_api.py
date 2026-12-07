@@ -84,16 +84,28 @@ def jsonrpc_reply(response: Response) -> dict[str, Any]:
     """The JSON-RPC reply, whether the server answered in JSON or as SSE."""
     body = response.text()
     if "text/event-stream" in response.headers.get("content-type", ""):
-        events = [
-            line[len("data:") :].strip()
-            for line in body.splitlines()
-            if line.startswith("data:")
-        ]
+        # The reply is the last event; notifications may come before it.
+        events = sse_event_data(body)
         body = events[-1] if events else ""
     reply = loads(body, fallback=None) if body else None
     if not isinstance(reply, dict):
         raise MapsCodeAssistError("Google Maps Code Assist sent an unreadable reply.")
     return reply
+
+
+def sse_event_data(body: str) -> list[str]:
+    """Each server-sent event's data, its ``data:`` lines joined by newlines.
+
+    Events end at a blank line, and one event's data may span several lines.
+    """
+    events: list[list[str]] = [[]]
+    for line in body.splitlines():
+        if not line:
+            events.append([])
+        elif line.startswith("data:"):
+            value = line[len("data:") :]
+            events[-1].append(value[1:] if value.startswith(" ") else value)
+    return ["\n".join(lines) for lines in events if lines]
 
 
 def structured_result(result: dict[str, Any]) -> dict[str, Any]:
