@@ -9,7 +9,7 @@ import pytest
 import backend.util.feature_flag.posthog as ph
 from backend.copilot.tasks import gating
 from backend.data.experiments import Experiment
-from backend.util.feature_flag import account_arms
+from backend.util.feature_flag import Flag, account_arms
 
 USER = "7c1e2b3a-4d5f-4a6b-8c9d-0e1f2a3b4c5d"
 
@@ -27,11 +27,13 @@ def no_flag_overrides(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture(autouse=True)
 def test_flag_defined(mocker):
-    """PostHog defines the test group's flag unless a test says otherwise."""
+    """PostHog defines both flags unless a test says otherwise."""
     return mocker.patch.object(
         gating,
         "defined_flag_keys",
-        return_value=frozenset({Experiment.EXPERT_TASKS.value}),
+        return_value=frozenset(
+            {Experiment.EXPERT_TASKS.value, Flag.EXPERT_TASKS.value}
+        ),
     )
 
 
@@ -180,6 +182,52 @@ async def test_the_arm_is_read_while_posthog_cannot_tell_yet(mocker, test_flag_d
     test_flag_defined.return_value = None
     _flag(mocker, False)
     _stored_arm(mocker, "on")
+
+    assert await gating.tasks_enabled(USER) is True
+
+
+async def test_before_the_flag_is_created_it_is_off_without_asking_posthog(
+    mocker, test_flag_defined
+):
+    """A flag the definitions lack would be asked of PostHog's server on a turn."""
+    test_flag_defined.return_value = frozenset({Experiment.EXPERT_TASKS.value})
+    flag = _flag(mocker, True)
+    _stored_arm(mocker, None)
+
+    assert await gating.tasks_enabled(USER) is False
+    assert await gating.tasks_group(USER) is None
+    flag.assert_not_awaited()
+
+
+@pytest.mark.parametrize("configured, defined", [(True, None), (False, None)])
+async def test_the_flag_is_read_while_absence_cannot_be_known(
+    mocker, test_flag_defined, posthog_configured, configured, defined
+):
+    """Before the definitions load, or on a stack with no PostHog key (where a
+    test account's own arm may turn it on), the flag is read as before."""
+    posthog_configured.return_value = configured
+    test_flag_defined.return_value = defined
+    flag = _flag(mocker, True)
+
+    assert await gating.tasks_enabled(USER) is True
+    flag.assert_awaited_once()
+
+
+async def test_the_flag_is_read_when_the_definitions_cannot_be_listed(
+    mocker, test_flag_defined
+):
+    test_flag_defined.side_effect = RuntimeError("PostHog is down")
+    flag = _flag(mocker, True)
+
+    assert await gating.tasks_enabled(USER) is True
+    flag.assert_awaited_once()
+
+
+async def test_the_dev_override_turns_it_on_before_the_flag_is_created(
+    monkeypatch, mocker, test_flag_defined
+):
+    test_flag_defined.return_value = frozenset()
+    monkeypatch.setenv("FORCE_FLAG_EXPERT_TASKS", "true")
 
     assert await gating.tasks_enabled(USER) is True
 

@@ -142,7 +142,7 @@ def clear_tasks_enabled_cache() -> None:
 # None is never kept: the arm could not be read, so the next call asks again.
 @cached(maxsize=10_000, ttl_seconds=_KEEP_ANSWER_SECONDS, cache_none=False)
 async def _read_tasks_enabled(user_id: str) -> bool | None:
-    if await is_feature_enabled(Flag.EXPERT_TASKS, user_id, default=False):
+    if await _flag_on(user_id):
         return True
     return await _read_on_arm(user_id)
 
@@ -150,7 +150,7 @@ async def _read_tasks_enabled(user_id: str) -> bool | None:
 # "off" is kept; None could not be read, so the next call asks again.
 @cached(maxsize=10_000, ttl_seconds=_KEEP_ANSWER_SECONDS, cache_none=False)
 async def _read_group(user_id: str) -> TasksGroup | Literal["off"] | None:
-    if await is_feature_enabled(Flag.EXPERT_TASKS, user_id, default=False):
+    if await _flag_on(user_id):
         # Read only: an account the flag turns on is never enrolled.
         return "on" if await _stored_on_arm(user_id) else "flag"
     on = await _read_on_arm(user_id)
@@ -196,6 +196,33 @@ async def _arm_is_on(
         logger.warning("Could not read the tasks test arm; off", exc_info=True)
         return None
     return assignment is not None and assignment.variant == EXPERT_TASKS_ON_ARM
+
+
+async def _flag_on(user_id: str) -> bool:
+    """The ``expert-tasks`` flag for *user_id*. While PostHog's loaded
+    definitions show the flag does not exist, it is off with no read: a flag
+    the definitions lack is asked of PostHog's server, which would put a
+    round trip on a turn every few minutes in each process until someone
+    creates the flag."""
+    if not is_forced_on(Flag.EXPERT_TASKS) and _flag_known_absent(
+        Flag.EXPERT_TASKS.value
+    ):
+        return False
+    return await is_feature_enabled(Flag.EXPERT_TASKS, user_id, default=False)
+
+
+def _flag_known_absent(key: str) -> bool:
+    """True only when PostHog has a key and its loaded definitions hold no
+    flag *key*. Without a key, before the definitions load, or on any error
+    it is False, so the flag is read as before."""
+    try:
+        if not flags_configured():
+            return False
+        defined = defined_flag_keys()
+    except Exception:
+        logger.warning("Could not list the defined flags", exc_info=True)
+        return False
+    return defined is not None and key not in defined
 
 
 def _test_flag_may_exist() -> bool:
