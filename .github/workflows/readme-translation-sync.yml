@@ -197,7 +197,7 @@ jobs:
 
             Claude (Fable 5.2, through the Claude API, with no tools) was asked to change only the parts whose English changed or that a check flagged. Before this pull request opened, the translation passed code checks against README.md: the same links, images, code, headings, tables, HTML tags and comments; "open source" only where README.md says it of Classic; no English sentence left untranslated; and the approved wording in `.github/readme-translations`. Claude then translated it back into English without seeing README.md, and that back-translation means the same as README.md.
 
-            Auto-merge is on. It needs a `/review` comment from a person or an agent (a bot account's is ignored); it merges once the PR reviewer bot approves it and CI passes. A README.md change before then updates this pull request, and a sync run that fails closes it.
+            The workflow turns on auto-merge. It needs a `/review` comment from a person or an agent (a bot account's is ignored); it merges once the PR reviewer bot approves it and CI passes. If auto-merge isn't on, the run couldn't turn it on, so merge it after review instead. A README.md change before then updates this pull request, and a sync run that fails closes it.
 
             ### Changes 🏗️
 
