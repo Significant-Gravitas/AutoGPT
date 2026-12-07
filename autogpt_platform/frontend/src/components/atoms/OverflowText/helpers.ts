@@ -5,13 +5,15 @@ const LONGEST_EXTENSION = 6;
 /** A name as the characters a reader sees, so a cut never lands inside an
  *  emoji or between a letter and its accent. */
 function toCharacters(text: string): string[] {
-  if (typeof Intl !== "undefined" && "Segmenter" in Intl) {
+  if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
     const segmenter = new Intl.Segmenter(undefined, {
       granularity: "grapheme",
     });
     return Array.from(segmenter.segment(text), (part) => part.segment);
   }
-  return Array.from(text);
+  // Without a segmenter: a base character with the marks that combine onto
+  // it, so an accent is never parted from its letter.
+  return text.match(/\P{M}\p{M}*|\p{M}+/gu) ?? [];
 }
 
 /** Splits a file name into the part that may be cut and the end that stays:

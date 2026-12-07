@@ -1,6 +1,5 @@
 "use client";
 
-import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
@@ -33,13 +32,17 @@ export function FilePreviewCard({ file }: Props) {
           <Icon icon={getFileTypeIcon(file.mime_type, file.name)} size={20} />
         </span>
         <div className="flex min-w-0 flex-1 flex-col">
-          <OverflowText
-            value={file.name}
+          {/* Whole and wrapped: the card cannot be hovered, so a cut name
+              would have no way to be read in full. */}
+          <Text
             variant="body"
             weight="medium"
+            as="span"
             tone="primary"
-            overflow="middle"
-          />
+            className="break-all"
+          >
+            {file.name}
+          </Text>
           <Text variant="small" as="span" tone="muted" className="truncate">
             {getFileTypeLabel(file.mime_type, file.name)} ·{" "}
             {formatFileSize(file.size_bytes)} ·{" "}

@@ -68,6 +68,26 @@ describe("splitForMiddle", () => {
     });
   });
 
+  it("keeps a letter with its combining accent where there is no segmenter", () => {
+    const original = Object.getOwnPropertyDescriptor(Intl, "Segmenter");
+    Object.defineProperty(Intl, "Segmenter", {
+      value: undefined,
+      configurable: true,
+    });
+    try {
+      expect(splitForMiddle("reporte\u0301ab.png")).toEqual({
+        head: "report",
+        tail: "e\u0301ab.png",
+      });
+    } finally {
+      if (original) Object.defineProperty(Intl, "Segmenter", original);
+    }
+  });
+    } finally {
+      Intl.Segmenter = segmenter;
+    }
+  });
+
   it("gives nothing to split for a stem of three characters or fewer", () => {
     expect(splitForMiddle("abc.sqlite")).toBeNull();
     expect(splitForMiddle("a.png")).toBeNull();

@@ -111,8 +111,10 @@ export function OverflowText({
   }, [value]);
 
   useEffect(setupResizeListener, []);
-  // The measured element differs between a split name and a whole one.
-  useEffect(setupObserver, [isSplit]);
+  // The measured element is another one for a split name, and it is
+  // mounted again when the tooltip wrapper comes or goes.
+  const hasTooltipWrapper = isTruncated && tooltip;
+  useEffect(setupObserver, [isSplit, hasTooltipWrapper]);
 
   function renderLabel(text: string | ReactNode) {
     if (inherit) {
@@ -144,7 +146,8 @@ export function OverflowText({
       {/* The name in one piece for screen readers and text queries; the
           pieces drawn beside it are only how it looks. */}
       <span className="sr-only">{value}</span>
-      <span aria-hidden className="flex min-w-0">
+      {/* Clips the kept end too when the row is narrower than it. */}
+      <span aria-hidden className="flex min-w-0 overflow-hidden">
         <span
           ref={elementRef}
           data-truncated={isTruncated}
@@ -187,7 +190,7 @@ export function OverflowText({
     </TooltipContent>
   );
 
-  if (isTruncated && tooltip) {
+  if (hasTooltipWrapper) {
     return (
       <TooltipProvider>
         <Tooltip>
