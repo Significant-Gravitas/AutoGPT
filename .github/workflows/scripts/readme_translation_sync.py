@@ -18,10 +18,10 @@ translate  For each translation that is behind: asks Claude to update the
            parts whose English changed, checks the result, has Claude
            translate it back into English without seeing README.md and
            compare that with README.md, and writes it to --out. Sets
-           changed=true|false in GITHUB_OUTPUT. Needs a GitHub OIDC token in
-           ANTHROPIC_IDENTITY_TOKEN and the federation IDs in
-           ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_ORGANIZATION_ID,
-           ANTHROPIC_SERVICE_ACCOUNT_ID and ANTHROPIC_WORKSPACE_ID.
+           changed=true|false in GITHUB_OUTPUT. Needs a Claude API token in
+           ANTHROPIC_AUTH_TOKEN, which the workflow gets for the run by
+           exchanging the job's GitHub OIDC token (workload identity
+           federation).
 apply      Checks the translations in --from again and copies them into the
            checkout. Sets changed, paths and files in GITHUB_OUTPUT.
 
@@ -54,8 +54,8 @@ from collections import Counter
 
 README = "README.md"
 
-# The Claude API, reached with a short-lived token that a GitHub OIDC token is
-# exchanged for (workload identity federation).
+# The Claude API, reached with a short-lived token that the workflow gets by
+# exchanging the job's GitHub OIDC token (workload identity federation).
 API_URL = "https://api.anthropic.com"
 API_VERSION = "2026-10-21"
 MODEL = "claude-fable-5-2"
@@ -716,17 +716,6 @@ def _lower(headers) -> dict:
     return {key.lower(): value for key, value in (headers or {}).items()}
 
 
-def post_json(url: str, body: dict, headers: dict, timeout: float) -> dict:
-    """POST JSON and return the JSON answer. HttpError for any other status."""
-    try:
-        with _OPENER.open(_request(url, body, headers), timeout=timeout) as response:
-            return _json(response.read())
-    except urllib.error.HTTPError as error:
-        raise HttpError(
-            error.code, _lower(error.headers), _json(error.read())
-        ) from None
-
-
 def stream_lines(url: str, body: dict, headers: dict, timeout: float):
     """POST JSON and yield the streamed answer's lines. HttpError for a status
     other than 200, raised when the first line is asked for."""
@@ -801,12 +790,6 @@ def assemble(lines) -> dict:
     return message
 
 
-def _mask(secret: str) -> None:
-    """Hide a token in the run's log. Nothing here prints one otherwise."""
-    if secret and os.environ.get("GITHUB_ACTIONS") == "true":
-        print(f"::add-mask::{secret}", flush=True)
-
-
 def _error_text(payload: dict) -> str:
     error = payload.get("error") if isinstance(payload, dict) else None
     if not isinstance(error, dict):
@@ -815,53 +798,15 @@ def _error_text(payload: dict) -> str:
     return ": ".join(parts)
 
 
-FEDERATION_SETTINGS = (
-    "ANTHROPIC_IDENTITY_TOKEN",
-    "ANTHROPIC_FEDERATION_RULE_ID",
-    "ANTHROPIC_ORGANIZATION_ID",
-    "ANTHROPIC_SERVICE_ACCOUNT_ID",
-    "ANTHROPIC_WORKSPACE_ID",
-)
-
-
-def exchange_token(environ) -> str:
-    """Exchange the job's GitHub OIDC token for a short-lived Claude API token."""
-    missing = [name for name in FEDERATION_SETTINGS if not environ.get(name)]
-    if missing:
-        raise SyncError(f"{', '.join(missing)} not set. The workflow sets these.")
-    assertion = environ["ANTHROPIC_IDENTITY_TOKEN"]
-    _mask(assertion)
-    body = {
-        "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
-        "assertion": assertion,
-        "federation_rule_id": environ["ANTHROPIC_FEDERATION_RULE_ID"],
-        "organization_id": environ["ANTHROPIC_ORGANIZATION_ID"],
-        "service_account_id": environ["ANTHROPIC_SERVICE_ACCOUNT_ID"],
-        "workspace_id": environ["ANTHROPIC_WORKSPACE_ID"],
-    }
-    # Asked once: Anthropic accepts each OIDC token only once, so a retry
-    # would need a new one.
-    try:
-        answer = post_json(f"{API_URL}/v1/oauth/token", body, {}, timeout=60)
-    except HttpError as error:
-        message = f"Anthropic didn't exchange the GitHub OIDC token for a Claude API token: HTTP {error.status}"
-        detail = _error_text(error.payload)
-        message += f" {detail}." if detail else "."
-        if error.status == 401:
-            message += (
-                " The federation rule accepts only runs on Significant-Gravitas/AutoGPT's "
-                "dev branch. The Claude Console's workload identity authentication "
-                "history says which check failed."
-            )
-        raise SyncError(message) from None
-    except OSError as error:
+def _auth_token() -> str:
+    """The Claude API token the workflow got for this run. Already masked in
+    the run's log by the step that got it, and never printed here."""
+    token = os.environ.get("ANTHROPIC_AUTH_TOKEN")
+    if not token:
         raise SyncError(
-            f"Couldn't reach Anthropic to exchange the GitHub OIDC token: {error}"
-        ) from None
-    token = answer.get("access_token")
-    if not isinstance(token, str) or not token:
-        raise SyncError("Anthropic's answer to the token exchange has no access_token.")
-    _mask(token)
+            "ANTHROPIC_AUTH_TOKEN isn't set. The workflow sets it from the "
+            "exchange of the job's OIDC token."
+        )
     return token
 
 
@@ -1295,7 +1240,7 @@ def command_translate(root: pathlib.Path, languages: list, out: pathlib.Path) ->
             else:
                 old_english = None
             if claude is None:
-                claude = Claude(exchange_token(os.environ))
+                claude = Claude(_auth_token())
             translation = claude.translate(
                 language,
                 english,

@@ -127,14 +127,6 @@ Text around the table is ignored.
 OLD_ENGLISH = ENGLISH.replace(", and Max researches prospects.", ".")
 
 TOKEN = "sk-ant-oat01-test-access-token"
-ASSERTION = "eyJhbGciOiJSUzI1NiJ9.test-oidc-token.signature"
-FEDERATION = {
-    "ANTHROPIC_IDENTITY_TOKEN": ASSERTION,
-    "ANTHROPIC_FEDERATION_RULE_ID": "fdrl_test",
-    "ANTHROPIC_ORGANIZATION_ID": "00000000-0000-0000-0000-000000000000",
-    "ANTHROPIC_SERVICE_ACCOUNT_ID": "svac_test",
-    "ANTHROPIC_WORKSPACE_ID": "wrkspc_test",
-}
 
 
 def terms() -> list:
@@ -468,7 +460,7 @@ class Stream(unittest.TestCase):
 
 
 class FakeApi:
-    """Stands in for Anthropic: the token exchange and streamed Messages calls."""
+    """Stands in for the Claude API's streamed Messages calls."""
 
     def __init__(self, translation: str = CHINESE, differences: list | None = None):
         self.replies = {
@@ -478,17 +470,13 @@ class FakeApi:
         }
         # Errors to raise, in order, before a call of that kind gets its reply.
         self.failures = {"translate": [], "back": [], "compare": []}
-        self.exchanges, self.requests = [], []
+        self.requests = []
 
     @staticmethod
     def kind(body: dict) -> str:
         if body["system"].startswith("You keep"):
             return "translate"
         return "back" if body["system"].startswith("Translate this") else "compare"
-
-    def post_json(self, url, body, headers, timeout):
-        self.exchanges.append({"url": url, "body": body, "headers": headers})
-        return {"access_token": TOKEN, "token_type": "Bearer", "expires_in": 600}
 
     def stream_lines(self, url, body, headers, timeout):
         self.requests.append({"url": url, "body": body, "headers": headers})
@@ -532,14 +520,12 @@ def running(
 ):
     """Run with the fake API, this workspace's GitHub files, and the old README.md in git."""
     values = {
-        **FEDERATION,
+        "ANTHROPIC_AUTH_TOKEN": TOKEN,
         "GITHUB_OUTPUT": str(workspace.output),
         "GITHUB_STEP_SUMMARY": str(workspace.summary),
         **(environ or {}),
     }
     with unittest.mock.patch.dict(os.environ, values), unittest.mock.patch.object(
-        sync, "post_json", api.post_json
-    ), unittest.mock.patch.object(
         sync, "stream_lines", api.stream_lines
     ), unittest.mock.patch.object(
         sync,
@@ -589,21 +575,6 @@ class Translate(unittest.TestCase):
             )
             self.assertIn("changed=true", workspace.outputs())
 
-            exchange = api.exchanges[0]
-            self.assertEqual(
-                exchange["url"], "https://api.anthropic.com/v1/oauth/token"
-            )
-            self.assertEqual(
-                exchange["body"],
-                {
-                    "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
-                    "assertion": ASSERTION,
-                    "federation_rule_id": "fdrl_test",
-                    "organization_id": "00000000-0000-0000-0000-000000000000",
-                    "service_account_id": "svac_test",
-                    "workspace_id": "wrkspc_test",
-                },
-            )
             # Translate, translate back, compare.
             self.assertEqual(len(api.requests), 3)
             for request in api.requests:
@@ -645,27 +616,27 @@ class Translate(unittest.TestCase):
                 "json_schema",
             )
             self.assertIn("about $", workspace.summary.read_text(encoding="utf-8"))
-            for secret in (TOKEN, ASSERTION):
-                self.assertNotIn(secret, stdout + stderr)
 
-    def test_tokens_are_masked_in_actions_and_never_printed(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            workspace = Workspace(folder, CHINESE, source=OLD_ENGLISH)
-            code, stdout, stderr = self.translate(workspace, FakeApi(), actions=True)
-            self.assertEqual(code, 0, stderr)
-            for secret in (TOKEN, ASSERTION):
-                lines = [
-                    line for line in (stdout + stderr).splitlines() if secret in line
-                ]
-                self.assertEqual(lines, [f"::add-mask::{secret}"])
+    def test_the_token_is_never_printed(self) -> None:
+        for translation in (CHINESE, CHINESE.replace("[MIT](LICENSE)", "MIT")):
+            with tempfile.TemporaryDirectory() as folder:
+                workspace = Workspace(folder, CHINESE, source=OLD_ENGLISH)
+                code, stdout, stderr = self.translate(
+                    workspace, FakeApi(translation=translation), actions=True
+                )
+                written = stdout + stderr + workspace.outputs()
+                written += workspace.summary.read_text(encoding="utf-8")
+                self.assertNotIn(TOKEN, written)
 
-    def test_a_translation_up_to_date_calls_nothing(self) -> None:
+    def test_a_translation_up_to_date_needs_no_token_and_calls_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             workspace = Workspace(folder, CHINESE, source=ENGLISH)
             api = FakeApi()
-            code, stdout, stderr = self.translate(workspace, api)
+            code, stdout, stderr = self.translate(
+                workspace, api, environ={"ANTHROPIC_AUTH_TOKEN": ""}
+            )
             self.assertEqual(code, 0, stderr)
-            self.assertEqual((api.exchanges, api.requests), ([], []))
+            self.assertEqual(api.requests, [])
             self.assertIn("changed=false", workspace.outputs())
             self.assertFalse(workspace.out.exists())
 
@@ -796,49 +767,16 @@ class Translate(unittest.TestCase):
             self.assertIn("HTTP 529", stderr)
             self.assertEqual(len(api.requests), 3)
 
-    def test_a_refused_oidc_token_says_why_and_asks_nothing_else(self) -> None:
+    def test_a_missing_token_stops_the_run(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             workspace = Workspace(folder, CHINESE, source=OLD_ENGLISH)
             api = FakeApi()
-
-            def refuse(url, body, headers, timeout):
-                api.exchanges.append(body)
-                raise sync.HttpError(
-                    401,
-                    {},
-                    {
-                        "type": "error",
-                        "error": {
-                            "type": "authentication_error",
-                            "message": "Authentication failed",
-                        },
-                    },
-                )
-
-            api.post_json = refuse
-            code, stdout, stderr = self.translate(workspace, api)
+            code, stdout, stderr = self.translate(
+                workspace, api, environ={"ANTHROPIC_AUTH_TOKEN": ""}
+            )
             self.assertNothingOpened(workspace, code)
-            self.assertIn("dev branch", stderr)
-            self.assertEqual((len(api.exchanges), api.requests), (1, []))
-
-    def test_missing_federation_settings_stop_the_run(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            workspace = Workspace(folder, CHINESE, source=OLD_ENGLISH)
-            api = FakeApi()
-            with running(workspace, api):
-                del os.environ["ANTHROPIC_WORKSPACE_ID"]
-                code, stdout, stderr = run(
-                    [
-                        "translate",
-                        "--root",
-                        str(workspace.root),
-                        "--out",
-                        str(workspace.out),
-                    ]
-                )
-            self.assertNothingOpened(workspace, code)
-            self.assertIn("ANTHROPIC_WORKSPACE_ID", stderr)
-            self.assertEqual(api.exchanges, [])
+            self.assertIn("ANTHROPIC_AUTH_TOKEN", stderr)
+            self.assertEqual(api.requests, [])
 
 
 class Status(unittest.TestCase):
@@ -953,6 +891,45 @@ class Workflow(unittest.TestCase):
         )
         self.assertEqual(pr["with"]["add-paths"], "${{ steps.apply.outputs.paths }}")
         self.assertEqual(pr["with"]["base"], "dev")
+
+    def test_the_exchange_masks_both_tokens_and_passes_one_on(self) -> None:
+        steps = self.jobs["translate"]["steps"]
+        exchange = next(step for step in steps if step.get("id") == "claude-token")
+        script = exchange["with"]["script"]
+        self.assertIn("core.getIDToken('https://api.anthropic.com')", script)
+        self.assertIn("https://api.anthropic.com/v1/oauth/token", script)
+        for field in (
+            "grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer'",
+            "assertion,",
+            "federation_rule_id:",
+            "organization_id:",
+            "service_account_id:",
+            "workspace_id:",
+        ):
+            self.assertIn(field, script)
+        # Each token is masked before it is used, and neither is exported.
+        self.assertLess(
+            script.index("core.setSecret(assertion)"), script.index("fetch(")
+        )
+        self.assertLess(
+            script.index("core.setSecret(token)"),
+            script.index("core.setOutput('token', token)"),
+        )
+        self.assertNotIn("exportVariable", script)
+        self.assertIn("redirect: 'error'", script)
+        # Only the translate step gets the Claude API token.
+        users = [
+            step.get("name")
+            for job in self.jobs.values()
+            for step in job["steps"]
+            if "steps.claude-token.outputs.token" in json.dumps(step)
+        ]
+        self.assertEqual(users, ["Translate and check"])
+        translate = next(step for step in steps if step.get("id") == "translate")
+        self.assertEqual(
+            translate["env"],
+            {"ANTHROPIC_AUTH_TOKEN": "${{ steps.claude-token.outputs.token }}"},
+        )
 
 
 if __name__ == "__main__":
