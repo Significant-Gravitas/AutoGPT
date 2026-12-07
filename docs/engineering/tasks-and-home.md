@@ -981,9 +981,10 @@ and asks for no tasks.
   with one "Try again", in an alert, the same form as the chat's card
   (`ExpertTaskCardError`); the shared `ErrorCard` and its report buttons
   are not used here.
-- **While someone works** the heading says who ("Max is working. You'll get
-  a message when something needs you.") and no idea is offered, though the
-  feed may carry one.
+- **While someone works** the heading says who ("Max is working. It'll show
+  here when something needs you."; Home promises no message, since whether
+  Otto's email can reach the person is checked only on the chat card) and
+  no idea is offered, though the feed may carry one.
 - **The team row** shows a working teammate's `line` in place of "Working",
   on up to two lines; without one it says "Working". A cell truncates a long
   name, which its spoken name and the sheet's heading give whole. Their
