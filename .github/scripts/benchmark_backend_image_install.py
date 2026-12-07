@@ -46,7 +46,6 @@ def prepare(root: Path, output: Path) -> None:
         + prefix
         + "COPY autogpt_platform/backend/README.md ./\n"
         + "COPY --from=uvbin /uv /usr/local/bin/uv\n"
-        + "RUN /opt/poetry/venv/bin/pip install --no-cache-dir poetry-plugin-export==1.10.1\n"
         + "COPY --from=bench_input benchmark_backend_image_install.py /benchmark.py\n"
         + 'ENTRYPOINT ["python3", "/benchmark.py", "compare"]\n'
     )
@@ -104,6 +103,16 @@ def compare() -> None:
             commands = [
                 ["poetry", "check", "--lock"],
                 [
+                    "uv",
+                    "tool",
+                    "run",
+                    "--isolated",
+                    "--python",
+                    "/usr/bin/python3",
+                    "--from",
+                    "poetry==2.5.1",
+                    "--with",
+                    "poetry-plugin-export==1.10.1",
                     "poetry",
                     "export",
                     "--with",
