@@ -1302,6 +1302,10 @@ _SDK_BUILTIN_TOOLS = [*_SDK_BUILTIN_FILE_TOOLS, *_SDK_BUILTIN_ALWAYS]
 #   way Bash runs one in the foreground. The CLI offers it only beside Bash,
 #   so cli_builtin_tools_test.py never sees it; it is named here so that
 #   staying off does not depend on that.
+# DesignSync/PushNotification: act for the CLI user's own claude.ai account
+#   (design files, phone notifications), which a copilot or graph turn has
+#   not got. The CLI offers them with its nonessential traffic on, as the
+#   orchestrator block's CLI had it.
 # A built-in in neither this list nor _SDK_BUILTIN_* is denied by
 # security_hooks and fails cli_builtin_tools_test.py.
 SDK_DISALLOWED_TOOLS = [
@@ -1327,6 +1331,8 @@ SDK_DISALLOWED_TOOLS = [
     "ReportFindings",
     "TaskStop",
     "Monitor",
+    "DesignSync",
+    "PushNotification",
 ]
 
 # Tools that are blocked entirely in security hooks (defence-in-depth).
