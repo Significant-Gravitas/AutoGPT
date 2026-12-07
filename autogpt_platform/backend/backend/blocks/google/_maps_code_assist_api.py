@@ -15,6 +15,7 @@ from backend.util.request import Requests, Response
 
 MCP_URL = "https://mapscodeassist.googleapis.com/mcp"
 CLIENT_SOURCE = "autogpt-platform"
+_REQUEST_ID = 1
 
 
 class MapsPlatformDocPassage(BaseModel):
@@ -59,7 +60,7 @@ async def call_maps_code_assist(tool: str, arguments: dict[str, Any]) -> dict[st
         headers={"Accept": "application/json, text/event-stream"},
         json={
             "jsonrpc": "2.0",
-            "id": 1,
+            "id": _REQUEST_ID,
             "method": "tools/call",
             "params": {"name": tool, "arguments": arguments},
         },
@@ -88,13 +89,26 @@ def jsonrpc_reply(response: Response) -> dict[str, Any]:
     """The JSON-RPC reply, whether the server answered in JSON or as SSE."""
     body = response.text()
     if "text/event-stream" in response.headers.get("content-type", ""):
-        # The reply is the last event; notifications may come before it.
-        events = sse_event_data(body)
-        body = events[-1] if events else ""
-    reply = loads(body, fallback=None) if body else None
+        # The reply answers our request's id; notifications may come before or
+        # after it. Without one, the last event is taken.
+        messages = [loads(data, fallback=None) for data in sse_event_data(body)]
+        replies = [message for message in messages if is_our_reply(message)]
+        reply = replies[-1] if replies else (messages[-1] if messages else None)
+    else:
+        reply = loads(body, fallback=None) if body else None
     if not isinstance(reply, dict):
         raise MapsCodeAssistError("Google Maps Code Assist sent an unreadable reply.")
     return reply
+
+
+def is_our_reply(message: Any) -> bool:
+    """Whether an SSE message is the response to our request, not a
+    notification or a request of the server's own."""
+    return (
+        isinstance(message, dict)
+        and message.get("id") == _REQUEST_ID
+        and ("result" in message or "error" in message)
+    )
 
 
 def sse_event_data(body: str) -> list[str]:

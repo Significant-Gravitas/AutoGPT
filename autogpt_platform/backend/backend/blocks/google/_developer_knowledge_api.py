@@ -290,6 +290,14 @@ def to_developer_doc(document: dict[str, Any]) -> DeveloperDoc:
     )
 
 
+def json_objects(value: Any) -> list[dict[str, Any]]:
+    """The objects in a reply's list field. Google leaves an empty list out;
+    a null, or anything that isn't a list, reads as no items."""
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
 def document_names(passages: list[DeveloperDocPassage]) -> list[str]:
     """The pages behind a list of passages, once each, in the passages' order."""
     return list(dict.fromkeys(p.document_name for p in passages if p.document_name))

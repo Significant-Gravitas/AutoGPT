@@ -68,6 +68,7 @@ async def test_call_sends_one_tools_call_request(monkeypatch):
     )
     assert result == _CONTEXTS
     assert len(calls) == 1
+    assert calls[0]["attempts"] == 3
     assert calls[0]["url"] == MCP_URL
     assert calls[0]["headers"] == {"Accept": "application/json, text/event-stream"}
     assert calls[0]["json"] == {
@@ -111,8 +112,9 @@ _PROGRESS = {"jsonrpc": "2.0", "method": "notifications/progress", "params": {}}
         "event: message\ndata: "
         + json.dumps(_REPLY, indent=1).replace("\n", "\ndata: ")
         + "\n\n",
-        # A notification first: the reply is the last event.
+        # Notifications before and after it: the reply is the one with our id.
         f"data: {json.dumps(_PROGRESS)}\n\ndata: {json.dumps(_REPLY)}\n\n",
+        f"data: {json.dumps(_REPLY)}\n\ndata: {json.dumps(_PROGRESS)}\n\n",
         f"event: message\r\ndata: {json.dumps(_REPLY)}\r\n\r\n",
     ],
 )

@@ -161,6 +161,41 @@ async def test_search_sends_a_page_token_only_when_there_is_another_page():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "block_class, input_data, reply, expected",
+    [
+        (
+            SearchGoogleDeveloperDocsBlock,
+            {"query": "q"},
+            {"results": None},
+            {"results": [[]], "document_names": [[]]},
+        ),
+        (
+            AskGoogleDeveloperDocsBlock,
+            {"question": "q"},
+            {"answer": {"answerText": "A.", "references": None}},
+            {"answer": ["A."], "sources": [[]], "document_names": [[]]},
+        ),
+        (
+            GetGoogleDeveloperDocsBlock,
+            {"document_names": ["documents/web.dev/a"]},
+            {"documents": [None, "x"]},
+            {"documents": [[]]},
+        ),
+    ],
+)
+async def test_blocks_read_null_lists_and_items_as_empty(
+    monkeypatch, block_class: type[Block], input_data: dict, reply: dict, expected
+):
+    _patch_client(monkeypatch, reply)
+    block = block_class()
+    input_model = block_class.Input.model_validate(
+        {"credentials": TEST_CREDENTIALS_INPUT, **input_data}
+    )
+    assert await _outputs(block, input_model) == expected
+
+
+@pytest.mark.asyncio
 async def test_search_reports_an_unreadable_reply_instead_of_no_results(monkeypatch):
     _patch_client(
         monkeypatch,

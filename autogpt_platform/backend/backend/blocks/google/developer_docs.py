@@ -23,6 +23,7 @@ from ._developer_knowledge_api import (
     developer_docs_credentials_field,
     developer_docs_error,
     document_names,
+    json_objects,
     to_developer_doc,
     to_document_name,
     to_passage,
@@ -147,7 +148,7 @@ class SearchGoogleDeveloperDocsBlock(Block):
         except DeveloperKnowledgeError as e:
             raise developer_docs_error(e, self.name, self.id) from e
 
-        passages = [to_passage(chunk) for chunk in result.get("results", [])]
+        passages = [to_passage(chunk) for chunk in json_objects(result.get("results"))]
         yield "results", passages
         for passage in passages:
             yield "result", passage
@@ -245,7 +246,7 @@ class AskGoogleDeveloperDocsBlock(Block):
         answer = result.get("answer") or {}
         sources = [
             to_passage(chunk)
-            for reference in answer.get("references", [])
+            for reference in json_objects(answer.get("references"))
             if (
                 chunk := (reference.get("documentReference") or {}).get("documentChunk")
             )
@@ -258,7 +259,9 @@ class AskGoogleDeveloperDocsBlock(Block):
 
     @staticmethod
     async def _answer(api_key: str, body: dict[str, str]) -> dict:
-        # One attempt: a 429 here is the daily answer quota, which a retry can't fix.
+        # One attempt: a 429 here is the daily answer quota, which a retry can't
+        # fix. Requests retries 429s and 5xx alike, so a brief 5xx isn't
+        # retried either; that is the accepted cost of not spending the quota.
         return await call_developer_knowledge(
             "POST", "v1:answerQuery", api_key, body=body, max_attempts=1
         )
@@ -321,7 +324,9 @@ class GetGoogleDeveloperDocsBlock(Block):
         except DeveloperKnowledgeError as e:
             raise developer_docs_error(e, self.name, self.id) from e
 
-        documents = [to_developer_doc(doc) for doc in result.get("documents", [])]
+        documents = [
+            to_developer_doc(doc) for doc in json_objects(result.get("documents"))
+        ]
         yield "documents", documents
         for document in documents:
             yield "document", document
