@@ -504,15 +504,16 @@ async def _cmd_start(config) -> int:
         if config.enable_hardware:
             print("Note: enable_hardware has no effect yet; no hardware access is offered.")
         print("Press Ctrl+C to stop.\n")
+        store = KeychainTokenStore(config)
         # Building it reads the audit log's key from the keychain, here and
-        # now, on this thread. A keychain that asks a person first (macOS,
-        # of an item another build wrote) holds that read for as long as
-        # the person takes: said, and the state kept young meanwhile, so
-        # that nothing reads a daemon that waits as one that is not running.
+        # now, on this thread, and the look before it reads the sign-in. A
+        # keychain that asks a person first (macOS, of an item another
+        # build wrote) holds a read for as long as the person takes: said,
+        # and the state kept young meanwhile, so that nothing reads a
+        # daemon that waits as one that is not running.
         with state.reading_the_keychain() if state is not None else contextlib.nullcontext():
-            daemon = ShimDaemon(
-                config=config, token_store=KeychainTokenStore(config), local_state=state
-            )
+            _end_where_no_sign_in_is_kept(store)
+            daemon = ShimDaemon(config=config, token_store=store, local_state=state)
         await daemon.run()
         why = getattr(daemon, "ended_why", None) or "ended"
     except DaemonPreflightError as exc:
@@ -570,6 +571,32 @@ async def _cmd_start(config) -> int:
 
         return supervise.IDLE_STOP
     return 0
+
+
+def _end_where_no_sign_in_is_kept(store) -> None:
+    """End a start that has no sign-in to connect with, before the audit
+    log's key is read (daemon.NoSignInError, as its first connection would
+    have raised).
+
+    A daemon read that key first, as it was built, and only then found
+    that nothing was kept to connect with. On a Mac that still held an
+    earlier install's key, macOS asked about that read: a dialog that
+    wanted the login password, on top of the app's first window, before
+    the person had chosen to sign in. A start with no sign-in does nothing
+    on this computer, so it has nothing to record and no use for the key.
+
+    Only a keychain that answers, and holds no sign-in, ends the start
+    here. One that can't be read, or holds a sign-in that can't be
+    verified, is the daemon's to say, in the words and with the exit
+    status it always had."""
+    from .daemon import NO_SIGN_IN, NoSignInError
+
+    try:
+        kept = store.look_for_a_start()
+    except Exception:
+        return
+    if not kept:
+        raise NoSignInError(NO_SIGN_IN)
 
 
 def _what_is_on(config) -> list[str]:

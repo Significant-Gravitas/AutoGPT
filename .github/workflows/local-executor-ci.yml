@@ -94,6 +94,14 @@ jobs:
       - name: Run pytest
         run: python -m pytest tests/ -v
 
+      # What macOS asks a person about AutoGPT's keychain items: the
+      # package's own code against the runner's login keychain, with the
+      # dialog turned off, so a read that would have asked fails where it
+      # stands and is counted. It keeps to items of its own.
+      - name: Check what the keychain asks (macOS)
+        if: runner.os == 'macOS'
+        run: python scripts/check_macos_keychain.py
+
   lint:
     name: lint (ruff)
     runs-on: ubuntu-latest

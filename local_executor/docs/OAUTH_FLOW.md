@@ -386,6 +386,19 @@ autogpt-shim --config /path/to/config.toml start
 autogpt-shim --config /path/to/config.toml revoke
 ```
 
+The record is the keychain's item named `AutoGPT` whose account is
+`oauth_v1_<digest>`. Versions before that name kept it as
+`autogpt-local-executor` with the same account. A read that finds no record
+under `AutoGPT` looks under the earlier name, in the record's turn, and
+moves what it finds: it is stored under `AutoGPT` and the earlier item is
+deleted, so nobody signs in again because the name changed. It is moved and
+not copied because the platform replaces the refresh token at every
+refresh: a copy left behind would hold a used-up token from the first
+refresh on, and a version from before the change that was started again
+would send it, which the platform answers by ending the sign-in. With the
+earlier item gone, such a version finds no sign-in and asks for one. A new
+sign-in and a sign-out take an earlier item away as well.
+
 Older releases used global `access_token` and `refresh_token` keychain entries
 without deployment metadata. Their origin cannot be inferred safely. The shim
 never forwards, migrates, or deletes those legacy entries automatically. Startup,
