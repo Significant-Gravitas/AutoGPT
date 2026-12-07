@@ -17,6 +17,9 @@ PASSING_CONCLUSIONS = {"success", "skipped", "neutral"}
 # that does not.
 ADVISORY_CHECK_RUNS = {
     "copilot-pull-request-reviewer",
+    # The rollout sheet and digest run on master's head on a schedule; a
+    # failed post must not hold a pull request opened from that commit.
+    "Build and send the rollout sheet or digest",
 }
 # The journeys e2e legs, one per Playwright shard ("end-to-end tests
 # (journeys 1/2)"), are advisory while they bed in: their failures show on the

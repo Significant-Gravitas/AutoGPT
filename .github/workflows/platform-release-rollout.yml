@@ -1,0 +1,79 @@
+name: AutoGPT Platform - Rollout sheet and weekly digest
+
+# Posts two things to the team's #eng-general channel in Discord:
+# - the rollout sheet, run by hand before a release: which feature flags are
+#   not on for everyone, since when, and which pull requests in a release
+#   range touch each one. The release lead pastes it under GitHub's generated
+#   notes for the notes agent.
+# - the weekly shipped digest, every Thursday morning: the releases of the last
+#   seven days and every flag whose audience changed.
+# Runbook: docs/engineering/release-rollout.md
+#
+# One job, on master only. The collect step reads git and GitHub's release
+# list and holds no secret; the report step reads PostHog and posts, and runs
+# no git command. Both environments, release-rollout and release-rollout-test,
+# allow master only. Nothing is read or posted until the environment has its
+# secrets.
+
+on:
+  schedule:
+    - cron: "17 9 * * 4"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "sheet for a release range; digest for the last seven days"
+        type: choice
+        options: [sheet, digest]
+        default: sheet
+      target:
+        description: "test reads the Dev project and posts to the test channel; production reads Prod and posts to #eng-general"
+        type: choice
+        options: [test, production]
+        default: test
+      from_tag:
+        description: "For a sheet: the last release's tag, such as autogpt-platform-beta-v0.12.2"
+        type: string
+        default: ""
+      to:
+        description: "For a sheet: dev, master or a platform release tag"
+        type: string
+        default: dev
+
+permissions: {}
+
+jobs:
+  rollout:
+    if: github.repository == 'Significant-Gravitas/AutoGPT' && github.ref == 'refs/heads/master'
+    name: Build and send the rollout sheet or digest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    environment: ${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'release-rollout' || 'release-rollout-test' }}
+    concurrency:
+      group: release-rollout-${{ github.event_name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Collect the release range and the declared flags
+        env:
+          ROLLOUT_STEP: collect
+          ROLLOUT_MODE: ${{ github.event_name == 'schedule' && 'digest' || inputs.mode }}
+          ROLLOUT_FROM_TAG: ${{ inputs.from_tag }}
+          ROLLOUT_TO: ${{ inputs.to }}
+          ROLLOUT_FACTS_PATH: ${{ runner.temp }}/rollout/facts.json
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/workflows/scripts/release_rollout.py
+
+      - name: Read PostHog and post to Discord
+        env:
+          ROLLOUT_STEP: report
+          ROLLOUT_ENVIRONMENT: ${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'release-rollout' || 'release-rollout-test' }}
+          ROLLOUT_FACTS_PATH: ${{ runner.temp }}/rollout/facts.json
+          POSTHOG_FLAGS_READ_KEY: ${{ secrets.POSTHOG_FLAGS_READ_KEY }}
+          DISCORD_ROLLOUT_WEBHOOK_URL: ${{ secrets.DISCORD_ROLLOUT_WEBHOOK_URL }}
+        run: python3 -I .github/workflows/scripts/release_rollout.py
