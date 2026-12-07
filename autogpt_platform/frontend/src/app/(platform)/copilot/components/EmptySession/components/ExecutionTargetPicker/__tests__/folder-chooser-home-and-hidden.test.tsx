@@ -7,6 +7,7 @@ import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LocalFolderPicker } from "../components/LocalFolderPicker/LocalFolderPicker";
 import { ExecutionTargetPicker } from "../ExecutionTargetPicker";
 
 const EXECUTORS_URL = "http://localhost:3000/api/proxy/api/copilot/executors";
@@ -229,6 +230,16 @@ function showHidden() {
   return screen.getByRole("switch", { name: "Show hidden folders" });
 }
 
+// The controls of the chooser's bottom bar, in the order a person meets them.
+function bottomBar() {
+  const bar = screen.getByTestId("modal-footer");
+  return Array.from(bar.querySelectorAll("button")).map((control) =>
+    control.getAttribute("role") === "switch"
+      ? `switch: ${bar.querySelector(`label[for="${control.id}"]`)?.textContent}`
+      : control.textContent,
+  );
+}
+
 function resetTargetStore() {
   useCopilotUIStore.setState({
     newChatExecutionTarget: { kind: "cloud" },
@@ -427,6 +438,12 @@ describe("hidden folders in the folder chooser", () => {
     // By the computer's word, not by the name: on Windows `.vscode` shows.
     expect(folderNames()).toEqual([".vscode", "Documents"]);
     expect(showHidden().getAttribute("aria-checked")).toBe("false");
+    // In the bottom bar, ahead of the two buttons it shares the bar with.
+    expect(bottomBar()).toEqual([
+      "switch: Show hidden folders",
+      "Cancel",
+      "Use This Folder",
+    ]);
 
     await user.click(showHidden());
 
@@ -501,7 +518,47 @@ describe("hidden folders in the folder chooser", () => {
 
     expect(folderNames()).toEqual([".vscode", "AppData", "Documents"]);
     expect(screen.queryByRole("switch")).toBeNull();
+    expect(bottomBar()).toEqual(["Cancel", "Use This Folder"]);
   });
+
+  // The computers are checked every few seconds while the chooser is open, so
+  // these two states come and go with the checks: the chooser is given them
+  // here rather than raced for.
+  it.each([
+    ["are still being looked for", { isLoadingMachines: true }],
+    ["could not be checked", { isMachinesError: true }],
+  ])(
+    "has no switch in the bar while the computers %s",
+    async (_what, state) => {
+      const asked = connect({
+        machine: MAC,
+        says: "everything",
+        roots: [MAC_HOME],
+      });
+
+      render(
+        <LocalFolderPicker
+          isOpen
+          machines={[MAC]}
+          selectedMachineID={MAC.machine_id}
+          selectedMachineLabel={MAC.display_name}
+          isLoadingMachines={false}
+          isMachinesError={false}
+          isRefreshingMachines={false}
+          onOpenChange={() => {}}
+          onRefreshMachines={() => {}}
+          onSelectDirectory={() => {}}
+          onStale={() => {}}
+          {...state}
+        />,
+      );
+
+      await screen.findByRole("dialog", { name: "Choose a Folder on Laptop" });
+      expect(bottomBar()).toEqual(["Cancel", "Use This Folder"]);
+      await waitFor(() => expect(asked).toContain("/Users/ada"));
+      expect(bottomBar()).toEqual(["Cancel", "Use This Folder"]);
+    },
+  );
 
   it("is off again the next time the chooser opens", async () => {
     const user = userEvent.setup();

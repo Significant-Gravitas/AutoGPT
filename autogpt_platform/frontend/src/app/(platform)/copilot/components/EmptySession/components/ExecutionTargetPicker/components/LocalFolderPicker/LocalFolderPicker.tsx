@@ -54,6 +54,7 @@ export function LocalFolderPicker({
     machines.find((item) => item.machine_id === selectedMachineID) ?? null;
   const browser = useLocalFolderPicker({ isOpen, machine, onStale });
   const showHiddenID = useId();
+  const showsFolders = !isLoadingMachines && !isMachinesError && !!machine;
   const canSelectDirectory =
     !!machine &&
     !!browser.directory?.current &&
@@ -135,24 +136,6 @@ export function LocalFolderPicker({
                 onBack={browser.openParent}
                 onOpenBreadcrumb={browser.openBreadcrumb}
               />
-
-              {browser.canShowHidden ? (
-                <div className="flex items-center justify-end gap-2">
-                  <Text
-                    as="label"
-                    htmlFor={showHiddenID}
-                    variant="small"
-                    tone="secondary"
-                  >
-                    Show hidden folders
-                  </Text>
-                  <Switch
-                    id={showHiddenID}
-                    checked={browser.showHidden}
-                    onCheckedChange={browser.setShowHidden}
-                  />
-                </div>
-              ) : null}
 
               <div
                 aria-busy={browser.isLoading}
@@ -262,26 +245,45 @@ export function LocalFolderPicker({
           )}
         </div>
 
-        <Dialog.Footer className="flex-wrap justify-end">
-          <Button
-            type="button"
-            variant="secondary"
-            size="small"
-            onClick={() => onOpenChange(false)}
-          >
-            Cancel
-          </Button>
-          {machine ? (
+        <Dialog.Footer className="flex-wrap items-center justify-between">
+          {showsFolders && browser.canShowHidden ? (
+            <div className="flex items-center gap-2">
+              <Switch
+                id={showHiddenID}
+                checked={browser.showHidden}
+                onCheckedChange={browser.setShowHidden}
+              />
+              <Text
+                as="label"
+                htmlFor={showHiddenID}
+                variant="small"
+                tone="secondary"
+              >
+                Show hidden folders
+              </Text>
+            </div>
+          ) : null}
+          <div className="ml-auto flex items-center gap-4">
             <Button
               type="button"
-              variant="primary"
+              variant="secondary"
               size="small"
-              disabled={!canSelectDirectory}
-              onClick={handleUseFolder}
+              onClick={() => onOpenChange(false)}
             >
-              Use This Folder
+              Cancel
             </Button>
-          ) : null}
+            {machine ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="small"
+                disabled={!canSelectDirectory}
+                onClick={handleUseFolder}
+              >
+                Use This Folder
+              </Button>
+            ) : null}
+          </div>
         </Dialog.Footer>
       </Dialog.Content>
     </Dialog>
