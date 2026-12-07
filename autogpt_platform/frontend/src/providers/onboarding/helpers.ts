@@ -37,12 +37,72 @@ export function fromBackendUserOnboarding(
 // onboarded user back into the wizard.
 const ONBOARDING_COMPLETE = "ONBOARDING_COMPLETE" satisfies OnboardingStep;
 
+// Same rule as the backend's GET /onboarding/completed.
+export function hasCompletedOnboarding(completedSteps: string[]): boolean {
+  return completedSteps.includes(ONBOARDING_COMPLETE);
+}
+
+export interface OnboardingCompletion {
+  userID: string | null;
+  isCompleted: boolean;
+}
+
+// The same object when nothing changed, so consumers don't re-render.
+export function withCompletion(
+  prev: OnboardingCompletion | null,
+  next: OnboardingCompletion,
+): OnboardingCompletion {
+  return prev?.userID === next.userID && prev.isCompleted === next.isCompleted
+    ? prev
+    : next;
+}
+
+// Pages the provider never redirects from.
+const ONBOARDING_EXEMPT_PREFIXES = [
+  // The public demo for signed-out prospects; a signed-in user with
+  // unfinished onboarding must not be bounced out of it.
+  "/tour",
+  // A recovery link signs the user in and lands here. They must stay until
+  // the new password is set, or the reset link becomes a one-time sign-in.
+  "/reset-password",
+  // A bot account-link page (/link/<token>, /link/slack/installed). Its token
+  // expires in 30 minutes and the wizard never returns here.
+  "/link/",
+  // Signing out from the wizard must not bounce the user back into it.
+  "/logout",
+];
+
+// Pages held to their own address, and to what is under it: a later page
+// whose address only begins the same way is not one of them.
+const ONBOARDING_EXEMPT_PAGES = [
+  // An app's approval page, opened by the app with its OAuth request. The app
+  // waits on the answer (a program on a computer, for five minutes), and the
+  // wizard never returns here.
+  "/auth/authorize",
+];
+
+export function getOnboardingRoute(pathname: string) {
+  return {
+    isOnOnboardingRoute: pathname.startsWith("/onboarding"),
+    // A signed-in user on these is routed onward by the provider; otherwise
+    // the page shows its `isLoggedIn` loader forever.
+    isOnAuthRoute: pathname === "/signup" || pathname === "/login",
+    isExempt:
+      ONBOARDING_EXEMPT_PREFIXES.some((prefix) =>
+        pathname.startsWith(prefix),
+      ) ||
+      ONBOARDING_EXEMPT_PAGES.some(
+        (page) => pathname === page || pathname.startsWith(`${page}/`),
+      ),
+  };
+}
+
 export function shouldRedirectFromOnboarding(
   completedSteps: string[],
   pathname: string,
 ): boolean {
   return (
-    completedSteps.includes(ONBOARDING_COMPLETE) &&
+    hasCompletedOnboarding(completedSteps) &&
     !pathname.startsWith("/onboarding/reset")
   );
 }
@@ -68,10 +128,10 @@ export function decideOnboardingRedirect({
   isOnOnboardingRoute: boolean;
   isOnAuthRoute: boolean;
   hasPendingAuthDeepLink: boolean;
-}): "/onboarding" | "/copilot" | null {
+}): "/onboarding" | "/home" | null {
   if (hasPendingAuthDeepLink) return null;
   if (!isCompleted && !isOnOnboardingRoute) return "/onboarding";
-  if (isCompleted && (isOnOnboardingRoute || isOnAuthRoute)) return "/copilot";
+  if (isCompleted && (isOnOnboardingRoute || isOnAuthRoute)) return "/home";
   return null;
 }
 

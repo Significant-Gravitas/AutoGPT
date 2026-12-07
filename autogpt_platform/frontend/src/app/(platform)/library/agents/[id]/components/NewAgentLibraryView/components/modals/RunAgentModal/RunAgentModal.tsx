@@ -14,10 +14,8 @@ import {
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useEffect, useRef, useState } from "react";
 import { ScheduleAgentModal } from "../ScheduleAgentModal/ScheduleAgentModal";
-import {
-  AIAgentSafetyPopup,
-  useAIAgentSafetyPopup,
-} from "./components/AIAgentSafetyPopup/AIAgentSafetyPopup";
+import { AIAgentSafetyPopup } from "./components/AIAgentSafetyPopup/AIAgentSafetyPopup";
+import { shouldShowSafetyPopup } from "./components/AIAgentSafetyPopup/helpers";
 import { ModalHeader } from "./components/ModalHeader/ModalHeader";
 import { ModalRunSection } from "./components/ModalRunSection/ModalRunSection";
 import { RunActions } from "./components/RunActions/RunActions";
@@ -25,10 +23,16 @@ import { RunAgentModalContextProvider } from "./context";
 import { useAgentRunModal } from "./useAgentRunModal";
 
 interface Props {
-  triggerSlot: React.ReactNode;
+  /** Opens the form; without one, the host opens it through `controlled`. */
+  triggerSlot?: React.ReactNode;
   agent: LibraryAgent;
   initialInputValues?: Record<string, any>;
+  initialTriggerConfigValues?: Record<string, any>;
   initialInputCredentials?: Record<string, any>;
+  /** Credential fields left for the user to pick a key for, e.g. one whose
+   *  key was deleted, each with the provider of the key it had: shown, and
+   *  never filled for them. */
+  fieldsToPick?: Record<string, string>;
   onRunCreated?: (execution: GraphExecutionMeta) => void;
   onTriggerSetup?: (preset: LibraryAgentPreset) => void;
   onScheduleCreated?: (schedule: GraphExecutionJobInfo) => void;
@@ -36,18 +40,31 @@ interface Props {
    *  override the dialog title. */
   title?: string;
   dialogVariant?: "default" | "compact";
+  controlled?: { isOpen: boolean; set: (open: boolean) => void };
+  /** Shown above the task's inputs. */
+  notice?: React.ReactNode;
+  /** The form repeats a run: an optional credential it starts without is one
+   *  the run went without, so nothing fills it. */
+  keepsSkippedCredentials?: boolean;
 }
+
+const NO_FIELDS_TO_PICK: Record<string, string> = {};
 
 export function RunAgentModal({
   triggerSlot,
   agent,
   initialInputValues,
+  initialTriggerConfigValues,
   initialInputCredentials,
+  fieldsToPick = NO_FIELDS_TO_PICK,
   onRunCreated,
   onTriggerSetup,
   onScheduleCreated,
-  title = "Run Agent",
+  title = "Run Workflow",
   dialogVariant = "default",
+  controlled,
+  notice,
+  keepsSkippedCredentials,
 }: Props) {
   const {
     // UI state
@@ -61,9 +78,18 @@ export function RunAgentModal({
     inputValues,
     setInputValues,
 
+    // Form: trigger config (the trigger node's config on a triggered agent)
+    triggerConfigValues,
+    setTriggerConfigValues,
+    triggerConfigFields,
+
     // Form: credentials
     inputCredentials,
-    setInputCredentials,
+    handleCredentialChange,
+    handleCredentialAutoSelect,
+    clearedFields,
+    scheduleInputs,
+    scheduleCredentials,
 
     // Preset/trigger labels
     presetName,
@@ -77,6 +103,12 @@ export function RunAgentModal({
     // Schemas
     agentInputFields,
     agentCredentialsInputFields,
+    nodeCredentials,
+    isResolvingCredentials,
+    nodeCredentialsUnknown,
+    isRetryingNodeCredentials,
+    retryNodeCredentials,
+    hasInputFields,
 
     // Async states
     isExecuting,
@@ -89,7 +121,10 @@ export function RunAgentModal({
     onRun: onRunCreated,
     onSetupTrigger: onTriggerSetup,
     initialInputValues,
+    initialTriggerConfigValues,
     initialInputCredentials,
+    controlled,
+    keepsSkippedCredentials,
   });
 
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
@@ -100,15 +135,8 @@ export function RunAgentModal({
   );
   const contentRef = useRef<HTMLDivElement>(null);
 
-  const { shouldShowPopup, dismissPopup } = useAIAgentSafetyPopup(
-    agent.id,
-    agent.has_sensitive_action,
-    agent.has_human_in_the_loop,
-  );
-
   const hasAnySetupFields =
-    Object.keys(agentInputFields || {}).length > 0 ||
-    Object.keys(agentCredentialsInputFields || {}).length > 0;
+    hasInputFields || Object.keys(agentCredentialsInputFields || {}).length > 0;
 
   const isTriggerRunType = defaultRunType.includes("trigger");
 
@@ -156,19 +184,18 @@ export function RunAgentModal({
     }));
   }
 
-  function handleCredentialsChange(key: string, value: any | undefined) {
-    setInputCredentials((prev) => {
-      const next = { ...prev } as Record<string, any>;
-      if (value === undefined) {
-        delete next[key];
-        return next;
-      }
-      next[key] = value;
-      return next;
-    });
+  function handleTriggerConfigChange(key: string, value: string) {
+    setTriggerConfigValues((prev) => ({
+      ...prev,
+      [key]: value,
+    }));
   }
 
   function handleSetOpen(open: boolean) {
+    // The safety popup opens over the form and takes focus, which the form's
+    // dialog reads as a click outside it. A host that unmounts the form once
+    // it closes would take the popup, and the run it holds, with it.
+    if (!open && isSafetyPopupOpen) return;
     setIsOpen(open);
   }
 
@@ -187,7 +214,7 @@ export function RunAgentModal({
   }
 
   function handleRunWithSafetyCheck() {
-    if (shouldShowPopup) {
+    if (shouldShowSafetyPopup(agent)) {
       setPendingRunAction(() => handleRun);
       setIsSafetyPopupOpen(true);
     } else {
@@ -197,7 +224,6 @@ export function RunAgentModal({
 
   function handleSafetyPopupAcknowledge() {
     setIsSafetyPopupOpen(false);
-    dismissPopup();
     if (pendingRunAction) {
       pendingRunAction();
       setPendingRunAction(null);
@@ -212,12 +238,14 @@ export function RunAgentModal({
         controlled={{ isOpen, set: handleSetOpen }}
         styling={{ maxWidth: "600px", maxHeight: "90vh" }}
       >
-        <Dialog.Trigger>{triggerSlot}</Dialog.Trigger>
+        {triggerSlot ? <Dialog.Trigger>{triggerSlot}</Dialog.Trigger> : null}
         <Dialog.Content>
           <div ref={contentRef} className="flex min-h-full flex-col">
             <div className="flex-1">
               {/* Header */}
               <ModalHeader agent={agent} />
+
+              {notice ? <div className="mt-4">{notice}</div> : null}
 
               {/* Content */}
               {hasAnySetupFields ? (
@@ -233,9 +261,21 @@ export function RunAgentModal({
                       inputValues,
                       setInputValue: handleInputChange,
                       agentInputFields,
+                      triggerConfigValues,
+                      setTriggerConfigValue: handleTriggerConfigChange,
+                      triggerConfigFields,
                       inputCredentials,
-                      setInputCredentialsValue: handleCredentialsChange,
+                      setInputCredentialsValue: handleCredentialChange,
+                      autoSelectInputCredentialsValue:
+                        handleCredentialAutoSelect,
+                      clearedCredentialFields: clearedFields,
+                      credentialFieldsToPick: fieldsToPick,
                       agentCredentialsInputFields,
+                      nodeCredentials,
+                      isResolvingCredentials,
+                      nodeCredentialsUnknown,
+                      isRetryingNodeCredentials,
+                      retryNodeCredentials,
                     }}
                   >
                     <ModalRunSection />
@@ -245,9 +285,11 @@ export function RunAgentModal({
             </div>
 
             <Dialog.Footer
-              className={`sticky bottom-0 z-10 bg-white pt-4 ${
+              // oxlint-disable-next-line design-system/no-restyle -- a sticky footer over scrolling content needs its own fill and gap
+              className={`sticky bottom-0 z-raised bg-surface pt-4 ${
                 hasOverflow
-                  ? "border-t border-neutral-100 shadow-[0_-2px_8px_rgba(0,0,0,0.04)]"
+                  ? // oxlint-disable-next-line design-system/no-restyle -- the overflow divider and its soft top shadow have no Dialog.Footer variant
+                    "border-t border-separator shadow-scroll-edge"
                   : ""
               }`}
             >
@@ -302,8 +344,9 @@ export function RunAgentModal({
                 isOpen={isScheduleModalOpen}
                 onClose={handleCloseScheduleModal}
                 agent={agent}
-                inputValues={inputValues}
-                inputCredentials={inputCredentials}
+                inputValues={scheduleInputs}
+                inputCredentials={scheduleCredentials}
+                formCredentials={inputCredentials}
                 onScheduleCreated={handleScheduleCreated}
               />
             </Dialog.Footer>
@@ -312,7 +355,7 @@ export function RunAgentModal({
       </Dialog>
 
       <AIAgentSafetyPopup
-        agentId={agent.id}
+        agent={agent}
         isOpen={isSafetyPopupOpen}
         onAcknowledge={handleSafetyPopupAcknowledge}
       />

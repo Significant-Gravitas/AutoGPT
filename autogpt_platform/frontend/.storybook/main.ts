@@ -9,17 +9,22 @@ const config: StorybookConfig = {
     "../src/components/atoms/**/*.stories.@(js|jsx|mjs|ts|tsx)",
     "../src/components/molecules/**/*.stories.@(js|jsx|mjs|ts|tsx)",
     "../src/components/organisms/**/*.stories.@(js|jsx|mjs|ts|tsx)",
-    "../src/components/ai-elements/**/*.stories.@(js|jsx|mjs|ts|tsx)",
     "../src/components/renderers/**/*.stories.@(js|jsx|mjs|ts|tsx)",
     "../src/app/[(]platform[)]/copilot/**/*.stories.@(js|jsx|mjs|ts|tsx)",
     "../src/app/[(]platform[)]/components/**/*.stories.@(js|jsx|mjs|ts|tsx)",
+    "../src/components/layout/**/*.stories.@(js|jsx|mjs|ts|tsx)",
+    "../src/app/[(]platform[)]/library/**/*.stories.@(js|jsx|mjs|ts|tsx)",
+    "../src/app/[(]platform[)]/build/**/*.stories.@(js|jsx|mjs|ts|tsx)",
+    "../src/app/[(]platform[)]/profile/**/*.stories.@(js|jsx|mjs|ts|tsx)",
     "../src/app/[(]platform[)]/marketplace/**/*.stories.@(js|jsx|mjs|ts|tsx)",
+    "../src/app/[(]no-navbar[)]/onboarding/**/*.stories.@(js|jsx|mjs|ts|tsx)",
   ],
   addons: [
     "@storybook/addon-a11y",
     "@storybook/addon-onboarding",
     "@storybook/addon-links",
     "@storybook/addon-docs",
+    "msw-storybook-addon",
   ],
   features: {
     experimentalRSC: true,
@@ -38,6 +43,10 @@ const config: StorybookConfig = {
       new webpack.NormalModuleReplacementPlugin(
         /(^|[\\/])lib[\\/]auth[\\/]actions(\.ts)?$/,
         path.resolve(__dirname, "mocks/auth-actions.ts"),
+      ),
+      new webpack.NormalModuleReplacementPlugin(
+        /(^|[\\/])lib[\\/]auth[\\/]server[\\/]getServerUser(\.ts)?$/,
+        path.resolve(__dirname, "mocks/get-server-user.ts"),
       ),
     );
     return config;

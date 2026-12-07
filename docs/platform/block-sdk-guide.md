@@ -1,3 +1,10 @@
+---
+description: Write an AutoGPT Platform block with the SDK's ProviderBuilder, Input and Output schemas and an async run method, then add tests, OAuth and webhooks.
+layout:
+  description:
+    visible: false
+---
+
 # Block Creation with SDK
 
 This guide explains how to create new blocks for the AutoGPT Platform using the SDK pattern with advanced features.
@@ -148,7 +155,7 @@ class MyBlock(Block):
 The `ProviderBuilder` is available for advanced use cases (OAuth, webhooks, cost tracking). It allows you to:
 - **`.with_api_key()`**: Add API key authentication
 - **`.with_oauth()`**: Add OAuth authentication
-- **`.with_base_cost()`**: Set resource costs for the block
+- **`.with_base_cost()`**: Set what a run costs when it uses the platform's own key for this provider (for example the one `.with_api_key()` reads from the environment); runs on a user's own key are free
 - **`.with_webhook_manager()`**: Add webhook support
 - **`.with_user_password()`**: Add username/password auth
 

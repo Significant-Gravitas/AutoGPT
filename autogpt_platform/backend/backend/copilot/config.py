@@ -1,8 +1,9 @@
 """Configuration management for chat system."""
 
+import json
 import logging
 import os
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 from pydantic import (
@@ -13,7 +14,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from backend.util.clients import OPENROUTER_BASE_URL
 from backend.util.llm.providers import ProviderLiteral
@@ -46,7 +47,7 @@ ANTHROPIC_OPENAI_COMPAT_BASE_URL = "https://api.anthropic.com/v1/"
 # auto-overrides them when left at default — see ``_apply_local_aux_models``
 # below. Kept as module constants so the validator and the field defaults
 # can't drift.
-_DEFAULT_TITLE_MODEL = "anthropic/claude-haiku-4-5"
+_DEFAULT_TITLE_MODEL = "anthropic/claude-haiku-5.5"
 _DEFAULT_SIMULATION_MODEL = "google/gemini-2.5-flash-lite"
 # Default for ``fast_advanced_model`` — kept in sync with the field default
 # below. ``_apply_local_aux_models`` reads this to detect "operator left it
@@ -54,6 +55,29 @@ _DEFAULT_SIMULATION_MODEL = "google/gemini-2.5-flash-lite"
 # local transport (otherwise an "advanced" tier request 404s against
 # Ollama's OpenAI shim — no ``anthropic/`` slugs there).
 _DEFAULT_FAST_ADVANCED_MODEL = "anthropic/claude-opus-5-5"
+
+# Vendor prefixes that exist in the OpenRouter catalog (i.e. accepted by the
+# cloud transports and rejected by Ollama's OpenAI shim). Kept as an explicit
+# set rather than detecting any '/' so a custom registry path
+# ('myregistry.io/foo') used as a model name isn't taken for a cloud slug.
+_CLOUD_VENDOR_PREFIXES = (
+    "openai/",
+    "anthropic/",
+    "google/",
+    "meta-llama/",
+    "mistralai/",
+    "deepseek/",
+    "qwen/",
+    "x-ai/",
+    "cohere/",
+)
+
+
+def is_cloud_vendor_slug(model: str) -> bool:
+    """Whether ``model`` names a cloud vendor's model, which a local server
+    doesn't have. Bare tags and custom registry paths don't."""
+    return model.startswith(_CLOUD_VENDOR_PREFIXES)
+
 
 TransportName = Literal["subscription", "openrouter", "direct_anthropic", "local"]
 CopilotLlmAuthProvider = Literal["platform", "codex", "microsoft_365_copilot"]
@@ -173,7 +197,7 @@ _TRANSPORT_PROFILES: dict[TransportName, TransportProfile] = {
 # - 'extended_thinking': route to the Claude Agent SDK path with the default
 #   (opus) model.
 # ``None`` means "no override"; the server falls back to the Claude Code
-# subscription flag → LaunchDarkly COPILOT_SDK → config.use_claude_agent_sdk.
+# subscription flag → the COPILOT_SDK flag → config.use_claude_agent_sdk.
 CopilotMode = Literal["fast", "extended_thinking"]
 
 # Per-request model tier set by the frontend model toggle.
@@ -238,6 +262,14 @@ class ChatConfig(BaseSettings):
         description="SDK (extended-thinking) path, 'advanced' tier.  LD "
         "override: ``copilot-model-routing[thinking][advanced]``.",
     )
+    learning_reviewer_model: str = Field(
+        default="",
+        description="Model for the nightly skill-learning review. Empty (the "
+        "default) routes to ``fast_standard_model`` through the normal chat "
+        "transport so the reviewer follows the same routing and accounting "
+        "as ordinary work; set ``CHAT_LEARNING_REVIEWER_MODEL`` to pin a "
+        "model chosen through evaluation.",
+    )
     title_model: str = Field(
         default=_DEFAULT_TITLE_MODEL,
         description="Model to use for generating session titles (should be "
@@ -291,7 +323,11 @@ class ChatConfig(BaseSettings):
         "judged call and the LLM (``gate_model``) runs only on an ask, to write "
         "the reason. Off without ``TYPESAFE_API_KEY``.",
     )
-    gate_jev_model: str = Field(default="jev-1.13.0", description="Jev model id.")
+    gate_jev_model: str = Field(
+        default="jev-1.13.0",
+        description="Pinned Jev version. Once TypeSafe retires it, calls run on "
+        "``jev-latest`` and log an ERROR naming it.",
+    )
     gate_jev_ask_threshold: float | None = Field(
         default=None,
         description="Unset: Jev's allow/ask choice decides. Set: the call also "
@@ -300,6 +336,14 @@ class ChatConfig(BaseSettings):
     gate_jev_timeout_s: float = Field(
         default=2.0,
         description="Timeout for one Jev call; expiry falls through to the LLM.",
+    )
+    read_screen_shadow_sample_rate: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=1.0,
+        description="Share of chats whose reads the read screen's shadow mode "
+        "(``copilot-read-screen`` = shadow) judges and records, 0 to 1. Picked "
+        "per chat, so a sampled chat is recorded whole.",
     )
     content_judge_timeout_s: float = Field(
         default=15.0,
@@ -343,7 +387,9 @@ class ChatConfig(BaseSettings):
     # Session TTL Configuration - 12 hours
     session_ttl: int = Field(default=43200, description="Session TTL in seconds")
 
+    # Documented in docs/platform/rate-limits.md: update it with any change here.
     max_agent_runs: int = Field(default=30, description="Maximum number of agent runs")
+    # Documented in docs/platform/rate-limits.md: update it with any change here.
     max_agent_schedules: int = Field(
         default=30, description="Maximum number of agent schedules"
     )
@@ -357,10 +403,6 @@ class ChatConfig(BaseSettings):
         default=120,
         description="TTL in seconds for stream lock (2 minutes). Short timeout allows "
         "reconnection after refresh/crash without long waits.",
-    )
-    stream_max_length: int = Field(
-        default=10000,
-        description="Maximum number of messages to store per stream",
     )
 
     # Redis key prefixes for stream registry
@@ -386,6 +428,16 @@ class ChatConfig(BaseSettings):
         "re-fetching it (0 to disable caching)",
     )
 
+    # PostHog LLM analytics (copilot/ai_spans.py)
+    posthog_builtin_tool_spans: bool = Field(
+        default=True,
+        description="Send a PostHog ``$ai_span`` for each call of the SDK "
+        "CLI's built-in tools (Task/Agent, WebSearch, ...), sub-agents' calls "
+        "included. Off, only platform tools get spans. The high-volume lookups "
+        "in ``ai_spans.UNTRACED_BUILTIN_TOOLS`` (Read, Grep, TodoWrite, ...) "
+        "never get one.",
+    )
+
     # Rate limiting — cost-based limits per day and per week, stored in
     # microdollars (1 USD = 1_000_000).  The counter tracks the real
     # generation cost reported by the provider (OpenRouter ``usage.cost``
@@ -400,21 +452,23 @@ class ChatConfig(BaseSettings):
     # User.subscriptionTier DB column and resolved inside
     # get_global_rate_limits().
     #
-    # These defaults act as the ceiling when LaunchDarkly is unreachable;
+    # These defaults act as the ceiling when PostHog is unreachable;
     # the live per-tier values come from the COPILOT_*_COST_LIMIT flags.
     #
     # A negative value disables that window's cap. Self-hosted distributions
     # (the single-container image and the unraid template) export -1 for both
     # because the operator pays the model provider directly and, without
-    # LaunchDarkly, every account resolves to NO_TIER → BASIC multiplier and
+    # PostHog, every account resolves to NO_TIER → BASIC multiplier and
     # would otherwise inherit these cloud ceilings. The defaults here stay
-    # positive so a LaunchDarkly outage on cloud never removes the cap.
+    # positive so a PostHog outage on cloud never removes the cap.
+    # Documented in docs/platform/rate-limits.md: update it with any change here.
     daily_cost_limit_microdollars: int = Field(
         default=2_500_000,
         description="Max cost per day in microdollars, resets at midnight UTC. "
         "0 means no spend allowed (will block); a negative value disables the "
         "daily cap (the self-hosted default).",
     )
+    # Documented in docs/platform/rate-limits.md: update it with any change here.
     weekly_cost_limit_microdollars: int = Field(
         default=5_000_000,
         description="Max cost per week in microdollars, resets Monday 00:00 UTC. "
@@ -425,11 +479,13 @@ class ChatConfig(BaseSettings):
     # Cost (in credits / cents) to reset the daily rate limit using credits.
     # When a user hits their daily limit, they can spend this amount to reset
     # the daily counter and keep working.  Set to 0 to disable the feature.
+    # Documented in docs/platform/rate-limits.md: update it with any change here.
     rate_limit_reset_cost: int = Field(
         default=500,
         ge=0,
         description="Credit cost (in cents) for resetting the daily rate limit. 0 = disabled.",
     )
+    # Documented in docs/platform/rate-limits.md: update it with any change here.
     max_daily_resets: int = Field(
         default=5,
         ge=0,
@@ -474,10 +530,21 @@ class ChatConfig(BaseSettings):
             "CHAT_AGENT_MAX_TURNS",
             "CHAT_CLAUDE_AGENT_MAX_TURNS",
         ),
-        description="Maximum number of tool-call rounds per turn — applies to "
-        "both the baseline and Claude Agent SDK paths. Prevents runaway tool "
-        "loops from burning budget. Override via CHAT_AGENT_MAX_TURNS env var "
-        "(legacy CHAT_CLAUDE_AGENT_MAX_TURNS still accepted).",
+        description="Maximum number of tool-call rounds per turn on the "
+        "baseline path, which has no spend governor. The Claude Agent SDK path, "
+        "Codex models included, uses ``sdk_step_checkin`` instead. Override via "
+        "CHAT_AGENT_MAX_TURNS env var (legacy CHAT_CLAUDE_AGENT_MAX_TURNS still "
+        "accepted).",
+    )
+    sdk_step_checkin: int = Field(
+        default=450,
+        ge=1,
+        le=10000,
+        description="Model calls an SDK turn may make before its tools are "
+        "refused for a check-in: the agent writes a progress summary and the "
+        "user can choose to keep going, which starts a fresh count. The CLI's "
+        "own max_turns sits a little above this as a backstop. Spend, not "
+        "steps, is what bounds cost: the governor lands a turn at its budget.",
     )
     claude_agent_max_budget_usd: float = Field(
         default=10.0,
@@ -590,19 +657,11 @@ class ChatConfig(BaseSettings):
         "``claude_agent_thinking_effort`` for adaptive control — the SDK "
         "ignores ``max_thinking_tokens`` for those models.",
     )
-    render_reasoning_in_ui: bool = Field(
-        default=True,
-        description="Render reasoning as live UI parts "
-        "(``StreamReasoning*`` wire events). False suppresses the live "
-        "wire events only; ``role='reasoning'`` rows are always persisted "
-        "so the reasoning bubble hydrates on reload. Tokens are billed "
-        "upstream regardless.",
-    )
     stream_replay_count: int = Field(
         default=200,
         ge=1,
         le=10000,
-        description="Max Redis stream entries replayed on SSE reconnect.",
+        description="Redis stream entries read per replay batch on SSE reconnect.",
     )
     claude_agent_thinking_effort: Literal["low", "medium", "high", "max"] | None = (
         # TODO: add xhigh when SDK support catches up
@@ -694,6 +753,11 @@ class ChatConfig(BaseSettings):
         "also requires the credentials to be valid — use the ``openrouter_active`` "
         "property for the final answer.",
     )
+    openrouter_provider_order: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        description="Ordered allowed providers for Claude-only OpenRouter SDK sessions. "
+        "Empty preserves default routing; a nonempty list forbids outside fallbacks.",
+    )
     use_claude_code_subscription: bool = Field(
         default=False,
         description="For personal/dev use: use Claude Code CLI subscription auth instead of API keys. Requires `claude login` on the host. Only works with SDK mode.",
@@ -733,6 +797,23 @@ class ChatConfig(BaseSettings):
         "Send __test_transient_error__, __test_fatal_error__, or "
         "__test_slow_response__ to trigger specific scenarios.",
     )
+    load_test_email_domain: str = Field(
+        default="",
+        description="Email domain of the accounts a load test sends chat turns "
+        "from. An account named loadtest-dummy-…@<domain> runs its turns on the "
+        "dummy engine, and loadtest-scripted-…@<domain> on the SDK engine "
+        "against load_test_model_url; every other account keeps its usual "
+        "engine and model (backend/copilot/load_test.py). Empty, the default, "
+        "routes no account and looks nothing up.",
+    )
+    load_test_model_url: str = Field(
+        default="",
+        description="Base URL, ending in /v1, of the scripted model that plays "
+        "the provider for loadtest-scripted accounts (autogpt_platform/"
+        "scripted_model). Their CLI gets it without /v1 as ANTHROPIC_BASE_URL, "
+        "with a placeholder token rather than the deployment's key. Unset, "
+        "their turns fail rather than reach a real model.",
+    )
 
     # E2B Sandbox Configuration
     use_e2b_sandbox: bool = Field(
@@ -746,7 +827,7 @@ class ChatConfig(BaseSettings):
         description="E2B API key. Falls back to E2B_API_KEY environment variable.",
     )
     e2b_sandbox_template: str = Field(
-        default="agpt-desktop-1x2-004d6e73",
+        default="agpt-desktop-1x2-a8372fd1",
         description="E2B sandbox template for copilot sessions. The default is our "
         "own image (E2B's desktop image at 1 vCPU / 2 GiB, ~$0.08/h running, "
         "no display started), built on the team automatically the first time "
@@ -765,6 +846,32 @@ class ChatConfig(BaseSettings):
     e2b_sandbox_on_timeout: Literal["kill", "pause"] = Field(
         default="pause",
         description="E2B lifecycle action on timeout: 'pause' (default, free) or 'kill'.",
+    )
+    e2b_desktop_usd_per_hour: float = Field(
+        default=0.08,
+        ge=0,
+        allow_inf_nan=False,
+        description="What a box's running time costs, charged to the user's usage "
+        "allowance when they open its desktop from the Computer tab or side panel. "
+        "The default is E2B's price for the default template; 0 charges nothing.",
+    )
+
+    # --- Local PC executor ---
+    local_pc_executor_oauth_client_id: str = Field(
+        default="autogpt-local-executor",
+        min_length=1,
+        description="Only OAuth access tokens issued to this client may bind a local executor.",
+    )
+    local_llm_policy: Literal["never", "prefer_for_fast", "always"] = Field(
+        default="never",
+        description=(
+            "When the local PC shim advertises local_llm + a non-empty "
+            "local_llm_models list AND the LD flag LOCAL_LLM_ROUTING is on "
+            "for the user, this field sets routing aggression: 'never' "
+            "disables, 'prefer_for_fast' routes fast-mode only, 'always' "
+            "routes any mode that has a tier-matched model. See "
+            "autogpt-local-executor/docs/LOCAL_LLM.md."
+        ),
     )
 
     @property
@@ -1076,6 +1183,31 @@ class ChatConfig(BaseSettings):
             )
         return v
 
+    @field_validator("openrouter_provider_order", mode="before")
+    @classmethod
+    def split_openrouter_provider_order(cls, v):
+        """Read a comma-separated provider list or a JSON array."""
+        if isinstance(v, str):
+            v = v.strip()
+            if not v:
+                return []
+            try:
+                parsed = json.loads(v)
+            except json.JSONDecodeError:
+                if v.startswith(("[", "{")):
+                    raise
+                return [name.strip().strip("\"'") for name in v.split(",")]
+            return [parsed] if isinstance(parsed, str) else parsed
+        return v
+
+    @field_validator("openrouter_provider_order")
+    @classmethod
+    def validate_openrouter_provider_order(cls, v: list[str]) -> list[str]:
+        names = [name.strip() for name in v]
+        if any(not name for name in names):
+            raise ValueError("Provider entries must not be blank")
+        return names
+
     @field_validator("claude_agent_cli_path", mode="before")
     @classmethod
     def get_claude_agent_cli_path(cls, v):
@@ -1218,33 +1350,13 @@ class ChatConfig(BaseSettings):
         if not self.transport.inherit_fast_model_for_aux:
             return self
 
-        # Vendor prefixes that exist in the OpenRouter catalog (i.e.
-        # accepted by the cloud transports and rejected by Ollama's
-        # OpenAI shim). Kept as an explicit set rather than detecting
-        # any '/' so a custom registry path ('myregistry.io/foo') used
-        # as a model name doesn't get silently rewritten.
-        _CLOUD_VENDOR_PREFIXES = (
-            "openai/",
-            "anthropic/",
-            "google/",
-            "meta-llama/",
-            "mistralai/",
-            "deepseek/",
-            "qwen/",
-            "x-ai/",
-            "cohere/",
-        )
-
-        def _is_cloud_default(value: str, default: str) -> bool:
-            return value == default or value.startswith(_CLOUD_VENDOR_PREFIXES)
-
         for field_name, default in (
             ("title_model", _DEFAULT_TITLE_MODEL),
             ("simulation_model", _DEFAULT_SIMULATION_MODEL),
             ("fast_advanced_model", _DEFAULT_FAST_ADVANCED_MODEL),
         ):
             current = getattr(self, field_name)
-            if _is_cloud_default(current, default):
+            if current == default or is_cloud_vendor_slug(current):
                 object.__setattr__(self, field_name, self.fast_standard_model)
             elif "/" in current:
                 logger.warning(

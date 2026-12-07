@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getV2GetPendingMessages } from "@/app/api/__generated__/endpoints/chat/chat";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { splitMessagesAtDrainHints } from "./components/ChatMessagesContainer/midTurnSplit";
 import { useCopilotPendingChips } from "./useCopilotPendingChips";
 
@@ -205,6 +206,26 @@ describe("useCopilotPendingChips", () => {
       m.id.startsWith("promoted-midturn-pending-chip-"),
     );
     expect(promoted?.role).toBe("user");
+  });
+
+  it("takes a chip back with the bubble a drain promoted it to while its request was out", async () => {
+    const { view, getMessages, rerender } = setupHook([assistantMessage(0)]);
+
+    let chipId = "";
+    act(() => {
+      chipId = view.result.current.queueMessage("follow up");
+    });
+    await act(async () => {
+      rerender([assistantMessage(1)]);
+    });
+    await waitFor(() => expect(storedFallbacks(getMessages())).toHaveLength(1));
+
+    act(() => {
+      view.result.current.unqueueMessage(chipId);
+    });
+
+    expect(view.result.current.queuedMessages).toEqual([]);
+    expect(getMessages()).toEqual([assistantMessage(1)]);
   });
 
   it("draws the follow-up once when the hint carries the text", async () => {
@@ -922,4 +943,116 @@ describe("useCopilotPendingChips", () => {
       );
     });
   });
+
+  describe("a peek the backend refuses", () => {
+    it("treats a missing session as an empty buffer, not an unhandled rejection", async () => {
+      mockGetPending.mockRejectedValue(
+        new ApiError("Session s1 not found.", 404, {
+          detail: "Session s1 not found.",
+        }),
+      );
+
+      const { rendered, reasons } = await unhandledRejectionsDuring(() =>
+        renderHook(() =>
+          useCopilotPendingChips({
+            sessionId: "s1",
+            status: "ready",
+            messages: [],
+            setMessages: vi.fn(),
+          }),
+        ),
+      );
+
+      expect(mockGetPending).toHaveBeenCalledWith("s1");
+      expect(rendered.result.current.queuedMessages).toEqual([]);
+      expect(reasons).toEqual([]);
+    });
+
+    it.each([
+      [
+        "the proxy cannot reach the backend",
+        new ApiError("fetch failed", 502, { detail: "fetch failed" }),
+      ],
+      ["the backend errors", new ApiError("Internal Server Error", 500, {})],
+      ["the network drops", new TypeError("Failed to fetch")],
+    ])("ends the peek quietly when %s", async (_case, transientError) => {
+      mockGetPending.mockRejectedValue(transientError);
+
+      const { rendered, reasons } = await unhandledRejectionsDuring(() =>
+        renderHook(() =>
+          useCopilotPendingChips({
+            sessionId: "s1",
+            status: "ready",
+            messages: [],
+            setMessages: vi.fn(),
+          }),
+        ),
+      );
+
+      expect(mockGetPending).toHaveBeenCalledWith("s1");
+      expect(rendered.result.current.queuedMessages).toEqual([]);
+      expect(reasons).toEqual([]);
+    });
+
+    it("keeps the chips already shown when a later peek fails", async () => {
+      mockGetPending.mockResolvedValueOnce({
+        status: 200,
+        data: { count: 1, messages: ["queued earlier"] },
+        headers: new Headers(),
+      } as Awaited<ReturnType<typeof getV2GetPendingMessages>>);
+      const view = renderHook(
+        ({ status }) =>
+          useCopilotPendingChips({
+            sessionId: "s1",
+            status,
+            messages: [],
+            setMessages: vi.fn(),
+          }),
+        { initialProps: { status: "ready" as ChatStatus } },
+      );
+      await waitFor(() =>
+        expect(view.result.current.queuedMessages).toEqual(["queued earlier"]),
+      );
+
+      mockGetPending.mockRejectedValue(new ApiError("Bad Gateway", 502, {}));
+      view.rerender({ status: "submitted" });
+      view.rerender({ status: "streaming" });
+      await act(async () => {});
+
+      expect(mockGetPending).toHaveBeenCalledTimes(2);
+      expect(view.result.current.queuedMessages).toEqual(["queued earlier"]);
+    });
+
+    it("still surfaces a peek that fails for any other reason", async () => {
+      const badRequest = new ApiError("Bad Request", 400, {});
+      mockGetPending.mockRejectedValue(badRequest);
+
+      const { reasons } = await unhandledRejectionsDuring(() =>
+        renderHook(() =>
+          useCopilotPendingChips({
+            sessionId: "s1",
+            status: "ready",
+            messages: [],
+            setMessages: vi.fn(),
+          }),
+        ),
+      );
+
+      expect(reasons).toEqual([badRequest]);
+    });
+  });
 });
+
+/** Run `render`, then let Node report every rejection nothing handled. */
+async function unhandledRejectionsDuring<T>(render: () => T) {
+  const reasons: unknown[] = [];
+  const record = (reason: unknown) => reasons.push(reason);
+  process.on("unhandledRejection", record);
+  try {
+    const rendered = render();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return { rendered, reasons };
+  } finally {
+    process.off("unhandledRejection", record);
+  }
+}

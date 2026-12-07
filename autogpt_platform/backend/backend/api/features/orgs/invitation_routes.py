@@ -6,9 +6,10 @@ from typing import Annotated
 
 from autogpt_libs.auth import get_user_id, requires_org_permission, requires_user
 from autogpt_libs.auth.models import RequestContext
-from autogpt_libs.auth.permissions import OrgAction
+from autogpt_libs.auth.permissions import OrgAction, check_org_permission
 from fastapi import APIRouter, HTTPException, Security
 from prisma.errors import UniqueViolationError
+from prisma.models import OrgInvitation
 
 from backend.data.db import prisma
 from backend.util.exceptions import NotFoundError
@@ -21,6 +22,21 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 INVITATION_TTL_DAYS = 7
+
+# A personal organization bills only its owner, so a member could join one but
+# never run anything there.
+PERSONAL_ORG_INVITE_REFUSED = (
+    "A personal organization has a single member. Create a team "
+    "organization, or convert this one, to invite people."
+)
+PERSONAL_ORG_JOIN_REFUSED = (
+    "This invitation is to a personal organization, which has a single "
+    "member. Ask the sender to invite you to a team organization."
+)
+BILLING_INVITE_LAPSED = (
+    "The sender of this invitation can no longer make you a billing manager. "
+    "Ask an owner to invite you again."
+)
 
 
 def _verify_org_path(ctx: RequestContext, org_id: str) -> None:
@@ -48,15 +64,26 @@ async def create_invitation(
     ],
 ) -> InvitationCreateResponse:
     _verify_org_path(ctx, org_id)
+    if request.is_billing_manager and not check_org_permission(
+        ctx, OrgAction.MANAGE_BILLING
+    ):
+        raise HTTPException(
+            403, detail=f"Missing org permission: {OrgAction.MANAGE_BILLING.value}"
+        )
+
+    org = await prisma.organization.find_unique(where={"id": org_id})
+    if org is not None and org.isPersonal:
+        raise HTTPException(409, detail=PERSONAL_ORG_INVITE_REFUSED)
 
     # Reject team IDs outside this org at create time. The accept path's
     # add_team_member re-validates (and silently skips failures), so
     # without this check a poisoned invitation would fail silently at
     # accept instead of loudly at create.
-    if request.team_ids:
-        teams = await prisma.team.find_many(where={"id": {"in": request.team_ids}})
-        valid_ids = {t.id for t in teams if t.orgId == org_id}
-        invalid = [t for t in request.team_ids if t not in valid_ids]
+    team_ids = list(dict.fromkeys(request.team_ids))
+    if team_ids:
+        teams = await prisma.team.find_many(where={"id": {"in": team_ids}})
+        valid_ids = {t.id for t in teams if t.orgId == org_id and t.archivedAt is None}
+        invalid = [t for t in team_ids if t not in valid_ids]
         if invalid:
             raise HTTPException(
                 400,
@@ -73,7 +100,7 @@ async def create_invitation(
             "isBillingManager": request.is_billing_manager,
             "expiresAt": expires_at,
             "invitedByUserId": ctx.user_id,
-            "teamIds": request.team_ids,
+            "teamIds": team_ids,
         }
     )
 
@@ -146,7 +173,9 @@ async def accept_invitation(
     token: str,
     user_id: Annotated[str, Security(get_user_id)],
 ) -> dict:
-    invitation = await prisma.orginvitation.find_unique(where={"token": token})
+    invitation = await prisma.orginvitation.find_unique(
+        where={"token": token}, include={"Org": True}
+    )
     if invitation is None:
         raise NotFoundError("Invitation not found")
     if invitation.acceptedAt is not None:
@@ -155,6 +184,9 @@ async def accept_invitation(
         raise HTTPException(400, detail="Invitation has been revoked")
     if invitation.expiresAt < datetime.now(timezone.utc):
         raise HTTPException(400, detail="Invitation has expired")
+
+    if invitation.Org is None or invitation.Org.deletedAt is not None:
+        raise NotFoundError("Invitation not found")
 
     # Verify the accepting user's email matches the invitation
     accepting_user = await prisma.user.find_unique(where={"id": user_id})
@@ -165,6 +197,13 @@ async def accept_invitation(
             403,
             detail="This invitation was sent to a different email address",
         )
+
+    # Left pending, not revoked: it can be accepted if the owner converts the
+    # org to a team.
+    if invitation.Org.isPersonal:
+        raise HTTPException(409, detail=PERSONAL_ORG_JOIN_REFUSED)
+    if invitation.isBillingManager and not await _inviter_may_grant_billing(invitation):
+        raise HTTPException(409, detail=BILLING_INVITE_LAPSED)
 
     # Add user to org (idempotent — handles race condition from concurrent accepts)
     try:
@@ -183,7 +222,21 @@ async def accept_invitation(
     # been deleted between invite and accept) but must not be silent — the
     # user ends up an org member without the team access the invite
     # promised, which support needs to be able to trace.
-    for ws_id in invitation.teamIds:
+    live_team_ids: set[str] = set()
+    if invitation.teamIds:
+        teams = await prisma.team.find_many(
+            where={"id": {"in": invitation.teamIds}, "archivedAt": None}
+        )
+        live_team_ids = {t.id for t in teams}
+    for ws_id in dict.fromkeys(invitation.teamIds):
+        if ws_id not in live_team_ids:
+            logger.warning(
+                "Invitation accept: team %s in org %s is archived or gone; "
+                "skipping it",
+                ws_id,
+                invitation.orgId,
+            )
+            continue
         try:
             from . import team_db as team_db
 
@@ -212,6 +265,18 @@ async def accept_invitation(
     return {"orgId": invitation.orgId, "message": "Invitation accepted"}
 
 
+async def _inviter_may_grant_billing(invitation: OrgInvitation) -> bool:
+    """Whether the invitation's sender holds MANAGE_BILLING in its org right now."""
+    inviter = await prisma.orgmember.find_first(
+        where={
+            "orgId": invitation.orgId,
+            "userId": invitation.invitedByUserId,
+            "status": "ACTIVE",
+        }
+    )
+    return inviter is not None and (inviter.isOwner or inviter.isBillingManager)
+
+
 @router.post(
     "/{token}/decline",
     summary="Decline invitation",
@@ -223,7 +288,9 @@ async def decline_invitation(
     token: str,
     user_id: Annotated[str, Security(get_user_id)],
 ) -> None:
-    invitation = await prisma.orginvitation.find_unique(where={"token": token})
+    invitation = await prisma.orginvitation.find_unique(
+        where={"token": token}, include={"Org": True}
+    )
     if invitation is None:
         raise NotFoundError("Invitation not found")
 
@@ -234,6 +301,9 @@ async def decline_invitation(
         raise HTTPException(400, detail="Invitation already revoked")
     if invitation.expiresAt < datetime.now(timezone.utc):
         raise HTTPException(400, detail="Invitation has expired")
+
+    if invitation.Org is None or invitation.Org.deletedAt is not None:
+        raise NotFoundError("Invitation not found")
 
     # Verify the declining user's email matches the invitation
     declining_user = await prisma.user.find_unique(where={"id": user_id})
@@ -266,10 +336,11 @@ async def list_pending_for_user(
 
     invitations = await prisma.orginvitation.find_many(
         where={
-            "email": user.email,
+            "email": user.email.lower(),
             "acceptedAt": None,
             "revokedAt": None,
             "expiresAt": {"gt": datetime.now(timezone.utc)},
+            "Org": {"is": {"deletedAt": None}},
         },
         order={"createdAt": "desc"},
     )

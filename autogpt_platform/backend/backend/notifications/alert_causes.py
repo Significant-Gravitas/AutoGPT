@@ -10,6 +10,7 @@ Every sentence is assembled from those slots — there is no hand-written copy
 per condition — and the CTA verb is always the fix, never "View dashboard".
 """
 
+from datetime import datetime
 from typing import Annotated, Generic, Literal, TypeVar, Union
 
 from prisma.enums import AlertCause
@@ -23,14 +24,20 @@ from backend.data.notifications import AlertAlsoItem, AlertFact, BriefingAttenti
 SEVERITY: dict[AlertCause, int] = {
     AlertCause.ZERO_BALANCE: 0,
     AlertCause.AUTH_EXPIRED: 1,
-    AlertCause.PAUSED_FAILURES: 2,
-    AlertCause.CONTINUOUS_ERROR: 3,
-    AlertCause.BLOCK_FAILED: 4,
-    AlertCause.GUARDRAIL: 5,
-    AlertCause.AWAITING_INPUT: 6,
-    AlertCause.AWAITING_REVIEW: 7,
-    AlertCause.LOW_BALANCE: 8,
+    AlertCause.SCHEDULE_SKIPPED: 2,
+    AlertCause.PAUSED_FAILURES: 3,
+    AlertCause.CONTINUOUS_ERROR: 4,
+    AlertCause.BLOCK_FAILED: 5,
+    AlertCause.GUARDRAIL: 6,
+    AlertCause.AWAITING_INPUT: 7,
+    AlertCause.AWAITING_REVIEW: 8,
+    AlertCause.LOW_BALANCE: 9,
 }
+
+# Why a schedule's runs fail the workflow's checks when they fire.
+ScheduleProblem = Literal[
+    "key_removed", "key_unusable", "inputs_invalid", "step_disabled"
+]
 
 AlertCauseT = TypeVar("AlertCauseT", bound=AlertCause)
 
@@ -46,6 +53,10 @@ class BaseCause(BaseModel, Generic[AlertCauseT]):
     @property
     def subject_line(self) -> str:
         return self.headline
+
+    @property
+    def preheader(self) -> str:
+        return self.body
 
     @property
     def headline(self) -> str:
@@ -111,7 +122,14 @@ class AuthExpiredCause(BaseCause[Literal[AlertCause.AUTH_EXPIRED]]):
 
     @property
     def subject_line(self) -> str:
-        return f"{self.agent} is stuck — {self.provider} needs a reconnect"
+        return f"{self.agent} is stuck: {self.provider} needs a reconnect"
+
+    @property
+    def preheader(self) -> str:
+        return (
+            f"{self.provider}’s connection expired at {self.expired_at_label}, so "
+            f"{self.agent} can’t run."
+        )
 
     @property
     def body(self) -> str:
@@ -121,8 +139,7 @@ class AuthExpiredCause(BaseCause[Literal[AlertCause.AUTH_EXPIRED]]):
             else f"{self.runs_skipped} scheduled runs have"
         )
         return (
-            f"{self.provider}’s connection expired at {self.expired_at_label}, so "
-            f"{self.agent} can’t run. {runs} been skipped; the next try is at "
+            f"{self.preheader} {runs} been skipped; the next try is at "
             f"{self.next_try_label}. Until then, its schedule is on hold."
         )
 
@@ -143,6 +160,150 @@ class AuthExpiredCause(BaseCause[Literal[AlertCause.AUTH_EXPIRED]]):
         return "Usually takes under a minute"
 
 
+class ScheduleSkippedCause(BaseCause[Literal[AlertCause.SCHEDULE_SKIPPED]]):
+    """A schedule whose runs fail the workflow's checks when they fire.
+
+    The schedule is kept and each run skipped, so it can run again; deleting
+    it is the owner's call. Edit Schedule picks a schedule's keys (#17543),
+    so a key problem is fixed there, except on a schedule that runs for an
+    expert, whose keys it doesn't offer. Its inputs can't be changed there,
+    so for those the fix offered is a new schedule.
+    """
+
+    cause: Literal[AlertCause.SCHEDULE_SKIPPED] = AlertCause.SCHEDULE_SKIPPED
+    agent: str
+    problem: ScheduleProblem
+    schedule: str | None = None
+    # The removed key, as the Integrations page lists it.
+    provider: str | None = None
+    key_title: str | None = None
+    # The switched-off step, as the builder names it.
+    step: str | None = None
+    # The schedule runs for an expert: Edit Schedule offers it no keys.
+    for_expert: bool = False
+
+    @property
+    def headline(self) -> str:
+        return f"{self.agent} is skipping its scheduled runs"
+
+    @property
+    def subject_line(self) -> str:
+        return f"{self.headline}: {_SKIP_REASONS[self.problem]}"
+
+    @property
+    def preheader(self) -> str:
+        schedule = (
+            f"its schedule “{self.schedule}”" if self.schedule else "its schedule"
+        )
+        if self.problem == "key_removed":
+            return f"{self._removed_key} that {schedule} ran on was removed."
+        if self.problem == "key_unusable":
+            return f"One of the keys {schedule} runs on can’t be used."
+        if self.problem == "inputs_invalid":
+            return (
+                f"The inputs {schedule} runs with no longer pass the workflow’s "
+                "checks."
+            )
+        step = f"Its step “{self.step}”" if self.step else "One of its steps"
+        return f"{step} is switched off, so {schedule} can’t start a run."
+
+    @property
+    def body(self) -> str:
+        expert_fix = _EXPERT_KEY_FIXES.get(self.problem) if self.for_expert else None
+        return f"{self.preheader} {expert_fix or _SKIP_FIXES[self.problem]}"
+
+    @property
+    def cta_label(self) -> str:
+        # Switched off by the platform more often than not, so the schedule
+        # comes back on its own: the button shows the step, it doesn't ask for
+        # it to be replaced.
+        if self.problem == "step_disabled":
+            return "See the step"
+        return "See the schedule"
+
+    @property
+    def agent_label(self) -> str:
+        return self.agent
+
+    @property
+    def tag(self) -> str | None:
+        return "runs skipped"
+
+    @property
+    def _removed_key(self) -> str:
+        if not self.provider:
+            return "A key"
+        title = f" “{self.key_title}”" if self.key_title else ""
+        return f"The {self.provider} key{title}"
+
+
+# The Library says the same in SKIPPED_RUNS_COPY and EXPERT_KEY_FIXES
+# (frontend, SkippedRunsNotice/helpers.ts): change them together.
+_SKIP_REASONS: dict[ScheduleProblem, str] = {
+    "key_removed": "the key it used was removed",
+    "key_unusable": "it can’t use one of its keys",
+    "inputs_invalid": "its inputs no longer pass the workflow’s checks",
+    "step_disabled": "one of its steps is switched off",
+}
+
+_SKIP_FIXES: dict[ScheduleProblem, str] = {
+    "key_removed": (
+        "The schedule is kept and skips each run until it has another key: "
+        "edit the schedule and choose one."
+    ),
+    "key_unusable": (
+        "The schedule is kept and skips each run until it has a key that works: "
+        "edit the schedule and choose one."
+    ),
+    "inputs_invalid": (
+        "The schedule is kept and skips each run until they pass: schedule the "
+        "workflow again with inputs that do, then delete this schedule."
+    ),
+    "step_disabled": (
+        "The schedule is kept and runs again once its switched-off steps are "
+        "back on. To run it sooner, replace them and make a new schedule, then "
+        "delete this one."
+    ),
+}
+
+# Edit Schedule offers no keys on a schedule that runs for an expert, so its
+# key problems are fixed with a new schedule.
+_EXPERT_KEY_FIXES: dict[ScheduleProblem, str] = {
+    "key_removed": (
+        "The schedule is kept and skips each run until it has another key: "
+        "schedule the workflow again with one, then delete this schedule."
+    ),
+    "key_unusable": (
+        "The schedule is kept and skips each run until it has a key that works: "
+        "schedule the workflow again with one, then delete this schedule."
+    ),
+}
+
+
+def schedule_skipped_key(schedule_id: str, generation: str) -> str:
+    """The cause key of a schedule's skipped-runs alert: one per generation of
+    the schedule's notice."""
+    return f"schedule_skipped:{schedule_id}:{generation}"
+
+
+def parse_schedule_skipped_key(key: str) -> tuple[str, str] | None:
+    """The schedule and the notice generation a skipped-runs cause key names."""
+    kind, _, rest = key.partition(":")
+    schedule_id, _, generation = rest.rpartition(":")
+    if kind != "schedule_skipped" or not schedule_id or not generation:
+        return None
+    return schedule_id, generation
+
+
+class ScheduleSkippedAlertRef(BaseModel):
+    """A skipped-runs alert, as the alert engine asks the scheduler about it."""
+
+    schedule_id: str
+    generation: str
+    # When its row was raised: a run of the schedule since then ends it.
+    raised_at: datetime
+
+
 class PausedFailuresCause(BaseCause[Literal[AlertCause.PAUSED_FAILURES]]):
     cause: Literal[AlertCause.PAUSED_FAILURES] = AlertCause.PAUSED_FAILURES
     agent: str
@@ -154,11 +315,15 @@ class PausedFailuresCause(BaseCause[Literal[AlertCause.PAUSED_FAILURES]]):
         return f"{self.agent} paused itself"
 
     @property
-    def body(self) -> str:
+    def preheader(self) -> str:
         return (
             f"The step “{self.step}” failed on {self.consecutive_failures} "
-            "consecutive runs. It stays paused until you take a look."
+            "consecutive runs."
         )
+
+    @property
+    def body(self) -> str:
+        return f"{self.preheader} It stays paused until you take a look."
 
     @property
     def cta_label(self) -> str:
@@ -185,10 +350,14 @@ class BlockFailedCause(BaseCause[Literal[AlertCause.BLOCK_FAILED]]):
         return f"{self.agent} keeps failing on one step"
 
     @property
+    def preheader(self) -> str:
+        return f"Every run gets as far as “{self.step}” and stops there."
+
+    @property
     def body(self) -> str:
         return (
-            f"Every run gets as far as “{self.step}” and stops there. The rest of "
-            f"{self.agent} is fine — this one step needs a look."
+            f"{self.preheader} The rest of {self.agent} is fine: "
+            "this one step needs a look."
         )
 
     @property
@@ -271,12 +440,13 @@ class AwaitingReviewCause(BaseCause[Literal[AlertCause.AWAITING_REVIEW]]):
         return f"{self.agent} is waiting on your review"
 
     @property
-    def body(self) -> str:
+    def preheader(self) -> str:
         output = "1 output" if self.count == 1 else f"{self.count} outputs"
-        return (
-            f"{output} waiting since {self.since_label}. Nothing sends until you "
-            "approve or dismiss."
-        )
+        return f"{output} waiting since {self.since_label}."
+
+    @property
+    def body(self) -> str:
+        return f"{self.preheader} Nothing sends until you approve or dismiss."
 
     @property
     def cta_label(self) -> str:
@@ -341,20 +511,26 @@ class LowBalanceCause(BaseCause[Literal[AlertCause.LOW_BALANCE]]):
         return f"Your credits run out in about {self.days_left} {day_word}"
 
     @property
+    def preheader(self) -> str:
+        if self.days_left is None:
+            return f"{self.balance_display} left."
+        return (
+            f"At about {self.daily_rate_display} a day, the {self.balance_display} "
+            f"you have left runs out around {self.runs_out_label}."
+        )
+
+    @property
     def body(self) -> str:
         agents = (
-            "1 scheduled agent would stop"
+            "1 scheduled workflow would stop"
             if self.scheduled_agents == 1
-            else f"{self.scheduled_agents} scheduled agents would stop"
+            else f"{self.scheduled_agents} scheduled workflows would stop"
         )
         if self.days_left is None:
             # No usable spend history: state the balance and the stake, and
             # stop short of a date we cannot stand behind.
-            return f"{self.balance_display} remaining. {agents} when it runs out."
-        return (
-            f"At {self.daily_rate_display}/day the {self.balance_display} remaining "
-            f"run out around {self.runs_out_label}. {agents}."
-        )
+            return f"{self.preheader} {agents} when it runs out."
+        return f"{self.preheader} {agents}."
 
     @property
     def cta_label(self) -> str:
@@ -379,14 +555,15 @@ class ZeroBalanceCause(BaseCause[Literal[AlertCause.ZERO_BALANCE]]):
 
     @property
     def headline(self) -> str:
-        return f"{self.agent} stopped — you are out of credits"
+        return f"{self.agent} stopped: you are out of credits"
+
+    @property
+    def preheader(self) -> str:
+        return f"{self.agent} needs {self.shortfall_display} more to finish."
 
     @property
     def body(self) -> str:
-        return (
-            f"{self.agent} needs {self.shortfall_display} more credits to finish. It "
-            "stays stopped until you top up."
-        )
+        return f"{self.preheader} It stays stopped until you top up."
 
     @property
     def cta_label(self) -> str:
@@ -410,18 +587,22 @@ class GuardrailCause(BaseCause[Literal[AlertCause.GUARDRAIL]]):
 
     @property
     def headline(self) -> str:
-        return f"{self.agent} hit its spend limit"
+        return f"{self.agent} hit its budget"
 
     @property
-    def body(self) -> str:
+    def preheader(self) -> str:
         return (
-            f"Reached its {self.limit_display}-credit limit for this "
-            f"{self.period_noun} and stopped mid-run. Resumes {self.reset_label}."
+            f"Reached its {self.limit_display} budget for this "
+            f"{self.period_noun} and stopped mid-run."
         )
 
     @property
+    def body(self) -> str:
+        return f"{self.preheader} Resumes {self.reset_label}."
+
+    @property
     def cta_label(self) -> str:
-        return "Review spend limit"
+        return "Review budget"
 
     @property
     def agent_label(self) -> str:
@@ -429,12 +610,13 @@ class GuardrailCause(BaseCause[Literal[AlertCause.GUARDRAIL]]):
 
     @property
     def tag(self) -> str | None:
-        return "spend limit hit"
+        return "budget hit"
 
 
 AlertCausePayload = Annotated[
     Union[
         AuthExpiredCause,
+        ScheduleSkippedCause,
         PausedFailuresCause,
         BlockFailedCause,
         ContinuousErrorCause,
@@ -449,6 +631,7 @@ AlertCausePayload = Annotated[
 
 _BY_CAUSE: dict[AlertCause, type[BaseCause]] = {
     AlertCause.AUTH_EXPIRED: AuthExpiredCause,
+    AlertCause.SCHEDULE_SKIPPED: ScheduleSkippedCause,
     AlertCause.PAUSED_FAILURES: PausedFailuresCause,
     AlertCause.BLOCK_FAILED: BlockFailedCause,
     AlertCause.CONTINUOUS_ERROR: ContinuousErrorCause,

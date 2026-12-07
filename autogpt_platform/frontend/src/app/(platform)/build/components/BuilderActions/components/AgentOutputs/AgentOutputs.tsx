@@ -1,8 +1,8 @@
 import { BlockUIType } from "@/app/(platform)/build/components/types";
+import { Label } from "@/components/atoms/Label/Label";
 import { useGraphStore } from "@/app/(platform)/build/stores/graphStore";
 import { useNodeStore } from "@/app/(platform)/build/stores/nodeStore";
-import { Label } from "@/components/__legacy__/ui/label";
-import { ScrollArea } from "@/components/__legacy__/ui/scroll-area";
+import { ScrollArea } from "@/components/molecules/ScrollArea/ScrollArea";
 import {
   Sheet,
   SheetContent,
@@ -10,7 +10,7 @@ import {
   SheetHeader,
   SheetTitle,
   SheetTrigger,
-} from "@/components/__legacy__/ui/sheet";
+} from "@/components/molecules/Dialog/components/SheetPrimitives";
 import { Button } from "@/components/atoms/Button/Button";
 import {
   Tooltip,
@@ -27,8 +27,12 @@ import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { BookOpen01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { Text } from "@/components/atoms/Text/Text";
+import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
+import { cn } from "@/lib/utils";
 
 export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
+  const outputsLabel = "Workflow Outputs";
   const hasOutputs = useGraphStore(useShallow((state) => state.hasOutputs));
   const nodes = useNodeStore(useShallow((state) => state.nodes));
 
@@ -67,7 +71,8 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
           metadata: {
             name: node.data.hardcodedValues?.name || "Output",
             description:
-              node.data.hardcodedValues?.description || "Output from the agent",
+              node.data.hardcodedValues?.description ||
+              "Output from the workflow",
           },
           items,
         };
@@ -94,6 +99,8 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
               <Button
                 variant="outline"
                 size="icon"
+                aria-label={outputsLabel}
+                withTooltip={false}
                 data-id="agent-outputs-button"
                 disabled={!flowID || !hasOutputs()}
               >
@@ -102,7 +109,7 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
             </SheetTrigger>
           </TooltipTrigger>
           <TooltipContent>
-            <p>Agent Outputs</p>
+            <p>{outputsLabel}</p>
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
@@ -110,32 +117,74 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
         <SheetHeader className="px-2 py-2">
           <div className="flex items-center justify-between">
             <div>
-              <SheetTitle className="text-xl">Run Outputs</SheetTitle>
-              <SheetDescription className="mt-1 text-sm text-muted-foreground">
+              <SheetTitle>
+                <Text
+                  variant="lead"
+                  weight="semibold"
+                  as="span"
+                  tone="inherit"
+                  className="block"
+                >
+                  Run Outputs
+                </Text>
+              </SheetTitle>
+              <SheetDescription className="mt-1">
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="rounded-md bg-yellow-100 px-2 py-0.5 text-xs font-medium text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-400">
-                    Beta
+                  <span className="rounded-md bg-yellow/30 px-2 py-0.5 text-yellow-foreground">
+                    <Text
+                      variant="small"
+                      weight="medium"
+                      leading="4"
+                      as="span"
+                      tone="inherit"
+                      className="block"
+                    >
+                      Beta
+                    </Text>
                   </span>
-                  <span>This feature is in beta and may contain bugs</span>
+                  <Text variant="body" leading="5" as="span" tone="inherit">
+                    This feature is in beta and may contain bugs
+                  </Text>
                 </span>
               </SheetDescription>
             </div>
             {outputs.length > 0 && <OutputActions items={actionItems} />}
           </div>
         </SheetHeader>
-        <div className="flex-grow overflow-y-auto px-2 py-2">
+        <div
+          className={cn(
+            "flex-grow overflow-y-auto px-2 py-2",
+            HIDDEN_FROM_REPLAY,
+          )}
+        >
           <ScrollArea className="h-full overflow-auto pr-4">
             <div className="space-y-6">
               {outputs && outputs.length > 0 ? (
                 outputs.map((group) => (
                   <div key={group.nodeID} className="space-y-2">
                     <div>
-                      <Label className="text-base font-semibold">
-                        {group.metadata.name || "Unnamed Output"}
+                      <Label>
+                        <Text
+                          variant="large"
+                          weight="semibold"
+                          leading="6"
+                          as="span"
+                          tone="inherit"
+                        >
+                          {group.metadata.name || "Unnamed Output"}
+                        </Text>
                       </Label>
                       {group.metadata.description && (
-                        <Label className="mt-1 block text-sm text-gray-600">
-                          {group.metadata.description}
+                        <Label className="mt-1 block">
+                          <Text
+                            variant="body"
+                            weight="medium"
+                            leading="5"
+                            as="span"
+                            tone="secondary"
+                          >
+                            {group.metadata.description}
+                          </Text>
                         </Label>
                       )}
                     </div>
@@ -151,7 +200,7 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
                   </div>
                 ))
               ) : (
-                <div className="flex h-full items-center justify-center text-gray-500">
+                <div className="flex h-full items-center justify-center text-foreground-tertiary">
                   <p>No output blocks available.</p>
                 </div>
               )}

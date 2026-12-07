@@ -19,6 +19,7 @@ export const ScheduleGraph = ({ flowID }: { flowID: string | null }) => {
     openCronSchedulerDialog,
     setOpenCronSchedulerDialog,
   } = useScheduleGraph();
+  const scheduleLabel = "Schedule Workflow";
   return (
     <>
       <TooltipProvider>
@@ -27,6 +28,8 @@ export const ScheduleGraph = ({ flowID }: { flowID: string | null }) => {
             <Button
               variant="outline"
               size="icon"
+              aria-label={scheduleLabel}
+              withTooltip={false}
               data-id="schedule-graph-button"
               onClick={handleScheduleGraph}
               disabled={!flowID}
@@ -35,7 +38,7 @@ export const ScheduleGraph = ({ flowID }: { flowID: string | null }) => {
             </Button>
           </TooltipTrigger>
           <TooltipContent>
-            <p>Schedule Graph</p>
+            <p>{scheduleLabel}</p>
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>

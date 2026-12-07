@@ -5,7 +5,10 @@ anything that solved itself — with everything that can't be sent folded into
 the Briefing rather than dropped.
 """
 
+import asyncio
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -15,6 +18,7 @@ from backend.data.alerts import ALERT_DEDUPE_WINDOW, AlertConditionDTO
 from backend.notifications.alert_causes import (
     AuthExpiredCause,
     LowBalanceCause,
+    ScheduleSkippedCause,
     ZeroBalanceCause,
 )
 from backend.notifications.alerts import (
@@ -23,6 +27,7 @@ from backend.notifications.alerts import (
     build_alert_email,
     raise_alert,
     resolve_alert,
+    still_current,
 )
 from backend.notifications.conftest import make_db_client
 
@@ -64,6 +69,183 @@ LOW = LowBalanceCause(
 )
 
 
+def _skipped(generation: str, schedule_id: str = "sched-1") -> AlertConditionDTO:
+    return AlertConditionDTO(
+        id=f"c-{schedule_id}-{generation}",
+        user_id=USER,
+        cause=AlertCause.SCHEDULE_SKIPPED,
+        cause_key=f"schedule_skipped:{schedule_id}:{generation}",
+        data=ScheduleSkippedCause(
+            cta_path=f"/library/agents/lib-1?activeTab=scheduled&activeItem={schedule_id}",
+            agent="Daily digest",
+            problem="key_removed",
+            schedule="Morning run",
+        ).model_dump(mode="json"),
+        status=AlertConditionStatus.PENDING,
+        created_at=datetime.now(tz=timezone.utc) - ALERT_DEBOUNCE,
+        sent_at=None,
+        briefed_at=None,
+    )
+
+
+def _scheduler_naming(*current: str) -> SimpleNamespace:
+    """The scheduler, answering for each alert whether its generation is
+    among *current*."""
+    return SimpleNamespace(
+        skipped_runs_alerts_current=AsyncMock(
+            side_effect=lambda user_id, alerts: [
+                a.generation in current for a in alerts
+            ]
+        )
+    )
+
+
+@contextmanager
+def _engine(client, scheduler):
+    """The engine, on this database client and this scheduler."""
+    with patch("backend.notifications.alerts._db", return_value=client), patch(
+        "backend.notifications.alerts.get_scheduler_client", return_value=scheduler
+    ):
+        yield
+
+
+@pytest.mark.asyncio
+async def test_a_send_asks_the_scheduler_once_for_its_skipped_runs_alerts():
+    """All of them in one call, each for itself, in order: only the ones the
+    scheduler calls current are kept, the rest resolved. No other cause is
+    asked about."""
+    scheduler = _scheduler_naming("now", "also-now")
+    client = make_db_client()
+    auth, current, stale, other = (
+        _condition(AlertCause.AUTH_EXPIRED, AUTH),
+        _skipped("now"),
+        _skipped("before"),
+        _skipped("also-now", schedule_id="sched-2"),
+    )
+    with _engine(client, scheduler):
+        kept = await still_current([current, auth, stale, other])
+
+    assert kept == [current, auth, other]
+    client.resolve_alert_condition.assert_awaited_once_with(USER, stale.cause_key)
+    [asked] = scheduler.skipped_runs_alerts_current.await_args_list
+    assert asked.kwargs["user_id"] == USER
+    assert [
+        (a.schedule_id, a.generation, a.raised_at) for a in asked.kwargs["alerts"]
+    ] == [
+        ("sched-1", "now", current.created_at),
+        ("sched-1", "before", stale.created_at),
+        ("sched-2", "also-now", other.created_at),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_skipped_runs_alerts_the_scheduler_cannot_answer_for_wait():
+    """Neither sent nor resolved: the next pass asks again."""
+    scheduler = SimpleNamespace(
+        skipped_runs_alerts_current=AsyncMock(
+            side_effect=ConnectionError("scheduler out")
+        )
+    )
+    client = make_db_client(
+        get_pending_alert_conditions=AsyncMock(return_value=[_skipped("now")])
+    )
+    with _engine(client, scheduler):
+        built = await build_alert_email(USER, alerts_enabled=True)
+
+    assert built is None
+    client.resolve_alert_condition.assert_not_awaited()
+    client.mark_alert_conditions_deferred.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_send_waits_on_the_scheduler_once_for_all_its_skipped_runs_alerts():
+    """One limit for the send, not one for each alert: a scheduler that
+    doesn't answer holds them all for the next pass, and keeps the rest."""
+    calls = 0
+
+    async def never_answers(user_id: str, alerts: list) -> list[bool]:
+        nonlocal calls
+        calls += 1
+        await asyncio.Event().wait()
+        return [True] * len(alerts)
+
+    scheduler = SimpleNamespace(skipped_runs_alerts_current=never_answers)
+    client = make_db_client()
+    auth = _condition(AlertCause.AUTH_EXPIRED, AUTH)
+    skipped = [_skipped(f"g{i}", schedule_id=f"s{i}") for i in range(6)]
+    with _engine(client, scheduler), patch(
+        "backend.notifications.alerts.CURRENT_CHECK_TIMEOUT_SECONDS", 0.05
+    ):
+        # Far above the engine's limit, so only an unbounded wait reaches it.
+        async with asyncio.timeout(10):
+            kept = await still_current([*skipped, auth])
+
+    assert kept == [auth]
+    assert calls == 1
+    client.resolve_alert_condition.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_out_of_date_alert_whose_resolve_fails_is_left_out_all_the_same():
+    """The send goes on with the rest; the row stays for a later pass to
+    find out of date and resolve."""
+    scheduler = _scheduler_naming("now")
+    client = make_db_client(
+        resolve_alert_condition=AsyncMock(side_effect=ConnectionError("db out"))
+    )
+    auth, current, stale = (
+        _condition(AlertCause.AUTH_EXPIRED, AUTH),
+        _skipped("now"),
+        _skipped("before"),
+    )
+    with _engine(client, scheduler):
+        kept = await still_current([stale, auth, current])
+
+    assert kept == [auth, current]
+    client.resolve_alert_condition.assert_awaited_once_with(USER, stale.cause_key)
+
+
+@pytest.mark.asyncio
+async def test_an_email_checks_its_skipped_runs_alerts_after_its_other_lookups():
+    """Right before it is built, so a schedule edited, started or deleted
+    while the daily cap was read isn't in it."""
+    order: list[str] = []
+    scheduler = SimpleNamespace(
+        skipped_runs_alerts_current=AsyncMock(
+            side_effect=lambda user_id, alerts: order.append("asked") or [True]
+        )
+    )
+    client = make_db_client(
+        get_pending_alert_conditions=AsyncMock(return_value=[_skipped("now")]),
+        count_alerts_sent_since=AsyncMock(
+            side_effect=lambda *_: order.append("counted") or 0
+        ),
+    )
+    with _engine(client, scheduler):
+        await build_alert_email(USER, alerts_enabled=True)
+
+    assert order == ["counted", "asked"]
+
+
+@pytest.mark.parametrize("held", ["switched off", "over the cap"])
+@pytest.mark.asyncio
+async def test_alerts_an_email_holds_back_are_checked_when_the_briefing_carries_them(
+    held,
+):
+    """Deferred into the Briefing as they are; the Briefing checks them."""
+    scheduler = _scheduler_naming()
+    client = make_db_client(
+        get_pending_alert_conditions=AsyncMock(return_value=[_skipped("now")]),
+        count_alerts_sent_since=AsyncMock(return_value=MAX_ALERT_EMAILS_PER_DAY),
+    )
+    with _engine(client, scheduler):
+        built = await build_alert_email(USER, alerts_enabled=held != "switched off")
+
+    assert built is None
+    client.mark_alert_conditions_deferred.assert_awaited_once()
+    scheduler.skipped_runs_alerts_current.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_pending_alerts_coalesce_into_one_email():
     pending = [
@@ -97,9 +279,10 @@ async def test_the_cta_verb_is_the_fix_not_view_dashboard():
 
     assert built is not None
     assert built.data.primary.cta_label == "Reconnect Gmail"
+    assert built.data.primary.preheader == AUTH.preheader
+    assert "2 scheduled runs have been skipped" in built.data.primary.body
     assert (
-        built.data.primary.subject
-        == "Invoice Chaser is stuck — Gmail needs a reconnect"
+        built.data.primary.subject == "Invoice Chaser is stuck: Gmail needs a reconnect"
     )
 
 
@@ -169,3 +352,18 @@ def test_the_debounce_and_dedupe_windows_match_the_design():
     assert ALERT_DEBOUNCE == timedelta(minutes=10)
     assert ALERT_DEDUPE_WINDOW == timedelta(hours=24)
     assert MAX_ALERT_EMAILS_PER_DAY == 2
+
+
+def test_alert_copy_names_workflows_and_uses_plain_punctuation():
+    assert AUTH.subject_line == "Invoice Chaser is stuck: Gmail needs a reconnect"
+    assert "4 scheduled workflows would stop" in LOW.body
+    for cause in (AUTH, LOW, ZERO):
+        assert "—" not in cause.subject_line
+        assert "—" not in cause.body
+        assert "–" not in cause.body
+
+
+def test_alert_copy_preserves_customer_workflow_names():
+    cause = AUTH.model_copy(update={"agent": "Invoices — EU"})
+    assert cause.subject_line == "Invoices — EU is stuck: Gmail needs a reconnect"
+    assert "Invoices — EU" in cause.body

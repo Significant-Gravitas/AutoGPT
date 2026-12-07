@@ -1,11 +1,14 @@
 import asyncio
 import contextlib
+import json
 import logging
 import re
+import time
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import anthropic
+import groq
 import httpx
 import openai
 import pytest
@@ -14,8 +17,16 @@ import backend.blocks.llm as llm
 from backend.blocks._base import DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 from backend.data.execution import ExecutionContext
 from backend.data.model import NodeExecutionStats
+from backend.util.exceptions import BlockExecutionError
 from backend.util.llm import saturation
+from backend.util.llm.http_attempts import HttpAttemptLog
+from backend.util.llm.prompt_refusal import PROMPT_REFUSED_MESSAGE
+from backend.util.llm.prompt_refusal_test import (
+    OPENAI_INVALID_PROMPT_BODY,
+    openai_sdk_error,
+)
 from backend.util.llm.providers import FAST_FAIL_TIMEOUT_SECONDS, ProviderResponse
+from backend.util.prompt import estimate_token_count
 from backend.util.settings import Config
 
 # TEST_CREDENTIALS_INPUT is a plain dict that satisfies AICredentials at runtime
@@ -47,6 +58,7 @@ class TestLLMStatsTracking:
                 llm_model=llm.DEFAULT_LLM_MODEL,
                 prompt=[{"role": "user", "content": "Hello"}],
                 max_tokens=100,
+                on_abandoned=None,
             )
 
             assert isinstance(response, llm.LLMResponse)
@@ -95,6 +107,7 @@ class TestLLMStatsTracking:
                 llm_model=llm.LLMModel.CLAUDE_4_5_HAIKU,
                 prompt=[{"role": "user", "content": "Hello"}],
                 max_tokens=100,
+                on_abandoned=None,
             )
 
             assert isinstance(response, llm.LLMResponse)
@@ -136,8 +149,12 @@ class TestLLMStatsTracking:
         )
 
         outputs = {}
-        # Mock secrets.token_hex to return consistent ID
-        with patch("secrets.token_hex", return_value="test123456"):
+        # Patch the deterministic output-tag helper to a fixed value
+        with patch.object(
+            llm.AIStructuredResponseGeneratorBlock,
+            "get_collision_proof_output_tag_id",
+            return_value="test123456",
+        ):
             async for output_name, output_data in block.run(
                 input_data, credentials=llm.TEST_CREDENTIALS
             ):
@@ -242,8 +259,12 @@ class TestLLMStatsTracking:
         )
 
         outputs = {}
-        # Mock secrets.token_hex to return consistent ID
-        with patch("secrets.token_hex", return_value="test123456"):
+        # Patch the deterministic output-tag helper to a fixed value
+        with patch.object(
+            llm.AIStructuredResponseGeneratorBlock,
+            "get_collision_proof_output_tag_id",
+            return_value="test123456",
+        ):
             async for output_name, output_data in block.run(
                 input_data, credentials=llm.TEST_CREDENTIALS
             ):
@@ -306,7 +327,11 @@ class TestLLMStatsTracking:
             retry=2,
         )
 
-        with patch("secrets.token_hex", return_value="test123456"):
+        with patch.object(
+            llm.AIStructuredResponseGeneratorBlock,
+            "get_collision_proof_output_tag_id",
+            return_value="test123456",
+        ):
             async for _ in block.run(input_data, credentials=llm.TEST_CREDENTIALS):
                 pass
 
@@ -347,7 +372,11 @@ class TestLLMStatsTracking:
             retry=1,
         )
 
-        with patch("secrets.token_hex", return_value="tok123456"):
+        with patch.object(
+            llm.AIStructuredResponseGeneratorBlock,
+            "get_collision_proof_output_tag_id",
+            return_value="tok123456",
+        ):
             async for _ in block.run(input_data, credentials=llm.TEST_CREDENTIALS):
                 pass
 
@@ -490,8 +519,12 @@ class TestLLMStatsTracking:
                 max_tokens=1000,  # Large enough to avoid chunking
             )
 
-            # Mock secrets.token_hex to return consistent ID
-            with patch("secrets.token_hex", return_value="test123456"):
+            # Patch the deterministic output-tag helper to a fixed value
+            with patch.object(
+                llm.AIStructuredResponseGeneratorBlock,
+                "get_collision_proof_output_tag_id",
+                return_value="test123456",
+            ):
                 outputs = {}
                 async for output_name, output_data in block.run(
                     input_data, credentials=llm.TEST_CREDENTIALS
@@ -661,8 +694,12 @@ class TestLLMStatsTracking:
 
         # Run the block
         outputs = {}
-        # Mock secrets.token_hex to return consistent ID
-        with patch("secrets.token_hex", return_value="test123456"):
+        # Patch the deterministic output-tag helper to a fixed value
+        with patch.object(
+            llm.AIStructuredResponseGeneratorBlock,
+            "get_collision_proof_output_tag_id",
+            return_value="test123456",
+        ):
             async for output_name, output_data in block.run(
                 input_data, credentials=llm.TEST_CREDENTIALS
             ):
@@ -1120,6 +1157,40 @@ class TestUserErrorStatusCodeHandling:
             call_count > 1
         ), f"Expected multiple retry attempts for 500, got {call_count}"
 
+
+class TestContextLengthRetryHandling:
+    """Context-length failures retry with reduced max_tokens, never reaching 0."""
+
+    @pytest.mark.asyncio
+    async def test_max_tokens_reduction_clamps_above_zero(self):
+        import backend.blocks.llm as llm
+
+        block = llm.AIStructuredResponseGeneratorBlock()
+        seen_max_tokens = []
+
+        async def mock_llm_call(*args, **kwargs):
+            seen_max_tokens.append(kwargs["max_tokens"])
+            raise ValueError("This model's maximum context length is 8192 tokens")
+
+        with patch.object(block, "llm_call", new=AsyncMock(side_effect=mock_llm_call)):
+            input_data = llm.AIStructuredResponseGeneratorBlock.Input(
+                prompt="Test",
+                expected_format={"key": "desc"},
+                model=llm.DEFAULT_LLM_MODEL,
+                credentials=_TEST_AI_CREDENTIALS,
+                max_tokens=2,
+                retry=5,
+            )
+
+            with pytest.raises(RuntimeError):
+                async for _ in block.run(input_data, credentials=llm.TEST_CREDENTIALS):
+                    pass
+
+        assert len(seen_max_tokens) > 1, "context-length errors should keep retrying"
+        assert all(
+            tokens >= 1 for tokens in seen_max_tokens[1:]
+        ), f"max_tokens decayed below 1: {seen_max_tokens}"
+
     @pytest.mark.asyncio
     async def test_user_error_logs_warning_not_exception(self):
         """User-caused errors should log with logger.warning, not logger.exception."""
@@ -1148,6 +1219,192 @@ class TestUserErrorStatusCodeHandling:
 
         mock_warning.assert_called_once()
         mock_exception.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_invalid_model_id_error_appends_guidance(self):
+        """Invalid model ID errors should surface a targeted remediation hint."""
+        import backend.blocks.llm as llm
+
+        block = llm.AIStructuredResponseGeneratorBlock()
+        call_count = 0
+
+        async def mock_llm_call(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            response = httpx.Response(
+                400, request=httpx.Request("POST", "https://api.openai.com/v1/chat")
+            )
+            raise openai.APIStatusError(
+                (
+                    "Error code: 400 - {'error': {'message': "
+                    "'invalid model ID: claude-haiku-4-5-20251001'}}"
+                ),
+                response=response,
+                body=None,
+            )
+
+        with patch.object(block, "llm_call", new=AsyncMock(side_effect=mock_llm_call)):
+            input_data = llm.AIStructuredResponseGeneratorBlock.Input(
+                prompt="Test",
+                expected_format={"key": "desc"},
+                model=llm.LLMModel.CLAUDE_4_5_HAIKU,
+                credentials=_TEST_AI_CREDENTIALS,
+                retry=3,
+            )
+
+            with pytest.raises(RuntimeError) as exc_info:
+                async for _ in block.run(input_data, credentials=llm.TEST_CREDENTIALS):
+                    pass
+
+        assert call_count == 1
+        assert "check anthropic's current model list" in str(exc_info.value).lower()
+        assert "update the block's model configuration" in str(exc_info.value).lower()
+
+    @pytest.mark.asyncio
+    async def test_generic_bad_request_does_not_append_model_guidance(self):
+        """Non-model 400 errors should keep their original provider message and
+        still be retried (i.e. they are not treated as non-retryable)."""
+        import backend.blocks.llm as llm
+
+        block = llm.AIStructuredResponseGeneratorBlock()
+        call_count = 0
+
+        async def mock_llm_call(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            response = httpx.Response(
+                400, request=httpx.Request("POST", "https://api.openai.com/v1/chat")
+            )
+            raise openai.APIStatusError(
+                "Error code: 400 - {'error': {'message': 'prompt rejected by moderation'}}",
+                response=response,
+                body=None,
+            )
+
+        with patch.object(block, "llm_call", new=AsyncMock(side_effect=mock_llm_call)):
+            input_data = llm.AIStructuredResponseGeneratorBlock.Input(
+                prompt="Test",
+                expected_format={"key": "desc"},
+                model=llm.LLMModel.CLAUDE_4_5_HAIKU,
+                credentials=_TEST_AI_CREDENTIALS,
+                retry=2,
+            )
+
+            with pytest.raises(RuntimeError) as exc_info:
+                async for _ in block.run(input_data, credentials=llm.TEST_CREDENTIALS):
+                    pass
+
+        # Generic 400s are retryable, so the mock must be invoked more than once.
+        assert call_count > 1
+        error_message = str(exc_info.value).lower()
+        assert "check anthropic's current model list" not in error_message
+        assert "update the block's model configuration" not in error_message
+
+    @pytest.mark.asyncio
+    async def test_anthropic_invalid_model_id_error_appends_guidance(self):
+        """Invalid model ID errors from the Anthropic SDK should also surface
+        remediation guidance and skip retries."""
+        import backend.blocks.llm as llm
+
+        block = llm.AIStructuredResponseGeneratorBlock()
+        call_count = 0
+
+        async def mock_llm_call(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+            response = httpx.Response(404, request=request)
+            raise anthropic.APIStatusError(
+                "Error code: 404 - model `claude-imaginary` does not exist",
+                response=response,
+                body=None,
+            )
+
+        with patch.object(block, "llm_call", new=AsyncMock(side_effect=mock_llm_call)):
+            input_data = llm.AIStructuredResponseGeneratorBlock.Input(
+                prompt="Test",
+                expected_format={"key": "desc"},
+                model=llm.LLMModel.CLAUDE_4_5_HAIKU,
+                credentials=_TEST_AI_CREDENTIALS,
+                retry=3,
+            )
+
+            with pytest.raises(RuntimeError) as exc_info:
+                async for _ in block.run(input_data, credentials=llm.TEST_CREDENTIALS):
+                    pass
+
+        assert call_count == 1
+        error_message = str(exc_info.value).lower()
+        assert "check anthropic's current model list" in error_message
+        assert "update the block's model configuration" in error_message
+
+
+async def test_a_refused_prompt_fails_the_block_with_a_plain_error():
+    """Not a BlockUnknownError quoting the provider: those go to Sentry."""
+    provider = AsyncMock(
+        side_effect=await openai_sdk_error(400, OPENAI_INVALID_PROMPT_BODY)
+    )
+    block = llm.AITextGeneratorBlock()
+
+    with (
+        patch.object(llm, "_llm_call", provider),
+        pytest.raises(BlockExecutionError) as caught,
+    ):
+        async for _ in block.execute(
+            {
+                "prompt": "the user's prompt",
+                "model": llm.DEFAULT_LLM_MODEL,
+                "credentials": llm.TEST_CREDENTIALS_INPUT,
+                "retry": 3,
+            },
+            execution_context=ExecutionContext(),
+            credentials=llm.TEST_CREDENTIALS,
+        ):
+            pass
+
+    assert str(caught.value) == PROMPT_REFUSED_MESSAGE
+    assert provider.await_count == 1
+
+
+async def test_an_invalid_list_response_lists_each_distinct_failure_once():
+    """The re-prompt names every key some item lacks, and each non-object type, once."""
+    expected_format = {f"key{n}": "" for n in range(50)}
+    items: list[Any] = [
+        {key: "value" for key in expected_format if key != f"key{n % 50}"}
+        for n in range(200)
+    ]
+    answer = llm.LLMResponse(
+        raw_response="",
+        prompt=[],
+        response=json.dumps(items + ["text"] * 100 + [1] * 100),
+        tool_calls=None,
+        prompt_tokens=0,
+        completion_tokens=0,
+        reasoning=None,
+    )
+    block = llm.AIStructuredResponseGeneratorBlock()
+    input_data = llm.AIStructuredResponseGeneratorBlock.Input(
+        prompt="Test prompt",
+        expected_format=expected_format,
+        model=llm.DEFAULT_LLM_MODEL,
+        credentials=_TEST_AI_CREDENTIALS,
+        list_result=True,
+        force_json_output=True,
+        retry=1,
+    )
+
+    with (
+        patch.object(block, "llm_call", AsyncMock(return_value=answer)),
+        pytest.raises(RuntimeError) as caught,
+    ):
+        async for _ in block.run(input_data, credentials=llm.TEST_CREDENTIALS):
+            pass
+
+    feedback = str(caught.value)
+    assert feedback.count("Missing keys: ") == 1
+    assert all(f"'{key}'" in feedback for key in expected_format)
+    assert feedback.count("Expected an object") == 2
+    assert "<class 'str'>" in feedback and "<class 'int'>" in feedback
 
 
 class TestLLMModelMissing:
@@ -1267,7 +1524,7 @@ class TestAnthropicCacheControl:
     @pytest.mark.asyncio
     async def test_system_prompt_sent_as_block_with_cache_control(self):
         """The system prompt is wrapped in a structured block with cache_control ephemeral."""
-        mock_resp = MagicMock()
+        mock_resp = MagicMock(stop_reason="end_turn")
         mock_resp.content = [MagicMock(type="text", text="hello")]
         mock_resp.usage = MagicMock(input_tokens=5, output_tokens=3)
 
@@ -1291,6 +1548,7 @@ class TestAnthropicCacheControl:
                     {"role": "user", "content": "Hello"},
                 ],
                 max_tokens=100,
+                on_abandoned=None,
             )
 
         system_arg = captured_kwargs.get("system")
@@ -1304,7 +1562,7 @@ class TestAnthropicCacheControl:
     @pytest.mark.asyncio
     async def test_last_tool_gets_cache_control(self):
         """cache_control is placed on the last tool in the Anthropic tools list."""
-        mock_resp = MagicMock()
+        mock_resp = MagicMock(stop_reason="end_turn")
         mock_resp.content = [MagicMock(type="text", text="ok")]
         mock_resp.usage = MagicMock(input_tokens=10, output_tokens=5)
 
@@ -1347,6 +1605,7 @@ class TestAnthropicCacheControl:
                 ],
                 max_tokens=100,
                 tools=tools,
+                on_abandoned=None,
             )
 
         an_tools = captured_kwargs.get("tools")
@@ -1360,7 +1619,7 @@ class TestAnthropicCacheControl:
     @pytest.mark.asyncio
     async def test_no_tools_no_cache_control_on_tools(self):
         """When there are no tools, the Anthropic call receives anthropic.NOT_GIVEN for tools."""
-        mock_resp = MagicMock()
+        mock_resp = MagicMock(stop_reason="end_turn")
         mock_resp.content = [MagicMock(type="text", text="ok")]
         mock_resp.usage = MagicMock(input_tokens=5, output_tokens=2)
 
@@ -1385,6 +1644,7 @@ class TestAnthropicCacheControl:
                 ],
                 max_tokens=100,
                 tools=None,
+                on_abandoned=None,
             )
 
         import anthropic
@@ -1401,7 +1661,7 @@ class TestAnthropicCacheControl:
         Anthropic rejects empty text blocks; the guard in llm_call must ensure
         the system argument is omitted entirely when no system messages are present.
         """
-        mock_resp = MagicMock()
+        mock_resp = MagicMock(stop_reason="end_turn")
         mock_resp.content = [MagicMock(type="text", text="ok")]
         mock_resp.usage = MagicMock(input_tokens=3, output_tokens=2)
 
@@ -1422,6 +1682,7 @@ class TestAnthropicCacheControl:
                 llm_model=llm.LLMModel.CLAUDE_4_6_SONNET,
                 prompt=[{"role": "user", "content": "Hi"}],
                 max_tokens=50,
+                on_abandoned=None,
             )
 
         assert (
@@ -1436,7 +1697,7 @@ class TestAnthropicCacheControl:
         only whitespace should NOT reach the Anthropic API (it would be rejected
         as an empty text block).
         """
-        mock_resp = MagicMock()
+        mock_resp = MagicMock(stop_reason="end_turn")
         mock_resp.content = [MagicMock(type="text", text="ok")]
         mock_resp.usage = MagicMock(input_tokens=3, output_tokens=2)
 
@@ -1460,11 +1721,61 @@ class TestAnthropicCacheControl:
                     {"role": "user", "content": "Hi"},
                 ],
                 max_tokens=50,
+                on_abandoned=None,
             )
 
         assert (
             "system" not in captured_kwargs
         ), "whitespace-only sysprompt must be omitted to avoid Anthropic 400"
+
+
+class TestStableStructuredOutputTag:
+    """The json_output tag must be deterministic for a given expected_format so
+    Anthropic ephemeral prompt-cache prefixes stay byte-stable across calls."""
+
+    def test_same_expected_format_yields_identical_tag_and_system_prefix(self):
+        import json as _json
+
+        block_a = llm.AIStructuredResponseGeneratorBlock()
+        block_b = llm.AIStructuredResponseGeneratorBlock()
+        expected_format = {"key1": "desc1", "key2": "desc2"}
+
+        tag_a = block_a.get_collision_proof_output_tag_id(expected_format)
+        tag_b = block_b.get_collision_proof_output_tag_id(expected_format)
+        assert tag_a == tag_b
+        assert len(tag_a) == 16
+
+        output_tag_start = f'<json_output id="{tag_a}">'
+        sys_a = block_a.response_format_instructions(
+            expected_format,
+            list_mode=False,
+            pure_json_mode=False,
+            output_tag_start=output_tag_start,
+        )
+        sys_b = block_b.response_format_instructions(
+            expected_format,
+            list_mode=False,
+            pure_json_mode=False,
+            output_tag_start=f'<json_output id="{tag_b}">',
+        )
+        assert sys_a == sys_b
+        assert output_tag_start in sys_a
+
+        # Parser still matches the deterministic tag used in the instruction.
+        payload = {"key1": "v1", "key2": "v2"}
+        response_text = f"{output_tag_start}{_json.dumps(payload)}</json_output>"
+        parsed = block_a.get_json_from_response(
+            response_text,
+            pure_json_mode=False,
+            output_tag_start=output_tag_start,
+        )
+        assert parsed == payload
+
+    def test_different_expected_format_yields_different_tag(self):
+        block = llm.AIStructuredResponseGeneratorBlock()
+        tag_a = block.get_collision_proof_output_tag_id({"a": "1"})
+        tag_b = block.get_collision_proof_output_tag_id({"a": "2"})
+        assert tag_a != tag_b
 
 
 class TestLLMRequestTimeout:
@@ -1507,6 +1818,7 @@ class TestLLMRequestTimeout:
                     llm_model=llm.DEFAULT_LLM_MODEL,
                     prompt=[{"role": "user", "content": "Hello"}],
                     max_tokens=100,
+                    on_abandoned=None,
                 )
 
             msg = str(exc_info.value)
@@ -1539,6 +1851,7 @@ class TestLLMRequestTimeout:
                 llm_model=llm.DEFAULT_LLM_MODEL,
                 prompt=[{"role": "user", "content": "Hello"}],
                 max_tokens=100,
+                on_abandoned=None,
             )
 
         # The generation budget lands on the read phase; connect stays short so
@@ -1563,6 +1876,10 @@ class TestLLMRequestTimeout:
                     request=httpx.Request("POST", "http://x")
                 ),
                 id="anthropic-sdk",
+            ),
+            pytest.param(
+                lambda: groq.APITimeoutError(request=httpx.Request("POST", "http://x")),
+                id="groq-sdk",
             ),
         ],
     )
@@ -1659,10 +1976,12 @@ class TestLLMRequestTimeout:
     ):
         """The 0.9 threshold is the new business logic, so pin it either side.
         Both degenerate budgets (0 / 3600) leave it free to be any value."""
-        monkeypatch.setattr(llm, "LLM_REQUEST_TIMEOUT_SECONDS", budget)
         with self._captured_logs() as records:
             llm._log_timeout_outcome(
-                elapsed=elapsed,
+                started=0.0,
+                cut_off=elapsed,
+                attempts=HttpAttemptLog(clock=llm._now),
+                timeout_seconds=budget,
                 llm_model=llm.DEFAULT_LLM_MODEL,
                 execution_context=None,
                 error=TimeoutError("x"),
@@ -1672,10 +1991,12 @@ class TestLLMRequestTimeout:
     def test_a_bare_timeout_still_names_its_cause(self, monkeypatch):
         """``str(asyncio.TimeoutError())`` is "", and ``error`` is the only field
         in the alert that says what went wrong."""
-        monkeypatch.setattr(llm, "LLM_REQUEST_TIMEOUT_SECONDS", 100)
         with self._captured_logs() as records:
             llm._log_timeout_outcome(
-                elapsed=99.0,
+                started=0.0,
+                cut_off=99.0,
+                attempts=HttpAttemptLog(clock=llm._now),
+                timeout_seconds=100,
                 llm_model=llm.DEFAULT_LLM_MODEL,
                 execution_context=None,
                 error=asyncio.TimeoutError(),
@@ -1762,16 +2083,29 @@ class TestLLMRequestTimeout:
         assert alerts[0].json_fields["user_id"] == "u-2"
         assert alerts[0].json_fields["node_exec_id"] == "ne-2"
 
+    @pytest.mark.parametrize(
+        "sdk_timeout",
+        [
+            pytest.param(openai.APITimeoutError, id="openai-sdk"),
+            pytest.param(anthropic.APITimeoutError, id="anthropic-sdk"),
+            # Unrelated to openai's class; a shortened per-attempt slice lets it
+            # surface before the outer wait_for, so the seam must name it too.
+            pytest.param(groq.APITimeoutError, id="groq-sdk"),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_fast_failure_warns_instead_of_alerting(self, monkeypatch):
+    async def test_fast_failure_warns_instead_of_alerting(
+        self, monkeypatch, sdk_timeout
+    ):
         """A connect-phase failure burns no provider spend; paging on it during an
         outage would bury the cutoffs that cost money. Asserts the warning is
-        actually emitted — absence alone would pass against a no-op helper."""
+        actually emitted — absence alone would pass against a no-op helper, and
+        the warning proves each SDK's timeout was classified at the seam."""
         monkeypatch.setattr(llm, "LLM_REQUEST_TIMEOUT_SECONDS", 3600)
 
         with self._captured_logs() as records:
             await self._run_block_expecting_failure(
-                openai.APITimeoutError(request=httpx.Request("POST", "http://x"))
+                sdk_timeout(request=httpx.Request("POST", "http://x"))
             )
 
         assert not self._alerts(records)
@@ -1963,6 +2297,7 @@ class TestClaude5ModelThreading:
                 prompt=[{"role": "user", "content": "hi"}],
                 max_tokens=100,
                 compress_prompt_to_fit=True,
+                on_abandoned=None,
             )
 
         expected_model = llm.DEFAULT_LLM_MODEL.value
@@ -2051,6 +2386,402 @@ class TestOllamaCredentials:
         call_provider.assert_not_awaited()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("estimate", [263_841, 300_000])
+    async def test_a_prompt_over_the_input_limit_is_never_sent(self, estimate):
+        """OpenAI bills a GPT-5.6 Terra prompt over 272K input tokens above
+        the model's credits, so with compression off a prompt past 272K less
+        the 3% margin (263,840) must not reach OpenAI."""
+        from backend.util.llm.request_too_large import RequestTooLargeError
+
+        model = llm.LLMModel("gpt-5.6-terra")
+        assert model.context_window == 1_050_000
+        assert model.max_input_tokens == 272_000
+        with (
+            patch("backend.blocks.llm.estimate_token_count", return_value=estimate),
+            patch(
+                "backend.util.llm.providers.call_provider", new_callable=AsyncMock
+            ) as call_provider,
+            pytest.raises(RequestTooLargeError) as raised,
+        ):
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=model,
+                prompt=[{"role": "user", "content": "Hello"}],
+                max_tokens=100,
+                compress_prompt_to_fit=False,
+            )
+
+        call_provider.assert_not_awaited()
+        assert str(raised.value) == (
+            "This prompt is longer than GPT-5.6 Terra takes in one call. It was "
+            f"about {estimate:,} tokens; the limit is 263,840. Shorten the "
+            'input, turn on the block\'s "Compress Prompt To Fit" or "Context '
+            'window auto-compaction" setting, or choose a model with a higher '
+            "limit."
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_prompt_still_over_the_input_limit_after_compression_is_never_sent(
+        self,
+    ):
+        """With compression already on, the error must not tell the user to
+        turn it on."""
+        from backend.util.llm.request_too_large import PromptOverWindowError
+
+        compressed = MagicMock()
+        compressed.error = "could not reach target"
+        compressed.messages = [{"role": "user", "content": "Hello"}]
+        with (
+            patch(
+                "backend.blocks.llm.compress_context",
+                new=AsyncMock(return_value=compressed),
+            ) as compress,
+            patch("backend.blocks.llm.estimate_token_count", return_value=300_000),
+            patch(
+                "backend.util.llm.providers.call_provider", new_callable=AsyncMock
+            ) as call_provider,
+            pytest.raises(PromptOverWindowError) as raised,
+        ):
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=llm.LLMModel("gpt-5.6-terra"),
+                prompt=[{"role": "user", "content": "Hello"}],
+                max_tokens=100,
+                compress_prompt_to_fit=True,
+            )
+
+        call_provider.assert_not_awaited()
+        assert compress.call_args.kwargs["target_tokens"] == 263_840
+        assert str(raised.value) == (
+            "This prompt is longer than GPT-5.6 Terra takes in one call, even "
+            "after it was shortened to fit. It was still about 300,000 tokens; "
+            "the limit is 263,840. Shorten the input, or choose a model with a "
+            "higher limit."
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_prompt_at_the_input_limit_is_sent_with_the_full_reply_budget(
+        self,
+    ):
+        """The input limit sits far below the 1.05M window, so the reply
+        budget is still sized from the window: the model's full 128K."""
+        provider_response = ProviderResponse(
+            content="ok", prompt_tokens=263_840, completion_tokens=1
+        )
+        with (
+            patch("backend.blocks.llm.estimate_token_count", return_value=263_840),
+            patch(
+                "backend.util.llm.providers.call_provider",
+                new=AsyncMock(return_value=provider_response),
+            ) as call_provider,
+        ):
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=llm.LLMModel("gpt-5.6-terra"),
+                prompt=[{"role": "user", "content": "Hello"}],
+                max_tokens=None,
+                compress_prompt_to_fit=False,
+            )
+
+        call_provider.assert_awaited_once()
+        assert call_provider.call_args.kwargs["max_tokens"] == 128_000
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("free, sent", [(15, False), (16, True)])
+    async def test_a_prompt_must_leave_room_for_a_reply(self, free, sent):
+        """A model without an input price step takes prompts up to its
+        window, less the 16 reply tokens OpenAI's Responses API needs at
+        least; a fuller prompt fails here instead of at the provider."""
+        from backend.util.llm.request_too_large import PromptOverWindowError
+
+        model = llm.LLMModel("gpt-4.1-2025-04-14")
+        assert model.max_input_tokens is None
+        provider_response = ProviderResponse(
+            content="ok", prompt_tokens=1, completion_tokens=1
+        )
+        with (
+            patch(
+                "backend.blocks.llm.estimate_token_count",
+                return_value=model.context_window - free,
+            ),
+            patch(
+                "backend.util.llm.providers.call_provider",
+                new=AsyncMock(return_value=provider_response),
+            ) as call_provider,
+            (
+                pytest.raises(PromptOverWindowError)
+                if not sent
+                else contextlib.nullcontext()
+            ),
+        ):
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=model,
+                prompt=[{"role": "user", "content": "Hello"}],
+                max_tokens=None,
+                compress_prompt_to_fit=False,
+            )
+
+        if sent:
+            assert call_provider.call_args.kwargs["max_tokens"] == 16
+        else:
+            call_provider.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_tool_schemas_count_toward_the_input_limit(self):
+        """An orchestrator call sends its tool schemas as input too, so
+        messages just under the limit plus the tools must not reach OpenAI."""
+        from backend.util.llm.request_too_large import PromptOverWindowError
+
+        tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "search_the_web",
+                    "description": "Search the web and return the top results.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                        "required": ["query"],
+                    },
+                },
+            }
+        ]
+        sent: list[int] = []
+        with (
+            patch("backend.blocks.llm.estimate_token_count", return_value=263_830),
+            patch(
+                "backend.util.llm.providers.call_provider", new_callable=AsyncMock
+            ) as call_provider,
+            pytest.raises(PromptOverWindowError),
+        ):
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=llm.LLMModel("gpt-5.6-terra"),
+                prompt=[{"role": "user", "content": "Hello"}],
+                max_tokens=100,
+                tools=tools,
+                compress_prompt_to_fit=False,
+                on_request_sent=sent.append,
+            )
+
+        call_provider.assert_not_awaited()
+        assert sent == []
+
+    @pytest.mark.asyncio
+    async def test_compression_leaves_room_for_the_tool_schemas(self):
+        """With compression on, as in the Orchestrator, a prompt past the
+        input limit is shortened enough that it and the tool schemas fit
+        together, and the call goes through."""
+        from backend.util.prompt import estimate_token_count_str
+
+        model = llm.LLMModel("gpt-5.6-terra")
+        tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": f"tool_{n}",
+                    "description": "word " * 500,
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+            for n in range(4)
+        ]
+        tool_tokens = estimate_token_count_str(tools, model=model.value)
+        assert tool_tokens > 1_000
+        provider_response = ProviderResponse(
+            content="ok", prompt_tokens=1, completion_tokens=1
+        )
+        with patch(
+            "backend.util.llm.providers.call_provider",
+            new=AsyncMock(return_value=provider_response),
+        ) as call_provider:
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=model,
+                prompt=[{"role": "user", "content": _prompt_of_about(300_000)}],
+                max_tokens=100,
+                tools=tools,
+                compress_prompt_to_fit=True,
+            )
+
+        call_provider.assert_awaited_once()
+        sent = call_provider.call_args.kwargs["messages"]
+        sent_tokens = estimate_token_count(sent, model=model.value) + tool_tokens
+        assert 263_000 <= sent_tokens <= 263_840
+
+    @pytest.mark.asyncio
+    async def test_models_without_a_price_step_compress_to_half_their_window(self):
+        """Only models with an input price step compress below half their
+        window; the others keep the target they had."""
+        compressed = MagicMock()
+        compressed.error = None
+        compressed.messages = [{"role": "user", "content": "Hello"}]
+        provider_response = ProviderResponse(
+            content="ok", prompt_tokens=1, completion_tokens=1
+        )
+        model = llm.LLMModel("gpt-4.1-2025-04-14")
+        with (
+            patch(
+                "backend.blocks.llm.compress_context",
+                new=AsyncMock(return_value=compressed),
+            ) as compress,
+            patch(
+                "backend.util.llm.providers.call_provider",
+                new=AsyncMock(return_value=provider_response),
+            ),
+        ):
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=model,
+                prompt=[{"role": "user", "content": "Hello"}],
+                max_tokens=100,
+            )
+
+        assert compress.call_args.kwargs["target_tokens"] == model.context_window // 2
+
+    @pytest.mark.asyncio
+    async def test_tool_schemas_alone_over_the_input_limit_name_the_tools(self):
+        """Compression can't shorten tool schemas, so when they alone fill
+        the limit the call stops before compressing, naming the largest."""
+        from backend.util.llm.request_too_large import ToolSchemasOverWindowError
+
+        def tool(name: str, words: int) -> dict:
+            return {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": "word " * words,
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+
+        tools = [tool("small_tool", 10), tool("huge_tool", 270_000)]
+        with (
+            patch(
+                "backend.blocks.llm.compress_context", new_callable=AsyncMock
+            ) as compress,
+            patch(
+                "backend.util.llm.providers.call_provider", new_callable=AsyncMock
+            ) as call_provider,
+            pytest.raises(ToolSchemasOverWindowError) as raised,
+        ):
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=llm.LLMModel("gpt-5.6-terra"),
+                prompt=[{"role": "user", "content": "Hello"}],
+                max_tokens=100,
+                tools=tools,
+            )
+
+        compress.assert_not_awaited()
+        call_provider.assert_not_awaited()
+        message = str(raised.value)
+        assert message.startswith(
+            "The tools connected to this block are longer than GPT-5.6 Terra "
+            "takes in one call, before any prompt. They come to about "
+        )
+        assert message.endswith(
+            "tokens; the limit is 263,840. The largest are huge_tool, "
+            "small_tool. Connect fewer tools, or choose a model with a higher "
+            "limit."
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("compress", [False, True])
+    async def test_replayed_reasoning_items_count_toward_the_input_limit(
+        self, compress
+    ):
+        """An orchestrator loop on GPT-5.x sends every reasoning item back,
+        and OpenAI bills the reasoning in each encrypted blob as input. A
+        loop whose blobs carry about 265K tokens must not reach OpenAI,
+        even though its text alone is a few hundred tokens. Compaction
+        can't shrink reasoning items, so it doesn't save the call."""
+        from backend.util.llm.request_too_large import PromptOverWindowError
+
+        sent: list[int] = []
+        with (
+            patch(
+                "backend.util.llm.providers.call_provider", new_callable=AsyncMock
+            ) as call_provider,
+            pytest.raises(PromptOverWindowError),
+        ):
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=llm.LLMModel("gpt-5.6-terra"),
+                prompt=_reasoning_loop(turns=10, blob_chars=106_000),
+                max_tokens=100,
+                compress_prompt_to_fit=compress,
+                on_request_sent=sent.append,
+            )
+
+        call_provider.assert_not_awaited()
+        assert sent == []
+
+    @pytest.mark.asyncio
+    async def test_compaction_keeps_reasoning_items_and_fits_the_loop(self):
+        """With compaction on (the orchestrator's default), a loop whose tool
+        outputs push it past the input limit is cut down by truncating those
+        outputs. Every reasoning item is still sent, since OpenAI refuses a
+        function_call without the reasoning item that produced it."""
+        provider_response = ProviderResponse(
+            content="ok", prompt_tokens=100_000, completion_tokens=1
+        )
+        prompt = _reasoning_loop(turns=10, blob_chars=40_000, output_words=30_000)
+        with patch(
+            "backend.util.llm.providers.call_provider",
+            new=AsyncMock(return_value=provider_response),
+        ) as call_provider:
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=llm.LLMModel("gpt-5.6-terra"),
+                prompt=prompt,
+                max_tokens=100,
+                compress_prompt_to_fit=True,
+            )
+
+        call_provider.assert_awaited_once()
+        sent_prompt = call_provider.call_args.kwargs["messages"]
+        assert [m for m in sent_prompt if m.get("type") == "reasoning"] == [
+            m for m in prompt if m.get("type") == "reasoning"
+        ]
+        total = estimate_token_count(sent_prompt, model="gpt-5.6-terra")
+        assert 150_000 < total <= 263_840
+
+    @pytest.mark.asyncio
+    async def test_compaction_fits_a_loop_whose_reasoning_fills_half_the_limit(
+        self,
+    ):
+        """Reasoning items fall outside compaction's target, so a loop with
+        about 140K tokens of reasoning and 128K of tool output is under that
+        target but over the 263,840 limit. Compaction must keep truncating
+        tool outputs until the whole prompt fits, not leave it for the guard
+        to stop."""
+        provider_response = ProviderResponse(
+            content="ok", prompt_tokens=200_000, completion_tokens=1
+        )
+        prompt = _reasoning_loop(turns=10, blob_chars=56_000, output_words=12_800)
+        assert estimate_token_count(prompt, model="gpt-5.6-terra") > 263_840
+        with patch(
+            "backend.util.llm.providers.call_provider",
+            new=AsyncMock(return_value=provider_response),
+        ) as call_provider:
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=llm.LLMModel("gpt-5.6-terra"),
+                prompt=prompt,
+                max_tokens=100,
+                compress_prompt_to_fit=True,
+            )
+
+        call_provider.assert_awaited_once()
+        sent_prompt = call_provider.call_args.kwargs["messages"]
+        assert [m for m in sent_prompt if m.get("type") == "reasoning"] == [
+            m for m in prompt if m.get("type") == "reasoning"
+        ]
+        assert estimate_token_count(sent_prompt, model="gpt-5.6-terra") <= 263_840
+
+    @pytest.mark.asyncio
     async def test_text_block_runs_ollama_without_credentials_kwarg(self):
         block = llm.AITextGeneratorBlock()
         input_data = block.Input(
@@ -2082,6 +2813,98 @@ class TestOllamaCredentials:
         assert structured_input.model == llm.LLMModel.OLLAMA_LLAMA3_3
 
 
+def _reasoning_loop(
+    *, turns: int, blob_chars: int, output_words: int = 5
+) -> list[dict]:
+    """An orchestrator prompt on the Responses API: each turn replays a
+    reasoning item with its encrypted blob, a function_call and its output."""
+    prompt: list[dict] = [
+        {"role": "system", "content": "You are a research assistant."},
+        {"role": "user", "content": "Find recent papers on solar storage."},
+    ]
+    for turn in range(turns):
+        prompt += [
+            {
+                "type": "reasoning",
+                "id": f"rs_{turn}",
+                "summary": [],
+                "encrypted_content": "gAAAAAB" + "x" * blob_chars,
+            },
+            {
+                "type": "function_call",
+                "id": f"fc_{turn}",
+                "call_id": f"call_{turn}",
+                "name": "search_the_web",
+                "arguments": '{"query": "solar storage"}',
+            },
+            {
+                "type": "function_call_output",
+                "call_id": f"call_{turn}",
+                "output": "result " * output_words,
+            },
+        ]
+    return prompt
+
+
+def _prompt_of_about(tokens: int) -> str:
+    # " word" is one token in OpenAI's tokenizers.
+    return "word" + " word" * (tokens - 1)
+
+
+class TestDefaultModelLongPrompts:
+    """The text block on the default model, end to end down to the provider
+    call, with compression on as the block's default."""
+
+    @staticmethod
+    async def _run(prompt: str) -> AsyncMock:
+        block = llm.AITextGeneratorBlock()
+        input_data = llm.AITextGeneratorBlock.Input(
+            prompt=prompt,
+            model=llm.DEFAULT_LLM_MODEL,
+            credentials=llm.TEST_CREDENTIALS_INPUT,  # type: ignore
+        )
+        provider_response = ProviderResponse(
+            content="ok", prompt_tokens=1, completion_tokens=1
+        )
+        call_provider = AsyncMock(return_value=provider_response)
+        with patch("backend.util.llm.providers.call_provider", new=call_provider):
+            outputs = [
+                item
+                async for item in block.run(
+                    input_data, credentials=llm.TEST_CREDENTIALS
+                )
+            ]
+        assert ("response", "ok") in outputs
+        return call_provider
+
+    @pytest.mark.asyncio
+    async def test_a_200k_prompt_is_sent_whole(self):
+        """Compression must not cut a prompt that bills at the normal rate
+        (dev compressed the default model to half its 1.05M window)."""
+        assert llm.DEFAULT_LLM_MODEL.max_input_tokens == 272_000
+        prompt = _prompt_of_about(200_000)
+
+        call_provider = await self._run(prompt)
+
+        call_provider.assert_awaited_once()
+        sent = call_provider.call_args.kwargs["messages"]
+        assert any(m.get("content") == prompt for m in sent)
+        assert call_provider.call_args.kwargs["max_tokens"] == 128_000
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("length", [300_000, 500_000])
+    async def test_a_longer_prompt_is_shortened_to_the_input_limit(self, length):
+        """A prompt past OpenAI's 272K price step is shortened to the input
+        limit before it is sent: never sent whole, and not cut far below
+        what fits (dev sent prompts up to 525K whole)."""
+        model = llm.DEFAULT_LLM_MODEL
+        call_provider = await self._run(_prompt_of_about(length))
+
+        call_provider.assert_awaited_once()
+        sent = call_provider.call_args.kwargs["messages"]
+        assert 263_000 <= estimate_token_count(sent, model=model.value) <= 263_840
+
+
 @pytest.mark.parametrize(
     "block_name",
     ["StagehandObserveBlock", "StagehandActBlock", "StagehandExtractBlock"],
@@ -2097,3 +2920,65 @@ def test_stagehand_keeps_remote_model_credentials_required(block_name):
         ]
         == []
     )
+
+
+@pytest.mark.parametrize(
+    "values, expected",
+    [
+        ({"name ": "Ada"}, {"name": "Ada"}),
+        ({" name\t": "Ada", "topic": "maths"}, {"name": "Ada", "topic": "maths"}),
+        ({"name ": "padded", "name": "clean"}, {"name": "clean"}),
+        ({"name": "clean", " name": "padded"}, {"name": "clean"}),
+        ({" name": "first", "name ": "second"}, {"name": "first"}),
+        ({"\ufeffname\u00a0": "Ada"}, {"name": "Ada"}),
+        ({"\ufeff name \ufeff": "Ada"}, {"name": "Ada"}),
+        ({" first  name ": "Ada"}, {"first  name": "Ada"}),
+        ({"   ": "blank", "name": "Ada"}, {"name": "Ada"}),
+        ({}, {}),
+    ],
+)
+def test_strip_prompt_value_keys(values, expected):
+    assert llm.strip_prompt_value_keys(values) == expected
+
+
+def test_a_prompt_value_key_with_a_long_inner_run_of_spaces_strips_cheaply():
+    gap = " " * 70_000
+    started = time.thread_time()
+    stripped = llm.strip_prompt_value_keys({f"a{gap}b": "Ada"})
+    assert time.thread_time() - started < 1.0
+    assert stripped == {f"a{gap}b": "Ada"}
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_value_key_with_whitespace_fills_its_variable():
+    block = llm.AIStructuredResponseGeneratorBlock()
+    sent: dict[str, Any] = {}
+
+    async def fake_llm_call(*, prompt, **_):
+        sent["prompt"] = prompt
+        return llm.LLMResponse(
+            raw_response="",
+            prompt=[],
+            response="Hello",
+            tool_calls=None,
+            prompt_tokens=1,
+            completion_tokens=1,
+            reasoning=None,
+        )
+
+    input_data = llm.AIStructuredResponseGeneratorBlock.Input(
+        prompt="Greet {{name}}",
+        sys_prompt="You talk to {{name}}.",
+        prompt_values={"name ": "Ada"},
+        expected_format={},
+        model=llm.DEFAULT_LLM_MODEL,
+        credentials=_TEST_AI_CREDENTIALS,
+    )
+
+    with patch.object(block, "llm_call", new=AsyncMock(side_effect=fake_llm_call)):
+        async for _ in block.run(input_data, credentials=llm.TEST_CREDENTIALS):
+            pass
+
+    contents = [message["content"] for message in sent["prompt"]]
+    assert any("You talk to Ada." in content for content in contents)
+    assert any("Greet Ada" in content for content in contents)

@@ -1,15 +1,23 @@
 import {
   ApiError,
+  AuthTokenUnavailableError,
   createRequestHeaders,
   getServerAuthToken,
 } from "@/lib/autogpt-server-api/helpers";
 import * as Sentry from "@sentry/nextjs";
 
+import { handleRefusedAccount } from "@/lib/auth/account-banned";
+import { parseExactJSON } from "@/lib/exact-json";
 import { getSystemHeaders } from "@/lib/impersonation";
 import { getDatafastAttribution } from "@/services/analytics/datafast-attribution";
+import { getPostHogSessionHeader } from "@/services/analytics/posthog-request-context";
 import { environment } from "@/services/environment";
 import { transformDates } from "./date-transformer";
-import { logClientRequestFailure } from "./request-failure-log";
+import {
+  fetchWithFailureLog,
+  logClientRequestFailure,
+  logServerRequestFailure,
+} from "./request-failure-log";
 
 function getBaseURL(): string {
   if (!environment.isServerSide()) {
@@ -34,7 +42,7 @@ const getBody = async <T>(c: Response | Request): Promise<T> => {
   const contentType = c.headers.get("content-type");
 
   if (contentType && contentType.includes("application/json")) {
-    return c.json();
+    return parseExactJSON(await c.text()) as T;
   }
 
   if (
@@ -77,6 +85,7 @@ export const customMutator = async <
     }
     Object.assign(headers, getSystemHeaders());
     Object.assign(headers, getDatafastAttribution());
+    Object.assign(headers, getPostHogSessionHeader());
   }
 
   const isFormData = data instanceof FormData;
@@ -105,11 +114,13 @@ export const customMutator = async <
       const authHeaders = createRequestHeaders(token, !!data, contentType);
       headers = { ...headers, ...authHeaders };
     } catch (error) {
+      // A signed-in request must not go out without its token.
+      if (error instanceof AuthTokenUnavailableError) throw error;
       console.warn("Failed to get server auth token:", error);
     }
   }
 
-  const response = await fetch(fullUrl, {
+  const response = await fetchWithFailureLog(fullUrl, {
     ...requestOptions,
     method,
     headers,
@@ -149,9 +160,11 @@ export const customMutator = async <
           .join("; ")
       : typeof rawDetail === "string"
         ? rawDetail
-        : rawDetail != null
-          ? JSON.stringify(rawDetail)
-          : undefined;
+        : typeof rawDetail?.message === "string"
+          ? rawDetail.message
+          : rawDetail != null
+            ? JSON.stringify(rawDetail)
+            : undefined;
 
     const errorMessage =
       detail ||
@@ -168,14 +181,10 @@ export const customMutator = async <
     };
 
     if (environment.isServerSide()) {
-      // Server-side module state is shared across every user's request, so
-      // collapsing there would hide one user's failure behind another's.
-      console.error("Request failed on server", {
-        ...failure,
-        responseData: responseData || "No response data",
-      });
+      logServerRequestFailure(failure);
     } else {
       logClientRequestFailure(failure);
+      handleRefusedAccount(response.status, responseData);
     }
 
     throw new ApiError(errorMessage, response.status, responseData);

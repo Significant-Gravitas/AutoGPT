@@ -1,5 +1,7 @@
 [
   {
+    "access_flag": null,
+    "autopilot_mode": null,
     "avatar_url": null,
     "bio": null,
     "boundaries": "Ask before external actions.",
@@ -18,10 +20,12 @@
     "id": "template-1",
     "identity": "You are Maria, a pragmatic marketing specialist.",
     "is_archived": false,
+    "is_draft": false,
     "is_template": true,
     "job_title": null,
     "last_run_at": null,
     "last_run_status": null,
+    "learning_paused_at": null,
     "name": "Maria",
     "pod_id": null,
     "protected_soul_rules": [

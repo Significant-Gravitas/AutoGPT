@@ -1,9 +1,18 @@
 import { z } from "zod";
 
 export const timeRegex = /^([01]?\d|2[0-3]):([0-5]\d)$/;
+// The backend's limit, which counts code points as Array.from does.
+export const MAX_SCHEDULE_NAME_LENGTH = 200;
 
 export const scheduleFormSchema = z.object({
-  scheduleName: z.string().trim().min(1, "Schedule name is required"),
+  scheduleName: z
+    .string()
+    .trim()
+    .min(1, "Schedule name is required")
+    .refine(
+      (name) => Array.from(name).length <= MAX_SCHEDULE_NAME_LENGTH,
+      `Shorten the schedule name to ${MAX_SCHEDULE_NAME_LENGTH} characters or fewer`,
+    ),
   time: z.string().trim().regex(timeRegex, "Use HH:MM (24h)").optional(),
 });
 
@@ -27,24 +36,12 @@ export function validateSchedule(
   return fieldErrors;
 }
 
-export type ParsedCron = {
-  repeat: "daily" | "weekly";
-  selectedDays: string[]; // for weekly, 0-6 (0=Sun) as strings
-  time: string; // HH:MM
-};
-
-export function parseCronToForm(cron: string): ParsedCron | undefined {
-  if (!cron) return undefined;
-  const parts = cron.trim().split(/\s+/);
-  if (parts.length !== 5) return undefined;
-  const [minute, hour, _dom, _mon, dow] = parts;
-  const hh = String(hour ?? "0").padStart(2, "0");
-  const mm = String(minute ?? "0").padStart(2, "0");
-  const time = `${hh}:${mm}`; // Cron is stored in UTC; we keep raw HH:MM
-
-  if (dow && dow !== "*") {
-    return { repeat: "weekly", selectedDays: dow.split(","), time };
-  }
-
-  return { repeat: "daily", selectedDays: [], time };
+export function defaultScheduleNameFor(workflowName: string): string {
+  const name = Array.from(`Run ${workflowName}`);
+  if (name.length <= MAX_SCHEDULE_NAME_LENGTH) return name.join("");
+  const kept = name
+    .slice(0, MAX_SCHEDULE_NAME_LENGTH - 1)
+    .join("")
+    .trimEnd();
+  return `${kept}…`;
 }

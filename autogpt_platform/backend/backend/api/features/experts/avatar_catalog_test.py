@@ -34,7 +34,7 @@ DESIGN_SYSTEM_PALETTE = {
     "otto": "#B6A4C8",
 }
 DESIGN_SYSTEM_ASSIGNMENT = {
-    "marketing": {"Maria", "Jules", "Remy", "Maya", "Zara", "Marco", "Noor"},
+    "marketing": {"Maria", "Jules", "Remy", "Maya", "Zara", "Marco", "Noor", "Clip"},
     "sales": {"Max", "Jordan", "Anika", "Omar"},
     "finance": {"Mina", "Theo", "Daniel"},
     "support": {"Riley", "Robin", "Sasha", "Kai"},
@@ -131,19 +131,20 @@ def test_palette_and_assignments_follow_the_design_system():
         assert {
             i.name for i in CATALOG.identities if i.visual_category == category
         } == names
-    assert len(CATALOG.identities) == 34
-    assert len({i.url for i in CATALOG.identities}) == 34
+    assert len(CATALOG.identities) == 35
+    assert len({i.url for i in CATALOG.identities}) == 35
 
 
 def test_each_builtin_seeds_its_own_managed_identity(real_roster):
     by_name = {i.name: i for i in CATALOG.identities}
-    for entry in real_roster:
+    live = [entry for entry in real_roster if not entry.get("is_draft")]
+    for entry in live:
         identity = by_name[entry["name"]]
         assert resolve_avatar_url(entry["avatar_url"]) == identity.url
         assert entry["categories"] == identity.categories
         assert entry["categories"][0] == identity.visual_category
         assert entry["job_title"] == identity.job_title
-    assert len({entry["avatar_url"] for entry in real_roster}) == len(real_roster)
+    assert len({entry["avatar_url"] for entry in live}) == len(live)
 
 
 def test_identity_resolution_only_moves_a_templates_own_old_defaults():

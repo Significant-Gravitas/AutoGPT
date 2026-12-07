@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta
 from datetime import timezone as dt_timezone
 from typing import NamedTuple, TypedDict
@@ -11,6 +12,8 @@ from pydantic import ValidationError
 
 from backend.api.features.experts.models import Expert
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
+from backend.copilot.rate_limit import is_user_paywalled
+from backend.copilot.usage_activation import UsageActivationUnavailable
 from backend.data.db_accessors import (
     execution_db,
     experts_db,
@@ -19,15 +22,21 @@ from backend.data.db_accessors import (
     user_db,
 )
 from backend.data.execution import ExecutionStatus, GraphExecutionMeta
+from backend.data.user import is_user_refused
 from backend.util.clients import get_database_manager_async_client
-from backend.util.feature_flag import Flag, evaluate_feature_flag, is_feature_enabled
 from backend.util.funnel_analytics import emit_funnel_event
 from backend.util.posthog_events import PostHogEvent
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from .models import BriefingContent, BriefingDecisionItem, BriefingRunItem
 from .narrative import compose_narrative
-from .outcome import DEFAULT_AGENT_NAME, compose_run_outcome, run_link
+from .outcome import (
+    DEFAULT_AGENT_NAME,
+    attention_order,
+    compose_run_outcome,
+    execution_health,
+    run_link,
+)
 from .render import render_briefing_markdown
 
 logger = logging.getLogger(__name__)
@@ -83,8 +92,10 @@ def compose_briefing(
     terminal = [e for e in executions if str(e.status) in _TERMINAL_STATUSES]
     if not zero_expert_fallback:
         terminal = [e for e in terminal if e.expert_id]
-    # FAILED first: the key is False (0) for failures, True (1) otherwise.
-    terminal.sort(key=lambda e: str(e.status) != "FAILED")
+    # Failures first, then runs whose steps failed, the order home lists them
+    # in, so the cap keeps the runs that need a look. Stable, so the fetched
+    # order survives within each.
+    terminal.sort(key=lambda e: attention_order(execution_health(e)))
 
     run_items = [
         _run_item(execution, agent_info_by_graph_id, experts_by_id)
@@ -92,7 +103,8 @@ def compose_briefing(
     ]
     # Counted before the cap: home reports "N completed / N failed" off the
     # stored row, and len(run_items) would under-report a busy night.
-    failed_total = sum(1 for e in terminal if str(e.status) == "FAILED")
+    health = Counter(execution_health(e) for e in terminal)
+    failed_total = health["failed"]
 
     expert_id_by_exec = {e.id: e.expert_id for e in executions}
     decision_items = []
@@ -141,6 +153,7 @@ def compose_briefing(
         decision_total=len(reviews),
         completed_total=len(terminal) - failed_total,
         failed_total=failed_total,
+        completed_with_errors_total=health["completed_with_errors"],
     )
 
 
@@ -244,29 +257,21 @@ async def _compose_fresh_briefing(
     # Written here, once, rather than at render time: the thread post and the
     # home card must show the same paragraph, and home must not pay for an LLM
     # call on every poll. `None` on failure — the briefing ships either way.
-    #
-    # Gated at the point of generation, not just of display: the narrative is
-    # AI-written text derived from the run summaries `AI_ACTIVITY_STATUS`
-    # governs, so a flag-off user must neither be billed for it nor see it in
-    # the thread — home's `without_summaries` only covers the card.
-    if not await is_feature_enabled(Flag.AI_ACTIVITY_STATUS, user_id):
-        return content
-    return content.model_copy(
-        update={"narrative": await compose_narrative(user_id, content)}
-    )
+    try:
+        narrative = await compose_narrative(user_id, content)
+    except UsageActivationUnavailable:
+        logger.warning(
+            "Briefing narrative usage attribution unavailable for %s", user_id[:8]
+        )
+        narrative = None
+    return content.model_copy(update={"narrative": narrative})
 
 
 async def generate_and_deliver_briefing(user_id: str) -> BriefingResult:
-    enabled, authoritative = await evaluate_feature_flag(
-        Flag.HIRE_EXPERTS, user_id, default=False
-    )
-    if not enabled:
-        # Only a flag that actually evaluated may unregister the cron (see
-        # ``execute_morning_briefing``). A failed read yields False too, and
-        # would delete every user's schedule on one bad boot or DB blip.
-        if not authoritative:
-            return {"status": "skipped", "reason": "flag_unavailable"}
-        return {"status": "skipped", "reason": "flag_disabled"}
+    if await is_user_refused(user_id):
+        return {"status": "skipped", "reason": "banned_or_closed"}
+    if await is_user_paywalled(user_id):
+        return {"status": "skipped", "reason": "paywalled"}
 
     user = await user_db().get_user_by_id(user_id)
     tz_name = get_user_timezone_or_utc(user.timezone)
@@ -336,6 +341,7 @@ async def generate_and_deliver_briefing(user_id: str) -> BriefingResult:
         content=render_briefing_markdown(content),
         message_id=message_id,
         metadata={"kind": "morning_briefing", "briefing_id": record.id},
+        title=f"Morning briefing — {briefing_date.isoformat()}",
     )
     await client.mark_briefing_delivered(user_id, record.id)
     emit_funnel_event(
