@@ -2,14 +2,12 @@
 
 from typing import Annotated
 
-from autogpt_libs.auth import (
-    get_request_context,
-    requires_org_permission,
-    requires_team_permission,
-)
+from autogpt_libs.auth import get_request_context, requires_org_permission
 from autogpt_libs.auth.models import RequestContext
-from autogpt_libs.auth.permissions import OrgAction, TeamAction
+from autogpt_libs.auth.permissions import OrgAction, check_org_permission
 from fastapi import APIRouter, HTTPException, Security
+
+from backend.util.exceptions import NotFoundError
 
 from . import team_db as team_db
 from .team_model import (
@@ -22,6 +20,27 @@ from .team_model import (
 )
 
 router = APIRouter()
+
+
+async def _authorize_team_management(
+    ctx: RequestContext, org_id: str, ws_id: str
+) -> None:
+    """Authorize a management action against the target workspace from the URL path.
+
+    Independent of the caller's active team (X-Team-Id): allowed when the caller
+    administers the target workspace directly, or holds org-level MANAGE_WORKSPACES
+    over the org that owns it. The target workspace must belong to the path org.
+    """
+    if ctx.org_id != org_id:
+        raise HTTPException(403, detail="Not a member of this organization")
+    await team_db.get_team(ws_id, expected_org_id=org_id)
+    if check_org_permission(ctx, OrgAction.MANAGE_WORKSPACES):
+        return
+    if await team_db.is_admin_of_team(ws_id, ctx.user_id):
+        return
+    raise HTTPException(
+        403, detail="Must be a workspace admin or org admin to manage this workspace"
+    )
 
 
 @router.post(
@@ -72,9 +91,7 @@ async def get_team(
     ws_id: str,
     ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> TeamResponse:
-    if ctx.org_id != org_id:
-        raise HTTPException(403, detail="Not a member of this organization")
-    return await team_db.get_team(ws_id, expected_org_id=org_id)
+    return await _get_visible_team(ctx, org_id, ws_id)
 
 
 @router.patch(
@@ -86,15 +103,9 @@ async def update_team(
     org_id: str,
     ws_id: str,
     request: UpdateTeamRequest,
-    ctx: Annotated[
-        RequestContext,
-        Security(requires_team_permission(TeamAction.MANAGE_SETTINGS)),
-    ],
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> TeamResponse:
-    if ctx.team_id != ws_id:
-        raise HTTPException(403, detail="Team context does not match the target team")
-    # Verify workspace belongs to org (ctx validates workspace membership)
-    await team_db.get_team(ws_id, expected_org_id=org_id)
+    await _authorize_team_management(ctx, org_id, ws_id)
     return await team_db.update_team(
         ws_id,
         {
@@ -119,6 +130,10 @@ async def delete_team(
         Security(requires_org_permission(OrgAction.MANAGE_WORKSPACES)),
     ],
 ) -> None:
+    # Deliberate asymmetry with _authorize_team_management: team admins may
+    # rename a team and manage its members, but deletion is destructive and
+    # stays org-admin-only (MANAGE_WORKSPACES).
+    #
     # MANAGE_WORKSPACES only proves the caller administers their *active*
     # org (ctx.org_id); without this guard an admin of org A could delete
     # a workspace in org B (the permission passes, and get_team only checks
@@ -173,9 +188,7 @@ async def list_members(
     ws_id: str,
     ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> list[TeamMemberResponse]:
-    if ctx.org_id != org_id:
-        raise HTTPException(403, detail="Not a member of this organization")
-    await team_db.get_team(ws_id, expected_org_id=org_id)
+    await _get_visible_team(ctx, org_id, ws_id)
     return await team_db.list_team_members(ws_id)
 
 
@@ -188,13 +201,9 @@ async def add_member(
     org_id: str,
     ws_id: str,
     request: AddTeamMemberRequest,
-    ctx: Annotated[
-        RequestContext,
-        Security(requires_team_permission(TeamAction.MANAGE_MEMBERS)),
-    ],
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> TeamMemberResponse:
-    if ctx.team_id != ws_id:
-        raise HTTPException(403, detail="Team context does not match the target team")
+    await _authorize_team_management(ctx, org_id, ws_id)
     return await team_db.add_team_member(
         ws_id=ws_id,
         user_id=request.user_id,
@@ -215,13 +224,9 @@ async def update_member(
     ws_id: str,
     uid: str,
     request: UpdateTeamMemberRequest,
-    ctx: Annotated[
-        RequestContext,
-        Security(requires_team_permission(TeamAction.MANAGE_MEMBERS)),
-    ],
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> TeamMemberResponse:
-    if ctx.team_id != ws_id:
-        raise HTTPException(403, detail="Team context does not match the target team")
+    await _authorize_team_management(ctx, org_id, ws_id)
     return await team_db.update_team_member(
         ws_id=ws_id,
         user_id=uid,
@@ -240,11 +245,27 @@ async def remove_member(
     org_id: str,
     ws_id: str,
     uid: str,
-    ctx: Annotated[
-        RequestContext,
-        Security(requires_team_permission(TeamAction.MANAGE_MEMBERS)),
-    ],
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> None:
-    if ctx.team_id != ws_id:
-        raise HTTPException(403, detail="Team context does not match the target team")
+    await _authorize_team_management(ctx, org_id, ws_id)
     await team_db.remove_team_member(ws_id, uid)
+
+
+async def _get_visible_team(
+    ctx: RequestContext, org_id: str, ws_id: str
+) -> TeamResponse:
+    """The workspace from the URL path, for a caller who may see it.
+
+    An OPEN workspace, one the caller is an active member of, or any for a
+    caller with org-level MANAGE_WORKSPACES; any other answers like an unknown id.
+    """
+    if ctx.org_id != org_id:
+        raise HTTPException(403, detail="Not a member of this organization")
+    team = await team_db.get_team(ws_id, expected_org_id=org_id)
+    if (
+        team.join_policy == "OPEN"
+        or check_org_permission(ctx, OrgAction.MANAGE_WORKSPACES)
+        or await team_db.is_member_of_team(ws_id, ctx.user_id)
+    ):
+        return team
+    raise NotFoundError(f"Workspace {ws_id} not found")

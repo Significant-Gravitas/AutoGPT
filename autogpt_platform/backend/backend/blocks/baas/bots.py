@@ -2,6 +2,7 @@
 Meeting BaaS bot (recording) blocks.
 """
 
+import math
 from typing import Optional
 
 from backend.data.model import NodeExecutionStats
@@ -11,6 +12,7 @@ from backend.sdk import (
     BlockCategory,
     BlockCost,
     BlockCostType,
+    BlockEffect,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
@@ -84,6 +86,8 @@ class BaasBotJoinMeetingBlock(Block):
             categories={BlockCategory.COMMUNICATION},
             input_schema=self.Input,
             output_schema=self.Output,
+            is_irreversible_action=True,
+            effect=BlockEffect.EXTERNAL,
         )
 
     async def run(
@@ -133,6 +137,7 @@ class BaasBotLeaveMeetingBlock(Block):
             categories={BlockCategory.COMMUNICATION},
             input_schema=self.Input,
             output_schema=self.Output,
+            effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     async def run(
@@ -147,7 +152,14 @@ class BaasBotLeaveMeetingBlock(Block):
         yield "left", left
 
 
-@cost(BlockCost(cost_type=BlockCostType.COST_USD, cost_amount=150))
+# Held before a fetch, since nothing says how long the meeting was until it returns: a
+# 30-minute meeting at list price, 52 credits. Settled to the meeting's real length.
+_FETCH_HOLD = math.ceil(30 * 60 * _MEETING_BAAS_USD_PER_SECOND * 150)
+
+
+@cost(
+    BlockCost(cost_type=BlockCostType.COST_USD, cost_amount=150, max_cost=_FETCH_HOLD)
+)
 class BaasBotFetchMeetingDataBlock(Block):
     """
     Pull MP4 URL, transcript & metadata for a completed meeting.
@@ -176,6 +188,7 @@ class BaasBotFetchMeetingDataBlock(Block):
             categories={BlockCategory.DATA},
             input_schema=self.Input,
             output_schema=self.Output,
+            effect=BlockEffect.READ,
         )
 
     async def run(
@@ -230,6 +243,8 @@ class BaasBotDeleteRecordingBlock(Block):
             categories={BlockCategory.DATA},
             input_schema=self.Input,
             output_schema=self.Output,
+            is_irreversible_action=True,
+            effect=BlockEffect.EXTERNAL,
         )
 
     async def run(

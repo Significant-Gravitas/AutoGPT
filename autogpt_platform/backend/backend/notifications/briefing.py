@@ -23,6 +23,7 @@ from backend.data.notifications import (
     NotificationEventModel,
 )
 from backend.notifications.alert_causes import SEVERITY, parse_cause
+from backend.notifications.alerts import still_current
 from backend.notifications.briefing_period import period_window
 from backend.notifications.gist import build_gist, fallback_gist
 from backend.util.clients import get_database_manager_async_client
@@ -42,9 +43,6 @@ MAX_LEDGER_ROWS = 6
 MAX_ATTENTION_ITEMS = 6
 # Under this much activity the digest shrinks instead of padding.
 QUIET_RUN_THRESHOLD = 3
-# Roughly what a credit costs, used only for the parenthetical dollar estimate
-# under the ledger.
-CREDITS_PER_USD = 100
 
 
 def _db():
@@ -72,8 +70,15 @@ async def build_briefing(
         # Never send empty — but a period with no runs can still carry an
         # unresolved condition, and the Briefing is the only place those show.
         return None
-    attention, reported_condition_ids = _attention_block(conditions)
     highlights = await _highlights(user_id, window.start, window.end, agents)
+    active = await _db().count_active_agents(user_id)
+    credits_balance = await _db().get_briefing_credit_balance(user_id)
+    # Checked last, right before the Briefing is built, so a schedule edited,
+    # started or deleted during the lookups above isn't in it.
+    conditions = await still_current(conditions)
+    if not agents and not conditions:
+        return None
+    attention, reported_condition_ids = _attention_block(conditions)
     all_rows = [_ledger_row(agent, attention) for agent in agents]
     ledger, overflow = all_rows[:MAX_LEDGER_ROWS], all_rows[MAX_LEDGER_ROWS:]
 
@@ -86,11 +91,10 @@ async def build_briefing(
         # so the totals are taken before the cap.
         runs=runs,
         agents_active=len(all_rows),
-        agents_idle=max(await _db().count_active_agents(user_id) - len(agents), 0),
+        agents_idle=max(active - len(agents), 0),
         failed=failed,
         credits_used=credits_used,
-        credits_balance=await _db().get_briefing_credit_balance(user_id),
-        usd_estimate=round(credits_used / CREDITS_PER_USD, 2) if credits_used else None,
+        credits_balance=credits_balance,
     )
 
     quiet = _is_quiet(totals, attention)
@@ -231,7 +235,7 @@ def _standout(agents: list[AgentPeriodStats], totals: BriefingTotals) -> str | N
     busiest = max(agents, key=lambda a: a.runs)
     if busiest.runs * 2 >= totals.runs:
         return (
-            f"{busiest.agent} did most of the work — {busiest.runs:,} of "
+            f"{busiest.agent} did most of the work: {busiest.runs:,} of "
             f"{totals.runs:,} runs."
         )
 

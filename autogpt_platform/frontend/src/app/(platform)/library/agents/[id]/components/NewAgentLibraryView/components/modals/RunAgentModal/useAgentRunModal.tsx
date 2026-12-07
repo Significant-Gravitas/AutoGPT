@@ -9,10 +9,13 @@ import {
 import { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
+import {
+  CredentialFieldSchema,
+  hasOwnCredentialFor,
+} from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/node-credentials";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import { isEmpty } from "@/lib/utils";
+import { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
-import { analytics } from "@/services/analytics";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   useCallback,
@@ -22,8 +25,19 @@ import {
   useRef,
   useState,
 } from "react";
-import { getSystemCredentials } from "../../../../../../../../../../components/contextual/CredentialsInput/helpers";
+import { getVisibleFields } from "../AgentInputsReadOnly/helpers";
+import {
+  emptyRequiredNumbers,
+  missingInputsToast,
+  readFormValues,
+  withCalendarDates,
+} from "../RunAgentInputs/helpers";
 import { showExecutionErrorToast } from "./errorHelpers";
+import {
+  getDefaultRunCredentials,
+  getScheduleCredentials,
+} from "./run-credentials";
+import { useSavedNodeCredentials } from "./useSavedNodeCredentials";
 
 export type RunVariant =
   | "manual"
@@ -31,11 +45,19 @@ export type RunVariant =
   | "automatic-trigger"
   | "manual-trigger";
 
+const NO_NODE_CREDENTIALS: CredentialsMetaInput[] = [];
+
 interface UseAgentRunModalCallbacks {
   onRun?: (execution: GraphExecutionMeta) => void;
   onSetupTrigger?: (preset: LibraryAgentPreset) => void;
   initialInputValues?: Record<string, any>;
+  initialTriggerConfigValues?: Record<string, any>;
   initialInputCredentials?: Record<string, any>;
+  /** The host opens and closes the form itself. */
+  controlled?: { isOpen: boolean; set: (open: boolean) => void };
+  /** The form repeats a run: an optional credential it starts without is one
+   *  the run went without, so nothing fills it. */
+  keepsSkippedCredentials?: boolean;
 }
 
 export function useAgentRunModal(
@@ -44,17 +66,50 @@ export function useAgentRunModal(
 ) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [isOpen, setIsOpen] = useState(false);
-  const [inputValues, setInputValues] = useState<Record<string, any>>(
-    callbacks?.initialInputValues || {},
+  const [isOpenHere, setIsOpenHere] = useState(false);
+  const controlled = callbacks?.controlled;
+  const isOpen = controlled ? controlled.isOpen : isOpenHere;
+  function setIsOpen(open: boolean) {
+    if (controlled) controlled.set(open);
+    else setIsOpenHere(open);
+  }
+  const [inputValues, setInputValues] = useState<Record<string, any>>(() =>
+    withCalendarDates(agent.input_schema, callbacks?.initialInputValues),
   );
   const [inputCredentials, setInputCredentials] = useState<Record<string, any>>(
     callbacks?.initialInputCredentials || {},
+  );
+  // For triggered agents the form is split in two: `inputValues` holds the
+  // graph's regular inputs (sent as `constant_inputs` when setting up the
+  // trigger), and these hold the trigger node's config (sent as
+  // `trigger_config`). Seeded from `initialTriggerConfigValues` when editing.
+  const [triggerConfigValues, setTriggerConfigValues] = useState<
+    Record<string, any>
+  >(() =>
+    withCalendarDates(
+      agent.trigger_setup_info?.config_schema,
+      callbacks?.initialTriggerConfigValues,
+    ),
   );
 
   const [presetName, setPresetName] = useState<string>("");
   const [presetDescription, setPresetDescription] = useState<string>("");
   const hasInitializedSystemCreds = useRef(false);
+  // The keys the form started fields on while the steps' keys were unknown
+  const provisionalCreds = useRef<Record<string, string>>({});
+  // The fields the user set, to a key or to none: the form leaves them alone
+  const [userFields, setUserFields] = useState<string[]>(getSkippedFields);
+
+  // The optional credential fields a repeated run went without
+  function getSkippedFields() {
+    if (!callbacks?.keepsSkippedCredentials) return [];
+    const schema = agent.credentials_input_schema;
+    const required = (schema?.required as string[] | undefined) ?? [];
+    return Object.keys(schema?.properties ?? {}).filter(
+      (key) =>
+        !required.includes(key) && !callbacks.initialInputCredentials?.[key],
+    );
+  }
 
   // Determine the default run type based on agent capabilities
   const defaultRunType: RunVariant = agent.trigger_setup_info
@@ -65,88 +120,127 @@ export function useAgentRunModal(
 
   // Update input values/credentials if template is selected/unselected
   useEffect(() => {
-    setInputValues(callbacks?.initialInputValues || {});
+    setInputValues(
+      withCalendarDates(agent.input_schema, callbacks?.initialInputValues),
+    );
     setInputCredentials(callbacks?.initialInputCredentials || {});
-  }, [callbacks?.initialInputValues, callbacks?.initialInputCredentials]);
+    provisionalCreds.current = {};
+    setUserFields(getSkippedFields());
+    setTriggerConfigValues(
+      withCalendarDates(
+        agent.trigger_setup_info?.config_schema,
+        callbacks?.initialTriggerConfigValues,
+      ),
+    );
+  }, [
+    agent.input_schema,
+    agent.trigger_setup_info?.config_schema,
+    callbacks?.initialInputValues,
+    callbacks?.initialTriggerConfigValues,
+    callbacks?.initialInputCredentials,
+  ]);
 
   const allProviders = useContext(CredentialsProvidersContext);
+  const credentialFieldSchemas = Object.values(
+    (agent.credentials_input_schema?.properties ?? {}) as Record<
+      string,
+      CredentialFieldSchema
+    >,
+  );
+  // A template brings its own credentials. A trigger runs while no one
+  // watches, and one for an expert's workflow can only use the keys the
+  // expert was granted, so it starts on the platform's key, which needs none.
+  const usesNodeCredentials =
+    !callbacks?.initialInputCredentials && !agent.trigger_setup_info;
+  // A step can only hold one of the user's own keys, so the steps' keys only
+  // matter to a user with a key of their own.
+  const hasOwnCredential = hasOwnCredentialFor(
+    credentialFieldSchemas,
+    allProviders,
+  );
+  const needsNodeCredentials = hasOwnCredential && usesNodeCredentials;
+  // Only the graph's owner gets the keys picked on its steps back. They are
+  // read with the page for a user with a key of their own, so they are there
+  // before the form opens, and otherwise once the form opens, where the user
+  // may add their first key.
+  const {
+    nodeCredentials: savedNodeCredentials,
+    isLoadingNodeCredentials,
+    hasNodeCredentialsError,
+    isRetryingNodeCredentials,
+    retryNodeCredentials,
+  } = useSavedNodeCredentials(
+    agent,
+    usesNodeCredentials &&
+      Boolean(agent.can_access_graph) &&
+      credentialFieldSchemas.length > 0 &&
+      (hasOwnCredential || isOpen),
+  );
+  const nodeCredentials = usesNodeCredentials
+    ? savedNodeCredentials
+    : NO_NODE_CREDENTIALS;
+  const isResolvingCredentials =
+    isLoadingNodeCredentials && needsNodeCredentials;
+  const nodeCredentialsUnknown =
+    hasNodeCredentialsError && needsNodeCredentials;
 
-  // Initialize credentials with default system credentials
+  // Start each credential on the key its steps use, else the platform's key
   useEffect(() => {
     if (!allProviders || !agent.credentials_input_schema?.properties) return;
     if (callbacks?.initialInputCredentials) {
       hasInitializedSystemCreds.current = true;
       return;
     }
-    if (hasInitializedSystemCreds.current) return;
+    if (hasInitializedSystemCreds.current || isResolvingCredentials) return;
 
     const properties = agent.credentials_input_schema.properties as Record<
       string,
-      any
+      CredentialFieldSchema
     >;
+    const requiredFields =
+      (agent.credentials_input_schema.required as string[] | undefined) ?? [];
+    // Once the steps' keys load, a field still on a key the form picked while
+    // they were unknown starts again, on the step's key if they agree on one
+    const provisionalCredentials = nodeCredentialsUnknown
+      ? {}
+      : provisionalCreds.current;
+    if (!nodeCredentialsUnknown) provisionalCreds.current = {};
 
     setInputCredentials((currentCreds) => {
-      const credsToAdd: Record<string, any> = {};
+      const credsToAdd = getDefaultRunCredentials({
+        properties,
+        requiredFields,
+        currentCredentials: currentCreds,
+        provisionalCredentials,
+        userFields,
+        allProviders,
+        nodeCredentials,
+        nodeCredentialsUnknown,
+      });
+      if (Object.keys(credsToAdd).length === 0) return currentCreds;
 
-      for (const [key, schema] of Object.entries(properties)) {
-        if (currentCreds[key]) continue;
-
-        const providerNames = schema.credentials_provider || [];
-        const supportedTypes = schema.credentials_types || [];
-        const requiredScopes = schema.credentials_scopes;
-
-        for (const providerName of providerNames) {
-          const providerData = allProviders[providerName];
-          if (!providerData) continue;
-
-          const systemCreds = getSystemCredentials(
-            providerData.savedCredentials ?? [],
-          );
-          const matchingSystemCreds = systemCreds.filter((cred) => {
-            if (!supportedTypes.includes(cred.type)) return false;
-
-            if (
-              cred.type === "oauth2" &&
-              requiredScopes &&
-              requiredScopes.length > 0
-            ) {
-              const grantedScopes = new Set(cred.scopes || []);
-              const hasAllRequiredScopes = requiredScopes.every(
-                (scope: string) => grantedScopes.has(scope),
-              );
-              if (!hasAllRequiredScopes) return false;
-            }
-
-            return true;
-          });
-
-          if (matchingSystemCreds.length === 1) {
-            const systemCred = matchingSystemCreds[0];
-            credsToAdd[key] = {
-              id: systemCred.id,
-              type: systemCred.type,
-              provider: providerName,
-              title: systemCred.title,
-            };
-            break;
-          }
+      // While the steps' keys are unknown the form isn't settled: once they
+      // load, the fields left for them still start on the step's key.
+      if (nodeCredentialsUnknown) {
+        for (const [key, credential] of Object.entries(credsToAdd)) {
+          provisionalCreds.current[key] = credential.id;
         }
-      }
-
-      if (Object.keys(credsToAdd).length > 0) {
+      } else {
         hasInitializedSystemCreds.current = true;
-        return {
-          ...currentCreds,
-          ...credsToAdd,
-        };
       }
-
-      return currentCreds;
+      return {
+        ...currentCreds,
+        ...credsToAdd,
+      };
     });
   }, [
     allProviders,
     agent.credentials_input_schema,
     callbacks?.initialInputCredentials,
+    isResolvingCredentials,
+    nodeCredentials,
+    nodeCredentialsUnknown,
+    userFields,
   ]);
 
   // Reset initialization flag when modal closes/opens or agent changes
@@ -154,29 +248,50 @@ export function useAgentRunModal(
     hasInitializedSystemCreds.current = false;
   }, [isOpen, agent.graph_id]);
 
+  function handleCredentialChange(key: string, value?: CredentialsMetaInput) {
+    setUserFields((fields) =>
+      fields.includes(key) ? fields : [...fields, key],
+    );
+    setInputCredentials((current) => {
+      const next = { ...current };
+      if (value) next[key] = value;
+      else delete next[key];
+      return next;
+    });
+  }
+
+  function handleCredentialAutoSelect(
+    key: string,
+    value: CredentialsMetaInput,
+  ) {
+    setInputCredentials((current) => ({ ...current, [key]: value }));
+  }
+
+  const credentialProperties = (agent.credentials_input_schema?.properties ??
+    {}) as Record<string, CredentialFieldSchema>;
+  const requiredCredentialFields =
+    (agent.credentials_input_schema?.required as string[] | undefined) ?? [];
+  // Fields the user set to none
+  const clearedFields = userFields.filter((key) => !inputCredentials[key]?.id);
+
   // API mutations
   const executeGraphMutation = usePostV1ExecuteGraphAgent({
     mutation: {
       onSuccess: (response) => {
         if (response.status === 200) {
           toast({
-            title: "Agent execution started",
+            title: "Workflow execution started",
           });
           queryClient.invalidateQueries({
             queryKey: getGetV1ListGraphExecutionsQueryKey(agent.graph_id),
           });
           callbacks?.onRun?.(response.data);
-          analytics.sendDatafastEvent("run_agent", {
-            name: agent.name,
-            id: agent.graph_id,
-          });
           setIsOpen(false);
         }
       },
       onError: (error: any) => {
         showExecutionErrorToast(toast, error, {
           graph_id: agent.graph_id,
-          graph_version: agent.graph_version,
         });
       },
     },
@@ -206,30 +321,29 @@ export function useAgentRunModal(
     },
   });
 
-  // Input schema validation (use trigger schema for triggered agents)
-  const agentInputSchema = useMemo(() => {
-    if (agent.trigger_setup_info?.config_schema) {
-      return agent.trigger_setup_info.config_schema;
-    }
-    return agent.input_schema || { properties: {}, required: [] };
-  }, [agent.input_schema, agent.trigger_setup_info]);
+  // Primary input fields: the agent's regular graph inputs — consistent for
+  // both triggered and non-triggered agents.
+  const agentInputSchema = useMemo(
+    () => agent.input_schema || { properties: {}, required: [] },
+    [agent.input_schema],
+  );
 
-  const agentInputFields = useMemo(() => {
-    if (
-      !agentInputSchema ||
-      typeof agentInputSchema !== "object" ||
-      !("properties" in agentInputSchema) ||
-      !agentInputSchema.properties
-    ) {
-      return {};
-    }
-    const properties = agentInputSchema.properties as Record<string, any>;
-    return Object.fromEntries(
-      Object.entries(properties).filter(
-        ([_, subSchema]: [string, any]) => !subSchema.hidden,
-      ),
-    );
-  }, [agentInputSchema]);
+  const agentInputFields = useMemo(
+    () => getVisibleFields(agentInputSchema),
+    [agentInputSchema],
+  );
+
+  // Triggered agents additionally have the trigger node's config, collected in
+  // its own conditional section and sent as `trigger_config`.
+  const triggerConfigSchema = useMemo(
+    () => agent.trigger_setup_info?.config_schema,
+    [agent.trigger_setup_info],
+  );
+
+  const triggerConfigFields = useMemo(
+    () => getVisibleFields(triggerConfigSchema),
+    [triggerConfigSchema],
+  );
 
   const agentCredentialsInputFields = useMemo(() => {
     if (
@@ -245,17 +359,25 @@ export function useAgentRunModal(
 
   // Validation logic
   const [allRequiredInputsAreSetRaw, missingInputs] = useMemo(() => {
-    const nonEmptyInputs = new Set(
-      Object.keys(inputValues).filter((k) => !isEmpty(inputValues[k])),
-    );
-    const requiredInputs = new Set(
-      (agentInputSchema.required as string[]) || [],
-    );
-    const missing = [...requiredInputs].filter(
-      (input) => !nonEmptyInputs.has(input),
-    );
+    const missingFor = (
+      schema: { required?: unknown } | undefined,
+      values: Record<string, any>,
+    ) => {
+      const required = (schema?.required as string[]) || [];
+      // A number's text that reads as no number, such as 1e309, is missing
+      // too: it would be sent as the field's default, or not at all.
+      const noNumber = emptyRequiredNumbers(schema, values);
+      return required.filter(
+        (field) => !isFilled(values[field]) || noNumber.includes(field),
+      );
+    };
+
+    const missing = [
+      ...missingFor(agentInputSchema, inputValues),
+      ...missingFor(triggerConfigSchema, triggerConfigValues),
+    ];
     return [missing.length === 0, missing];
-  }, [agentInputSchema.required, inputValues]);
+  }, [agentInputSchema, inputValues, triggerConfigSchema, triggerConfigValues]);
 
   const [allCredentialsAreSet, missingCredentials] = useMemo(() => {
     const requiredCredentials = new Set(
@@ -278,8 +400,14 @@ export function useAgentRunModal(
   const allRequiredInputsAreSet = useMemo(
     () =>
       allRequiredInputsAreSetRaw &&
+      !isResolvingCredentials &&
       (!credentialsRequired || allCredentialsAreSet),
-    [allRequiredInputsAreSetRaw, credentialsRequired, allCredentialsAreSet],
+    [
+      allRequiredInputsAreSetRaw,
+      isResolvingCredentials,
+      credentialsRequired,
+      allCredentialsAreSet,
+    ],
   );
 
   const notifyMissingRequirements = useCallback(() => {
@@ -289,11 +417,7 @@ export function useAgentRunModal(
         : [],
     );
 
-    toast({
-      title: "⚠️ Missing required inputs",
-      description: `Please provide: ${allMissingFields.map((k) => `"${k}"`).join(", ")}`,
-      variant: "destructive",
-    });
+    toast(missingInputsToast(allMissingFields));
   }, [
     missingInputs,
     toast,
@@ -308,6 +432,7 @@ export function useAgentRunModal(
       notifyMissingRequirements();
       return;
     }
+    const inputs = readFormValues(agentInputSchema, inputValues);
 
     if (
       defaultRunType === "automatic-trigger" ||
@@ -328,7 +453,11 @@ export function useAgentRunModal(
           description: presetDescription || `Trigger for ${agent.name}`,
           graph_id: agent.graph_id,
           graph_version: agent.graph_version,
-          trigger_config: inputValues,
+          trigger_config: readFormValues(
+            triggerConfigSchema,
+            triggerConfigValues,
+          ),
+          constant_inputs: inputs,
           agent_credentials: inputCredentials,
         },
       });
@@ -341,7 +470,7 @@ export function useAgentRunModal(
         graphId: agent.graph_id,
         graphVersion: agent.graph_version,
         data: {
-          inputs: inputValues,
+          inputs,
           credentials_inputs: validCredentials,
           source: "library",
         },
@@ -350,7 +479,10 @@ export function useAgentRunModal(
   }, [
     allRequiredInputsAreSet,
     defaultRunType,
+    agentInputSchema,
     inputValues,
+    triggerConfigSchema,
+    triggerConfigValues,
     inputCredentials,
     agent,
     presetName,
@@ -366,17 +498,20 @@ export function useAgentRunModal(
       graphId: agent.graph_id,
       graphVersion: agent.graph_version,
       data: {
-        inputs: inputValues,
+        inputs: readFormValues(agentInputSchema, inputValues),
         credentials_inputs: {},
         source: "library",
         dry_run: true,
       },
     });
-  }, [agent, inputValues, executeGraphMutation]);
+  }, [agent, agentInputSchema, inputValues, executeGraphMutation]);
 
   const hasInputFields = useMemo(() => {
-    return Object.keys(agentInputFields).length > 0;
-  }, [agentInputFields]);
+    return (
+      Object.keys(agentInputFields).length > 0 ||
+      Object.keys(triggerConfigFields).length > 0
+    );
+  }, [agentInputFields, triggerConfigFields]);
 
   return {
     isOpen,
@@ -384,8 +519,22 @@ export function useAgentRunModal(
     defaultRunType: defaultRunType as RunVariant,
     inputValues,
     setInputValues,
+    triggerConfigValues,
+    setTriggerConfigValues,
     inputCredentials,
     setInputCredentials,
+    handleCredentialChange,
+    handleCredentialAutoSelect,
+    clearedFields,
+    scheduleInputs: readFormValues(agentInputSchema, inputValues),
+    scheduleCredentials: getScheduleCredentials({
+      properties: credentialProperties,
+      requiredFields: requiredCredentialFields,
+      credentials: inputCredentials,
+      userFields,
+      allProviders,
+      nodeCredentials,
+    }),
     presetName,
     presetDescription,
     setPresetName,
@@ -393,11 +542,28 @@ export function useAgentRunModal(
     allRequiredInputsAreSet,
     missingInputs,
     agentInputFields,
+    triggerConfigFields,
     agentCredentialsInputFields,
+    // None while a template or a trigger is set up: the view doesn't fill
+    // fields from the steps' keys either
+    nodeCredentials,
+    isResolvingCredentials,
+    nodeCredentialsUnknown,
+    isRetryingNodeCredentials,
+    retryNodeCredentials,
     hasInputFields,
     isExecuting: executeGraphMutation.isPending,
     isSettingUpTrigger: setupTriggerMutation.isPending,
     handleRun,
     handleSimulate,
   };
+}
+
+// Mirror the backend's `_is_filled`: only null/undefined, "", {}, and [] count
+// as missing — falsy primitives like 0 and false are valid provided values.
+export function isFilled(value: unknown): boolean {
+  if (value === null || value === undefined || value === "") return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === "object") return Object.keys(value).length > 0;
+  return true;
 }

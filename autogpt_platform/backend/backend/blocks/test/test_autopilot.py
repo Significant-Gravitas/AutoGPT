@@ -1,7 +1,8 @@
 """Tests for AutoPilotBlock: recursion guard, streaming, validation, and error paths."""
 
 import asyncio
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -12,8 +13,11 @@ from backend.blocks.autopilot import (
     _autopilot_recursion_depth,
     _autopilot_recursion_limit,
     _check_recursion,
+    _enqueue_for_recovery,
+    _inherited_permissions,
     _reset_recursion,
 )
+from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
 from backend.data.execution import ExecutionContext
 
 
@@ -154,8 +158,11 @@ class TestRunValidation:
         input_data = block.Input(prompt="do something", max_recursion_depth=3)
         ctx = _make_context()
         outputs = {}
-        async for name, value in block.run(input_data, execution_context=ctx):
-            outputs[name] = value
+        # The recovery re-run reads the session through the database manager,
+        # which this test doesn't start.
+        with patch("backend.blocks.autopilot._enqueue_for_recovery"):
+            async for name, value in block.run(input_data, execution_context=ctx):
+                outputs[name] = value
 
         assert outputs["session_id"] == "sess-fail"
         assert "boom" in outputs.get("error", "")
@@ -204,6 +211,7 @@ class TestRunValidation:
             team_id=None,
             llm_auth_provider="platform",
             llm_credential_id=None,
+            expert_id=None,
         )
 
     @pytest.mark.asyncio
@@ -223,15 +231,123 @@ class TestRunValidation:
             prompt="test", session_id="existing-sid", max_recursion_depth=3
         )
         ctx = _make_context()
-        async for _ in block.run(input_data, execution_context=ctx):
-            pass
+        existing = SimpleNamespace(
+            expert_id=None,
+            metadata=SimpleNamespace(
+                origin="automation",
+                llm_auth_provider="platform",
+                llm_credential_id=None,
+            ),
+        )
+        with patch(
+            "backend.copilot.model.get_chat_session_metadata",
+            new=AsyncMock(return_value=existing),
+        ):
+            async for _ in block.run(input_data, execution_context=ctx):
+                pass
 
         block.create_session.assert_not_called()
+        block.execute_copilot.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------
 # Block registration / ID tests
 # ---------------------------------------------------------------------------
+
+
+class TestExpertScope:
+    """A session the block opens or resumes acts as the run's expert, so the
+    expert's grants and tool limits follow the graph run into the chat."""
+
+    _RESULT = (
+        "ok",
+        [],
+        "[]",
+        "sess-x",
+        {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    )
+
+    @pytest.fixture
+    def block(self):
+        block = AutoPilotBlock()
+        block.execute_copilot = AsyncMock(return_value=self._RESULT)
+        return block
+
+    def _context(self, expert_id: str | None) -> ExecutionContext:
+        ctx = _make_context()
+        ctx.expert_id = expert_id
+        return ctx
+
+    @pytest.mark.asyncio
+    async def test_a_new_session_is_opened_for_the_runs_expert(self, block):
+        create_session = AsyncMock(return_value="sess-x")
+        block.create_session = create_session
+        input_data = block.Input(prompt="hi", max_recursion_depth=3)
+        async for _ in block.run(input_data, execution_context=self._context("e-1")):
+            pass
+        assert create_session.await_args is not None
+        assert create_session.await_args.kwargs["expert_id"] == "e-1"
+
+    @pytest.mark.asyncio
+    async def test_create_session_hands_the_expert_to_the_chat(self, block):
+        create = AsyncMock(return_value=SimpleNamespace(session_id="sess-x"))
+        with patch("backend.copilot.model.create_chat_session", create):
+            assert (
+                await block.create_session("user-1", dry_run=False, expert_id="e-1")
+                == "sess-x"
+            )
+        assert create.await_args is not None
+        assert create.await_args.kwargs["expert_id"] == "e-1"
+        assert create.await_args.kwargs["origin"] == "automation"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("session_expert", "run_expert", "resumes"),
+        [
+            ("e-1", "e-1", True),
+            (None, None, True),
+            ("e-1", None, False),
+            ("e-2", "e-1", False),
+            (None, "e-1", False),
+        ],
+        ids=[
+            "same expert",
+            "both personal",
+            "expert session, personal run",
+            "another expert's session",
+            "personal session, expert run",
+        ],
+    )
+    async def test_a_session_is_resumed_only_by_a_run_of_its_own_expert(
+        self, block, session_expert, run_expert, resumes
+    ):
+        existing = SimpleNamespace(
+            expert_id=session_expert,
+            metadata=SimpleNamespace(
+                origin="automation",
+                llm_auth_provider="platform",
+                llm_credential_id=None,
+            ),
+        )
+        input_data = block.Input(
+            prompt="continue", session_id="sess-x", max_recursion_depth=3
+        )
+        with patch(
+            "backend.copilot.model.get_chat_session_metadata",
+            new=AsyncMock(return_value=existing),
+        ):
+            outputs = {
+                name: value
+                async for name, value in block.run(
+                    input_data, execution_context=self._context(run_expert)
+                )
+            }
+        if resumes:
+            assert "error" not in outputs
+            block.execute_copilot.assert_awaited_once()
+        else:
+            assert "different assistant" in outputs["error"]
+            block.execute_copilot.assert_not_awaited()
 
 
 class TestBlockRegistration:
@@ -272,7 +388,12 @@ class TestRecoveryEnqueue:
         block.execute_copilot = AsyncMock(side_effect=RuntimeError("network error"))
         block.create_session = AsyncMock(return_value="sess-recover")
 
-        input_data = block.Input(prompt="do work", max_recursion_depth=3)
+        input_data = block.Input(
+            prompt="do work",
+            max_recursion_depth=3,
+            tools=["web_fetch"],
+            tools_exclude=False,
+        )
         ctx = _make_context()
 
         with patch("backend.blocks.autopilot._enqueue_for_recovery") as mock_enqueue:
@@ -287,6 +408,69 @@ class TestRecoveryEnqueue:
             ctx.user_id,
             "do work",
             False,
+            permissions=CopilotPermissions(tools=["web_fetch"], tools_exclude=False),
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "own_tools, outer, tools_left, web_requests_allowed",
+        [
+            (
+                ["web_fetch", "bash_exec"],
+                CopilotPermissions(
+                    tools=["web_fetch", "web_search"], tools_exclude=False
+                ),
+                {"web_fetch"},
+                True,
+            ),
+            (
+                ["web_fetch"],
+                CopilotPermissions(tools=["web_search"], tools_exclude=False),
+                set(),
+                True,
+            ),
+            (
+                [],
+                CopilotPermissions(blocks=["SendWebRequestBlock"]),
+                ALL_TOOL_NAMES,
+                False,
+            ),
+        ],
+        ids=["shared-tools", "no-shared-tool", "outer-block-filter"],
+    )
+    async def test_recovery_stays_under_an_outer_blocks_ceiling(
+        self, block, own_tools, outer, tools_left, web_requests_allowed
+    ):
+        """A block nested in another one's turn re-runs under both filters,
+        as its first run did, in the form the executor queue carries."""
+        block.execute_copilot = AsyncMock(side_effect=RuntimeError("network error"))
+        block.create_session = AsyncMock(return_value="sess-nested")
+        input_data = block.Input(
+            prompt="do work",
+            max_recursion_depth=3,
+            tools=own_tools,
+            tools_exclude=not own_tools,
+        )
+        token = _inherited_permissions.set(outer)
+        try:
+            with patch(
+                "backend.blocks.autopilot._enqueue_for_recovery"
+            ) as mock_enqueue:
+                mock_enqueue.return_value = None
+                async for _ in block.run(input_data, execution_context=_make_context()):
+                    pass
+        finally:
+            _inherited_permissions.reset(token)
+
+        sent = CopilotPermissions.model_validate_json(
+            mock_enqueue.call_args.kwargs["permissions"].model_dump_json()
+        )
+        assert sent.effective_allowed_tools(ALL_TOOL_NAMES) == tools_left
+        assert (
+            sent.is_block_allowed(
+                "6595ae1f-b924-42cb-9a41-551a0611c4b4", "SendWebRequestBlock"
+            )
+            is web_requests_allowed
         )
 
     @pytest.mark.asyncio
@@ -420,3 +604,27 @@ class TestRecoveryEnqueue:
         # error must be yielded even when recovery raises CancelledError
         assert outputs.get("error") == "e2b stall"
         assert outputs.get("session_id") == "sess-cancel"
+
+
+@pytest.mark.asyncio
+async def test_a_recovered_turn_starts_like_any_turn_under_the_blocks_filter():
+    """Through ``schedule_turn``, which applies the turn cap, and with the
+    filter the first run had, ``render_ui`` still withheld."""
+    schedule_turn = AsyncMock()
+    session = AsyncMock(return_value=MagicMock())
+    with (
+        patch("backend.copilot.executor.utils.schedule_turn", schedule_turn),
+        patch("backend.copilot.model.get_chat_session", session),
+    ):
+        await _enqueue_for_recovery(
+            "sess-1",
+            "user-1",
+            "resume",
+            dry_run=False,
+            permissions=CopilotPermissions(tools=["web_fetch"], tools_exclude=False),
+        )
+    call = schedule_turn.await_args
+    assert call is not None
+    assert call.kwargs["session_id"] == "sess-1"
+    assert call.kwargs["permissions"].tools == ["web_fetch"]
+    assert call.kwargs["permissions"].tools_exclude is False

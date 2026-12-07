@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { Dialog } from "../Dialog";
 
 vi.mock("@/lib/hooks/useBreakpoint", () => ({
@@ -31,7 +31,9 @@ describe("Dialog as Drawer (small screen)", () => {
     renderDrawerDialog({ title: "Drawer Title" });
 
     const dialog = screen.getByRole("dialog");
-    const heading = within(dialog).getByText("Drawer Title");
+    const heading = within(dialog).getByRole("heading", {
+      name: "Drawer Title",
+    });
     expect(heading).toBeDefined();
     expect(heading.classList.contains("sr-only")).toBe(false);
   });
@@ -40,7 +42,7 @@ describe("Dialog as Drawer (small screen)", () => {
     renderDrawerDialog({});
 
     const dialog = screen.getByRole("dialog");
-    const fallback = within(dialog).getByText("Dialog");
+    const fallback = within(dialog).getByRole("heading", { name: "Dialog" });
     expect(fallback).toBeDefined();
     expect(fallback.classList.contains("sr-only")).toBe(true);
   });
@@ -49,7 +51,7 @@ describe("Dialog as Drawer (small screen)", () => {
     renderDrawerDialog({ title: "" });
 
     const dialog = screen.getByRole("dialog");
-    const fallback = within(dialog).getByText("Dialog");
+    const fallback = within(dialog).getByRole("heading", { name: "Dialog" });
     expect(fallback).toBeDefined();
     expect(fallback.classList.contains("sr-only")).toBe(true);
   });
@@ -61,4 +63,33 @@ describe("Dialog as Drawer (small screen)", () => {
     const closeButton = within(dialog).getByLabelText("Close");
     expect(closeButton).toBeDefined();
   });
+
+  // As the modal above lg does, or focus stays on the page behind it (#17607)
+  test("moves focus to its close button as it opens", async () => {
+    const opener = focusOpener();
+
+    renderOpenDrawer();
+
+    const dialog = screen.getByRole("dialog");
+    const close = within(dialog).getByRole("button", { name: "Close" });
+    await waitFor(() => expect(document.activeElement).toBe(close));
+    opener.remove();
+  });
 });
+
+function focusOpener() {
+  const opener = document.createElement("button");
+  document.body.appendChild(opener);
+  opener.focus();
+  return opener;
+}
+
+function renderOpenDrawer() {
+  return render(
+    <Dialog title="Drawer" controlled={{ isOpen: true, set: vi.fn() }}>
+      <Dialog.Content>
+        <p>Drawer body</p>
+      </Dialog.Content>
+    </Dialog>,
+  );
+}

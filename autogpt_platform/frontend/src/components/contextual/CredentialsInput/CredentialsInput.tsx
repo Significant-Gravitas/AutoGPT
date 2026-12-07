@@ -18,7 +18,11 @@ import { DeviceAuthCredentialsModal } from "./components/DeviceAuthCredentialsMo
 import { HostScopedCredentialsModal } from "./components/HotScopedCredentialsModal/HotScopedCredentialsModal";
 import { OAuthFlowWaitingModal } from "./components/OAuthWaitingModal/OAuthWaitingModal";
 import { PasswordCredentialsModal } from "./components/PasswordCredentialsModal/PasswordCredentialsModal";
-import { getRemovedCredentialMessage, isSystemCredential } from "./helpers";
+import {
+  getRefusedPlatformKeyMessage,
+  getRemovedCredentialMessage,
+  isSystemCredential,
+} from "./helpers";
 import {
   CredentialsInputState,
   useCredentialsInput,
@@ -36,9 +40,14 @@ type Props = {
   selectedCredentials?: CredentialsMetaInput;
   siblingInputs?: Record<string, any>;
   onSelectCredentials: (newValue?: CredentialsMetaInput) => void;
+  /** Called instead of onSelectCredentials for a change the input makes by
+   *  itself, as when it lets go of a key it can't offer or picks its only key. */
+  onAutoSelectCredentials?: (newValue?: CredentialsMetaInput) => void;
   onLoaded?: (loaded: boolean) => void;
   readOnly?: boolean;
   isOptional?: boolean;
+  /** Whether an empty field picks its only saved key itself. */
+  autoSelect?: boolean;
   showTitle?: boolean;
   variant?: "default" | "node";
 };
@@ -48,10 +57,12 @@ export function CredentialsInput({
   className,
   selectedCredentials: selectedCredential,
   onSelectCredentials: onSelectCredential,
+  onAutoSelectCredentials: onAutoSelectCredential,
   siblingInputs,
   onLoaded,
   readOnly = false,
   isOptional = false,
+  autoSelect = true,
   showTitle = true,
   variant = "default",
 }: Props) {
@@ -59,10 +70,12 @@ export function CredentialsInput({
     schema,
     selectedCredential,
     onSelectCredential,
+    onAutoSelectCredential,
     siblingInputs,
     onLoaded,
     readOnly,
     isOptional,
+    autoSelect,
   });
   const [isConnectDialogOpen, setConnectDialogOpen] = useState(false);
   // The builder node keeps its per-type action flow; everywhere else goes
@@ -87,6 +100,7 @@ export function CredentialsInput({
     systemCredentials,
     oAuthError,
     removedCredentialTitle,
+    hasRefusedPlatformKey,
     isAPICredentialsModalOpen,
     isUserPasswordCredentialsModalOpen,
     isHostScopedCredentialsModalOpen,
@@ -111,6 +125,7 @@ export function CredentialsInput({
     setCredentialToDelete,
     isDeletingCredential,
     handleCredentialChange,
+    handleClearCredential,
   } = hookData;
 
   const displayName = toDisplayName(provider);
@@ -130,9 +145,10 @@ export function CredentialsInput({
         provider={provider}
         displayName={displayName}
         credentials={allCredentials}
+        allProviderCredentials={hookData.allProviderCredentials}
         selectedCredential={selectedCredential}
         onSelectCredential={handleCredentialSelect}
-        onClearCredential={() => handleCredentialChange(undefined)}
+        onClearCredential={handleClearCredential}
         onAddCredential={
           usesConnectDialog
             ? () => setConnectDialogOpen(true)
@@ -144,6 +160,7 @@ export function CredentialsInput({
         showTitle={showTitle}
         readOnly={readOnly}
         variant={variant}
+        listsSingleKey={!autoSelect}
       />
 
       {!readOnly && (
@@ -153,6 +170,7 @@ export function CredentialsInput({
               schema={schema}
               provider={provider}
               displayName={displayName}
+              siblingInputs={siblingInputs}
               open={isConnectDialogOpen}
               onClose={() => setConnectDialogOpen(false)}
             />
@@ -238,7 +256,7 @@ export function CredentialsInput({
           {removedCredentialTitle && (
             <Alert variant="warning" aria-live="polite" className="mt-2">
               <AlertDescription>
-                <Text variant="body" unmask={false}>
+                <Text variant="body">
                   {getRemovedCredentialMessage(
                     removedCredentialTitle,
                     selectedCredential,
@@ -249,8 +267,22 @@ export function CredentialsInput({
             </Alert>
           )}
 
+          {hasRefusedPlatformKey && (
+            <Alert variant="warning" aria-live="polite" className="mt-2">
+              <AlertDescription>
+                <Text variant="body">
+                  {getRefusedPlatformKeyMessage(
+                    selectedCredential,
+                    displayName,
+                    userCredentials.length > 0,
+                  )}
+                </Text>
+              </AlertDescription>
+            </Alert>
+          )}
+
           {oAuthError && (
-            <Text variant="body" className="mt-2 text-red-500">
+            <Text variant="body" tone="error" className="mt-2">
               Error: {oAuthError}
             </Text>
           )}

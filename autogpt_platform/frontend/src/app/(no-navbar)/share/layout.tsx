@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 
+// Every shared page stays out of search results. Each kind of share names
+// itself, in its tab and link preview, from a layout beside its page.
 export const metadata: Metadata = {
-  title: "Shared Agent Run - AutoGPT",
-  description: "View shared agent run results",
   robots: "noindex, nofollow",
 };
 

@@ -2,7 +2,6 @@
 
 import { FilterHorizontalIcon } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/atoms/Button/Button";
-import { Icon } from "@/components/atoms/Icon/Icon";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -31,14 +30,12 @@ export function HomeTileFilter({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
-          variant="secondary"
+          variant="ghost"
           size="small"
-          className="min-w-0"
-          leftIcon={
-            <Icon icon={FilterHorizontalIcon} size={15} aria-hidden="true" />
-          }
+          tone="secondary"
+          className="hover:text-foreground-strong"
+          leadingIcon={FilterHorizontalIcon}
           aria-label={`${ariaLabelPrefix}: ${activeLabel}`}
-          unmask={false}
         >
           {activeLabel}
         </Button>

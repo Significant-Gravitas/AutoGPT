@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  answerText,
   asItems,
   asObject,
   dictToOutputItems,
@@ -8,6 +9,7 @@ import {
   humanizeKey,
   inline,
   integrationIconSrc,
+  isWebhookIngressUrl,
   resultItemKey,
   safeHostname,
   str,
@@ -67,6 +69,33 @@ describe("stripBaseFields", () => {
       }),
     ).toEqual({ result: 5 });
   });
+
+  it("drops a name that only echoes the discriminator", () => {
+    // no_results repeats its own type in `name`. Left in, it renders as a
+    // "Name no_results" row and makes the object two-keyed, so the card that
+    // handles a lone string array never runs and the suggestions come out raw.
+    expect(
+      stripBaseFields({
+        type: "no_results",
+        message: "Nothing found",
+        suggestions: ["Try broader keywords"],
+        name: "no_results",
+      }),
+    ).toEqual({ suggestions: ["Try broader keywords"] });
+  });
+
+  it("keeps a name that is real payload", () => {
+    // A folder, file, or block is named, and that name is the answer. It is
+    // only envelope when it repeats the type.
+    expect(
+      stripBaseFields({
+        type: "folder_created",
+        message: "Created",
+        name: "Testing",
+        id: "f1",
+      }),
+    ).toEqual({ name: "Testing", id: "f1" });
+  });
 });
 
 describe("resultItemKey", () => {
@@ -113,6 +142,20 @@ describe("integrationIconSrc", () => {
   it("rejects providers without safe characters", () => {
     expect(integrationIconSrc("../../")).toBeNull();
   });
+
+  it("maps MCP catalog provider slugs to their service logos", () => {
+    expect(integrationIconSrc("mcp_amplitude")).toBe(
+      "/integrations/amplitude.png",
+    );
+    expect(integrationIconSrc("mcp_linear")).toBe("/integrations/linear.png");
+    expect(integrationIconSrc("mcp_agentmail")).toBe(
+      "/integrations/agent_mail.png",
+    );
+    expect(integrationIconSrc("constructor")).toBe(
+      "/integrations/constructor.png",
+    );
+    expect(integrationIconSrc("mcp_")).toBeNull();
+  });
 });
 
 describe("result formatting", () => {
@@ -154,5 +197,41 @@ describe("result formatting", () => {
     expect(inline("text")).toBe("text");
     expect(inline(3)).toBe("3");
     expect(inline(false)).toBe("false");
+  });
+});
+
+describe("isWebhookIngressUrl", () => {
+  it("matches backend webhook ingress URLs", () => {
+    expect(
+      isWebhookIngressUrl(
+        "https://backend.agpt.co/api/integrations/generic_webhook/webhooks/wh-1/ingress",
+      ),
+    ).toBe(true);
+  });
+
+  it("ignores ordinary links", () => {
+    expect(isWebhookIngressUrl("https://example.com/webhooks/docs")).toBe(
+      false,
+    );
+    expect(
+      isWebhookIngressUrl("https://example.com/webhooks/wh-1/ingress-guide"),
+    ).toBe(false);
+  });
+});
+
+describe("answerText", () => {
+  // A panel renders again on every update to its chat, and printing a long
+  // list each time is wasted work.
+  it("prints a list once however often its panel renders", () => {
+    const list = Array.from({ length: 3_000 }, (_, i) => i);
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      const first = answerText(list);
+
+      expect(answerText(list)).toBe(first);
+      expect(stringify).toHaveBeenCalledTimes(1);
+    } finally {
+      stringify.mockRestore();
+    }
   });
 });

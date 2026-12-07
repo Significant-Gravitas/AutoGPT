@@ -13,6 +13,9 @@ def _execution(
     status: ExecutionStatus = ExecutionStatus.COMPLETED,
     activity_status: str | None = None,
     error: str | None = None,
+    schedule_id: str | None = None,
+    webhook_id: str | None = None,
+    node_error_count: int = 0,
 ) -> GraphExecutionMeta:
     return GraphExecutionMeta(
         id="run-1",
@@ -27,8 +30,14 @@ def _execution(
         started_at=NOW - timedelta(minutes=5),
         ended_at=NOW,
         expert_id="expert-1",
+        schedule_id=schedule_id,
+        webhook_id=webhook_id,
         stats=GraphExecutionMeta.Stats(
-            activity_status=activity_status, error=error, duration=30.0, cost=9
+            activity_status=activity_status,
+            error=error,
+            duration=30.0,
+            cost=9,
+            node_error_count=node_error_count,
         ),
     )
 
@@ -73,6 +82,21 @@ def test_outcome_splits_the_summary_and_carries_stats() -> None:
     assert (item.expert_name, item.expert_role) == ("Ana", "Researcher")
 
 
+def test_outcome_carries_what_fired_the_run() -> None:
+    def compose(execution: GraphExecutionMeta):
+        return compose_run_outcome(
+            execution, agent_name="Inbox triage", library_agent_id=None, expert=None
+        )
+
+    scheduled = compose(_execution(schedule_id="sched-1"))
+    triggered = compose(_execution(webhook_id="hook-1"))
+    by_hand = compose(_execution())
+
+    assert (scheduled.schedule_id, scheduled.webhook_id) == ("sched-1", None)
+    assert (triggered.schedule_id, triggered.webhook_id) == (None, "hook-1")
+    assert (by_hand.schedule_id, by_hand.webhook_id) == (None, None)
+
+
 def test_a_raw_error_stays_out_of_the_headline() -> None:
     item = compose_run_outcome(
         _execution(status=ExecutionStatus.FAILED, error="KeyError: 'recipient'"),
@@ -99,6 +123,19 @@ def test_a_failure_without_an_error_gets_a_next_step_detail() -> None:
     assert item.detail == (
         "Open the run to inspect the failure and choose the next step."
     )
+
+
+def test_a_negative_step_error_count_reads_as_none() -> None:
+    item = compose_run_outcome(
+        _execution(node_error_count=-1),
+        agent_name="Inbox triage",
+        library_agent_id=None,
+        expert=None,
+    )
+
+    assert item.status == "COMPLETED"
+    assert item.failed_step_count == 0
+    assert item.detail == "Completed successfully."
 
 
 def test_split_summary_uses_fallbacks_for_empty_input() -> None:

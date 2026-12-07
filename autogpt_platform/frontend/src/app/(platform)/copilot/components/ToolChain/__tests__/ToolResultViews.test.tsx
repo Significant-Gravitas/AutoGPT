@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChainRow } from "../helpers";
 import {
   FileCard,
@@ -36,6 +36,31 @@ describe("SearchResults", () => {
     const link = screen.getByRole("link", { name: "Wiki page" });
     expect(link.getAttribute("href")).toBe("https://en.wikipedia.org/wiki/X");
     expect(screen.getByText("en.wikipedia.org")).toBeDefined();
+  });
+
+  it("labels each cited source with its [n] number, even when URLs repeat", () => {
+    const consoleError = vi.spyOn(console, "error");
+    render(
+      <SearchResults
+        items={[
+          { n: 3, title: "First cite", url: "https://example.com/a" },
+          { n: 12, title: "Same page again", url: "https://example.com/a" },
+          { title: "Stored before numbering", url: "https://example.com/old" },
+        ]}
+        answer="Claim.[3] Another claim.[12]"
+      />,
+    );
+
+    expect(screen.getByText("[3]")).toBeDefined();
+    expect(screen.getByText("[12]")).toBeDefined();
+    expect(screen.getAllByText(/^\[\d+\]$/)).toHaveLength(2);
+    expect(
+      screen
+        .getByRole("link", { name: "Same page again" })
+        .getAttribute("href"),
+    ).toBe("https://example.com/a");
+    expect(consoleError).not.toHaveBeenCalled();
+    consoleError.mockRestore();
   });
 
   it("renders unlinked results as plain text", () => {
@@ -207,14 +232,79 @@ describe("KeyValueList", () => {
     expect(screen.getByText("raw output")).toBeDefined();
   });
 
-  it("renders nothing for empty strings", () => {
-    const { container } = render(<KeyValueList value="   " />);
+  // An MCP tool can answer with a number, a flag or a list as well as text.
+  it.each([
+    [42, "42"],
+    [false, "false"],
+    [["alpha", 2], '[ "alpha", 2 ]'],
+  ])("renders the answer %j", (value, expected) => {
+    const { container } = render(<KeyValueList value={value} />);
 
-    expect(container.firstChild).toBeNull();
+    expect(container.textContent?.replace(/\s+/g, " ").trim()).toBe(expected);
   });
 
-  it("renders nothing for empty objects", () => {
-    const { container } = render(<KeyValueList value={{}} />);
+  // The backend cuts long text short but sends a list whole, and printing it
+  // adds a line per value.
+  it("shows the start of a long list and says how long it is", () => {
+    const value = Array.from({ length: 3_000 }, (_, i) => i);
+    const printed = JSON.stringify(value, null, 2);
+    const { container } = render(<KeyValueList value={value} />);
+
+    expect(container.querySelector("p")?.textContent).toBe(
+      printed.slice(0, 10_000),
+    );
+    expect(
+      screen.getByText(
+        `Preview of ${printed.length.toLocaleString()} characters`,
+      ),
+    ).toBeDefined();
+  });
+
+  it("says the rest of output the backend cut short is in the workspace", () => {
+    render(
+      <KeyValueList
+        value={
+          "<tool-output-truncated total_chars=90000>\nthe start\n</tool-output-truncated>"
+        }
+      />,
+    );
+
+    expect(screen.getByText("the start")).toBeDefined();
+    expect(
+      screen.getByText(
+        "Preview of 90,000 characters — full output saved to the workspace",
+      ),
+    ).toBeDefined();
+  });
+
+  // The backend can cut an answer that opens with nothing but whitespace.
+  it("says how long a cut answer is when its preview is blank", () => {
+    const { container } = render(
+      <KeyValueList
+        value={
+          "<tool-output-truncated total_chars=90000>\n \n</tool-output-truncated>"
+        }
+      />,
+    );
+
+    const notice = screen.getByText(
+      "Preview of 90,000 characters — full output saved to the workspace",
+    );
+    expect([...container.querySelectorAll("p")]).toEqual([notice]);
+  });
+
+  // An opened result is never a blank panel.
+  it.each([["   "], [{}], [[]], [null]])(
+    "says nothing was found for a blank %j",
+    (value) => {
+      render(<KeyValueList value={value} />);
+
+      expect(screen.getByText("Nothing found.")).toBeDefined();
+    },
+  );
+
+  it("renders nothing while there is no output yet", () => {
+    const { container } = render(<KeyValueList value={undefined} />);
 
     expect(container.firstChild).toBeNull();
   });

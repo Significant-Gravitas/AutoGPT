@@ -3,16 +3,28 @@
 Everything goes out on a transactional stream, separate from marketing mail
 (which the platform does not send at all — the onboarding tour and the monthly
 changelog are MailerLite's). Every message carries a plain-text MIME part built
-from the same data model, and one-click List-Unsubscribe headers on every
-family except Ops, which is internal mail and deliberately not opt-in.
+from the same data model. Product notifications carry one-click
+List-Unsubscribe headers; billing, auth and internal Ops mail do not.
+
+Each message is tagged with what it is (the notification type, ``auth`` or
+``owner_email``).
+Postmark echoes the tag in its delivery, open, click and bounce webhooks,
+which ``api/features/postmark`` turns into PostHog events. Every message also
+says whether Postmark tracks its opens and clicks, so the stream's own default
+never decides: notification mail follows ``postmark_track_opens_and_clicks``,
+and auth mail is never tracked, since its links carry sign-in tokens, nor is
+mail a user's run sends them, whose links are their own.
 """
 
 import asyncio
 import logging
+from typing import Any
 
 from postmarker.core import PostmarkClient
+from postmarker.exceptions import ClientError
 from postmarker.models.emails import EmailManager
 from prisma.enums import NotificationType
+from requests import RequestException
 
 from backend.data.notifications import (
     BaseNotificationData,
@@ -21,13 +33,26 @@ from backend.data.notifications import (
     supports_list_unsubscribe,
 )
 from backend.notifications.renderer import EmailUrls, RenderedEmail, build_urls, render
-from backend.util.settings import Settings
+from backend.util.exceptions import MissingConfigError
+from backend.util.settings import (
+    POSTMARK_DEFAULT_API_URL,
+    AppEnvironment,
+    BehaveAs,
+    Settings,
+)
 
 logger = logging.getLogger(__name__)
 settings = Settings()
 
 # Bounds how long one send can hold a thread-pool worker.
 POSTMARK_TIMEOUT_SECONDS = 30
+# A sign-up waits on this lookup, so it gives up long before a send would.
+SUPPRESSION_LOOKUP_TIMEOUT_SECONDS = 2
+
+# Postmark tag for Better Auth's emails, which are not notifications.
+AUTH_EMAIL_TAG = "auth"
+# Postmark tag for SendEmailToMeBlock's emails to the account owner.
+OWNER_EMAIL_TAG = "owner_email"
 
 
 class TypedPostmarkClient(PostmarkClient):
@@ -40,18 +65,35 @@ class TypedPostmarkClient(PostmarkClient):
 class EmailSender:
     def __init__(self):
         if settings.secrets.postmark_server_api_token:
+            api_url = _postmark_api_url()
             self.postmark = TypedPostmarkClient(
                 server_token=settings.secrets.postmark_server_api_token,
                 # postmarker defaults to no timeout, which hands `requests` an
                 # unbounded wait. Every send occupies a thread-pool worker, so a
                 # hung Postmark call would otherwise exhaust the pool.
                 timeout=POSTMARK_TIMEOUT_SECONDS,
+                root_api_url=api_url,
+            )
+            self.postmark_lookups = TypedPostmarkClient(
+                server_token=settings.secrets.postmark_server_api_token,
+                timeout=SUPPRESSION_LOOKUP_TIMEOUT_SECONDS,
+                root_api_url=api_url,
+            )
+            # A redirect would carry the server token to wherever it points.
+            for client in (self.postmark, self.postmark_lookups):
+                client.session.max_redirects = 0
+        elif _is_hosted_production():
+            raise MissingConfigError(
+                "POSTMARK_SERVER_API_TOKEN is not set. Production (APP_ENV=prod, "
+                "BEHAVE_AS=cloud) sends all of its email through Postmark, so the "
+                "notification service won't start without it."
             )
         else:
             logger.warning(
                 "Postmark server API token not found, email sending disabled"
             )
             self.postmark = None
+            self.postmark_lookups = None
 
     async def send_notification(
         self,
@@ -60,11 +102,12 @@ class EmailSender:
         data: BaseNotificationData,
         unsubscribe_link: str,
         volume_links: dict[str, str] | None = None,
+        first_name: str | None = None,
     ) -> None:
         """Render and send one notification. Raises on delivery failure so the
         queue consumer's retry-with-backoff can recover."""
         urls = build_urls(unsubscribe_link, volume_links)
-        email = render(notification_type, data, user_email, urls)
+        email = render(notification_type, data, user_email, urls, first_name=first_name)
         await self._deliver(notification_type, user_email, email, urls)
 
     async def _deliver(
@@ -82,39 +125,110 @@ class EmailSender:
             if supports_list_unsubscribe(notification_type)
             else None
         )
+        stream = get_delivery_stream(notification_type)
         await self._send(
             user_email=user_email,
-            sender=_sender_for(get_delivery_stream(notification_type)),
+            tag=notification_type.value.lower(),
+            sender=_sender_for(stream),
+            reply_to=_reply_to_for(stream),
             subject=email.subject,
             html_body=email.html,
             text_body=email.text,
             headers=headers,
         )
 
-    def send_email_or_raise(self, user_email: str, subject: str, body: str) -> None:
+    def send_email_or_raise(
+        self,
+        user_email: str,
+        subject: str,
+        body: str,
+        text_body: str | None = None,
+        reply_to: str | None = None,
+    ) -> None:
         """Send a one-off transactional email (e.g. Better Auth password-reset
         and verification links) with no notification templating or preference
         gating. Raises if the Postmark client is not configured so callers can
-        surface the failure instead of silently dropping an auth email."""
+        surface the failure instead of silently dropping an auth email.
+        Fake preview recipients are intentionally skipped."""
+        if _suppress_preview_email(user_email):
+            return
         if not self.postmark:
             raise RuntimeError("Postmark is not configured; cannot send email")
         self.postmark.emails.send(
             From=settings.config.postmark_sender_email,
+            ReplyTo=reply_to,
             To=user_email,
             Subject=subject,
             HtmlBody=body,
+            TextBody=text_body,
             MessageStream=settings.config.postmark_transactional_stream,
+            Tag=AUTH_EMAIL_TAG,
+            # A reset or verification link holds a token; link tracking would
+            # route it through Postmark's redirect and into the click webhook.
+            **_tracking(False),
+        )
+
+    def is_suppressed(self, user_email: str) -> bool:
+        """Whether Postmark has marked this address inactive (a hard bounce,
+        spam complaint or manual suppression), so a send to it would be refused.
+        False when Postmark isn't configured or doesn't answer: the lookup must
+        never block a sign-up."""
+        if not self.postmark_lookups:
+            return False
+        stream = settings.config.postmark_transactional_stream
+        try:
+            found = self.postmark_lookups.call(
+                "GET",
+                f"message-streams/{stream}/suppressions/dump",
+                EmailAddress=user_email,
+            )
+        except (ClientError, RequestException, ValueError) as e:
+            logger.warning(f"Postmark suppression lookup failed: {type(e).__name__}")
+            return False
+        return any(
+            entry.get("EmailAddress", "").lower() == user_email.lower()
+            for entry in found.get("Suppressions", [])
+        )
+
+    async def send_owner_email(
+        self,
+        user_email: str,
+        email: RenderedEmail,
+        attachments: list[dict[str, str]],
+    ) -> None:
+        """Raises when Postmark is not configured: the run that asked for this
+        reports a failure instead of a send that never happened."""
+        if not self.postmark:
+            raise RuntimeError("Email sending isn't set up on this server.")
+        await self._send(
+            user_email=user_email,
+            tag=OWNER_EMAIL_TAG,
+            sender=_sender_for(DeliveryStream.PRODUCT),
+            reply_to=_reply_to_for(DeliveryStream.PRODUCT),
+            subject=email.subject,
+            html_body=email.html,
+            text_body=email.text,
+            headers=None,
+            attachments=attachments,
+            # Its links are the user's own, and can carry their tokens.
+            tracked=False,
         )
 
     async def _send(
         self,
         user_email: str,
+        tag: str,
         sender: str,
         subject: str,
         html_body: str,
         text_body: str,
         headers: dict[str, str] | None,
+        reply_to: str | None = None,
+        attachments: list[dict[str, str]] | None = None,
+        tracked: bool = True,
     ) -> None:
+        if _suppress_preview_email(user_email):
+            return
         if not self.postmark:
             logger.warning("Email tried to send without Postmark configured")
             return
@@ -124,13 +238,62 @@ class EmailSender:
         await asyncio.to_thread(
             self.postmark.emails.send,
             From=sender,
+            ReplyTo=reply_to,
             To=user_email,
             Subject=subject,
             HtmlBody=html_body,
             TextBody=text_body,
             MessageStream=settings.config.postmark_transactional_stream,
             Headers=headers,
+            Attachments=attachments,
+            Tag=tag,
+            **_tracking(tracked and settings.config.postmark_track_opens_and_clicks),
         )
+
+
+def _is_hosted_production() -> bool:
+    """BEHAVE_AS=cloud alone doesn't mean AutoGPT's own hosting: the
+    single-container image runs APP_ENV=dev, and a multi-user install of it
+    sets BEHAVE_AS=cloud, often without email."""
+    return (
+        settings.config.app_env == AppEnvironment.PRODUCTION
+        and settings.config.behave_as == BehaveAs.CLOUD
+    )
+
+
+def _postmark_api_url() -> str:
+    """Where both Postmark clients send. Hosted production sends only to
+    Postmark itself: any other root, https or not, would be handed the server
+    token and every reset and verification link, so the notification service
+    refuses to start. Other installs may name a relay or a fake."""
+    api_url = settings.config.postmark_api_url
+    if api_url == POSTMARK_DEFAULT_API_URL:
+        return api_url
+    if _is_hosted_production():
+        raise MissingConfigError(
+            f"POSTMARK_API_URL must be Postmark's own API ({POSTMARK_DEFAULT_API_URL})"
+            " in production (APP_ENV=prod, BEHAVE_AS=cloud): any other root would"
+            " be sent the server token and every auth email. Unset it."
+        )
+    logger.warning(f"Postmark API requests go to {api_url}, not Postmark")
+    return api_url
+
+
+def _suppress_preview_email(user_email: str) -> bool:
+    """Preview accounts have fake addresses that would damage sender reputation."""
+    if not user_email.strip().lower().endswith("@previews.agpt.co"):
+        return False
+    logger.info("Skipping transactional email to the preview recipient domain")
+    return True
+
+
+def _tracking(enabled: bool) -> dict[str, Any]:
+    """Postmark's per-message tracking fields. Links are rewritten in the
+    HTML part only: a rewritten link in the plain-text part is a long opaque
+    redirect a reader can't check before following."""
+    if enabled:
+        return {"TrackOpens": True, "TrackLinks": "HtmlOnly"}
+    return {"TrackOpens": False, "TrackLinks": "None"}
 
 
 def _sender_for(stream: DeliveryStream) -> str:
@@ -138,4 +301,12 @@ def _sender_for(stream: DeliveryStream) -> str:
         DeliveryStream.BILLING: settings.config.billing_sender_email,
         DeliveryStream.PRODUCT: settings.config.product_sender_email,
         DeliveryStream.OPS: settings.config.ops_sender_email,
+    }[stream]
+
+
+def _reply_to_for(stream: DeliveryStream) -> str | None:
+    return {
+        DeliveryStream.BILLING: settings.config.billing_reply_to_email,
+        DeliveryStream.PRODUCT: settings.config.product_reply_to_email,
+        DeliveryStream.OPS: None,
     }[stream]

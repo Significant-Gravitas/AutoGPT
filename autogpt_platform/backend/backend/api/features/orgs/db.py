@@ -2,21 +2,31 @@
 
 import asyncio
 import logging
+from asyncio import sleep
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 
+from prisma import Prisma
 from prisma.errors import UniqueViolationError
+from prisma.types import OrgMemberWhereInput
 
+from backend.data.auth.api_key import revoke_api_keys
 from backend.data.db import prisma, transaction
+from backend.data.org_credit import forget_personal_org_owner
 from backend.data.org_migration import (
     _sanitize_slug,
     _soft_delete_blocking_orphan,
     create_personal_org,
 )
+from backend.data.tenancy import resource_role_refusal
 from backend.util.exceptions import NotFoundError
 
 from .model import OrgAliasResponse, OrgMemberResponse, OrgResponse, UpdateOrgData
 
 logger = logging.getLogger(__name__)
+
+MAX_ORGS_PER_USER = 50
+_OWNER_REMOVAL_REFUSED = "Cannot remove the org owner. Transfer ownership first."
 
 
 # ---------------------------------------------------------------------------
@@ -67,7 +77,7 @@ async def _bootstrap_personal_org(user_id: str) -> str | None:
         return None
     if not acquired:
         for _ in range(40):
-            await asyncio.sleep(0.25)
+            await sleep(0.25)
             member = await _find_personal_org_member(user_id)
             if member is not None:
                 return member.orgId
@@ -193,10 +203,72 @@ async def resolve_default_tenancy(user_id: str) -> tuple[str | None, str | None]
         return None, None
 
 
+async def resolve_member_tenancy(
+    user_id: str, organization_id: str | None, team_id: str | None
+) -> tuple[str | None, str | None]:
+    """The org/team for something ``user_id`` creates or runs, given the ones
+    it would inherit.
+
+    A preset, a trigger or a run takes the org and team of what it comes from
+    (its workflow, preset or parent run), which needn't be an org the user is
+    in. As for a request, the pair is kept only if the user is an active
+    member of the org and, when one is given, the team, checked the way
+    ``get_request_context`` checks them, and is otherwise replaced by the
+    user's own default. Unlike a request, a team
+    the user isn't on doesn't fall back to the org's home: everyone in the org
+    sees that, and what was made for a team mustn't spread to the whole org.
+    A membership whose only role is billing manager doesn't count: that role
+    covers spend, not creating or running workflows.
+    Nothing to inherit stays ``(None, None)``.
+    """
+    if organization_id and await resource_role_refusal(
+        user_id, organization_id, team_id
+    ):
+        return await resolve_default_tenancy(user_id)
+    if not organization_id:
+        return None, None
+    if await is_active_member(user_id, organization_id, team_id):
+        return organization_id, team_id
+    return await resolve_default_tenancy(user_id)
+
+
+async def is_active_member(
+    user_id: str, organization_id: str, team_id: str | None
+) -> bool:
+    """Whether the user is an active member of the organization, which isn't
+    deleted, and, when ``team_id`` is given, of that team within it, which isn't
+    archived."""
+    org_member = await prisma.orgmember.find_unique(
+        where={"orgId_userId": {"orgId": organization_id, "userId": user_id}},
+        include={"Org": True},
+    )
+    if (
+        org_member is None
+        or org_member.status != "ACTIVE"
+        or (org_member.Org is not None and org_member.Org.deletedAt is not None)
+    ):
+        return False
+    if not team_id:
+        return True
+    team_member = await prisma.teammember.find_unique(
+        where={"teamId_userId": {"teamId": team_id, "userId": user_id}},
+        include={"Team": True},
+    )
+    return (
+        team_member is not None
+        and team_member.status == "ACTIVE"
+        and team_member.Team is not None
+        and team_member.Team.orgId == organization_id
+        and team_member.Team.archivedAt is None
+    )
+
+
 async def _create_personal_org_for_user(
     user_id: str,
     slug_base: str,
     display_name: str,
+    replaces_org_id: str | None = None,
+    check_first: Callable[[Prisma], Awaitable[None]] | None = None,
 ) -> OrgResponse:
     """Create a new personal org with all required records.
 
@@ -205,7 +277,13 @@ async def _create_personal_org_for_user(
     Used here by conversion (spawning a new personal org when the old one
     becomes a team org).
     """
-    org = await create_personal_org(user_id, slug_base, display_name)
+    org = await create_personal_org(
+        user_id,
+        slug_base,
+        display_name,
+        replaces_org_id=replaces_org_id,
+        check_first=check_first,
+    )
     return OrgResponse.from_db(org, member_count=1)
 
 
@@ -237,6 +315,7 @@ async def create_org(
     # One transaction: a failure partway must not leave an org without its
     # default workspace, owner membership, profile, seat, or balance row.
     async with transaction() as tx:
+        await _check_membership_count(tx, user_id)
         org = await tx.organization.create(
             data={
                 "name": name,
@@ -302,7 +381,8 @@ async def create_org(
 
 
 async def list_user_orgs(user_id: str) -> list[OrgResponse]:
-    """List all non-deleted organizations the user belongs to."""
+    """List the user's non-deleted organizations: personal first, then the
+    rest in the order the user joined them."""
     memberships = await prisma.orgmember.find_many(
         where={
             "userId": user_id,
@@ -310,14 +390,12 @@ async def list_user_orgs(user_id: str) -> list[OrgResponse]:
             "Org": {"deletedAt": None},
         },
         include={"Org": True},
+        # Oldest membership first, by createdAt like get_request_context's
+        # default-org lookup; id only breaks exact ties.
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
-    results = []
-    for m in memberships:
-        org = m.Org
-        if org is None:
-            continue
-        results.append(OrgResponse.from_db(org))
-    return results
+    orgs = [OrgResponse.from_db(m.Org) for m in memberships if m.Org is not None]
+    return sorted(orgs, key=lambda org: not org.is_personal)
 
 
 async def get_org(org_id: str) -> OrgResponse:
@@ -401,9 +479,11 @@ async def delete_org(org_id: str) -> None:
     if org.deletedAt is not None:
         raise ValueError("Organization is already deleted")
 
-    await prisma.organization.update(
-        where={"id": org_id},
-        data={"deletedAt": datetime.now(timezone.utc)},
+    now = datetime.now(timezone.utc)
+    await prisma.organization.update(where={"id": org_id}, data={"deletedAt": now})
+    await prisma.orginvitation.update_many(
+        where={"orgId": org_id, "acceptedAt": None, "revokedAt": None},
+        data={"revokedAt": now},
     )
 
 
@@ -411,10 +491,12 @@ async def convert_personal_org(org_id: str, user_id: str) -> OrgResponse:
     """Convert a personal org to a team org.
 
     Creates a new personal org for the user so they always have one.
-    Existing resources (agents, credits, store listings) stay in the
-    team org — that's the point of converting.
+    Existing resources (agents, store listings) stay in the team org —
+    that's the point of converting. The team org's balance starts at zero;
+    the user keeps their own credits.
 
-    If new personal org creation fails, the conversion is rolled back.
+    The old org becomes a team org in the transaction that creates the new
+    personal org, so a failure leaves it untouched.
     """
     org = await prisma.organization.find_unique(where={"id": org_id})
     if org is None:
@@ -422,35 +504,20 @@ async def convert_personal_org(org_id: str, user_id: str) -> OrgResponse:
     if not org.isPersonal:
         raise ValueError("Organization is already a team org")
 
-    # Step 1: Flip isPersonal on the old org
-    await prisma.organization.update(
-        where={"id": org_id},
-        data={"isPersonal": False},
+    slug_base = f"{_sanitize_slug(org.slug)}-personal-1"
+    user = await prisma.user.find_unique(where={"id": user_id})
+    display_name = user.name if user and user.name else org.name
+
+    await _create_personal_org_for_user(
+        user_id=user_id,
+        slug_base=slug_base,
+        display_name=display_name,
+        replaces_org_id=org_id,
+        # The new personal org is a membership like any other.
+        check_first=lambda tx: _check_membership_count(tx, user_id),
     )
-
-    # Step 2: Create a new personal org for the user
-    try:
-        slug_base = f"{_sanitize_slug(org.slug)}-personal-1"
-        # Fetch user name for display
-        user = await prisma.user.find_unique(where={"id": user_id})
-        display_name = user.name if user and user.name else org.name
-
-        await _create_personal_org_for_user(
-            user_id=user_id,
-            slug_base=slug_base,
-            display_name=display_name,
-        )
-    except Exception:
-        # Roll back: restore isPersonal on the old org
-        logger.exception(
-            f"Failed to create new personal org for user {user_id} during "
-            f"conversion of org {org_id} — rolling back"
-        )
-        await prisma.organization.update(
-            where={"id": org_id},
-            data={"isPersonal": True},
-        )
-        raise
+    # New runs bill the team org's balance now, not after the cached minute.
+    forget_personal_org_owner(org_id)
 
     return await get_org(org_id)
 
@@ -477,17 +544,26 @@ async def add_org_member(
     invited_by: str | None = None,
 ) -> OrgMemberResponse:
     """Add a member to an organization and its default workspace."""
-    member = await prisma.orgmember.create(
-        data={
-            "orgId": org_id,
-            "userId": user_id,
-            "isAdmin": is_admin,
-            "isBillingManager": is_billing_manager,
-            "status": "ACTIVE",
-            "invitedByUserId": invited_by,
-        },
-        include={"User": True},
-    )
+    # A personal org bills the owner's own wallet, so a second member would
+    # spend it with no billing permission of their own.
+    if await prisma.organization.find_first(where={"id": org_id, "isPersonal": True}):
+        raise ValueError(
+            "Cannot add a member to a personal organization. Convert it first."
+        )
+
+    async with transaction() as tx:
+        await _check_membership_count(tx, user_id, joining_org_id=org_id)
+        member = await tx.orgmember.create(
+            data={
+                "orgId": org_id,
+                "userId": user_id,
+                "isAdmin": is_admin,
+                "isBillingManager": is_billing_manager,
+                "status": "ACTIVE",
+                "invitedByUserId": invited_by,
+            },
+            include={"User": True},
+        )
 
     default_ws = await prisma.team.find_first(
         where={"orgId": org_id, "isDefault": True}
@@ -505,6 +581,33 @@ async def add_org_member(
         )
 
     return OrgMemberResponse.from_db(member)
+
+
+async def _check_membership_count(
+    tx: Prisma, user_id: str, *, joining_org_id: str | None = None
+) -> None:
+    """Refuse a membership past `MAX_ORGS_PER_USER`; the transaction's first call.
+
+    Bounded at the write, because the listing has no page to truncate. The lock
+    makes concurrent adds count one after another, which needs READ COMMITTED.
+    """
+    await tx.execute_raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+    await tx.execute_raw(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        f"org-memberships:{user_id}",
+    )
+    where: OrgMemberWhereInput = {
+        "userId": user_id,
+        "status": "ACTIVE",
+        "Org": {"deletedAt": None},
+    }
+    if joining_org_id:
+        # Re-joining the same org stays the unique violation callers expect.
+        where["orgId"] = {"not": joining_org_id}
+    if await tx.orgmember.count(where=where) >= MAX_ORGS_PER_USER:
+        raise ValueError(
+            f"An account belongs to at most {MAX_ORGS_PER_USER} organizations"
+        )
 
 
 async def update_org_member(
@@ -554,13 +657,15 @@ async def update_org_member(
 
 
 async def remove_org_member(org_id: str, user_id: str, requesting_user_id: str) -> None:
-    """Remove a member from an organization and all its workspaces.
+    """Remove a member from an organization and all its workspaces, and revoke
+    the API keys they made in it.
 
     Guards:
     - Cannot remove the org owner (transfer ownership first)
     - Cannot remove yourself (use leave flow instead)
     - Cannot remove a user who has active schedules (transfer/cancel first)
-    - Cannot remove a user who would become org-less (no other org memberships)
+
+    A member left with no organization gets a personal one on their next request.
     """
     member = await prisma.orgmember.find_unique(
         where={"orgId_userId": {"orgId": org_id, "userId": user_id}}
@@ -568,81 +673,63 @@ async def remove_org_member(org_id: str, user_id: str, requesting_user_id: str) 
     if member is None:
         raise NotFoundError(f"Member {user_id} not found in org {org_id}")
     if member.isOwner:
-        raise ValueError("Cannot remove the org owner. Transfer ownership first.")
+        raise ValueError(_OWNER_REMOVAL_REFUSED)
     if user_id == requesting_user_id:
         raise ValueError(
             "Cannot remove yourself from an organization. "
             "Ask another admin to remove you, or transfer ownership first."
         )
 
-    # Check if user would become org-less
-    other_memberships = await prisma.orgmember.count(
-        where={
-            "userId": user_id,
-            "status": "ACTIVE",
-            "orgId": {"not": org_id},
-            "Org": {"deletedAt": None},
-        }
-    )
-    if other_memberships == 0:
-        raise ValueError(
-            "Cannot remove this member — they have no other organization memberships "
-            "and would be locked out. They must join or create another org first."
-        )
-
     # Check for active schedules
     # TODO: Check APScheduler for active schedules owned by this user in this org
     # For now, this is a placeholder for the schedule transfer requirement
 
-    # Remove from all workspaces in this org
-    workspaces = await prisma.team.find_many(where={"orgId": org_id})
-    for ws in workspaces:
-        await prisma.teammember.delete_many(where={"teamId": ws.id, "userId": user_id})
+    async with transaction() as tx:
+        # Conditional on isOwner so a transfer that lands after the check above
+        # leaves the new owner and their workspaces in place.
+        removed = await tx.orgmember.delete_many(
+            where={"orgId": org_id, "userId": user_id, "isOwner": False}
+        )
+        if removed != 1:
+            # It passed the checks above, so it was removed meanwhile or made the owner.
+            if await tx.orgmember.find_unique(
+                where={"orgId_userId": {"orgId": org_id, "userId": user_id}}
+            ):
+                raise ValueError(_OWNER_REMOVAL_REFUSED)
+            raise NotFoundError(f"Member {user_id} not found in org {org_id}")
+        await tx.teammember.delete_many(
+            where={"userId": user_id, "Team": {"is": {"orgId": org_id}}}
+        )
 
-    # Remove org membership
-    await prisma.orgmember.delete(
-        where={"orgId_userId": {"orgId": org_id, "userId": user_id}}
-    )
+    # A key acts in the organization it was made in, so it goes with the
+    # membership. Revoked after the delete: from then on no key can be made
+    # here, so this catches every one that was. Keys for the member's other
+    # organizations are kept.
+    await revoke_api_keys(prisma, {"userId": user_id, "organizationId": org_id})
 
 
 async def transfer_ownership(
     org_id: str, current_owner_id: str, new_owner_id: str
 ) -> None:
-    """Transfer org ownership atomically. Both updates happen in one statement."""
+    """Hand ownership to another member. The release only matches while the caller
+    still owns the org, so a concurrent second transfer finds nothing to release."""
     if current_owner_id == new_owner_id:
         raise ValueError("Cannot transfer ownership to the same user")
 
-    current = await prisma.orgmember.find_unique(
-        where={"orgId_userId": {"orgId": org_id, "userId": current_owner_id}}
-    )
-    if current is None or not current.isOwner:
-        raise ValueError("Current user is not the org owner")
+    async with transaction() as tx:
+        released = await tx.orgmember.update_many(
+            where={"orgId": org_id, "userId": current_owner_id, "isOwner": True},
+            data={"isOwner": False},
+        )
+        if released != 1:
+            raise ValueError("Current user is not the org owner")
 
-    new = await prisma.orgmember.find_unique(
-        where={"orgId_userId": {"orgId": org_id, "userId": new_owner_id}}
-    )
-    if new is None:
-        raise NotFoundError(f"User {new_owner_id} is not a member of org {org_id}")
-
-    await prisma.execute_raw(
-        """
-        UPDATE "OrgMember"
-        SET "isOwner" = CASE
-                WHEN "userId" = $1 THEN false
-                WHEN "userId" = $2 THEN true
-                ELSE "isOwner"
-            END,
-            "isAdmin" = CASE
-                WHEN "userId" = $2 THEN true
-                ELSE "isAdmin"
-            END,
-            "updatedAt" = NOW()
-        WHERE "orgId" = $3 AND "userId" IN ($1, $2)
-        """,
-        current_owner_id,
-        new_owner_id,
-        org_id,
-    )
+        promoted = await tx.orgmember.update_many(
+            where={"orgId": org_id, "userId": new_owner_id},
+            data={"isOwner": True, "isAdmin": True},
+        )
+        if promoted != 1:
+            raise NotFoundError(f"User {new_owner_id} is not a member of org {org_id}")
 
 
 # ---------------------------------------------------------------------------

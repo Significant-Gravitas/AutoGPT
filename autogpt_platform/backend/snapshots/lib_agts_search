@@ -44,13 +44,15 @@
       "recommended_schedule_cron": null,
       "is_scheduled": false,
       "next_scheduled_run": null,
+      "schedule_info_unavailable": false,
       "settings": {
         "human_in_the_loop_safe_mode": true,
         "sensitive_action_safe_mode": false,
         "builder_chat_session_id": null
       },
-      "marketplace_listing": null,
-      "store_listing_version_id": null
+      "organization_id": null,
+      "team_id": null,
+      "marketplace_listing": null
     },
     {
       "id": "test-agent-2",
@@ -96,13 +98,15 @@
       "recommended_schedule_cron": null,
       "is_scheduled": false,
       "next_scheduled_run": null,
+      "schedule_info_unavailable": false,
       "settings": {
         "human_in_the_loop_safe_mode": true,
         "sensitive_action_safe_mode": false,
         "builder_chat_session_id": null
       },
-      "marketplace_listing": null,
-      "store_listing_version_id": null
+      "organization_id": null,
+      "team_id": null,
+      "marketplace_listing": null
     }
   ],
   "pagination": {

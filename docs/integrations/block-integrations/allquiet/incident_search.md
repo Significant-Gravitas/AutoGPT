@@ -1,9 +1,18 @@
+---
+description: Read All Quiet incidents, fetching one by ID or searching the list by status, severity, team, text or time range.
+layout:
+  description:
+    visible: false
+---
+
 # All Quiet Incident Search
 <!-- MANUAL: file_description -->
 Blocks that read All Quiet incidents — fetching a single incident by ID, or searching the incident list by status, severity, team, text or time range.
 <!-- END MANUAL -->
 
-## All Quiet Get Incident
+[All Quiet on AutoGPT](https://agpt.co/integrations/allquiet/)
+
+## AllQuiet Get Incident
 
 ### What it is
 Fetches a single All Quiet incident by ID
@@ -39,7 +48,7 @@ A triage agent receives an incident ID from the trigger block, fetches it with `
 
 ---
 
-## All Quiet List Incidents
+## AllQuiet List Incidents
 
 ### What it is
 Searches All Quiet incidents by status, severity, team or text

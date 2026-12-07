@@ -8,56 +8,118 @@ approving the last item resolves the condition instead of leaving a stale alert
 behind.
 """
 
+import asyncio
 import logging
+from urllib.parse import quote
 
 from prisma.enums import AlertCause, ReviewStatus
 from prisma.models import PendingHumanReview
+from prisma.types import PendingHumanReviewWhereInput
 
+from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_SESSION_PREFIX
 from backend.data import alerts as alerts_db
+from backend.data.alerts import LIVE_STATUSES
 from backend.data.graph import get_graph_metadata
 from backend.notifications.alert_causes import AwaitingReviewCause
+from backend.notifications.push.triggers import push_review_waiting
 from backend.util.logging import TruncatedLogger
 
 logger = TruncatedLogger(logging.getLogger(__name__), prefix="[ReviewAlerts]")
 
+# Strong refs for in-flight phone pushes; asyncio only keeps weak ones.
+_push_tasks: set[asyncio.Task] = set()
 
-async def sync_awaiting_review(user_id: str, graph_id: str) -> None:
-    """Raise, update or clear the review-queue alert for one agent.
+
+async def sync_awaiting_review(
+    user_id: str, graph_id: str | None = None, *, chat_session_id: str | None = None
+) -> None:
+    """Raise, update or clear the review-queue alert for one agent or one chat.
 
     Never raises: a notification must not fail the review flow that triggered
     it.
     """
+    scope = f"chat {chat_session_id}" if chat_session_id else f"agent {graph_id}"
     try:
+        if chat_session_id:
+            where: PendingHumanReviewWhereInput = {
+                "OR": [
+                    {"chatSessionId": chat_session_id},
+                    # Rows an older deploy wrote in the synthetic-graph shape.
+                    {"graphExecId": f"{COPILOT_SESSION_PREFIX}{chat_session_id}"},
+                ]
+            }
+            cause_key = f"awaiting_review:chat:{chat_session_id}"
+            # The alert an older deploy raised for this chat, keyed as an agent.
+            await alerts_db.resolve_alert_condition(
+                user_id, f"awaiting_review:{COPILOT_SESSION_PREFIX}{chat_session_id}"
+            )
+        elif graph_id:
+            where = {"graphId": graph_id}
+            cause_key = f"awaiting_review:{graph_id}"
+        else:
+            return
+        where["userId"] = user_id
+        where["status"] = ReviewStatus.WAITING
         waiting = await PendingHumanReview.prisma().find_many(
-            where={
-                "userId": user_id,
-                "graphId": graph_id,
-                "status": ReviewStatus.WAITING,
-            },
-            order={"createdAt": "asc"},
+            where=where,
+            # nodeExecId breaks ties, so parallel syncs agree on the newest.
+            order=[{"createdAt": "asc"}, {"nodeExecId": "asc"}],
         )
-        cause_key = f"awaiting_review:{graph_id}"
         if not waiting:
             await alerts_db.resolve_alert_condition(user_id, cause_key)
             return
 
         oldest = waiting[0].createdAt
-        metadata = await get_graph_metadata(graph_id=graph_id)
+        if chat_session_id:
+            agent = AUTOPILOT_NAME
+            cta_path = f"/copilot?sessionId={quote(chat_session_id)}"
+        else:
+            assert graph_id
+            metadata = await get_graph_metadata(graph_id=graph_id)
+            agent = metadata.name if metadata else f"Workflow {graph_id[:8]}"
+            cta_path = f"/library/agents/{graph_id}/reviews"
         cause = AwaitingReviewCause(
-            cta_path=f"/library/agents/{graph_id}/reviews",
-            agent=metadata.name if metadata else f"Agent {graph_id[:8]}",
+            cta_path=cta_path,
+            agent=agent,
             count=len(waiting),
-            since_label=f"{oldest.day} {oldest.strftime('%b')}, {oldest.strftime('%H:%M')}",
+            since_label=f"{oldest.day} {oldest.strftime('%b %Y')}, {oldest.strftime('%H:%M')} UTC",
         )
+        previous_count = await _previous_count(user_id, cause_key)
         await alerts_db.raise_alert_condition(
             user_id=user_id,
             cause=AlertCause.AWAITING_REVIEW,
             cause_key=cause_key,
             data=cause.model_dump(mode="json"),
         )
+        task = asyncio.create_task(
+            push_review_waiting(
+                user_id, cause_key, cause, previous_count, waiting[-1].nodeExecId
+            )
+        )
+        _push_tasks.add(task)
+        task.add_done_callback(_push_tasks.discard)
     except Exception:
         logger.warning(
-            f"Could not sync the awaiting-review alert for user {user_id} agent "
-            f"{graph_id}",
+            f"Could not sync the awaiting-review alert for user {user_id} {scope}",
             exc_info=True,
         )
+
+
+async def _previous_count(user_id: str, cause_key: str) -> int:
+    """The count the live alert last held, read before raising overwrites it.
+
+    A resolved condition counts from 0, so raising it again rings the phone
+    again. A failed read also counts from 0: it may ring the phone once more,
+    but must not stop the email alert from being raised.
+    """
+    try:
+        existing = await alerts_db.get_alert_condition(user_id, cause_key)
+    except Exception:
+        logger.warning(
+            f"Could not read the awaiting-review alert {cause_key} for user {user_id}",
+            exc_info=True,
+        )
+        return 0
+    if existing and existing.status in LIVE_STATUSES:
+        return existing.data.get("count", 0)
+    return 0

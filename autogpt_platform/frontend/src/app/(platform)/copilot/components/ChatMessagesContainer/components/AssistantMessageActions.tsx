@@ -3,7 +3,8 @@
 import {
   MessageAction,
   MessageActions,
-} from "@/components/ai-elements/message";
+  type MessageActionsProps,
+} from "@/components/organisms/Message/Message";
 import { cn } from "@/lib/utils";
 import { UIDataTypes, UIMessage, UITools } from "ai";
 import { useMessageFeedback } from "../useMessageFeedback";
@@ -19,6 +20,9 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 interface Props {
   message: UIMessage<unknown, UIDataTypes, UITools>;
   sessionID: string | null;
+  savedMessageId?: string | null;
+  reveal?: MessageActionsProps["reveal"];
+  className?: string;
 }
 
 function extractTextFromParts(
@@ -31,22 +35,29 @@ function extractTextFromParts(
     .trim();
 }
 
-export function AssistantMessageActions({ message, sessionID }: Props) {
+export function AssistantMessageActions({
+  message,
+  sessionID,
+  savedMessageId,
+  reveal,
+  className,
+}: Props) {
   const {
     feedback,
+    canRate,
     showFeedbackModal,
     handleCopy,
     handleUpvote,
     handleDownvoteClick,
     handleDownvoteSubmit,
     handleDownvoteCancel,
-  } = useMessageFeedback({ sessionID, messageID: message.id });
+  } = useMessageFeedback({ sessionID, message, savedMessageId });
 
   const text = extractTextFromParts(message.parts);
 
   return (
     <>
-      <MessageActions className="mt-1">
+      <MessageActions reveal={reveal} className={cn("mt-1", className)}>
         <MessageAction
           tooltip="Copy"
           onClick={() => handleCopy(text)}
@@ -62,12 +73,15 @@ export function AssistantMessageActions({ message, sessionID }: Props) {
           variant="ghost"
           size="icon-sm"
           disabled={feedback === "downvote"}
+          aria-disabled={!canRate || undefined}
           className={cn(
-            feedback === "upvote" && "text-green-300 hover:text-green-300",
+            feedback === "upvote" && "text-success/60 hover:text-success/60",
             feedback === "downvote" && "!opacity-20",
           )}
         >
-          <Icon icon={ThumbsUpIcon} size={16} />
+          <span className={cn("flex", !canRate && "opacity-50")}>
+            <Icon icon={ThumbsUpIcon} size={16} />
+          </span>
         </MessageAction>
 
         <MessageAction
@@ -76,15 +90,18 @@ export function AssistantMessageActions({ message, sessionID }: Props) {
           variant="ghost"
           size="icon-sm"
           disabled={feedback === "upvote"}
+          aria-disabled={!canRate || undefined}
           className={cn(
-            feedback === "downvote" && "text-red-300 hover:text-red-300",
+            feedback === "downvote" && "text-error/60 hover:text-error/60",
             feedback === "upvote" && "!opacity-20",
           )}
         >
-          <Icon icon={ThumbsDownIcon} size={16} />
+          <span className={cn("flex", !canRate && "opacity-50")}>
+            <Icon icon={ThumbsDownIcon} size={16} />
+          </span>
         </MessageAction>
 
-        <TTSButton text={text} />
+        <TTSButton text={text} sessionID={sessionID} />
       </MessageActions>
 
       {showFeedbackModal && (

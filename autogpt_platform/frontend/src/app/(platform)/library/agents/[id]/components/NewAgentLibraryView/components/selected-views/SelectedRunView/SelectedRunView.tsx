@@ -1,6 +1,7 @@
 "use client";
 
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
+import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Text } from "@/components/atoms/Text/Text";
@@ -21,9 +22,12 @@ import { LoadingSelectedContent } from "../LoadingSelectedContent";
 import { RunDetailCard } from "../RunDetailCard/RunDetailCard";
 import { RunDetailHeader } from "../RunDetailHeader/RunDetailHeader";
 import { SelectedViewLayout } from "../SelectedViewLayout";
+import { RunFailures } from "./components/RunFailures/RunFailures";
 import { RunOutputs } from "./components/RunOutputs";
 import { RunSummary } from "./components/RunSummary";
 import { SelectedRunActions } from "./components/SelectedRunActions/SelectedRunActions";
+import { SelectedRunDialogs } from "./components/SelectedRunDialogs/SelectedRunDialogs";
+import { useSelectedRunActions } from "./components/SelectedRunActions/useSelectedRunActions";
 import { WebhookTriggerSection } from "./components/WebhookTriggerSection";
 import { useSelectedRunView } from "./useSelectedRunView";
 
@@ -31,6 +35,7 @@ interface Props {
   agent: LibraryAgent;
   runId: string;
   onSelectRun?: (id: string) => void;
+  onScheduleCreated?: (schedule: GraphExecutionJobInfo) => void;
   onClearSelectedRun?: () => void;
   banner?: React.ReactNode;
 }
@@ -39,6 +44,7 @@ export function SelectedRunView({
   agent,
   runId,
   onSelectRun,
+  onScheduleCreated,
   onClearSelectedRun,
   banner,
 }: Props) {
@@ -47,6 +53,15 @@ export function SelectedRunView({
 
   const breakpoint = useBreakpoint();
   const isLgScreenUp = isLargeScreen(breakpoint);
+  // The actions' buttons move between two places at the lg breakpoint, so
+  // their state and dialogs live here: a dialog open as the window crosses it
+  // stays open, with what was typed in it
+  const runActions = useSelectedRunActions({
+    agentGraphId: agent.graph_id,
+    run,
+    agent,
+    onSelectRun,
+  });
 
   const {
     pendingReviews,
@@ -88,7 +103,7 @@ export function SelectedRunView({
               <SelectedRunActions
                 agent={agent}
                 run={run}
-                onSelectRun={onSelectRun}
+                actions={runActions}
                 onClearSelectedRun={onClearSelectedRun}
               />
             ) : null}
@@ -103,11 +118,16 @@ export function SelectedRunView({
                 />
               )}
 
+            {run ? <RunFailures run={run} /> : null}
+
             <ScrollableTabs
               defaultValue={withReviews ? "reviews" : "output"}
               className="-mt-2 flex flex-col"
             >
-              <ScrollableTabsList className="px-4">
+              <ScrollableTabsList
+                // oxlint-disable-next-line design-system/no-restyle -- the tab underline (border-b) spans this padding; a margin would shorten it
+                className="px-4"
+              >
                 {withReviews && (
                   <ScrollableTabsTrigger value="reviews">
                     Reviews ({pendingReviews.length})
@@ -140,7 +160,7 @@ export function SelectedRunView({
                             emptyMessage="No pending reviews for this execution"
                           />
                         ) : (
-                          <Text variant="body" className="text-zinc-700">
+                          <Text variant="body" tone="body">
                             No pending reviews for this execution
                           </Text>
                         )}
@@ -156,10 +176,12 @@ export function SelectedRunView({
                       <RunDetailCard
                         title={
                           <div className="flex items-center gap-1">
-                            <Text variant="lead-semibold">Summary</Text>
+                            <Text variant="lead" weight="semibold">
+                              Summary
+                            </Text>
                             <InformationTooltip
                               iconSize={20}
-                              description="This AI-generated summary describes how the agent handled your task. It's an experimental feature and may occasionally be inaccurate."
+                              description="This AI-generated summary describes how the workflow handled your task. It's an experimental feature and may occasionally be inaccurate."
                             />
                           </div>
                         }
@@ -175,13 +197,16 @@ export function SelectedRunView({
                   <div className="scroll-mt-4">
                     <RunDetailCard title="Output">
                       {isLoading ? (
-                        <div className="text-neutral-500">
+                        <div className="text-foreground-tertiary">
                           <LoadingSpinner />
                         </div>
                       ) : run && "outputs" in run ? (
-                        <RunOutputs outputs={run.outputs as any} />
+                        <RunOutputs
+                          outputs={run.outputs as any}
+                          hiddenFromReplay
+                        />
                       ) : (
-                        <Text variant="body" className="text-neutral-600">
+                        <Text variant="body" tone="secondary">
                           No output from this run.
                         </Text>
                       )}
@@ -195,10 +220,12 @@ export function SelectedRunView({
                     <RunDetailCard
                       title={
                         <div className="flex items-center gap-1">
-                          <Text variant="lead-semibold">Your input</Text>
+                          <Text variant="lead" weight="semibold">
+                            Your input
+                          </Text>
                           <InformationTooltip
                             iconSize={20}
-                            description="This is the input that was provided to the agent for running this task."
+                            description="This is the input that was provided to the workflow for running this task."
                           />
                         </div>
                       }
@@ -221,11 +248,17 @@ export function SelectedRunView({
           <SelectedRunActions
             agent={agent}
             run={run}
-            onSelectRun={onSelectRun}
+            actions={runActions}
             onClearSelectedRun={onClearSelectedRun}
           />
         </div>
       ) : null}
+      <SelectedRunDialogs
+        run={run}
+        actions={runActions}
+        onSelectRun={onSelectRun}
+        onScheduleCreated={onScheduleCreated}
+      />
     </div>
   );
 }

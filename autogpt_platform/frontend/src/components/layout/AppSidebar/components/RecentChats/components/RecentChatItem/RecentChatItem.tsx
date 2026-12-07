@@ -13,10 +13,20 @@ import {
   SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
-} from "@/components/ui/sidebar";
-import Link, { useLinkStatus } from "next/link";
-import { useRef } from "react";
+  useSidebar,
+} from "@/components/molecules/Sidebar/Sidebar";
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
+import { Text } from "@/components/atoms/Text/Text";
 import {
+  Tooltip,
+  TooltipContent,
+  TooltipPortal,
+  TooltipTrigger,
+} from "@/components/atoms/Tooltip/BaseTooltip";
+import Link, { useLinkStatus } from "next/link";
+import { memo, useRef } from "react";
+import {
+  BookOpen01Icon,
   Delete02Icon,
   Download04Icon,
   Loading03Icon,
@@ -27,6 +37,7 @@ import {
   Share03Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { isKey } from "@/lib/keyboard";
 
 interface Session {
   id: string;
@@ -34,7 +45,22 @@ interface Session {
   source_platform?: string | null;
   is_processing?: boolean | null;
   is_pinned?: boolean | null;
+  created_at?: string | null;
   updated_at: string;
+}
+
+// Hovering a chat this long shows its full title and date.
+const DETAILS_DELAY = 500;
+
+function formatChatDate(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: sameYear ? undefined : "numeric",
+  });
 }
 
 interface Props {
@@ -47,12 +73,13 @@ interface Props {
   onCancelRename: () => void;
   isExporting: boolean;
   isDeleting: boolean;
-  chatSharingEnabled: boolean;
   chatPinningEnabled: boolean;
   onPin: (id: string, isPinned: boolean) => void;
   onRename: (id: string, title: string | null | undefined) => void;
   onExport: (id: string, title: string | null | undefined) => void;
   onShare: (id: string) => void;
+  isLearningEnabled: boolean;
+  onExcludeFromLearning: (id: string) => void;
   onDelete: (id: string, title: string | null | undefined) => void;
 }
 
@@ -66,12 +93,15 @@ function ChatLinkLoader() {
   return (
     <LoadingSpinner
       size="small"
-      className="ml-auto !size-4 shrink-0 text-zinc-500"
+      tone="muted"
+      className="ml-auto !size-4 shrink-0"
     />
   );
 }
 
-export function RecentChatItem({
+// Memoised: the list hands every row the same shared callbacks (taking the
+// session id), so a list refetch only re-renders rows whose session changed.
+export const RecentChatItem = memo(function RecentChatItem({
   session,
   isActive,
   isEditing,
@@ -81,15 +111,17 @@ export function RecentChatItem({
   onCancelRename,
   isExporting,
   isDeleting,
-  chatSharingEnabled,
   chatPinningEnabled,
   onPin,
   onRename,
   onExport,
   onShare,
+  isLearningEnabled,
+  onExcludeFromLearning,
   onDelete,
 }: Props) {
   const title = session.title || "Untitled chat";
+  const { isMobile } = useSidebar();
   const hasPlatformLogo = !!resolvePlatformLogo(session.source_platform);
 
   // Enter and Escape both blur the input, which would otherwise trigger a
@@ -106,12 +138,12 @@ export function RecentChatItem({
           value={editingTitle}
           onChange={(e) => onEditingTitleChange(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") {
+            if (isKey(e, "Enter")) {
               e.preventDefault();
               skipBlurSubmitRef.current = true;
               onSubmitRename(session.id);
               e.currentTarget.blur();
-            } else if (e.key === "Escape") {
+            } else if (isKey(e, "Escape")) {
               e.preventDefault();
               skipBlurSubmitRef.current = true;
               onCancelRename();
@@ -125,45 +157,64 @@ export function RecentChatItem({
             }
             onSubmitRename(session.id);
           }}
-          className="w-full rounded-md border border-zinc-300 bg-white px-2 py-1 text-sm text-zinc-800 outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500"
+          className="w-full rounded-md border border-border-strong bg-surface px-2 py-1 text-body leading-5 text-foreground-emphasis outline-none focus:border-brand focus:ring-1 focus:ring-brand max-md:py-2 max-md:text-body-lg max-md:leading-6"
         />
       </SidebarMenuItem>
     );
   }
 
+  const chatLink = (
+    <SidebarMenuButton
+      asChild
+      isActive={isActive}
+      variant="chat"
+      className="max-md:h-11"
+    >
+      <Link href={`/home?sessionId=${session.id}`}>
+        {session.is_processing ? (
+          <LoadingSpinner
+            size="small"
+            tone="brand-strong"
+            className="size-4 shrink-0"
+          />
+        ) : hasPlatformLogo ? (
+          <ChatOriginIcon sourcePlatform={session.source_platform} />
+        ) : null}
+        <OverflowText value={title} overflow="fade" tooltip={false} inherit />
+        <ChatLinkLoader />
+      </Link>
+    </SidebarMenuButton>
+  );
+
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton
-        asChild
-        isActive={isActive}
-        tooltip={title}
-        className="font-normal data-[active=true]:!bg-zinc-100 data-[active=true]:font-normal hover:!bg-zinc-100"
-      >
-        <Link href={`/copilot?sessionId=${session.id}`}>
-          {session.is_processing ? (
-            <LoadingSpinner
-              size="small"
-              className="size-4 shrink-0 text-purple-600"
-            />
-          ) : hasPlatformLogo ? (
-            <ChatOriginIcon sourcePlatform={session.source_platform} />
-          ) : null}
-          <span className="truncate">{title}</span>
-          <ChatLinkLoader />
-        </Link>
-      </SidebarMenuButton>
+      {/* Tooltips never show on a phone, and one per chat slows the sheet. */}
+      {isMobile ? (
+        chatLink
+      ) : (
+        <Tooltip delayDuration={DETAILS_DELAY}>
+          <TooltipTrigger asChild>{chatLink}</TooltipTrigger>
+          <TooltipPortal>
+            <TooltipContent variant="card" side="right" sideOffset={12}>
+              <Text variant="body" as="p" tone="base" className="break-words">
+                {title}
+              </Text>
+              <Text variant="small" as="p" tone="muted">
+                {formatChatDate(session.created_at ?? session.updated_at)}
+              </Text>
+            </TooltipContent>
+          </TooltipPortal>
+        </Tooltip>
+      )}
 
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <SidebarMenuAction
             showOnHover
             aria-label="Chat actions"
-            className="border border-zinc-200 bg-white"
+            className="max-md:!top-1.5 max-md:w-8 max-md:[&>svg]:size-5"
           >
-            <Icon
-              icon={MoreHorizontalIcon}
-              className="text-sidebar-foreground/90"
-            />
+            <Icon icon={MoreHorizontalIcon} tone="emphasis-soft" />
           </SidebarMenuAction>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
@@ -191,25 +242,26 @@ export function RecentChatItem({
             disabled={isExporting}
           >
             {isExporting ? (
-              <Icon
-                icon={Loading03Icon}
-                className="mr-2 h-4 w-4 animate-spin"
-              />
+              <Icon icon={Loading03Icon} spin className="mr-2 h-4 w-4" />
             ) : (
               <Icon icon={Download04Icon} className="mr-2 h-4 w-4" />
             )}
             {isExporting ? "Exporting…" : "Export chat"}
           </DropdownMenuItem>
-          {chatSharingEnabled && (
-            <DropdownMenuItem onClick={() => onShare(session.id)}>
-              <Icon icon={Share03Icon} className="mr-2 h-4 w-4" />
-              Share chat
+          <DropdownMenuItem onClick={() => onShare(session.id)}>
+            <Icon icon={Share03Icon} className="mr-2 h-4 w-4" />
+            Share chat
+          </DropdownMenuItem>
+          {isLearningEnabled && (
+            <DropdownMenuItem onClick={() => onExcludeFromLearning(session.id)}>
+              <Icon icon={BookOpen01Icon} className="mr-2 h-4 w-4" />
+              Exclude from learning
             </DropdownMenuItem>
           )}
           <DropdownMenuItem
             onClick={() => onDelete(session.id, session.title)}
             disabled={isDeleting}
-            className="text-red-600 focus:bg-red-50 focus:text-red-600"
+            tone="error-strong"
           >
             <Icon icon={Delete02Icon} className="mr-2 h-4 w-4" />
             Delete chat
@@ -218,4 +270,4 @@ export function RecentChatItem({
       </DropdownMenu>
     </SidebarMenuItem>
   );
-}
+});

@@ -61,6 +61,9 @@ export function CredentialRow({
     ? getCredentialTypeIcon(credType, provider)
     : fallbackIcon;
   const isNodeVariant = variant === "node";
+  // A read-only row is as wide as what it shows, so a masked key would widen
+  // it past the width that shows one: it never has one
+  const sizesToContent = readOnly && !asSelectTrigger;
   const containerRef = useRef<HTMLDivElement>(null);
   const [showMaskedKey, setShowMaskedKey] = useState(true);
 
@@ -86,74 +89,81 @@ export function CredentialRow({
     <div
       ref={containerRef}
       className={cn(
-        "flex min-w-[20rem] items-center gap-3 rounded-medium border border-zinc-200 bg-white p-3 transition-colors",
+        "flex min-w-[min(20rem,100%)] items-center gap-3 rounded-medium border border-border-base bg-surface p-3 transition-colors",
         asSelectTrigger && isNodeVariant
           ? "min-w-0 flex-1 overflow-hidden border-0 bg-transparent"
           : asSelectTrigger
             ? "border-0 bg-transparent"
             : readOnly
-              ? "w-fit"
+              ? "w-fit max-w-full"
               : "",
+        (showCaret || asSelectTrigger) && "cursor-pointer",
+        readOnly && !showCaret && !asSelectTrigger && "cursor-default",
       )}
       onClick={readOnly || showCaret || asSelectTrigger ? undefined : onSelect}
-      style={
-        readOnly || showCaret || asSelectTrigger
-          ? { cursor: showCaret || asSelectTrigger ? "pointer" : "default" }
-          : undefined
-      }
     >
-      <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-900">
-        <ProviderIcon className="h-3 w-3 text-white" />
+      <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-surface-inverse-hover">
+        <ProviderIcon className="h-3 w-3 text-foreground-inverse" />
       </div>
-      <TypeIcon className="h-5 w-5 shrink-0 text-zinc-800" />
+      <TypeIcon className="h-5 w-5 shrink-0 text-foreground-emphasis" />
       <div
         className={cn(
-          "relative flex min-w-0 flex-1 flex-nowrap items-center gap-4",
+          "flex min-w-0 flex-1 flex-nowrap items-center gap-4",
           isNodeVariant && "overflow-hidden",
         )}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <Text
             variant="body"
-            className={cn(
-              "min-w-0 shrink tracking-tight",
-              isNodeVariant ? "truncate" : "line-clamp-1 text-ellipsis",
-            )}
+            tracking="tight"
+            className="min-w-0 shrink truncate"
           >
             {getCredentialDisplayName(credential, displayName)}
           </Text>
           {isRealCredentialType && (
-            <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-[0.625rem] font-medium leading-tight text-zinc-500">
+            <span className="shrink-0 rounded bg-surface-hover px-1.5 py-0.5 text-tiny leading-tight font-medium text-foreground-tertiary">
               {getCredentialTypeLabel(credType)}
             </span>
           )}
         </div>
-        {!(asSelectTrigger && isNodeVariant) && showMaskedKey && (
-          <Text
-            variant="large"
-            className={cn(
-              "absolute top-[65%] -translate-y-1/2 overflow-hidden whitespace-nowrap font-mono tracking-tight",
-              asSelectTrigger ? "right-0" : "right-6",
-            )}
-          >
-            {"*".repeat(MASKED_KEY_LENGTH)}
-          </Text>
-        )}
+        {!(asSelectTrigger && isNodeVariant) &&
+          !sizesToContent &&
+          showMaskedKey && (
+            // In the row's flow, so a long name truncates before it; no taller
+            // than the row's icons, and nudged down because asterisks sit high
+            // in their line
+            <div
+              className={cn(
+                "flex h-6 shrink-0 translate-y-[11%] items-center",
+                !asSelectTrigger && "mr-6",
+              )}
+            >
+              <Text
+                variant="large"
+                mono
+                tracking="tight"
+                className="whitespace-nowrap"
+              >
+                {"*".repeat(MASKED_KEY_LENGTH)}
+              </Text>
+            </div>
+          )}
       </div>
       {(showCaret || (asSelectTrigger && !readOnly)) && (
         <Icon
           icon={ArrowDown01Icon}
-          className="h-4 w-4 shrink-0 text-gray-400"
+          tone="subtle"
+          className="h-4 w-4 shrink-0"
         />
       )}
       {!readOnly && !showCaret && !asSelectTrigger && onDelete && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
-              className="ml-auto shrink-0 rounded p-1 hover:bg-gray-100"
+              className="ml-auto shrink-0 rounded p-1 hover:bg-surface-hover"
               onClick={(e) => e.stopPropagation()}
             >
-              <Icon icon={MoreVerticalIcon} className="h-5 w-5 text-gray-400" />
+              <Icon icon={MoreVerticalIcon} tone="subtle" className="h-5 w-5" />
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
