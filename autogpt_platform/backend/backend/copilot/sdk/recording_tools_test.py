@@ -18,7 +18,7 @@ from prisma.enums import ReviewStatus
 
 import backend.copilot.sdk.recording_tools as rt
 from backend.api.features.local_executor.state import RecordingState
-from backend.copilot.gate import held
+from backend.copilot.gate import chat_rules, held
 from backend.copilot.gate.mcp_seam import CallRefused, approved_for
 from backend.copilot.model import ChatMessage, ChatSession, ChatSessionMetadata
 from backend.copilot.sdk import tool_adapter
@@ -814,6 +814,38 @@ class TestDryRunAsksThroughTheApprovalSystem:
 
         assert _parse(out)["code"] == "APPROVAL_REQUIRED"
         assert "this chat cannot ask them" in _parse(out)["error"]
+        assert _typed(shim) == []
+        assert approvals.rows == {}
+
+    @pytest.mark.parametrize("mode", ["auto", "unsupervised"])
+    async def test_a_dry_run_on_another_computer_than_was_approved_says_so(
+        self, approvals, dry_run, mode
+    ):
+        """The gate ruled on computer use on the computer it read. Another of
+        the user's is connected by the time the replay would start, so
+        nothing approved it there. This chat can ask, and Otto is not told
+        otherwise: the call no longer matches what was approved."""
+        shim, as_otto = dry_run
+        await chat_rules.set_scoped_rule(
+            "team", "user-1", None, "local_pc_computer:use@machine-1", "allow"
+        )
+        checked_on = shim.capture_connection_guard.return_value
+        guards = iter([checked_on])
+        shim.capture_connection_guard.side_effect = lambda: next(
+            guards, checked_on.model_copy(update={"machine_id": "machine-2"})
+        )
+        _session, call = as_otto(mode)
+
+        out = await call(_TWO_ROWS)
+
+        assert _parse(out) == {
+            "code": "APPROVAL_REQUIRED",
+            "error": (
+                "`dry_run_skill` did not run: the call no longer matches what "
+                "was approved, so nothing approved it as it stands. Nothing "
+                "ran. Make the call again."
+            ),
+        }
         assert _typed(shim) == []
         assert approvals.rows == {}
 

@@ -27,7 +27,6 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from backend.api.features.local_executor.gating import is_computer_use_enabled
-from backend.copilot import gate
 from backend.copilot.context import (
     get_current_sandbox,
     get_execution_context,
@@ -42,6 +41,7 @@ from backend.copilot.sdk.computer_use_approval import (
     Computer,
     computer_subject,
     tool_spec,
+    unapproved_refusal,
     unreadable_subject,
     used_approval_arguments,
 )
@@ -81,7 +81,7 @@ class _Call(BaseModel):
 
     @property
     def computer(self) -> Computer:
-        return Computer(machine_id=self.guard.machine_id, name=self.shim.display_name)
+        return Computer.of(self.shim, self.guard)
 
 
 async def _h_computer_tools(args: dict[str, Any]) -> dict[str, Any]:
@@ -114,7 +114,11 @@ async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:
         # lets nothing through.
         subject = computer_subject(call.tool, call.arguments, spec, call.computer)
         if not approved_for(subject.key):
-            return await _unapproved(call, used)
+            return err(
+                "APPROVAL_REQUIRED",
+                await unapproved_refusal(LOCAL_PC_COMPUTER_TOOL, call.shim, call.tool),
+                {"tool": call.tool, "arguments": used},
+            )
         result = await call.shim.computer.call(
             call.tool,
             call.arguments,
@@ -149,7 +153,8 @@ async def computer_use_subject(args: dict[str, Any]) -> Subject:
     # script or a list of paths past what a card shows would run its unseen
     # tail on that approval. Computer use and the clipboard are asked about
     # as abilities, and under the user's rule no card opens at all, so a long
-    # text to type is not refused for its length.
+    # text to type is not refused for its length. A call nobody could read
+    # may be either: approved on its card it runs whole, so it must fit one.
     if shown_whole and not card_shows_whole(args):
         raise CallRefused(
             err(
@@ -201,28 +206,6 @@ async def _call_of(args: dict[str, Any]) -> _Call | dict[str, Any]:
         )
     return _Call(
         tool=tool, arguments=arguments, timeout=timeout, shim=shim, guard=guard
-    )
-
-
-async def _unapproved(call: _Call, used: list[str]) -> dict[str, Any]:
-    """The error for a call no verdict of the gate covers: this chat cannot
-    ask, or the gate decided on what the call was when it read it."""
-    user_id, session = get_execution_context()
-    if session is None or not await gate.gate_active(user_id, session):
-        return _off(
-            LOCAL_PC_COMPUTER_TOOL,
-            "APPROVAL_REQUIRED",
-            "cannot_ask",
-            call.shim,
-            {"tool": call.tool},
-        )
-    return err(
-        "APPROVAL_REQUIRED",
-        f"`{call.tool}` did not run: nothing approved this call as it stands. "
-        "This computer's tool list read differently when the call was "
-        "checked than when it was about to run, so what was approved is not "
-        "what would run. Nothing ran. Make the call again.",
-        {"tool": call.tool, "arguments": used},
     )
 
 

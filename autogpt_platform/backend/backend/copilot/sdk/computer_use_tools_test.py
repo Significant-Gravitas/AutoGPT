@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+import backend.copilot.sdk.computer_use_approval as approval
 import backend.copilot.sdk.computer_use_tools as tools
 from backend.copilot.tools.local_pc_shim import (
     ComputerUseDriver,
@@ -75,13 +76,16 @@ def _install(
     """A turn on *shim*. *approved*: the gate let the call through on what it
     acts on, as it does under the user's rule."""
     monkeypatch.setattr(tools, "get_current_sandbox", lambda: shim)
-    monkeypatch.setattr(
-        tools,
-        "get_execution_context",
-        lambda: ("user-1", SimpleNamespace(session_id="session-1")),
-    )
+    # The handler reads the turn, and so does what it says of a call nothing
+    # approved (``computer_use_approval.unapproved_refusal``).
+    for module in (tools, approval):
+        monkeypatch.setattr(
+            module,
+            "get_execution_context",
+            lambda: ("user-1", SimpleNamespace(session_id="session-1")),
+        )
     monkeypatch.setattr(tools, "approved_for", lambda _key: approved)
-    monkeypatch.setattr(tools.gate, "gate_active", AsyncMock(return_value=True))
+    monkeypatch.setattr(approval.gate, "gate_active", AsyncMock(return_value=True))
 
 
 def _payload(result: dict) -> dict:
@@ -193,8 +197,9 @@ class TestGating:
         self, monkeypatch: pytest.MonkeyPatch
     ):
         """The gate is on and let a call through, on what the call was when
-        it read the tool list. The list reads differently now, so nothing
-        covers the call: Otto is told what happened, not that nobody can ask."""
+        it was checked. It is something else now (the tool list reads
+        differently, or another computer connected), so nothing covers it:
+        Otto is told that, whatever the cause, not that nobody can ask."""
         shim = _shim()
         _install(monkeypatch, shim, approved=False)
 
@@ -203,10 +208,9 @@ class TestGating:
         payload = _payload(result)
         assert payload["code"] == "APPROVAL_REQUIRED"
         assert payload["error"] == (
-            "`click` did not run: nothing approved this call as it stands. This "
-            "computer's tool list read differently when the call was checked "
-            "than when it was about to run, so what was approved is not what "
-            "would run. Nothing ran. Make the call again."
+            "`click` did not run: the call no longer matches what was approved, "
+            "so nothing approved it as it stands. Nothing ran. Make the call "
+            "again."
         )
         shim.computer.call.assert_not_awaited()
 
@@ -217,7 +221,7 @@ class TestGating:
         shim = _shim()
         shim.display_name = "OFFICE-PC"
         _install(monkeypatch, shim, approved=False)
-        monkeypatch.setattr(tools.gate, "gate_active", AsyncMock(return_value=False))
+        monkeypatch.setattr(approval.gate, "gate_active", AsyncMock(return_value=False))
 
         result = await tools._h_computer({"tool": "click"})
 
@@ -236,7 +240,7 @@ class TestGating:
         """The driver's guidance and schemas, nothing from the user's screen."""
         shim = _shim()
         _install(monkeypatch, shim, approved=False)
-        monkeypatch.setattr(tools.gate, "gate_active", AsyncMock(return_value=False))
+        monkeypatch.setattr(approval.gate, "gate_active", AsyncMock(return_value=False))
 
         result = await tools._h_computer_tools({})
 
@@ -460,7 +464,9 @@ class TestGating:
         monkeypatch.setattr(
             tools, "is_computer_use_enabled", AsyncMock(return_value=rolled_out)
         )
-        monkeypatch.setattr(tools.gate, "gate_active", AsyncMock(return_value=can_ask))
+        monkeypatch.setattr(
+            approval.gate, "gate_active", AsyncMock(return_value=can_ask)
+        )
 
         error = _payload(await tools._h_computer({"tool": "click"}))["error"]
 

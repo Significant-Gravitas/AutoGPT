@@ -5,7 +5,7 @@ Computer use reaches past the folder the user shared, so every call of
 until the user's rule says otherwise, on a card the approval system draws.
 Nothing else asks: a chat keeps no answer of its own.
 
-A call is one of four subjects, each keyed to the computer it would run on,
+A call is one of three subjects, each keyed to the computer it would run on,
 so a rule the user sets holds for that computer and no other:
 
 - Computer use: seeing a window and working the mouse and keyboard, whatever
@@ -20,23 +20,28 @@ so a rule the user sets holds for that computer and no other:
   runs out of sight (a command line, a program's path, extra arguments,
   links or files to open, an inspector port). A call that uses one asks on
   a card that shows the path, the script or what runs.
-- A call made while the tool list could not be read.
+
+A call made while the tool list could not be read is asked about as computer
+use, with why it asks: nobody can tell yet which of the three it is.
 
 The handler runs a call only on a verdict the gate reached on that call's
-subject, or on the user's approval of the exact call
-(``mcp_seam.approved_for``), and the shim refuses a disk argument it was not
-sent as approved.
+subject as the tool list reads when it runs, or on the user's approval of the
+exact call (``mcp_seam.approved_for``), and the shim refuses a disk argument
+it was not sent as approved.
 """
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from backend.blocks._preview import ChangePreview
+from backend.copilot import gate
 from backend.copilot.constants import AUTOPILOT_NAME
+from backend.copilot.context import get_execution_context
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import Subject
-from backend.copilot.local_pc_access import one_line
+from backend.copilot.local_pc_access import LocalPCAccess, off_refusal, one_line
+from backend.copilot.tools.local_pc_shim import LocalPCShim, ShimConnectionGuard
 
 _KEY_PREFIX = "local_pc_computer"
 # Offered only where the user turned the clipboard on, maybe long after a yes
@@ -85,6 +90,21 @@ class Computer(BaseModel):
     machine_id: str
     name: str = ""
 
+    @classmethod
+    def of(cls, shim: LocalPCShim, guard: ShimConnectionGuard) -> "Computer":
+        """The computer behind *shim*, on the connection *guard* was taken on."""
+        return cls(machine_id=guard.machine_id, name=shim.display_name)
+
+    @field_validator("machine_id")
+    @classmethod
+    def _names_one_computer(cls, machine_id: str) -> str:
+        # A key ends ``@<machine id>``: an id holding ``@`` could spell another
+        # computer's key, and an empty one names none. A HELLO with either is
+        # refused (``ShimHello``); nothing here leans on that.
+        if not machine_id or "@" in machine_id:
+            raise ValueError("a rule is keyed to a machine id with no @ in it")
+        return machine_id
+
     @property
     def shown(self) -> str:
         """The name as a card shows it; empty for a computer that gave none."""
@@ -130,16 +150,34 @@ def use_subject(computer: Computer) -> Subject:
 
 def unreadable_subject(computer: Computer) -> Subject:
     """The tool list could not be read, so nobody can tell whether the call
-    reaches the disk: it asks, as an unreadable run does."""
-    return Subject(
-        key=f"{_KEY_PREFIX}:unreadable@{computer.machine_id}",
-        name=f"computer use {computer.placed}",
-        effect=Effect.EXTERNAL,
-        reason=(
-            f"{AUTOPILOT_NAME} could not read which of this computer's tools reach "
-            "its disk, so he asks."
-        ),
-        preview=ChangePreview(ask="Use your computer", object=computer.shown or None),
+    reaches the disk. It is asked about as computer use on *computer*, with
+    why it asks, the way the gate asks about a workflow with a step it cannot
+    read: under that workflow's own key (``gate.subject.workflow_subject``).
+    So the rule its card offers is the one computer use keeps. The handler
+    still runs the call only as what the tool list says it is, once it reads."""
+    return use_subject(computer).model_copy(
+        update={
+            "reason": (
+                f"{AUTOPILOT_NAME} could not read which of this computer's tools "
+                "reach its disk, so he asks."
+            )
+        }
+    )
+
+
+async def unapproved_refusal(name: str, shim: LocalPCShim, call: str = "") -> str:
+    """Why a call of the tool *name* that no verdict of the gate covers did
+    not run: this chat cannot ask, or the gate's verdict is on what the call
+    was when it was checked. *call* names the call in the second sentence,
+    where *name* carries a driver tool's."""
+    user_id, session = get_execution_context()
+    if session is None or not await gate.gate_active(user_id, session):
+        access = LocalPCAccess(name=shim.display_name, platform=shim.platform)
+        return off_refusal(name, "screen", "cannot_ask", access)
+    return (
+        f"`{call or name}` did not run: the call no longer matches what was "
+        "approved, so nothing approved it as it stands. Nothing ran. Make the "
+        "call again."
     )
 
 
@@ -148,7 +186,8 @@ def use_subject_key(machine_id: str) -> str:
 
 
 def disk_subject_key(tool: str, used: list[str], machine_id: str) -> str:
-    # A machine id holds no ``@``, so the last one always ends the call's part.
+    # A machine id holds no ``@`` (``Computer``), so the last one always ends
+    # the call's part.
     return f"{_KEY_PREFIX}:{tool}:{','.join(sorted(used))}@{machine_id}"
 
 

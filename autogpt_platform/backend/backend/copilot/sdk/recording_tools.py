@@ -43,8 +43,11 @@ from backend.copilot.context import (
 )
 from backend.copilot.gate.mcp_seam import CallRefused, approved_for
 from backend.copilot.gate.subject import Subject
-from backend.copilot.local_pc_access import LocalPCAccess, off_refusal
-from backend.copilot.sdk.computer_use_approval import Computer, use_subject
+from backend.copilot.sdk.computer_use_approval import (
+    Computer,
+    unapproved_refusal,
+    use_subject,
+)
 from backend.copilot.sdk.computer_use_policy import guard_scope
 from backend.copilot.tools.local_pc_shim import (
     LocalPCShim,
@@ -374,11 +377,7 @@ async def replay_subject(args: dict[str, Any]) -> Subject:
     if guard is None:
         assert refusal is not None
         raise CallRefused(refusal)
-    return use_subject(_computer(shim, guard))
-
-
-def _computer(shim: LocalPCShim, guard: ShimConnectionGuard) -> Computer:
-    return Computer(machine_id=guard.machine_id, name=shim.display_name)
+    return use_subject(Computer.of(shim, guard))
 
 
 async def _require_replay_input(
@@ -593,16 +592,8 @@ async def _h_dry_run_skill(args: dict[str, Any]) -> dict[str, Any]:
     # A replay drives the mouse and keyboard: it runs only on the gate's
     # verdict on computer use on this computer, or the user's approval of
     # this dry run. Where the gate cannot ask, nothing runs.
-    if not approved_for(use_subject(_computer(shim, connection_guard)).key):
-        return _err(
-            "APPROVAL_REQUIRED",
-            off_refusal(
-                _DRY_RUN_TOOL,
-                "screen",
-                "cannot_ask",
-                LocalPCAccess(name=shim.display_name, platform=shim.platform),
-            ),
-        )
+    if not approved_for(use_subject(Computer.of(shim, connection_guard)).key):
+        return _err("APPROVAL_REQUIRED", await unapproved_refusal(_DRY_RUN_TOOL, shim))
     recording_id = args.get("recording_id")
     if not isinstance(recording_id, str) or not recording_id:
         return _err("INVALID_ARGUMENT", "recording_id is required")

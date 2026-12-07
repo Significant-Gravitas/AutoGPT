@@ -105,9 +105,6 @@ class Approvals:
             )
         return row
 
-    def waiting(self) -> list[SimpleNamespace]:
-        return [r for r in self.rows.values() if r.status == ReviewStatus.WAITING]
-
     # The review table, as far as the gate uses it.
 
     async def find_review(self, review_id, user_id, session_id):

@@ -185,11 +185,10 @@ async def get_session_executor(
     hello = await _get_session_executor_hello(session, user_id)
     # Outside the computer-use rollout the machine shows no computer use.
     computer = hello if await is_computer_use_enabled(user_id) else None
-    # No chat keeps an answer about computer use any more: a call asks
-    # through the approval system (``copilot/sdk/computer_use_approval``).
-    # The field stays until the website stops reading it, and says
-    # "approved" wherever computer use is offered, so the dialog that used
-    # to ask, which opens on any other answer, stays shut in an open tab.
+    # Chats keep no answer about computer use: a call asks through the
+    # approval system (``copilot/sdk/computer_use_approval``). The field
+    # reads "approved" wherever computer-use tools are offered, which keeps
+    # the website's dialog for it shut: that opens on any other value.
     consent: ComputerUseConsent = (
         "approved" if _grantable_computer_use_tools(computer) else "pending"
     )
