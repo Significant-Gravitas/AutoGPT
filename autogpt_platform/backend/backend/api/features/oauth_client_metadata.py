@@ -92,7 +92,12 @@ class ClientMetadataDocument(BaseModel):
     )
     grant_types: list[NameText] = Field(default=["authorization_code"], max_length=10)
     response_types: list[NameText] = Field(default=["code"], max_length=10)
+    # The method the client prefers, and every method it can use (MCP
+    # SEP-3149). It picks one this server advertises.
     token_endpoint_auth_method: NameText = "none"
+    token_endpoint_auth_methods_supported: list[NameText] = Field(
+        default=[], max_length=10
+    )
 
 
 def metadata_documents_enabled() -> bool:
@@ -201,7 +206,9 @@ async def find_metadata_document_client(
         client_id=client_id,
         name=_name(document, client_id),
         redirect_uris=document.redirect_uris,
-        grant_types=document.grant_types,
+        # One the token endpoint doesn't support, such as ChatGPT's
+        # jwt-bearer, is left out rather than refused.
+        grant_types=[g for g in SUPPORTED_GRANT_TYPES if g in document.grant_types],
         scopes=[APIKeyPermission(s) for s in mcp_scopes()],
     )
     await mark_fresh(client_id, max_age)
@@ -309,14 +316,19 @@ def _document_problem(
     """Why the document can't be used, or None."""
     if document.client_id != client_id:
         return "its client_id isn't the URL it was fetched from"
-    if document.token_endpoint_auth_method != "none":
+    # A client without a secret can sign in here only with `none`. ChatGPT
+    # prefers private_key_jwt, which this server doesn't advertise, and lists
+    # none among the methods it can use, so it signs in as a public client.
+    if "none" not in (
+        document.token_endpoint_auth_method,
+        *document.token_endpoint_auth_methods_supported,
+    ):
         return (
-            "only public clients can use one: token_endpoint_auth_method must be none"
+            "only public clients can use one: none must be its "
+            "token_endpoint_auth_method or in token_endpoint_auth_methods_supported"
         )
-    if "authorization_code" not in document.grant_types or not set(
-        document.grant_types
-    ) <= set(SUPPORTED_GRANT_TYPES):
-        return "grant_types must include authorization_code and may add refresh_token"
+    if "authorization_code" not in document.grant_types:
+        return "grant_types must include authorization_code"
     if document.response_types != ["code"]:
         return 'response_types must be ["code"]'
     for uri in document.redirect_uris:
