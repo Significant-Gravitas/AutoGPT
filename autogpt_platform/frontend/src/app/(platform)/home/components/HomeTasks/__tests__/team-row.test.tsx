@@ -33,13 +33,26 @@ describe("Your team", () => {
     ["busy day", busyDay, "2 need you, 3 with a new result"],
     ["lots waiting", lotsWaiting, "5 need you, 1 with a new result"],
     ["next morning", nextMorning, "1 needs you"],
-    ["quiet day", quietDay, "6 ready for work"],
+    ["quiet day", quietDay, "4 ready for work, 2 on a schedule"],
     ["first visit", firstVisit, "4 ready for work"],
     ["one working", longWords, "2 need you, 1 working"],
   ])("sums up the %s", (_, view, summary) => {
     renderHomeTasks(view);
 
     expect(within(teamRow()).getByText(summary)).toBeDefined();
+  });
+
+  test("says when everyone is on a schedule", () => {
+    renderHomeTasks({
+      ...quietDay,
+      team: quietDay.team.map((member) => ({
+        ...member,
+        state: "scheduled" as const,
+      })),
+    });
+
+    expect(within(teamRow()).getByText("6 on a schedule")).toBeDefined();
+    expect(within(teamRow()).queryByText(/ready for work/)).toBeNull();
   });
 
   test("puts who needs you first, with one state line each", () => {

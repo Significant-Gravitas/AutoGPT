@@ -84,6 +84,14 @@ export function getTeamSummary(team: HomeTeamMemberView[]) {
   if (needs) bits.push(`${needs} ${needs === 1 ? "needs" : "need"} you`);
   if (results) bits.push(`${results} with a new result`);
   if (working) bits.push(`${working} working`);
-  if (!bits.length) bits.push(`${team.length} ready for work`);
-  return bits.join(", ");
+  if (bits.length) return bits.join(", ");
+  // Nobody needs you, has a result or works: say who waits and who runs on
+  // a schedule, as the cells below do.
+  const ready = count("ready");
+  const scheduled = count("scheduled");
+  if (scheduled && ready) {
+    return `${ready} ready for work, ${scheduled} on a schedule`;
+  }
+  if (scheduled) return `${scheduled} on a schedule`;
+  return `${team.length} ready for work`;
 }
