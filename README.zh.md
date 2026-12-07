@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://platform.agpt.co/signup?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=autogpt_readme&amp;utm_content=hero_banner">
+  <a href="https://platform.agpt.co/signup?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=autogpt_readme_zh&amp;utm_content=hero_banner">
     <img src="docs/content/imgs/readme/experts-team.webp" alt="AutoGPT：你的抱负。背后有一支 AI 团队。认识 Otto、Maria、Max 和 Frankie。" width="100%" />
   </a>
 </p>
@@ -25,13 +25,13 @@
 </p>
 
 <p align="center">
-  <a href="https://platform.agpt.co/signup?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=autogpt_readme&amp;utm_content=header_get_started"><strong>注册试用</strong></a>
+  <a href="https://platform.agpt.co/signup?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=autogpt_readme_zh&amp;utm_content=header_get_started"><strong>注册试用</strong></a>
   ·
   <a href="#看看团队如何工作">观看演示</a>
   ·
-  <a href="https://agpt.co/experts/?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=autogpt_readme&amp;utm_content=header_experts">认识专家</a>
+  <a href="https://agpt.co/experts/?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=autogpt_readme_zh&amp;utm_content=header_experts">认识专家</a>
   ·
-  <a href="https://agpt.co/pricing/?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=autogpt_readme&amp;utm_content=header_pricing">定价</a>
+  <a href="https://agpt.co/pricing/?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=autogpt_readme_zh&amp;utm_content=header_pricing">定价</a>
   ·
   <a href="#自托管-autogpt">自托管</a>
   ·
@@ -60,7 +60,7 @@
 | **Max · 客户经理** | 调研潜在客户，起草外联消息，并为下一次沟通做准备。 |
 | **Frankie · 行政助理** | 准备会议背景信息、邮件草稿和当天的摘要。 |
 
-[探索专家 →](https://agpt.co/experts/?utm_source=github&utm_medium=referral&utm_campaign=autogpt_readme&utm_content=team_experts)
+[探索专家 →](https://agpt.co/experts/?utm_source=github&utm_medium=referral&utm_campaign=autogpt_readme_zh&utm_content=team_experts)
 
 ## 看看团队如何工作
 
@@ -68,7 +68,7 @@
 
 https://github.com/user-attachments/assets/83cddd83-00f8-46e7-be9e-e0a7237c7eea
 
-**[观看完整的 45 秒演示 →](https://agpt.co/videos/otto-team-demo-v1-1080.mp4)** · [注册试用](https://platform.agpt.co/signup?utm_source=github&utm_medium=referral&utm_campaign=autogpt_readme&utm_content=demo_get_started)
+**[观看完整的 45 秒演示 →](https://agpt.co/videos/otto-team-demo-v1-1080.mp4)** · [注册试用](https://platform.agpt.co/signup?utm_source=github&utm_medium=referral&utm_campaign=autogpt_readme_zh&utm_content=demo_get_started)
 
 一次真实运行的 15 秒精华片段，经过剪辑和加速。在这个示例中，团队把工作准备好以供审阅，没有发送或发布。
 
@@ -80,7 +80,7 @@ https://github.com/user-attachments/assets/83cddd83-00f8-46e7-be9e-e0a7237c7eea
 
 你来选择每位专家可以访问哪些账户，设置支出控制，并在他们的活动记录中跟进进展。
 
-[了解运作方式 →](https://agpt.co/how-it-works/?utm_source=github&utm_medium=referral&utm_campaign=autogpt_readme&utm_content=how_it_works)
+[了解运作方式 →](https://agpt.co/how-it-works/?utm_source=github&utm_medium=referral&utm_campaign=autogpt_readme_zh&utm_content=how_it_works)
 
 ## 开始使用
 
@@ -88,9 +88,9 @@ https://github.com/user-attachments/assets/83cddd83-00f8-46e7-be9e-e0a7237c7eea
 
 使用托管平台让你的团队运转起来，无需管理基础设施，也无需提供模型 API 密钥。
 
-**[注册试用 →](https://platform.agpt.co/signup?utm_source=github&utm_medium=referral&utm_campaign=autogpt_readme&utm_content=platform_get_started)**
+**[注册试用 →](https://platform.agpt.co/signup?utm_source=github&utm_medium=referral&utm_campaign=autogpt_readme_zh&utm_content=platform_get_started)**
 
-托管平台是付费服务。请查看[当前套餐、试用条款和用量定价](https://agpt.co/pricing/?utm_source=github&utm_medium=referral&utm_campaign=autogpt_readme&utm_content=platform_pricing)。
+托管平台是付费服务。请查看[当前套餐、试用条款和用量定价](https://agpt.co/pricing/?utm_source=github&utm_medium=referral&utm_campaign=autogpt_readme_zh&utm_content=platform_pricing)。
 
 ### 自托管 AutoGPT
 
@@ -140,8 +140,8 @@ docker exec autogpt autogpt-admin promote you@example.com
 
 专家可以使用技能和工作流来完成工作。可视化构建器让你定义可重复的步骤、连接工具，并查看工作如何运行。可以从市场中的工作流开始，也可以自己构建。
 
-- **[可视化构建器](https://agpt.co/product/build/?utm_source=github&utm_medium=referral&utm_campaign=autogpt_readme&utm_content=build)：** 连接模块、设置分支逻辑，并控制各个步骤。
-- **[市场](https://platform.agpt.co/marketplace?utm_source=github&utm_medium=referral&utm_campaign=autogpt_readme&utm_content=marketplace)：** 发现可以按你的工作调整的工作流。
+- **[可视化构建器](https://agpt.co/product/build/?utm_source=github&utm_medium=referral&utm_campaign=autogpt_readme_zh&utm_content=build)：** 连接模块、设置分支逻辑，并控制各个步骤。
+- **[市场](https://platform.agpt.co/marketplace?utm_source=github&utm_medium=referral&utm_campaign=autogpt_readme_zh&utm_content=marketplace)：** 发现可以按你的工作调整的工作流。
 - **[集成](https://agpt.co/docs/integrations)：** 连接你的团队使用的工具。
 - **[API 和 MCP 服务器](https://agpt.co/docs/platform/api-and-integrations/api-guide)：** 在你自己的代码中，或通过 AI 编程智能体，运行和构建工作流。
 
@@ -177,5 +177,5 @@ docker exec autogpt autogpt-admin promote you@example.com
 </a>
 
 <p align="center">
-  <a href="https://platform.agpt.co/signup?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=autogpt_readme&amp;utm_content=footer_get_started"><strong>注册试用 →</strong></a>
+  <a href="https://platform.agpt.co/signup?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=autogpt_readme_zh&amp;utm_content=footer_get_started"><strong>注册试用 →</strong></a>
 </p>
