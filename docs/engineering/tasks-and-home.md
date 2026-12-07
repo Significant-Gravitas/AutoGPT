@@ -32,7 +32,9 @@ Nothing else starts a task. No model judges whether a chat is a task.
 - **Home.** One card at a time under the message box, grouped approvals, a
   team row, one idea on a quiet day, finished work one click away.
 
-The sections below are filled in as each part lands.
+The sections below are filled in as each part lands. How the build was
+compared with the prototype, every difference found and what was done about
+each, is in the [design pass record](tasks-and-home-design-pass.md).
 
 ## The switch
 
@@ -121,7 +123,9 @@ a sign-in the expert waits on; `handoff_to_expert` or `delegate_to_expert`.
 - A chat with an open task ties the signal's link to that task; a new task
   starts only when none in the chat is open. "Done" never starts one.
 - A task keeps the newest message the person typed at or before the signal,
-  and its first title is the first to-do item, else that message, trimmed.
+  and its first title is what they asked there, else the first to-do item,
+  trimmed to 60 characters and without a closing full stop
+  (`words.fallback_title`).
 - A handoff starts the task in the child chat, keyed `handoff:<from chat>`, so
   whichever chat's keeper sees it first creates it and the other finds it. A
   delegation keeps the task in the asking chat, linked to the child chat; a
@@ -202,9 +206,11 @@ Levels 2 and 3 never cost level 1's write:
   task seen, say), else writes level 1 alone.
 
 Level 1 keeps an open task's standing line equal to the plain line for the
-task as decided (`words.fallback_standing`: the step in progress, or
-"Waiting on you: ..."), from its first turn on, whatever the other levels
-do: it writes the line whenever the stored one differs, so a new task has
+task as decided (`words.fallback_standing`: the step in progress, or what
+the task waits on as one sentence: "Waiting on your answer", "Waiting on you
+to connect an account", "Waiting on your OK on 2 actions", and any other
+words after "Waiting on you:"), from its first turn on, whatever the other
+levels do: it writes the line whenever the stored one differs, so a new task has
 one after its first turn and no line from before a change outlives it. A
 closed task keeps none. No other level writes a standing line.
 
@@ -418,7 +424,7 @@ top-level domain and then another script right after a Latin letter or a
 number ("資料はPDF。Appで"), is refused and gets the plain line. A host name
 written in Chinese or Japanese with words straight after its top-level
 domain ("例え。jpで") is not caught. The title stays
-the first to-do item or the customer's ask, and the result line is
+the customer's ask, else the first to-do item, and the result line is
 "Finished" with the names of the files the task saved. A model that cannot
 be asked (switch off, no platform key, allowance spent, an error or a
 timeout) changes nothing: level 1 writes that plain result line on every
@@ -433,11 +439,11 @@ was unsure. No line the model writes reaches a task that the saved facts
 (level 1) or Jev (level 2) did not close: no word list can tell every
 rewording of "it is done" ("Following up after booking your flights",
 "Booking confirmation number ABC123") from a plain name or a line about the
-work in progress. So an open task keeps the title it started with (the first
-to-do item or the customer's ask) and level 1's standing line, worded from
-the record (the step in progress, or "Waiting on you: ..."), and a task that
-only the model's own "finished" closed gets the plain result line. The steps
-on the record show what is done. With this level off nothing is
+work in progress. So an open task keeps the title it started with (the
+customer's ask, else the first to-do item) and level 1's standing line,
+worded from the record (the step in progress, or what it waits on), and a
+task that only the model's own "finished" closed gets the plain result line.
+The steps on the record show what is done. With this level off nothing is
 written beyond level 1 (its standing line, and the plain result line of a
 finished task), and a card worded from the record alone uses the same
 fallbacks (`fallback_standing`, `fallback_result`).
@@ -466,10 +472,15 @@ turn). A card parked in a later turn never joins an older group.
   registered straight onto the MCP server names no call, as below.
 - **What the answers came to.** An answered card's result row now says whether
   the approved call worked (`metadata.held_call.succeeded`), since a tool's
-  error is still an approved run. Level 1 counts each answer: sent, not sent
-  (declined), failed, or can't confirm (the result was lost). A card shows the
-  counts as one line (`result_line`): "8 sent, 2 not sent", "9 sent, 1
-  failed".
+  error is still an approved run. Level 1 counts each answer: done, declined,
+  failed, or can't confirm (the result was lost). The result also keeps the
+  past form of what the answered actions did (`verb`), from the words the
+  card names the call with (`approvals.past_verb`: "created" for a library
+  folder, "sent" for an email), or "done" when they did different things or
+  name no action it knows; a result kept before the verb was recorded reads
+  as "sent". A card shows the counts in that verb as one line
+  (`approvals.result_line`, and `resultLine` on Home): "8 created, 2 not
+  created", "9 sent, 1 failed", "9 sent, can't confirm 1".
 - **Statuses.** A declined action is never retried: its result row tells the
   expert so. A failed action makes the task Stuck, never Done. A lost result
   waits on the person: "Can't confirm 1. Please check." An approval that
@@ -549,21 +560,52 @@ chat never shows tasks.
   seconds pass, so no step goes back while the keeper writes; a later list
   only moves them on. An open task
   shows Working while the chat runs, except one that waits for the person's
-  OK: nothing goes on without it, so it stays their call. The chat reads its
-  tasks again when a turn ends and every 2 seconds for 25 seconds after
-  (there is no push from the keeper yet), and every 30 seconds while a
-  handed-out task is open.
-- **Approvals.** A task waiting on approvals shows them in its card: the
-  ask in a line (the keeper's `waiting_on`, else the first card's
-  headline), then the chat's own approval queue (same request, same answer
-  path, with "always allow" and "let Otto judge"), named for the task, with
-  its Expert asking and buttons that name the action ("Send it", "Don't
-  send any"). The chat's queue below leaves out only the cards a shown task
-  card asks for, waits for the task list before it shows any (also when
-  the tasks flag answers after the cards have shown), and does not read a
-  card that moved into a task card as answered. When the chat has
-  gone on below an asking card, its end says so and offers "Go to the
-  task".
+  OK: nothing goes on without it, so it stays their call. A card is live
+  only while a turn runs, this chat's own or one the server sees (the task
+  view's `chat_running`: its chat runs or has queued a turn); only then
+  does it pulse, move its step and say the person can leave. Between turns
+  it is still, whatever its status. A pointer card's dot pulses only while
+  the other chat runs a turn. The chat reads its tasks again when a turn
+  ends and every 2 seconds for 25 seconds after (there is no push from the
+  keeper yet), and while a handed-out task is open every 5 seconds while
+  that task's chat runs a turn, so its pointer's dot stops within seconds,
+  else every 30 seconds.
+- **Leaving.** A live card says the person can leave and where the result
+  will be: "You can leave. You'll get an email when it's ready." only when
+  the chat's task list says Otto's task email can reach them
+  (`email_reachable`, see "Whether the email can reach the person" under
+  Otto's email), else "You can leave. It'll be on Home when it's ready."
+  Unknown (the list still loading, or no answer) counts as no. The card
+  reads nothing else for it. The email is Otto's, so the line is not the
+  Expert's promise.
+- **Approvals.** A task waiting on approvals shows them in its card. One
+  waiting approval asks its own question, as Home asks it ("OK to create
+  library folder “Client notes”?"); several are said in the keeper's words
+  (`waiting_on`, "Your OK on 10 actions"), else by the first card's
+  headline. Then comes the chat's own approval queue (same request, same
+  answer path, with "always allow" and "let Otto judge"), named for the
+  task, with its Expert asking, its headline an `h4` inside the card, and
+  buttons that name the action ("Send it", "Don't send any"), which go
+  under the headline when the row is narrow. The chat's queue below leaves
+  out only the cards a shown task card asks for, waits for the task list
+  before it shows any (also when the tasks flag answers after the cards
+  have shown), and does not read a card that moved into a task card as
+  answered. When the chat has gone on below an asking card, its end says so
+  and offers "Go to the task"; it does the same for a finished task's next
+  step until it is answered.
+- **What the card says.** A task that needs the person for anything but an
+  approval says so in its Expert's voice ("I need your answer.", "I need
+  you to connect an account."). The pointer card in the chat that handed it
+  out states the fact instead ("Waiting on your answer"), since an Expert
+  speaks only in its own chat, and once the task is done it says "The
+  result is in Max's chat." with the result. A stuck card names the action
+  that failed ("… didn't work."), else what the task waits on, else the
+  step it stopped at ("Stuck at: …"), never the title alone. A finished
+  card leaves out a plain result line (the task view's `plain_result`:
+  "Finished" and the files), keeping the file rows and the counts. A
+  scheduled repeat with no steps shows no to-do line, the list is labelled
+  "To-do list" without the name when the name is long, and a list that
+  cannot load says "Couldn't load this chat's tasks." with "Try again".
 - **A later update quotes the start.** The server does not mark an
   expert's update, so the chat tells it from the saved rows: an expert reply
   whose turn the person did not start by typing (the row before it is an
@@ -598,12 +640,16 @@ chat never shows tasks.
   up through the chat's continue route (`ChatTasks/continueTask.ts`, which
   Home's "Try that step again" shares), never as a message from the
   person: a chat already working counts as on its way, and a usage limit
-  or a connection that can't pick up says so and starts nothing.
+  or a connection that can't pick up says so and starts nothing. It sends
+  `reason: "try_again"`, so the chat gets its own note ("Try again: pick the
+  task up from the step that didn't work.") rather than Keep going's; with
+  no reason the route sends Keep going's note as before.
 - **Links.** `/copilot?sessionId=<chat>#task-<id>` (Otto's email, Home)
   scrolls to that card once the chat's tasks are in and the chat has
   settled, showing the card's loading shape until then. A jump first lets
-  go of the chat's hold on its end, so it is not pulled back down, and
-  marks the card with an outline for a moment.
+  go of the chat's hold on its end, so it is not pulled back down, moves
+  focus to the card, and marks it with a soft outline that fades after a
+  moment, also while the card has keyboard focus.
 
 ## The tasks API
 
@@ -614,17 +660,26 @@ existing `/api/home` dashboard is a separate route and is unchanged.
 
 - **Reads.** `GET /chat/{session_id}` (the chat's tasks and the tasks it
   handed out, for the pointer card), `GET /{task_id}` (one task and its newest
-  50 events), `GET /home` (the feed). A task's `live_status` shows WORKING
-  while its chat runs a turn, and CANCELLED when its chat was archived.
+  50 events), `GET /home` (the feed). An open task's `live_status` shows
+  WORKING while its chat runs or has queued a turn, and CANCELLED when its
+  chat was archived. `chat_running` says whether its chat runs or has queued
+  a turn now, whatever the status, since that is the only time the task is
+  worked on; the chat's card and the pointer card are live only then.
+- **Whether the email can reach the person.** `GET /chat/{session_id}`
+  also answers `email_reachable`, which the chat's card reads for its leave
+  line (see "Whether the email can reach the person" under Otto's email).
 - **Plain words.** A record with no words yet reads with the ones the keeper
   writes (`views.shown_standing`, `views.shown_result`): an open task with no
   standing line (a row from before the keeper wrote one) shows
   `words.fallback_standing`, and a DONE task with no result line shows
   `words.fallback_result` ("Finished" and the files it saved), its counts
   kept. Nothing is written back. A closed task has no standing line, and only
-  a DONE task gets a result line. Home's result card asks with a line a model
-  wrote; with only the plain line it says "I finished “<title>”.", and the
-  files and counts go under it.
+  a DONE task gets a result line. `plain_result` says when a DONE task's
+  result line is the plain one, which says nothing the file rows and counts
+  do not, so the chat's card leaves it out (Otto's email makes the same
+  check). Home's result card asks with a line a model wrote; with only the
+  plain line it says "I finished “<title>”.", and the files and counts go
+  under it.
 - **The feed in a fixed number of reads.** The tasks that ask (NEEDS_YOU and
   STUCK, at most 500, the longest waiting first), the working and scheduled
   tasks (at most 100, newest first), the 50 newest finished, the week's
@@ -649,16 +704,25 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   approval or a question a card already shows is left out.
 - **Cards.** One card per ask: grouped approvals (same task, same subject,
   same park turn; never across tasks), a question, a sign-in (`setup`), a
-  stuck task, a new result. Order: what needs the person, the card holding up
-  the most other waiting items first (approvals behind an open question in the
-  same chat; the expert's other tasks waiting on a sign-in), then the oldest;
-  then new results, newest first; skipped cards last, still shown and marked.
+  stuck task, a new result. One approval asks its own headline ("OK to
+  create library folder “Client notes”?"); a group names what it holds when
+  the gate's table has a grouped wording for the tool
+  (`gate/headline.group_ask`: "OK to create these 10 library folders?"),
+  else asks for the one thing its cards share or the ask itself, counted
+  ("OK to run “Gmail Send”, all 3?"). Order: what needs the person, the
+  card holding up the most other waiting items first (approvals behind an
+  open question in the same chat; the expert's other tasks waiting on a
+  sign-in), then the oldest; then new results, newest first; skipped cards
+  last, still shown and marked.
   A task whose chat runs a turn asks nothing.
 - **Skip** marks the task and sends its card to the back until its chat's
   next turn; the task still waits and nothing else about it changes.
-- **The team row** has Otto and each hired expert with one state (needs you,
-  working, new result, scheduled with the next run, ready), counted from the
-  same cards and tasks, so the row and the cards agree.
+- **The team row** has Otto and each hired expert with one state, the
+  first that applies of needs you, new result, working, scheduled (with the
+  next run) and ready, counted from the same cards and tasks, so the row and
+  the cards agree. The row puts needs you first, then new result, then
+  working, as the cards come; scheduled and ready keep the roster's order.
+  Each Expert carries the `job_title` the rest of the product shows.
 - **Quiet day.** With no card and no "Needs you" row, the feed carries one
   idea (the first open suggested task, asked in the expert's voice) and up to
   three more behind "Another idea".
@@ -669,7 +733,9 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   `answer` (below), `reassign` (a new chat for the
   other expert, handed over from the task's chat or from the chat that handed
   it out, so that chat's pointer follows the work; a message saying where the
-  task stands is sent there as the person's; done steps carry over; the old
+  task stands is sent there as the person's, in paragraphs (the title, where
+  it stands unless that repeats the title or a step, and the steps so far,
+  `reassign.handover_message`); done steps carry over; the old
   task is cancelled with a `reassigned` event), `next-step`. Each is one
   version-checked write with its event.
 - **The next step.** Yes with a cadence: a routine for the same expert,
@@ -679,9 +745,10 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   under the chat's own filter (a builder chat's blocked tools stay blocked),
   as a routine `schedule_routine` sets up runs under its turn's. Its button
   is the server's words for the cron (`tasks/cadence.py`: "Yes, every
-  weekday at 9:00", or "Yes, repeat on a schedule" for a shape they cannot
-  name), whatever the model wrote, so a click never sets up a repeat the
-  button did not name.
+  weekday at 9:00 AM", on the 12-hour clock the cards use, with short day
+  names when the long ones do not fit, or "Yes, repeat on a schedule" for a
+  shape they cannot name), whatever the model wrote, so a click never sets
+  up a repeat the button did not name.
   Yes without one: the words of the button the person clicked are sent to
   the same chat the way the chat API sends a message (same admission; a
   running turn takes it as the next message; at the running cap it waits in
@@ -753,7 +820,9 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   15") when the task is stored as working. A task waiting on the person, or
   stuck, also reads as working while its chat runs (right after an answer),
   but its standing line still says what it waited on, so the step in
-  progress stands in for it.
+  progress stands in for it. For the teammate's sheet, `working_tasks`
+  lists every task they work on now, most recently updated first, each with
+  its title, chat and that same line.
 - **Not yet.** The card for a next step shows its ask and button; the prompt behind a repeat
   (`next_step.prompt`, which the task view carries) is not shown yet.
 
@@ -860,7 +929,9 @@ and asks for no tasks.
   not land, focus goes back to it. A pick the chat could not start a turn
   for says why as "Try that step again" does (no plan, the usage limit, or
   too many tasks running at once in the server's words). Long choices wrap
-  inside their buttons.
+  inside their buttons. An answer given offline says "You're offline. Your
+  answer goes when you're back online." in a live region that is always
+  there, so it is read out.
 - **Try that step again** on a stuck card uses the same continue helper as
   the chat's card, and one reading of the continue route's errors
   (`copilot/continueFailure.ts`, shared with the paused card's Keep going):
@@ -869,10 +940,21 @@ and asks for no tasks.
   asks (a second press asks nothing), and is offered only where the chat
   can follow the turn it starts (not in the side panels: the team page's
   drawer, the builder's and memory's chats).
+- **Grouped approvals** say, once answered, that the actions were approved,
+  not done ("8 folders approved. Max is on it."): the Expert's next turn
+  runs them, and the result card later counts what came of them in each
+  action's own past verb.
+- **While someone works** the heading says who ("Max is working. You'll get
+  a message when something needs you.") and no idea is offered, though the
+  feed may carry one.
 - **The team row** shows a working teammate's `line` in place of "Working",
-  on one line; without one it says "Working", or how many tasks when there
-  are several. Their sheet shows the same under "Working now" and never
-  says they are free while they work.
+  on up to two lines; without one it says "Working". A cell truncates a long
+  name, which its spoken name and the sheet's heading give whole. Their
+  sheet shows their asks, then "New", "Working now" (each task they work
+  on, by its title, then what it is doing, from `working_tasks`), "Always
+  on" and "Finished this week" (this week's only, as its count), each row
+  opening its chat at the task, and says they are free only when every list
+  is empty.
 - **The first visit's starter** shows "What Max will do" only when the
   starter has steps. Suggested tasks (`onboarding_dump/suggested_tasks.py`)
   carry a title, a prompt, why and an owner, but no plan, so today the pane
@@ -883,9 +965,11 @@ and asks for no tasks.
 
 `NotificationType.TASK_UPDATE` (templates `task_update.*`, product stream) is
 one email from Otto when tasks need the person or have a result, never for
-progress. It follows the Alerts switch and the unsubscribe link, as the Alert
-does, and it shares the daily limit on product email with its siblings: an
-email the limit drops is not sent later, and its tasks stay on Home.
+progress: it reads only tasks that are Needs you or Done, so a task that
+turns Stuck is not emailed, and Home and the chat show it. It follows the
+Alerts switch and the unsubscribe link, as the Alert does, and it shares the
+daily limit on product email with its siblings: an email the limit drops is
+not sent later, and its tasks stay on Home.
 
 - **When.** The scheduler job `send_due_task_updates` runs every
   `TASK_EMAIL_CHECK_INTERVAL_SECS` (5 minutes). While neither `expert-tasks`
@@ -955,6 +1039,26 @@ email the limit drops is not sent later, and its tasks stay on Home.
   due task of the account then goes in one email. Nothing is sent while tasks
   are off for the account, or while the person wrote in one of their chats
   within `TASK_EMAIL_ACTIVE_SECS` (10 minutes).
+- **Whether the email can reach the person.** The chat's card promises an
+  email only when the server says one can reach the person:
+  `GET /api/tasks/chat/{session_id}` answers `email_reachable`
+  (`backend/data/task_email_reach.py::task_email_reachable`), read again
+  with each read of the chat's task list. The notification service drops a
+  task email when `enable_user_notifications` is off, the account has no
+  address or its address is not proven or has bounced, the Alerts switch is
+  off, the account is outside the product mail audience
+  (`data/product_mail_audience.py`), its daily limit is zero or used up, or
+  the address is a preview one. The answer is true only when every one of
+  these that can be known before an email exists passes now, and it asks
+  the sender's own functions for them (`wants_notification`,
+  `is_product_mail_recipient`, the address proof, `is_preview_address`), so
+  no rule is written twice. With `enable_user_notifications` off it reads
+  nothing; otherwise it reads the account once, with its trial, and the
+  cached proof of the address last, only for an account that passed the
+  rest. It never fails the request: an error is logged and answers false,
+  so the card never promises an email that may not come. A true answer is
+  not a guarantee: the day's limit can be used up by the time the email is
+  due, and the email waits while the person writes in a chat.
 - **Once.** Before the email is queued the account's tasks are locked and
   read again, and an `email_sent` event, with every item the task holds, is
   written only for a task whose state (its status, its words or result, and
@@ -967,13 +1071,23 @@ email the limit drops is not sent later, and its tasks stay on Home.
   first within each; at most `TASK_EMAIL_MAX_TASKS` (5) are listed and the rest
   counted. What a task waits on is in the words of its record, and it names
   every item the email records: words counting approval cards count only the
-  cards that still wait (none, no words); the words of a question or another
-  ask are followed by the cards waiting behind it ("Your answer and your OK
-  on 1 action"); and once an earlier email told the task, the cards no email
-  told are named as new ("Your OK on 2 actions (1 new)", "Your OK on 1 new
-  action"), so an email about something new never repeats an earlier one
-  word for word. With one task the button opens its chat at its card; with
-  several, each task links to its card and the button opens Home.
+  cards that still wait (none, no words), and one card that still waits is
+  named by its headline, as Home and the chat ask it ("Your OK to create
+  library folder “Client notes”"); the words of a question or another ask
+  are followed by the cards waiting behind it ("Your answer and your OK to
+  create library folder “Client notes”", "Your answer and your OK on 2
+  actions"); and once an earlier email told the task, the cards no email
+  told are named as new ("Your OK on 3 actions (1 new)", "Your OK on 2 new
+  actions", or "(new)" after one card's headline), so an email about
+  something new never repeats an earlier one word for word. A result's
+  plain line ("Finished: report.md") is left out, since the files line
+  names the files; a next step the Expert offered that the person has not
+  answered is named after the result, in Otto's voice, with where to say yes
+  ("Max offers a next step: LinkedIn post every Monday. Say yes on Home or
+  in the chat."), its first letter cased as Home's asks are
+  (`words.lower_first`, which keeps a first word such as "LinkedIn"). With
+  one task the button opens its chat at its card; with several, each task
+  links to its card and the button opens Home.
 - **The link.** `/copilot?sessionId=<chat>&task=<task id>&from=task_email&email=<email id>&link=<button or task>#task-<task id>`
   (`backend/copilot/tasks/card_link.py`). The chat's task card uses
   `task-<task id>` as its element id. Each email has its own id
