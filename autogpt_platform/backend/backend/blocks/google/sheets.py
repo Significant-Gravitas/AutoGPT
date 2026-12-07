@@ -1826,6 +1826,8 @@ class GoogleSheetsFormatBlock(Block):
         sheet_name, cell_range = parse_a1_notation(a1_range)
         if sheet_name and sheet_name.startswith("'") and sheet_name.endswith("'"):
             sheet_name = sheet_name[1:-1].replace("''", "'")
+            if not sheet_name:
+                return {"error": "Sheet name cannot be empty"}
         sheet_name = resolve_sheet_name(service, spreadsheet_id, sheet_name)
 
         sheet_id = sheet_id_by_name(service, spreadsheet_id, sheet_name)
