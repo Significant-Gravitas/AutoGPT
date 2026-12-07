@@ -1,3 +1,4 @@
+import { Text } from "@/components/atoms/Text/Text";
 import type { HomeTaskCardView } from "../../types";
 import { CardList } from "./CardList";
 import {
@@ -64,9 +65,11 @@ export function CardStepper({
             <button
               type="button"
               aria-label={`${more} more ${more === 1 ? "card" : "cards"}. See all`}
-              className="inline-flex h-9 shrink-0 items-center rounded-pill border border-border-base bg-surface px-3.5 text-body font-medium text-foreground-secondary transition-colors duration-fast hover:border-border-strong focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none motion-reduce:transition-none"
+              className="inline-flex h-9 shrink-0 items-center rounded-pill border border-border-base bg-surface px-3.5 transition-colors duration-fast hover:border-border-strong focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none motion-reduce:transition-none"
             >
-              {`+${more}`}
+              <Text as="span" variant="body" weight="medium" tone="secondary">
+                {`+${more}`}
+              </Text>
             </button>
           }
         />

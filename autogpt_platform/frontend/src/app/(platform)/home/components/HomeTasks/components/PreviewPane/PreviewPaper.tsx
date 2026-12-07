@@ -20,9 +20,9 @@ export function PreviewPaper({ section }: Props) {
         {section.markdown ? (
           // Streamdown's own class merge drops a size beside a colour, so
           // both sit on a wrapper the text takes them from.
-          <div className="text-body-md break-words text-foreground-body">
+          <Text as="div" variant="body-md" tone="body" className="break-words">
             <MessageResponse>{section.markdown}</MessageResponse>
-          </div>
+          </Text>
         ) : null}
         {section.paragraphs.map((paragraph, index) => (
           <Text
