@@ -4,6 +4,7 @@ import {
   FileEmpty02Icon,
   HtmlFile01Icon,
   Image01Icon,
+  LayoutTwoColumnIcon,
   TableIcon,
   UserIcon,
   Video01Icon,
@@ -24,7 +25,8 @@ export interface ArtifactClassification {
     | "pdf"
     | "text"
     | "download-only"
-    | "expert";
+    | "expert"
+    | "page";
   icon: IconSvgElement;
   label: string;
   openable: boolean;
@@ -303,9 +305,18 @@ const EXPERT_CLASSIFICATION: ArtifactClassification = {
   hasSourceToggle: false,
 };
 
-/** An expert ref is not a file — it skips the MIME/extension tables. */
+const PAGE_CLASSIFICATION: ArtifactClassification = {
+  type: "page",
+  icon: LayoutTwoColumnIcon,
+  label: "Page",
+  openable: true,
+  hasSourceToggle: false,
+};
+
+/** An expert or page ref is not a file — it skips the MIME/extension tables. */
 export function classifyArtifactRef(ref: ArtifactRef): ArtifactClassification {
   if (ref.expert) return EXPERT_CLASSIFICATION;
+  if (ref.page) return PAGE_CLASSIFICATION;
   return classifyArtifact(ref.mimeType, ref.title, ref.sizeBytes);
 }
 

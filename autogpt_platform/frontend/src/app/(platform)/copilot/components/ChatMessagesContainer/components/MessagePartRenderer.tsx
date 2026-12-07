@@ -54,6 +54,13 @@ import {
   WORK_CHECK_PART_TYPE,
 } from "../../../tools/FeedbackPrompts/helpers";
 import { WorkspaceLink, WorkspaceLinksContext } from "./WorkspaceLink";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
+import {
+  extractPageArtifacts,
+  pageLinkID,
+  resolvePageLinks,
+} from "../pageLinks";
+import { PageLink } from "./PageLink";
 import { ReasoningCollapse } from "./ReasoningCollapse";
 
 /**
@@ -69,6 +76,9 @@ function WorkspaceMediaImage(props: React.JSX.IntrinsicElements["img"]) {
   const linkedFileID =
     typeof src === "string" ? workspaceLinkFileID(src) : null;
   if (linkedFileID) return <WorkspaceLink fileID={linkedFileID} label={alt} />;
+
+  const linkedPageID = typeof src === "string" ? pageLinkID(src) : null;
+  if (linkedPageID) return <PageLink pageID={linkedPageID} label={alt} />;
 
   if (alt?.startsWith("video:") && typeof src === "string") {
     return (
@@ -109,16 +119,20 @@ function TextWithArtifactCards({
   fileUrlBuilder?: (fileId: string) => string;
   readOnly?: boolean;
 }) {
+  // A shared chat's reader can't open the owner's pages, so links stay links.
+  const withPages = useGetFlag(Flag.PAGES) && !readOnly;
   // A settled part's text never changes, so this only re-runs for the part
   // that is streaming.
-  const artifacts = useMemo(
-    () => extractWorkspaceArtifacts(text, fileUrlBuilder),
-    [text, fileUrlBuilder],
-  );
-  const resolved = useMemo(
-    () => resolveWorkspaceUrls(text, fileUrlBuilder),
-    [text, fileUrlBuilder],
-  );
+  const artifacts = useMemo(() => {
+    const files = extractWorkspaceArtifacts(text, fileUrlBuilder);
+    if (!withPages) return files;
+    return [...files, ...extractPageArtifacts(text)];
+  }, [text, fileUrlBuilder, withPages]);
+  const resolved = useMemo(() => {
+    const withFiles = resolveWorkspaceUrls(text, fileUrlBuilder);
+    if (!withPages) return withFiles;
+    return resolvePageLinks(withFiles);
+  }, [text, fileUrlBuilder, withPages]);
 
   // Text reads first, with the artifact cards trailing.
   return (

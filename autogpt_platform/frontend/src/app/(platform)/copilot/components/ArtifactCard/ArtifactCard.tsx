@@ -7,7 +7,7 @@ import { useEffect } from "react";
 import type { ArtifactRef } from "../../store";
 import { useCopilotUIStore } from "../../store";
 import { downloadArtifact } from "../ArtifactPanel/downloadArtifact";
-import { classifyArtifact } from "../ArtifactPanel/helpers";
+import { classifyArtifactRef } from "../ArtifactPanel/helpers";
 import { ArrowRight01Icon, Download01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
@@ -56,11 +56,7 @@ export function ArtifactCard({ artifact, readOnly }: Props) {
     registerForAutoOpen();
   }, [artifact.id, artifact.mimeType, registerArtifactForAutoOpen, readOnly]);
 
-  const classification = classifyArtifact(
-    artifact.mimeType,
-    artifact.title,
-    artifact.sizeBytes,
-  );
+  const classification = classifyArtifactRef(artifact);
 
   function handleDownloadOnly() {
     downloadArtifact(artifact).catch(() => {

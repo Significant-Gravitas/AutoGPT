@@ -59,6 +59,8 @@ export interface ArtifactRef {
   sizeBytes?: number;
   /** Set when the ref is an expert rather than a workspace file. */
   expert?: ExpertArtifact;
+  /** Set when the ref is one of the user's pages: `id` is the page's. */
+  page?: true;
   /** Set once Otto has overwritten the file: the id it had when the panel first
    *  showed it. Versions sharing this are one document to the panel: same place
    *  on the page, same source view. */
