@@ -6232,7 +6232,7 @@
       "post": {
         "tags": ["v2", "chat", "chat"],
         "summary": "Reset Copilot Usage",
-        "description": "Deprecated endpoint. Always returns HTTP 400.\n\nIt let an account buy past its plan's limits (SECRT-3441). The route\nstays so a client that still calls it gets the answer it always got with\nthe feature configured off, and nothing is charged or reset.",
+        "description": "Deprecated endpoint. Always returns HTTP 400 without charging or resetting usage.",
         "operationId": "postV2ResetCopilotUsage",
         "responses": {
           "200": {
@@ -6304,6 +6304,48 @@
             }
           }
         }
+      }
+    },
+    "/api/copilot/admin/rate_limit/clear_card_reset_block": {
+      "post": {
+        "tags": ["v2", "admin", "copilot", "admin"],
+        "summary": "Clear Card Reset Block",
+        "description": "Clear a user's card-reset purchase block while preserving payment history.",
+        "operationId": "postV2ClearCardResetBlock",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_postV2ClearCardResetBlock"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClearCardResetBlockResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
       }
     },
     "/api/copilot/admin/rate_limit/reset": {
@@ -22307,7 +22349,16 @@
       },
       "BillingClockUsage": {
         "properties": {
-          "source": { "type": "string", "title": "Source" },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["stripe", "held", "trial", "account"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Source"
+          },
           "daily_resets_at": {
             "type": "string",
             "format": "date-time",
@@ -22877,6 +22928,12 @@
         "type": "object",
         "required": ["store_listing_version_id"],
         "title": "Body_postV2Add marketplace agent"
+      },
+      "Body_postV2ClearCardResetBlock": {
+        "properties": { "user_id": { "type": "string", "title": "User Id" } },
+        "type": "object",
+        "required": ["user_id"],
+        "title": "Body_postV2ClearCardResetBlock"
       },
       "Body_postV2Execute_a_preset": {
         "properties": {
@@ -23779,6 +23836,12 @@
         "required": ["question", "keyword"],
         "title": "ClarifyingQuestion",
         "description": "A question that needs user clarification."
+      },
+      "ClearCardResetBlockResponse": {
+        "properties": { "cleared": { "type": "integer", "title": "Cleared" } },
+        "type": "object",
+        "required": ["cleared"],
+        "title": "ClearCardResetBlockResponse"
       },
       "CloudExecutionTargetRequest": {
         "properties": {
@@ -36359,7 +36422,13 @@
           },
           "status": {
             "type": "string",
-            "enum": ["pending", "granted", "refund_due", "reversed"],
+            "enum": [
+              "pending",
+              "granted",
+              "refund_due",
+              "reversed",
+              "reversed_cleared"
+            ],
             "title": "Status"
           },
           "week_start": {

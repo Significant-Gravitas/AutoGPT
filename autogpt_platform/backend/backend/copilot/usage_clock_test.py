@@ -75,7 +75,7 @@ def events():
         yield capture
 
 
-@pytest.mark.parametrize("tier", ["BASIC", "PRO", "MAX", "BUSINESS"])
+@pytest.mark.parametrize("tier", ["PRO", "MAX", "BUSINESS"])
 def test_a_stripe_billed_plan_runs_on_its_stripe_period(tier: str):
     clock = clock_from_state(_state(tier), NOW)
 
@@ -87,6 +87,7 @@ def test_a_stripe_billed_plan_runs_on_its_stripe_period(tier: str):
 @pytest.mark.parametrize(
     "state",
     [
+        _state("BASIC"),  # free, even with a Stripe customer ID
         _state("ENTERPRISE"),  # admin-managed, whatever Stripe row it once had
         _state("PRO", has_stripe_customer=False),  # granted by an admin
         _state("PRO", period_start=None, period_end=None),  # never copied

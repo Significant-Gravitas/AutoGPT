@@ -477,9 +477,7 @@ class ChatConfig(BaseSettings):
         "weekly cap (the self-hosted default).",
     )
 
-    # Paying credits to reset the daily limit is switched off (SECRT-3441): it
-    # let an account buy past its plan's limits. The two settings below are
-    # read by nothing; they stay so an env var that still sets them is harmless.
+    # Ignored. Kept so existing environment settings still load.
     # Documented in docs/platform/rate-limits.md: update it with any change here.
     rate_limit_reset_cost: int = Field(
         default=0,

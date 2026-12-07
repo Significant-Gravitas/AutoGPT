@@ -25,7 +25,6 @@ from backend.api.features.billing.credits_rate_limit import (
     enforce_subscription_status_rate_limit,
 )
 from backend.copilot.rate_limit import get_tier_multipliers
-from backend.copilot.usage_mode import billing_clock_live
 from backend.data import checkout_audience
 from backend.data.credit import (
     BillingCycle,
@@ -93,6 +92,7 @@ from backend.util.clients import get_scheduler_client
 from backend.util.platform_payment import is_platform_payment_enabled
 from backend.util.product_analytics import track_checkout_started
 from backend.util.settings import Settings
+from backend.util.usage_mode import billing_clock_live
 
 logger = logging.getLogger(__name__)
 settings = Settings()

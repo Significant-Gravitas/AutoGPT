@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.copilot import usage_mode
-from backend.copilot.usage_mode import (
+from backend.util import usage_mode
+from backend.util.usage_mode import (
     LAST_ANSWER_KEY,
     LaunchAnswer,
     billing_clock_live,

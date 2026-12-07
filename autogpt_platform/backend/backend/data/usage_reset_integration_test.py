@@ -917,7 +917,7 @@ async def test_a_refund_of_a_paid_reset_that_could_not_be_granted_yet_takes_no_c
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reversal", ["refund", "lost_dispute"])
 async def test_a_settled_reversal_blocks_new_card_resets_without_taking_credits(
-    billing_user, stripe_side: Stripe, reversal: str
+    billing_user, stripe_side: Stripe, reversal: str, monkeypatch: pytest.MonkeyPatch
 ):
     await save_billing_clock(billing_user, PERIOD)
     credit = UserCredit()
@@ -936,8 +936,21 @@ async def test_a_settled_reversal_blocks_new_card_resets_without_taking_credits(
     }
     if reversal == "refund":
         event = stripe.Refund.construct_from(
-            {**fields, "id": "re_test_reset", "status": "succeeded"}, "sk_test_none"
+            {
+                **fields,
+                "id": "re_test_reset",
+                "status": "succeeded",
+                "charge": "ch_reset",
+            },
+            "sk_test_none",
         )
+        charge = MagicMock(amount=PRICE, amount_refunded=PRICE // 2)
+        monkeypatch.setattr(
+            stripe.Charge, "retrieve_async", AsyncMock(return_value=charge)
+        )
+        await credit.deduct_credits(event)
+        assert (await card_reset_outcome(session_id, NOW))[0] is not None
+        charge.amount_refunded = PRICE
     else:
         event = stripe.Dispute.construct_from(
             {**fields, "id": "dp_test_reset", "status": "lost"}, "sk_test_none"
@@ -964,3 +977,13 @@ async def test_a_settled_reversal_blocks_new_card_resets_without_taking_credits(
     stripe_side.pays(open_session)
     assert await card_reset_outcome(open_session, NOW) == (None, "refund_due")
     assert await _resets_now(billing_user) == (START, 1)
+
+    from backend.api.features.admin.rate_limit_admin_routes import (
+        clear_card_reset_block,
+    )
+
+    cleared = await clear_card_reset_block(billing_user, "admin-user")
+    assert cleared.cleared == 1
+    await credit.deduct_credits(event)  # A replay does not reapply a cleared block.
+    assert await card_reset_outcome(session_id, NOW) == (None, "payment_reversed")
+    assert (await _open(billing_user, "new-card-key-after-admin")).url

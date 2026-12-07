@@ -43,7 +43,6 @@ from backend.copilot.rate_limit import (
     get_usage_status,
 )
 from backend.copilot.trial_reads import forget_usage_state
-from backend.copilot.usage_mode import billing_clock_live, now_seconds
 from backend.data.credit import get_user_credit_model
 from backend.data.redis_client import get_redis_async
 from backend.data.usage_reset import (
@@ -65,6 +64,7 @@ from backend.util import posthog_client
 from backend.util.exceptions import InsufficientBalanceError
 from backend.util.posthog_events import PostHogEvent
 from backend.util.settings import Settings
+from backend.util.usage_mode import billing_clock_live, now_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +77,7 @@ RefusalReason = Literal[
     "not_eligible",
     "not_limited",
     "resets_soon",
+    "reset_time_unknown",
     "price_changed",
     "payment_changed",
     "window_changed",
@@ -89,6 +90,7 @@ _REFUSALS: dict[RefusalReason, str] = {
     "not_eligible": "A usage reset isn't available for this account.",
     "not_limited": "You haven't reached a usage limit, so there is nothing to reset.",
     "resets_soon": "Your limits reset shortly anyway, so a reset can't be bought now.",
+    "reset_time_unknown": "A paid reset is unavailable while we confirm your next weekly reset.",
     "price_changed": "The price has changed. Check the new price and try again.",
     "payment_changed": "The way this would be paid has changed. Check the "
     "offer and try again.",
@@ -186,7 +188,7 @@ async def _answer_existing(
         return None
     if purchase.status == "refund_due":
         _refuse(user_id, "refund_due", purchase.tier)
-    if purchase.status == "reversed":
+    if purchase.status in ("reversed", "reversed_cleared"):
         _refuse(user_id, "payment_reversed", purchase.tier)
     if purchase.status == "granted":
         return _granted(purchase, 0, await _usage_now(user_id, *limits))
@@ -349,15 +351,21 @@ async def _pay_by_card(
     )
 
 
+CARD_RATE_COOLDOWN_SECONDS = 2
+CARD_RATE_REDIS_TIMEOUT_SECONDS = 2
+
+
 async def _check_card_rate(
     user_id: str, action: Literal["checkout", "confirm"]
 ) -> None:
-    cooldown = 2
     try:
-        async with asyncio.timeout(2):
+        async with asyncio.timeout(CARD_RATE_REDIS_TIMEOUT_SECONDS):
             redis = await get_redis_async()
             allowed = await redis.set(
-                f"usage:reset_card:{action}:{user_id}", "1", nx=True, ex=cooldown
+                f"usage:reset_card:{action}:{user_id}",
+                "1",
+                nx=True,
+                ex=CARD_RATE_COOLDOWN_SECONDS,
             )
     except (RedisError, RedisClusterException, OSError, TimeoutError) as error:
         raise _unavailable() from error
@@ -365,7 +373,7 @@ async def _check_card_rate(
         raise HTTPException(
             429,
             "Please wait before checking the card payment again.",
-            headers={"Retry-After": str(cooldown)},
+            headers={"Retry-After": str(CARD_RATE_COOLDOWN_SECONDS)},
         )
 
 

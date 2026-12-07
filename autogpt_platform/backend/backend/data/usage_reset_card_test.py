@@ -62,12 +62,13 @@ def _paid_session() -> dict:
 def table(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     table = MagicMock()
     table.find_first = AsyncMock(
-        side_effect=lambda *, where: (
-            None if where.get("status") == "reversed" else _row()
+        side_effect=lambda *, where, order=None: (
+            None
+            if "weekStart" in where or where.get("status") == "reversed"
+            else _row()
         )
     )
     table.find_unique_or_raise = AsyncMock(return_value=_row("granted"))
-    table.count = AsyncMock(return_value=0)
     table.update_many = AsyncMock(return_value=1)
     table.create = AsyncMock()
     table.find_many = AsyncMock(return_value=[])
@@ -96,7 +97,7 @@ async def test_a_paid_reset_takes_the_next_number_when_its_own_was_just_taken(
     monkeypatch.setattr(
         usage_reset_card, "clock_from_state", lambda *_: MagicMock(windows=windows)
     )
-    table.count.side_effect = [0, 1]
+    table.find_first.side_effect = [_row(), None, None, MagicMock(sequence=5)]
     # The payment intent is noted first; then the two tries at a number.
     table.update_many.side_effect = [1, TAKEN, 1]
 
@@ -106,7 +107,7 @@ async def test_a_paid_reset_takes_the_next_number_when_its_own_was_just_taken(
     noted, first, second = table.update_many.await_args_list
     assert noted.kwargs["data"] == {"stripePaymentIntentId": "pi_test_1"}
     assert first.kwargs["data"]["sequence"] == 1
-    assert second.kwargs["data"]["sequence"] == 2
+    assert second.kwargs["data"]["sequence"] == 6
     # Only ever a row that is still pending.
     assert second.kwargs["where"] == {"id": "reset-1", "status": "pending"}
 

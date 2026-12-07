@@ -167,7 +167,10 @@ describe("buying a usage reset", () => {
     const { goToCheckout } = renderOffer(BY_CARD);
     await openAndPay("Pay $80 by card");
     await waitFor(() => expect(goToCheckout).toHaveBeenCalledTimes(1));
-    const pay = screen.getByRole("button", { name: /Pay \$80 by card/ });
+    const pay = screen.getByRole("button", {
+      name: "Pay $80 by card",
+      exact: true,
+    });
     expect(pay.hasAttribute("disabled")).toBe(true);
 
     // The browser restores the page from its back/forward cache.
@@ -178,7 +181,7 @@ describe("buying a usage reset", () => {
     await waitFor(() =>
       expect(
         screen
-          .getByRole("button", { name: /Pay \$80 by card/ })
+          .getByRole("button", { name: "Pay $80 by card", exact: true })
           .hasAttribute("disabled"),
       ).toBe(false),
     );

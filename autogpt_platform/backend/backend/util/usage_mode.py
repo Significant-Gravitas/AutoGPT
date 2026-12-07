@@ -17,16 +17,25 @@ import logging
 import time
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from backend.copilot.config import ChatConfig
 from backend.data.redis_client import get_redis_async
 from backend.util.cache import cached
 from backend.util.feature_flag import Flag, posthog, read_feature_flag
 
 logger = logging.getLogger(__name__)
 
-_config = ChatConfig()
+
+class _LaunchConfig(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="CHAT_", env_file=".env", env_file_encoding="utf-8", extra="ignore"
+    )
+
+    usage_billing_clock_live_from: int | None = Field(default=None, ge=0)
+
+
+_config = _LaunchConfig()
 
 LAST_ANSWER_KEY = "usage:billing_clock:live_from"
 # A launch second outside this range is a typo (milliseconds, a date in the

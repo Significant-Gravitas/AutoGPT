@@ -30,7 +30,6 @@ from prisma.types import (
 from pydantic import BaseModel
 
 from backend.api.features.admin.model import UserHistoryResponse
-from backend.copilot.usage_mode import billing_clock_live
 from backend.data import subscription_activation, subscription_trial_stripe
 from backend.data.account_deletion import refuse_closed_account
 from backend.data.block_cost_config import BLOCK_COSTS
@@ -91,6 +90,7 @@ from backend.util.models import Pagination
 from backend.util.posthog_events import PostHogEvent
 from backend.util.retry import func_retry
 from backend.util.settings import Settings
+from backend.util.usage_mode import billing_clock_live
 
 if TYPE_CHECKING:
     from backend.blocks._base import Block, BlockCost
@@ -1256,12 +1256,8 @@ class UserCredit(UserCreditBase):
         # A paid usage reset is a card payment that buys no credits: refunding
         # it (or losing a dispute over it) takes none back.
         if request.payment_intent and await _paid_for_usage_reset(
-            str(request.payment_intent),
-            reverse=(
-                reverse_reset
-                and request.status in ("succeeded", "lost")
-                and request.amount > 0
-            ),
+            request,
+            reverse=reverse_reset,
         ):
             # A dispute is a chargeback someone must answer in Stripe; only
             # ERROR reaches Sentry.
@@ -1797,23 +1793,38 @@ class DisabledUserCredit(UserCreditBase):
         pass
 
 
-async def _paid_for_usage_reset(payment_intent_id: str, *, reverse: bool) -> bool:
-    """Route settled reset reversals without touching the credit balance."""
+async def _paid_for_usage_reset(
+    request: stripe.Refund | stripe.Dispute, *, reverse: bool
+) -> bool:
+    """Handle reset reversals without adjusting the credit balance."""
     table = UsageReset.prisma()
-    if reverse:
-        changed = await table.update_many(
-            where={
-                "stripePaymentIntentId": payment_intent_id,
-                "status": {"in": ["pending", "granted", "refund_due"]},
-            },
-            data={"status": "reversed"},
-        )
-        if changed:
-            return True
-    return (
-        await table.find_first(where={"stripePaymentIntentId": payment_intent_id})
-        is not None
+    found = await table.find_first(
+        where={"stripePaymentIntentId": str(request.payment_intent)}
     )
+    if found is None:
+        return False
+    if not reverse or found.status in ("reversed", "reversed_cleared"):
+        return True
+    if isinstance(request, stripe.Refund):
+        if request.status != "succeeded" or request.amount <= 0:
+            return True
+        charge_id = request.get("charge")
+        if not isinstance(charge_id, str) or not charge_id:
+            raise RuntimeError("Stripe refund has no charge ID")
+        charge = await stripe_call(stripe.Charge.retrieve_async, charge_id)
+        # A succession of partial refunds can add up to a full reversal.
+        if charge.amount_refunded < charge.amount:
+            return True
+    elif request.status != "lost":
+        return True
+    await table.update_many(
+        where={
+            "id": found.id,
+            "status": {"in": ["pending", "granted", "refund_due"]},
+        },
+        data={"status": "reversed"},
+    )
+    return True
 
 
 async def get_user_credit_model(user_id: str) -> UserCreditBase:

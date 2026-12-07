@@ -2079,12 +2079,7 @@ class RateLimitResetResponse(BaseModel):
 async def reset_copilot_usage(
     user_id: Annotated[str, Security(auth.get_user_id)],
 ) -> RateLimitResetResponse:
-    """Deprecated endpoint. Always returns HTTP 400.
-
-    It let an account buy past its plan's limits (SECRT-3441). The route
-    stays so a client that still calls it gets the answer it always got with
-    the feature configured off, and nothing is charged or reset.
-    """
+    """Deprecated endpoint. Always returns HTTP 400 without charging or resetting usage."""
     raise HTTPException(
         status_code=400,
         detail="Rate limit reset is not available.",

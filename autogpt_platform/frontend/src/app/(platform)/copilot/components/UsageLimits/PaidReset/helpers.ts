@@ -14,7 +14,7 @@ const DOLLARS_AND_CENTS = new Intl.NumberFormat("en-US", {
 });
 
 /** How long to wait between asking whether a card payment has gone through. */
-export const CONFIRM_WAIT_MS = 2000;
+export const CONFIRM_WAIT_MS = 2500;
 export const CONFIRM_ATTEMPTS = 4;
 /** After that, usage is read again a few times, further apart, for a
  *  payment Stripe confirms late. */

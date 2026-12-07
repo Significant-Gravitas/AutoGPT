@@ -58,7 +58,7 @@ def hosted_env_lines(
     if billing_clock:
         json_flags.update(
             {
-                "usage-billing-clock": {"live_from": 1},
+                "usage-billing-clock": {"live_from": 1_767_225_600},
                 "usage-plan-limits": {
                     "PRO": {
                         "daily": 10_000,

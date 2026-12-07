@@ -106,7 +106,6 @@ from backend.copilot.usage_live import (
     resets_in_window,
     take_snapshot,
 )
-from backend.copilot.usage_mode import billing_clock_live, now_seconds
 from backend.copilot.usage_state import (
     LimitWindow,
     UsageState,
@@ -123,6 +122,7 @@ from backend.util.cache import cached
 from backend.util.exceptions import UserPaywalledError
 from backend.util.feature_flag import Flag, get_feature_flag_value
 from backend.util.platform_payment import is_platform_payment_enabled
+from backend.util.usage_mode import billing_clock_live, now_seconds
 from backend.util.usage_windows import (
     RESET_CUTOFF_SECONDS,
     ClockSource,
@@ -415,7 +415,7 @@ class UsageWindow(BaseModel):
     resets_at: datetime
 
 
-ResetRefusal = Literal["not_limited", "resets_soon"]
+ResetRefusal = Literal["not_limited", "resets_soon", "reset_time_unknown"]
 
 
 class CoPilotUsageStatus(BaseModel):
@@ -848,7 +848,9 @@ def _reset_refusal(
     if blocked is None:
         return "not_limited"
     windows = snapshot.windows
-    if windows.held or windows.week_end - now < RESET_CUTOFF_SECONDS:
+    if windows.held:
+        return "reset_time_unknown"
+    if windows.week_end - now < RESET_CUTOFF_SECONDS:
         return "resets_soon"
     return None
 

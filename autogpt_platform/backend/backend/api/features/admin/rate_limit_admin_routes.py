@@ -7,6 +7,7 @@ from typing import Optional
 
 from autogpt_libs.auth import get_user_id, requires_admin_user
 from fastapi import APIRouter, Body, HTTPException, Security
+from prisma.models import UsageReset
 from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig
@@ -23,6 +24,7 @@ from backend.copilot.rate_limit import (
 )
 from backend.data.usage_reset import ResetPurchase, list_reset_purchases
 from backend.data.user import get_user_by_email, get_user_email_by_id, search_users
+from backend.util.usage_windows import ClockSource
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +43,7 @@ class BillingClockUsage(BaseModel):
     # stripe: their Stripe billing period. held: that period ended and Stripe
     # hasn't confirmed the next. account: monthly from the account's creation
     # (no Stripe period). trial: the trial's own dates.
-    source: str
+    source: ClockSource | None
     daily_resets_at: datetime
     weekly_resets_at: datetime
     # The whole weekly limit; ``weekly_cost_limit_microdollars`` is its pool,
@@ -167,7 +169,7 @@ async def _billing_clock_usage(
     if not usage.on_billing_clock:
         return None
     return BillingClockUsage(
-        source=usage.clock_source or "",
+        source=usage.clock_source,
         daily_resets_at=usage.daily.resets_at,
         weekly_resets_at=usage.weekly.resets_at,
         weekly_limit_microdollars=(
@@ -345,3 +347,31 @@ async def admin_search_users(
     logger.info("Admin %s searching users with query=%r", admin_user_id, query)
     results = await search_users(query, limit=max(1, min(limit, 50)))
     return [UserSearchResult(user_id=uid, user_email=email) for uid, email in results]
+
+
+class ClearCardResetBlockResponse(BaseModel):
+    cleared: int
+
+
+@router.post("/rate_limit/clear_card_reset_block")
+async def clear_card_reset_block(
+    user_id: str = Body(embed=True),
+    admin_user_id: str = Security(get_user_id),
+) -> ClearCardResetBlockResponse:
+    """Clear a user's card-reset purchase block while preserving payment history."""
+    cleared = await UsageReset.prisma().update_many(
+        where={
+            "userId": user_id,
+            "paidWith": "card",
+            "status": "reversed",
+            "sequence": {"not": None},
+        },
+        data={"status": "reversed_cleared"},
+    )
+    logger.info(
+        "Admin %s cleared %s card-reset reversal blocks for user %s",
+        admin_user_id,
+        cleared,
+        user_id,
+    )
+    return ClearCardResetBlockResponse(cleared=cleared)

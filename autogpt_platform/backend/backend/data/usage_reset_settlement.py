@@ -4,9 +4,9 @@ reset's, or the customer returning from Checkout."""
 
 from pydantic import BaseModel
 
-from backend.copilot.usage_mode import now_seconds
 from backend.data.usage_reset import ResetPurchase
 from backend.data.usage_reset_card import Ungranted, card_reset_outcome
+from backend.util.usage_mode import now_seconds
 
 
 class CardSettlement(BaseModel):

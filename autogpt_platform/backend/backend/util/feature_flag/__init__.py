@@ -79,7 +79,7 @@ class Flag(str, Enum):
     # (backend/copilot/usage_limits.py).
     USAGE_PLAN_LIMITS = "usage-plan-limits"
     # The second from which usage limits run on each customer's billing clock
-    # (backend/copilot/usage_mode.py).
+    # (backend/util/usage_mode.py).
     USAGE_BILLING_CLOCK = "usage-billing-clock"
     # Local PC Executor — route copilot execution to a user's local machine
     # via the autogpt-local-executor shim, and let them link one. EXPERIMENTAL;

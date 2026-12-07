@@ -166,7 +166,7 @@ async def card_reset_outcome(
     )
     if row is None or (user_id is not None and row.userId != user_id):
         return None, "unknown_session"
-    if row.status == "reversed":
+    if row.status in ("reversed", "reversed_cleared"):
         return None, "payment_reversed"
     if row.status == "granted":
         return CardGrant(purchase=ResetPurchase.from_db(row), granted_now=False), None
@@ -217,7 +217,7 @@ async def card_reset_outcome(
     current = await UsageReset.prisma().find_unique_or_raise(where={"id": row.id})
     if current.status == "refund_due":
         return None, "refund_due"
-    if current.status == "reversed":
+    if current.status in ("reversed", "reversed_cleared"):
         return None, "payment_reversed"
     if current.status != "granted":
         return None, "not_paid"
@@ -260,13 +260,14 @@ async def _grant_paid(
     purchase takes the number first, it takes the next one.
     """
     for _ in range(_GRANT_ATTEMPTS):
-        taken = await UsageReset.prisma().count(
+        last = await UsageReset.prisma().find_first(
             where={
                 "userId": row.userId,
-                "status": {"in": ["granted", "reversed"]},
+                "status": {"in": ["granted", "reversed", "reversed_cleared"]},
                 "weekStart": week_start,
                 "sequence": {"not": None},
-            }
+            },
+            order={"sequence": "desc"},
         )
         try:
             return await UsageReset.prisma().update_many(
@@ -275,7 +276,7 @@ async def _grant_paid(
                     "status": "granted",
                     "weekStart": week_start,
                     "weekEnd": week_end,
-                    "sequence": taken + 1,
+                    "sequence": (last.sequence or 0) + 1 if last is not None else 1,
                     "grantedAt": now,
                     "stripePaymentIntentId": stripe_id(session.get("payment_intent"))
                     or None,
@@ -316,7 +317,7 @@ async def _store_pending(
             return CardCheckout(purchase=first, url=None)
         if first.status == "refund_due":
             raise CheckoutRefundDue
-        if first.status == "reversed":
+        if first.status in ("reversed", "reversed_cleared"):
             raise CheckoutPaymentReversed
         opened = await stripe_call(
             stripe.checkout.Session.retrieve_async, first.checkout_session_id or ""
@@ -358,7 +359,7 @@ async def _resume_checkout(
         return CardCheckout(purchase=pending, url=None)
     if pending.status == "refund_due":
         raise CheckoutRefundDue
-    if pending.status == "reversed":
+    if pending.status in ("reversed", "reversed_cleared"):
         raise CheckoutPaymentReversed
     session_id = pending.checkout_session_id or ""
     session = await stripe_call(stripe.checkout.Session.retrieve_async, session_id)

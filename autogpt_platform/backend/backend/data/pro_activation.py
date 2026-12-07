@@ -59,7 +59,7 @@ async def get_usage_activation_state(user_id: str) -> UsageActivationState:
             MAX(g."sequence") FILTER (WHERE g."tier" = u."subscriptionTier") AS "tierSequence"
           FROM {schema_prefix}"UsageReset" g
           WHERE g."userId" = u."id" AND g."sequence" IS NOT NULL
-            AND g."status" IN ('granted', 'reversed')
+            AND g."status" IN ('granted', 'reversed', 'reversed_cleared')
           GROUP BY g."weekStart"
           ORDER BY g."weekStart" DESC
           LIMIT 1

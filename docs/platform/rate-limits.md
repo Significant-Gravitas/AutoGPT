@@ -34,6 +34,15 @@ Every message you send to Otto or an Expert uses part of your chat allowance, me
 
 **Self-hosting:** set `CHAT_DAILY_COST_LIMIT_MICRODOLLARS` and `CHAT_WEEKLY_COST_LIMIT_MICRODOLLARS` on the backend, in microdollars (1 USD = `1000000`). The defaults are `2500000` and `5000000`. A negative value such as `-1` removes that window's limit, and `0` allows nothing. The [single-container image](single-container.md#autopilot-spend-caps) sets both to `-1`. `CHAT_RATE_LIMIT_RESET_COST` and `CHAT_MAX_DAILY_RESETS` are no longer read: setting them does nothing. `CHAT_E2B_DESKTOP_USD_PER_HOUR` sets what a desktop's running time counts at (`0.08`; `0` counts none).
 
+### Paid usage reset refunds
+
+Where paid resets are available, a fully refunded card payment or a lost
+dispute blocks future card-paid resets if the original reset was granted.
+Partial refunds only block card-paid resets once the charge is fully
+refunded. A platform admin can clear the block with
+`POST /api/copilot/admin/rate_limit/clear_card_reset_block` and the account's
+`user_id`. The payment and reset history are preserved.
+
 ### Tasks running at once
 
 | Limit                    | Default | Counted per | Setting                               |

@@ -234,7 +234,7 @@ def _utc(moment: int) -> datetime:
 
 ClockSource = Literal["stripe", "held", "trial", "account"]
 
-STRIPE_BILLED_TIERS = frozenset({"BASIC", "PRO", "MAX", "BUSINESS"})
+STRIPE_BILLED_TIERS = frozenset({"PRO", "MAX", "BUSINESS"})
 
 
 class ResolvedClock(BaseModel):

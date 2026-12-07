@@ -50,7 +50,9 @@ logger = logging.getLogger(__name__)
 PaidWith = Literal["credits", "card"]
 # A reversed card payment is terminal. A reversal after a grant keeps
 # its sequence so the counters still reflect the allocation already given.
-ResetStatus = Literal["pending", "granted", "refund_due", "reversed"]
+ResetStatus = Literal[
+    "pending", "granted", "refund_due", "reversed", "reversed_cleared"
+]
 
 
 class ResetPurchase(BaseModel):

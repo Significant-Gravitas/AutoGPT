@@ -54,7 +54,7 @@ class HostedJourneysEnvTests(unittest.TestCase):
 
         self.assertNotIn(clock, defaults)
         self.assertNotIn(limits, defaults)
-        self.assertEqual(json.loads(review[clock]), {"live_from": 1})
+        self.assertEqual(json.loads(review[clock]), {"live_from": 1_767_225_600})
         self.assertEqual(json.loads(review[limits])["PRO"]["daily"], 10_000)
         self.assertEqual(review[PRICES_ENV], defaults[PRICES_ENV])
 

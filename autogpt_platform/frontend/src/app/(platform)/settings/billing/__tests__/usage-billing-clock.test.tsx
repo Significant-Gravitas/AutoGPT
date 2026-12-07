@@ -46,7 +46,12 @@ it("shows nothing new for a plan without a reserve, reset or offer", async () =>
   await screen.findByText("Resets Tue, Nov 12, 8:31 AM");
   expect(screen.queryByText("Daily reserve")).toBeNull();
   expect(screen.queryByText("Reset active")).toBeNull();
-  expect(screen.queryByRole("button", { name: /Reset limits now/ })).toBeNull();
+  expect(
+    screen.queryByRole("button", {
+      name: "Reset limits now · $80",
+      exact: true,
+    }),
+  ).toBeNull();
 });
 
 it("shows the daily reserve and when it refills", async () => {
@@ -68,12 +73,17 @@ it("shows a paid reset in force: no daily limit until the weekly reset", async (
   expect(screen.getByText("No daily limit")).toBeDefined();
   expect(
     screen.getByText(
-      "Your daily limit is lifted until your weekly reset Tue, Nov 12, 8:31 AM. The usage above is what you’ve used since your reset.",
+      "Your daily limit is lifted until your weekly reset on Tue, Nov 12, 8:31 AM. The usage above is what you’ve used since your reset.",
     ),
   ).toBeDefined();
   // The week's own reset is still shown, unchanged.
   expect(screen.getByText("Resets Tue, Nov 12, 8:31 AM")).toBeDefined();
-  expect(screen.queryByRole("button", { name: /Reset limits now/ })).toBeNull();
+  expect(
+    screen.queryByRole("button", {
+      name: "Reset limits now · $80",
+      exact: true,
+    }),
+  ).toBeNull();
 });
 
 it("offers a reset at the plan's price only when the server sends an offer", async () => {

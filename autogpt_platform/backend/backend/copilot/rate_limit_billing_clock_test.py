@@ -459,7 +459,7 @@ async def test_no_reset_is_sold_while_the_window_is_held(
 
     resolve.assert_not_awaited()
     assert status.clock_source == "held" and status.blocked_by == "weekly"
-    assert status.reset_refusal == "resets_soon"
+    assert status.reset_refusal == "reset_time_unknown"
     assert CoPilotUsagePublic.from_status(status).reset_offer is None
 
 
