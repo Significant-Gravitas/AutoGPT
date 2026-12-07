@@ -58,14 +58,14 @@ export function StarterCard({
           {starter.why ? (
             <WhyNowPill variant="calm">{starter.why}</WhyNowPill>
           ) : null}
-          <div className="mt-auto pt-4">
+          <div className="mt-auto flex pt-4">
             <Button
-              className="w-full"
+              className="flex-auto"
               loading={isStarting}
               disabled={!canStart}
               onClick={() => onStart(starter)}
             >
-              Start
+              Yes, start
             </Button>
           </div>
           {starter.eta ? (

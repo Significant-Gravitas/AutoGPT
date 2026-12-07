@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { cn } from "@/lib/utils";
 import type { HomeTaskStarterView, HomeTaskStarters } from "../../types";
 import { StarterCard } from "./StarterCard";
 import { StarterList } from "./StarterList";
@@ -26,7 +27,13 @@ export function StarterSection({
   if (!lead) return null;
   return (
     <div className="mb-4">
-      <div className="rounded-3xl shadow-lift">
+      <div
+        className={cn(
+          "rounded-3xl shadow-lift",
+          // Without the plan beside it, the card lines up with the list.
+          lead.steps.length === 0 && "@min-[580px]:max-w-[35rem]",
+        )}
+      >
         <StarterCard
           key={lead.id}
           starter={lead}

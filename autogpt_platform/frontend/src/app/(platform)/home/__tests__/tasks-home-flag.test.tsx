@@ -195,7 +195,7 @@ describe("Home with tasks on", () => {
     // Suggested tasks carry no plan, so the starter shows none it would
     // have to make up.
     expect(screen.queryByText(/^What .* will do$/)).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Start" }));
+    await user.click(screen.getByRole("button", { name: "Yes, start" }));
     await waitFor(() =>
       expect(onStartTask).toHaveBeenCalledWith(berlin.prompt),
     );

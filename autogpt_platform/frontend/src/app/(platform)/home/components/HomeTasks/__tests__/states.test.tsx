@@ -50,7 +50,7 @@ describe("Loading, failing and the first visit", () => {
       }),
     ).toBeDefined();
 
-    await user.click(screen.getByRole("button", { name: "Start" }));
+    await user.click(screen.getByRole("button", { name: "Yes, start" }));
     expect(callbacks.onAcceptStarter).toHaveBeenCalledWith(
       firstVisit.starter?.starters[1],
     );
