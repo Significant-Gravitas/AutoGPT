@@ -230,6 +230,7 @@ RUN rm -rf \
 WORKDIR /app/autogpt_platform/backend
 COPY --from=backend-code /app/autogpt_platform/autogpt_libs /app/autogpt_platform/autogpt_libs
 COPY --from=backend-code /app/autogpt_platform/backend /app/autogpt_platform/backend
+COPY --from=backend-code /app/autogpt_platform/catalog /app/autogpt_platform/catalog
 COPY --from=backend-code /app/docs /app/docs
 RUN POETRY_VIRTUALENVS_CREATE=true POETRY_VIRTUALENVS_IN_PROJECT=true \
     poetry install --no-ansi --only-root \

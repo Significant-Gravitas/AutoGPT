@@ -1,3 +1,10 @@
+---
+description: Create and test an AutoGPT Platform block in Python, from schemas and test mocks to API key or OAuth credentials, webhook triggers and regenerated docs.
+layout:
+  description:
+    visible: false
+---
+
 # Contributing to AutoGPT Agent Server: Creating and Testing Blocks
 
 This guide will walk you through the process of creating and testing a new block for the AutoGPT Agent Server, using the WikipediaSummaryBlock as an example.
@@ -333,7 +340,7 @@ To use them in e.g. an API request, you can either access the token directly:
 response = requests.post(
     url,
     headers={
-        "Authorization": f"Bearer {credentials.api_key.get_secret_value()})",
+        "Authorization": f"Bearer {credentials.api_key.get_secret_value()}",
     },
 )
 
@@ -341,7 +348,7 @@ response = requests.post(
 response = requests.post(
     url,
     headers={
-        "Authorization": f"Bearer {credentials.access_token.get_secret_value()})",
+        "Authorization": f"Bearer {credentials.access_token.get_secret_value()}",
     },
 )
 ```

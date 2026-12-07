@@ -1,6 +1,11 @@
 import ast
 
-from backend.util.architecture_test import BACKEND_ROOT, _iter_backend_py_files
+from backend.util.architecture_test import (
+    BACKEND_ROOT,
+    _iter_backend_py_files,
+    _parsed,
+    _source,
+)
 
 # ---------------------------------------------------------------------------
 # Rule: request-path code runs a block directly only where it meters that use
@@ -9,12 +14,7 @@ from backend.util.architecture_test import BACKEND_ROOT, _iter_backend_py_files
 # Motivation: a direct ``Block.run_once`` call under ``api/`` or ``copilot/`` caps
 # its own use per user; each file that makes one is listed here.
 
-_DIRECT_BLOCK_RUN_SITES = frozenset(
-    {
-        # generate_agent_image: per-user daily cap (store/image_gen.py).
-        "api/features/store/image_gen.py",
-    }
-)
+_DIRECT_BLOCK_RUN_SITES: frozenset[str] = frozenset()
 
 
 def test_direct_block_runs_in_request_code_are_listed():
@@ -24,7 +24,7 @@ def test_direct_block_runs_in_request_code_are_listed():
         if rel.parts[0] not in ("api", "copilot") or py.name.endswith("_test.py"):
             continue
         try:
-            tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+            tree = _parsed(py)
         except SyntaxError:
             continue
         if any(
@@ -55,7 +55,7 @@ def test_agent_image_providers_are_called_only_behind_the_cap():
         for py in _iter_backend_py_files()
         if (rel := py.relative_to(BACKEND_ROOT).as_posix())
         not in _AGENT_IMAGE_PROVIDER_OWNERS
-        and "_generate_agent_image_v" in py.read_text(encoding="utf-8")
+        and "_generate_agent_image_v" in _source(py)
     ]
     message = f"Call generate_agent_image(), which caps per user: {offenders}"
     assert not offenders, message
