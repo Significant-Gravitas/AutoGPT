@@ -110,7 +110,7 @@ async def draft_profile(
     except Exception as e:  # degrades to the defaults
         logger.warning(f"Expert profile draft failed: {e}")
         return None
-    profile = _parse(reply.data)
+    profile = _parse(reply.data, name)
     if profile is None:
         logger.warning(f"Expert profile draft: unusable output ({reply.describe()})")
     return profile
@@ -147,20 +147,23 @@ def _skill_lines(skills: list[MarketplaceSkill]) -> str:
     )
 
 
-def _parse(data: dict | None) -> DraftedProfile | None:
+def _parse(data: dict | None, name: str) -> DraftedProfile | None:
     """All three fields or nothing: half a profile reads worse than the default."""
     if data is None:
         return None
-    job_title = _text(data.get("job_title"), _MAX_JOB_TITLE_CHARS)
-    tagline = _text(data.get("tagline"), _MAX_TAGLINE_CHARS)
-    identity = _text(data.get("identity"), _MAX_IDENTITY_CHARS)
+    job_title = _text(data.get("job_title"), _MAX_JOB_TITLE_CHARS, name)
+    tagline = _text(data.get("tagline"), _MAX_TAGLINE_CHARS, name)
+    identity = _text(data.get("identity"), _MAX_IDENTITY_CHARS, name)
     if job_title is None or tagline is None or identity is None:
         return None
     return DraftedProfile(job_title=job_title, tagline=tagline, identity=identity)
 
 
-def _text(value: object, limit: int) -> str | None:
+def _text(value: object, limit: int, name: str) -> str | None:
+    """*value* without dashes, except inside the expert's *name*, which the
+    copy quotes as the person typed it."""
     if not isinstance(value, str) or _INVALID_DB_TEXT.search(value):
         return None
-    text = _DASH.sub(", ", value.strip()).strip(", ")
+    pieces = value.strip().split(name) if name else [value.strip()]
+    text = name.join(_DASH.sub(", ", piece) for piece in pieces).strip(", ")
     return text if text and len(text) <= limit else None

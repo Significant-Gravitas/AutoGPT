@@ -82,6 +82,23 @@ async def test_dashes_are_taken_out_of_the_copy(request_json: AsyncMock) -> None
     assert profile.tagline == "Chases invoices, politely."
 
 
+@pytest.mark.asyncio
+async def test_a_dash_in_the_name_is_kept(request_json: AsyncMock) -> None:
+    request_json.return_value = _reply(
+        {
+            **_GOOD,
+            "identity": "You are Nova–Finance, an AI Expert for invoices — politely.",
+        }
+    )
+
+    profile = await raise_profile.draft_profile("Nova–Finance", "finance", [])
+
+    assert profile is not None
+    assert profile.identity == (
+        "You are Nova–Finance, an AI Expert for invoices, politely."
+    )
+
+
 @pytest.mark.parametrize(
     "data",
     [
