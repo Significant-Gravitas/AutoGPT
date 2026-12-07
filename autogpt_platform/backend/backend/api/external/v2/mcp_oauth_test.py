@@ -105,7 +105,11 @@ async def test_an_mcp_client_signs_in_at_the_url_without_its_trailing_slash(
 ):
     """Claude's connector sends the server URL without its trailing slash and
     follows no redirect. The URL the resource document names is that one."""
-    storage = _Storage(oauth_app)
+    storage = _Storage(
+        oauth_app.model_copy(
+            update={"token_endpoint_auth_method": "client_secret_post"}
+        )
+    )
 
     await _sign_in(
         storage,

@@ -13,7 +13,7 @@ from backend.api.utils.openapi import sort_openapi
 from .body_limit import BodySizeLimitMiddleware
 from .errors import add_v2_exception_handlers
 from .global_rate_limit import GlobalRateLimitMiddleware
-from .mcp_server import mcp_mount
+from .mcp_server import MCP_PATH, mcp_mount
 from .routes import v2_router
 
 DESCRIPTION = """
@@ -153,14 +153,12 @@ v2_app = FastAPI(
     ],
 )
 
-MCP_PATH = "/mcp"
-
 
 class MCPPathWithoutSlash:
     """Serves the MCP server's URL without its trailing slash as the mount
-    serves it with one, instead of redirecting. Claude's connector check sends
-    it that way and doesn't follow the redirect, so it found no server here.
-    The protected resource document names this URL as the resource too."""
+    serves it with one, instead of redirecting: Claude's connector check sends
+    the URL that way and follows no redirect. The protected resource document
+    names this URL as the resource."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
