@@ -1,6 +1,6 @@
 import { ArrowExpand01Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
-import { Pressable, Text, View, type ViewStyle } from "react-native";
+import { Pressable, Text, useWindowDimensions, View, type ViewStyle } from "react-native";
 import { ScrollView } from "react-native-gesture-handler";
 
 import { Icon } from "@/components/Icon";
@@ -28,17 +28,22 @@ interface Props {
 export function MarkdownTable({ header, rows, tableStyle, rowStyle, cellStyle }: Props) {
   const styles = useStyles();
   const colors = useColors();
+  const { width: windowWidth } = useWindowDimensions();
   const table = useMarkdownTable({ columns: header.length, rows: rows.length + 1 });
   const grid = { header, rows, tableStyle, rowStyle, cellStyle };
 
   return (
     <View onLayout={table.handleContainerLayout}>
-      {/* Every cell laid out unwrapped, out of sight, to size the columns. */}
+      {/*
+        Every cell laid out unwrapped, out of sight, to size the columns. As
+        wide as the screen, not the chat, so the full-screen sheet can give a
+        column more room than the chat has.
+      */}
       <View
         pointerEvents="none"
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
-        style={styles.measure}
+        style={[styles.measure, { width: windowWidth }]}
       >
         {[header, ...rows].map((cells, row) =>
           cells.map((cell, column) => {
@@ -64,24 +69,23 @@ export function MarkdownTable({ header, rows, tableStyle, rowStyle, cellStyle }:
         <TableGrid {...grid} widths={table.widths} />
       </ScrollView>
       {table.isWide ? (
-        <>
-          <Pressable
-            accessibilityRole="button"
-            hitSlop={8}
-            onPress={table.openSheet}
-            style={({ pressed }) => [styles.expand, pressed && styles.pressed]}
-          >
-            <Icon icon={ArrowExpand01Icon} size={14} color={colors.textSecondary} />
-            <Text style={styles.expandLabel}>Full screen</Text>
-          </Pressable>
-          <TableSheet
-            {...grid}
-            isOpen={table.isSheetOpen}
-            onClose={table.closeSheet}
-            natural={table.natural}
-          />
-        </>
+        <Pressable
+          accessibilityRole="button"
+          hitSlop={8}
+          onPress={table.openSheet}
+          style={({ pressed }) => [styles.expand, pressed && styles.pressed]}
+        >
+          <Icon icon={ArrowExpand01Icon} size={14} color={colors.textSecondary} />
+          <Text style={styles.expandLabel}>Full screen</Text>
+        </Pressable>
       ) : null}
+      {/* Outside the condition, so an open sheet stays open if the table stops being wide. */}
+      <TableSheet
+        {...grid}
+        isOpen={table.isSheetOpen}
+        onClose={table.closeSheet}
+        natural={table.natural}
+      />
     </View>
   );
 }
@@ -91,7 +95,6 @@ const useStyles = createStyles((colors) => ({
     position: "absolute",
     top: 0,
     left: 0,
-    right: 0,
     height: 0,
     overflow: "hidden",
     opacity: 0,
