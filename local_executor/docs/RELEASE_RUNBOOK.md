@@ -62,8 +62,8 @@ release (CI's, or one you make yourself) says its version alone.
 
 The driver is the one the package's `computer-use` extra pins
 (`packaging/standalone/driver.in`), and only its programs: they go in as
-their maker built and signed them. Computer use is still off until a
-person turns it on ([COMPUTER_USE.md](COMPUTER_USE.md)). On Linux the
+their maker built and signed them. Computer use is on for a connected
+computer unless a person turns it off ([COMPUTER_USE.md](COMPUTER_USE.md)). On Linux the
 driver needs more than the shim does: glibc 2.31 or later (Debian 11,
 Ubuntu 20.04, RHEL 9) and the X11 libraries a desktop has. On an older
 system the shim's file and command work runs, without computer use.
@@ -198,8 +198,12 @@ that has no downloads yet. A person who runs the setup card's command
 then is told so, and nothing is installed or changed:
 
 ```text
-AutoGPT Local PC install failed: the newest AutoGPT release has no Local PC executor download yet, so nothing was installed. A release's downloads arrive a few minutes after it is published: run the command again shortly. If it goes on saying this, that release was made before the executor came with releases: install with pipx instead (https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx).
+AutoGPT install failed: the newest AutoGPT release has no download for this installer yet, so nothing was installed. A release's downloads arrive a few minutes after it is published: run the command again shortly. If it goes on saying this, that release was made before releases came with one: install with pipx instead (https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx).
 ```
+
+That is the line on macOS and Linux. On Windows the script says the same
+with the part's name in it: `AutoGPT Local PC install failed: the newest
+AutoGPT release has no Local PC executor download yet, ...`.
 
 An install that is already there is not touched by a release: nothing
 updates until its owner runs the command again.
@@ -215,12 +219,68 @@ While a release is without downloads, a person can install the release
 before it by naming it:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | AUTOGPT_SHIM_INSTALL_RELEASE=autogpt-platform-beta-v<version> sh
+curl -fsSL <your AutoGPT address>/install.sh | AUTOGPT_SHIM_INSTALL_RELEASE=autogpt-platform-beta-v<version> sh
 ```
 
 ```powershell
 $env:AUTOGPT_SHIM_INSTALL_RELEASE = 'autogpt-platform-beta-v<version>'; irm -MaximumRedirection 0 '<your AutoGPT address>/local-pc/install.ps1' | iex
 ```
+
+### A script that is newer than the build it installs
+
+A deployment serves `install.sh` from its own code, and the script
+installs the newest release's build. So the two are of different ages: a
+change to the script reaches people with the next deploy, and a change to
+the shim with the next release. Whatever the script asks of a build, it
+must be able to meet a build that doesn't have it.
+
+`connect` is the first such thing. On macOS and Linux the setup card's
+command goes on from the install to connect the computer to the
+deployment that served it: the command at the deployment's root hands the
+installer the deployment's two addresses, and the installer hands on to
+`autogpt-shim connect`, which signs the computer in, sets it to start at
+login and starts it. A release from before that command (0.12.2 and
+earlier) has no `connect`.
+
+So the script asks first: `autogpt-shim connect --help`, with nothing
+read and nothing printed. A build that has the command ends 0, having
+done nothing else. One that doesn't ends 2, as the argument parser does
+for any command it doesn't know. For 2 the install stands, nothing is
+signed in or started, and the script prints the commands every build has
+(`auth`, `start`, `install`), with the addresses it was given, and ends
+with status 1:
+
+```text
+AutoGPT is installed on this computer, but it is not signed in and not started: the version that was installed (autogpt-shim 0.0.1.dev0 (autogpt-platform-beta-v0.12.2)) is from before this one command could do that. Until a newer version is released, these commands do it.
+```
+
+Any other status is a build that could not be asked, and is said as that.
+Nothing has to be done at a release for this: the first release cut from
+code that has `connect` carries it, and from then on the card's command
+connects the computer. Until then a card that shows the `connect` command
+gets people the install and those commands.
+
+The addresses come from the command line of a `curl | sh`. The script
+passes each to the build as one argument (`--platform-url=<as given>`)
+and never reads one as shell. Whether an address is one AutoGPT can be
+reached at is the build's to say (`config.py`), which names the option
+and ends 78. The script itself refuses, before it downloads anything,
+only what must not reach a terminal in a command it prints, which for a
+build from before `connect` is each address three times: an empty one,
+one with a space, a control character or a backslash in it, and one that
+holds a user name or a password before the name, or anything after a `?`
+or a `#`. The build refuses every one of those as well, so the script
+turns away nothing the build would take
+(`tests/test_install_script_connect.py` holds the two to each other).
+
+Where the install took another version's place and the build was not
+handed `connect`, the script adds that an AutoGPT that is running goes on
+with the version it had until it next starts. A build that has `connect`
+starts it again itself, as the version that was installed, so with one
+the script says it only where the build ends with status 78: its status
+for a setting it can't go by, which it ends with before it starts
+anything. That is a promise of the build's that the script goes by
+(`tests/test_install_script_connect.py` holds the program to it).
 
 ---
 
@@ -367,7 +427,8 @@ curl -fsSLO https://github.com/Significant-Gravitas/AutoGPT/releases/download/au
 shasum -a 256 autogpt-shim-<target>.tar.gz   # compare with autogpt-shim-SHA256SUMS
 tar -xzf autogpt-shim-<target>.tar.gz
 ./autogpt-shim/autogpt-shim --version   # must end in (autogpt-platform-beta-v<version>)
-# With computer use asked for, or doctor passes over the driver and the permissions.
+# With computer use asked for by name, so that doctor fails (78) where it can't work
+# and doesn't only warn, as it does for a computer that has it on by default.
 AUTOGPT_SHIM_ENABLE_COMPUTER_USE=true ./autogpt-shim/autogpt-shim doctor   # confirms permissions / TCC consent
 ./autogpt-shim/autogpt-shim auth
 ./autogpt-shim/autogpt-shim start       # opens the persistent outbound machine connection

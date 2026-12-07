@@ -91,6 +91,7 @@ export function localExecutorDeployment(
     platformURL === HOSTED_PLATFORM_URL && oauthURL === HOSTED_OAUTH_URL;
 
   return {
+    oauthURL,
     platformURL,
     isWhereTheAppConnects,
     windowsSettingsCommand: windowsSettingsCommand([
