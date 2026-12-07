@@ -1,4 +1,5 @@
 import { getPostV1ExecuteGraphAgentMockHandler } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
+import { getGetV1ListExecutionSchedulesForAGraphQueryKey } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import { getDeleteV1DeleteExecutionScheduleMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
@@ -8,7 +9,7 @@ import * as invalidateSchedules from "@/services/schedules/invalidate-schedules"
 import { act, renderHook, waitFor } from "@/tests/integrations/test-utils";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { useSelectedScheduleActions } from "./useSelectedScheduleActions";
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -17,11 +18,6 @@ function wrapper({ children }: { children: ReactNode }) {
   });
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
-
-const sendDatafastEvent = vi.hoisted(() => vi.fn());
-vi.mock("@/services/analytics", () => ({
-  analytics: { sendDatafastEvent },
-}));
 
 const toastMock = vi.fn();
 vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => {
@@ -52,23 +48,29 @@ const schedule = {
 
 afterEach(() => {
   toastMock.mockClear();
-  sendDatafastEvent.mockClear();
   server.resetHandlers();
 });
 
 describe("useSelectedScheduleActions", () => {
-  test("handleDelete invalidates ALL schedule queries for the graph on success", async () => {
+  test("handleDelete refreshes every schedule list, then hands on the deleted schedule's ID", async () => {
     server.use(getDeleteV1DeleteExecutionScheduleMockHandler());
     const invalidateSpy = vi.spyOn(
       invalidateSchedules,
       "invalidateAllScheduleQueries",
     );
+    const refetchSpy = vi.spyOn(QueryClient.prototype, "refetchQueries");
+    onTestFinished(() => {
+      invalidateSpy.mockRestore();
+      refetchSpy.mockRestore();
+    });
+    const onDeleted = vi.fn();
 
     const { result } = renderHook(
       () =>
         useSelectedScheduleActions({
           agent,
           scheduleId: "sched-1",
+          onDeleted,
         }),
       { wrapper },
     );
@@ -77,17 +79,18 @@ describe("useSelectedScheduleActions", () => {
       result.current.handleDelete();
     });
 
-    await waitFor(() => {
-      expect(toastMock).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Schedule deleted" }),
-      );
+    await waitFor(() => expect(onDeleted).toHaveBeenCalledWith("sched-1"));
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Schedule deleted" }),
+    );
+    // The workflow's own list is read again before the selection moves on.
+    expect(refetchSpy).toHaveBeenCalledWith({
+      queryKey: getGetV1ListExecutionSchedulesForAGraphQueryKey("graph-xyz"),
     });
-
-    expect(invalidateSpy).toHaveBeenCalledWith(expect.anything(), "graph-xyz");
-    invalidateSpy.mockRestore();
+    expect(invalidateSpy).toHaveBeenCalledWith(expect.anything());
   });
 
-  test("openInBuilderHref points to /build with graph id + version", () => {
+  test("openInBuilderHref opens the workflow's active version in the builder", () => {
     const { result } = renderHook(
       () =>
         useSelectedScheduleActions({
@@ -96,9 +99,7 @@ describe("useSelectedScheduleActions", () => {
         }),
       { wrapper },
     );
-    expect(result.current.openInBuilderHref).toBe(
-      "/build?flowID=graph-xyz&flowVersion=1",
-    );
+    expect(result.current.openInBuilderHref).toBe("/build?flowID=graph-xyz");
   });
 
   test("handleRunNow without a loaded schedule surfaces a destructive toast", async () => {
@@ -123,7 +124,7 @@ describe("useSelectedScheduleActions", () => {
     );
   });
 
-  test("handleRunNow records a run_agent goal from the library surface", async () => {
+  test("handleRunNow selects the new run", async () => {
     server.use(
       getPostV1ExecuteGraphAgentMockHandler({
         id: "run-1",
@@ -149,11 +150,6 @@ describe("useSelectedScheduleActions", () => {
 
     await waitFor(() => {
       expect(onSelectRun).toHaveBeenCalledWith("run-1");
-    });
-    expect(sendDatafastEvent).toHaveBeenCalledExactlyOnceWith("run_agent", {
-      id: "graph-xyz",
-      name: "My agent",
-      surface: "library",
     });
   });
 });

@@ -2,14 +2,22 @@ import logging
 
 import autogpt_libs.auth as autogpt_auth_lib
 import fastapi
-from fastapi import APIRouter, Security
+from fastapi import APIRouter, Depends, Security
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.api.features.experts import avatar_routes
 from backend.api.features.experts import credentials as expert_credentials
-from backend.api.features.experts import experts_db, onboarding, scheduling
+from backend.api.features.experts import experts_db, onboarding
+from backend.api.features.experts import reset as expert_reset
+from backend.api.features.experts import scheduling
 from backend.api.features.experts import setup as expert_setup
+from backend.api.features.experts import starter_skills
+from backend.api.features.experts.avatar_generation import GenerationCategory
 from backend.api.features.experts.errors import ExpertScheduleCleanupError
+from backend.api.features.experts.kickoff import (
+    SERVER_KICKOFF_SURFACES,
+    start_expert_kickoff,
+)
 from backend.api.features.experts.models import (
     EXPERT_AVATAR_URL_MAX_LENGTH,
     EXPERT_COLOR_MAX_LENGTH,
@@ -23,6 +31,7 @@ from backend.api.features.experts.models import (
     ExpertCredentialRef,
     ExpertDetachPreview,
     ExpertIdentity,
+    ExpertModeUpdate,
     ExpertPod,
     ExpertRun,
     ExpertSetupItem,
@@ -36,16 +45,23 @@ from backend.api.features.experts.models import (
     RaiseResult,
     validate_avatar_url,
 )
+from backend.api.features.experts.reset import ExpertResetResult
 from backend.blocks.desktop._api import DesktopStream
 from backend.copilot.computer import (
     ComputerInfo,
+    DesktopRefused,
     describe_computer,
     mounts_for,
-    open_desktop,
+    open_desktop_from_ui,
 )
 from backend.copilot.config import ChatConfig
+from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.tools.e2b_sandbox import SandboxOwner, kill_expert_sandbox
+from backend.copilot.tools.skills import SkillVersionConflictError, SkillWriteLockError
+from backend.util.background import spawn_background_task
 from backend.util.exceptions import NotFoundError
+from backend.util.feature_flag import Flag, is_feature_enabled
+from backend.util.sandbox_limits import SandboxLimitError
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +73,7 @@ router = APIRouter(
 
 router.include_router(avatar_routes.router)
 router.include_router(onboarding.router)
+router.include_router(starter_skills.router)
 
 # Templates are marketplace content: the expert page shows them to signed-out
 # visitors, so they live on a router without the session requirement. It must
@@ -122,6 +139,12 @@ class CreateRaisedExpertRequest(BaseModel):
     attachments: list[RaiseAttachment] = Field(
         default_factory=list, max_length=MAX_RAISE_ATTACHMENTS
     )
+    # The area the expert works in. With one, the expert starts with the
+    # area's skills and, when `about` is blank, a profile written from its name.
+    category: GenerationCategory | None = None
+    # True has the server send the new expert's hello, for a client that
+    # opens no page which sends it.
+    kickoff: bool = False
 
     # "before" so the length bounds apply to the trimmed name and a blank one
     # fails with the message below rather than the generic min_length error.
@@ -159,7 +182,7 @@ async def list_expert_templates(
     Unpaginated: the roster is small, and every caller reads the whole list.
     """
     templates = await experts_db.list_templates(
-        search_query=search_query, category=category
+        search_query=search_query, category=category, user_id=user_id
     )
     return await experts_db.with_bundled_skills(templates, user_id)
 
@@ -176,9 +199,12 @@ async def list_expert_templates(
 async def hire_expert(
     request: HireRequest,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = Security(
+        autogpt_auth_lib.get_request_context
+    ),
 ) -> HireResult:
     try:
-        return await experts_db.hire_expert(
+        result = await experts_db.hire_expert(
             user_id, request.template_id, request.name, request.surface
         )
     except experts_db.ExpertTemplateNotFoundError as e:
@@ -200,10 +226,25 @@ async def hire_expert(
             status_code=409,
             detail={"code": "active_expert_limit", "limit": e.limit},
         )
+    # The expert page and onboarding open the new expert's thread, which
+    # sends its kickoff. An API caller naming no surface lands nowhere, so
+    # the server sends it.
+    if request.surface in SERVER_KICKOFF_SURFACES:
+        spawn_background_task(
+            start_expert_kickoff(
+                user_id,
+                result.expert.id,
+                organization_id=ctx.org_id,
+                team_id=ctx.team_id,
+            ),
+            name=f"expert-kickoff-{result.expert.id}",
+        )
+    return result
 
 
 @router.post(
     "/raise",
+    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="create_raised_expert",
     responses={
         404: {"description": "Attachment not found or unavailable"},
@@ -213,9 +254,12 @@ async def hire_expert(
 async def create_raised_expert(
     request: CreateRaisedExpertRequest,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = Security(
+        autogpt_auth_lib.get_request_context
+    ),
 ) -> RaiseResult:
     try:
-        return await experts_db.create_raised_expert(
+        result = await experts_db.create_raised_expert(
             user_id,
             request.name,
             request.role,
@@ -226,6 +270,7 @@ async def create_raised_expert(
             about=request.about,
             weekly_budget=request.weekly_budget,
             attachments=request.attachments,
+            category=request.category,
         )
     except experts_db.FirstJobUnavailableError as e:
         raise fastapi.HTTPException(
@@ -247,6 +292,17 @@ async def create_raised_expert(
             status_code=409,
             detail={"code": "raised_expert_lifetime_limit", "limit": e.limit},
         )
+    if request.kickoff:
+        spawn_background_task(
+            start_expert_kickoff(
+                user_id,
+                result.expert.id,
+                organization_id=ctx.org_id,
+                team_id=ctx.team_id,
+            ),
+            name=f"expert-kickoff-{result.expert.id}",
+        )
+    return result
 
 
 @router.get("", operation_id="list_experts")
@@ -397,9 +453,11 @@ async def get_expert_computer(
 
 @router.post(
     "/{expert_id}/computer/desktop",
+    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="postV2StartExpertDesktop",
     responses={
         404: {"description": "Expert not found"},
+        429: {"description": "Usage allowance spent, or too many sandboxes running"},
         502: {"description": "The desktop could not be started"},
         503: {"description": "E2B is not configured"},
     },
@@ -424,12 +482,14 @@ async def start_expert_desktop(
             status_code=503, detail="E2B is not configured on this deployment."
         )
     try:
-        stream, _created, _shared = await open_desktop(
+        stream, _created, _shared = await open_desktop_from_ui(
             SandboxOwner(kind="expert", id=expert_id),
             mounts_for(user_id, expert_id),
             api_key,
             user_id=user_id,
         )
+    except (DesktopRefused, SandboxLimitError) as refusal:
+        raise fastapi.HTTPException(status_code=429, detail=str(refusal))
     except Exception as exc:
         logger.error(
             "[E2B] start_expert_desktop failed for %s: %s",
@@ -467,6 +527,7 @@ async def list_expert_credentials(
 
 @router.post(
     "/{expert_id}/credentials",
+    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="grant_expert_credentials",
     responses={
         404: {"description": "Expert not found"},
@@ -524,6 +585,7 @@ async def update_expert_soul(
 
 @router.put(
     "/{expert_id}/skills",
+    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="update_expert_skills",
     responses={
         400: {"description": "A marketplace skill is both attached and removed"},
@@ -549,6 +611,10 @@ async def update_expert_skills(
         # A listing resolves to its name only inside update_skills, so this
         # attach-and-remove contradiction can't be caught by the request model.
         raise fastapi.HTTPException(status_code=400, detail=str(e))
+    except (SkillWriteLockError, SkillVersionConflictError) as e:
+        # Removing a skill could not be ordered with another write to the
+        # expert's skills; repeating the request is safe.
+        raise fastapi.HTTPException(status_code=409, detail=str(e))
 
 
 @router.patch(
@@ -586,8 +652,38 @@ async def update_expert_budget(
         raise fastapi.HTTPException(status_code=404, detail=str(e))
 
 
+@router.patch(
+    "/{expert_id}/mode",
+    operation_id="update_expert_mode",
+    responses={
+        403: {"description": "Approval modes are not enabled for this account"},
+        404: {"description": "Expert not found"},
+    },
+)
+async def update_expert_mode(
+    expert_id: str,
+    request: ExpertModeUpdate,
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> Expert:
+    """Set the approval mode new web chats with this expert start on.
+
+    Threads already open keep the mode stored on them, and the composer's
+    selector still overrides it per thread. Routines, scheduled follow-ups
+    and chats driven from a linked chat platform are not gated by it.
+    """
+    if not await is_feature_enabled(Flag.COPILOT_AUTO_MODE, user_id, default=False):
+        raise fastapi.HTTPException(status_code=403, detail="feature_disabled")
+    try:
+        return await experts_db.update_autopilot_mode(
+            user_id, expert_id, request.autopilot_mode
+        )
+    except experts_db.ExpertNotFoundError as e:
+        raise fastapi.HTTPException(status_code=404, detail=str(e))
+
+
 @router.post(
     "/{expert_id}/workflows",
+    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="install_expert_workflow",
     responses={404: {"description": "Expert or workflow not found"}},
 )
@@ -651,6 +747,7 @@ async def get_expert_detach_preview(
 
 @router.post(
     "/{expert_id}/schedules/resume",
+    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="resume_expert_schedules",
     responses={404: {"description": "Expert not found"}},
 )
@@ -666,6 +763,38 @@ async def resume_expert_schedules(
     if expert is None:
         raise fastapi.HTTPException(status_code=404, detail="Expert not found")
     return expert
+
+
+@router.post(
+    "/{expert_id}/reset",
+    operation_id="reset_expert",
+    responses={
+        404: {"description": "Expert not found"},
+        409: {"description": "The expert has a turn running; reset once it ends"},
+        503: {"description": "The reset did not finish; it is safe to retry"},
+    },
+)
+async def reset_expert(
+    expert_id: str,
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> ExpertResetResult:
+    """Factory-reset a hired expert. Cannot be undone, unlike firing."""
+    try:
+        return await expert_reset.reset_expert(user_id, expert_id)
+    except experts_db.ExpertNotFoundError as e:
+        raise fastapi.HTTPException(status_code=404, detail=str(e))
+    except expert_reset.ExpertBusyError as e:
+        raise fastapi.HTTPException(
+            status_code=409,
+            detail=f"{e.expert_name} is still working. Reset once they finish.",
+        )
+    except Exception as e:
+        # Every step is safe to repeat, so trying again finishes the reset.
+        logger.exception(f"Reset of expert #{expert_id} failed")
+        raise fastapi.HTTPException(
+            status_code=503,
+            detail="The expert couldn't be fully reset. Try again.",
+        ) from e
 
 
 @router.delete(

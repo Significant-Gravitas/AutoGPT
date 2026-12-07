@@ -6,6 +6,7 @@ reached a terminal state *after* the row was generated are appended live, so a
 run finishing at 10:30am shows up on the next poll rather than tomorrow morning.
 """
 
+from collections import Counter
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -14,10 +15,13 @@ from backend.copilot.briefing.models import BriefingContent, BriefingRunItem
 from backend.copilot.briefing.outcome import (
     as_utc,
     as_utc_or_none,
+    attention_order,
     compose_run_outcome,
+    execution_health,
+    item_health,
     outcome_fallbacks,
 )
-from backend.data.execution import ExecutionStatus, GraphExecutionMeta
+from backend.data.execution import ExecutionStatus, ExecutionTrigger, GraphExecutionMeta
 
 from .helpers import UNKNOWN_AGENT, AgentRef, to_home_expert
 from .models import (
@@ -60,56 +64,29 @@ def compose_briefing(
         )
         if outcome.id not in anchored_ids
     ]
-    # Stable sort: failures need a decision so they lead, and within a status
-    # group the briefing's own ordering survives ahead of the newer runs.
+    # Stable sort: failures need a decision and failed steps a look, so they
+    # lead, and within a status group the briefing's own ordering survives
+    # ahead of the newer runs.
     merged = anchored + fresh
-    merged.sort(key=lambda outcome: outcome.status == "completed")
+    merged.sort(key=lambda outcome: attention_order(outcome.status))
     # `run_items` is capped by the job, so the anchor is a slice of the night
     # rather than all of it. The stored totals carry the rest; without them a
     # 12-run night would report the 10 that fit.
-    anchored_completed = sum(outcome.status == "completed" for outcome in anchored)
+    listed = Counter(outcome.status for outcome in anchored)
+    with_errors = persisted.completed_with_errors_total
     return _briefing(
         generated_at=generated_at,
         window_started_at=generated_at - _BRIEFING_WINDOW,
         outcomes=merged,
         source="persisted",
         narrative=persisted.narrative,
-        omitted_completed=max(0, persisted.completed_total - anchored_completed),
-        omitted_failed=max(
-            0, persisted.failed_total - len(anchored) + anchored_completed
+        omitted_completed=max(
+            0, persisted.completed_total - with_errors - listed["completed"]
         ),
-    )
-
-
-def without_summaries(content: BriefingContent) -> BriefingContent:
-    """Strip the AI-written text out of a stored briefing.
-
-    Summaries are persisted regardless of `AI_ACTIVITY_STATUS`, and the live
-    path scrubs them per-execution when the flag is off — so the persisted path
-    has to scrub them too, or the card would leak what the gate hides.
-
-    An item without a summary carries no AI text at all: its `title`/`detail`
-    already came from the non-AI fallback, and for a failure that detail is the
-    run's own error — which the live gate keeps (it drops only
-    `activity_status` and `correctness_score`). Clearing those too would
-    downgrade a real error to the generic retry line the moment home switched
-    to the persisted row.
-    """
-    return content.model_copy(
-        update={
-            # The narrative is written *from* those summaries, so it is the
-            # same AI text one paragraph up — dropping the items but keeping
-            # the lede would leak exactly what the gate hides.
-            "narrative": None,
-            "run_items": [
-                (
-                    item.model_copy(update={"summary": None, "title": "", "detail": ""})
-                    if item.summary
-                    else item
-                )
-                for item in content.run_items
-            ],
-        }
+        omitted_completed_with_errors=max(
+            0, with_errors - listed["completed_with_errors"]
+        ),
+        omitted_failed=max(0, persisted.failed_total - listed["failed"]),
     )
 
 
@@ -121,12 +98,13 @@ def _briefing(
     source: Literal["persisted", "live"],
     narrative: str | None = None,
     omitted_completed: int = 0,
+    omitted_completed_with_errors: int = 0,
     omitted_failed: int = 0,
 ) -> HomeBriefing:
     """`omitted_*` are runs the briefing covered but did not list, so they
     count toward the totals (and the routine overflow) without a card."""
-    listed_completed = sum(outcome.status == "completed" for outcome in outcomes)
-    completed = listed_completed + omitted_completed
+    listed = Counter(outcome.status for outcome in outcomes)
+    completed = listed["completed"] + omitted_completed
     shown = outcomes[:_MAX_OUTCOMES]
     shown_completed = sum(outcome.status == "completed" for outcome in shown)
     return HomeBriefing(
@@ -134,7 +112,10 @@ def _briefing(
         generated_at=generated_at,
         window_started_at=window_started_at,
         completed_count=completed,
-        failed_count=len(outcomes) - listed_completed + omitted_failed,
+        completed_with_errors_count=(
+            listed["completed_with_errors"] + omitted_completed_with_errors
+        ),
+        failed_count=listed["failed"] + omitted_failed,
         routine_count=max(0, completed - shown_completed),
         outcomes=shown,
         narrative=narrative,
@@ -162,18 +143,18 @@ def live_run_items(
     expert_by_id: dict[str, Expert],
     agent_by_graph: dict[str, AgentRef],
 ) -> list[BriefingRunItem]:
-    """Every run that reached a terminal state inside the window, failures
-    first and most recent first within each status."""
+    """Every run that reached a terminal state inside the window: failures,
+    then runs whose steps failed, then the rest, most recent first within
+    each."""
     terminal = [
         execution
         for execution in executions
         if execution.status in {ExecutionStatus.COMPLETED, ExecutionStatus.FAILED}
         and _occurred_at(execution, now) >= since
     ]
-    # Failures first (they need a decision), then most recent within each group.
     terminal.sort(
         key=lambda execution: (
-            execution.status == ExecutionStatus.COMPLETED,
+            attention_order(execution_health(execution)),
             -_occurred_at(execution, now).timestamp(),
         )
     )
@@ -199,17 +180,21 @@ def _run_item(
 def to_outcome(
     item: BriefingRunItem, expert_by_id: dict[str, Expert]
 ) -> HomeBriefingOutcome:
-    failed = item.status == "FAILED"
+    health = item_health(item)
     # `error=None` because there is no error left to pass: the shared composer
     # already resolved it into `item.detail`. These fallbacks only cover an
     # item whose text fields are empty (a row older than them, or one the
     # activity gate scrubbed).
     fallback_title, fallback_detail = outcome_fallbacks(
-        item.agent_name, failed=failed, error=None
+        item.agent_name,
+        health=health,
+        failed_step_count=item.failed_step_count,
+        error=None,
     )
     return HomeBriefingOutcome(
         id=item.execution_id,
-        status="failed" if failed else "completed",
+        status=health,
+        failed_step_count=item.failed_step_count,
         title=item.title or fallback_title,
         summary=item.detail or fallback_detail,
         expert=_expert(item, expert_by_id),
@@ -223,9 +208,9 @@ def to_outcome(
 
 
 def _trigger(item: BriefingRunItem) -> Literal["schedule", "webhook", "manual"]:
-    if item.schedule_id:
+    if item.schedule_id or item.trigger_source == ExecutionTrigger.SCHEDULE:
         return "schedule"
-    if item.webhook_id:
+    if item.webhook_id or item.trigger_source == ExecutionTrigger.WEBHOOK:
         return "webhook"
     return "manual"
 

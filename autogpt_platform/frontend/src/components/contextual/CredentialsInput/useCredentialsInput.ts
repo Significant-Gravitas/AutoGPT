@@ -1,3 +1,4 @@
+import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
 import useCredentials from "@/hooks/useCredentials";
 import { useBackendAPI } from "@/lib/autogpt-server-api/context";
 import {
@@ -21,8 +22,11 @@ import {
   countSupportedTypes,
   filterSystemCredentials,
   getActionButtonText,
+  getMissingScopes,
+  getScopeShortfallMessage,
   getSupportedTypes,
   getSystemCredentials,
+  isSystemCredential,
   processCredentialDeletion,
   resolveActionTarget,
 } from "./helpers";
@@ -33,21 +37,28 @@ type Params = {
   schema: BlockIOCredentialsSubSchema;
   selectedCredential?: CredentialsMetaInput;
   onSelectCredential: (newValue?: CredentialsMetaInput) => void;
+  /** Called instead of onSelectCredential for a change the input makes by
+   *  itself, as when it lets go of a key it can't offer or picks its only key. */
+  onAutoSelectCredential?: (newValue?: CredentialsMetaInput) => void;
   siblingInputs?: Record<string, any>;
   onLoaded?: (loaded: boolean) => void;
   readOnly?: boolean;
   isOptional?: boolean;
+  autoSelect?: boolean;
 };
 
 export function useCredentialsInput({
   schema,
   selectedCredential,
   onSelectCredential,
+  onAutoSelectCredential,
   siblingInputs,
   onLoaded,
   readOnly = false,
   isOptional = false,
+  autoSelect = true,
 }: Params) {
+  const selectByItself = onAutoSelectCredential ?? onSelectCredential;
   const [isAPICredentialsModalOpen, setAPICredentialsModalOpen] =
     useState(false);
   const [
@@ -65,6 +76,13 @@ export function useCredentialsInput({
   const [removedCredentialTitle, setRemovedCredentialTitle] = useState<
     string | null
   >(null);
+  // The key the picker moved to, or none, after letting go of a platform key
+  // the block refuses. The notice shows while the field holds it, and goes
+  // for good once the field has held it and moved on.
+  const [refusedPlatformKeyNotice, setRefusedPlatformKeyNotice] = useState<{
+    selectedId: string | undefined;
+    reached: boolean;
+  } | null>(null);
   const [credentialToDelete, setCredentialToDelete] = useState<{
     id: string;
     title: string;
@@ -109,12 +127,16 @@ export function useCredentialsInput({
   useEffect(() => {
     if (readOnly) return;
     if (!credentials) return;
-    const availableCreds = credentials.savedCredentials;
+    // A block that refuses the platform's shared keys can't run on a system
+    // credential, so one it was given is let go like a key that's gone
+    const availableCreds = schema.refuses_platform_credentials
+      ? filterSystemCredentials(credentials.savedCredentials)
+      : credentials.savedCredentials;
     if (
       selectedCredential &&
       selectedCredential.provider !== credentials.provider
     ) {
-      onSelectCredential(undefined);
+      selectByItself(undefined);
       hasAttemptedAutoSelect.current = false;
       return;
     }
@@ -125,9 +147,10 @@ export function useCredentialsInput({
     );
     if (stillUsable) return;
 
-    const stillExists = credentials.allProviderCredentials.some(
+    const selectedRecord = credentials.allProviderCredentials.find(
       (credential) => credential.id === selectedCredential.id,
     );
+    const stillExists = selectedRecord !== undefined;
 
     const isDeletingSelected =
       isDeletingCredential && credentialToDelete?.id === selectedCredential.id;
@@ -136,26 +159,76 @@ export function useCredentialsInput({
         selectedCredential.title || credentials.providerName,
       );
     }
-    onSelectCredential(undefined);
+    // A platform key a refusing block was given gives way to the user's only
+    // key, the one an empty field starts on. Passing through "none" would
+    // read as the user's own choice to the form around the picker.
+    const isRefusedPlatformKey = Boolean(
+      selectedRecord &&
+        isSystemCredential(selectedRecord) &&
+        schema.refuses_platform_credentials,
+    );
+    const replacement =
+      isRefusedPlatformKey && availableCreds.length === 1
+        ? availableCreds[0]
+        : undefined;
+    if (isRefusedPlatformKey) {
+      setRefusedPlatformKeyNotice({
+        selectedId: replacement?.id,
+        reached: false,
+      });
+    }
+    if (replacement) {
+      hasAttemptedAutoSelect.current = true;
+      selectByItself({
+        id: replacement.id,
+        type: replacement.type,
+        provider: credentials.provider,
+        title: replacement.title,
+      });
+      return;
+    }
+    selectByItself(undefined);
     hasAttemptedAutoSelect.current = false;
   }, [
     credentialToDelete?.id,
     credentials,
     isDeletingCredential,
-    onSelectCredential,
+    selectByItself,
     readOnly,
+    schema.refuses_platform_credentials,
     selectedCredential,
   ]);
+
+  useEffect(
+    function forgetRefusedKeyNoticeOnceMovedOn() {
+      if (!refusedPlatformKeyNotice) return;
+      const holdsIt =
+        refusedPlatformKeyNotice.selectedId === selectedCredential?.id;
+      if (holdsIt && !refusedPlatformKeyNotice.reached) {
+        setRefusedPlatformKeyNotice({
+          ...refusedPlatformKeyNotice,
+          reached: true,
+        });
+      } else if (!holdsIt && refusedPlatformKeyNotice.reached) {
+        setRefusedPlatformKeyNotice(null);
+      }
+    },
+    [refusedPlatformKeyNotice, selectedCredential?.id],
+  );
 
   // Auto-select the first available credential on initial mount
   // Once a user has made a selection, we don't override it
   useEffect(
     function autoSelectCredential() {
-      if (readOnly) return;
+      if (readOnly || !autoSelect) return;
       if (!credentials) return;
       if (selectedCredential?.id) return;
 
-      const savedCreds = credentials.savedCredentials;
+      // A block that refuses the platform's shared keys would fail on a
+      // system credential, so only the user's own credentials are candidates.
+      const savedCreds = schema.refuses_platform_credentials
+        ? filterSystemCredentials(credentials.savedCredentials)
+        : credentials.savedCredentials;
       if (savedCreds.length === 0) return;
 
       if (hasAttemptedAutoSelect.current) return;
@@ -166,7 +239,7 @@ export function useCredentialsInput({
       if (savedCreds.length > 1) return;
 
       const cred = savedCreds[0];
-      onSelectCredential({
+      selectByItself({
         id: cred.id,
         type: cred.type,
         provider: credentials.provider,
@@ -177,8 +250,10 @@ export function useCredentialsInput({
       credentials,
       selectedCredential?.id,
       readOnly,
+      autoSelect,
       isOptional,
-      onSelectCredential,
+      selectByItself,
+      schema.refuses_platform_credentials,
     ],
   );
 
@@ -204,16 +279,27 @@ export function useCredentialsInput({
     discriminatorValue,
   } = credentials;
 
-  // Split credentials into user and system
+  // Split credentials into user and system. A block that refuses the
+  // platform's shared keys isn't offered a system credential.
   const userCredentials = filterSystemCredentials(savedCredentials);
-  const systemCredentials = getSystemCredentials(savedCredentials);
+  const systemCredentials = schema.refuses_platform_credentials
+    ? []
+    : getSystemCredentials(savedCredentials);
   const userUpgradeableCredentials = filterSystemCredentials(
     upgradeableCredentials,
   );
 
   function handleCredentialChange(newValue?: CredentialsMetaInput) {
     setRemovedCredentialTitle(null);
+    setRefusedPlatformKeyNotice(null);
     onSelectCredential(newValue);
+  }
+
+  // "None" is the user's choice: a field that started on a key must not
+  // pick its only saved key straight back.
+  function handleClearCredential() {
+    hasAttemptedAutoSelect.current = true;
+    handleCredentialChange(undefined);
   }
 
   async function executeOAuthFlow(credentialID?: string) {
@@ -279,6 +365,7 @@ export function useCredentialsInput({
           cancelUrl: cancel_url,
           preOpenedWindow,
           timeout: provider === "codex" ? 15 * 60 * 1000 : undefined,
+          sameOriginFlow: provider === "codex",
           // Always enable BroadcastChannel + localStorage listeners — they are
           // the only path that works when the popup is blocked and we fall back
           // to a new tab (window.opener can be severed by cross-origin COOP).
@@ -318,20 +405,17 @@ export function useCredentialsInput({
       if (!isMCP) {
         const requiredScopes = schema.credentials_scopes;
         if (requiredScopes && requiredScopes.length > 0) {
-          const grantedScopes = new Set(credentialResult.scopes || []);
-          const hasAllRequiredScopes = new Set(requiredScopes).isSubsetOf(
-            grantedScopes,
+          const missingScopes = getMissingScopes(
+            requiredScopes,
+            credentialResult.scopes,
           );
 
-          if (!hasAllRequiredScopes) {
+          if (missingScopes.length > 0) {
             trackCredentialConnectionFailure(
               "credential_scope_shortfall_blocked_selection",
               { provider },
             );
-            setOAuthError(
-              "Connection failed: the granted permissions don't match what's required. " +
-                "Please contact the application administrator.",
-            );
+            setOAuthError(getScopeShortfallMessage(missingScopes));
             return;
           }
         }
@@ -356,6 +440,10 @@ export function useCredentialsInput({
       }
       // A superseded flow must not surface its errors over the newer flow.
       if (flowId !== oauthFlowIdRef.current) return;
+      if (
+        toastIfPlanRequired(error, "Connecting a service needs an active plan")
+      )
+        return;
       const message = error instanceof Error ? error.message : String(error);
       if (
         message === OAUTH_ERROR_WINDOW_CLOSED ||
@@ -517,8 +605,14 @@ export function useCredentialsInput({
     userCredentials,
     systemCredentials,
     allCredentials: savedCredentials,
+    // Every key saved for the provider, including the ones the field's type,
+    // scope and host filters leave out
+    allProviderCredentials: credentials.allProviderCredentials,
     selectedCredential,
     removedCredentialTitle,
+    hasRefusedPlatformKey:
+      refusedPlatformKeyNotice !== null &&
+      refusedPlatformKeyNotice.selectedId === selectedCredential?.id,
     oAuthError,
     isAPICredentialsModalOpen,
     isUserPasswordCredentialsModalOpen,
@@ -554,6 +648,7 @@ export function useCredentialsInput({
     handleScopeUpgrade,
     userUpgradeableCredentials,
     handleCredentialChange,
+    handleClearCredential,
     schema,
     siblingInputs,
   };

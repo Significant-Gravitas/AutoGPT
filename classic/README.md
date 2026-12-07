@@ -184,8 +184,8 @@ This codebase has **known vulnerabilities** and issues with its dependencies. It
 
 ## License
 
-This project segment is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+This project segment is licensed under the MIT License - see the [LICENSE](../LICENSE) file for details.
 
 ## Documentation
 
-Please refer to the [documentation](https://docs.agpt.co) for more detailed information about the project's architecture and concepts.
+Please refer to the [documentation](https://agpt.co/docs/classic) for more detailed information about the project's architecture and concepts.

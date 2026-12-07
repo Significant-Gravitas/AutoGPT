@@ -23,6 +23,7 @@ import { useState } from "react";
 import { RunAgentModal } from "../modals/RunAgentModal/RunAgentModal";
 import { RunDetailCard } from "../selected-views/RunDetailCard/RunDetailCard";
 import { EmptyTasksIllustration } from "./EmptyTasksIllustration";
+import { getBuilderHref } from "@/app/(platform)/build/helpers/builderHref";
 
 type Props = {
   agent: LibraryAgent;
@@ -109,7 +110,7 @@ export function EmptyTasks({
           <div className="flex flex-col items-center gap-12">
             <div className="flex items-center justify-between gap-2">
               <div className="flex flex-col items-center gap-2">
-                <Text variant="h3" className="text-center text-[1.375rem]">
+                <Text variant="h4" as="h3" leading="inherit" align="center">
                   Ready to get started?
                 </Text>
                 <Text variant="large" className="text-center">
@@ -123,7 +124,7 @@ export function EmptyTasks({
                 <Button
                   variant="primary"
                   size="large"
-                  className="inline-flex w-[19.75rem]"
+                  className="inline-flex w-full max-w-[19.75rem]"
                 >
                   Setup your task
                 </Button>
@@ -137,8 +138,8 @@ export function EmptyTasks({
         </div>
       </RunDetailCard>
 
-      <div className="mt-4 flex flex-col gap-10 rounded-large border border-zinc-200 p-6 lg:mt-0 lg:w-[29.5rem]">
-        <Text variant="label" className="text-zinc-500">
+      <div className="mt-4 flex flex-col gap-10 rounded-large border border-border-base p-6 lg:mt-0 lg:w-[29.5rem]">
+        <Text variant="label" tone="muted">
           About this workflow
         </Text>
         <div className="flex flex-col gap-2">
@@ -152,38 +153,36 @@ export function EmptyTasks({
         <ShowMoreText
           previewLimit={170}
           variant="body"
-          className="-mt-4 text-textGrey"
+          tone="body"
+          className="-mt-4"
         >
           {agent.description ||
             `This workflow is not yet published. Once it is published, You can publish your workflow by clicking the "Publish" button in the workflow editor.`}
         </ShowMoreText>
         <div className="flex flex-col gap-4">
-          <div className="flex items-center gap-20">
+          <div className="flex flex-wrap items-center gap-x-20 gap-y-4">
             <div className="flex flex-col gap-0">
-              <Text variant="body-medium" className="text-black">
+              <Text variant="body" weight="medium">
                 Workflow created on
               </Text>
-              <Text variant="body" className="text-textGrey">
+              <Text variant="body" tone="body">
                 {createdAt}
               </Text>
             </div>
             {isUpdated ? (
               <div className="flex flex-col gap-0">
-                <Text variant="body-medium" className="text-black">
+                <Text variant="body" weight="medium">
                   Workflow updated on
                 </Text>
-                <Text variant="body" className="text-textGrey">
+                <Text variant="body" tone="body">
                   {updatedAt}
                 </Text>
               </div>
             ) : null}
           </div>
-          <div className="mt-4 flex items-center gap-2">
+          <div className="mt-4 flex flex-wrap items-center gap-2 lg:flex-nowrap">
             <Button variant="secondary" size="small" asChild>
-              <Link
-                href={`/build?flowID=${agent.graph_id}&flowVersion=${agent.graph_version}`}
-                target="_blank"
-              >
+              <Link href={getBuilderHref(agent.graph_id)} target="_blank">
                 Edit workflow
               </Link>
             </Button>

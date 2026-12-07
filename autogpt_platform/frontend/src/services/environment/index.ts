@@ -1,3 +1,5 @@
+import { getPwAnalytics } from "@/services/analytics/pw-analytics";
+
 export enum BehaveAs {
   CLOUD = "CLOUD",
   LOCAL = "LOCAL",
@@ -29,9 +31,14 @@ function getAGPTServerApiUrl() {
     return process.env.AGPT_SERVER_URL;
   }
 
-  const url =
-    process.env.NEXT_PUBLIC_AGPT_SERVER_URL || "http://localhost:8006/api";
-  return resolveBrowserURL(url);
+  return resolveBrowserURL(getPublicAGPTServerApiUrl());
+}
+
+// The backend's address as a browser is given it, on the server too, where
+// getAGPTServerApiUrl() may name one only the server can reach. It may be
+// relative to the page's origin.
+function getPublicAGPTServerApiUrl() {
+  return process.env.NEXT_PUBLIC_AGPT_SERVER_URL || "http://localhost:8006/api";
 }
 
 function getAGPTServerBaseUrl() {
@@ -72,31 +79,21 @@ function getSentryEnvironment() {
   return override || getEnvironmentStr();
 }
 
-function getPreviewStealingDev() {
-  const branch = process.env.NEXT_PUBLIC_PREVIEW_STEALING_DEV || "";
-  const appEnv = getAppEnv();
-
-  if (
-    !branch ||
-    branch === "dev" ||
-    branch === "refs/heads/dev" ||
-    appEnv !== AppEnv.DEV
-  ) {
-    return null;
-  }
-
-  return branch;
+function getRevision() {
+  return process.env.NEXT_PUBLIC_REVISION?.trim() || "";
 }
 
 function getPostHogCredentials() {
-  return {
-    key: process.env.NEXT_PUBLIC_POSTHOG_KEY,
-    host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
-  };
+  return (
+    getPwAnalytics() ?? {
+      key: process.env.NEXT_PUBLIC_POSTHOG_KEY,
+      host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
+    }
+  );
 }
 
-function getLaunchDarklyClientId() {
-  return process.env.NEXT_PUBLIC_LAUNCHDARKLY_CLIENT_ID;
+function getGAMeasurementID() {
+  return process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID?.trim() || "";
 }
 
 function getGoogleAdsID() {
@@ -131,12 +128,22 @@ function isProd() {
   return isCloud() && getAppEnv() === AppEnv.PROD;
 }
 
+// Set alongside AUTH_MICROSOFT_CLIENT_ID and AUTH_MICROSOFT_CLIENT_SECRET, which
+// the browser cannot read, so the button only shows where sign-in works.
+function isMicrosoftLoginEnabled() {
+  return process.env.NEXT_PUBLIC_AUTH_MICROSOFT_ENABLED === "true";
+}
+
 function isCloud() {
   return getBehaveAs() === BehaveAs.CLOUD;
 }
 
 function isLocal() {
   return getBehaveAs() === BehaveAs.LOCAL;
+}
+
+function isGraphMemoryAvailable() {
+  return process.env.NEXT_PUBLIC_GRAPH_MEMORY !== "disabled";
 }
 
 function isServerSide() {
@@ -167,7 +174,7 @@ function isVercel() {
 // AutoGPT's own Sentry project. Only our hosted deployments (on Vercel) report
 // to it; a self-hosted build reports nowhere unless its operator sets their own
 // NEXT_PUBLIC_SENTRY_DSN, so no self-hoster sends us errors without opting in.
-const HOSTED_SENTRY_DSN =
+export const HOSTED_SENTRY_DSN =
   "https://fe4e4aa4a283391808a5da396da20159@o4505260022104064.ingest.us.sentry.io/4507946746380288";
 
 function getSentryDSN() {
@@ -181,14 +188,8 @@ function isSentryEnabled() {
   return Boolean(getSentryDSN());
 }
 
-function areFeatureFlagsEnabled() {
-  return (
-    process.env.NEXT_PUBLIC_LAUNCHDARKLY_ENABLED === "true" &&
-    Boolean(process.env.NEXT_PUBLIC_LAUNCHDARKLY_CLIENT_ID)
-  );
-}
-
 function isPostHogEnabled() {
+  if (getPwAnalytics()) return true;
   const inCloud = isCloud();
   const key = process.env.NEXT_PUBLIC_POSTHOG_KEY;
   const host = process.env.NEXT_PUBLIC_POSTHOG_HOST;
@@ -202,11 +203,12 @@ export const environment = {
   getBehaveAs,
   getAppEnv,
   getAGPTServerApiUrl,
+  getPublicAGPTServerApiUrl,
   getAGPTServerBaseUrl,
   getAGPTWsServerUrl,
-  getPreviewStealingDev,
+  getRevision,
   getPostHogCredentials,
-  getLaunchDarklyClientId,
+  getGAMeasurementID,
   getGoogleAdsID,
   getGoogleAdsConversionLabels,
   getCookiebotCBID,
@@ -221,10 +223,11 @@ export const environment = {
   isDev,
   isProd,
   isCloud,
+  isMicrosoftLoginEnabled,
   isLocal,
+  isGraphMemoryAvailable,
   isVercel,
   isVercelPreview,
   isSentryEnabled,
   isPostHogEnabled,
-  areFeatureFlagsEnabled,
 };

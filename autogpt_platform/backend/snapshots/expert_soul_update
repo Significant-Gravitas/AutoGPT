@@ -1,4 +1,6 @@
 {
+  "access_flag": null,
+  "autopilot_mode": null,
   "avatar_url": null,
   "bio": null,
   "boundaries": "Never invent customer evidence.",
@@ -10,10 +12,12 @@
   "id": "expert-1",
   "identity": "You are Mara, a thoughtful strategist.",
   "is_archived": false,
+  "is_draft": false,
   "is_template": false,
   "job_title": null,
   "last_run_at": null,
   "last_run_status": null,
+  "learning_paused_at": null,
   "name": "Mara",
   "pod_id": null,
   "protected_soul_rules": [

@@ -1,7 +1,8 @@
 "use client";
 
 import * as Dialog from "@radix-ui/react-dialog";
-import { PropsWithChildren, useRef } from "react";
+import { PropsWithChildren, useLayoutEffect, useRef } from "react";
+import { getOpeners, returnFocus } from "../Dialog/helpers";
 
 interface Props extends PropsWithChildren {
   title: string;
@@ -9,7 +10,12 @@ interface Props extends PropsWithChildren {
 }
 
 export function FullscreenDialog({ title, onClose, children }: Props) {
-  const previousFocus = useRef<HTMLElement | null>(null);
+  const openersRef = useRef<HTMLElement[]>([]);
+
+  // Runs before Dialog.Portal mounts its content (and any autoFocus field inside it).
+  useLayoutEffect(() => {
+    openersRef.current = getOpeners();
+  }, []);
   return (
     <Dialog.Root
       open
@@ -18,23 +24,22 @@ export function FullscreenDialog({ title, onClose, children }: Props) {
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-background" />
+        <Dialog.Overlay
+          data-slot="fullscreen-dialog-overlay"
+          className="fixed inset-0 z-overlay bg-canvas"
+        />
         <Dialog.Content
-          className="fixed inset-0 z-50 flex flex-col bg-background"
+          data-slot="fullscreen-dialog-popup"
+          className="fixed inset-0 z-overlay flex flex-col bg-canvas"
           aria-describedby={undefined}
-          onOpenAutoFocus={() => {
-            previousFocus.current =
-              document.activeElement instanceof HTMLElement
-                ? document.activeElement
-                : null;
-          }}
           onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            if (previousFocus.current?.isConnected)
-              previousFocus.current.focus();
+            returnFocus(openersRef.current, event);
+            openersRef.current = [];
           }}
         >
-          <Dialog.Title className="sr-only">{title}</Dialog.Title>
+          <Dialog.Title data-slot="fullscreen-dialog-title" className="sr-only">
+            {title}
+          </Dialog.Title>
           {children}
         </Dialog.Content>
       </Dialog.Portal>

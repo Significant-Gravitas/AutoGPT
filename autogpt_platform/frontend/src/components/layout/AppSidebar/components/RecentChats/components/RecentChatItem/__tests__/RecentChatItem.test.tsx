@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RecentChatItem } from "../RecentChatItem";
@@ -37,6 +37,8 @@ function makeProps(
     onRename: vi.fn(),
     onExport: vi.fn(),
     onShare: vi.fn(),
+    isLearningEnabled: false,
+    onExcludeFromLearning: vi.fn(),
     onDelete: vi.fn(),
     ...overrides,
   };
@@ -178,6 +180,27 @@ describe("RecentChatItem — actions menu", () => {
     expect(onShare).toHaveBeenCalledWith("s1");
   });
 
+  it("offers Exclude from learning only while skill learning is on", async () => {
+    const onExcludeFromLearning = vi.fn();
+    renderItem(makeProps({ isLearningEnabled: true, onExcludeFromLearning }));
+
+    openActions();
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: /exclude from learning/i }),
+    );
+    expect(onExcludeFromLearning).toHaveBeenCalledWith("s1");
+  });
+
+  it("hides Exclude from learning while skill learning is off", async () => {
+    renderItem(makeProps());
+
+    openActions();
+    await screen.findByRole("menuitem", { name: /rename/i });
+    expect(
+      screen.queryByRole("menuitem", { name: /exclude from learning/i }),
+    ).toBeNull();
+  });
+
   it("shows an exporting label while an export is in flight", async () => {
     renderItem(makeProps({ isExporting: true }));
 
@@ -223,5 +246,42 @@ describe("RecentChatItem — pinning", () => {
       await screen.findByRole("menuitem", { name: "Unpin chat" }),
     );
     expect(onPin).toHaveBeenCalledWith("s1", true);
+  });
+});
+
+describe("a chat's title in the sidebar", () => {
+  it("fades out at the edge instead of ending in an ellipsis", () => {
+    renderItem(makeProps());
+
+    const title = screen
+      .getByText("My chat")
+      .closest("[data-slot=overflow-text]");
+
+    expect(title?.className).toContain("mask-r-from");
+    expect(title?.className).not.toContain("text-ellipsis");
+  });
+
+  it("shows the full title and the day it was created when the row takes focus", async () => {
+    renderItem(
+      makeProps({
+        session: {
+          ...baseSession,
+          title: "Plan the launch",
+          created_at: "2026-06-30T12:00:00Z",
+        },
+      }),
+    );
+
+    fireEvent.focus(screen.getByRole("link", { name: "Plan the launch" }));
+
+    const card = await screen.findByRole("tooltip");
+    expect(card.textContent).toContain("Plan the launch");
+    // Formatted as the row formats it, whatever the runner's locale.
+    expect(card.textContent).toContain(
+      new Date("2026-06-30T12:00:00Z").toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+      }),
+    );
   });
 });

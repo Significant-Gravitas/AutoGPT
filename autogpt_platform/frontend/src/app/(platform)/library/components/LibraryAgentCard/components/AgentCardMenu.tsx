@@ -28,6 +28,7 @@ import { useState } from "react";
 import { MoveToFolderDialog } from "../../MoveToFolderDialog/MoveToFolderDialog";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { getBuilderHref } from "@/app/(platform)/build/helpers/builderHref";
 
 interface AgentCardMenuProps {
   agent: LibraryAgent;
@@ -155,14 +156,11 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
-            className="absolute right-2 top-1 rounded p-1.5 transition-opacity hover:bg-neutral-100"
+            className="absolute top-1 right-2 rounded p-1.5 text-foreground-secondary transition-opacity hover:bg-surface-hover"
             onClick={(e) => e.stopPropagation()}
             aria-label="More actions"
           >
-            <Icon
-              icon={MoreHorizontalIcon}
-              className="h-5 w-5 text-neutral-600"
-            />
+            <Icon icon={MoreHorizontalIcon} className="h-5 w-5" />
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
@@ -170,7 +168,7 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
             <>
               <DropdownMenuItem asChild>
                 <Link
-                  href={`/build?flowID=${agent.graph_id}&flowVersion=${agent.graph_version}`}
+                  href={getBuilderHref(agent.graph_id)}
                   target="_blank"
                   className="flex items-center gap-2"
                   data-testid="library-agent-card-open-in-builder-link"
@@ -188,7 +186,6 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
               handleDuplicateAgent();
             }}
             disabled={isDuplicatingAgent}
-            className="flex items-center gap-2"
           >
             Duplicate workflow
           </DropdownMenuItem>
@@ -198,7 +195,6 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
               e.stopPropagation();
               setShowMoveDialog(true);
             }}
-            className="flex items-center gap-2"
           >
             Move to folder
           </DropdownMenuItem>
@@ -211,7 +207,6 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
                   handleRemoveFromFolder();
                 }}
                 disabled={isRemovingFromFolder}
-                className="flex items-center gap-2"
               >
                 Remove from folder
               </DropdownMenuItem>
@@ -223,7 +218,7 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
               e.stopPropagation();
               setShowDeleteDialog(true);
             }}
-            className="flex items-center gap-2 text-red-600 focus:bg-red-50 focus:text-red-600"
+            tone="error-strong"
           >
             Delete workflow
           </DropdownMenuItem>

@@ -47,6 +47,16 @@ class Price(BaseModel):
 # Anthropic's list prices. The bundled CLI prices its calls from its own copy.
 ANTHROPIC_PRICES: dict[str, Price] = {
     SONNET: Price(
+        input=2.0, output=10.0, cache_read=0.1, cache_write_5m=2.5, cache_write_1h=4.0
+    ),
+}
+
+# The bundled CLI's own copy, which the platform charges where no provider
+# reports a cost. It prices Sonnet 5.5 cache reads at $0.20 per million,
+# twice Anthropic's rate; a row charged from it fails once the platform
+# stops charging the CLI's estimate.
+CLI_ESTIMATE_PRICES: dict[str, Price] = {
+    SONNET: Price(
         input=2.0, output=10.0, cache_read=0.2, cache_write_5m=2.5, cache_write_1h=4.0
     ),
 }
@@ -56,22 +66,27 @@ ANTHROPIC_PRICES: dict[str, Price] = {
 # mismatch instead of matching by coincidence.
 OPENROUTER_PRICES: dict[str, Price] = {
     f"anthropic/{SONNET}": Price(
-        input=2.2, output=11.0, cache_read=0.22, cache_write_5m=2.75, cache_write_1h=4.4
+        input=2.2, output=11.0, cache_read=0.11, cache_write_5m=2.75, cache_write_1h=4.4
     ),
     KIMI: Price(
-        input=0.66,
-        output=3.08,
+        input=1.2375,
+        output=5.775,
+        # A discounted cache read, as a real invoice has; the fallback has none.
         cache_read=0.165,
-        cache_write_5m=0.66,
-        cache_write_1h=0.66,
+        cache_write_5m=1.2375,
+        cache_write_1h=1.2375,
     ),
 }
 
 # The rate card the platform falls back to for Kimi K2.6 when it has no
-# invoice: cache tokens count as input. Mirrors ``moonshot.py``'s documented
-# default rather than importing it.
+# invoice: cache tokens count as input. Mirrors K2.6's catalog
+# ``provider_*_usd_per_1m`` rather than importing it.
 MOONSHOT_FALLBACK = Price(
-    input=0.60, output=2.80, cache_read=0.60, cache_write_5m=0.60, cache_write_1h=0.60
+    input=1.125,
+    output=5.25,
+    cache_read=1.125,
+    cache_write_5m=1.125,
+    cache_write_1h=1.125,
 )
 
 
@@ -87,6 +102,8 @@ class Call(BaseModel):
     cache_ttl: CacheTtl | None
     invoice_usd: float
     generation_id: str | None = None
+    # The OpenRouter provider preferences the request asked for, if any.
+    routing: dict[str, object] | None = None
 
 
 def scripted_usage(index: int, *, cached: bool) -> Usage:

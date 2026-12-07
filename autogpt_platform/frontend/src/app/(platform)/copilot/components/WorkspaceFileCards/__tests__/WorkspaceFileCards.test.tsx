@@ -24,7 +24,7 @@ vi.mock("../../ArtifactPanel/downloadArtifact", () => ({
     downloadArtifactMock(...(args as [])),
 }));
 
-const downloadFilesAsZipMock = vi.fn(() => Promise.resolve());
+const downloadFilesAsZipMock = vi.fn<() => Promise<string[]>>(async () => []);
 vi.mock(
   "../../ContextPanel/components/FilesTab/helpers",
   async (importOriginal) => {
@@ -134,7 +134,7 @@ afterEach(() => {
   downloadArtifactMock.mockClear();
   downloadArtifactMock.mockImplementation(() => Promise.resolve());
   downloadFilesAsZipMock.mockClear();
-  downloadFilesAsZipMock.mockImplementation(() => Promise.resolve());
+  downloadFilesAsZipMock.mockResolvedValue([]);
   toastSpy.mockClear();
 });
 
@@ -146,6 +146,33 @@ describe("WorkspaceFileCards", () => {
     expect(screen.getByText("result.csv")).toBeDefined();
     expect(screen.getByText(/^Files in this chat \(2\)/)).toBeDefined();
     expect(screen.getByLabelText("Download all")).toBeDefined();
+  });
+
+  it("leaves agent.json graph files out of the list", async () => {
+    const response = listResponse();
+    server.use(
+      getListWorkspaceFilesMockHandler200({
+        ...response,
+        files: [
+          ...response.files,
+          {
+            id: "cccccccc-0000-0000-0000-000000000003",
+            name: "agent.json",
+            path: "/sessions/session-1/agent.json",
+            mime_type: "application/json",
+            size_bytes: 4500,
+            metadata: { origin: "agent" },
+            origin: "generated",
+            created_at: "2026-05-20T12:00:00Z",
+          },
+        ],
+      }),
+    );
+    render(<WorkspaceFileCards sessionId={SESSION} />);
+
+    expect(await screen.findByText("result.csv")).toBeDefined();
+    expect(screen.queryByText("agent.json")).toBeNull();
+    expect(screen.getByText(/^Files in this chat \(2\)/)).toBeDefined();
   });
 
   it("lists generated documents from all of the expert's chats", async () => {
@@ -284,6 +311,20 @@ describe("WorkspaceFileCards", () => {
       expect(downloadFilesAsZipMock).toHaveBeenCalledTimes(1),
     );
     expect(toastSpy).not.toHaveBeenCalled();
+  });
+
+  it("names unavailable files when Download all saves a partial archive", async () => {
+    downloadFilesAsZipMock.mockResolvedValue(["uploaded.png"]);
+    render(<WorkspaceFileCards sessionId={SESSION} />);
+
+    fireEvent.click(await screen.findByLabelText("Download all"));
+
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith({
+        title: "Downloaded 1 of 2 files",
+        description: "Couldn't download: uploaded.png",
+      }),
+    );
   });
 
   it("toasts when Download all fails", async () => {

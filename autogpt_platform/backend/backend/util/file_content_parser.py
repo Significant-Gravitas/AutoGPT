@@ -15,17 +15,22 @@ Supported formats:
   otherwise returns a plain ``list`` of parsed values
 - **CSV** (``.csv``) — ``csv.reader`` → ``list[list[str]]``
 - **TSV** (``.tsv``) — tab-delimited → ``list[list[str]]``
-- **YAML** (``.yaml``, ``.yml``) — parsed via PyYAML; containers only
+- **YAML** (``.yaml``, ``.yml``) — parsed via PyYAML's safe loader within size
+  limits; containers only
 - **TOML** (``.toml``) — parsed via stdlib ``tomllib``
-- **Parquet** (``.parquet``) — via pandas/pyarrow → ``list[list[Any]]`` with header row
+- **Parquet** (``.parquet``) — via pandas/pyarrow in a child process with cell,
+  memory and time limits (``parquet_rows``) → ``list[list[Any]]`` with header row
 - **Excel** (``.xlsx``) — via pandas/openpyxl → ``list[list[Any]]`` with header row
   (legacy ``.xls`` is **not** supported — only the modern OOXML format)
 
 The **fallback contract** is enforced by :func:`parse_file_content`, not by
-individual parser functions.  If any parser raises, ``parse_file_content``
-catches the exception and returns the original content unchanged (string for
-text formats, bytes for binary formats).  Callers should never see an
-exception from the public API when ``strict=False``.
+individual parser functions.  If a parser fails, including on content nested
+too deeply to parse, ``parse_file_content`` returns the content it was given.
+The one change is that bytes given for a known text format come back decoded
+as UTF-8, with undecodable bytes replaced.  With
+``strict=False`` the only exceptions that reach the caller are memory errors
+(``MemoryError``, PyArrow's included) and process-control exceptions such as
+``KeyboardInterrupt``.
 """
 
 import csv
@@ -39,11 +44,29 @@ from collections.abc import Callable
 # posixpath.splitext handles forward-slash URI paths correctly on all platforms,
 # unlike os.path.splitext which uses platform-native separators.
 from posixpath import splitext
-from typing import Any
+from typing import IO, Any, Literal
 
+import sentry_sdk
 import yaml
 
+from backend.util.bounded_yaml import load_bounded_yaml
+from backend.util.csv_delimiter import guess_delimiter
+from backend.util.parquet_rows import read_parquet_rows
+from backend.util.zip_member import ZipMemberTooLarge, check_unpacked_size
+
 logger = logging.getLogger(__name__)
+
+# Limits on a YAML file's text and on the document it expands to. The
+# expanded budget is YAML_EXPANSION_FACTOR times the text's size, kept between
+# MIN_YAML_EXPANDED_BYTES and MAX_YAML_EXPANDED_BYTES.
+MAX_YAML_BYTES = 10 * 1024 * 1024
+MAX_YAML_EXPANDED_BYTES = 20 * 1024 * 1024
+MIN_YAML_EXPANDED_BYTES = 1024 * 1024
+YAML_EXPANSION_FACTOR = 8
+
+# The .xlsx caps, per member and per workbook, checked before pandas reads it.
+MAX_XLSX_MEMBER_BYTES = 50 * 1024 * 1024
+MAX_XLSX_TOTAL_BYTES = 200 * 1024 * 1024
 
 # ---------------------------------------------------------------------------
 # Extension / MIME → format label mapping
@@ -117,11 +140,15 @@ def infer_format_from_uri(uri: str) -> str | None:
 def parse_file_content(content: str | bytes, fmt: str, *, strict: bool = False) -> Any:
     """Parse *content* according to *fmt* and return a native Python value.
 
-    When *strict* is ``False`` (default), returns the original *content*
-    unchanged if *fmt* is not recognised or parsing fails for any reason.
-    This mode **never raises**.
+    When *strict* is ``False`` (default), returns *content* if *fmt* is not
+    recognised or a parse error occurs. Bytes given for a known text format
+    come back decoded as UTF-8, with undecodable bytes replaced; anything else
+    comes back unchanged.
+    Memory errors and process-control exceptions propagate from this function in
+    either mode.
 
     When *strict* is ``True``, parsing errors are propagated to the caller.
+    A parser recursion error is reported as a ``ValueError``.
     Unrecognised formats or type mismatches (e.g. text for a binary format)
     still return *content* unchanged without raising.
     """
@@ -148,11 +175,17 @@ def parse_file_content(content: str | bytes, fmt: str, *, strict: bool = False) 
             content = content.decode("utf-8", errors="replace")
         return parser(content)
 
-    except PARSE_EXCEPTIONS:
+    except RecursionError as exc:
         if strict:
+            raise ValueError(f"{fmt} content is nested too deeply to parse") from exc
+        # Default mode falls through to the raw-text fallback below.
+    except PARSE_EXCEPTIONS as exc:
+        # PyArrow's memory error is also an ArrowException.
+        if strict or isinstance(exc, MemoryError):
             raise
-        logger.debug("Structured parsing failed for format=%s, falling back", fmt)
-        return content
+
+    logger.debug("Structured parsing failed for format=%s, falling back", fmt)
+    return content
 
 
 # ---------------------------------------------------------------------------
@@ -268,17 +301,17 @@ def _parse_delimited(content: str, *, delimiter: str) -> Any:
     rows = [row for row in reader if _row_has_content(row)]
     if not rows:
         return content
-    # If the declared delimiter produces only single-column rows, try
-    # sniffing the actual delimiter — catches misidentified files (e.g.
-    # a tab-delimited file with a .csv extension).
+    # If the declared delimiter produces only single-column rows, try the
+    # other common delimiters — catches misidentified files (e.g. a
+    # tab-delimited file with a .csv extension).
     if len(rows[0]) == 1:
-        try:
-            dialect = csv.Sniffer().sniff(content[:8192])
-            if dialect.delimiter != delimiter:
-                reader = csv.reader(io.StringIO(content), dialect)
+        guessed = guess_delimiter(content, delimiter)
+        if guessed is not None:
+            try:
+                reader = csv.reader(io.StringIO(content), delimiter=guessed)
                 rows = [row for row in reader if _row_has_content(row)]
-        except csv.Error:
-            pass
+            except csv.Error:
+                pass
     if rows and len(rows[0]) >= 2:
         return rows
     return content
@@ -289,15 +322,12 @@ def _row_has_content(row: list[str]) -> bool:
 
     ``csv.reader`` never yields ``[]`` — truly blank lines yield ``[""]``.
     This predicate filters those out consistently across the initial read
-    and the sniffer-fallback re-read.
+    and the fallback-delimiter re-read.
     """
     return any(cell for cell in row)
 
 
 def _parse_yaml(content: str) -> list | dict | str:
-    # NOTE: YAML anchor/alias expansion can amplify input beyond the 10MB cap.
-    # safe_load prevents code execution; for production hardening consider
-    # a YAML parser with expansion limits (e.g. ruamel.yaml with max_alias_count).
     if "\n---" in content or content.startswith("---\n"):
         # Multi-document YAML: only the first document is parsed; the rest
         # are silently ignored by yaml.safe_load.  Warn so callers are aware.
@@ -305,7 +335,22 @@ def _parse_yaml(content: str) -> list | dict | str:
             "Multi-document YAML detected (--- separator); "
             "only the first document will be parsed."
         )
-    return _parse_container(yaml.safe_load, content)
+    return _parse_container(_load_yaml, content)
+
+
+def _load_yaml(content: str) -> Any:
+    return load_bounded_yaml(
+        content,
+        subject="YAML file",
+        max_bytes=MAX_YAML_BYTES,
+        max_expanded_bytes=_yaml_expanded_budget(content),
+        allow_anchors=True,
+    )
+
+
+def _yaml_expanded_budget(content: str) -> int:
+    scaled = YAML_EXPANSION_FACTOR * len(content.encode("utf-8"))
+    return min(MAX_YAML_EXPANDED_BYTES, max(MIN_YAML_EXPANDED_BYTES, scaled))
 
 
 def _parse_toml(content: str) -> Any:
@@ -328,20 +373,49 @@ _TEXT_PARSERS: dict[str, Callable[[str], Any]] = {
 # ---------------------------------------------------------------------------
 
 
-def _parse_parquet(content: bytes) -> list[list[Any]]:
-    import pandas as pd
-
-    df = pd.read_parquet(io.BytesIO(content))
-    return _df_to_rows(df)
-
-
 def _parse_xlsx(content: bytes) -> list[list[Any]]:
     import pandas as pd
 
+    check_xlsx_unpacked_size(io.BytesIO(content), source="file_content_parser")
     # Explicitly specify openpyxl engine; the default engine varies by pandas
     # version and does not support legacy .xls (which is excluded by our format map).
     df = pd.read_excel(io.BytesIO(content), engine="openpyxl")
     return _df_to_rows(df)
+
+
+def check_xlsx_unpacked_size(
+    file: str | IO[bytes],
+    *,
+    source: Literal["spreadsheet_block", "file_content_parser"],
+) -> None:
+    """Refuse a workbook past the .xlsx caps, reporting each refusal to Sentry.
+
+    Only a zip is read; anything else is left for the Excel reader to reject.
+    """
+    if not zipfile.is_zipfile(file):
+        return
+    try:
+        check_unpacked_size(
+            file,
+            max_member_bytes=MAX_XLSX_MEMBER_BYTES,
+            max_total_bytes=MAX_XLSX_TOTAL_BYTES,
+        )
+    except ZipMemberTooLarge as e:
+        _report_xlsx_refusal(e, source)
+        raise
+
+
+def _report_xlsx_refusal(error: ZipMemberTooLarge, source: str) -> None:
+    # Sizes and the call site only: never the file name or its content.
+    limit_name = (
+        "MAX_XLSX_MEMBER_BYTES" if error.cap == "member" else "MAX_XLSX_TOTAL_BYTES"
+    )
+    sentry_sdk.capture_message(
+        "xlsx workbook over unpack limit",
+        level="warning",
+        tags={"xlsx_limit": limit_name, "xlsx_source": source},
+        extras={"unpacked_bytes": error.counted, "limit_bytes": error.limit},
+    )
 
 
 def _df_to_rows(df: Any) -> list[list[Any]]:
@@ -370,6 +444,6 @@ def _is_nan(cell: Any) -> bool:
 
 
 _BINARY_PARSERS: dict[str, Callable[[bytes], Any]] = {
-    "parquet": _parse_parquet,
+    "parquet": read_parquet_rows,
     "xlsx": _parse_xlsx,
 }
