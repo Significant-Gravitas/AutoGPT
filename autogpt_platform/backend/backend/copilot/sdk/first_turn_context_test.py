@@ -342,3 +342,39 @@ async def test_a_compaction_gets_the_first_message_blocks_back() -> None:
         "user_context",
     ):
         assert f"<{tag}>" in parts[0]
+
+
+@pytest.mark.asyncio
+async def test_a_compaction_on_a_later_turn_gets_the_blocks_back() -> None:
+    """A chat usually compacts on a later turn, which starts no first-turn
+    reads: its SessionStart hook still re-sends the blocks, working
+    directory included."""
+    hooks_kwargs: list[dict] = []
+
+    def record_hooks(*args, **kwargs) -> MagicMock:
+        hooks_kwargs.append(kwargs)
+        return MagicMock()
+
+    await _FirstTurn()._run(
+        _FirstTurn._second_turn("first message", "and then?"),
+        _FollowUp._clients([]),
+        first_block=None,
+        refresh=AsyncMock(return_value=None),
+        extra=[(f"{_SVC}.create_security_hooks", dict(side_effect=record_hooks))],
+    )
+    (kwargs,) = hooks_kwargs
+
+    with (
+        patch(
+            f"{_FTC}.build_session_context",
+            new=AsyncMock(return_value=_SESSION_BLOCK),
+        ),
+        patch(f"{_FTC}.skills_context_block", new=AsyncMock(return_value=_SKILLS)),
+        patch(_EXPERT_CONTEXT, new=AsyncMock(return_value=_TEAM)),
+        patch(f"{_FTC}.fetch_business_understanding", new=AsyncMock(return_value=None)),
+    ):
+        (part,) = await kwargs["context_after_compaction"]()
+
+    assert part.startswith(AFTER_COMPACTION_LEAD)
+    for text in ("<env_context>\nworking_dir: ", _SESSION_BLOCK, "weekly-report"):
+        assert text in part
