@@ -25,12 +25,14 @@ from backend.data import shared_credential_access as access
 from backend.data.entitlement import enforce_payment_paywall
 from backend.data.model import (
     APIKeyCredentials,
+    Credentials,
     HostScopedCredentials,
     UserPasswordCredentials,
     is_sdk_default,
 )
 from backend.data.shared_credentials import SharedCredential
 from backend.integrations.credentials_store import (
+    check_storable_size,
     is_system_credential,
     provider_matches,
 )
@@ -139,6 +141,7 @@ async def add_shared_credential(
 ) -> SharedCredentialMeta:
     credentials = request.credentials
     check_new_credentials(provider, credentials)
+    check_storable_size(credentials)
     shared = await access.add_shared_credential(
         credentials,
         user_id=ctx.user_id,
@@ -153,19 +156,24 @@ async def remove_shared_credential(
     ctx: Annotated[RequestContext, Security(get_request_context)],
     cred_id: Annotated[str, Path(title="The ID of the connection")],
 ) -> CredentialsDeletionResponse:
-    removed = await access.remove_shared_credential(
-        cred_id, user_id=ctx.user_id, organization_id=ctx.org_id
-    )
-    tokens_revoked = None
+    shared = await access.get_usable_shared_credential(ctx.user_id, ctx.org_id, cred_id)
+    if shared is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=CONNECTION_NOT_FOUND)
+    # Hold it as a token refresh does, so a refresh in flight finishes first
+    # and the token revoked below is the one stored last.
     try:
-        tokens_revoked = await revoke_provider_tokens(
-            ProviderName(removed.credentials.provider), removed.credentials
+        lease = await creds_manager.shared(ctx.org_id).acquire_lease(
+            shared.owner_key, cred_id, refresh=False
         )
-    except Exception as error:
-        logger.warning(
-            f"Revoking connection #{cred_id}'s tokens at its provider failed "
-            f"({type(error).__name__})"
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=CONNECTION_NOT_FOUND)
+    try:
+        await access.remove_shared_credential(
+            cred_id, user_id=ctx.user_id, organization_id=ctx.org_id
         )
+        tokens_revoked = await _revoke_at_provider(lease.credentials)
+    finally:
+        await lease.release()
     return CredentialsDeletionResponse(revoked=tokens_revoked)
 
 
@@ -177,28 +185,45 @@ async def give_credential(
 ) -> CredentialGivenResponse | CredentialGiveNeedsConfirmationResponse:
     if is_system_credential(cred_id) or is_sdk_default(cred_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=CONNECTION_NOT_FOUND)
-    # Hold the connection like a run or a delete does, so a token refresh in
-    # flight can't write it back to the person once it's the team's.
+    # Hold the connection like a run or a delete does, so its own refresh in
+    # flight can't write it back to the person once it's the team's; then the
+    # person's list, so a write of another of their connections doesn't
+    # rewrite the list it read before the give.
+    manager = creds_manager.scoped(ctx.org_id)
     try:
-        lease = await creds_manager.scoped(ctx.org_id).acquire_lease(
-            ctx.user_id, cred_id, refresh=False
-        )
+        lease = await manager.acquire_lease(ctx.user_id, cred_id, refresh=False)
     except ValueError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=CONNECTION_NOT_FOUND)
     try:
-        shared = await access.give_credential(
-            cred_id,
-            user_id=ctx.user_id,
-            organization_id=ctx.org_id,
-            team_id=request.team_id,
-            confirm_sign_in=request.confirm_sign_in,
-        )
+        async with await manager.store.locked_user_integrations(ctx.user_id):
+            shared = await access.give_credential(
+                cred_id,
+                user_id=ctx.user_id,
+                organization_id=ctx.org_id,
+                team_id=request.team_id,
+                confirm_sign_in=request.confirm_sign_in,
+            )
     except NeedConfirmation as confirmation:
         return CredentialGiveNeedsConfirmationResponse(message=str(confirmation))
     finally:
         await lease.release()
     await notify_credentials_changed(ctx.user_id, shared.credentials.provider)
     return CredentialGivenResponse(credential=to_shared_meta(shared))
+
+
+async def _revoke_at_provider(credentials: Credentials) -> bool | None:
+    """Revoke a removed sign-in's tokens at its provider; the connection is
+    already gone, so a failure here is logged, not raised."""
+    try:
+        return await revoke_provider_tokens(
+            ProviderName(credentials.provider), credentials
+        )
+    except Exception as error:
+        logger.warning(
+            f"Revoking connection #{credentials.id}'s tokens at its provider "
+            f"failed ({type(error).__name__})"
+        )
+        return None
 
 
 def to_shared_meta(shared: SharedCredential) -> SharedCredentialMeta:

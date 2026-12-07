@@ -92,9 +92,14 @@ async def test_a_teams_connection_outlives_the_admin_who_added_it(
         )
         == []
     )
-    with pytest.raises(NotFoundError):
+    with pytest.raises(HTTPException) as hidden:
         await routes.remove_shared_credential(
             _ctx(colleague, org.id, other_team), added.id
+        )
+    assert hidden.value.status_code == 404
+    with pytest.raises(NotFoundError):
+        await access.remove_shared_credential(
+            added.id, user_id=colleague, organization_id=org.id
         )
 
     # A plain teammate uses it, but can't add or remove one.
@@ -212,6 +217,15 @@ async def test_connections_stay_within_their_owners_bounds(
     await _webhook(team_admin, org.id, added.id)
     with pytest.raises(ConflictError):
         await routes.remove_shared_credential(_ctx(team_admin, org.id, team), added.id)
+
+    # Each one is as bounded in size as a person's own.
+    huge = APIKeyCredentials(provider="openai", api_key=SecretStr("k" * 70_000))
+    with pytest.raises(InvalidInputError):
+        await routes.add_shared_credential(
+            _ctx(team_admin, org.id, team),
+            ProviderName.OPENAI,
+            routes.AddSharedCredentialRequest(team_id=team, credentials=huge),
+        )
 
     # A team or organization holds a bounded number.
     mocker.patch(
@@ -372,6 +386,135 @@ async def test_giving_and_replacing_the_persons_list_never_interleave(
     )
     assert (row.ownerType, row.status) == (CredentialOwnerType.TEAM, "active")
     assert [c.id for c in await get_user_credentials(team_admin, org.id)] == [other.id]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_write_of_another_connection_reads_the_list_after_a_give(
+    server: SpinTestServer, mocker
+):
+    """A refresh of one of the person's connections rewrites their whole
+    list. Run while another is being given, it must read the list after the
+    give, or it writes back a row the team now owns and the refresh is lost."""
+    owner, team_admin = await _user(), await _user()
+    org = await orgs_db.create_org("List keys org", f"list-key-{_hex()}", owner)
+    await orgs_db.add_org_member(org.id, team_admin)
+    team = await _team(org.id, team_admin)
+    await _make_team_admin(team, team_admin)
+    given, refreshed = _api_key(), _api_key()
+    await set_user_credentials(team_admin, [given, refreshed], org.id)
+
+    # The give pauses until the writer has read the list; the writer then
+    # waits for the give before writing. Holding the person's list lock, the
+    # give keeps the writer from reading, its pause times out, and the writer
+    # reads the list without the connection it gave.
+    giving, listed, given_away = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    store = routes.creds_manager.scoped(org.id).store
+    read_list = store._get_persisted_user_creds_unlocked
+    give = access.give_credential
+
+    async def read_then_wait(user_id: str):
+        persisted = await read_list(user_id)
+        listed.set()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(given_away.wait(), timeout=2)
+        return persisted
+
+    async def paused_give(*args, **kwargs):
+        giving.set()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(listed.wait(), timeout=2)
+        try:
+            return await give(*args, **kwargs)
+        finally:
+            given_away.set()
+
+    async def write_other() -> None:
+        await giving.wait()
+        await store.update_creds(
+            team_admin, refreshed.model_copy(update={"title": "Refreshed key"})
+        )
+
+    mocker.patch.object(store, "_get_persisted_user_creds_unlocked", read_then_wait)
+    mocker.patch.object(access, "give_credential", paused_give)
+    await asyncio.gather(
+        routes.give_credential(
+            _ctx(team_admin, org.id, team),
+            given.id,
+            routes.GiveCredentialRequest(team_id=team),
+        ),
+        write_other(),
+    )
+
+    assert (await _owner_of(given.id))[0] == CredentialOwnerType.TEAM
+    kept = await get_user_credentials(team_admin, org.id)
+    assert [(c.id, c.title) for c in kept] == [(refreshed.id, "Refreshed key")]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_removing_a_sign_in_mid_refresh_revokes_the_token_stored_last(
+    server: SpinTestServer, mocker
+):
+    """A removal waits for a refresh in flight, so the token it revokes at
+    the provider is the new one, not one the refresh already replaced."""
+    owner, team_admin = await _user(), await _user()
+    org = await orgs_db.create_org("Revoke keys org", f"revoke-key-{_hex()}", owner)
+    await orgs_db.add_org_member(org.id, team_admin)
+    team = await _team(org.id, team_admin)
+    await _make_team_admin(team, team_admin)
+    sign_in = _sign_in(idle_days=20)
+    await set_user_credentials(team_admin, [sign_in], org.id)
+    await routes.give_credential(
+        _ctx(team_admin, org.id, team),
+        sign_in.id,
+        routes.GiveCredentialRequest(team_id=team, confirm_sign_in=True),
+    )
+
+    refreshing, proceed = asyncio.Event(), asyncio.Event()
+    fresh = sign_in.model_copy(
+        update={
+            "access_token": SecretStr("fresh-access"),
+            "access_token_expires_at": int(time()) + 3_600,
+        }
+    )
+
+    async def slow_provider(_credentials):
+        refreshing.set()
+        await asyncio.wait_for(proceed.wait(), timeout=10)
+        return fresh
+
+    handler = MagicMock(
+        needs_refresh=MagicMock(return_value=True), refresh_tokens=slow_provider
+    )
+    mocker.patch.object(
+        IntegrationCredentialsManager,
+        "_get_oauth_handler",
+        AsyncMock(return_value=handler),
+    )
+    revoke = mocker.patch.object(
+        routes, "revoke_provider_tokens", AsyncMock(return_value=True)
+    )
+
+    refresh = asyncio.create_task(
+        IntegrationCredentialsManager()
+        .shared(org.id)
+        .refresh_if_needed(f"team:{team}", sign_in)
+    )
+    await asyncio.wait_for(refreshing.wait(), timeout=10)
+    remove = asyncio.create_task(
+        routes.remove_shared_credential(_ctx(team_admin, org.id, team), sign_in.id)
+    )
+    # Give the removal its chance to run ahead of the refresh, then let the
+    # provider answer.
+    await asyncio.wait({remove}, timeout=1)
+    proceed.set()
+    await asyncio.gather(refresh, remove)
+
+    revoke.assert_awaited_once()
+    assert revoke.await_args.args[1].access_token.get_secret_value() == "fresh-access"
+    row = await prisma.models.IntegrationCredential.prisma().find_unique_or_raise(
+        where={"id": sign_in.id}
+    )
+    assert row.status == "revoked"
 
 
 @pytest.mark.asyncio(loop_scope="session")
