@@ -11,6 +11,11 @@ import {
 import { isKey } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
 import {
+  RESIZE_EDGE_POINTER_Y,
+  resizeEdgeHighlightClass,
+  trackResizeEdgePointer,
+} from "./resize-edge";
+import {
   isRightSide,
   type SidebarResizeContextValue,
 } from "./useSidebarResize";
@@ -18,9 +23,6 @@ import {
 // Pixels one arrow-key press moves the edge.
 const KEYBOARD_STEP = 16;
 const TOOLTIP_DELAY = 400;
-// Where along the edge the highlight and the tooltip sit: at the pointer, or
-// half-way down for the keyboard.
-const POINTER_Y = "--sidebar-handle-y";
 
 interface Props {
   resize: SidebarResizeContextValue;
@@ -34,17 +36,9 @@ export function SidebarResizeHandle({ resize, toggle, className }: Props) {
   const [isTooltipOpen, setIsTooltipOpen] = React.useState(false);
 
   React.useEffect(() => {
-    handleRef.current?.style.setProperty(POINTER_Y, "50%");
+    handleRef.current?.style.setProperty(RESIZE_EDGE_POINTER_Y, "50%");
     return () => clearTimeout(tooltipTimer.current);
   }, []);
-
-  function trackPointer(event: React.PointerEvent<HTMLDivElement>) {
-    const top = event.currentTarget.getBoundingClientRect().top;
-    event.currentTarget.style.setProperty(
-      POINTER_Y,
-      `${event.clientY - top}px`,
-    );
-  }
 
   function hideTooltip() {
     clearTimeout(tooltipTimer.current);
@@ -52,7 +46,7 @@ export function SidebarResizeHandle({ resize, toggle, className }: Props) {
   }
 
   function handlePointerEnter(event: React.PointerEvent<HTMLDivElement>) {
-    trackPointer(event);
+    trackResizeEdgePointer(event);
     clearTimeout(tooltipTimer.current);
     tooltipTimer.current = setTimeout(
       () => setIsTooltipOpen(true),
@@ -66,7 +60,7 @@ export function SidebarResizeHandle({ resize, toggle, className }: Props) {
   }
 
   function handlePointerMove(event: React.PointerEvent<HTMLDivElement>) {
-    trackPointer(event);
+    trackResizeEdgePointer(event);
     resize.onPointerMove(event);
   }
 
@@ -112,8 +106,7 @@ export function SidebarResizeHandle({ resize, toggle, className }: Props) {
       onKeyDown={handleKeyDown}
       className={cn(
         "absolute inset-y-0 z-sticky hidden w-4 -translate-x-1/2 cursor-col-resize touch-none outline-none group-data-[side=left]:-right-4 group-data-[side=right]:left-0 sm:flex",
-        // A short stretch of the edge lights up where the pointer is.
-        "after:pointer-events-none after:absolute after:top-(--sidebar-handle-y) after:left-1/2 after:h-40 after:w-px after:-translate-y-1/2 after:bg-info after:mask-y-from-75% after:opacity-0 after:transition-opacity after:duration-fast hover:after:opacity-100 focus-visible:after:opacity-100 data-[resizing=true]:after:opacity-100",
+        resizeEdgeHighlightClass,
         className,
       )}
     >

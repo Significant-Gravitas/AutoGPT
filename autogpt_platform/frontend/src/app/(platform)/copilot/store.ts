@@ -106,9 +106,15 @@ export type CopilotLlmAuthSelection =
   | { authProvider: "codex"; credentialId: string }
   | { authProvider: "microsoft_365_copilot"; credentialId: string };
 
-/** Context panel tab, each docked on the right: the chat's files, the
- *  artifacts library, or the chat's expert's integrations. */
-export type ContextPanelTab = "files" | "artifacts" | "integrations";
+/** Context panel tab, each docked on the right: the chat's files, the runs
+ *  and schedules it set in motion, the artifacts library, or the chat's
+ *  expert's integrations. */
+export type ContextPanelTab =
+  | "files"
+  | "activity"
+  | "artifacts"
+  | "integrations"
+  | "profile";
 
 /** The expert whose files and integrations the context panel lists. */
 export interface ContextPanelExpert {
@@ -164,7 +170,7 @@ function getPersistedTab(): ContextPanelTab {
   const saved = storage.get(Key.COPILOT_CONTEXT_PANEL_TAB);
   // Anything else (including a "progress" tab persisted by the retired
   // sidebar) falls back to the files card.
-  return saved === "artifacts" ? saved : "files";
+  return saved === "artifacts" || saved === "activity" ? saved : "files";
 }
 
 function clampWidth(value: number, min: number, max: number): number {
@@ -286,6 +292,11 @@ interface CopilotUIState {
   toggleContextPanel: () => void;
   /** Opens the panel on `tab`, or closes it if that tab is already showing. */
   toggleContextPanelTab: (tab: ContextPanelTab) => void;
+  /** Shows `tab` in the open panel, opening it if needed; never closes. */
+  showContextPanelTab: (tab: ContextPanelTab) => void;
+  /** False for a chat with no cloud computer to show (a Local PC chat). */
+  isComputerAvailable: boolean;
+  setComputerAvailable: (available: boolean) => void;
   contextPanelExpert: ContextPanelExpert | null;
   setContextPanelExpert: (expert: ContextPanelExpert | null) => void;
   /** The integrations tab for `expert`, toggled like any other tab. */
@@ -722,6 +733,26 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
         },
       };
     }),
+  showContextPanelTab: (tab) => {
+    if (isClient) {
+      storage.set(Key.COPILOT_CONTEXT_PANEL_OPEN, "true");
+      if (tab !== "integrations" && tab !== "profile")
+        storage.set(Key.COPILOT_CONTEXT_PANEL_TAB, tab);
+    }
+    set((state) => ({
+      artifactPanel: {
+        ...state.artifactPanel,
+        isOpen: true,
+        activeTab: tab,
+        activeArtifact: null,
+        history: [],
+        mode: "artifact",
+        isComputerOpen: false,
+      },
+    }));
+  },
+  isComputerAvailable: true,
+  setComputerAvailable: (available) => set({ isComputerAvailable: available }),
   contextPanelExpert: null,
   setContextPanelExpert: (expert) => set({ contextPanelExpert: expert }),
   toggleIntegrationsPanel: (expert) => {

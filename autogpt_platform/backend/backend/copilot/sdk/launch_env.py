@@ -32,6 +32,9 @@ INHERITED_NAMES = frozenset(
         "PATH",
         "PATHEXT",
         "HOME",
+        # macOS: the CLI looks its login up in the keychain by account name.
+        "USER",
+        "LOGNAME",
         "USERPROFILE",
         "SYSTEMROOT",
         "WINDIR",

@@ -46,7 +46,7 @@ const FALLBACK_STATUS: RunStatus = {
 };
 
 const LIST =
-  "-mx-2.5 grid max-h-72 gap-0.5 overflow-y-auto px-2.5 scrollbar-thin scrollbar-track-transparent scrollbar-thumb-surface-active";
+  "grid max-h-72 gap-0.5 overflow-y-auto scrollbar-thin scrollbar-track-transparent scrollbar-thumb-surface-active";
 
 /** Runs this chat triggered. Chrome-free (the section title lives outside the
  *  card) so the floating stack and the popover can each frame it. */
@@ -114,7 +114,7 @@ function RunRow({ run }: { run: SessionRun }) {
   // padding so row content lands on the card's content edge, with the hover
   // background spilling into the gutter.
   const rowClass =
-    "-mx-2.5 flex items-center gap-3 rounded-xl px-2.5 py-1.5 transition-colors hover:bg-surface-muted";
+    "flex items-center gap-3 rounded-lg px-2.5 py-1.5 transition-colors hover:bg-surface-muted";
 
   if (run.href) {
     return (
@@ -135,7 +135,7 @@ function ScheduleRow({ schedule }: { schedule: SessionSchedule }) {
     ? `Next ${formatWhen(schedule.nextRunTime)}`
     : null;
   return (
-    <div className="-mx-2.5 flex items-start gap-3 rounded-xl px-2.5 py-1.5 transition-colors hover:bg-surface-muted">
+    <div className="flex items-start gap-3 rounded-lg px-2.5 py-1.5 transition-colors hover:bg-surface-muted">
       <Icon
         icon={schedule.isRecurring ? RepeatIcon : ClockIcon}
         size={16}

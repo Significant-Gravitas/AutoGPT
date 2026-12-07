@@ -20,6 +20,7 @@ import { environment } from "@/services/environment";
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import { headers } from "next/headers";
 import Script from "next/script";
+import { Agentation } from "agentation";
 import { getSiteUrl } from "@/lib/metadata";
 
 const isDev = environment.isDev();
@@ -137,6 +138,7 @@ export default async function RootLayout({
             <Toaster />
             <TrackerCookieCleanup />
             <ConsentWithdrawalReload />
+            {process.env.NODE_ENV === "development" && <Agentation />}
           </Providers>
         </ErrorBoundary>
       </body>

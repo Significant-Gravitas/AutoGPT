@@ -63,12 +63,16 @@ interface PreviewProps {
   ownerView?: boolean;
   /** `body-md` inside a profile tab, whose copy reads at 15px. */
   textSize?: "body" | "body-md";
+  /** Only the screen: no title bar, buttons or note. For a surface that
+   *  already names the computer and has its own controls. */
+  bare?: boolean;
 }
 
 export function DesktopStreamPreview({
   value,
   ownerView = true,
   textSize = "body",
+  bare = false,
 }: PreviewProps) {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const ownerOnly = value.requires_auth === true && !ownerView;
@@ -86,6 +90,19 @@ export function DesktopStreamPreview({
     } catch {
       // A denied request leaves the frame inline; nothing else to do.
     }
+  }
+
+  if (bare && !ownerOnly) {
+    return (
+      <iframe
+        ref={frameRef}
+        src={value.url}
+        sandbox="allow-scripts allow-same-origin allow-popups"
+        allow="clipboard-read; clipboard-write; fullscreen"
+        className="aspect-video w-full rounded-xl border border-border-base bg-surface-inverse-hover"
+        title={`Interactive desktop (${value.sandbox_id})`}
+      />
+    );
   }
 
   return (

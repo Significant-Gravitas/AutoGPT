@@ -5,7 +5,7 @@ import {
   screen,
 } from "@/tests/integrations/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PanelResizeHandle } from "../PanelResizeHandle";
+import { RightPanelResizeHandle } from "../components/RightPanelResizeHandle";
 
 // The handle hands the panel at most one new width per animation frame, and
 // the last one when the pointer comes up, so a drag does not write to the
@@ -29,9 +29,8 @@ function renderHandle() {
   const onResizingChange = vi.fn();
   const view = render(
     <div data-container>
-      <div data-panel>
-        <PanelResizeHandle
-          panelSelector="[data-panel]"
+      <div data-right-panel>
+        <RightPanelResizeHandle
           onWidthChange={onWidthChange}
           onResizingChange={onResizingChange}
           minWidth={200}
@@ -62,7 +61,7 @@ beforeEach(() => {
   });
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(
     function (this: HTMLElement) {
-      if (this.hasAttribute("data-panel")) return PANEL_WIDTH;
+      if (this.hasAttribute("data-right-panel")) return PANEL_WIDTH;
       if (this.hasAttribute("data-container")) return CONTAINER_WIDTH;
       return 0;
     },
@@ -73,7 +72,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("PanelResizeHandle", () => {
+describe("RightPanelResizeHandle", () => {
   it("writes one width for ten pointer moves within one frame", () => {
     const { handle, onWidthChange } = renderHandle();
 
@@ -160,5 +159,35 @@ describe("PanelResizeHandle", () => {
     runFrame();
 
     expect(onWidthChange.mock.calls).toEqual([[800], [200]]);
+  });
+
+  it("widens with the left arrow and narrows with the right one", () => {
+    const { handle, onWidthChange } = renderHandle();
+
+    fireEvent.keyDown(handle, { key: "ArrowLeft" });
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+
+    expect(onWidthChange.mock.calls).toEqual([
+      [PANEL_WIDTH + 16],
+      [PANEL_WIDTH - 16],
+    ]);
+  });
+
+  it("can be reached with the keyboard and names its limits", () => {
+    const { handle } = renderHandle();
+
+    expect(handle.tabIndex).toBe(0);
+    expect(handle.getAttribute("aria-valuemin")).toBe("200");
+    expect(handle.getAttribute("aria-valuemax")).toBe("800");
+  });
+
+  it("marks itself as resizing only while it is dragged", () => {
+    const { handle } = renderHandle();
+
+    expect(handle.getAttribute("data-resizing")).toBe("false");
+    fireEvent.pointerDown(handle, { clientX: START_X, pointerId: 1 });
+    expect(handle.getAttribute("data-resizing")).toBe("true");
+    fireEvent.pointerUp(handle, { clientX: START_X, pointerId: 1 });
+    expect(handle.getAttribute("data-resizing")).toBe("false");
   });
 });

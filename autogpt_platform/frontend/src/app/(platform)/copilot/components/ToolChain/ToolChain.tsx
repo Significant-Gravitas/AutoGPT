@@ -58,6 +58,9 @@ import { ToolResult } from "./ToolResult";
 import { duration, ease } from "@/components/styles/motion";
 
 const COLLAPSED_WINDOW = 2;
+// A burst of fast tools changes the live heading faster than it can be read:
+// each heading stays up at least this long, then the newest one shows.
+const HEADING_HOLD_MS = 500;
 
 /** Answers to a pending clarifying question go out under that question's own
  *  rule (see getPendingQuestions), never the chain's latest-answer gate. */
@@ -327,6 +330,7 @@ export function ToolChain({
   // a resolved node instead of trailing off the last tool. An errored or
   // still-running chain has no such ending.
   const showDone = !isStreaming && !hasError && !windowMode && panelOpen;
+  const newestLiveKey = isStreaming ? rows.at(-1)?.key : undefined;
 
   // Proceed sends the combined reply of every READY card as one message,
   // and their onSent callbacks fire at that moment. Unready cards (e.g. an
@@ -355,6 +359,7 @@ export function ToolChain({
               <SwapText
                 text={heading}
                 shimmer={isStreaming && !expanded}
+                minHoldMs={HEADING_HOLD_MS}
                 className={
                   "min-w-0 text-body font-normal " +
                   (hasError && !isStreaming
@@ -446,6 +451,10 @@ export function ToolChain({
                               row={row}
                               isLast={i === visible.length - 1 && !showDone}
                               readOnly={readOnly}
+                              arrivedFinished={
+                                row.key === newestLiveKey &&
+                                row.state === "done"
+                              }
                             />
                           </ChainActionsContext.Provider>
                         </m.div>

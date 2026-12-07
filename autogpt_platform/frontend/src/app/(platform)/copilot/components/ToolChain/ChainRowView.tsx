@@ -18,6 +18,7 @@ import { hidesOutputFromReplay } from "./replayPrivacy";
 import { getCatalogLabel } from "./toolCatalog";
 import { ToolResult } from "./ToolResult";
 import { ToolStatusBadge } from "./ToolStatusBadge";
+import { useMinimumRunning } from "./useMinimumRunning";
 
 interface ReasoningStreamProps {
   text: string;
@@ -52,6 +53,9 @@ interface Props {
   row: ChainRow;
   isLast: boolean;
   readOnly?: boolean;
+  /** The row is the newest one of a live chain and arrived already finished
+   *  (see useMinimumRunning). Only its value at mount counts. */
+  arrivedFinished?: boolean;
 }
 
 const SUB_SESSION_TOOLS = new Set([
@@ -77,9 +81,25 @@ function isLiveSubSessionRow(row: ChainRow): boolean {
   );
 }
 
-export function ChainRowView({ row, isLast, readOnly = false }: Props) {
+export function ChainRowView({
+  row,
+  isLast,
+  readOnly = false,
+  arrivedFinished = false,
+}: Props) {
   const [open, setOpen] = useState(row.requiresAction === true);
   const isReasoning = row.category === "reasoning";
+  const shownState = useMinimumRunning({
+    state: row.state,
+    arrivedFinished,
+    enabled:
+      !!row.tool &&
+      !isReasoning &&
+      !row.held &&
+      !row.requiresAction &&
+      !row.supersededSubSession,
+  });
+  const holdingRun = shownState === "running" && row.state !== "running";
   const artifactPanelOpen = useCopilotUIStore((s) => s.artifactPanel.isOpen);
 
   // What the row needs from the user is only known once the output lands, so
@@ -137,11 +157,14 @@ export function ChainRowView({ row, isLast, readOnly = false }: Props) {
   const rowText = (
     <SwapText
       text={
-        stillWorking && row.tool
-          ? (getCatalogLabel(row.tool, row.input, "running")?.text ?? row.text)
-          : row.text
+        holdingRun
+          ? (row.runningText ?? row.text)
+          : stillWorking && row.tool
+            ? (getCatalogLabel(row.tool, row.input, "running")?.text ??
+              row.text)
+            : row.text
       }
-      shimmer={row.state === "running" || stillWorking}
+      shimmer={shownState === "running" || stillWorking}
       className={cn(
         "max-w-full text-body transition-colors duration-300",
         row.state === "error"
@@ -174,7 +197,7 @@ export function ChainRowView({ row, isLast, readOnly = false }: Props) {
             row.state === "error" ? "bg-error-surface" : "bg-surface-hover",
           )}
         >
-          <ToolStatusBadge state={row.state} label={row.text}>
+          <ToolStatusBadge state={shownState} label={row.text}>
             {row.state !== "error" && row.providerIconSrc ? (
               <ProviderIcon src={row.providerIconSrc} row={row} />
             ) : (

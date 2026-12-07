@@ -9,8 +9,14 @@ interface Props {
   isAutopilot?: boolean;
   /** Identity still loading: a muted grey circle, no stand-in identity. */
   isLoading?: boolean;
-  size?: "sm" | "md";
+  size?: "sm" | "bar" | "md";
 }
+
+const SIZES = {
+  sm: { px: 24, className: "h-6 w-6" },
+  bar: { px: 28, className: "h-7 w-7" },
+  md: { px: 36, className: "h-9 w-9" },
+};
 
 export function ExpertAvatar({
   name,
@@ -18,10 +24,9 @@ export function ExpertAvatar({
   color,
   isAutopilot,
   isLoading,
-  size,
+  size = "md",
 }: Props) {
-  const isSmall = size === "sm";
-  const sizeClass = isSmall ? "h-6 w-6" : "h-9 w-9";
+  const { px, className: sizeClass } = SIZES[size];
   const borderClass = "rounded-full border border-border-base";
 
   if (isLoading) {
@@ -34,7 +39,7 @@ export function ExpertAvatar({
   }
 
   if (isAutopilot && !avatarUrl) {
-    return <AutopilotAvatar size={isSmall ? 24 : 36} className={borderClass} />;
+    return <AutopilotAvatar size={px} className={borderClass} />;
   }
 
   return (
@@ -42,7 +47,7 @@ export function ExpertAvatar({
       name={name}
       avatarUrl={avatarUrl}
       color={color}
-      size={isSmall ? 24 : 36}
+      size={px}
       className={borderClass}
     />
   );

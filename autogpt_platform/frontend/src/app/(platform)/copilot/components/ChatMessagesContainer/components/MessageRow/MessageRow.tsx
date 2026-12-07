@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from "react";
+import { memo } from "react";
 import type { ToolUIPart, UIDataTypes, UIMessage, UITools } from "ai";
 import {
   Message,
@@ -41,6 +41,9 @@ interface Props {
   /** The rendered row: a message, or one segment of a turn split at a
    *  mid-turn follow-up. */
   message: ChatMessage;
+  /** The row's React key, which outlives `message.id` (see
+   *  `useStableRowKeys`); the parts are keyed by it so none remount. */
+  rowKey: string;
   /** Last rendered row and an assistant one. Only this row gets `onRetry`
    *  and keeps its actions visible without hover. */
   isLastAssistant: boolean;
@@ -65,8 +68,6 @@ interface Props {
   turnMessages?: ChatMessage[];
   /** Live elapsed seconds; only the last row gets them. */
   elapsedSeconds?: number;
-  /** Thinking indicator rendered at the bottom of the last assistant row. */
-  indicator?: ReactNode;
   /** User row while the session is queued; the queue badge shows on the
    *  latest user message. */
   isSessionQueued: boolean;
@@ -87,6 +88,7 @@ interface Props {
 // streaming row renders again.
 export const MessageRow = memo(function MessageRow({
   message,
+  rowKey,
   isLastAssistant,
   isLatestAnswer,
   isCurrentlyStreaming,
@@ -97,7 +99,6 @@ export const MessageRow = memo(function MessageRow({
   turnStat,
   turnMessages,
   elapsedSeconds,
-  indicator,
   isSessionQueued,
   sessionSentFrom,
   sessionID,
@@ -134,7 +135,12 @@ export const MessageRow = memo(function MessageRow({
   // fall through to normal rendering).
   if (runMetadata) {
     return (
-      <Message from={message.role} data-message-id={message.id} entrance="rise">
+      <Message
+      from={message.role}
+      data-message-id={message.id}
+      entrance="rise"
+      className="relative"
+    >
         <MessageContent className="group-[.is-assistant]:bg-transparent">
           <WorkCard metadata={runMetadata} preview={runPreview} />
         </MessageContent>
@@ -184,7 +190,7 @@ export const MessageRow = memo(function MessageRow({
         {isAssistant ? (
           <ChainMessageParts
             parts={renderableParts}
-            messageID={message.id}
+            messageID={rowKey}
             isCurrentlyStreaming={isCurrentlyStreaming}
             canActOnCards={isLastAssistant && !isTurnSettling}
             isLatestAnswer={isLatestAnswer}
@@ -202,9 +208,9 @@ export const MessageRow = memo(function MessageRow({
           >
             {renderableParts.map((part, i) => (
               <MessagePartRenderer
-                key={`${message.id}-${i}`}
+                key={`${rowKey}-${i}`}
                 part={part}
-                messageID={message.id}
+                messageID={rowKey}
                 partIndex={i}
                 fileUrlBuilder={fileUrlBuilder}
                 readOnly={readOnly}
@@ -226,7 +232,6 @@ export const MessageRow = memo(function MessageRow({
             isSettling={isTurnSettling}
           />
         )}
-        {indicator}
       </MessageContent>
       {message.role === "user" && (
         <UserRowActions
@@ -237,6 +242,7 @@ export const MessageRow = memo(function MessageRow({
           createdAt={turnStat?.createdAt}
           copyText={copyText}
           sessionID={sessionID}
+          readOnly={readOnly}
         />
       )}
       {(fileParts.length > 0 || folderParts.length > 0) && (

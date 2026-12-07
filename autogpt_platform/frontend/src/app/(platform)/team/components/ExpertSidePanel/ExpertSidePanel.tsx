@@ -4,18 +4,15 @@ import { Button } from "@/components/atoms/Button/Button";
 import { FullscreenDialog } from "@/components/molecules/FullscreenDialog/FullscreenDialog";
 import { Text } from "@/components/atoms/Text/Text";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { CSSProperties, ReactNode, useEffect, useState } from "react";
-import { PanelResizeHandle } from "@/app/(platform)/copilot/components/PanelResizeHandle";
+import { ReactNode, useEffect, useState } from "react";
+import { RightPanel } from "@/components/layout/RightPanel/RightPanel";
 import { useIsMobile } from "@/app/(platform)/copilot/useIsMobile";
 import { IdentityAvatar, PanelIdentity } from "./IdentityAvatar";
 import { usePanelSidebarCollapse } from "./usePanelSidebarCollapse";
-import { duration, ease } from "@/components/styles/motion";
 
 const DEFAULT_PANEL_WIDTH = 520;
 const MIN_PANEL_WIDTH = 320;
 const MAX_PANEL_VIEWPORT_RATIO = 0.4;
-const PANEL_DURATION = duration.slow;
 
 interface Props {
   identity: PanelIdentity | null;
@@ -43,9 +40,7 @@ export function ExpertSidePanel({
   children,
 }: Props) {
   const isMobile = useIsMobile();
-  const shouldReduceMotion = useReducedMotion();
   const [width, setWidth] = useState(defaultWidth);
-  const [isResizing, setIsResizing] = useState(false);
   const maxWidth = useMaxPanelWidth();
   const renderedWidth = Math.min(width, maxWidth);
   usePanelSidebarCollapse(identity !== null);
@@ -71,50 +66,30 @@ export function ExpertSidePanel({
     );
   }
 
-  const transition =
-    shouldReduceMotion || isResizing
-      ? { duration: 0 }
-      : { duration: PANEL_DURATION, ease: ease.drawer };
-  const panelSelector = `[data-expert-panel="${panelId}"]`;
-
   return (
-    <AnimatePresence>
+    <RightPanel
+      as="aside"
+      data-expert-panel={panelId}
+      aria-label={ariaLabel}
+      open={identity !== null}
+      width={renderedWidth}
+      onWidthChange={setWidth}
+      minWidth={MIN_PANEL_WIDTH}
+      maxWidth={maxWidth}
+      className="sticky top-0 h-svh self-start"
+    >
       {identity ? (
-        <motion.aside
-          data-expert-panel={panelId}
-          aria-label={ariaLabel}
-          initial={{ width: 0, opacity: 0 }}
-          animate={{ width: renderedWidth, opacity: 1 }}
-          exit={{ width: 0, opacity: 0 }}
-          transition={transition}
-          className="sticky top-0 h-svh shrink-0 self-start border-l border-l-border-base bg-surface-muted"
-        >
-          <PanelResizeHandle
-            panelSelector={panelSelector}
-            onWidthChange={setWidth}
-            onResizingChange={setIsResizing}
-            minWidth={MIN_PANEL_WIDTH}
-            maxWidth={maxWidth}
-          />
-          <div className="h-full overflow-hidden">
-            <div
-              style={{ "--panel-width": `${renderedWidth}px` } as CSSProperties}
-              className="flex h-full min-h-0 w-[var(--panel-width)] flex-col"
-            >
-              <PanelHeader
-                identity={identity}
-                title={title}
-                closeLabel={closeLabel}
-                actions={headerActions}
-                showIdentity={showIdentity}
-                onClose={onClose}
-              />
-              {children}
-            </div>
-          </div>
-        </motion.aside>
+        <PanelHeader
+          identity={identity}
+          title={title}
+          closeLabel={closeLabel}
+          actions={headerActions}
+          showIdentity={showIdentity}
+          onClose={onClose}
+        />
       ) : null}
-    </AnimatePresence>
+      {children}
+    </RightPanel>
   );
 }
 

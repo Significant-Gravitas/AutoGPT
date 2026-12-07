@@ -38,7 +38,10 @@ interface Props {
   onClose: () => void;
   onCopy: () => void;
   onDownload: () => void;
-  onOpenFiles: () => void;
+  /** Omit where the files list is already one click away. */
+  onOpenFiles?: () => void;
+  /** False where the surrounding panel brings its own close button. */
+  showClose?: boolean;
   onSourceToggle: (isSource: boolean) => void;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
@@ -85,6 +88,7 @@ export function ArtifactPanelHeader({
   onSourceToggle,
   isFullscreen = false,
   onToggleFullscreen,
+  showClose = true,
   mode = "artifact",
   showModeSwitch = false,
   onModeChange,
@@ -127,9 +131,11 @@ export function ArtifactPanelHeader({
           )}
           {isFile && (
             <>
-              <HeaderButton onClick={onOpenFiles} title="All files">
-                <Icon icon={Folder01Icon} size={18} />
-              </HeaderButton>
+              {onOpenFiles && (
+                <HeaderButton onClick={onOpenFiles} title="All files">
+                  <Icon icon={Folder01Icon} size={18} />
+                </HeaderButton>
+              )}
               <HeaderButton onClick={onDownload} title="Download">
                 <Icon icon={Download01Icon} size={18} />
               </HeaderButton>
@@ -148,9 +154,11 @@ export function ArtifactPanelHeader({
               />
             </HeaderButton>
           )}
-          <HeaderButton onClick={onClose} title="Close">
-            <Icon icon={Cancel01Icon} size={18} />
-          </HeaderButton>
+          {showClose && (
+            <HeaderButton onClick={onClose} title="Close">
+              <Icon icon={Cancel01Icon} size={18} />
+            </HeaderButton>
+          )}
         </div>
       </div>
       {hasViewControls && (

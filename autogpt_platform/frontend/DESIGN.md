@@ -99,7 +99,7 @@ Outside `Text` (inside a primitive, or where `Text` cannot render the element), 
 Use the `Button` atom and choose four things:
 
 - **`variant`**, the role: `primary` (default), `secondary`, `outline`, `ghost`, `destructive`, `link`, `icon`, and the rarer `toggle`, `floating`, `tray`, `brand`, `warning`, `success`.
-- **`size`:** `large` (default), `small`, `row` (32px), `xs` (28px), `inline`, `inline-xs` (no box, inside copy), and `icon`, `icon-sm`, `icon-xs`, `icon-2xs` for an icon alone.
+- **`size`:** `large` (default), `small`, `row` (32px), `xs` (28px), `inline`, `inline-xs` (no box, inside copy), and `icon`, `icon-sm`, `icon-xs`, `icon-2xs` for an icon alone, plus `icon-bar` for a header or toolbar icon (a 16px glyph in a 28px box).
 - **`shape`**, the corner: `pill` (default), `rounded`, `soft`, `sharp` (also the default of the toggle and floating variants). Shape is the only place a button gets its radius.
 - **`tone`:** a shared tone, or for a ghost that changes colour on hover `quiet`, `quiet-subtle`, `quiet-danger`, `quiet-warning`, `quiet-info`, `quiet-remove`.
 

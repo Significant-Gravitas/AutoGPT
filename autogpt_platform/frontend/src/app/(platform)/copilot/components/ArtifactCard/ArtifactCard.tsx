@@ -1,16 +1,18 @@
 "use client";
 
+import { Download01Icon } from "@hugeicons/core-free-icons";
+import { Button } from "@/components/atoms/Button/Button";
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
+import { Text } from "@/components/atoms/Text/Text";
+import { cn } from "@/lib/utils";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { cn } from "@/lib/utils";
 import { useEffect } from "react";
 import type { ArtifactRef } from "../../store";
 import { useCopilotUIStore } from "../../store";
 import { downloadArtifact } from "../ArtifactPanel/downloadArtifact";
 import { classifyArtifact } from "../ArtifactPanel/helpers";
-import { ArrowRight01Icon, Download01Icon } from "@hugeicons/core-free-icons";
-import { Icon } from "@/components/atoms/Icon/Icon";
-import { Text } from "@/components/atoms/Text/Text";
+import { FileTypeIcon } from "./components/FileTypeIcon";
 
 interface Props {
   artifact: ArtifactRef;
@@ -25,13 +27,6 @@ interface Props {
    *  other words, ``readOnly`` does NOT force every click to download
    *  — that's only true for non-openable assets, regardless of mode. */
   readOnly?: boolean;
-}
-
-function formatSize(bytes?: number): string {
-  if (!bytes) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export function ArtifactCard({ artifact, readOnly }: Props) {
@@ -62,7 +57,7 @@ export function ArtifactCard({ artifact, readOnly }: Props) {
     artifact.sizeBytes,
   );
 
-  function handleDownloadOnly() {
+  function handleDownload() {
     downloadArtifact(artifact).catch(() => {
       toast({
         title: "Download failed",
@@ -72,97 +67,63 @@ export function ArtifactCard({ artifact, readOnly }: Props) {
     });
   }
 
-  if (!classification.openable) {
-    return (
-      <button
-        type="button"
-        onClick={handleDownloadOnly}
-        // oxlint-disable-next-line design-system/no-arbitrary-values -- duration-500 would also slow the hover colour transition
-        className="my-1 flex w-full min-w-0 items-center gap-3 rounded-2xl border border-border-base bg-surface px-3 py-2.5 text-left transition-colors animate-in [animation-duration:500ms] fade-in fill-mode-both slide-in-from-bottom-2 hover:bg-surface-muted"
-      >
-        <Icon
-          icon={classification.icon}
-          size={20}
-          tone="subtle"
-          className="shrink-0"
-        />
-        <div className="min-w-0 flex-1">
-          <Text
-            variant="body"
-            weight="medium"
-            leading="5"
-            tone="primary"
-            className="truncate"
-          >
-            {artifact.title}
-          </Text>
-          <Text variant="small" leading="4" tone="subtle">
-            {classification.label}
-            {artifact.sizeBytes
-              ? ` \u2022 ${formatSize(artifact.sizeBytes)}`
-              : ""}
-          </Text>
-        </div>
-        <Icon
-          icon={Download01Icon}
-          size={16}
-          tone="subtle"
-          className="shrink-0"
-        />
-      </button>
-    );
-  }
+  const size = formatSize(artifact.sizeBytes);
 
   return (
-    <button
-      type="button"
-      onClick={() => openArtifact(artifact)}
+    <div
       className={cn(
         // oxlint-disable-next-line design-system/no-arbitrary-values -- duration-500 would also slow the hover colour transition
-        "my-1 flex w-full min-w-0 items-center gap-3 rounded-2xl border bg-surface px-3 py-2.5 text-left transition-colors animate-in [animation-duration:500ms] fade-in fill-mode-both slide-in-from-bottom-2 hover:bg-surface-muted",
-        isActive
+        "flex w-full min-w-0 items-center gap-1 rounded-xl border bg-surface py-1.5 pr-1 pl-2 transition-colors animate-in [animation-duration:500ms] fade-in fill-mode-both slide-in-from-bottom-2 focus-within:bg-surface-muted hover:bg-surface-muted",
+        classification.openable && isActive
           ? "border-brand/40 bg-accent-surface/50"
           : "border-border-base",
       )}
     >
-      <Icon
-        icon={classification.icon}
-        size={20}
-        tone={isActive ? "brand" : "subtle"}
+      {/* The card previews the file in the side panel (or downloads one that
+          cannot be previewed); its own button always downloads. */}
+      <button
+        type="button"
+        onClick={
+          classification.openable
+            ? () => openArtifact(artifact)
+            : handleDownload
+        }
+        className="flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-none"
+      >
+        <FileTypeIcon fileName={artifact.title} />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <OverflowText
+            value={artifact.title}
+            variant="body"
+            weight="medium"
+            tone="primary"
+            overflow="middle"
+          />
+          {size && (
+            <Text as="span" variant="caption-sm" tone="subtle">
+              {size}
+            </Text>
+          )}
+        </span>
+      </button>
+      <Button
+        type="button"
+        variant="ghost"
+        tone="quiet"
+        size="icon-bar"
+        shape="soft"
+        leadingIcon={Download01Icon}
+        aria-label={`Download ${artifact.title}`}
+        onClick={handleDownload}
         className="shrink-0"
       />
-      <div className="min-w-0 flex-1">
-        <Text
-          variant="body"
-          weight="medium"
-          leading="5"
-          tone="primary"
-          className="truncate"
-        >
-          {artifact.title}
-        </Text>
-        <Text variant="small" leading="4" tone="subtle">
-          <span
-            className={cn(
-              "inline-block rounded-pill px-1.5 py-0.5 text-caption font-medium",
-              artifact.origin === "user-upload"
-                ? "bg-info-surface text-info"
-                : "bg-accent-surface text-brand",
-            )}
-          >
-            {classification.label}
-          </span>
-          {artifact.sizeBytes
-            ? ` \u2022 ${formatSize(artifact.sizeBytes)}`
-            : ""}
-        </Text>
-      </div>
-      <Icon
-        icon={ArrowRight01Icon}
-        size={16}
-        tone={isActive ? undefined : "disabled"}
-        className={cn("shrink-0", isActive && "text-brand/60")}
-      />
-    </button>
+    </div>
   );
+}
+
+function formatSize(bytes?: number): string {
+  if (!bytes) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }

@@ -77,9 +77,6 @@
   "src/app/(platform)/copilot/components/ArtifactCard/ArtifactCard.tsx": {
     "no-restyle": 1
   },
-  "src/app/(platform)/copilot/components/ArtifactPanel/ArtifactPanel.tsx": {
-    "no-inline-styles": 1
-  },
   "src/app/(platform)/copilot/components/ChatContainer/components/ComposerPanelTab.tsx": {
     "no-restyle": 2
   },

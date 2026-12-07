@@ -2,7 +2,7 @@ import { useCostReplyMoment } from "@/app/(platform)/components/ContextualTips/u
 import { parseSpecialMarkers } from "../../helpers/messageMarkers";
 import { CredentialMentionText } from "../CredentialMention/CredentialMentionText";
 import { cn } from "@/lib/utils";
-import { useMemo, useState } from "react";
+import { type CSSProperties, useMemo, useState } from "react";
 import {
   Conversation,
   ConversationContent,
@@ -17,7 +17,6 @@ import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner
 import { UIDataTypes, UIMessage, UITools } from "ai";
 import { useEffect, useInsertionEffect, useLayoutEffect, useRef } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
-import { isToolCallPending } from "../ToolChain/helpers";
 import { TurnEndAnnouncer } from "../JobStatsBar/TurnEndAnnouncer";
 import { useElapsedAnchor } from "../JobStatsBar/useElapsedTimer";
 import { CopilotPendingReviews } from "../CopilotPendingReviews/CopilotPendingReviews";
@@ -34,14 +33,8 @@ import {
   splitMessagesAtDrainHints,
   turnMessagesForRow,
 } from "./midTurnSplit";
-import {
-  isBookkeepingPart,
-  PENDING_DRAINED_PART_TYPE,
-} from "../../messageParts";
 import { RESTORE_STALL_TIMEOUT_MS } from "../../restoreConstants";
-import { TURN_PAUSED_PART_TYPE } from "../../turnPause";
 import type { ExpertIdentity } from "../../useExpertMap";
-import { ChatMinimap } from "../ChatMinimap/ChatMinimap";
 import { getWorkRunMetadata } from "../WorkCard/helpers";
 import { TailSpacer } from "./components/TailSpacer";
 import { VirtualTranscript } from "./components/VirtualTranscript/VirtualTranscript";
@@ -51,11 +44,21 @@ import { MessageRow } from "./components/MessageRow/MessageRow";
 import { PendingAnswerContexts } from "./components/PendingAnswerContexts";
 import { ThreadHeader, type FloatingControls } from "./components/ThreadHeader";
 import {
+  AUTOPILOT_HEX,
+  expertPastel,
+  getExpertTopicHex,
+} from "@/components/molecules/ExpertAvatar/colors";
+import {
   PENDING_UPLOAD_MESSAGE_ID,
   PendingUploadMessage,
 } from "./components/PendingUploadMessage";
 import { ThinkingIndicator } from "./components/ThinkingIndicator";
+import { ThinkingSlot } from "./components/ThinkingSlot/ThinkingSlot";
+import { getTurnActivity } from "./thinkingActivity";
 import { getThinkerHex } from "./thinkerColor";
+import { rowKeyOf, type RowKeys } from "./stableRowKeys";
+import { useStableRowKeys } from "./useStableRowKeys";
+import { useFollowAnimation } from "./useFollowAnimation";
 import { isSessionOpeningMessage, type SentFrom } from "../../sentFrom";
 import type { PendingUploadSend } from "../../copilotStreamStore";
 import { Clock01Icon } from "@hugeicons/core-free-icons";
@@ -323,6 +326,9 @@ export function ChatMessagesContainer({
   }, [settled, messagesReady]);
   // opacity-0 only during the single frame between messages arriving and scroll settling
   const hideForScroll = messagesReady && !settled;
+  const { resize: followResize, widthRef: followWidthRef } = useFollowAnimation(
+    { settled, sessionID },
+  );
 
   // Rendered rows, not the array `useChat` owns: a turn whose pending buffer
   // was drained mid-stream renders as chain → follow-up bubble → chain, while
@@ -335,16 +341,12 @@ export function ChatMessagesContainer({
     [messages],
   );
   const messageIndexById = buildMessageIndexById(messages);
+  const rowKeys = useStableRowKeys(renderRows);
   const transcriptRows = useMemo(
-    () => toTranscriptRows(renderRows),
-    [renderRows],
+    () => toTranscriptRows(renderRows, rowKeys),
+    [renderRows, rowKeys],
   );
-  // The minimap scrolls to rows by their DOM node; one the windowed
-  // transcript has unmounted is reached through the transcript instead.
   const jumpRef = useRef<JumpToMessage | null>(null);
-  const [jumpToUnmountedMessage] = useState(
-    () => (messageID: string) => jumpRef.current?.(messageID),
-  );
   const lastMessage = messages[messages.length - 1];
   const showPendingSend = !readOnly && !!pendingSend;
   // Read off the rendered rows: a fallback follow-up row the split drops in
@@ -366,52 +368,7 @@ export function ChatMessagesContainer({
     !(error instanceof UnconfirmedSendError) &&
     hasTrailingErrorMarker(messages);
 
-  const hasInflight = (() => {
-    if (lastMessage?.role !== "assistant") return false;
-    // Ignore bookkeeping parts — none of them counts as "real" content that
-    // hides the Thinking indicator. See `isBookkeepingPart` for the list.
-    // A drain hint newer than the last content part is the one exception:
-    // the follow-up just landed and nothing has been produced past it, so
-    // the text or tool above it is settled and Thinking is the only sign
-    // the assistant picked the follow-up up.
-    // A step-start is skipped too: the backend opens a step seconds before
-    // the model writes anything (at the start of a turn, and before each
-    // model call after a tool), so what decides is the part before it.
-    // Thinking stays up through that wait; after text or reasoning it stays
-    // hidden, so nothing flashes between steps.
-    let lastIndex = lastMessage.parts.length - 1;
-    while (
-      lastIndex >= 0 &&
-      (isBookkeepingPart(lastMessage.parts[lastIndex]) ||
-        lastMessage.parts[lastIndex].type === "step-start")
-    ) {
-      if (lastMessage.parts[lastIndex].type === PENDING_DRAINED_PART_TYPE)
-        return false;
-      lastIndex--;
-    }
-    if (lastIndex < 0) return false;
-
-    const lastPart = lastMessage.parts[lastIndex];
-
-    if (lastPart.type === "text" && lastPart.text.trim().length > 0)
-      return true;
-
-    // Reasoning chunks stream before the final text — while they have
-    // rendered content, the "Thinking..." indicator should give way to the
-    // reasoning view (e.g. Perplexity deep research streams minutes of
-    // reasoning before any answer text).
-    if (lastPart.type === "reasoning" && lastPart.text.trim().length > 0)
-      return true;
-
-    // A pause is how the turn ends, so nothing more is coming to wait on.
-    if (lastPart.type === TURN_PAUSED_PART_TYPE) return true;
-
-    // A running tool, or one paused on the user's approval, shows its own
-    // card, so Thinking must not sit beside it.
-    if (isToolCallPending(lastPart)) return true;
-
-    return false;
-  })();
+  const turnActivity = getTurnActivity(lastMessage, status);
 
   const isActivelyStreaming = status === "streaming" || status === "submitted";
   const isTurnBusy =
@@ -435,30 +392,18 @@ export function ChatMessagesContainer({
       ? getLatestCompactionPhase(lastMessage.parts)
       : null;
 
-  // Suppressed during active-session restore so the ThinkingIndicator and
+  // Handed off during active-session restore so the ThinkingIndicator and
   // the "Retrieving latest messages" spinner can't both render — the
   // restore spinner wins until real content arrives (see the
   // ``hasConnectedThisMountRef`` latch in useCopilotStream for why).
-  const showThinking =
-    !isRestoringActiveSession &&
-    liveCompactionPhase === null &&
-    (status === "submitted" || (status === "streaming" && !hasInflight));
+  const thinkingHandedOff =
+    !!isRestoringActiveSession || liveCompactionPhase !== null;
   // Only the start time lives here: the indicator ticks its own label, so
   // the transcript does not re-render every second for the whole turn.
   const streamClock = useElapsedAnchor(
     isActivelyStreaming,
     activeStreamStartedAt,
   );
-  const indicator = (
-    <ThinkingIndicator
-      active={showThinking}
-      startedAtMs={streamClock.startedAtMs}
-      color={getThinkerHex({ expertIdentity, isResolvingExpertIdentity })}
-    />
-  );
-  // Public viewers of a shared chat never see a live turn, so the indicator
-  // stays out of the transcript for them wherever it would render.
-  const showIndicator = !readOnly && showThinking;
   const [showRestoreFallback, setShowRestoreFallback] = useState(false);
   useEffect(() => {
     if (!isRestoringActiveSession) {
@@ -473,7 +418,7 @@ export function ChatMessagesContainer({
   }, [isRestoringActiveSession]);
   const restoreClock = useElapsedAnchor(showRestoreFallback);
 
-  function renderRow({ message, rowIndex }: TranscriptRow) {
+  function renderRow({ message, rowIndex, key }: TranscriptRow) {
     if (getRowHeldCallKind(message) === "answered") {
       return (
         <Text tone="muted" variant="small" className="py-1 text-center">
@@ -504,6 +449,7 @@ export function ChatMessagesContainer({
     return (
       <MessageRow
         message={message}
+        rowKey={key}
         isLastAssistant={isLastAssistant}
         isLatestAnswer={isLatestAnswer}
         isCurrentlyStreaming={isCurrentlyStreaming}
@@ -518,7 +464,6 @@ export function ChatMessagesContainer({
             : undefined
         }
         elapsedSeconds={isLastRow ? streamClock.frozenSeconds : undefined}
-        indicator={isLastAssistant && showIndicator ? indicator : null}
         isSessionQueued={
           message.role === "user" && sessionChatStatus === "queued"
         }
@@ -536,6 +481,21 @@ export function ChatMessagesContainer({
     );
   }
 
+  // The user's bubbles take a pale wash of the colour of the expert they are
+  // talking to; with Otto they are the app's plain grey.
+  const expertHex = expertIdentity
+    ? getExpertTopicHex({
+        avatarUrl: expertIdentity.avatarUrl,
+        role: expertIdentity.role,
+      })
+    : AUTOPILOT_HEX;
+  const userBubbleColor = expertIdentity
+    ? expertPastel(expertHex)
+    : "rgb(var(--color-surface-hover))";
+  // The same colour, deepened to read as a line on white: file icons and
+  // other marks in the thread that belong to its expert.
+  const expertAccent = `color-mix(in srgb, ${expertHex} 70%, rgb(var(--color-foreground-strong)))`;
+
   const thread = (
     <>
       {showThreadHeader && (
@@ -545,15 +505,9 @@ export function ChatMessagesContainer({
           floatingControls={floatingControls}
         />
       )}
-      {!isCompact && (
-        <ChatMinimap
-          messages={messages}
-          onJumpToUnmounted={jumpToUnmountedMessage}
-        />
-      )}
       <Conversation
         key={sessionID ?? "new"}
-        resize="instant"
+        resize={followResize}
         className={
           "min-h-0 flex-1 " +
           (hideForScroll
@@ -569,9 +523,13 @@ export function ChatMessagesContainer({
             !showThreadHeader && "pt-4",
           )}
           style={
-            bottomContentPadding
-              ? { paddingBottom: bottomContentPadding + 24 }
-              : undefined
+            {
+              "--user-bubble": userBubbleColor,
+              "--expert-accent": expertAccent,
+              ...(bottomContentPadding
+                ? { paddingBottom: bottomContentPadding + 24 }
+                : {}),
+            } as CSSProperties
           }
         >
           {!readOnly && hasMoreMessages && onLoadMore && (
@@ -605,11 +563,16 @@ export function ChatMessagesContainer({
               isCompact={isCompact}
             />
           )}
-          {showIndicator && lastMessage?.role !== "assistant" && (
-            <Message from="assistant" entrance="rise">
-              <MessageContent size="large">{indicator}</MessageContent>
-            </Message>
-          )}
+          {/* Public viewers of a shared chat never see a live turn. */}
+          <ThinkingSlot
+            activity={turnActivity}
+            enabled={!readOnly && isActivelyStreaming}
+            handedOff={thinkingHandedOff}
+            startedAtMs={streamClock.startedAtMs}
+            attached={lastMessage?.role === "assistant"}
+            compact={isCompact}
+            color={getThinkerHex({ expertIdentity, isResolvingExpertIdentity })}
+          />
           {!readOnly && isRestoringActiveSession && (
             <Message from="assistant">
               <MessageContent size="large" className="text-foreground-strong">
@@ -687,6 +650,11 @@ export function ChatMessagesContainer({
           />
         </ConversationContent>
         <ConversationScrollButton />
+        <div
+          ref={followWidthRef}
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 top-0 h-0"
+        />
       </Conversation>
     </>
   );
@@ -711,11 +679,14 @@ function getRowHeldCallKind(message: ChatMessage) {
 
 // A held call's result row renders nothing, so it stays out of the list: an
 // empty row would still take a gap.
-function toTranscriptRows(renderRows: ChatMessage[]): TranscriptRow[] {
+function toTranscriptRows(
+  renderRows: ChatMessage[],
+  rowKeys: RowKeys,
+): TranscriptRow[] {
   const rows: TranscriptRow[] = [];
   renderRows.forEach((message, rowIndex) => {
     if (getRowHeldCallKind(message) !== "result") {
-      rows.push({ message, rowIndex });
+      rows.push({ message, rowIndex, key: rowKeyOf(rowKeys, message.id) });
     }
   });
   return rows;

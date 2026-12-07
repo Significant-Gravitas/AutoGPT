@@ -5,7 +5,6 @@ import {
   ArrowRight01Icon,
   Delete02Icon,
   Loading03Icon,
-  PlugSocketIcon,
   PlusSignIcon,
   Share01Icon,
 } from "@hugeicons/core-free-icons";
@@ -28,18 +27,32 @@ import { cn } from "@/lib/utils";
 import { useCopilotUIStore, type ContextPanelExpert } from "../../../../store";
 import { StackSection } from "../../../WorkspaceFileCards/components/StackSection";
 import { PanelEmptyState } from "../PanelEmptyState/PanelEmptyState";
+import { ToolsArt } from "../PanelEmptyState/ToolsArt";
 
 /** The chat's expert's integrations, laid out like the files tab: a titled
  *  card of rows, or an empty state that offers the first connection. Same
  *  add / use existing / remove actions as the expert's page. */
-export function IntegrationsTab() {
+interface Props {
+  /** Render nothing until the expert has an integration: for a digest such
+   *  as the profile, where an empty state would only take room. */
+  hideWhenEmpty?: boolean;
+}
+
+export function IntegrationsTab({ hideWhenEmpty = false }: Props) {
   const expert = useCopilotUIStore((s) => s.contextPanelExpert);
   if (!expert) return null;
 
-  return <IntegrationsTabContent expert={expert} />;
+  return (
+    <IntegrationsTabContent expert={expert} hideWhenEmpty={hideWhenEmpty} />
+  );
 }
 
-function IntegrationsTabContent({ expert }: { expert: ContextPanelExpert }) {
+interface ContentProps {
+  expert: ContextPanelExpert;
+  hideWhenEmpty: boolean;
+}
+
+function IntegrationsTabContent({ expert, hideWhenEmpty }: ContentProps) {
   const {
     granted,
     grantable,
@@ -61,6 +74,10 @@ function IntegrationsTabContent({ expert }: { expert: ContextPanelExpert }) {
   } = useExpertIntegrationsSection(expert.id);
   const groups = groupExpertIntegrations(granted);
   const canUseExisting = grantable.length > 0 && !isError && !isGrantableError;
+
+  if (hideWhenEmpty && (isLoading || isError || groups.length === 0)) {
+    return null;
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -89,11 +106,7 @@ function IntegrationsTabContent({ expert }: { expert: ContextPanelExpert }) {
         />
       ) : groups.length === 0 ? (
         <PanelEmptyState
-          tiles={[
-            <IntegrationLogo key="slack" provider="slack" size={24} />,
-            <IntegrationLogo key="notion" provider="notion" size={24} />,
-            <IntegrationLogo key="google" provider="google" size={24} />,
-          ]}
+          art={<ToolsArt />}
           title="No integrations yet"
           description={`Connect a tool and ${expert.name} can use it on your behalf.`}
           footer={<ExpertPageLink expert={expert} className="justify-center" />}
@@ -120,7 +133,6 @@ function IntegrationsTabContent({ expert }: { expert: ContextPanelExpert }) {
       ) : (
         <StackSection
           title={`${expert.name}'s integrations`}
-          icon={PlugSocketIcon}
           count={granted.length}
           action={
             <>
@@ -151,7 +163,7 @@ function IntegrationsTabContent({ expert }: { expert: ContextPanelExpert }) {
             </>
           }
         >
-          <div className="-mx-3 grid divide-y divide-border-base/70">
+          <div className="grid">
             {groups.flatMap((group) =>
               group.integrations.map((integration) => (
                 <IntegrationRow
@@ -165,7 +177,7 @@ function IntegrationsTabContent({ expert }: { expert: ContextPanelExpert }) {
               )),
             )}
           </div>
-          <div className="-mx-3 border-t border-border-base/70 px-3">
+          <div className="px-2.5">
             <ExpertPageLink expert={expert} className="justify-between py-2" />
           </div>
         </StackSection>
@@ -236,7 +248,7 @@ function IntegrationRow({
 
   return (
     <div
-      className="group flex items-center gap-3 px-3 py-2 transition-colors hover:bg-surface-hover/70"
+      className="group flex items-center gap-3 rounded-lg px-2.5 py-2 transition-colors hover:bg-surface-hover/70"
       data-testid="expert-integration-row"
     >
       <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-border-base bg-surface">

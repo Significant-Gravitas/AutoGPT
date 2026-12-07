@@ -7,6 +7,7 @@ import {
   formatFileSize,
   formatFullDate,
 } from "@/app/(platform)/artifacts/components/ArtifactsList/helpers";
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import { Text } from "@/components/atoms/Text/Text";
 import type { SessionFile } from "../../ContextPanel/components/FilesTab/useSessionFiles";
 import { FileRowActions } from "./FileRowActions";
@@ -31,24 +32,21 @@ export function WorkspaceFileRow({
   const dayLabel = useReadEveryRender(() => formatDayLabel(item.created_at));
 
   return (
-    <div className="group flex items-center gap-3 px-3 py-2 transition-colors hover:bg-surface-hover/70">
+    <div className="group flex items-center gap-3 rounded-lg px-2.5 py-2 transition-colors hover:bg-surface-hover/70">
       <button
         type="button"
         onClick={() => onOpen(file)}
-        title={item.name}
         className="flex min-w-0 flex-1 items-center gap-3 text-left"
       >
         <FileThumbnail file={item} />
         <span className="flex min-w-0 flex-col">
-          <Text
+          <OverflowText
+            value={item.name}
             tone="primary"
             variant="body"
             weight="medium"
-            as="span"
-            className="truncate"
-          >
-            {item.name}
-          </Text>
+            overflow="middle"
+          />
           <Text
             tone="muted"
             variant="small"

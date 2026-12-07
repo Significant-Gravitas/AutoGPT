@@ -5,6 +5,7 @@ import { StoppedTaskCard } from "./StoppedTaskCard";
 import { ToolUIPart, UIDataTypes, UIMessage, UITools } from "ai";
 import { useMemo } from "react";
 import { ArtifactCard } from "../../ArtifactCard/ArtifactCard";
+import { ArtifactCardGrid } from "../../ArtifactCard/ArtifactCardGrid";
 import { AskQuestionTool } from "../../../tools/AskQuestion/AskQuestion";
 import { ConnectIntegrationTool } from "../../../tools/ConnectIntegrationTool/ConnectIntegrationTool";
 import { CreateAgentTool } from "../../../tools/CreateAgent/CreateAgent";
@@ -102,10 +103,12 @@ function TextWithArtifactCards({
   text,
   fileUrlBuilder,
   readOnly,
+  isStreaming,
 }: {
   text: string;
   fileUrlBuilder?: (fileId: string) => string;
   readOnly?: boolean;
+  isStreaming?: boolean;
 }) {
   // A settled part's text never changes, so this only re-runs for the part
   // that is streaming.
@@ -131,20 +134,13 @@ function TextWithArtifactCards({
         <CredentialMentionMarkdown
           components={STREAMDOWN_COMPONENTS}
           className="[&_li]:py-0"
+          isStreaming={isStreaming}
         >
           {resolved}
         </CredentialMentionMarkdown>
       </WorkspaceLinksContext>
       {artifacts.length > 0 && (
-        <div className="mt-2 grid grid-cols-1 gap-1 sm:grid-cols-2">
-          {artifacts.map((artifact) => (
-            <ArtifactCard
-              key={artifact.id}
-              artifact={artifact}
-              readOnly={readOnly}
-            />
-          ))}
-        </div>
+        <ArtifactCardGrid artifacts={artifacts} readOnly={readOnly} />
       )}
     </>
   );
@@ -261,6 +257,7 @@ export function MessagePartRenderer({
           text={cleanText}
           fileUrlBuilder={fileUrlBuilder}
           readOnly={readOnly}
+          isStreaming={isCurrentlyStreaming && part.state === "streaming"}
         />
       );
     }

@@ -7,6 +7,7 @@ import {
   type TurnPause,
 } from "../turnPause";
 import { toolDisplayName } from "./toolDisplay";
+import { pendingToolPart, pendingTools } from "./pendingToolParts";
 import { backgroundNotice } from "./backgroundSubtasks";
 import { getStandaloneBubbleMetadata } from "./standaloneMessages";
 import {
@@ -691,10 +692,17 @@ export function createTurnLogRenderer(
       unanswered: turnOver ? "interrupted" : "input-available",
     };
 
-    const { groups, orphanParts } = groupTurnRows(log);
+    // A call the model opened but never finished writing did not run, so a
+    // turn that ended well leaves it out instead of calling it interrupted.
+    const pending = pendingTools(log).filter(
+      (p) => log.status !== "finished" || p.tool.phase === "input-error",
+    );
+    const { groups, orphanParts } = groupTurnRows(log, pending.length > 0);
     const next = new Map<string, { deps: unknown[]; message: UiMessage }>();
     const messages = groups.map((group, index) => {
-      const trailingStep = stepIsEmpty && index === groups.length - 1;
+      const isLast = index === groups.length - 1;
+      const trailingStep = stepIsEmpty && isLast;
+      const ownPending = isLast ? pending : [];
       const rows = group.rows.map((i) => log.rows[i]);
       const deps: unknown[] = [
         ctx.unanswered,
@@ -702,6 +710,7 @@ export function createTurnLogRenderer(
         ...group.rows.flatMap((i) => [log.rows[i], streamingRows.has(i)]),
         ...rows.flatMap((row) => row.toolCalls.map((c) => outputs.get(c.id))),
         ...group.overlay,
+        ...ownPending.flatMap((p) => [p.tool, p.displayName]),
       ];
       const cached = memo.get(group.key);
       const message =
@@ -714,6 +723,7 @@ export function createTurnLogRenderer(
               trailingStep,
               ctx,
               orphanParts,
+              ownPending.map((p) => pendingToolPart(p, turnOver)),
             );
       next.set(group.key, { deps, message });
       return message;
@@ -758,7 +768,7 @@ interface TurnGroup {
  * keys never depend on sequences: the first assistant bubble is the turn's,
  * and a later one is keyed by the drained follow-up it answers.
  */
-function groupTurnRows(log: TurnLog) {
+function groupTurnRows(log: TurnLog, hasPendingTools = false) {
   const turn = log.turnId ?? "";
   const groups: TurnGroup[] = [];
   const orphanParts = new Map<number, UiPart>();
@@ -813,6 +823,15 @@ function groupTurnRows(log: TurnLog) {
     }
     groups[target].overlay.push(part);
   }
+  // A call with no row yet joins the bubble its row will land in.
+  if (hasPendingTools && groups[groups.length - 1]?.role !== "assistant") {
+    groups.push({
+      key: assistantKey(),
+      role: "assistant",
+      rows: [],
+      overlay: [],
+    });
+  }
   return { groups, orphanParts };
 }
 
@@ -823,6 +842,7 @@ function buildGroupMessage(
   trailingStep: boolean,
   ctx: RowPartsContext,
   orphanParts: ReadonlyMap<number, UiPart>,
+  pendingParts: UiPart[],
 ): UiMessage {
   const parts: UiPart[] = [];
   let overlayIndex = 0;
@@ -850,6 +870,7 @@ function buildGroupMessage(
     );
   }
   flushOverlayBefore(Infinity);
+  parts.push(...pendingParts);
   if (trailingStep) parts.push({ type: "step-start" });
   const firstMessageRow = group.rows.find(
     (index) => rows[index].role !== "tool",

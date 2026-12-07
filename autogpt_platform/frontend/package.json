@@ -166,6 +166,7 @@
     "@types/twemoji": "13.1.2",
     "@vitejs/plugin-react": "5.2.0",
     "@vitest/coverage-v8": "4.1.11",
+    "agentation": "3.1.2",
     "babel-plugin-react-compiler": "1.0.0",
     "concurrently": "10.0.6",
     "cross-env": "10.1.0",

@@ -1,6 +1,5 @@
 "use client";
 
-import { Clock01Icon, PlayIcon } from "@hugeicons/core-free-icons";
 import { useSessionActivity } from "../useSessionActivity";
 import { RunsList, SchedulesList } from "./SessionActivityContent";
 import { StackSection } from "./StackSection";
@@ -20,14 +19,13 @@ export function SessionActivityCard({ sessionId }: Props) {
   return (
     <>
       {runs.length > 0 && (
-        <StackSection title="Runs" icon={PlayIcon} count={runs.length}>
+        <StackSection title="Runs" count={runs.length}>
           <RunsList runs={runs} />
         </StackSection>
       )}
       {schedules.length > 0 && (
         <StackSection
           title="Schedules"
-          icon={Clock01Icon}
           count={schedules.length}
         >
           <SchedulesList schedules={schedules} />

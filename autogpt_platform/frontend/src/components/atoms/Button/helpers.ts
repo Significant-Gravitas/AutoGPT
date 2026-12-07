@@ -100,6 +100,9 @@ export const extendedButtonVariants = cva(
         "icon-xs": "size-7 min-w-0 p-0",
         "icon-sm": "size-8 min-w-0 p-0",
         "icon-2xs": "size-6 min-w-0 p-0",
+        // A header or toolbar icon: a 16px glyph in a 28px box, so the hover
+        // fill hugs it.
+        "icon-bar": "size-7 min-w-0 p-0",
         // 32px, for actions inside a list row or card.
         row: "h-8 min-w-0 gap-1.5 px-3 py-2 text-body leading-5",
         // No box: a text button inside copy, usually with variant="link".
@@ -137,6 +140,7 @@ export const BUTTON_ICON_SIZE = {
   "icon-xs": 14,
   "icon-sm": 16,
   "icon-2xs": 14,
+  "icon-bar": 16,
   row: 16,
   inline: 16,
   "inline-xs": 14,
@@ -146,6 +150,7 @@ export const ICON_ONLY_SIZES: ReadonlySet<string> = new Set([
   "icon-xs",
   "icon-sm",
   "icon-2xs",
+  "icon-bar",
 ]);
 
 type BaseButtonProps = {

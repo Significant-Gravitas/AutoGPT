@@ -87,7 +87,7 @@ interface BodyProps {
   rowStyle: "compact" | "detailed";
 }
 
-const COLLAPSED_FILE_COUNT = 4;
+const COLLAPSED_FILE_COUNT = 5;
 
 function Body({
   files,
@@ -103,7 +103,7 @@ function Body({
 
   if (isLoading) {
     return (
-      <div className="grid gap-2.5 py-1">
+      <div className="grid gap-2.5 px-2.5 py-1">
         <Skeleton variant="translucent" className="h-5 w-full rounded-lg" />
         <Skeleton variant="translucent" className="h-5 w-2/3 rounded-lg" />
       </div>
@@ -112,7 +112,7 @@ function Body({
 
   if (isError) {
     return (
-      <p className="py-2 text-body-sm leading-inherit text-foreground-subtle">
+      <p className="px-2.5 py-2 text-body-sm leading-inherit text-foreground-subtle">
         Failed to load files.
       </p>
     );
@@ -120,7 +120,7 @@ function Body({
 
   if (files.length === 0) {
     return (
-      <p className="py-2 text-body-sm leading-inherit text-foreground-subtle">
+      <p className="px-2.5 py-2 text-body-sm leading-inherit text-foreground-subtle">
         {emptyMessage ??
           "No files yet. Upload one or ask an expert to create something."}
       </p>
@@ -133,7 +133,7 @@ function Body({
   return (
     <>
       {rowStyle === "detailed" ? (
-        <div className="-mx-3 scrollbar-thin grid max-h-80 scrollbar-thumb-surface-active scrollbar-track-transparent divide-y divide-border-base/70 overflow-y-auto">
+        <div className="scrollbar-thin grid max-h-96 scrollbar-thumb-surface-active scrollbar-track-transparent overflow-y-auto">
           {visibleFiles.map((file) => (
             <WorkspaceFileRow
               key={file.item.id}
@@ -163,9 +163,9 @@ function Body({
         <button
           type="button"
           onClick={() => setShowAll(!showAll)}
-          className="w-full pt-1.5 pb-0.5 text-left text-body-sm leading-inherit text-foreground-tertiary transition-colors hover:text-foreground-emphasis"
+          className="w-full py-2 text-center text-body-sm leading-inherit text-foreground-tertiary transition-colors hover:text-foreground-emphasis"
         >
-          {showAll ? "Show less" : `View more (${hiddenCount})`}
+          {showAll ? "Show less" : `Show more (${hiddenCount})`}
         </button>
       )}
     </>

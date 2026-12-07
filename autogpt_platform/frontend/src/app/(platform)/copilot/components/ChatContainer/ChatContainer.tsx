@@ -30,6 +30,7 @@ import type { UsageSnapshot } from "@/services/usageExperience/useUsageExperienc
 import { TaskProgressBar } from "../TaskProgressBar/TaskProgressBar";
 import { getLatestTaskList } from "../TaskProgressBar/helpers";
 import { ContextPanelToggle } from "../ContextPanel/ContextPanelToggle";
+import { ChatHeaderBar } from "./components/ChatHeaderBar";
 import { useShareChatExpert } from "../ContextPanel/useShareChatExpert";
 import { ArchivedExpertNotice } from "./components/ArchivedExpertNotice";
 import { SessionNotFound } from "./components/SessionNotFound";
@@ -391,6 +392,7 @@ export const ChatContainer = ({
   const usageCardRef = useRef<HTMLDivElement>(null);
   const isMobileLayout = useIsMobile();
   const hasComposerTab = floatingControls === "newLayout";
+  const hasHeaderBar = floatingControls === "newLayout";
   // The composer tab overlaps the list's last 41px on small screens, so the
   // list keeps that much more room at the bottom.
   const composerTabInset = hasComposerTab && isMobileLayout ? 41 : 0;
@@ -537,8 +539,16 @@ export const ChatContainer = ({
                   expert={chatExpert}
                   hideIntegrationsOnMobile={floatingControls === "newLayout"}
                   hideComputer={isLocalSession}
+                  flatOnDesktop={hasHeaderBar}
                 />
               </div>
+              {hasHeaderBar && (
+                <ChatHeaderBar
+                  sessionId={sessionId}
+                  expertIdentity={expertIdentity}
+                  isResolvingExpertIdentity={isResolvingExpertIdentity}
+                />
+              )}
               <ChatMessagesContainer
                 messages={messages}
                 status={status}

@@ -1,3 +1,10 @@
+import {
+  File02Icon,
+  Folder01Icon,
+  GridViewIcon,
+  Image01Icon,
+} from "@hugeicons/core-free-icons";
+import type { IconSvgElement } from "@hugeicons/react";
 import type { ToolUIPart, UIMessage } from "ai";
 import { asObject, str } from "../ToolChain/resultHelpers";
 import {
@@ -160,4 +167,44 @@ export function getSessionActivity(messages: UIMessage[]): {
     runs: [...runs.values()].reverse(),
     schedules: [...schedules.values()].reverse(),
   };
+}
+
+export type FileKindFilterValue = "all" | "documents" | "media" | "other";
+
+interface FileKindFilterOption {
+  value: FileKindFilterValue;
+  label: string;
+  icon: IconSvgElement;
+}
+
+export const FILE_KIND_FILTERS: FileKindFilterOption[] = [
+  { value: "all", label: "All", icon: GridViewIcon },
+  { value: "documents", label: "Documents", icon: File02Icon },
+  { value: "media", label: "Media", icon: Image01Icon },
+  { value: "other", label: "Other", icon: Folder01Icon },
+];
+
+const DOCUMENT_MIME_TYPES = new Set([
+  "application/pdf",
+  "application/msword",
+  "application/rtf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+]);
+
+/** Which filter chip a file falls under, judged by its MIME type. */
+export function getFileKind(
+  mimeType: string | null | undefined,
+): Exclude<FileKindFilterValue, "all"> {
+  const type = (mimeType ?? "").toLowerCase();
+  if (/^(image|video|audio)\//.test(type)) return "media";
+  if (type.startsWith("text/") || DOCUMENT_MIME_TYPES.has(type))
+    return "documents";
+  return "other";
+}
+
+export function matchesFileKind(
+  mimeType: string | null | undefined,
+  filter: FileKindFilterValue,
+) {
+  return filter === "all" || getFileKind(mimeType) === filter;
 }

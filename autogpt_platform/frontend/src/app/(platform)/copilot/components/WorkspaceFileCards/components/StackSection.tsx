@@ -1,13 +1,10 @@
 "use client";
 
-import type { IconSvgElement } from "@hugeicons/react";
 import type { ReactNode } from "react";
-import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
   title: string;
-  icon: IconSvgElement;
   count?: number;
   action?: ReactNode;
   /** Drop the card so the content sits on the panel, like the Files page. */
@@ -16,13 +13,12 @@ interface Props {
 }
 
 /**
- * A titled card in the chat's floating stack — label outside, content in the
- * card, mirroring the home briefing tiles (``HomeTile``). Keeping the title
- * out of the card is what separates one section from the next.
+ * A titled card in the chat's side panel: a quiet label outside, the rows in
+ * a card on the panel. Keeping the title out of the card is what separates
+ * one section from the next.
  */
 export function StackSection({
   title,
-  icon,
   count,
   action,
   plain = false,
@@ -30,20 +26,17 @@ export function StackSection({
 }: Props) {
   return (
     <section className="flex min-w-0 flex-col">
-      {/* px-3 matches the card's own padding, so the title starts exactly
-          where the row content inside does. */}
-      <div className="mb-1.5 flex items-center gap-1.5 px-3">
-        <Icon icon={icon} size={14} tone="muted" aria-hidden />
-        <Text tone="body" variant="small" weight="medium">
+      <div className="mb-2 flex h-5 items-center gap-1.5 px-4">
+        <Text tone="muted" variant="body">
           {title}
           {count === undefined ? "" : ` (${count})`}
         </Text>
         {action && <div className="ml-auto flex items-center">{action}</div>}
       </div>
       {plain ? (
-        <div className="px-3">{children}</div>
+        <div>{children}</div>
       ) : (
-        <div className="rounded-lg bg-surface/90 px-3 py-1 smooth-shadow-ring-sm backdrop-blur">
+        <div className="overflow-hidden rounded-2xl border border-border-base bg-surface p-1.5">
           {children}
         </div>
       )}

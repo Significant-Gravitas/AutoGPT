@@ -37,6 +37,8 @@ import {
 import { remarkAppLinks } from "./app-links";
 import { MessageLink } from "./components/MessageLink/MessageLink";
 import { rehypeLiteralTags } from "./literal-tags";
+import { rehypeStreamReveal, STREAMING_CLASS } from "./stream-reveal";
+import { useContentRevision } from "./content-revision";
 import {
   createComponentsMerger,
   type StreamdownComponents,
@@ -377,7 +379,10 @@ export const MessageBranchPage = ({
   );
 };
 
-export type MessageResponseProps = ComponentProps<typeof Streamdown>;
+export type MessageResponseProps = ComponentProps<typeof Streamdown> & {
+  /** The reply is still arriving: new words fade in behind a caret. */
+  isStreaming?: boolean;
+};
 
 // Single-dollar math is off by default in @streamdown/math, so "$x^2$" reached the
 // reader raw; escapeLiteralDollars keeps prices and shell text out of its formulas.
@@ -455,6 +460,15 @@ const REPLY_REHYPE_PLUGINS: MessageResponseProps["rehypePlugins"] = [
   ],
   ...Object.values(defaultRehypePlugins),
 ];
+const STREAMING_REPLY_REHYPE_PLUGINS: MessageResponseProps["rehypePlugins"] = [
+  ...(REPLY_REHYPE_PLUGINS ?? []),
+  rehypeStreamReveal,
+];
+
+function rehypePluginsFor(from: MessageProps["from"], isStreaming: boolean) {
+  if (from === "user") return USER_REHYPE_PLUGINS;
+  return isStreaming ? STREAMING_REPLY_REHYPE_PLUGINS : REPLY_REHYPE_PLUGINS;
+}
 
 // MessageLink asks before leaving the site itself; Streamdown's own check
 // would draw every link as a button without an href.
@@ -484,6 +498,7 @@ export const MessageResponse = memo(function MessageResponse({
   className,
   children,
   components,
+  isStreaming = false,
   ...props
 }: MessageResponseProps) {
   // Merged on every render, as a plain call would be: the merger itself keeps
@@ -493,15 +508,22 @@ export const MessageResponse = memo(function MessageResponse({
     withDefaultComponents(components),
   );
   const from = useContext(MessageRoleContext);
+  const revision = useContentRevision(
+    typeof children === "string" ? children : "",
+  );
   return (
     <Streamdown
+      key={revision}
       className={cn(
         "size-full [&_pre]:!bg-surface [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
         "[&_a]:text-info [&_a]:no-underline [&_a]:hover:underline",
+        // Headings step up gently from the body text; the renderer's own
+        // sizes (30/24/20px) tower over a 15px reply.
+        "[&_h1]:text-heading-sm [&_h2]:text-lead [&_h3]:text-body-lg [&_h4]:text-body-md [&_h5]:text-body-md [&_h6]:text-body-md",
         // Raycast-style markdown tables: a rounded card with a quiet small-caps
         // header, hairline row separators and tabular figures.
         "[&_table]:w-full [&_table]:border-separate [&_table]:border-spacing-0 [&_table]:border-0 [&_table]:text-body-sm [&_table]:leading-inherit [&_table]:tabular-nums",
-        "[&_tbody]:bg-transparent [&_thead]:bg-message-table-header",
+        "[&_tbody]:bg-transparent [&_thead]:bg-surface-muted",
         // Streamdown merges className again with its own tailwind-merge
         // (default config), which reads the size roles as colours and drops
         // them beside a colour in the same scope; the sizes therefore sit in
@@ -509,20 +531,20 @@ export const MessageResponse = memo(function MessageResponse({
         // line-height their own text-sm gives them.
         "[&_table_td]:text-body-sm [&_table_td_code]:text-caption [&_table_td_code]:leading-5 [&_table_th]:text-caption-sm [&_table_th]:leading-5",
         "[&_th]:h-9 [&_th]:border-b [&_th]:border-border-base [&_th]:px-4 [&_th]:py-0 [&_th]:text-left [&_th]:font-medium [&_th]:tracking-eyebrow [&_th]:whitespace-nowrap [&_th]:uppercase",
-        "[&_th]:text-shadow-message-table-indigo [&_th:first-child]:text-shadow-message-table-violet [&_th:last-child]:text-shadow-message-table-blue",
         "[&_td]:border-b [&_td]:border-separator [&_td]:px-4 [&_td]:py-2 [&_td]:align-top [&_td]:text-foreground-body [&_td]:transition-colors",
         "[&_td_strong]:font-medium [&_td_strong]:text-foreground-base",
         "[&_td_code]:rounded [&_td_code]:bg-surface-hover [&_td_code]:px-1 [&_td_code]:py-px [&_td_code]:whitespace-nowrap [&_td_code]:text-foreground-body",
         "[&_tbody_tr:last-child_td]:border-b-0",
         "[&_tbody_tr:hover_td]:bg-surface-muted",
+        // Also what re-renders Streamdown when the stream ends: its memo
+        // compares the class, not the rehype plugins.
+        isStreaming && STREAMING_CLASS,
         className,
       )}
       components={mergedComponents}
       plugins={STREAMDOWN_PLUGINS}
       remarkPlugins={REMARK_PLUGINS}
-      rehypePlugins={
-        from === "user" ? USER_REHYPE_PLUGINS : REPLY_REHYPE_PLUGINS
-      }
+      rehypePlugins={rehypePluginsFor(from, isStreaming)}
       linkSafety={LINK_SAFETY}
       parseMarkdownIntoBlocksFn={parseEscapedBlocks}
       {...props}
@@ -536,7 +558,10 @@ function areSameChildren(
   prevProps: MessageResponseProps,
   nextProps: MessageResponseProps,
 ) {
-  return prevProps.children === nextProps.children;
+  return (
+    prevProps.children === nextProps.children &&
+    prevProps.isStreaming === nextProps.isStreaming
+  );
 }
 
 MessageResponse.displayName = "MessageResponse";

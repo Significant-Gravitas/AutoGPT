@@ -212,7 +212,9 @@ describe("ArtifactPanel (desktop) width clamping", () => {
     if (!(fullscreenPanel instanceof HTMLElement)) {
       throw new Error("fullscreen panel not rendered");
     }
-    expect(fullscreenPanel.style.width).toBe("100%");
+    expect(fullscreenPanel.style.getPropertyValue("--panel-width")).toBe(
+      "100%",
+    );
     fireEvent.click(
       await screen.findByRole("button", { name: "Exit fullscreen" }),
     );
@@ -220,7 +222,7 @@ describe("ArtifactPanel (desktop) width clamping", () => {
     expect(
       await screen.findByRole("button", { name: "Enter fullscreen" }),
     ).toBeDefined();
-    expect(fullscreenPanel.style.width).toContain(
+    expect(fullscreenPanel.style.getPropertyValue("--panel-width")).toContain(
       `${DEFAULT_ARTIFACT_PANEL_WIDTH}px`,
     );
     expect(useCopilotUIStore.getState().artifactPanelWidth).toBe(

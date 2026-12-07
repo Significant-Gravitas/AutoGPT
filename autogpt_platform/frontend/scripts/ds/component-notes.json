@@ -35,6 +35,7 @@
   "layout/AppSidebar": "Use for the app's main left navigation: main links, chats and user actions. Not for sidebar primitives (use Sidebar) or settings and admin menus (use SectionNav).",
   "layout/Navbar": "Use for the account chrome the sidebar shows: AccountMenu (the account dropdown), Wallet (the credits popover) and getAccountMenuItems for its entries.",
   "layout/NotificationSettings": "Use for the browser notification and sound switches, with a note when the browser blocks them.",
+  "layout/RightPanel": "Use for a panel docked on the right that pushes the main column and can be dragged wider: `flat` sits behind a hairline, `card` floats in a gutter. Open state, width and content stay with the caller. Not for a panel over a scrim (use Sheet) or the left navigation (use AppSidebar).",
   "layout/SectionNav": "Use for a section's own menu, like settings or admin: a sidebar on desktop, SectionMobileNav on mobile. Not for the app's main nav (use AppSidebar).",
   "layout/TopUpPrompt": "Use for buying credits: wrap in TopUpPromptProvider and open the dialog with useTopUpPrompt; LowCreditBanner warns when low. Not for usage help (use UsageCreditsDialog).",
   "molecules/Accordion": "Use for a stack of titled sections that expand and collapse, with card, panel or plain looks. Not for one show/hide toggle (use Collapsible).",

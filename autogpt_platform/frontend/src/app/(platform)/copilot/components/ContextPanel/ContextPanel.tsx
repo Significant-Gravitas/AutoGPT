@@ -8,38 +8,36 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/molecules/Sheet/Sheet";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { useState } from "react";
+import { RightPanel } from "@/components/layout/RightPanel/RightPanel";
 import {
   MAX_CONTEXT_PANEL_WIDTH,
   MIN_CONTEXT_PANEL_WIDTH,
+  PANEL_RESERVED_WIDTH,
   type ContextPanelTab,
   useCopilotUIStore,
 } from "../../store";
-import { PanelResizeHandle } from "../PanelResizeHandle";
 import { WorkspaceFileCards } from "../WorkspaceFileCards/WorkspaceFileCards";
 import { ArtifactsTab } from "./components/ArtifactsTab/ArtifactsTab";
 import { IntegrationsTab } from "./components/IntegrationsTab/IntegrationsTab";
 import { useContextPanel } from "./useContextPanel";
-import { duration, ease } from "@/components/styles/motion";
 
 interface Props {
   sessionId: string | null;
   mobile?: boolean;
 }
 
-// iOS sheet curve — decelerates hard at the end so the chat column settles
-// instead of snapping when the panel pushes it aside.
-const PANEL_DURATION = duration.slow;
-
 const TAB_TITLES: Record<ContextPanelTab, string> = {
   files: "Files",
+  activity: "Activity",
+  profile: "Profile",
   artifacts: "Artifacts",
   integrations: "Integrations",
 };
 
 const TAB_DESCRIPTIONS: Record<ContextPanelTab, string> = {
   files: "Files from this chat.",
+  activity: "Runs and schedules from this chat.",
+  profile: "Who this chat is with.",
   artifacts: "Artifacts from this chat to preview.",
   integrations: "The tools this chat's expert can use.",
 };
@@ -53,8 +51,6 @@ export function ContextPanel({ sessionId, mobile }: Props) {
     contextPanelWidth,
     setContextPanelWidth,
   } = useContextPanel();
-  const [isResizing, setIsResizing] = useState(false);
-  const shouldReduceMotion = useReducedMotion();
 
   // The mobile sheet titles itself in its header; the artifacts library
   // brings its own toolbar.
@@ -114,53 +110,17 @@ export function ContextPanel({ sessionId, mobile }: Props) {
     );
   }
 
-  // Width is the animated property because the panel pushes the chat column
-  // rather than overlaying it. Dragging the handle bypasses the tween (a
-  // queued 300ms tween per pointer move would trail the cursor).
-  const transition =
-    shouldReduceMotion || isResizing
-      ? { duration: 0 }
-      : { duration: PANEL_DURATION, ease: ease.drawer };
-
   return (
-    <AnimatePresence initial={false}>
-      {showExpanded && (
-        <motion.div
-          data-context-panel
-          initial={{ width: 0, opacity: 0 }}
-          animate={{ width: contextPanelWidth, opacity: 1 }}
-          exit={{ width: 0, opacity: 0 }}
-          transition={transition}
-          className="relative h-full shrink-0 border-l border-l-separator bg-surface-muted"
-        >
-          {/* Sibling of the clip, not a child of it: the handle is
-              -translate-x-1/2 and deliberately straddles the border, so
-              clipping it here would halve the drag target to 6px. */}
-          <PanelResizeHandle
-            panelSelector="[data-context-panel]"
-            onWidthChange={setContextPanelWidth}
-            onResizingChange={setIsResizing}
-            minWidth={MIN_CONTEXT_PANEL_WIDTH}
-            maxWidth={MAX_CONTEXT_PANEL_WIDTH}
-          />
-          <div className="h-full overflow-hidden">
-            {/* Fixed inner width: the content keeps its final layout while
-                the shell widens, so nothing reflows mid-animation. That also
-                means the inner is wider than the shell for the whole tween,
-                so the clip above is what stops it spilling over the chat. */}
-            <div
-              style={
-                {
-                  "--panel-width": `${contextPanelWidth}px`,
-                } as React.CSSProperties
-              }
-              className="flex h-full min-h-0 w-(--panel-width) flex-col overflow-hidden"
-            >
-              {content}
-            </div>
-          </div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    <RightPanel
+      data-context-panel
+      open={showExpanded}
+      width={contextPanelWidth}
+      onWidthChange={setContextPanelWidth}
+      minWidth={MIN_CONTEXT_PANEL_WIDTH}
+      maxWidth={MAX_CONTEXT_PANEL_WIDTH}
+      reservedWidth={PANEL_RESERVED_WIDTH}
+    >
+      {content}
+    </RightPanel>
   );
 }

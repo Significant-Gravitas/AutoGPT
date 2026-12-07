@@ -1,3 +1,4 @@
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import { Text } from "@/components/atoms/Text/Text";
 import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
 import { cn } from "@/lib/utils";
@@ -55,20 +56,33 @@ export function ExpertIdentityDetails({
           nameAlign === "baseline" ? "items-baseline" : "items-center",
         )}
       >
-        <Text
-          as={size === "page" ? "h1" : "span"}
-          variant={size === "page" ? "heading-md" : compact ? "body" : "lead"}
-          tone="primary"
-          weight={size !== "page" && compact ? "medium" : "semibold"}
-          leading={compact ? "4.5" : undefined}
-          data-slot="expert-identity-name"
-          className={cn(
-            "min-w-0",
-            size === "page" ? "max-w-full break-words" : "truncate",
-          )}
-        >
-          {name}
-        </Text>
+        {compact ? (
+          // A compact identity sits in a narrow row (the sidebar, a chip):
+          // a long name fades out and shows in full on hover.
+          <OverflowText
+            value={name}
+            variant="body"
+            tone="primary"
+            weight="medium"
+            leading="4.5"
+            overflow="fade"
+            data-slot="expert-identity-name"
+          />
+        ) : (
+          <Text
+            as={size === "page" ? "h1" : "span"}
+            variant={size === "page" ? "heading-md" : "lead"}
+            tone="primary"
+            weight="semibold"
+            data-slot="expert-identity-name"
+            className={cn(
+              "min-w-0",
+              size === "page" ? "max-w-full break-words" : "truncate",
+            )}
+          >
+            {name}
+          </Text>
+        )}
         {titleOnNameLine ? (
           <Text
             as="span"
@@ -125,18 +139,16 @@ export function ExpertIdentityDetails({
         </Text>
       ) : null}
       {compact && area ? (
-        <Text
-          as="span"
+        <OverflowText
+          value={area}
           variant="small"
           leading="4"
-          data-slot="expert-identity-area"
           tone="secondary"
+          overflow="fade"
+          data-slot="expert-identity-area"
           // oxlint-disable-next-line design-system/require-static-classes -- forwards the caller's areaClassName
-          className={cn("truncate", areaClassName)}
-          title={area}
-        >
-          {area}
-        </Text>
+          className={areaClassName}
+        />
       ) : null}
     </Container>
   );

@@ -1,14 +1,17 @@
 "use client";
 
-import { Download01Icon, File02Icon } from "@hugeicons/core-free-icons";
+import { Download01Icon } from "@hugeicons/core-free-icons";
+import { useState } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import type { ContextPanelExpert } from "../../store";
 import { DeleteFileDialog } from "../ContextPanel/components/FilesTab/components/DeleteFileDialog";
+import { FileKindFilter } from "./components/FileKindFilter";
 import { FilesEmptyState } from "./components/FilesEmptyState";
 import { SessionActivityCard } from "./components/SessionActivityCard";
 import { StackSection } from "./components/StackSection";
 import { WorkspaceFilesContent } from "./components/WorkspaceFilesContent";
+import { type FileKindFilterValue, matchesFileKind } from "./helpers";
 import { useExpertDocuments } from "./useExpertDocuments";
 import { useSessionActivity } from "./useSessionActivity";
 import { useWorkspaceFileCards } from "./useWorkspaceFileCards";
@@ -16,11 +19,17 @@ import { useWorkspaceFileCards } from "./useWorkspaceFileCards";
 interface Props {
   sessionId: string;
   expert?: ContextPanelExpert | null;
+  /** False where the runs and schedules have a tab of their own. */
+  showActivity?: boolean;
 }
 
 /** The chat's files, then the runs and schedules it set in motion — the
  *  files tab of the docked side panel. */
-export function WorkspaceFileCards({ sessionId, expert = null }: Props) {
+export function WorkspaceFileCards({
+  sessionId,
+  expert = null,
+  showActivity = true,
+}: Props) {
   const {
     files,
     documentCount: sessionDocumentCount,
@@ -45,20 +54,29 @@ export function WorkspaceFileCards({ sessionId, expert = null }: Props) {
   // to report); a chat with nothing at all gets one empty state.
   const showFilesCard = isLoading || isError || files.length > 0;
   const { runs, schedules } = useSessionActivity(sessionId);
-  const hasActivity = runs.length > 0 || schedules.length > 0;
+  const hasActivity =
+    showActivity && (runs.length > 0 || schedules.length > 0);
   const hasExpertSection = Boolean(expert);
+
+  const [kind, setKind] = useState<FileKindFilterValue>("all");
+  const shownFiles = files.filter((file) =>
+    matchesFileKind(file.item.mime_type, kind),
+  );
+  const shownExpertDocuments = expertDocuments.filter((file) =>
+    matchesFileKind(file.item.mime_type, kind),
+  );
+  const hasAnyFile = files.length > 0 || expertDocuments.length > 0;
 
   return (
     <div className="flex flex-col gap-6">
       {!showFilesCard && !hasActivity && !hasExpertSection && (
         <FilesEmptyState />
       )}
+      {hasAnyFile && <FileKindFilter value={kind} onChange={setKind} />}
       {showFilesCard && (
         <StackSection
           title="Files in this chat"
-          icon={File02Icon}
-          plain
-          count={files.length || undefined}
+          count={shownFiles.length || undefined}
           action={
             files.length > 0 && (
               <Button
@@ -77,7 +95,7 @@ export function WorkspaceFileCards({ sessionId, expert = null }: Props) {
           }
         >
           <WorkspaceFilesContent
-            files={files}
+            files={shownFiles}
             isLoading={isLoading}
             isError={isError}
             isZipping={isZipping}
@@ -85,6 +103,7 @@ export function WorkspaceFileCards({ sessionId, expert = null }: Props) {
             onDownload={handleDownload}
             onRequestDelete={setPendingDelete}
             onDownloadAll={handleDownloadAll}
+            emptyMessage={kind === "all" ? undefined : "No files of this kind."}
             showHeader={false}
             rowStyle="detailed"
           />
@@ -92,12 +111,10 @@ export function WorkspaceFileCards({ sessionId, expert = null }: Props) {
       )}
       {expert && (
         <StackSection
-          title={`All ${expert.name}'s documents`}
-          icon={File02Icon}
-          plain
+          title="Documents"
         >
           <WorkspaceFilesContent
-            files={expertDocuments}
+            files={shownExpertDocuments}
             isLoading={isExpertDocumentsLoading}
             isError={isExpertDocumentsError}
             isZipping={false}
@@ -105,13 +122,17 @@ export function WorkspaceFileCards({ sessionId, expert = null }: Props) {
             onDownload={handleDownload}
             onRequestDelete={setPendingDelete}
             onDownloadAll={() => undefined}
-            emptyMessage={`${expert.name} hasn't created any documents yet.`}
+            emptyMessage={
+              kind === "all"
+                ? `${expert.name} hasn't created any documents yet.`
+                : "No documents of this kind."
+            }
             showHeader={false}
             rowStyle="detailed"
           />
         </StackSection>
       )}
-      <SessionActivityCard sessionId={sessionId} />
+      {showActivity && <SessionActivityCard sessionId={sessionId} />}
       <DeleteFileDialog
         fileName={pendingDelete?.item.name ?? null}
         isDeleting={isDeleting}

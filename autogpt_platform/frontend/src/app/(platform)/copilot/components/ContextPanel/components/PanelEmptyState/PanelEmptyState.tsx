@@ -6,7 +6,9 @@ import { cn } from "@/lib/utils";
 
 interface Props {
   /** Left, right and centre tile, in that order. */
-  tiles: [ReactNode, ReactNode, ReactNode];
+  tiles?: [ReactNode, ReactNode, ReactNode];
+  /** A picture in place of the tiles (see `PanelArt`). */
+  art?: ReactNode;
   title: string;
   description: ReactNode;
   children?: ReactNode;
@@ -26,6 +28,7 @@ const TILE_POSITIONS = [
  *  (they spread further on hover), over a title and a line of copy. */
 export function PanelEmptyState({
   tiles,
+  art,
   title,
   description,
   children,
@@ -33,20 +36,28 @@ export function PanelEmptyState({
   textSize = "body",
 }: Props) {
   return (
-    <div className="group flex flex-col items-center px-6 pt-10 pb-8 text-center">
-      <div aria-hidden className="relative mb-7 h-24 w-36">
-        {tiles.map((tile, index) => (
-          <div
-            key={index}
-            className={cn(
-              "absolute flex h-20 w-16 items-center justify-center rounded-xl bg-surface smooth-shadow-ring-sm transition-transform duration-300 ease-out motion-reduce:transition-none",
-              TILE_POSITIONS[index],
-            )}
-          >
-            {tile}
-          </div>
-        ))}
-      </div>
+    <div
+      className={cn(
+        "group flex flex-col items-center px-6 pb-8 text-center",
+        art ? "pt-4" : "pt-10",
+      )}
+    >
+      {art}
+      {!art && tiles && (
+        <div aria-hidden className="relative mb-7 h-24 w-36">
+          {tiles.map((tile, index) => (
+            <div
+              key={index}
+              className={cn(
+                "absolute flex h-20 w-16 items-center justify-center rounded-xl bg-surface smooth-shadow-ring-sm transition-transform duration-300 ease-out motion-reduce:transition-none",
+                TILE_POSITIONS[index],
+              )}
+            >
+              {tile}
+            </div>
+          ))}
+        </div>
+      )}
       <Text tone="primary" variant="large" weight="medium">
         {title}
       </Text>

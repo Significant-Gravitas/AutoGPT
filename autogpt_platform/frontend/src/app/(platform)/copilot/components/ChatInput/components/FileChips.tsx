@@ -1,5 +1,6 @@
 "use client";
 
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import { getFileTypeIcon } from "@/app/(platform)/artifacts/components/ArtifactsList/helpers";
 import { isPreviewableImage } from "../../ArtifactPanel/helpers";
 import { ChipThumbnail } from "./ChipThumbnail";
@@ -131,7 +132,9 @@ export function FileChips({
                     ) : (
                       chipIcon
                     )}
-                    <span className="max-w-[160px] truncate">{name}</span>
+                    <span className="max-w-[160px] min-w-0">
+                      <OverflowText value={name} inherit overflow="middle" />
+                    </span>
                     {count ? (
                       <span className="shrink-0 text-foreground-tertiary">
                         · {count}

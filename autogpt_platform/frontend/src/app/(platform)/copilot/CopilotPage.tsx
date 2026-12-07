@@ -22,6 +22,14 @@ const ArtifactPanel = dynamic(
   { ssr: false },
 );
 
+const ChatSidePanel = dynamic(
+  () =>
+    import("./components/ChatSidePanel/ChatSidePanel").then(
+      (m) => m.ChatSidePanel,
+    ),
+  { ssr: false },
+);
+
 const ContextPanel = dynamic(
   () =>
     import("./components/ContextPanel/ContextPanel").then(
@@ -119,8 +127,7 @@ function MainArea({
           />
         </FileDropZone>
       </div>
-      {!isMobile && sessionId && <ContextPanel sessionId={sessionId} />}
-      {!isMobile && sessionId && <ArtifactPanel sessionId={sessionId} />}
+      {!isMobile && sessionId && <ChatSidePanel sessionId={sessionId} />}
     </div>
   );
 }

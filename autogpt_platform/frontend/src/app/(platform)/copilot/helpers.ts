@@ -5,6 +5,7 @@ import type { ChatStatus, UIMessage } from "ai";
 
 import { deleteV2DisconnectSessionStream } from "@/app/api/__generated__/endpoints/chat/chat";
 import { TOOL_PART_PREFIX } from "./components/JobStatsBar/constants";
+import { completeStreamingInput } from "./components/ToolChain/partialInput";
 import { parseSpecialMarkers } from "./helpers/messageMarkers";
 import { WORKSPACE_FOLDER_PART_TYPE } from "./helpers/workspaceAttachments";
 import { TURN_PAUSED_PART_TYPE } from "./turnPause";
@@ -184,18 +185,27 @@ export function resolveInProgressTools(
           ? {
               ...part,
               state: "output-error" as const,
-              input: part.input,
+              input: settledToolInput(part),
               errorText: "Cancelled",
             }
           : {
               ...part,
               state: "output-available" as const,
-              input: part.input,
+              input: settledToolInput(part),
               output: "",
             }
         : part,
     ),
   }));
+}
+
+/** The input a tool part closed before its call completed keeps: only the
+ *  finished arguments of one whose JSON was still streaming, so a closed row
+ *  never reads as having run with a half-written argument. */
+function settledToolInput(part: { state: string; input?: unknown }) {
+  return part.state === "input-streaming"
+    ? completeStreamingInput(part.input)
+    : part.input;
 }
 
 const IN_PROGRESS_PART_STATES = new Set([
@@ -250,7 +260,7 @@ export function resolveInterruptedMessage(messages: UIMessage[]): UIMessage[] {
       return {
         ...part,
         state: "output-error" as const,
-        input: part.input,
+        input: settledToolInput(part),
         errorText: "Interrupted",
       };
     }

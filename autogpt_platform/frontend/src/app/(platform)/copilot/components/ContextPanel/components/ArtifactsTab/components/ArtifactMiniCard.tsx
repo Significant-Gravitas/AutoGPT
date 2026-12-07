@@ -1,5 +1,6 @@
 "use client";
 
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Download04Icon } from "@hugeicons/core-free-icons";
 import { classifyArtifact } from "../../../../ArtifactPanel/helpers";
@@ -27,16 +28,14 @@ export function ArtifactMiniCard({ file, onOpen, onDownload }: Props) {
       >
         <Icon icon={fileIcon} size={18} tone="muted" className="shrink-0" />
         <span className="flex min-w-0 flex-col">
-          <Text
+          <OverflowText
+            value={item.name}
             variant="body"
             weight="medium"
             leading="5"
-            as="span"
             tone="emphasis"
-            className="truncate"
-          >
-            {item.name}
-          </Text>
+            overflow="middle"
+          />
           <Text
             variant="small"
             leading="4"
