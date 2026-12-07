@@ -5,6 +5,7 @@ import {
 } from "./admin-role";
 import { expect, test } from "./fixtures";
 import { authHeaders } from "./journey-user";
+import { requestPrefetch } from "./rsc-prefetch";
 
 // The admin sidebar's links (AdminSidebar/helpers.ts). Every admin page load
 // prefetches each of them, and the middleware checks the admin's role for each.
@@ -55,7 +56,7 @@ test.describe("admin navigation journey", () => {
       for (let load = 0; load < PAGE_LOADS; load++) {
         const responses = await Promise.all(
           ADMIN_LINKS.map((link) =>
-            page.request.get(link, { headers, maxRedirects: 0 }),
+            requestPrefetch(page.request, new URL(link, page.url()), headers),
           ),
         );
         responses.forEach((response, index) => {
