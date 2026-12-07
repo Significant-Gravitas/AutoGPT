@@ -43,18 +43,21 @@ describe("assertNotDisposableEmail", () => {
     },
   );
 
-  test("refuses an unlisted domain whose mail goes to a temporary-inbox host", async () => {
-    const resolveMX = mx([{ exchange: "in.mail.tm." }]);
+  test.each(["in.mail.tm.", "mx.smtp.is."])(
+    "refuses an unlisted domain whose mail goes to the temporary-inbox host %s",
+    async (exchange) => {
+      const resolveMX = mx([{ exchange }]);
 
-    await expect(
-      codeOf(
-        assertNotDisposableEmail("a@rotating-inbox.example", {
-          dns: dnsWith(resolveMX),
-        }),
-      ),
-    ).resolves.toBe(DISPOSABLE_EMAIL_CODE);
-    expect(resolveMX).toHaveBeenCalledWith("rotating-inbox.example");
-  });
+      await expect(
+        codeOf(
+          assertNotDisposableEmail("a@rotating-inbox.example", {
+            dns: dnsWith(resolveMX),
+          }),
+        ),
+      ).resolves.toBe(DISPOSABLE_EMAIL_CODE);
+      expect(resolveMX).toHaveBeenCalledWith("rotating-inbox.example");
+    },
+  );
 
   test.each([
     "a@duck.com",
