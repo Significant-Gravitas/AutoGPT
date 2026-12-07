@@ -9,7 +9,8 @@ import { TaskAskPointer } from "../TaskAskPointer/TaskAskPointer";
 
 /** After the transcript: the card a `#task-<id>` link is waiting for, the
  *  tasks with no row to follow, a failed load, and a pointer up to each
- *  card that asks for an answer above the end of the chat. */
+ *  card that asks for an answer above the end of the chat, or that still
+ *  matters on a page of older messages not loaded yet. */
 export function ChatTasksTrailer() {
   const tasks = useChatTasks();
   return tasks ? <Trailer tasks={tasks} /> : null;
@@ -39,6 +40,8 @@ function Trailer({ tasks }: Props) {
         <TaskAskPointer
           key={view.id}
           view={view}
+          chatRunning={tasks.chatRunning}
+          emailReachable={tasks.emailReachable}
           onJump={() => tasks.jump(view, false)}
         />
       ))}

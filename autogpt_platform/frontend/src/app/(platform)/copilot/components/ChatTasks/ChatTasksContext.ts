@@ -20,7 +20,8 @@ export interface ChatTasksValue {
   quotes: Map<string, TaskQuoteInfo>;
   /** Approval cards a task card shows in its ask, as `review:call` keys. */
   onCards: ReadonlySet<string>;
-  /** Tasks whose card asks for an answer above the end of the chat. */
+  /** Tasks the end of the chat points up to: a card above it that asks
+   *  for an answer, or one on a page not loaded yet that still matters. */
   asksAbove: TaskView[];
   tasks: TaskView[];
   /** The server says Otto's task email can reach the person now. False

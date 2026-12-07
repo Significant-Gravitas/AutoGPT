@@ -1,0 +1,22 @@
+import type { ExpertTaskFile } from "@/app/api/__generated__/models/expertTaskFile";
+import type { PointerKind } from "../../asks";
+
+const LEADS: Record<PointerKind, (name: string) => string> = {
+  approval: (name) => `${name} needs your OK on `,
+  offer: (name) => `${name} finished `,
+  working: (name) => `${name} is working on `,
+  stuck: (name) => `${name} is stuck on `,
+};
+
+/** The words before the quoted title: "Max is stuck on ". */
+export function pointerLead(kind: PointerKind, name: string) {
+  return LEADS[kind](name);
+}
+
+/** What a finished task left: " report.md is ready." for one file,
+ *  " 3 files are ready." for more, nothing for none. */
+export function filesReady(files: ExpertTaskFile[]) {
+  if (files.length === 0) return "";
+  if (files.length === 1) return ` ${files[0].name} is ready.`;
+  return ` ${files.length} files are ready.`;
+}

@@ -160,6 +160,13 @@ export function needLine(words: string) {
   return `I need ${said}${/[.!?]$/.test(said) ? "" : "."}`;
 }
 
+/** The full stop after a quoted title or ask, left out when the words end
+ *  a sentence already: a question, an exclamation, or a title trimmed with
+ *  "…". */
+export function closeSentence(text: string) {
+  return /[.?!…]$/.test(text.trimEnd()) ? "" : ".";
+}
+
 /** "8 sent, 2 not sent": what came of the customer's answers, if any. */
 export function decisionOf(
   result: ApiResult | null | undefined,

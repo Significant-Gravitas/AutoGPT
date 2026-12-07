@@ -1,7 +1,8 @@
+import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import { useRef, type MutableRefObject } from "react";
 import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages";
 import type { JumpToMessage } from "../ChatMessagesContainer/components/VirtualTranscript/useVirtualTranscript";
-import { approvalsOnCards, asksAboveEnd } from "./asks";
+import { approvalsOnCards, asksAboveEnd, hiddenAsks } from "./asks";
 import { placeTasks } from "./placement";
 import { quoteUpdates } from "./quotes";
 import type { ChatRow } from "./rowFacts";
@@ -67,7 +68,10 @@ export function useChatTasksState(args: ChatTasksArgs) {
     placement,
     quotes,
     onCards: approvalsOnCards(tasks, placement, chatRunning),
-    asksAbove: asksAboveEnd(tasks, chatRunning, { rows, placement, quotes }),
+    asksAbove: uniqueById([
+      ...asksAboveEnd(tasks, chatRunning, { rows, placement, quotes }),
+      ...hiddenAsks(tasks, placement, chatRunning),
+    ]),
     tasks,
     emailReachable: query.emailReachable,
     isLoaded: query.isLoaded,
@@ -78,4 +82,13 @@ export function useChatTasksState(args: ChatTasksArgs) {
     releaseScroll,
     jump,
   };
+}
+
+function uniqueById(views: TaskView[]) {
+  const seen = new Set<string>();
+  return views.filter((view) => {
+    if (seen.has(view.id)) return false;
+    seen.add(view.id);
+    return true;
+  });
 }

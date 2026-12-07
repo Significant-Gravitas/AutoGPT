@@ -1,6 +1,6 @@
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import { approvalKey } from "./ChatTasksContext";
-import { cardStatus } from "./helpers";
+import { cardStatus, hasWaitingApproval } from "./helpers";
 import type { TaskPlacement } from "./placement";
 import type { TaskQuoteInfo } from "./quotes";
 import { isAnswerRow, type ChatRow } from "./rowFacts";
@@ -57,6 +57,34 @@ export function asksAboveEnd(
   return [...asking(tasks, where.placement, chatRunning), ...offering].filter(
     (view) => !isAtEnd(view, where),
   );
+}
+
+/** Tasks whose card is not on screen, because the message that started
+ *  them is on a page not loaded yet, and that still matter: a next step
+ *  offered, Stuck, or worked on now. One waiting for an approval is left
+ *  out, as the chat's queue shows its approval. */
+export function hiddenAsks(
+  tasks: TaskView[],
+  placement: TaskPlacement,
+  chatRunning: boolean,
+) {
+  return tasks.filter((view) => {
+    if (placement.shown.has(view.id) || hasWaitingApproval(view)) return false;
+    if (offersNextStep(view)) return true;
+    const status = cardStatus(view, chatRunning);
+    return status === "stuck" || (chatRunning && status === "working");
+  });
+}
+
+export type PointerKind = "approval" | "offer" | "working" | "stuck";
+
+/** What the end-of-chat pointer says about a task. */
+export function pointerKind(view: TaskView, chatRunning: boolean): PointerKind {
+  if (offersNextStep(view)) return "offer";
+  const status = cardStatus(view, chatRunning);
+  if (status === "stuck") return "stuck";
+  if (status === "working") return "working";
+  return "approval";
 }
 
 /** A finished task whose next step is offered and not answered yet. */

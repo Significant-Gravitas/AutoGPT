@@ -5,41 +5,65 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { ArrowUp02Icon } from "@hugeicons/core-free-icons";
-import { offersNextStep } from "../../asks";
+import { LeaveLine } from "../../../ExpertTaskCard/components/LeaveLine/LeaveLine";
+import { pointerKind } from "../../asks";
+import { closeSentence } from "../../helpers";
+import { filesReady, pointerLead } from "./helpers";
 
 interface Props {
   view: TaskView;
+  /** The chat runs a turn now: an open task is being worked on. */
+  chatRunning: boolean;
+  /** Otto's task email can reach the person, for the leave line. */
+  emailReachable: boolean;
   onJump: () => void;
 }
 
-/** At the end of the chat, for a task card higher up that waits for an
- *  answer: what it waits on, and the way up to it. */
-export function TaskAskPointer({ view, onJump }: Props) {
+/** At the end of the chat, for a task whose card is higher up or on a page
+ *  not loaded yet: where it stands, what it asks, and the way up to it. */
+export function TaskAskPointer({
+  view,
+  chatRunning,
+  emailReachable,
+  onJump,
+}: Props) {
   const name = view.expert?.name || AUTOPILOT_NAME;
+  const kind = pointerKind(view, chatRunning);
+  const ask = kind === "offer" ? (view.next_step?.ask.trim() ?? "") : "";
   return (
     <div
       data-testid="task-ask-pointer"
-      className="flex flex-col gap-2 rounded-xl border border-border-base bg-surface px-4 py-3 sm:flex-row sm:items-center sm:gap-3"
+      data-kind={kind}
+      className="flex flex-col gap-3 rounded-xl border border-border-base bg-surface px-4 py-3"
     >
-      <Text variant="body" tone="secondary" className="min-w-0 flex-1">
-        {offersNextStep(view)
-          ? `${name} offers a next step for `
-          : `${name} needs your OK on `}
-        <Text as="span" variant="body" weight="medium" tone="primary">
-          {view.title}
-        </Text>
-        .
-      </Text>
-      <div>
-        <Button
-          variant="secondary"
-          size="small"
-          leadingIcon={ArrowUp02Icon}
-          onClick={onJump}
-        >
-          Go to the task
-        </Button>
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <Text variant="body" tone="secondary" className="break-words">
+            {pointerLead(kind, name)}
+            <Text as="span" variant="body" weight="medium" tone="primary">
+              {`“${view.title}”`}
+            </Text>
+            {closeSentence(view.title)}
+            {kind === "offer" ? filesReady(view.result?.files ?? []) : null}
+          </Text>
+          {ask ? (
+            <Text variant="body" tone="secondary" className="break-words">
+              {`${name} asks: ${ask}${closeSentence(ask)}`}
+            </Text>
+          ) : null}
+        </div>
+        <div>
+          <Button
+            variant="secondary"
+            size="small"
+            leadingIcon={ArrowUp02Icon}
+            onClick={onJump}
+          >
+            Go to the task
+          </Button>
+        </div>
       </div>
+      {kind === "working" ? <LeaveLine emailOn={emailReachable} /> : null}
     </div>
   );
 }

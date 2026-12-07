@@ -159,7 +159,7 @@ describe("a card that asks, above the end of the chat", () => {
     renderChat([...ROWS, ...LATER]);
     const pointer = await screen.findByTestId("task-ask-pointer");
     expect(pointer.textContent).toBe(
-      "Max needs your OK on Follow up on 10 open quotes.Go to the task",
+      "Max needs your OK on “Follow up on 10 open quotes”.Go to the task",
     );
     const last = screen.getByText(
       "Here they are. I need your OK to send them.",

@@ -592,7 +592,15 @@ chat never shows tasks.
   have shown), and does not read a card that moved into a task card as
   answered. When the chat has gone on below an asking card, its end says so
   and offers "Go to the task"; it does the same for a finished task's next
-  step until it is answered.
+  step until it is answered, naming the result file and quoting the
+  Expert's question. A task whose card is on a page of older messages not
+  loaded yet gets the same line at the end when it still matters: worked on
+  in the running turn ("Max is working on “…”.", with the leave line),
+  Stuck, or finished with a next step offered. "Go to the task" pages the
+  older messages in until the card is there. One waiting for an approval
+  gets no line, as the chat's queue shows that approval. The line quotes
+  the title and leaves out the full stop after one that ends in "?", "!"
+  or the "…" of a trimmed title.
 - **What the card says.** A task that needs the person for anything but an
   approval says so in its Expert's voice ("I need your answer.", "I need
   you to connect an account."). The pointer card in the chat that handed it
