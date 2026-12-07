@@ -25,8 +25,8 @@ from backend.copilot.capabilities.registry import configured_tool, get_registry
 from backend.copilot.capabilities.resolve import resolve_entry
 from backend.copilot.capabilities.sources import skill_name
 from backend.copilot.capabilities.sources.mcp_catalog import setup_hint
-from backend.copilot.context import get_current_permissions, is_unattended_turn
-from backend.copilot.gate import METERED, answered_from_chat_of_origin, gate_active
+from backend.copilot.context import get_current_permissions
+from backend.copilot.gate import METERED, gate_active
 from backend.copilot.gate.subject import NO_OP, Subject, block_subject, mcp_subject
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import BLOCK_GATE, MCP_GATE
@@ -467,15 +467,6 @@ async def _run_mcp(
             tool_name, catalog_server=catalog_server, server_url=server_url
         )
         and not await gate_active(user_id, session)
-        # Catalog servers pause only where the user can answer the card: not a
-        # scheduled or routine turn, and not a cardless platform.
-        and (
-            not catalog_server
-            or (
-                not is_unattended_turn()
-                and await answered_from_chat_of_origin(user_id, session)
-            )
-        )
     ):
         review = MCPReviewPayload(
             server_url=server_url, tool=tool_name, arguments=dict(arguments or {})
