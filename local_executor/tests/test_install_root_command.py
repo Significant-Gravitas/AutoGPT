@@ -70,8 +70,8 @@ HOSTED = "agpt.co"
 
 # What the setup card says of a deployment over plain HTTP.
 HTTPS_NEEDED = (
-    "This AutoGPT deployment is reached over plain HTTP, which the Local PC executor refuses "
-    "unless AutoGPT runs on that same computer. Serve it over HTTPS to connect a computer."
+    "This AutoGPT is reached over plain HTTP. A computer can only connect over HTTPS, unless "
+    "AutoGPT runs on that same computer."
 )
 
 # curl for an address this test serves from files: each file in
