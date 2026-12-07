@@ -187,7 +187,8 @@ the client.
    `user_lifecycle`, `user_task_daily` or `unit_economics_monthly`.
 
 The onboarding paywall experiment (`subscription-pricing-page-initial-state`)
-is already wired this way.
+was removed in December 2026. Its stored assignments stay in
+`ExperimentAssignment` for past analysis.
 
 ## Deploying this change
 

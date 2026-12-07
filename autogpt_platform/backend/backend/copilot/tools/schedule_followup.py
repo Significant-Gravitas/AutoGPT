@@ -37,7 +37,6 @@ from typing import Any
 from backend.copilot.context import get_current_permissions
 from backend.copilot.credential_selection import CredentialPins
 from backend.copilot.model import ChatSession, get_chat_session
-from backend.copilot.tools.session_context import is_followups_feature_enabled
 from backend.copilot.tracking import track_chat_outcome
 from backend.data.db_accessors import user_db
 from backend.executor.scheduler import CopilotTurnJobInfo
@@ -183,16 +182,6 @@ class ScheduleFollowupTool(BaseTool):
             return ErrorResponse(
                 message="Authentication required.",
                 error="auth_required",
-                session_id=current_session_id,
-            )
-        if not await is_followups_feature_enabled(user_id):
-            return ErrorResponse(
-                message=(
-                    "Scheduled followups are currently disabled for this "
-                    "user. Re-enable the ``copilot-scheduled-followups`` "
-                    "feature flag to use ``schedule_followup``."
-                ),
-                error="feature_disabled",
                 session_id=current_session_id,
             )
 

@@ -141,7 +141,6 @@ interface OnboardingWizardState {
   setOtherPainPoint(otherPainPoint: string): void;
   setSelectedPlan(plan: string | null): void;
   setSelectedBilling(billing: "monthly" | "yearly"): void;
-  applyPricingExperimentBilling(billing: "monthly" | "yearly"): void;
   setSelectedCountryCode(code: string): void;
   nextStep(): void;
   prevStep(): void;
@@ -198,11 +197,6 @@ export const useOnboardingWizardStore = create<OnboardingWizardState>()(
     },
     setSelectedBilling(billing) {
       set({ selectedBilling: billing, hasUserSelectedBilling: true });
-    },
-    applyPricingExperimentBilling(billing) {
-      set((state) =>
-        state.hasUserSelectedBilling ? state : { selectedBilling: billing },
-      );
     },
     setSelectedCountryCode(code) {
       set({ selectedCountryCode: code });

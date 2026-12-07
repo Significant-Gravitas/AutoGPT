@@ -156,8 +156,10 @@ flag lists on every push to `dev` and `master` and every 30 minutes, and
 publishes the `posthog-flag-keys` artifact: SHA-256 digests of the keys and
 nothing else. The pull request check uses the newest one written on `dev` or
 `master`. A maintainer can run the snapshot workflow by hand right after
-creating a flag. With no snapshot, or one more than 24 hours old, the check
-warns and passes. The snapshot workflow also checks its own branch against
+creating a flag. With no snapshot, or one more than 24 hours old, the
+comparison with PostHog warns and passes; a declaration the check can't read,
+or a string literal passed to a flag reader, still fails. The snapshot
+workflow also checks its own branch against
 what it read, so a flag deleted in PostHog turns `dev` red.
 
 **The key.** The snapshot reads PostHog with `POSTHOG_FLAG_CHECK_READ_KEY`, a

@@ -26,7 +26,7 @@ const posthogJS = vi.hoisted(() => ({
 }));
 vi.mock("posthog-js", () => ({ default: posthogJS }));
 
-const PRICING = Experiment.SUBSCRIPTION_PRICING;
+const NO_CHARGE_COPY = Experiment.TRIAL_CHECKOUT_NO_CHARGE_COPY;
 
 beforeEach(() => {
   signIn("user-1");
@@ -46,22 +46,22 @@ afterEach(() => {
 
 describe("useExperiment", () => {
   it("serves the arm the backend assigned and reports the exposure", async () => {
-    serveArms(["yearly-pro"]);
+    serveArms(["no-charge-copy"]);
 
-    const { result } = renderHook(() => useExperiment(PRICING), {
+    const { result } = renderHook(() => useExperiment(NO_CHARGE_COPY), {
       wrapper: withQueryClient(),
     });
 
     expect(result.current.isResolved).toBe(false);
     await waitFor(() =>
       expect(result.current).toEqual({
-        variant: "yearly-pro",
+        variant: "no-charge-copy",
         isResolved: true,
       }),
     );
     expect(posthogJS.capture).toHaveBeenCalledWith("$feature_flag_called", {
-      $feature_flag: PRICING,
-      $feature_flag_response: "yearly-pro",
+      $feature_flag: NO_CHARGE_COPY,
+      $feature_flag_response: "no-charge-copy",
     });
   });
 
@@ -71,12 +71,12 @@ describe("useExperiment", () => {
     configureCookiebot();
     installCookiebot({ statistics: true });
     posthogJS.capturing = false;
-    serveArms(["yearly-pro"]);
+    serveArms(["no-charge-copy"]);
 
-    const { result } = renderHook(() => useExperiment(PRICING), {
+    const { result } = renderHook(() => useExperiment(NO_CHARGE_COPY), {
       wrapper: withQueryClient(),
     });
-    await waitFor(() => expect(result.current.variant).toBe("yearly-pro"));
+    await waitFor(() => expect(result.current.variant).toBe("no-charge-copy"));
     expect(posthogJS.capture).not.toHaveBeenCalled();
 
     posthogJS.capturing = true;
@@ -84,25 +84,28 @@ describe("useExperiment", () => {
     await waitFor(() =>
       expect(posthogJS.capture).toHaveBeenCalledExactlyOnceWith(
         "$feature_flag_called",
-        { $feature_flag: PRICING, $feature_flag_response: "yearly-pro" },
+        {
+          $feature_flag: NO_CHARGE_COPY,
+          $feature_flag_response: "no-charge-copy",
+        },
         { timestamp: expect.any(Date) },
       ),
     );
   });
 
   it("reports the exposure once per tab, however often the page remounts", async () => {
-    serveArms(["yearly-pro", "yearly-pro"]);
+    serveArms(["no-charge-copy", "no-charge-copy"]);
 
-    const first = renderHook(() => useExperiment(PRICING), {
+    const first = renderHook(() => useExperiment(NO_CHARGE_COPY), {
       wrapper: withQueryClient(),
     });
     await waitFor(() => expect(posthogJS.capture).toHaveBeenCalledTimes(1));
     first.unmount();
-    const second = renderHook(() => useExperiment(PRICING), {
+    const second = renderHook(() => useExperiment(NO_CHARGE_COPY), {
       wrapper: withQueryClient(),
     });
     await waitFor(() =>
-      expect(second.result.current.variant).toBe("yearly-pro"),
+      expect(second.result.current.variant).toBe("no-charge-copy"),
     );
 
     expect(posthogJS.capture).toHaveBeenCalledTimes(1);
@@ -111,7 +114,9 @@ describe("useExperiment", () => {
   it("reports each user's exposure, even when they share an arm", async () => {
     serveArms(["control", "control"]);
 
-    renderHook(() => useExperiment(PRICING), { wrapper: withQueryClient() });
+    renderHook(() => useExperiment(NO_CHARGE_COPY), {
+      wrapper: withQueryClient(),
+    });
     await waitFor(() => expect(posthogJS.capture).toHaveBeenCalledTimes(1));
     act(() => signIn("user-2"));
 
@@ -121,7 +126,7 @@ describe("useExperiment", () => {
   it("resolves to no arm, and reports nothing, for a user it did not enrol", async () => {
     serveArms([null]);
 
-    const { result } = renderHook(() => useExperiment(PRICING), {
+    const { result } = renderHook(() => useExperiment(NO_CHARGE_COPY), {
       wrapper: withQueryClient(),
     });
 
@@ -131,10 +136,10 @@ describe("useExperiment", () => {
   });
 
   it("asks nothing for a signed-out visitor", async () => {
-    const requests = serveArms(["yearly-pro"]);
+    const requests = serveArms(["no-charge-copy"]);
     useAuthStore.setState({ user: null, isUserLoading: false });
 
-    const { result } = renderHook(() => useExperiment(PRICING), {
+    const { result } = renderHook(() => useExperiment(NO_CHARGE_COPY), {
       wrapper: withQueryClient(),
     });
 
@@ -144,15 +149,15 @@ describe("useExperiment", () => {
   });
 
   it("reads each signed-in user's own arm", async () => {
-    const requests = serveArms(["control", "yearly-pro"]);
+    const requests = serveArms(["control", "no-charge-copy"]);
 
-    const { result } = renderHook(() => useExperiment(PRICING), {
+    const { result } = renderHook(() => useExperiment(NO_CHARGE_COPY), {
       wrapper: withQueryClient(),
     });
     await waitFor(() => expect(result.current.variant).toBe("control"));
     act(() => signIn("user-2"));
 
-    await waitFor(() => expect(result.current.variant).toBe("yearly-pro"));
+    await waitFor(() => expect(result.current.variant).toBe("no-charge-copy"));
     expect(requests.count).toBe(2);
   });
 });
@@ -165,7 +170,7 @@ function serveArms(arms: Array<string | null>) {
       return variant === null
         ? null
         : {
-            experiment_key: PRICING,
+            experiment_key: NO_CHARGE_COPY,
             variant,
             source: "backend",
             assigned_at: new Date("2026-10-11T00:00:00Z"),

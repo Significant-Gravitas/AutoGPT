@@ -51,7 +51,7 @@ def hosted(mocker: pytest_mock.MockerFixture):
     mocker.patch.object(offers.settings.config, "behave_as", BehaveAs.CLOUD)
     mocker.patch.object(transports.settings.config, "behave_as", BehaveAs.CLOUD)
     mocker.patch.object(
-        provider_tiers, "resolve_use_sdk", new=AsyncMock(return_value=False)
+        provider_tiers, "resolve_use_sdk", new=MagicMock(return_value=False)
     )
     mocker.patch.object(
         provider_tiers,
@@ -223,7 +223,7 @@ async def test_tiers_follow_the_engine_the_user_will_actually_run_on(
 ) -> None:
     """The engine is the server's decision, so it is knowable before a turn."""
     mocker.patch.object(
-        provider_tiers, "resolve_use_sdk", new=AsyncMock(return_value=True)
+        provider_tiers, "resolve_use_sdk", new=MagicMock(return_value=True)
     )
     _mock_transports(mocker, [_transport(default=True)])
 
@@ -604,15 +604,24 @@ class TestAdvancedTierEntitlement:
 
 
 @pytest.mark.asyncio
-async def test_the_engine_entitlement_and_connections_are_read_side_by_side(
+async def test_the_platform_models_entitlement_and_connections_are_read_side_by_side(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
-    """Three independent reads: engine, Advanced entitlement and connections."""
+    """Three independent reads: the platform's models, Advanced entitlement and
+    connections."""
     meeting = Rendezvous(3)
     mocker.patch.object(
-        provider_tiers,
-        "resolve_use_sdk",
-        new=AsyncMock(side_effect=meeting.returning(True)),
+        provider_tiers, "resolve_use_sdk", new=MagicMock(return_value=True)
+    )
+
+    async def route(mode, tier, user_id, *, config):
+        # The tiers are routed one after the other, so only the first can meet.
+        if tier == "standard":
+            await meeting.arrive()
+        return SimpleNamespace(model=f"{mode}-{tier}-model", source="config")
+
+    mocker.patch.object(
+        provider_tiers, "resolve_model_route", new=AsyncMock(side_effect=route)
     )
     mocker.patch.object(
         offers, "has_entitlement", new=AsyncMock(side_effect=meeting.returning(False))

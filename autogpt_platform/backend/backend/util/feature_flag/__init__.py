@@ -47,7 +47,6 @@ class Flag(str, Enum):
 
     AUTOMOD = "AutoMod"
     CHAT_MODE_OPTION = "chat-mode-option"
-    COPILOT_SDK = "copilot-sdk"
     COPILOT_BACKGROUND_SUBTASKS = "copilot-background-subtasks"
     COPILOT_COST_LIMITS = "copilot-cost-limits"
     # AutoPilot auto mode: the permission gate in ``copilot/gate``.
@@ -59,20 +58,6 @@ class Flag(str, Enum):
     # true or "enforce" holds a flagged read for the user; "shadow" judges every
     # read and records the verdict, holding nothing. Off when missing.
     COPILOT_READ_SCREEN = "copilot-read-screen"
-    # The gate answers the review pauses of workflows AutoPilot started, and
-    # its yes satisfies a direct block call's own review. A rollout control
-    # that defaults ON by decision; off restores the two approval layers.
-    COPILOT_UNIFIED_APPROVALS = "copilot-unified-approvals"
-    # Self-distilled skills registry (store_skill / read_skill /
-    # delete_skill / list_skills + the per-turn <available_skills>
-    # context block).  Default-on — flip off in PostHog to disable
-    # the feature without a redeploy.
-    COPILOT_SKILLS = "copilot-skills"
-    # Scheduled copilot turn followups (schedule_followup MCP tool +
-    # the pending_followups awareness inside <session_context>).  The
-    # current_session_id line stays regardless — only the followup
-    # surface is gated.  Default-on.
-    COPILOT_SCHEDULED_FOLLOWUPS = "copilot-scheduled-followups"
     COPILOT_TIER_MULTIPLIERS = "copilot-tier-multipliers"
     COPILOT_TIER_WORKSPACE_STORAGE_LIMITS = "copilot-tier-workspace-storage-limits"
     COPILOT_TIER_STRIPE_PRICES = "copilot-tier-stripe-prices"

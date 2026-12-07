@@ -64,9 +64,12 @@ FLAG_READERS = frozenset(
     }
 )
 EXPERIMENT_READERS = frozenset({"evaluate_experiment_variant"})
+# Only a prefilter: the syntax tree decides what is a call.
 READER_CALL = re.compile(
-    r"\b(" + "|".join(sorted(FLAG_READERS | EXPERIMENT_READERS)) + r")\("
+    r"\b(" + "|".join(sorted(FLAG_READERS | EXPERIMENT_READERS)) + r")\b"
 )
+# YAML block scalar headers, whose value starts on the next line.
+BLOCK_SCALARS = frozenset({"|", ">", "|-", ">-", "|+", ">+"})
 
 
 class SnapshotError(Exception):
@@ -135,6 +138,17 @@ def _enum_members(
         return {}
     members: dict[str, str] = {}
     for node in body:
+        if isinstance(node, ast.Assign) and not (
+            len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+        ):
+            code.errors.append(
+                (
+                    path,
+                    node.lineno,
+                    f"Can't read an assignment in {class_name}; declare one member per line.",
+                )
+            )
+            continue
         target, value = _assignment(node)
         if target is None or target.startswith("_"):
             continue
@@ -197,19 +211,40 @@ def _catalog_access_flags(root: Path, code: Code) -> None:
         return
     for file in sorted(folder.glob("*.yml")):
         path = f"{CATALOG_EXPERTS}/{file.name}"
-        for number, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
+        lines = file.read_text(encoding="utf-8").splitlines()
+        for number, line in enumerate(lines, 1):
             match = ACCESS_FLAG.match(line)
             if not match:
                 continue
-            value = match.group(1).split(" #", 1)[0].strip().strip("\"'")
-            if value in ("", "null", "~"):
+            raw = match.group(1)
+            raw = "" if raw.startswith("#") else raw.split(" #", 1)[0].strip()
+            if raw in BLOCK_SCALARS or (not raw and _value_continues(lines, number)):
+                code.errors.append(
+                    (path, number, "Write access_flag's value on the same line.")
+                )
                 continue
+            # Only a bare null gates nothing; a quoted "null" is a key.
+            if raw in ("", "null", "~"):
+                continue
+            value = raw.strip("\"'")
             if not FLAG_KEY.fullmatch(value):
                 code.errors.append(
                     (path, number, "access_flag is not a valid PostHog flag key.")
                 )
                 continue
             code.flags.append(Declared(value, path, number, "a roster access_flag"))
+
+
+def _value_continues(lines: list[str], number: int) -> bool:
+    """Whether the key on line *number* (1-based) takes its value from the
+    lines below it: the next line with content is indented deeper."""
+    indent = len(lines[number - 1]) - len(lines[number - 1].lstrip())
+    for following in lines[number:]:
+        content = following.strip()
+        if not content or content.startswith("#"):
+            continue
+        return len(following) - len(following.lstrip()) > indent
+    return False
 
 
 def _raw_key_reads(root: Path, code: Code) -> None:

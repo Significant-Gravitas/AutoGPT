@@ -88,8 +88,7 @@ async def get_connection_offers(user_id: str) -> list[AIConnectionOffer]:
     """Describe every connection, naming the models where they are knowable.
 
     The engine is resolved once for the user rather than per offer: it is a
-    property of the deployment and the user, not of which connection they
-    pick.
+    property of the deployment, not of which connection the user picks.
     """
     config = ChatConfig()
     (mode, models), advanced_allowed, transports = await asyncio.gather(
@@ -110,7 +109,7 @@ async def _platform_models(
     user_id: str, config: ChatConfig
 ) -> tuple[ModelMode, dict[CopilotLLMModel, str | None]]:
     """The engine, and what each platform tier resolves to on it."""
-    mode = await resolve_engine_mode(user_id, config)
+    mode = resolve_engine_mode(config)
     return mode, await platform_tier_models(mode, user_id, config)
 
 

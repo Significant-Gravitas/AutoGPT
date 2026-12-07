@@ -119,9 +119,9 @@ class TestTheRealRepository(unittest.TestCase):
 
         self.assertEqual(code.errors, [])
         # One key from each source: Flag, FrontendFlag's own, and Experiment.
-        self.assertIn("copilot-skills", keys)
+        self.assertIn("copilot-auto-mode", keys)
         self.assertIn("marketplace-search-terms", keys)
-        self.assertIn("subscription-pricing-page-initial-state", keys)
+        self.assertIn("trial-checkout-no-charge-copy", keys)
         # FrontendFlag's `Flag.X.value` members resolve to the backend's key, once.
         self.assertIn("chat-mode-option", keys)
         self.assertEqual(len(keys), len(code.flags))
@@ -177,6 +177,20 @@ class TestWhatTheCodeDeclares(TempTree):
 
         self.assertIn(
             (FLAG_FILE, 5, "Can't read the key of Flag.B; write it as a string."),
+            code.errors,
+        )
+
+    def test_a_chained_assignment_is_an_error_not_a_skip(self):
+        small_tree(self.root, flag_body='A = "a-flag"\n    B = B_ALIAS = "b-flag"\n')
+
+        code = ffc.declared_flags(self.root)
+
+        self.assertIn(
+            (
+                FLAG_FILE,
+                5,
+                "Can't read an assignment in Flag; declare one member per line.",
+            ),
             code.errors,
         )
 
@@ -243,6 +257,36 @@ class TestWhatTheCodeDeclares(TempTree):
             code.errors,
         )
 
+    def test_only_a_bare_null_access_flag_gates_nothing(self):
+        small_tree(self.root)
+        experts = "autogpt_platform/catalog/experts"
+        write(self.root, f"{experts}/a.yml", 'access_flag: "null"\n')
+        write(self.root, f"{experts}/b.yml", "access_flag: ~\n")
+        write(self.root, f"{experts}/c.yml", "access_flag:   # none yet\n")
+
+        code = ffc.declared_flags(self.root)
+
+        self.assertEqual(code.errors, [])
+        self.assertEqual(
+            [(f.key, f.path) for f in code.flags if f.name == "a roster access_flag"],
+            [("null", f"{experts}/a.yml")],
+        )
+
+    def test_an_access_flag_value_on_another_line_is_an_error(self):
+        small_tree(self.root)
+        experts = "autogpt_platform/catalog/experts"
+        write(self.root, f"{experts}/a.yml", "access_flag:\n  staff-expert\n")
+        write(self.root, f"{experts}/b.yml", "access_flag: >-\n  staff-expert\n")
+        write(self.root, f"{experts}/c.yml", "access_flag:\nname: C\n")
+
+        code = ffc.declared_flags(self.root)
+
+        message = "Write access_flag's value on the same line."
+        self.assertEqual(
+            code.errors,
+            [(f"{experts}/a.yml", 1, message), (f"{experts}/b.yml", 1, message)],
+        )
+
     def test_a_literal_key_read_outside_tests_is_an_error(self):
         small_tree(self.root)
         backend = "autogpt_platform/backend/backend"
@@ -260,6 +304,11 @@ class TestWhatTheCodeDeclares(TempTree):
             self.root,
             f"{backend}/data/arm.py",
             'async def h(u):\n    return await evaluate_experiment_variant("raw-arm", u)\n',
+        )
+        write(
+            self.root,
+            f"{backend}/api/spaced.py",
+            'async def f(u):\n    return await is_flag_key_enabled ("spaced", u)\n',
         )
         write(
             self.root,
@@ -287,6 +336,7 @@ class TestWhatTheCodeDeclares(TempTree):
                 (f"{backend}/api/route.py", 2),
                 (f"{backend}/api/gate.py", 1),
                 (f"{backend}/data/arm.py", 2),
+                (f"{backend}/api/spaced.py", 2),
             },
         )
         self.assertIn("Declare the key in Flag", messages)
