@@ -83,10 +83,6 @@ describe("splitForMiddle", () => {
       if (original) Object.defineProperty(Intl, "Segmenter", original);
     }
   });
-    } finally {
-      Intl.Segmenter = segmenter;
-    }
-  });
 
   it("gives nothing to split for a stem of three characters or fewer", () => {
     expect(splitForMiddle("abc.sqlite")).toBeNull();
