@@ -13,6 +13,7 @@ from backend.copilot.tasks import starter
 from backend.copilot.tasks.gating import tasks_enabled, tasks_group
 from backend.data import expert_task_reads, expert_tasks
 from backend.data.expert_task_models import ExpertTask
+from backend.data.task_email_reach import task_email_reachable
 
 from . import actions
 from .answer import answer_question
@@ -71,7 +72,11 @@ async def list_chat_tasks(
     tasks = await expert_tasks.list_chat_tasks(session_id, user_id)
     pointers = await expert_tasks.list_pointer_tasks(session_id, user_id)
     views = await load_views(user_id, [*tasks, *pointers])
-    return ChatTasksResponse(tasks=views[: len(tasks)], pointers=views[len(tasks) :])
+    return ChatTasksResponse(
+        tasks=views[: len(tasks)],
+        pointers=views[len(tasks) :],
+        email_reachable=await task_email_reachable(user_id, datetime.now(UTC)),
+    )
 
 
 @router.post("/track", operation_id="track_chat")

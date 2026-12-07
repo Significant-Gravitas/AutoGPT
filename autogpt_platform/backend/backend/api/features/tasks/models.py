@@ -130,6 +130,12 @@ class ChatTasksResponse(BaseModel):
     pointers: list[TaskView] = Field(
         description="Tasks this chat handed to another chat."
     )
+    email_reachable: bool = Field(
+        description=(
+            "Whether Otto's task email can reach this person now: every check "
+            "known in advance passes. The daily cap can still hold one back."
+        ),
+    )
 
 
 class ApprovalPart(BaseModel):

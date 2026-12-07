@@ -24456,10 +24456,15 @@
             "type": "array",
             "title": "Pointers",
             "description": "Tasks this chat handed to another chat."
+          },
+          "email_reachable": {
+            "type": "boolean",
+            "title": "Email Reachable",
+            "description": "Whether Otto's task email can reach this person now: every check known in advance passes. The daily cap can still hold one back."
           }
         },
         "type": "object",
-        "required": ["tasks", "pointers"],
+        "required": ["tasks", "pointers", "email_reachable"],
         "title": "ChatTasksResponse"
       },
       "ChatTransportResponse": {

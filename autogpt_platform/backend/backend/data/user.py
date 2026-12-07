@@ -773,7 +773,7 @@ async def get_user_notification_preference(user_id: str) -> NotificationPreferen
     account messages are service mail and are not gated by any of it."""
     try:
         user = await PrismaUser.prisma().find_unique_or_raise(where={"id": user_id})
-        return _preference_from_user(user)
+        return preference_from_user(user)
     except RecordNotFoundError as e:
         raise NotFoundError(f"User not found with ID: {user_id}") from e
     except Exception as e:
@@ -810,7 +810,7 @@ async def update_user_notification_preference(
         # Invalidate cache for this user since notification preferences are
         # part of user data
         get_user_by_id.cache_delete(user_id)
-        return _preference_from_user(user)
+        return preference_from_user(user)
     except NotFoundError:
         raise
     except Exception as e:
@@ -819,7 +819,7 @@ async def update_user_notification_preference(
         ) from e
 
 
-def _preference_from_user(user: PrismaUser) -> NotificationPreference:
+def preference_from_user(user: PrismaUser) -> NotificationPreference:
     return NotificationPreference(
         user_id=user.id,
         email=user.email,
@@ -897,11 +897,17 @@ async def get_user_email_verification(user_id: str) -> bool:
         raise DatabaseError(
             f"Failed to get email verification status for user {user_id}: {e}"
         ) from e
-    # Read on every call, never cached: a lookup already in flight when a
-    # bounce lands would otherwise cache the old answer past the bounce.
+    return await email_verification_of(user)
+
+
+async def email_verification_of(user: PrismaUser) -> bool:
+    """``get_user_email_verification`` for a row the caller already read.
+    Pass a row read for this call, never a cached one: a lookup already in
+    flight when a bounce lands would otherwise keep the old answer past the
+    bounce."""
     if not user.emailVerified:
         return False
-    return await _user_proved_email(user_id)
+    return await _user_proved_email(user.id)
 
 
 def forget_user_email_verification(user_id: str) -> None:

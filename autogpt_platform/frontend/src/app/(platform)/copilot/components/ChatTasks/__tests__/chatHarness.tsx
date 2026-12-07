@@ -41,7 +41,7 @@ export function serveChat({ tasks, reviews = [] }: ServeArgs = {}) {
     getListChatTasksMockHandler(({ request }) => {
       tasksRequests.push(new URL(request.url).pathname);
       const body = typeof tasks === "function" ? tasks() : tasks;
-      return body ?? { tasks: [], pointers: [] };
+      return body ?? { tasks: [], pointers: [], email_reachable: true };
     }),
     getGetV2GetPendingReviewsForChatSessionMockHandler(reviews),
     getGetV2GetAnsweredReviewsWaitingToRunForChatSessionMockHandler([]),

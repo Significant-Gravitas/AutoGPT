@@ -13,9 +13,10 @@ import { ROSTER } from "./chatStoryFixtures";
 // The mocked API behind the task stories.
 
 /** Tasks on, the chat's tasks and approvals, and the team. `reviews` may be
- *  handlers of their own, for slow or failing approvals. */
+ *  handlers of their own, for slow or failing approvals. The task email
+ *  reaches the person. */
 export function storyHandlers(
-  tasks: ChatTasksResponse,
+  tasks: Pick<ChatTasksResponse, "tasks" | "pointers">,
   reviews: PendingHumanReviewModel[] | HttpHandler = [],
 ) {
   return [
@@ -23,7 +24,7 @@ export function storyHandlers(
       flags: { "expert-tasks": true },
       configured: true,
     }),
-    getListChatTasksMockHandler(tasks),
+    getListChatTasksMockHandler({ ...tasks, email_reachable: true }),
     getListExpertIdentitiesMockHandler(ROSTER),
     Array.isArray(reviews)
       ? getGetV2GetPendingReviewsForChatSessionMockHandler(reviews)

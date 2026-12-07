@@ -279,9 +279,14 @@ def _postmark_api_url() -> str:
     return api_url
 
 
+def is_preview_address(user_email: str) -> bool:
+    """Preview accounts have fake addresses that would damage sender
+    reputation, so no email is ever sent to one."""
+    return user_email.strip().lower().endswith("@previews.agpt.co")
+
+
 def _suppress_preview_email(user_email: str) -> bool:
-    """Preview accounts have fake addresses that would damage sender reputation."""
-    if not user_email.strip().lower().endswith("@previews.agpt.co"):
+    if not is_preview_address(user_email):
         return False
     logger.info("Skipping transactional email to the preview recipient domain")
     return True

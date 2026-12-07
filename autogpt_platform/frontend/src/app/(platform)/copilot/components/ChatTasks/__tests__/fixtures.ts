@@ -60,7 +60,7 @@ export function chatTasks(
   tasks: TaskView[] = [],
   pointers: TaskView[] = [],
 ): ChatTasksResponse {
-  return { tasks, pointers };
+  return { tasks, pointers, email_reachable: true };
 }
 
 export function userRow(seq: number, text: string, metadata?: unknown) {
