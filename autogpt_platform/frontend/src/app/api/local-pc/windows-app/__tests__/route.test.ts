@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   WINDOWS_APP_CACHE_CONTROL,
+  WINDOWS_APP_KEPT_FOR_MS,
   WINDOWS_APP_LOOK_TIMEOUT_MS,
 } from "../helpers";
-import { GET } from "../route";
 
 const RELEASES = "https://github.com/Significant-Gravitas/AutoGPT/releases";
 const FILE = "AutoGPTLocalPC-win-x64-Setup.exe";
@@ -23,6 +23,17 @@ function answer(status: number, location?: string) {
 
 type Answers = Record<string, Response | Error | typeof STALL>;
 
+const IN_STORAGE =
+  "https://release-assets.githubusercontent.com/github-production-release-asset/1";
+const HAS_THE_APP: Answers = {
+  [NEWEST]: answer(302, OF_THE_RELEASE),
+  [OF_THE_RELEASE]: answer(302, IN_STORAGE),
+};
+const HAS_NO_APP_YET: Answers = {
+  [NEWEST]: answer(302, OF_THE_RELEASE),
+  [OF_THE_RELEASE]: answer(404),
+};
+
 function serve(addresses: Answers) {
   return vi.spyOn(global, "fetch").mockImplementation(async (input, init) => {
     const reply = addresses[String(input)];
@@ -39,27 +50,43 @@ function serve(addresses: Answers) {
   });
 }
 
+// The route keeps GitHub's answer for a minute, so each test asks a route
+// that has kept nothing yet.
+let GET: typeof import("../route").GET;
+
+beforeEach(async () => {
+  vi.resetModules();
+  ({ GET } = await import("../route"));
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
 describe("GET /api/local-pc/windows-app", () => {
-  it("gives the release's own address when the newest release has the app", async () => {
-    serve({
-      [NEWEST]: answer(302, OF_THE_RELEASE),
-      [OF_THE_RELEASE]: answer(
-        302,
-        "https://release-assets.githubusercontent.com/github-production-release-asset/1",
-      ),
-    });
+  it.each([
+    ["redirects the file to its storage", answer(302, IN_STORAGE)],
+    ["answers the file itself", answer(200)],
+  ])(
+    "gives the release's own address when GitHub %s",
+    async (_case, theFile) => {
+      serve({
+        [NEWEST]: answer(302, OF_THE_RELEASE),
+        [OF_THE_RELEASE]: theFile,
+      });
 
-    const response = await GET();
+      const response = await GET();
 
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      state: "available",
-      url: OF_THE_RELEASE,
-    });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        state: "available",
+        url: OF_THE_RELEASE,
+      });
+    },
+  );
+
+  it("is answered when a card asks, never when the frontend is built", async () => {
+    expect((await import("../route")).dynamic).toBe("force-dynamic");
   });
 
   it("says not yet when the newest release has no Windows app", async () => {
@@ -100,6 +127,15 @@ describe("GET /api/local-pc/windows-app", () => {
     expect(response.headers.get("Cache-Control")).toBe(
       WINDOWS_APP_CACHE_CONTROL,
     );
+  });
+
+  it("lets nobody keep an answer that says GitHub could not be asked", async () => {
+    serve({ [NEWEST]: answer(503) });
+
+    const response = await GET();
+
+    expect(await response.json()).toEqual({ state: "unknown" });
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
   });
 
   it.each([
@@ -214,6 +250,121 @@ describe("GET /api/local-pc/windows-app", () => {
       await vi.advanceTimersByTimeAsync(WINDOWS_APP_LOOK_TIMEOUT_MS);
 
       expect(await (await pending).json()).toEqual({ state: "unknown" });
+    });
+  });
+
+  describe("the answer the deployment keeps", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each<[string, Answers, object]>([
+      ["has the app", HAS_THE_APP, { state: "available", url: OF_THE_RELEASE }],
+      ["has no app yet", HAS_NO_APP_YET, { state: "not-yet" }],
+    ])(
+      "asks GitHub once in a minute while the newest release %s, and again after it",
+      async (_case, addresses, said) => {
+        const fetchSpy = serve(addresses);
+
+        expect(await (await GET()).json()).toEqual(said);
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+        vi.advanceTimersByTime(WINDOWS_APP_KEPT_FOR_MS - 1);
+        expect(await (await GET()).json()).toEqual(said);
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+        vi.advanceTimersByTime(1);
+        expect(await (await GET()).json()).toEqual(said);
+        expect(fetchSpy.mock.calls.map(([address]) => address)).toEqual([
+          NEWEST,
+          OF_THE_RELEASE,
+          NEWEST,
+          OF_THE_RELEASE,
+        ]);
+      },
+    );
+
+    it("keeps an answer for a minute", () => {
+      expect(WINDOWS_APP_KEPT_FOR_MS).toBe(60_000);
+    });
+
+    it("asks GitHub once for everyone who asks while it is being asked", async () => {
+      let answerTheFirstLook = (_: Response) => {};
+      const fetchSpy = vi
+        .spyOn(global, "fetch")
+        .mockImplementation(async (input) => {
+          if (String(input) === OF_THE_RELEASE) return answer(302, IN_STORAGE);
+          return new Promise<Response>((resolve) => {
+            answerTheFirstLook = resolve;
+          });
+        });
+
+      const asked = [GET(), GET(), GET()];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      answerTheFirstLook(answer(302, OF_THE_RELEASE));
+
+      for (const response of await Promise.all(asked)) {
+        expect(await response.json()).toEqual({
+          state: "available",
+          url: OF_THE_RELEASE,
+        });
+      }
+      expect(fetchSpy.mock.calls.map(([address]) => address)).toEqual([
+        NEWEST,
+        OF_THE_RELEASE,
+      ]);
+    });
+
+    it.each<[string, Answers]>([
+      ["GitHub is failing", { [NEWEST]: answer(503) }],
+      [
+        "the second look is refused",
+        {
+          [NEWEST]: answer(302, OF_THE_RELEASE),
+          [OF_THE_RELEASE]: answer(429),
+        },
+      ],
+      ["GitHub can't be reached", { [NEWEST]: new Error("network") }],
+    ])(
+      "keeps no answer when %s, and asks again the next time",
+      async (_case, failing) => {
+        serve(failing);
+        expect(await (await GET()).json()).toEqual({ state: "unknown" });
+        vi.restoreAllMocks();
+        const fetchSpy = serve(HAS_THE_APP);
+
+        expect(await (await GET()).json()).toEqual({
+          state: "available",
+          url: OF_THE_RELEASE,
+        });
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it("asks again for the next card after a look that everyone waiting was told had failed", async () => {
+      let failTheFirstLook = (_: Error) => {};
+      vi.spyOn(global, "fetch").mockImplementation(
+        () =>
+          new Promise<Response>((_, reject) => {
+            failTheFirstLook = reject;
+          }),
+      );
+      const asked = [GET(), GET()];
+      await vi.advanceTimersByTimeAsync(0);
+      failTheFirstLook(new Error("network"));
+      for (const response of await Promise.all(asked)) {
+        expect(await response.json()).toEqual({ state: "unknown" });
+      }
+      vi.restoreAllMocks();
+      const fetchSpy = serve(HAS_NO_APP_YET);
+
+      expect(await (await GET()).json()).toEqual({ state: "not-yet" });
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
     });
   });
 });

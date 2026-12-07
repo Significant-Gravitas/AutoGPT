@@ -12,8 +12,15 @@ export const WINDOWS_APP_NEWEST = `${LOCAL_PC_RELEASES}/latest/download/${WINDOW
 export const WINDOWS_APP_STATUS_PATH = "/api/local-pc/windows-app";
 
 // A release's downloads arrive a few minutes after it is published, so an
-// answer is not kept for long.
+// answer is not kept for long: a minute by the deployment itself, and no
+// longer than that by a browser or by a cache in front of it.
+export const WINDOWS_APP_KEPT_FOR_MS = 60 * 1000;
+
 export const WINDOWS_APP_CACHE_CONTROL = "public, max-age=60, s-maxage=60";
+
+// "unknown" is a look that failed. Nothing keeps it, so the next card to ask
+// gets a look of its own.
+export const WINDOWS_APP_NOT_KEPT = "no-store";
 
 export const WINDOWS_APP_LOOK_TIMEOUT_MS = 4000;
 
