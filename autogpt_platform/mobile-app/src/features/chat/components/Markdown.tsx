@@ -1,4 +1,4 @@
-import { Fragment, memo } from "react";
+import { cloneElement, Fragment, isValidElement, memo } from "react";
 import { Platform, View } from "react-native";
 import { useMarkdown, type MarkedStyles } from "react-native-marked";
 
@@ -41,9 +41,18 @@ const MarkdownBlock = memo(function MarkdownBlock({ text }: Props) {
 
   return (
     <View>
-      {nodes.map((node, index) => (
-        <Fragment key={index}>{node}</Fragment>
-      ))}
+      {/*
+        The shared renderer keys every node afresh on each parse, which would
+        remount a streaming block's nodes on every update. Keyed by position,
+        a table keeps its measured columns and its open full-screen sheet.
+      */}
+      {nodes.map((node, index) =>
+        isValidElement(node) ? (
+          cloneElement(node, { key: index })
+        ) : (
+          <Fragment key={index}>{node}</Fragment>
+        ),
+      )}
     </View>
   );
 });
