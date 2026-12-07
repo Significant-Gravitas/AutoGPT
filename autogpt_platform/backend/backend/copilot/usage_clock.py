@@ -108,7 +108,7 @@ def forget_recent_states() -> None:
 
 
 _recent_states: OrderedDict[str, tuple[float, UsageActivationState]] = OrderedDict()
-_no_subscription_cache: TTLCache[tuple[str, int | None, int | None], bool] = TTLCache(
+_no_subscription_cache = TTLCache[tuple[str, int | None, int | None], bool](
     maxsize=RECENT_STATE_MAX_USERS, ttl=NO_SUBSCRIPTION_RETRY_SECONDS
 )
 
