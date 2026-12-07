@@ -293,7 +293,7 @@ class WorkflowSkipPolicyTests(unittest.TestCase):
         aggregate = jobs["validate-skip-policy"]
         self.assertCountEqual(aggregate["needs"], ["static", "test"])
         self.assertEqual(aggregate["if"], "${{ always() && !cancelled() }}")
-        self.assertEqual(aggregate["runs-on"], "ubuntu-latest")
+        self.assertEqual(aggregate["runs-on"], "ubuntu-24.04-arm")
         download = next(
             step
             for step in aggregate["steps"]

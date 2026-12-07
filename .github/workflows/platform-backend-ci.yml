@@ -574,6 +574,20 @@ jobs:
             echo "REDIS_PORT=17000"
           } >> "$GITHUB_ENV"
 
+      - name: Install sandbox isolation tools
+        id: sandbox-tools
+        if: matrix.test-shard == 'copilot'
+        background: true
+        working-directory: /tmp
+        run: |
+          if ! command -v bwrap >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends bubblewrap
+          fi
+          for tool in bwrap choom prlimit; do
+            command -v "$tool"
+          done
+
       - name: Start isolated stateful services
         id: stateful-services
         working-directory: autogpt_platform
@@ -846,6 +860,10 @@ jobs:
 
       - name: Generate Prisma Client
         uses: $/.github/actions/generate-prisma-client
+
+      - name: Wait for sandbox isolation tools
+        if: matrix.test-shard == 'copilot'
+        wait: sandbox-tools
 
       - name: Wait for isolated stateful services
         wait: stateful-services
