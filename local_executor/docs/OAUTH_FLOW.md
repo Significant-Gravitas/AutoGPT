@@ -223,12 +223,37 @@ User                    Shim                         AutoGPT Platform
 The address the shim opens also carries `computer_name`: the label HELLO
 sends as `display_name`, which is the hostname unless the person set
 another, so the approval page and the folder dialog call the computer the
-same. `auth`, `connect` and the apps all sign in this way. A label that is
-blank, or has a character in it that shows as nothing or changes the order
-of what is shown, is left out, and so the page names no computer.
+same. `auth`, `connect` and the apps all sign in this way.
 
-The platform treats the name as the asker's own word, since anyone can
-write such an address:
+**Which names are shown.** One rule decides, and the shim and the page both
+apply it. A name is shown if it is:
+
+- 1 to 128 characters, not counting space around it;
+- written only with letters of any script and the marks that belong to
+  them, digits, the plain space, an apostrophe (`'` or `’`), and
+  `- _ . ( ) & + , #`;
+- with nothing in it that shows as nothing or changes the order of what is
+  shown: no control or format character, no zero-width character, no
+  direction mark, no filler or variation selector;
+- with nothing in it that could pass for a closing quotation mark, two
+  apostrophes side by side included.
+
+So a hostname, "Nick's PC", "R&D-laptop #2" and a name in Japanese, Arabic
+or Hindi are shown. A name with a tick, an arrow, an emoji, a slash, a
+quotation mark or markup in it is not shown at all, and is not cleaned up
+into one that is.
+
+The shim leaves a name the page would not show out of the address, so such
+a name reaches no server (`computer_name.py`). The page is the one that
+decides, since anyone can write an address: it applies the rule again to
+what it is given (`plainComputerName` in the frontend's
+`src/lib/computer-name.ts`). The two copies of the rule are held to the
+same answers by one list of sample names that a test on each side reads
+(`autogpt_platform/frontend/src/lib/__tests__/computer-name-samples.json`).
+Python and a browser know different versions of Unicode, so a letter newer
+than one of them can be sent and not shown, or the other way round.
+
+**What the platform does with the name.** It is the asker's own word:
 
 - Before the page loads, the platform sends the browser to the same address
   without `computer_name` and keeps the name in a cookie that only the
@@ -241,9 +266,7 @@ write such an address:
   this computer", never inside a sentence, and only on the page for
   AutoGPT's own app. It writes it in quotation marks, on one line, whole up
   to 32 characters and cut with an ellipsis past that: room for a name, and
-  not for a message. It shows a name of 1 to 128 characters with nothing
-  hidden in it and no quotation mark but an apostrophe, and otherwise none.
-  Markup in it is shown as the characters it is.
+  not for a message.
 - The page still says to continue only for a sign-in the person just
   started on this computer. A name proves nothing about who is asking.
 

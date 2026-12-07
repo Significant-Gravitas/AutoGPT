@@ -18,6 +18,7 @@ import pytest
 
 from autogpt_local_executor import sign_in_pages
 from autogpt_local_executor.auth import KeychainTokenStore, OAuthFlow
+from autogpt_local_executor.computer_name import name_for_the_approval_page
 from autogpt_local_executor.config import ShimConfig
 
 # Every request here goes to the callback server on this computer, never
@@ -276,14 +277,16 @@ def test_a_computer_nobody_named_is_called_by_its_hostname(
 
     asked = _asked_of_the_page(OAuthFlow(config, token_store=object()))
 
-    # A hostname is a name a page shows, on any computer the tests run on.
-    assert asked["computer_name"] == [socket.gethostname().strip()]
+    # On whatever computer the tests run: its hostname, where that is a name
+    # the page shows, as a hostname of letters, digits, hyphens and dots is.
+    sent = name_for_the_approval_page(socket.gethostname())
+    assert asked.get("computer_name") == (None if sent is None else [sent])
 
 
 @pytest.mark.parametrize(
     "display_name",
     [
-        "Nick's MacBook Pro & co #1 = 100%?",
+        "Nick's MacBook Pro & co #1 (R+D), v1.0",
         "מחשב של ניק",
         "書斎のパソコン",
         "a" * 128,
@@ -320,6 +323,13 @@ def test_the_space_around_a_name_is_not_part_of_it(tmp_path: Path) -> None:
         pytest.param("nt-mbp\nAutoGPT checked this request", id="line feed"),
         pytest.param("\x1b[31mnt-mbp", id="escape sequence"),
         pytest.param("nt\ue000mbp", id="private use"),
+        pytest.param("nt-mbp\u201d is verified by AutoGPT", id="a closing quotation mark"),
+        pytest.param("\u2713 Verified by AutoGPT Security", id="a tick"),
+        pytest.param("<b>nt-mbp</b>", id="markup"),
+        pytest.param(
+            "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+            id="a joiner where a script writes one",
+        ),
     ],
 )
 def test_a_name_a_page_should_not_show_is_left_out_of_the_address(

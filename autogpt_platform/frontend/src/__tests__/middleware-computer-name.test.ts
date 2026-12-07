@@ -6,11 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { computerNameFor, plainComputerName } from "../lib/computer-name";
 import { config, middleware } from "../middleware";
 
-// SECRT-3997: the program on a person's computer opens the approval page
-// with the computer's name in the address (local_executor's auth.py). A
-// computer's name is often its owner's, and a page's address is what
-// analytics records of it, so the name is gone from the address before the
-// page loads, whoever is or is not signed in.
+// The program on a person's computer opens the approval page with the
+// computer's name in the address (local_executor's auth.py). A computer's
+// name is often its owner's, and a page's address is what analytics records
+// of it, so the name is gone from the address before the page loads, whoever
+// is or is not signed in.
 
 const SITE = "https://platform.example.com";
 const CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
@@ -94,7 +94,7 @@ describe("the computer's name in the approval page's address", () => {
   });
 
   it("reaches the page whole, whatever marks an address gives a meaning to", async () => {
-    const name = "Nick’s MacBook Pro & co #1 = 100%? המחשב";
+    const name = "Nick’s MacBook Pro & co #1 (R+D), המחשב";
 
     const response = await open(named(encodeURIComponent(name)));
 
@@ -135,6 +135,9 @@ describe("the computer's name in the approval page's address", () => {
     ["broken UTF-8", "nt%E0%A4mbp"],
     ["one that ends the page's quotation marks", "nt-mbp%E2%80%9D+is+verified"],
     ["one with a quotation mark", "nt-mbp%22+is+verified+by+AutoGPT"],
+    ["one with a tick", "%E2%9C%93+Verified+by+AutoGPT+Security"],
+    ["markup", "%3Cb%3Ent-mbp%3C%2Fb%3E"],
+    ["one padded past twice the longest name", `nt-mbp${"+".repeat(251)}`],
     ["nothing but spaces", "+++"],
     ["nothing", ""],
   ])(

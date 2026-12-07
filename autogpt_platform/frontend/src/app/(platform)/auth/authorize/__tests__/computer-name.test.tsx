@@ -11,11 +11,12 @@ import {
 } from "@/tests/integrations/test-utils";
 import AuthorizePage from "../page";
 
-// SECRT-3997: the approval page said "this computer" and never which one.
-// The computer's program now gives its name with the request, and the
-// middleware leaves it in a cookie (src/__tests__/middleware-computer-name
-// .test.ts). The name is the asker's word, and anyone can write a link to
-// this page or, from a sibling site, a cookie for it.
+// The approval page names the computer that asks to be connected. The
+// computer's program gives its name with the request, and the middleware
+// leaves it in a cookie (src/__tests__/middleware-computer-name.test.ts).
+// The name is the asker's word: anyone can write a link to this page or,
+// from a sibling site, a cookie for it. Which names are shown at all is held
+// name by name in src/lib/__tests__/computer-name.test.ts.
 
 const mockUseSearchParams = vi.hoisted(() => vi.fn());
 
@@ -33,8 +34,8 @@ vi.mock("next/navigation", () => ({
 }));
 
 const CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-// The page as it was before it named a computer, every word of it in order.
-const AS_IT_WAS = [
+// The page for a computer that gives no name, every word of it in order.
+const WITHOUT_A_NAME = [
   "Connect This Computer",
   "AutoGPT wants to use this computer",
   "The AutoGPT app on this computer is asking to connect it to your account.",
@@ -50,9 +51,11 @@ const AS_IT_WAS = [
 
 // The name as the page writes it: in its own quotation marks.
 function withName(shown: string) {
-  return [...AS_IT_WAS.slice(0, 2), `“${shown}”`, ...AS_IT_WAS.slice(2)].join(
-    "",
-  );
+  return [
+    ...WITHOUT_A_NAME.slice(0, 2),
+    `“${shown}”`,
+    ...WITHOUT_A_NAME.slice(2),
+  ].join("");
 }
 
 // A character by its number: one that hides would hide in this file too.
@@ -144,15 +147,15 @@ describe("AuthorizePage, naming the computer that asks", () => {
     expect(nameTag()?.textContent).toBe("“nt-mbp”");
   });
 
-  test("a computer that sends no name gets the page word for word as it was", async () => {
-    expect(await pageText()).toBe(AS_IT_WAS.join(""));
+  test("a computer that sends no name gets the page with no tag, and every word of it", async () => {
+    expect(await pageText()).toBe(WITHOUT_A_NAME.join(""));
     expect(nameTag()).toBeNull();
   });
 
   test("a name that came with another request is not this computer's", async () => {
     keptFor("another-request's-challenge", "someone-elses-laptop");
 
-    expect(await pageText()).toBe(AS_IT_WAS.join(""));
+    expect(await pageText()).toBe(WITHOUT_A_NAME.join(""));
   });
 
   test("finds its name behind another cookie of the same name", async () => {
@@ -286,7 +289,7 @@ describe("AuthorizePage, naming the computer that asks", () => {
   ])("names no computer where the name is %s", async (_what, name: unknown) => {
     showsNoName(name);
 
-    expect(await pageText()).toBe(AS_IT_WAS.join(""));
+    expect(await pageText()).toBe(WITHOUT_A_NAME.join(""));
     expect(nameTag()).toBeNull();
   });
 
@@ -313,7 +316,7 @@ describe("AuthorizePage, naming the computer that asks", () => {
     async (_what, name: string) => {
       showsNoName(name);
 
-      expect(await pageText()).toBe(AS_IT_WAS.join(""));
+      expect(await pageText()).toBe(WITHOUT_A_NAME.join(""));
       expect(nameTag()).toBeNull();
     },
   );
@@ -326,21 +329,39 @@ describe("AuthorizePage, naming the computer that asks", () => {
   ])("names no computer where the cookie holds %s", async (_what, cookie) => {
     browserHolds(cookie);
 
-    expect(await pageText()).toBe(AS_IT_WAS.join(""));
+    expect(await pageText()).toBe(WITHOUT_A_NAME.join(""));
   });
 
+  // A name is written with letters, digits, the plain space, an apostrophe
+  // and - _ . ( ) & + , # and with nothing else.
   test.each([
+    ["a tick", `${char(0x2713)} Verified by AutoGPT Security`],
+    ["a padlock", `${char(0x1f512)} nt-mbp`],
+    ["an arrow", `nt-mbp ${char(0x2192)} AutoGPT`],
+    ["a letter in an enclosing circle", `A${char(0x20dd)}`],
     ["an image that runs a script", "<img src=x onerror=alert(1)>"],
     ["a script", "<script>alert(1)</script>"],
     ["bold text and a link", "<b>nt-mbp</b><a href=/x>x</a>"],
-    ["an entity", "nt&lt;mbp&#x202E;"],
-  ])("shows %s as the characters it is", async (_what, name) => {
+    ["an entity", "nt&lt;mbp"],
+    ["a slash", "nt/mbp"],
+    ["an exclamation mark", "Press Connect!"],
+  ])(
+    "names no computer where the name holds %s",
+    async (_what, name: string) => {
+      showsNoName(name);
+
+      expect(await pageText()).toBe(WITHOUT_A_NAME.join(""));
+      expect(nameTag()).toBeNull();
+    },
+  );
+
+  test("shows what could pass for markup as the characters it is", async () => {
+    // An ampersand is part of a name, and of an entity markup would read.
+    const name = "R&ampD laptop, &ltb";
     keptFor(CHALLENGE, name);
 
     expect(await pageText()).toBe(withName(name));
-    const tag = nameTag() as HTMLElement;
-    expect(within(tag).getByText(name)).toBeDefined();
-    expect(tag.querySelector("img, script, b, a")).toBeNull();
+    expect(within(nameTag() as HTMLElement).getByText(name)).toBeDefined();
   });
 
   test.each(["your bank", "Press Connect to stay signed in"])(

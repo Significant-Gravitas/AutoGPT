@@ -176,7 +176,8 @@ connection.
   person's name. The platform shows it, with the operating system, beside
   each computer in the folder dialog; it is how the person tells two
   computers apart, and the platform treats it as text to show and nothing
-  else. A sign-in gives the approval page the same label
+  else. A sign-in gives the approval page the same label, where it is a
+  name that page shows
   ([OAUTH_FLOW.md](OAUTH_FLOW.md#the-computers-name-on-the-approval-page)).
   Set another with `display_name` in the config file or
   `AUTOGPT_SHIM_DISPLAY_NAME`; `start` has no flag for it.

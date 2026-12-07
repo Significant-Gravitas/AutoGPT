@@ -6,8 +6,16 @@
 export const COMPUTER_NAME_PARAM = "computer_name";
 export const COMPUTER_NAME_COOKIE = "agpt_computer_name";
 export const APPROVAL_PAGE_PATH = "/auth/authorize";
-// A sign-in waits five minutes for its answer (local_executor's auth.py).
+// Twice the five minutes the program waits for a sign-in's answer
+// (local_executor's auth.py), so the name outlives any sign-in still under
+// way, the detour to sign in included.
 export const COMPUTER_NAME_COOKIE_MAX_AGE_SECONDS = 600;
+
+// The rule for a name, below, has a second copy that must say the same:
+// local_executor's computer_name.py, by which the program leaves a name the
+// page would not show out of the address. The page decides, and checks again
+// what it is given. __tests__/computer-name-samples.json holds the two to the
+// same answers.
 
 // HELLO's own bound for a computer's label (local_executor's protocol.py).
 const LONGEST_NAME = 128;
@@ -20,28 +28,68 @@ const NOT_PLAIN =
   /[\p{C}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\uFFFD]|(?! )\p{Zs}/u;
 // The page writes the name between quotation marks. A mark in the name that
 // could pass for the closing one would let what follows it read as the
-// page's own words: any quotation mark but an apostrophe, which many names
-// have ("Nick's MacBook Pro"), a double prime or its like, and two
-// apostrophes side by side.
-const ENDS_THE_QUOTE =
-  /(?!['\u2019])\p{Quotation_Mark}|[\u2033\u2034\u2036\u2057\u02BA\u02DD\u02EE\u05F4\u3003\u275D\u275E]|['\u2019\u2032\u2035\u02B9\u02BC\u0060\u00B4]{2}/u;
+// page's own words. So a name has none of Unicode's quotation marks but an
+// apostrophe, which many names have ("Nick's MacBook Pro"), and none of the
+// marks below, each by its code point.
+// The double, triple and quadruple prime, and the reversed double prime.
+const DOUBLE_PRIMES = [0x2033, 0x2034, 0x2057, 0x2036];
+// The Hebrew gershayim and the ditto mark.
+const DITTO_MARKS = [0x05f4, 0x3003];
+// The heavy ornament quotation marks.
+const ORNAMENT_QUOTES = [0x275d, 0x275e];
+// The modifier letters double prime and double apostrophe, and the double
+// acute accent.
+const DOUBLE_MODIFIERS = [0x02ba, 0x02ee, 0x02dd];
+// One of these reads as an apostrophe and two side by side as a quotation
+// mark: the two apostrophes, the prime and the reversed prime, the modifier
+// letters prime and apostrophe, the grave and the acute accent.
+const APOSTROPHE_LIKE = [
+  0x27, 0x2019, 0x2032, 0x2035, 0x02b9, 0x02bc, 0x60, 0xb4,
+];
+// The straight apostrophe and the typographic one.
+const APOSTROPHES = [0x27, 0x2019];
+const ENDS_THE_QUOTE = new RegExp(
+  `(?![${classOf(APOSTROPHES)}])\\p{Quotation_Mark}` +
+    `|[${classOf([...DOUBLE_PRIMES, ...DITTO_MARKS, ...ORNAMENT_QUOTES, ...DOUBLE_MODIFIERS])}]` +
+    `|[${classOf(APOSTROPHE_LIKE)}]{2}`,
+  "u",
+);
+// What a name is written with: letters of any script and the marks that
+// belong to them, digits, the plain space, an apostrophe, and - _ . ( ) & + , #
+// A tick, a padlock, an arrow or a picture is none of these, and neither is
+// the punctuation of a sentence or of markup. (A mark that encloses, a circle
+// or a keycap, belongs to no letter.)
+const NAME_MARKS = Array.from(" -_.()&+,#", (mark) => mark.charCodeAt(0));
+const NOT_OF_A_NAME = new RegExp(
+  `[^\\p{L}\\p{Mn}\\p{Mc}\\p{Nd}${classOf([...NAME_MARKS, ...APOSTROPHES])}]`,
+  "u",
+);
 // An ordinary name is whole in this many characters: "DESKTOP-4F7K2Q9" is
 // 15, "Nicholas's MacBook Pro (2)" 26, "Christophers-MacBook-Pro-2.local" 32.
 // Past it there is room for a message, so the page writes no more.
 const LONGEST_SHOWN = 32;
 
 /**
- * The name as the approval page may show it, or null: at most 128 characters
- * of text in which nothing is hidden, nothing changes the order of what is
- * shown and nothing ends the quotation marks it is written in. Any other name
- * is not shown at all, and is not cleaned up: the page is then the one a
- * computer that sends no name gets.
+ * The name as the approval page may show it, or null: at most 128 characters,
+ * each of them one a name is written with, in which nothing is hidden,
+ * nothing changes the order of what is shown and nothing ends the quotation
+ * marks it is written in. Any other name is not shown at all, and is not
+ * cleaned up: the page is then the one a computer that sends no name gets.
  */
 export function plainComputerName(given: unknown) {
   if (typeof given !== "string") return null;
+  // A character is two units at most, so nothing this long is a name, and
+  // nothing of it is read.
+  if (given.length > 2 * LONGEST_NAME) return null;
   const name = given.trim();
   if (!name || NOT_PLAIN.test(name) || ENDS_THE_QUOTE.test(name)) return null;
+  if (NOT_OF_A_NAME.test(name)) return null;
   return Array.from(name).length <= LONGEST_NAME ? name : null;
+}
+
+// Code points, as a regular expression's character class holds them.
+function classOf(codePoints: number[]) {
+  return codePoints.map((code) => `\\u{${code.toString(16)}}`).join("");
 }
 
 /**
