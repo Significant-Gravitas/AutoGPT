@@ -2604,22 +2604,24 @@ def test_what_the_check_expects_a_screen_reader_to_find_is_what_the_window_holds
     for signed_in in (True, False):
         for computer_use in (True, False):
             for commands in (True, False):
-                asked = model.welcome(
-                    signed_in=signed_in,
-                    starts_at_login=True,
-                    allowed=model.Allowed(computer_use=computer_use, commands=commands),
-                )
-                written = {
-                    "heading": asked.heading,
-                    "text": asked.text,
-                    "buttons": list(asked.buttons),
-                }
+                for administrator in (None, *model.Administrator):
+                    asked = model.welcome(
+                        signed_in=signed_in,
+                        starts_at_login=True,
+                        allowed=model.Allowed(computer_use=computer_use, commands=commands),
+                        administrator=administrator,
+                    )
+                    written = {
+                        "heading": asked.heading,
+                        "text": asked.text,
+                        "buttons": list(asked.buttons),
+                    }
 
-                assert desktop.asked_in_order(written) == [
-                    ("button" if part.kind == "button" else "text", part.text)
-                    for part in first_window.parts(asked, windows.button_ids(asked))
-                    if part.kind != "logo"
-                ]
+                    assert desktop.asked_in_order(written) == [
+                        ("button" if part.kind == "button" else "text", part.text)
+                        for part in first_window.parts(asked, windows.button_ids(asked))
+                        if part.kind != "logo"
+                    ]
 
 
 def test_the_checks_pictures_are_png_files(desktop: ModuleType) -> None:
@@ -2671,6 +2673,83 @@ def test_the_check_goes_by_the_first_windows_own_names_and_numbers(
     assert {100, 150, 200} <= set(desktop.SCALINGS)
     assert desktop.PERSONALIZE_KEY == first_window.PERSONALIZE_KEY
     assert first_window.APPS_LIGHT in desktop.LIGHT_NAMES
+
+
+def test_the_check_expects_the_apps_own_words_of_running_as_an_administrator(
+    check: ModuleType,
+) -> None:
+    """Written out in the check, which reads no code of the app's, and
+    held to the app's here. And the check goes by the app's own reading of
+    Windows' answer for a start that was made so once."""
+    from autogpt_local_executor.tray import windows
+
+    assert check.AS_ADMINISTRATOR == model.ADMINISTRATOR_WARNING
+    assert check.AS_YOURSELF == model.ADMINISTRATOR_AS_YOURSELF
+    assert check.STARTED_SO_THIS_ONCE == windows._ELEVATION_FULL
+    # What the check expects of a build machine, whose every program runs
+    # as an administrator: the warning alone, as its own paragraph after
+    # the sign-in.
+    always = model.welcome(
+        signed_in=False, starts_at_login=True, administrator=model.Administrator.ALWAYS
+    )
+    assert always.text.split("\n\n")[1:2] == [check.AS_ADMINISTRATOR]
+    assert check.AS_YOURSELF not in always.text
+
+
+def test_an_environment_is_handed_to_a_new_process_as_windows_takes_one(
+    desktop: ModuleType,
+) -> None:
+    """For the app the check starts as a person: each name with its value
+    and a NUL, in the order Windows keeps them (by name, capitals and
+    small letters alike), and one more NUL to end the list."""
+    block = desktop.environment_block({"b": "2", "A": "1", "C": "x=y"})
+
+    assert block == "A=1\0b=2\0C=x=y\0\0"
+    assert desktop.environment_block({}) == "\0"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows starts one")
+def test_off_windows_the_check_starts_nothing_as_a_person(
+    desktop: ModuleType, tmp_path: Path
+) -> None:
+    with pytest.raises(OSError, match="Windows only"):
+        desktop.start_as_a_person("program", env={}, cwd=tmp_path)
+    with pytest.raises(OSError, match="Windows only"):
+        desktop.runs_as_an_administrator()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="calls into Windows")
+def test_on_windows_a_program_started_as_a_person_runs_as_no_administrator(
+    desktop: ModuleType, tmp_path: Path
+) -> None:
+    """Whatever this test runs as: started so, a program is told by
+    Windows that it runs as no administrator, and it has the environment
+    and the folder it was given."""
+    import ctypes
+
+    says = tmp_path / "says.json"
+    script = tmp_path / "says.py"
+    script.write_text(
+        "import ctypes, json, os, sys\n"
+        "json.dump({'administrator': bool(ctypes.WinDLL('shell32').IsUserAnAdmin()),\n"
+        "           'given': os.environ.get('GIVEN'), 'in': os.getcwd()},\n"
+        "          open(sys.argv[1], 'w'))\n",
+        encoding="utf-8",
+    )
+    command = subprocess.list2cmdline([sys.executable, str(script), str(says)])
+
+    started = desktop.start_as_a_person(
+        command, env={**os.environ, "GIVEN": "a value"}, cwd=tmp_path
+    )
+
+    assert started.wait(60) == 0
+    said = json.loads(says.read_text(encoding="utf-8"))
+    assert said == {"administrator": False, "given": "a value", "in": str(tmp_path)}
+    assert started.pid > 0 and started.poll() == 0
+    # And this process's own answer is Windows' other answer for it.
+    is_one = bool(ctypes.WinDLL("shell32").IsUserAnAdmin())  # type: ignore[attr-defined]
+    elevated, kind = desktop.runs_as_an_administrator()
+    assert elevated is is_one and kind in (1, 2, 3)
 
 
 def test_what_reads_the_window_on_the_build_machine_is_pinned_and_is_not_in_the_build() -> None:

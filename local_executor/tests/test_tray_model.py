@@ -1172,3 +1172,51 @@ def test_the_window_lists_only_what_is_on() -> None:
         named = turn[turn.find("To turn ") :]
         assert ("Computer use" in named) is allowed.computer_use_in_menu
         assert ("Commands" in named) is allowed.commands_in_menu
+
+
+# ── Run as an administrator ──────────────────────────────────────────────────
+
+WARNING = (
+    "Warning: you are running this as an administrator, so AutoGPT will run as an "
+    "administrator on this computer, and so will anything a chat does on it."
+)
+AS_YOURSELF = (
+    "To run it as yourself instead, choose AutoGPT's icon by the clock, then Quit, and open "
+    "AutoGPT Local PC from the Start menu."
+)
+
+
+def test_what_is_said_of_running_as_an_administrator() -> None:
+    """The sentence the command for a Mac or a Linux computer has for
+    root, in Windows' word for it. How to run it as oneself instead is
+    said only where that is a matter of how the person's own account
+    started the app: of an account whose every program runs as an
+    administrator it would not be true, nor of another account's, whose
+    Start menu is not the person's."""
+    assert model.as_administrator(None) is None
+    assert model.as_administrator(model.Administrator.ALWAYS) == WARNING
+    assert model.as_administrator(model.Administrator.AS_ANOTHER_ACCOUNT) == WARNING
+    assert model.as_administrator(model.Administrator.THIS_START) == f"{WARNING} {AS_YOURSELF}"
+    assert len(model.Administrator) == 3
+    # What it sends a person to is there: the menu's own entry, and the
+    # name the Start menu has for the app.
+    assert "Quit" in [entry.label for entry in view(_facts(_state(CONNECTED))).menu]
+    assert model.LISTED_AS in AS_YOURSELF
+
+
+@pytest.mark.parametrize("how", list(model.Administrator))
+def test_the_first_window_warns_where_the_app_runs_as_an_administrator(
+    how: model.Administrator,
+) -> None:
+    """Under the sign-in and before the list of what AutoGPT can then do.
+    Nothing else of the window changes: nothing is refused."""
+    plain = welcome(signed_in=False, starts_at_login=True)
+    said = welcome(signed_in=False, starts_at_login=True, administrator=how)
+
+    assert plain.window is not None and plain.window.warning is None
+    assert "administrator" not in plain.text
+    assert said.window == replace(plain.window, warning=model.as_administrator(how))
+    assert (said.title, said.heading, said.buttons) == (plain.title, plain.heading, plain.buttons)
+    paragraphs = said.text.split("\n\n")
+    assert paragraphs[:2] == [plain.window.lead, model.as_administrator(how)]
+    assert paragraphs[2:] == plain.text.split("\n\n")[1:]

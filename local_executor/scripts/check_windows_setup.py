@@ -29,6 +29,14 @@ runs as, and then does what a person's computer does over the weeks after:
   the display that this machine's display takes, and light and dark.
   Each is a picture too, into --pictures: nobody is at this machine, and
   the pictures are what a person looks at.
+- Where the check itself runs as an administrator because every program
+  of its account does, as on a build machine, the app it starts does
+  too, and its first window must warn of that, under the sign-in and
+  before the list; a later start says nothing of it. The window's cases
+  are then shown by an app started as a person starts one who is no
+  administrator at that moment (windows_desktop.start_as_a_person),
+  which must warn of nothing: that is the window most people see. The
+  window with the warning is a picture at each scaling as well.
 - A start of Velopack's own does its work where the app's log can't be
   opened: the install's, which leaves its note of a first start.
 - A look for a newer version that can't succeed is one line in the app's
@@ -192,6 +200,20 @@ UPDATE_ENTRY = "An update is ready: install now"
 # autogpt_local_executor/tray/model.py). In the Start menu and in the list
 # of installed apps it is listed by Setup's title (pack.TITLE).
 APP_SAYS = "AutoGPT"
+# What the app says where it runs as an administrator, and what it adds
+# where the person's own account started it so this once
+# (ADMINISTRATOR_WARNING and ADMINISTRATOR_AS_YOURSELF in tray/model.py).
+AS_ADMINISTRATOR = (
+    f"Warning: you are running this as an administrator, so {APP_SAYS} will run as an "
+    "administrator on this computer, and so will anything a chat does on it."
+)
+AS_YOURSELF = (
+    f"To run it as yourself instead, choose {APP_SAYS}'s icon by the clock, then Quit, and open "
+    f"{pack.TITLE} from the Start menu."
+)
+# Windows' answer for a process that was started as an administrator by
+# an account that also runs programs as the person (TokenElevationTypeFull).
+STARTED_SO_THIS_ONCE = 2
 # An address the app is never started for. A daemon for it is another
 # program's, with a state folder of its own beside the app's.
 ANOTHER_PLATFORM = "https://another-address.autogpt.example.test"
@@ -1014,8 +1036,19 @@ class Watch:
 class App:
     """The installed app, in the check's own folders."""
 
-    def __init__(self, root: Path, env: dict[str, str], scratch: Path, watch: Watch) -> None:
+    def __init__(
+        self,
+        root: Path,
+        env: dict[str, str],
+        scratch: Path,
+        watch: Watch,
+        *,
+        administrator: bool = False,
+    ) -> None:
         self.root = root
+        # Whether the check runs as an administrator, and with it every
+        # program it starts as it is.
+        self.administrator = administrator
         self.current = root / "current"
         self.tray = self.current / f"{TRAY}.exe"
         self.shim = self.current / f"{NAME}.exe"
@@ -1053,23 +1086,27 @@ class App:
         first: bool = False,
         settings: dict[str, str] | None = None,
         options: Sequence[str] | None = None,
-    ) -> subprocess.Popen[bytes]:
+        as_a_person: bool = False,
+    ) -> subprocess.Popen[bytes] | desktop.Started:
         """Start the tray program as a person's sign-in starts it, looking
         for updates at `source`. With `first`, as Setup starts it once it
         has installed it: told that this start is the first. `settings`
         are the computer's own, in the environment, and `options` go in
-        the place of the ones that name the check's platform."""
+        the place of the ones that name the check's platform.
+
+        `as_a_person` where the check runs as an administrator: the app
+        is started without that, as most people's is."""
         self.new_audit_log()
         env = self.environment(source)
         if first:
             env[FIRST_RUN] = "true"
         env.update(settings or {})
-        return subprocess.Popen(
-            [str(self.tray), *(self.platform if options is None else options)],
-            env=env,
-            cwd=self.work,
-            stdin=subprocess.DEVNULL,
-        )
+        command = [str(self.tray), *(self.platform if options is None else options)]
+        if as_a_person and self.administrator:
+            return desktop.start_as_a_person(
+                subprocess.list2cmdline(command), env=env, cwd=self.work
+            )
+        return subprocess.Popen(command, env=env, cwd=self.work, stdin=subprocess.DEVNULL)
 
     def said(self) -> dict[str, Any]:
         return read_json(self.says)
@@ -1980,6 +2017,18 @@ def check_first_start(app: App, version: str, looks: Looks) -> None:
             dialog.get("buttons") == ["Sign in", "Not now"],
             f"with the buttons Sign in and Not now ({dialog.get('buttons')})",
         )
+        # Started by a check that runs as an administrator, the app does
+        # too, and says so: under the sign-in and before the list. And
+        # nothing of how to run it as oneself, which is not true of an
+        # account whose every program runs as one.
+        paragraphs = str(dialog.get("text")).split("\n\n")
+        expect(
+            (paragraphs[1:2] == [AS_ADMINISTRATOR]) is app.administrator
+            and ("administrator" in str(dialog.get("text"))) is app.administrator
+            and AS_YOURSELF not in str(dialog.get("text")),
+            f"it warns that it runs as an administrator where it does, under the sign-in, and "
+            f"not where it does not (it does: {app.administrator}; {paragraphs[:2]})",
+        )
         # Computer use and commands are on once the computer is
         # connected, with nothing asked: the one window says so, and where
         # each is turned off, and the menu has both ticked.
@@ -2098,9 +2147,12 @@ def check_the_first_window_in_each_case(app: App, looks: Looks, scratch: Path) -
         options: Sequence[str] | None = None,
         by_name: str | None = None,
         scaling: int | None = None,
+        as_it_is: bool = False,
     ) -> dict[str, Any]:
         where = f"the first window, {shows}"
-        running = app.start(None, first=True, settings=settings, options=options)
+        running = app.start(
+            None, first=True, settings=settings, options=options, as_a_person=not as_it_is
+        )
         said: dict[str, Any] = {}
         try:
 
@@ -2166,11 +2218,30 @@ def check_the_first_window_in_each_case(app: App, looks: Looks, scratch: Path) -
                 "as-setup-starts-it",
                 "as Setup starts the app",
                 lambda dialog: dialog.get("buttons") == ["Sign in", "Not now"]
-                and "now starts when you sign in to Windows" in text(dialog),
-                "it offers the sign-in, and says that the app starts at login",
+                and "now starts when you sign in to Windows" in text(dialog)
+                and "administrator" not in text(dialog),
+                "it offers the sign-in, says that the app starts at login, and warns of nothing",
                 by_name="Not now",
             )
         )
+        warned: dict[str, Any] = {}
+        if app.administrator:
+            # The same, by an app that runs as an administrator, as the
+            # check does: it says one thing more, and nothing differently.
+            said = text(plain).split("\n\n")
+            warned.update(
+                show(
+                    "as-an-administrator",
+                    "of an app that runs as an administrator, as every program of this "
+                    "account does",
+                    lambda dialog: bool(plain)
+                    and text(dialog).split("\n\n") == [said[0], AS_ADMINISTRATOR, *said[1:]]
+                    and dialog.get("buttons") == plain.get("buttons"),
+                    "it warns of that under the sign-in and before the list, and says the "
+                    "rest as it does for anyone",
+                    as_it_is=True,
+                )
+            )
 
         # A computer that was connected from a terminal before Setup was
         # opened: a daemon the app did not start says it is signed in.
@@ -2266,6 +2337,18 @@ def check_the_first_window_in_each_case(app: App, looks: Looks, scratch: Path) -
                     )
                     if dark and percent == 100:
                         looks.take("desktop-dark", "the desktop with apps set to dark")
+                    if app.administrator:
+                        # The tallest the window gets: all of it is to be
+                        # on the screen at each scaling too.
+                        show(
+                            f"{percent}-percent-{shade}-as-an-administrator",
+                            f"of an app that runs as an administrator, on a display at "
+                            f"{percent}%, {size[0]} by {size[1]}, with apps set to {shade}",
+                            lambda dialog: bool(warned) and dialog == warned,
+                            "it says the same",
+                            scaling=percent,
+                            as_it_is=True,
+                        )
     finally:
         as_found("put the display back as it was", display.restore)
         # The app's own folders and what starts at login, as the one first
@@ -3053,6 +3136,21 @@ def main() -> None:
     # The check's own look at the screen is of its real pixels, at any
     # scaling of the display.
     desktop.see_real_pixels()
+    administrator, kind = desktop.runs_as_an_administrator()
+    if administrator and kind == STARTED_SO_THIS_ONCE:
+        raise SystemExit(
+            "This check was started as an administrator, by an account that runs programs "
+            "as the person otherwise. Start it as yourself: the app it starts would say at "
+            "each of its starts that it runs as an administrator, where the check expects "
+            "a later start to say nothing."
+        )
+    if administrator:
+        print(
+            "note  every program of this account runs as an administrator, this check among "
+            "them: the app is started as it is, where its first window must say so, and as "
+            "a person starts it for that window's cases",
+            flush=True,
+        )
     if args.release is not None and not RELEASE_TAG.fullmatch(args.release):
         parser.error(f"{args.release!r} is not a release's tag as a build records one")
     for stream in (sys.stdout, sys.stderr):
@@ -3122,6 +3220,22 @@ def main() -> None:
             "so it could not be put back after the check. Nothing was installed."
         ) from exc
     scratch = Path(tempfile.mkdtemp(prefix="autogpt-setup-check-")).resolve()
+    if administrator:
+        # The check's folder is made for its owner alone, and what an
+        # administrator's program makes is the administrators' group's:
+        # the app started as a person is to keep its own there as well.
+        account = f"{os.environ.get('USERDOMAIN', '.')}\\{os.environ['USERNAME']}"
+        granted = run(
+            ["icacls", str(scratch), "/grant", f"{account}:(OI)(CI)F"],
+            env=dict(os.environ),
+            cwd=scratch,
+            no_window=True,
+        )
+        expect(
+            granted.returncode == 0,
+            f"the check's own folder is the account's to write in, started as a person too "
+            f"({granted.stdout.strip()} {granted.stderr.strip()})",
+        )
     watch: Watch | None = None
     # The app's own folders are the check's: the folders its logs and its
     # config are in (LOCALAPPDATA, APPDATA) and a folder of the shim's own,
@@ -3173,7 +3287,7 @@ def main() -> None:
             return inside or os.path.normcase(program) == os.path.normcase(str(setup))
 
         watch = Watch(ours)
-        app = App(root, env, scratch, watch)
+        app = App(root, env, scratch, watch, administrator=administrator)
         if check_install(
             setup, app, build, package, signing, scratch, version, target, at_login, signer
         ):

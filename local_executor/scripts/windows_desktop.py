@@ -415,3 +415,202 @@ def apps_dark(dark: bool) -> Iterator[None]:
                 else:
                     winreg.SetValueEx(key, name, 0, winreg.REG_DWORD, value)
         tell_everyone()
+
+
+# ── Whether this runs as an administrator, and a start that does not ─────────
+
+_TOKEN_QUERY, _TOKEN_ELEVATION, _TOKEN_ELEVATION_TYPE = 0x0008, 20, 18
+# What a process needs of what it runs with, to make a lesser one of it and
+# start a program with that (TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+# TOKEN_QUERY, TOKEN_ADJUST_DEFAULT).
+_TOKEN_TO_START_WITH = 0x0001 | 0x0002 | 0x0008 | 0x0080
+# The kind of lesser one that Windows makes for an administrator's own
+# programs (LUA_TOKEN): the administrators' group can't be used, and the
+# rights that go with it are gone.
+_AS_A_PERSON = 0x4
+# The level of a program a person starts (medium), as Windows writes it.
+_MEDIUM = "S-1-16-8192"
+
+
+def runs_as_an_administrator() -> tuple[bool, int]:
+    """Whether this process runs as an administrator, by Windows' own
+    word, and the kind of what it runs with: 2 where it was started as
+    one by an account that also runs programs as the person, 1 where the
+    account has one way only (TokenElevation and TokenElevationType, as
+    autogpt_local_executor/tray/windows.py asks them)."""
+    if sys.platform != "win32":
+        raise OSError("Windows only")
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    advapi32.OpenProcessToken.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p]
+    advapi32.GetTokenInformation.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.c_uint,
+        ctypes.c_void_p,
+    ]
+    token = ctypes.c_void_p()
+    this = kernel32.GetCurrentProcess()
+    if not advapi32.OpenProcessToken(this, _TOKEN_QUERY, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        said = []
+        for what in (_TOKEN_ELEVATION, _TOKEN_ELEVATION_TYPE):
+            answer, size = ctypes.c_uint(), ctypes.c_uint()
+            if not advapi32.GetTokenInformation(
+                token, what, ctypes.byref(answer), 4, ctypes.byref(size)
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+            said.append(int(answer.value))
+    finally:
+        kernel32.CloseHandle(token)
+    return bool(said[0]), said[1]
+
+
+def environment_block(env: dict[str, str]) -> str:
+    """An environment as Windows takes one for a new process: each
+    `name=value` ended by a NUL, in the order of the names (capitals and
+    small letters alike), and one more NUL at the end."""
+    in_order = sorted(env.items(), key=lambda held: held[0].upper())
+    return "".join(f"{name}={value}\0" for name, value in in_order) + "\0"
+
+
+class Started:
+    """A program that was started here with less than this process runs
+    with: as much of `subprocess.Popen` as the check uses of one."""
+
+    def __init__(self, handle: int, pid: int) -> None:
+        self._handle, self.pid = handle, pid
+        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        self._kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        self._kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+
+    def poll(self) -> int | None:
+        if self._kernel32.WaitForSingleObject(self._handle, 0) != 0:
+            return None
+        code = ctypes.c_uint()
+        self._kernel32.GetExitCodeProcess(self._handle, ctypes.byref(code))
+        return int(code.value)
+
+    def wait(self, timeout: float | None = None) -> int | None:
+        milliseconds = 0xFFFFFFFF if timeout is None else int(timeout * 1000)
+        self._kernel32.WaitForSingleObject(self._handle, milliseconds)
+        return self.poll()
+
+    def kill(self) -> None:
+        self._kernel32.TerminateProcess(self._handle, 1)
+
+
+def start_as_a_person(command_line: str, *, env: dict[str, str], cwd: Path) -> Started:
+    """Start a program as a person starts one who is no administrator at
+    that moment, from a process that runs as one: with what Windows gives
+    an administrator's own programs, which has the administrators' group
+    switched off, at the level of a program a person starts. For a machine
+    whose every program runs as an administrator (a build machine), where
+    nothing else shows the app as most people run it. OSError where
+    Windows refused."""
+    if sys.platform != "win32":
+        raise OSError("Windows only")
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = ctypes.c_void_p
+    kernel32.GetCurrentProcess.restype = handle
+    kernel32.CloseHandle.argtypes = [handle]
+    advapi32.OpenProcessToken.argtypes = [handle, ctypes.c_uint, ctypes.c_void_p]
+    advapi32.CreateRestrictedToken.argtypes = [
+        handle,
+        ctypes.c_uint,
+        ctypes.c_uint,
+        handle,
+        ctypes.c_uint,
+        handle,
+        ctypes.c_uint,
+        handle,
+        ctypes.c_void_p,
+    ]
+    advapi32.ConvertStringSidToSidW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p]
+    advapi32.GetLengthSid.argtypes = [handle]
+    advapi32.SetTokenInformation.argtypes = [handle, ctypes.c_int, handle, ctypes.c_uint]
+    advapi32.CreateProcessAsUserW.argtypes = [
+        handle,
+        ctypes.c_wchar_p,
+        ctypes.c_void_p,
+        handle,
+        handle,
+        ctypes.c_int,
+        ctypes.c_uint,
+        ctypes.c_void_p,
+        ctypes.c_wchar_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+
+    class Level(ctypes.Structure):
+        # TOKEN_MANDATORY_LABEL (winnt.h).
+        _fields_ = [("Sid", handle), ("Attributes", ctypes.c_uint)]
+
+    class StartupInfo(ctypes.Structure):
+        # STARTUPINFOW (processthreadsapi.h).
+        _fields_ = [
+            ("cb", ctypes.c_uint),
+            *[(name, ctypes.c_wchar_p) for name in ("lpReserved", "lpDesktop", "lpTitle")],
+            *[(f"dw{place}", ctypes.c_uint) for place in range(8)],
+            ("wShowWindow", ctypes.c_ushort),
+            ("cbReserved2", ctypes.c_ushort),
+            *[(name, handle) for name in ("lpReserved2", "hStdInput", "hStdOutput", "hStdError")],
+        ]
+
+    class ProcessInformation(ctypes.Structure):
+        _fields_ = [
+            ("hProcess", handle),
+            ("hThread", handle),
+            ("dwProcessId", ctypes.c_uint),
+            ("dwThreadId", ctypes.c_uint),
+        ]
+
+    own, lesser, level = handle(), handle(), handle()
+    this = kernel32.GetCurrentProcess()
+    if not advapi32.OpenProcessToken(this, _TOKEN_TO_START_WITH, ctypes.byref(own)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not advapi32.CreateRestrictedToken(
+            own, _AS_A_PERSON, 0, None, 0, None, 0, None, ctypes.byref(lesser)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            if not advapi32.ConvertStringSidToSidW(_MEDIUM, ctypes.byref(level)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            label = Level(level, 0x20)
+            size = ctypes.sizeof(label) + advapi32.GetLengthSid(level)
+            if not advapi32.SetTokenInformation(lesser, 25, ctypes.byref(label), size):
+                raise ctypes.WinError(ctypes.get_last_error())
+            startup, made = StartupInfo(), ProcessInformation()
+            startup.cb = ctypes.sizeof(startup)
+            line = ctypes.create_unicode_buffer(command_line)
+            block = environment_block(env)
+            held = (ctypes.c_wchar * len(block))(*block)
+            # The environment is in Windows' own letters (0x400).
+            if not advapi32.CreateProcessAsUserW(
+                lesser,
+                None,
+                line,
+                None,
+                None,
+                False,
+                0x00000400,
+                held,
+                str(cwd),
+                ctypes.byref(startup),
+                ctypes.byref(made),
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+            kernel32.CloseHandle(made.hThread)
+            return Started(made.hProcess, int(made.dwProcessId))
+        finally:
+            kernel32.CloseHandle(lesser)
+    finally:
+        kernel32.CloseHandle(own)

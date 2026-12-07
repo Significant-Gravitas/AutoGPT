@@ -504,8 +504,12 @@ class Tray:
         first_start: bool = False,
         computer_use_fixed: bool | None = None,
         commands_fixed: bool | None = None,
+        administrator: model.Administrator | None = None,
     ) -> None:
         self.shell = shell
+        # How the program comes to run as an administrator, where it does:
+        # said at its start, and nothing is done differently for it.
+        self._administrator = administrator
         # How the program keeps itself up to date, where Setup installed it.
         self.updates = updates
         # The first start since Setup: start at login is turned on, and a
@@ -641,6 +645,13 @@ class Tray:
                 raise
         else:
             # Said once the daemon is starting: a dialog waits for its button.
+            if self._administrator not in (None, model.Administrator.ALWAYS):
+                # Started as an administrator this once, which the first
+                # start's window says in its own place. Not of an account
+                # whose every program runs as one: said at each start, it
+                # would be said at each sign-in to Windows, of a set-up
+                # that is the person's own.
+                self._tell(model.as_administrator(self._administrator))
             self._tell(not_at_login)
             if self._settings_not_read:
                 # The first start's dialog says what is off, in its own
@@ -659,6 +670,7 @@ class Tray:
                 starts_at_login=bool(self.shell.start_at_login()),
                 could_not=not_at_login is not None,
                 allowed=self._allowed(),
+                administrator=self._administrator,
             )
             self._asking = asked
             try:
@@ -1528,6 +1540,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         first_start=first_start,
         computer_use_fixed=_fixed(config, "enable_computer_use"),
         commands_fixed=_fixed(config, "enable_shell"),
+        administrator=_administrator(),
     )
     try:
         tray.begin()
@@ -1550,6 +1563,16 @@ def _shell(arguments: Sequence[str]) -> Shell | None:
         from .windows import WindowsShell
 
         return WindowsShell(arguments)
+    return None
+
+
+def _administrator() -> model.Administrator | None:
+    """How the program comes to run as an administrator, where this OS's
+    tray can say (Windows)."""
+    if sys.platform == "win32":
+        from .windows import administrator
+
+        return administrator()
     return None
 
 

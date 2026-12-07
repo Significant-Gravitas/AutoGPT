@@ -108,25 +108,29 @@ def test_every_word_of_the_question_is_in_the_window_and_none_twice() -> None:
         for at_login, could_not in ((True, False), (False, True), (False, False)):
             for computer_use in (True, False):
                 for commands in (True, False):
-                    asked = _asked(
-                        signed_in=signed_in,
-                        starts_at_login=at_login,
-                        could_not=could_not,
-                        allowed=model.Allowed(computer_use=computer_use, commands=commands),
-                    )
-                    window = asked.window
-                    assert window is not None
-                    held = parts(asked, windows.button_ids(asked))
+                    for administrator in (None, *model.Administrator):
+                        asked = _asked(
+                            signed_in=signed_in,
+                            starts_at_login=at_login,
+                            could_not=could_not,
+                            allowed=model.Allowed(computer_use=computer_use, commands=commands),
+                            administrator=administrator,
+                        )
+                        window = asked.window
+                        assert window is not None
+                        held = parts(asked, windows.button_ids(asked))
 
-                    assert [part.text for part in held] == [
-                        asked.title,
-                        asked.heading,
-                        window.lead,
-                        window.intro,
-                        *window.does,
-                        *window.notes,
-                        *asked.buttons,
-                    ]
+                        assert [part.text for part in held] == [
+                            asked.title,
+                            asked.heading,
+                            window.lead,
+                            *([window.warning] if window.warning else []),
+                            window.intro,
+                            *window.does,
+                            *window.notes,
+                            *asked.buttons,
+                        ]
+                        assert (window.warning is None) is (administrator is None)
 
 
 def test_a_question_that_is_not_in_parts_has_no_window_of_its_own() -> None:
@@ -629,3 +633,77 @@ def test_on_windows_a_window_that_cant_be_filled_is_not_shown_and_is_said(
     assert not window.window
     with pytest.raises(OSError, match="could not be made"):
         window.answered()
+
+
+# ── A warning ────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("how", list(model.Administrator))
+def test_a_warning_stands_between_the_sign_in_and_the_list(how: model.Administrator) -> None:
+    held = _held(administrator=how)
+
+    assert [part.kind for part in held][:5] == ["logo", "heading", "lead", "warning", "intro"]
+    assert held[3].text == model.as_administrator(how)
+    # And only where there is something to warn of.
+    assert "warning" not in [part.kind for part in _held()]
+
+
+def test_a_warnings_box_is_as_wide_as_the_text_with_its_letters_off_its_edge() -> None:
+    placed, _height = lay_out(_held(administrator=model.Administrator.THIS_START), 1.0, _measure())
+    by_kind = {part.part.kind: part for part in placed}
+    lead, warning, intro = by_kind["lead"], by_kind["warning"], by_kind["intro"]
+    across, down = first_window.WARNING_ROOM
+
+    assert warning.left == MARGIN + across
+    assert warning.left + warning.width == WIDTH - MARGIN - across
+    # The box, which is the letters with that room around them, is clear
+    # of what is above it and of what is below.
+    assert warning.top - down > lead.top + lead.height
+    assert intro.top > warning.top + warning.height + down
+
+
+@pytest.mark.parametrize("palette", [LIGHT, DARK], ids=["light", "dark"])
+def test_a_warning_can_be_read_in_its_box_and_the_box_is_seen(
+    palette: first_window.Palette,
+) -> None:
+    assert contrast(palette.on_warning, palette.warning) >= 4.5
+    # The box's edge is what sets it apart for someone who can't tell its
+    # colour from the window's: 3 to 1, which WCAG asks of such an edge.
+    assert contrast(palette.warning_edge, palette.background) >= 3
+    assert contrast(palette.warning_edge, palette.warning) >= 3
+    assert palette.warning != palette.background
+
+
+def test_with_high_contrast_on_a_warning_is_in_windows_own_colours_too() -> None:
+    chosen = {5: 0x000000, 8: 0xFFFFFF, 13: 0x1AEBFF, 14: 0x000000, 15: 0x202020, 18: 0xFFFF00}
+
+    palette = contrast_palette(chosen.__getitem__)
+
+    assert (palette.warning, palette.on_warning, palette.warning_edge) == (
+        0x000000,
+        0xFFFFFF,
+        0xFFFFFF,
+    )
+
+
+@on_windows
+@pytest.mark.parametrize("how", list(model.Administrator))
+def test_on_windows_a_screen_reader_finds_the_warning_as_text_in_its_place(
+    up: Callable[..., _Up], how: model.Administrator
+) -> None:
+    """A line like the others, after the sign-in and before the list. The
+    box it stands in is drawn behind it and is nothing to be read. And the
+    window is answered as it is without one."""
+    window = up(_asked(administrator=how))
+    texts = [text for _control, _kind, text, _stops in window.controls()]
+
+    assert texts[:4] == [
+        "AutoGPT is on this computer",
+        "Sign in to connect it to your AutoGPT account.",
+        model.as_administrator(how),
+        "While Otto is working for you, AutoGPT can:",
+    ]
+    assert [(kind, stops) for _c, kind, _t, stops in window.controls()][2] == ("STATIC", False)
+    window.key(_TAB)
+    window.key(_ENTER)
+    assert window.answered() == "Not now"

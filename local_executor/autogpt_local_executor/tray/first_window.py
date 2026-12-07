@@ -18,7 +18,9 @@ The pictures say nothing the text doesn't, so they are drawn on the
 window's own background, where a screen reader finds nothing: the logo,
 whose name the window's own name and its heading already say, and the
 marks before the list's lines. (As a control of Windows' own, a picture is
-read out as "image" with no name.)
+read out as "image" with no name.) A warning is text like the rest, in a
+box that is drawn behind it: the box says nothing, and its first word says
+what it is.
 
 How it looks is decided here and drawn with GDI and GDI+: the product's
 colours on a light desktop and their counterparts on a dark one, Windows'
@@ -60,7 +62,7 @@ PICTURES = Path(__file__).parent / "pictures"
 LOGO_ON_LIGHT, LOGO_ON_DARK = "logo-on-light.png", "logo-on-dark.png"
 
 # The kinds of thing the window holds: each is drawn in its own way.
-PartKind = Literal["logo", "heading", "lead", "intro", "does", "note", "button"]
+PartKind = Literal["logo", "heading", "lead", "warning", "intro", "does", "note", "button"]
 
 
 @dataclass(frozen=True)
@@ -81,6 +83,8 @@ def parts(asked: Asked, numbers: Sequence[int]) -> list[Part]:
     if window is None:
         raise ValueError("a question that is not in parts has no window of its own")
     held = [Part("logo", asked.title), Part("heading", asked.heading), Part("lead", window.lead)]
+    if window.warning:
+        held.append(Part("warning", window.warning))
     if window.does:
         held.append(Part("intro", window.intro))
         held += [Part("does", line) for line in window.does]
@@ -104,6 +108,7 @@ MARK, MARK_ROOM = 20, 12
 LETTERS: dict[PartKind, tuple[int, int]] = {
     "heading": (22, 600),
     "lead": (14, 400),
+    "warning": (13, 400),
     "intro": (14, 600),
     "does": (14, 400),
     "note": (12, 400),
@@ -121,6 +126,9 @@ ROOMS: dict[tuple[PartKind, PartKind], int] = {
     ("note", "note"): 8,
     ("button", "button"): 10,
 }
+# A warning stands in a box of its own, with this much room between the
+# box's edge and its letters, across and down, and corners this round.
+WARNING_ROOM, WARNING_CORNER = (14, 11), 8
 # How much of that room is kept where the window would be taller than the
 # screen has room for: tried in turn (fitted).
 TIGHTER = (1.0, 0.8, 0.6, 0.45, 0.3)
@@ -172,9 +180,14 @@ def lay_out(
             if part.kind == "does":
                 left += sized(MARK + MARK_ROOM)
                 width -= sized(MARK + MARK_ROOM)
+            elif part.kind == "warning":
+                # Inside its box, which is as wide as the rest.
+                left += sized(WARNING_ROOM[0])
+                width -= 2 * sized(WARNING_ROOM[0])
+                top += sized(WARNING_ROOM[1])
             height = measure(part, width)
         placed.append(Placed(part, left, top, width, height))
-        top += height
+        top += height + (sized(WARNING_ROOM[1]) if part.kind == "warning" else 0)
         before = part.kind
     return placed, top + room(BOTTOM)
 
@@ -205,8 +218,9 @@ class Palette:
     """The window's colours, each as 0xRRGGBB: its background, its text,
     the quieter text of the lead and the notes, the marks before the
     list's lines, the first button and the letters on it, the other
-    buttons with their letters and their edge, and whether the background
-    is a dark one (which logo, and whether the title bar is dark)."""
+    buttons with their letters and their edge, a warning's box with its
+    letters and its edge, and whether the background is a dark one (which
+    logo, and whether the title bar is dark)."""
 
     background: int
     text: int
@@ -217,6 +231,9 @@ class Palette:
     other: int
     on_other: int
     edge: int
+    warning: int
+    on_warning: int
+    warning_edge: int
     dark: bool
 
 
@@ -232,6 +249,9 @@ LIGHT = Palette(
     other=0xFEFEFE,
     on_other=0x3E3E43,
     edge=0xDADADC,
+    warning=0xFFF4D6,
+    on_warning=0x4A3200,
+    warning_edge=0xB07A00,
     dark=False,
 )
 DARK = Palette(
@@ -244,6 +264,9 @@ DARK = Palette(
     other=0x2A2A2E,
     on_other=0xF4F4F5,
     edge=0x4A4A52,
+    warning=0x3A2E10,
+    on_warning=0xFFE9B8,
+    warning_edge=0xA8832A,
     dark=True,
 )
 # Windows' own colours, by the numbers GetSysColor takes.
@@ -267,6 +290,9 @@ def contrast_palette(colour: Callable[[int], int]) -> Palette:
         other=colour(_COLOR_BTNFACE),
         on_other=colour(_COLOR_BTNTEXT),
         edge=colour(_COLOR_BTNTEXT),
+        warning=background,
+        on_warning=text,
+        warning_edge=text,
         dark=luminance(background) < 0.5,
     )
 
@@ -516,6 +542,9 @@ class _Window:
         # What Windows holds for the window until it closes.
         self._fonts: dict[str, Any] = {}
         self._brush: Any = None
+        # The brush for a warning's box, and the control that stands in it.
+        self._warning_brush: Any = None
+        self._warning: int = 0
         self._logo: Any = None
         self._icons: list[Any] = []
         self._procedure: Any = None
@@ -641,6 +670,9 @@ class _Window:
         if message == _WM_CTLCOLORSTATIC:
             palette = self._palette
             api.SetTextColor(wparam, _colorref(self._colours.get(lparam, palette.text)))
+            if lparam == self._warning:
+                api.SetBkColor(wparam, _colorref(palette.warning))
+                return _number(self._warning_brush)
             api.SetBkColor(wparam, _colorref(palette.background))
             return _number(self._brush)
         if message == _WM_DRAWITEM:
@@ -758,12 +790,19 @@ class _Window:
         if self._brush:
             api.DeleteObject(self._brush)
         self._brush = api.CreateSolidBrush(_colorref(palette.background))
+        if self._warning_brush:
+            api.DeleteObject(self._warning_brush)
+        self._warning_brush = api.CreateSolidBrush(_colorref(palette.warning))
         self._colours = {
             _number(control): palette.quiet
             if self._parts[place].kind in ("lead", "note")
             else palette.text
             for place, control in self._controls.items()
         }
+        for place, control in self._controls.items():
+            if self._parts[place].kind == "warning":
+                self._warning = _number(control)
+                self._colours[self._warning] = palette.on_warning
         if api.DwmSetWindowAttribute is not None:
             dark = ctypes.c_int(1 if palette.dark else 0)
             for attribute in (_DWMWA_DARK_TITLE_BAR, _DWMWA_DARK_TITLE_BAR_BEFORE_20H1):
@@ -1005,6 +1044,9 @@ class _Window:
                 )
                 api.SelectObject(aside, before)
                 api.DeleteDC(aside)
+        for placed in self._placed:
+            if placed.part.kind == "warning":
+                self._draw_box(device, placed)
         pictures = self._fonts.get("mark")
         api.SetBkMode(device, _TRANSPARENT)
         api.SetTextColor(device, _colorref(self._palette.mark))
@@ -1028,6 +1070,42 @@ class _Window:
                 _DT_CENTER | _DT_VCENTER | _DT_SINGLELINE | _DT_NOPREFIX,
             )
             api.SelectObject(device, before)
+
+    def _draw_box(self, device: Any, placed: Placed) -> None:
+        """The box a warning stands in: around its letters, as wide as
+        the rest of the window's text, filled and with an edge."""
+        api = self._api
+        across = round(WARNING_ROOM[0] * self._scale)
+        down = round(WARNING_ROOM[1] * self._scale)
+        left, top = placed.left - across + 0.5, placed.top - down + 0.5
+        width, height = placed.width + 2 * across - 1.0, placed.height + 2 * down - 1.0
+        corner = 2.0 * round(WARNING_CORNER * self._scale)
+        graphics, path = ctypes.c_void_p(), ctypes.c_void_p()
+        if api.GdipCreateFromHDC(device, ctypes.byref(graphics)):
+            return
+        try:
+            api.GdipSetSmoothingMode(graphics, _GDIP_ANTIALIAS)
+            api.GdipSetPixelOffsetMode(graphics, _GDIP_HALF_PIXEL)
+            if api.GdipCreatePath(0, ctypes.byref(path)):
+                return
+            right, bottom = left + width - corner, top + height - corner
+            api.GdipAddPathArc(path, left, top, corner, corner, 180.0, 90.0)
+            api.GdipAddPathArc(path, right, top, corner, corner, 270.0, 90.0)
+            api.GdipAddPathArc(path, right, bottom, corner, corner, 0.0, 90.0)
+            api.GdipAddPathArc(path, left, bottom, corner, corner, 90.0, 90.0)
+            api.GdipClosePathFigure(path)
+            brush, pen = ctypes.c_void_p(), ctypes.c_void_p()
+            if not api.GdipCreateSolidFill(0xFF000000 | self._palette.warning, ctypes.byref(brush)):
+                api.GdipFillPath(graphics, brush, path)
+                api.GdipDeleteBrush(brush)
+            edge = 0xFF000000 | self._palette.warning_edge
+            if not api.GdipCreatePen1(edge, 1.0, _GDIP_PIXELS, ctypes.byref(pen)):
+                api.GdipDrawPath(graphics, pen, path)
+                api.GdipDeletePen(pen)
+        finally:
+            if path:
+                api.GdipDeletePath(path)
+            api.GdipDeleteGraphics(graphics)
 
     def _draw_button(self, item: Any) -> None:
         """A button, as the page that approves the sign-in draws one: a
@@ -1135,12 +1213,13 @@ class _Window:
     def _let_go(self) -> None:
         """Give back what Windows held for the window."""
         api = self._api
-        for held in (*self._fonts.values(), self._brush, self._logo):
+        for held in (*self._fonts.values(), self._brush, self._warning_brush, self._logo):
             if held:
                 api.DeleteObject(held)
         for icon in self._icons:
             api.DestroyIcon(icon)
         self._fonts, self._brush, self._logo, self._icons = {}, None, None, []
+        self._warning_brush = None
 
 
 def _number(handle: Any) -> int:

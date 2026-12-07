@@ -3907,3 +3907,94 @@ def test_the_first_start_is_the_one_after_the_install_and_the_start_is_remembere
     # Where the sign-in for that address is kept, for the app's removal.
     config = load_config(overrides={"platform_url": ARGUMENTS[1]})
     assert hooks.remembered(program.own) == [KeychainTokenStore(config).kept()]
+
+
+# ── Run as an administrator ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("how", list(model.Administrator))
+def test_a_first_start_as_an_administrator_says_so_in_its_one_window(
+    desk: _Desk, how: model.Administrator
+) -> None:
+    """In the window, and in no dialog of its own before or after it. And
+    nothing is refused for it: the start goes on as any first start."""
+    desk.shell.presses = model.NOT_NOW
+
+    _first_start(desk, administrator=how)
+    desk.settled()
+
+    assert desk.shell.dialogs == [
+        model.welcome(signed_in=False, starts_at_login=True, administrator=how)
+    ]
+    assert desk.shell.told == []
+    assert desk.shell.at_login is True
+    assert desk.programs.daemon(1).command == [*packaged.shim_command(), *ARGUMENTS, "start"]
+
+
+@pytest.mark.parametrize(
+    "how", [model.Administrator.THIS_START, model.Administrator.AS_ANOTHER_ACCOUNT]
+)
+def test_a_later_start_made_as_an_administrator_says_so_once_and_changes_nothing(
+    desk: _Desk, how: model.Administrator
+) -> None:
+    """The app says nothing at a later start otherwise, so this is where a
+    person who started it with "Run as administrator" is told. The daemon
+    is started as at any start."""
+    desk.tray.end()
+    desk.tray = desk.again(administrator=how)
+
+    daemon = desk.begin()
+
+    assert desk.shell.told == [("AutoGPT", model.as_administrator(how))]
+    assert desk.shell.dialogs == []
+    assert daemon.command == [*packaged.shim_command(), *ARGUMENTS, "start"]
+    # Once for the start: not again for anything that follows.
+    desk.choose(Action.PAUSE)
+    desk.choose(Action.RESUME)
+    assert len(desk.shell.told) == 1
+
+
+@pytest.mark.parametrize("how", [None, model.Administrator.ALWAYS])
+def test_a_later_start_says_nothing_where_that_is_how_the_account_runs_everything(
+    desk: _Desk, how: model.Administrator | None
+) -> None:
+    """An account whose every program runs as an administrator: told at
+    each start, it would be told at each sign-in to Windows, of a set-up
+    that is the person's own. The first start's window has said it."""
+    desk.tray.end()
+    desk.tray = desk.again(administrator=how)
+
+    desk.begin()
+
+    assert desk.shell.told == [] and desk.shell.dialogs == []
+
+
+def test_the_program_asks_how_it_runs_and_its_tray_says_it(
+    program: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app, "_administrator", lambda: model.Administrator.THIS_START)
+    told: list[tuple[str, str]] = []
+
+    def run(tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
+        program.programs.daemon(1)
+        program.settled()
+        told.extend(program.shell.told)
+
+    program.shell.run = run  # type: ignore[method-assign]
+
+    assert app.main(ARGUMENTS) == 0
+
+    assert told == [("AutoGPT", model.as_administrator(model.Administrator.THIS_START))]
+
+
+def test_how_the_program_runs_is_this_oss_trays_to_say(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows' own word, where the program is on Windows, and nothing
+    anywhere else: no other OS has an app that could be started so."""
+    from autogpt_local_executor.tray import windows
+
+    monkeypatch.setattr(windows, "administrator", lambda: model.Administrator.ALWAYS)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert app._administrator() is model.Administrator.ALWAYS
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert app._administrator() is None
