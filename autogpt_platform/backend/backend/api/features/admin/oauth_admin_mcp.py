@@ -24,7 +24,7 @@ from backend.util.settings import Settings
 GRANT_TYPES = ["authorization_code", "refresh_token"]
 # An app with no owner is one client's own registration: nobody hands its
 # client ID to another client, and it stops working with the setting.
-REGISTERED_BY_SOMEONE: OAuthApplicationWhereInput = {"ownerId": {"not": None}}
+REGISTERED_BY_SOMEONE: OAuthApplicationWhereInput = {"NOT": [{"ownerId": None}]}
 MAX_APPS_LISTED = 20
 MAX_APPS_COMPARED = 100
 
