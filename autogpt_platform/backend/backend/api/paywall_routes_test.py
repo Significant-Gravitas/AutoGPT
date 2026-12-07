@@ -242,6 +242,8 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/integrations/codex/device-login/{login_id}",
     "GET /api/integrations/codex/device-login/{login_id}/status",
     "GET /api/integrations/credentials",
+    "GET /api/integrations/shared-credentials",
+    "GET /api/integrations/shared-credentials/{cred_id}",
     "GET /api/integrations/{provider}/credentials",
     "GET /api/integrations/{provider}/credentials/{cred_id}",
     "POST /api/integrations/{provider}/credentials/{cred_id}/picker-token",
@@ -301,6 +303,7 @@ OPEN_WHILE_PAYWALLED = {
     "DELETE /api/graphs/{graph_id}/executions/{graph_exec_id}/share",
     "POST /api/graphs/{graph_id}/executions/{graph_exec_id}/stop",
     "POST /api/integrations/codex/device-login/{login_id}/cancel",
+    "DELETE /api/integrations/shared-credentials/{cred_id}",
     "DELETE /api/integrations/{provider}/credentials/{cred_id}",
     "DELETE /api/library/agents/{library_agent_id}",
     "DELETE /api/library/folders/{folder_id}",
@@ -330,7 +333,11 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/experts/{expert_id}/pod",
     "PATCH /api/experts/{expert_id}/soul",
     "POST /api/graphs/{graph_id}/executions/{graph_exec_id}/share",
+    # Giving one's own workflow or connection to a team or the organization
+    # changes its owner and runs nothing.
+    "POST /api/graphs/{graph_id}/give-to-team",
     "PATCH /api/graphs/{graph_id}/settings",
+    "POST /api/integrations/credentials/{cred_id}/give",
     "PATCH /api/library/agents/{library_agent_id}",
     "POST /api/library/folders",
     "POST /api/library/folders/agents/bulk-move",
