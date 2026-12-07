@@ -49,7 +49,8 @@ jobs:
               "Once you're in, mention `@Maintainer` in `#dev` with a link to this PR for a priority review.",
             ].join('\n');
 
-            await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
+            // Label before commenting: if the comment fails, the run goes red and the author is
+            // never invited twice. To retry, remove the label and re-run the job.
             await github.rest.issues.createLabel({
               owner, repo, name: label, color: '5865F2',
               description: 'The author was invited to the AutoGPT Discord',
@@ -57,3 +58,4 @@ jobs:
               if (error.status !== 422) throw error;
             });
             await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: [label] });
+            await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
