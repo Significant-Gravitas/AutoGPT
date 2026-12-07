@@ -29,6 +29,7 @@ def _guide_block_source() -> str:
     page = GUIDE.read_text(encoding="utf-8")
     _, heading, section = page.partition("\n## A minimal block\n")
     assert heading, f'{GUIDE} has no "## A minimal block" section.'
+    section = section.split("\n## ", 1)[0]
     fence = re.search(r"```python\n(.*?)\n```", section, re.S)
     assert fence, f'"A minimal block" in {GUIDE} has no python code block.'
     return fence.group(1)
