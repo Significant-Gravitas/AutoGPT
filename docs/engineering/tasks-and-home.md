@@ -996,11 +996,20 @@ and asks for no tasks.
   every card, behind "+N" or the phone's dots, is titled as people say it
   ("3 need you, 1 new result") and moves with the up and down arrows, Home
   and End, as the steps do with left and right; Tab still goes round it.
+- **Steps beside a card** use the chat's marks and words (`StepRow`), held
+  still since Home never shows a turn running: a tick for "Done", an empty
+  circle for "To do", a still brand circle for "In progress" and an alert
+  for "Failed". On a card that waits on the person (an OK, a question, a
+  sign-in) the step in progress shows a clock in the warning tone and is
+  read "Waiting on you". A stuck card keeps its failed step, and a result's
+  finished task keeps "In progress".
 - **The first visit's starter** shows "What Max will do" only when the
   starter has steps. Suggested tasks (`onboarding_dump/suggested_tasks.py`)
   carry a title, a prompt, why and an owner, but no plan, so today the pane
   is not shown rather than made up. It needs suggested tasks to carry their
-  steps first.
+  steps first. Without the pane the card stops at 35rem, as the quiet day's
+  idea card does, so it lines up with the "Or start with" list, and its
+  button says "Yes, start" as the idea card's does.
 
 ## Otto's email
 
