@@ -148,10 +148,12 @@ and no other:
 | Windows | It has the hidden attribute (`FILE_ATTRIBUTE_HIDDEN`), as `AppData` does. A name that begins with a dot is an ordinary name, as in Explorer: `.vscode` shows unless whatever made it also set the attribute, as Git does for `.git`. |
 
 The mark is read from the folder itself, never from what a link points at,
-and a folder whose mark can't be read is shown like any other. On Windows
-that is a look that fails after an earlier one worked: a folder whose status
-can't be read at all is left out of a listing, as it was, by the look that
-tells a junction from a folder. The system folders left out of a Windows
+and comes with the scan of the folder it is in: on Windows the scan holds
+each folder's attributes, so no further call is made for them, and on macOS
+the folder's status is read once. A folder whose mark can't be read is shown
+like any other. On Windows a folder whose status can't be read at all is not
+in a listing: the look that tells a junction from a folder leaves it out. The
+system folders left out of a Windows
 listing altogether (above) are a separate matter: those can't be opened or
 chosen, and a hidden folder can.
 

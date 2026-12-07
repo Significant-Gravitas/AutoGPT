@@ -300,7 +300,8 @@ where the home folder is not among the roots (it can't be opened). The roots
 are still what both reference fields null return, and the way back up from
 the home folder.
 
-A shim from before either field sends neither. Their absence means "not
+Both are sent from the first release after `autogpt-platform-beta-v0.12.2`.
+A shim from that release or before sends neither. Their absence means "not
 said", never "not hidden" or "no home folder": the platform passes it on as
 null, and the folder chooser then goes by what it can tell itself (a name
 that begins with a dot, on a computer that isn't Windows; the first root,

@@ -377,12 +377,18 @@ class DirectoryBrowser:
         ordinary name there); everywhere else a name that begins with a dot,
         and on macOS also the `hidden` flag Finder goes by, which `~/Library`
         carries. It is said of the folder alone: one inside a hidden folder
-        is not hidden for that."""
+        is not hidden for that.
+
+        The mark is read from the scan's own entry, with no further look at
+        the folder. On Windows the scan already holds each folder's
+        attributes, so a listing of a thousand folders on a share asks the
+        share nothing more for them; on macOS the entry reads the folder's
+        status once."""
         if self.platform_name == "windows":
-            return _lstat_has(entry.path, "st_file_attributes", stat.FILE_ATTRIBUTE_HIDDEN)
+            return _entry_has(entry, "st_file_attributes", stat.FILE_ATTRIBUTE_HIDDEN)
         if entry.name.startswith("."):
             return True
-        return self.platform_name == "darwin" and _lstat_has(entry.path, "st_flags", stat.UF_HIDDEN)
+        return self.platform_name == "darwin" and _entry_has(entry, "st_flags", stat.UF_HIDDEN)
 
     def _canonical_accessible_directory(self, path: Path, *, to_share: bool = False) -> Path:
         """`path` as a folder the person can open: not a link, and one their
@@ -533,13 +539,13 @@ def _login_name() -> str | None:
         return None
 
 
-def _lstat_has(path: str, field: str, bit: int) -> bool:
-    """Whether the folder itself (never what a link points at) has `bit`
-    set in a field of its status that only some systems have. False where
-    the system has no such field, or the folder can't be looked at: it is
-    then shown like any other."""
+def _entry_has(entry: os.DirEntry[str], field: str, bit: int) -> bool:
+    """Whether a scanned folder itself (never what a link points at) has
+    `bit` set in a field of its status that only some systems have. False
+    where the system has no such field, or the status can't be read: the
+    folder is then shown like any other."""
     try:
-        return bool(getattr(os.lstat(path), field, 0) & bit)
+        return bool(getattr(entry.stat(follow_symlinks=False), field, 0) & bit)
     except OSError:
         return False
 
