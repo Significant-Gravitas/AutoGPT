@@ -461,7 +461,9 @@ approves the sign-in has, and says that the menu's **Computer use** and
 on (the window says where to turn it off), and **Sign in** opens the
 browser, as the menu's entry does. A screen reader reads the window as it
 reads any dialog, and the keyboard alone answers it: Tab, Enter or Space,
-Escape. Later starts show nothing. `autogpt-shim.exe` is in
+Escape. On a screen with too little room for it, its two buttons stand
+side by side, and on one with no room even so the same is asked in a
+dialog of Windows' own. Later starts show nothing. `autogpt-shim.exe` is in
 the same folder
 as the tray program, `%LOCALAPPDATA%\AutoGPTLocalPC\current`, for a
 terminal. It is the same build as the `.zip` the command installs, and

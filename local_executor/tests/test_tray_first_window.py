@@ -228,6 +228,21 @@ def test_a_window_too_tall_for_its_screen_closes_up_and_keeps_its_letters() -> N
     assert {width for _text, width in asked_for} <= {WIDTH - 2 * MARGIN, WIDTH - 2 * MARGIN - 32}
 
 
+def test_a_window_with_no_room_even_so_is_one_the_screen_has_no_room_for() -> None:
+    """What decides that there is no window at all, and that the question
+    is asked in a dialog of Windows' own (NoRoom): its height inside, with
+    the least room and the buttons side by side, against the screen's."""
+    held = _held(administrator=model.Administrator.THIS_START)
+    _least, tall = fitted(held, 1.0, _measure(), 1)
+
+    assert first_window.has_room(tall, tall) and first_window.has_room(tall, tall + 1)
+    assert not first_window.has_room(tall, tall - 1)
+    # A screen whose room Windows did not say is taken to have it.
+    assert first_window.has_room(tall, None)
+    # Raised as a failure to make the window is, to the one who asked.
+    assert issubclass(first_window.NoRoom, OSError)
+
+
 def test_a_window_still_too_tall_with_the_least_room_has_its_buttons_side_by_side() -> None:
     """The tallest window there is (the warning with both its sentences)
     on a display with little room: a button under the taskbar is worse
@@ -358,6 +373,8 @@ def test_off_windows_there_is_no_window_and_that_is_said() -> None:
 DIALOG = "#32770"
 _WM_CLOSE, _WM_KEYDOWN, _WM_KEYUP, _WM_GETICON, _DM_GETDEFID = 0x10, 0x100, 0x101, 0x7F, 0x400
 _TAB, _ENTER, _ESCAPE, _SPACE = 0x09, 0x0D, 0x1B, 0x20
+# How long a key is given to do what it does (_Up.key).
+KEY_SECONDS = 5.0
 
 
 class _Up:
@@ -474,11 +491,21 @@ class _Up:
 
     def key(self, code: int) -> None:
         """A key, to the control the keyboard is on, as the keyboard's
-        own arrive there."""
+        own arrive there, and waited for by what it does: Tab until the
+        keyboard is on another control, and a key that answers the window
+        until the window is gone. For a few seconds at most, however slow
+        the machine is, and no longer than the key takes."""
         on = self.focus() or self.window
         self.user32.PostMessageW(on, _WM_KEYDOWN, code, 0)
         self.user32.PostMessageW(on, _WM_KEYUP, code, 0xC0000001)
-        time.sleep(0.2)
+        give_up = time.monotonic() + KEY_SECONDS
+        if code == _TAB:
+            while self.focus() == on and time.monotonic() < give_up:
+                time.sleep(0.01)
+            assert self.focus() != on, "Tab did not move the keyboard"
+        else:
+            while self.thread.is_alive() and time.monotonic() < give_up:
+                time.sleep(0.01)
 
     def answered(self) -> Any:
         self.thread.join(15)
@@ -620,58 +647,62 @@ def test_on_windows_a_computer_that_is_signed_in_has_one_button(up: Callable[...
 
 
 @on_windows
-@pytest.mark.parametrize("dpi", [96, 144, 192])
+@pytest.mark.parametrize("how", [None, model.Administrator.THIS_START], ids=["plain", "warned"])
+@pytest.mark.parametrize("dpi", [96, 120, 144, 192])
 def test_on_windows_the_window_is_drawn_for_the_scaling_it_is_given(
-    up: Callable[..., _Up], dpi: int
+    dpi: int, how: model.Administrator | None
 ) -> None:
     """As wide inside as the scaling makes it, with every control inside
-    it and none over another.
+    it and none over another, and all of it clear of the taskbar: with
+    less room between its parts, and its two buttons side by side, where
+    this machine's screen needs that.
 
-    Where this machine's screen has no room for the window at that
-    scaling, even with the least room between its parts (the letters of a
-    display at 200%, on a small display that is set to 100%), its two
-    buttons stand side by side: what the window does before it lets a
-    button go under the taskbar."""
-    window = up(dpi=dpi)
-    inside = (ctypes.c_long * 4)()
-    window.user32.GetClientRect(window.window, ctypes.byref(inside))
+    Where the screen has no room for it even so (the letters of a display
+    at 200%, on a small display that is set to 100%), there is no window,
+    and the one who asked is told so."""
+    window = _Up(_asked(administrator=how), dpi=dpi)
+    try:
+        if not window.window:
+            assert dpi != 96, "at 100% the smallest screen has room for the window"
+            with pytest.raises(first_window.NoRoom):
+                window.answered()
+            return
+        inside = (ctypes.c_long * 4)()
+        window.user32.GetClientRect(window.window, ctypes.byref(inside))
 
-    assert inside[2] == round(WIDTH * dpi / 96)
-    window.user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    window.user32.ScreenToClient.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    window.user32.SystemParametersInfoW.argtypes = [
-        ctypes.c_uint,
-        ctypes.c_uint,
-        ctypes.c_void_p,
-        ctypes.c_uint,
-    ]
-    boxes = []
-    for control, _kind, text, _stops in window.controls():
-        box = (ctypes.c_long * 4)()
-        window.user32.GetWindowRect(control, ctypes.byref(box))
-        corner = (ctypes.c_long * 2)(box[0], box[1])
-        window.user32.ScreenToClient(window.window, ctypes.byref(corner))
-        left, top = corner[0], corner[1]
-        boxes.append((left, top, left + box[2] - box[0], top + box[3] - box[1], text))
-        assert left >= round(MARGIN * dpi / 96) - 1, text
-        assert left + box[2] - box[0] <= inside[2] - round(MARGIN * dpi / 96) + 1, text
-    for above, below in zip(boxes, boxes[1:]):
-        beside = below[1] == above[1] and below[0] >= above[2]
-        assert beside or below[1] >= above[3], (above, below)
-    # The part of the screen that windows have (SPI_GETWORKAREA), and the
-    # window with its frame.
-    room, outer = (ctypes.c_long * 4)(), (ctypes.c_long * 4)()
-    window.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(room), 0)
-    window.user32.GetWindowRect(window.window, ctypes.byref(outer))
-    sign_in, not_now = boxes[-2], boxes[-1]
-    if outer[3] - outer[1] <= room[3] - room[1]:
-        assert not_now[3] < inside[3]
-        if dpi == 96:
-            # Room enough on any screen: one button under the other.
-            assert not_now[1] >= sign_in[3]
-    else:
+        assert inside[2] == round(WIDTH * dpi / 96)
+        window.user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        window.user32.ScreenToClient.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        window.user32.SystemParametersInfoW.argtypes = [
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_void_p,
+            ctypes.c_uint,
+        ]
+        boxes = []
+        for control, _kind, text, _stops in window.controls():
+            box = (ctypes.c_long * 4)()
+            window.user32.GetWindowRect(control, ctypes.byref(box))
+            corner = (ctypes.c_long * 2)(box[0], box[1])
+            window.user32.ScreenToClient(window.window, ctypes.byref(corner))
+            left, top = corner[0], corner[1]
+            boxes.append((left, top, left + box[2] - box[0], top + box[3] - box[1], text))
+            assert left >= round(MARGIN * dpi / 96) - 1, text
+            assert left + box[2] - box[0] <= inside[2] - round(MARGIN * dpi / 96) + 1, text
+        for above, below in zip(boxes, boxes[1:]):
+            beside = below[1] == above[1] and below[0] >= above[2]
+            assert beside or below[1] >= above[3], (above, below)
+        sign_in, not_now = boxes[-2], boxes[-1]
         assert (sign_in[4], not_now[4]) == ("Sign in", "Not now")
-        assert sign_in[1] == not_now[1] and not_now[0] > sign_in[2]
+        assert not_now[3] < inside[3]
+        # The part of the screen that windows have (SPI_GETWORKAREA), and
+        # the window with its frame: none of it is under the taskbar.
+        room, outer = (ctypes.c_long * 4)(), (ctypes.c_long * 4)()
+        window.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(room), 0)
+        window.user32.GetWindowRect(window.window, ctypes.byref(outer))
+        assert outer[1] >= room[1] and outer[3] <= room[3], (list(outer), list(room))
+    finally:
+        window.close()
 
 
 @on_windows
@@ -690,6 +721,64 @@ def test_on_windows_a_window_that_cant_be_filled_is_not_shown_and_is_said(
     assert not window.window
     with pytest.raises(OSError, match="could not be made"):
         window.answered()
+
+
+def _let_go_is_watched(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
+    """How many fonts Windows held for a window when it gave back what it
+    held, and how many after: one pair for each time it did."""
+    seen: list[tuple[int, int]] = []
+    real = first_window._Window._let_go
+
+    def let_go(self: Any) -> None:
+        before = len(self._fonts)
+        real(self)
+        seen.append((before, len(self._fonts)))
+
+    monkeypatch.setattr(first_window._Window, "_let_go", let_go)
+    return seen
+
+
+@on_windows
+def test_on_windows_a_window_that_cant_be_made_gives_back_what_windows_held_for_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its fonts are made by then, and its brushes and icons may be: a
+    window that is never shown still gives each back, once."""
+    seen = _let_go_is_watched(monkeypatch)
+
+    def fails(self: Any) -> None:
+        raise RuntimeError("no logo")
+
+    monkeypatch.setattr(first_window._Window, "_set_logo", fails)
+    window = _Up(_asked())
+
+    assert not window.window
+    with pytest.raises(OSError, match="could not be made"):
+        window.answered()
+    [(held, left)] = seen
+    assert held > 0 and left == 0
+
+
+@on_windows
+def test_on_windows_a_screen_with_no_room_gets_no_window_and_that_is_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A screen with 300 lines for windows, whatever this machine's has:
+    the window would have a button under the taskbar however it is laid
+    out, so it is not shown, and the one who asked is told why, to ask in
+    a dialog of Windows' own instead. What Windows held is given back."""
+    from ctypes import wintypes
+
+    seen = _let_go_is_watched(monkeypatch)
+    monkeypatch.setattr(
+        first_window._Window, "_work_area", lambda self, monitor: wintypes.RECT(0, 0, 1024, 300)
+    )
+    window = _Up(_asked())
+
+    assert not window.window
+    with pytest.raises(first_window.NoRoom, match="has room for"):
+        window.answered()
+    assert len(seen) == 1 and seen[0][1] == 0
 
 
 # ── A warning ────────────────────────────────────────────────────────────────

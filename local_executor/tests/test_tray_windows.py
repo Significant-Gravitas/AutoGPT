@@ -758,14 +758,21 @@ def test_a_question_in_parts_is_asked_in_the_apps_own_window(
     assert windows.APP_ICON.is_file()
 
 
+@pytest.mark.parametrize(
+    "why",
+    [OSError("no window"), windows.first_window.NoRoom("no room on this screen")],
+    ids=["could not be made", "no room on the screen"],
+)
 def test_where_the_apps_own_window_cant_be_made_the_question_is_still_asked(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, why: Exception
 ) -> None:
     """In a dialog that Windows draws, with the same words: a first start
-    that showed nothing would offer the sign-in to nobody."""
+    that showed nothing would offer the sign-in to nobody. So too where
+    the screen has no room for the window, however it is laid out:
+    Windows' own dialog sizes itself."""
 
     def fails(asked: Any, numbers: Any, *, icon: Path) -> int | None:
-        raise OSError("no window")
+        raise why
 
     shell = WindowsShell()
     asked_plainly: list[Any] = []

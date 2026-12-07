@@ -31,9 +31,16 @@ whatever the program is), and by a new one when it is moved or the scaling
 changes. It is made whole before it is shown, comes up in front of the
 other windows, and stays in front only until another window is chosen.
 
+It is never shown with a button under the taskbar. On a screen with less
+room than it takes, the room between its parts closes up, then its two
+buttons stand side by side, and where that is not enough either there is
+no window (`NoRoom`): the question is asked in a dialog of Windows' own,
+which sizes itself. The letters are never made smaller.
+
 What decides anything is outside the calls and tested on every OS:
-`parts` (what the window holds, in order), `lay_out` and `fitted` (where
-each part goes), and the palettes.
+`parts` (what the window holds, in order), `lay_out`, `fitted` and
+`has_room` (where each part goes, and whether the screen has room), and
+the palettes.
 """
 
 from __future__ import annotations
@@ -229,6 +236,19 @@ def fitted(
     return placed, height
 
 
+def has_room(height: int, room_for: int | None) -> bool:
+    """Whether a window that tall inside has room on its screen. Where the
+    screen's room is not known, it is taken to have."""
+    return room_for is None or height <= room_for
+
+
+class NoRoom(OSError):
+    """The screen has no room for the window, even with the least room
+    between its parts and its buttons side by side. It is not shown with
+    a button under the taskbar: the one who asked asks in a dialog of
+    Windows' own, which sizes itself (windows.WindowsShell.ask)."""
+
+
 # ── Its colours ──────────────────────────────────────────────────────────────
 
 
@@ -381,6 +401,10 @@ _WS_CAPTION, _WS_SYSMENU, _WS_MINIMIZEBOX, _WS_CLIPCHILDREN = (
     0x00020000,
     0x02000000,
 )
+# The window's own: a title bar, the cross and the button that sets it
+# aside. The one value for what the window is made with and for what its
+# frame is measured by, which must be the same.
+_STYLE = _WS_CAPTION | _WS_SYSMENU | _WS_MINIMIZEBOX | _WS_CLIPCHILDREN
 # A window the taskbar shows, though no other window owns it.
 _WS_EX_APPWINDOW = 0x00040000
 _SS_CENTER, _SS_NOPREFIX = 0x1, 0x80
@@ -472,10 +496,9 @@ def template(title: str) -> Any:
     """A dialog's description as Windows reads one (DLGTEMPLATE): a window
     with a title bar, the cross and the button that sets it aside, no
     controls, and no size yet. Not shown until it has been filled."""
-    style = _WS_CAPTION | _WS_SYSMENU | _WS_MINIMIZEBOX | _WS_CLIPCHILDREN
     # No controls, at 0, 0 and of no size; then no menu, the dialogs' own
     # class, and the title.
-    described = struct.pack("<IIHhhhh", style, _WS_EX_APPWINDOW, 0, 0, 0, 0, 0)
+    described = struct.pack("<IIHhhhh", _STYLE, _WS_EX_APPWINDOW, 0, 0, 0, 0, 0)
     described += b"\0\0" + b"\0\0" + title.encode("utf-16-le") + b"\0\0"
     return ctypes.create_string_buffer(described, len(described))
 
@@ -577,20 +600,25 @@ class _Window:
         api = self._api
         self._procedure = api.DLGPROC(self._on_message)
         described = template(self._asked.title)
-        self._window = api.CreateDialogIndirectParamW(
-            api.GetModuleHandleW(None), described, None, self._procedure, 0
-        )
-        if not self._window:
-            raise ctypes.WinError(ctypes.get_last_error())
-        if self._failed is not None:
-            # Something of the window could not be made: not shown in part.
-            api.DestroyWindow(self._window)
-            raise OSError("The first start's window could not be made") from self._failed
-        self._open = True
-        api.ShowWindow(self._window, _SW_SHOWNORMAL)
-        api.PostMessageW(self._window, _WM_COME_FORWARD, 0, 0)
-        message = wintypes.MSG()
+        # Whatever happens from here on, what Windows holds for the window
+        # (its fonts, brushes and icons) is given back: also where the
+        # window could not be made, or had no room.
         try:
+            self._window = api.CreateDialogIndirectParamW(
+                api.GetModuleHandleW(None), described, None, self._procedure, 0
+            )
+            if not self._window:
+                raise ctypes.WinError(ctypes.get_last_error())
+            if self._failed is not None:
+                # Not shown in part, nor where the screen has no room for it.
+                api.DestroyWindow(self._window)
+                if isinstance(self._failed, NoRoom):
+                    raise self._failed
+                raise OSError("The first start's window could not be made") from self._failed
+            self._open = True
+            api.ShowWindow(self._window, _SW_SHOWNORMAL)
+            api.PostMessageW(self._window, _WM_COME_FORWARD, 0, 0)
+            message = wintypes.MSG()
             while self._open and api.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
                 if self._ours_first(message):
                     continue
@@ -652,7 +680,8 @@ class _Window:
         try:
             return self._answer_to(window, message, wparam, lparam)
         except Exception as exc:
-            logger.exception("The first start's window could not answer a message")
+            if not isinstance(exc, NoRoom):
+                logger.exception("The first start's window could not answer a message")
             self._failed = self._failed or exc
             if self._open:
                 self._open = False
@@ -842,7 +871,6 @@ class _Window:
         window = self._window
         self._scale = dpi / 96
         self._make_fonts()
-        style = _WS_CAPTION | _WS_SYSMENU | _WS_MINIMIZEBOX | _WS_CLIPCHILDREN
 
         # The frame is Windows' to draw, for the display the window is on:
         # also where the letters are sized for another (a picture).
@@ -854,10 +882,10 @@ class _Window:
             frame = wintypes.RECT(0, 0, width, height)
             if api.AdjustWindowRectExForDpi is not None:
                 api.AdjustWindowRectExForDpi(
-                    ctypes.byref(frame), style, False, _WS_EX_APPWINDOW, frame_dpi
+                    ctypes.byref(frame), _STYLE, False, _WS_EX_APPWINDOW, frame_dpi
                 )
             else:
-                api.AdjustWindowRectEx(ctypes.byref(frame), style, False, _WS_EX_APPWINDOW)
+                api.AdjustWindowRectEx(ctypes.byref(frame), _STYLE, False, _WS_EX_APPWINDOW)
             return frame.right - frame.left, frame.bottom - frame.top
 
         point = wintypes.POINT()
@@ -881,6 +909,13 @@ class _Window:
             )
         finally:
             api.ReleaseDC(window, device)
+        if at is None and not has_room(height, room_for):
+            # Before it is shown. Moved later to a display with less room,
+            # it stays as it is, from the top of that display.
+            raise NoRoom(
+                f"The first start's window is {height} pixels tall inside, and this screen "
+                f"has room for {room_for}"
+            )
         for place, placed in enumerate(self._placed):
             control = self._controls.get(place)
             if control is None:
@@ -1253,6 +1288,8 @@ def _colorref(colour: int) -> int:
 
 
 def _rgb(colorref: int) -> int:
+    """A colour as GDI gives one (0x00BBGGRR), as 0xRRGGBB. The same swap
+    of red and blue as `_colorref`, which undoes itself."""
     return _colorref(colorref)
 
 
@@ -1412,6 +1449,7 @@ __all__ = [
     "LOGO_ON_LIGHT",
     "MARKS",
     "PICTURES",
+    "NoRoom",
     "Palette",
     "Part",
     "Placed",
@@ -1419,6 +1457,7 @@ __all__ = [
     "contrast",
     "contrast_palette",
     "fitted",
+    "has_room",
     "lay_out",
     "parts",
     "show",

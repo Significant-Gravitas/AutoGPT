@@ -1,28 +1,27 @@
 """A folder for the account alone on Windows (windows_private.py), and
 that the shim's own folders are made so there (local_state._make_private).
 
-The failure this is for: Setup opened with "Run as administrator" starts
-the app as an administrator, and Windows calls the administrators' group
-the owner of what the app then makes. A folder that is its owner's alone
-was closed to the same account's next start, as any program is started,
-which stopped with "Access is denied" for its own folder."""
+What they hold: Windows calls the administrators' group the owner of
+what a program makes that was started as an administrator (Setup opened
+with "Run as administrator" starts the app so), and the same account's
+programs, started as any program is, have no way into a folder that is
+its owner's alone. The shim's own folders must stay open to them."""
 
 from __future__ import annotations
 
-import importlib
+import ctypes
 import json
 import logging
 import os
 import subprocess
 import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 
 import pytest
 
 from autogpt_local_executor import local_state, windows_private
 
-ROOT = Path(__file__).resolve().parents[1]
 on_windows = pytest.mark.skipif(sys.platform != "win32", reason="calls into Windows")
 # Windows' IDs for its own account for the system, for the administrators'
 # group, and for "the owner, whoever that is".
@@ -71,7 +70,8 @@ def test_where_windows_wont_make_it_so_the_folder_is_still_its_owners_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Never a folder that is open to more, and never no folder: the
-    state, the lock and the pause all go into it."""
+    state, the lock and the pause all go into it. The log says what that
+    can come to after a start as an administrator."""
 
     def refused(_folder: Path) -> None:
         raise OSError("refused")
@@ -82,7 +82,8 @@ def test_where_windows_wont_make_it_so_the_folder_is_still_its_owners_alone(
         local_state._make_for_the_account(tmp_path / "own")
 
     assert (tmp_path / "own").is_dir()
-    assert "for its owner alone (refused)" in caplog.text
+    assert "would not make" in caplog.text and "(refused)" in caplog.text
+    assert "may not be able to open the folder" in caplog.text
 
 
 def test_a_file_where_the_folder_would_be_is_said(
@@ -178,7 +179,9 @@ def test_on_windows_a_folder_that_is_there_is_left_as_it_is_and_a_file_is_refuse
     assert (there / "kept").read_bytes() == b"x" and _who_may(there) == before
     with pytest.raises(FileExistsError):
         windows_private.make(there / "kept")
-    with pytest.raises(OSError):
+    # Any other failure is its own, and never "a file is in the way": a
+    # folder that could not be made for want of the one above it.
+    with pytest.raises(FileNotFoundError):
         windows_private.make(tmp_path / "no-such-folder" / "own")
 
 
@@ -199,12 +202,128 @@ def test_on_windows_the_shims_own_folders_are_made_so(tmp_path: Path) -> None:
         assert {one for one, _rights, _inherited in who} == {SYSTEM, ADMINISTRATORS, account}, made
 
 
-@pytest.fixture
-def desktop(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    """The check's own way to start a program as a person starts one who
-    is no administrator at that moment (scripts/windows_desktop.py)."""
-    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    return importlib.import_module("windows_desktop")
+def _run_as_a_person(command_line: str, cwd: Path, seconds: float = 60) -> int | None:
+    """Run a program to its end as the account's own are started when it
+    is no administrator at that moment, from a process that runs as one:
+    with what Windows gives an administrator's ordinary programs, which
+    has the administrators' group switched off (LUA_TOKEN), at the level
+    of a program a person starts (medium). Its exit code, or None for one
+    that had not ended after `seconds`, which is then ended."""
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    handle = ctypes.c_void_p
+    kernel32.GetCurrentProcess.restype = handle
+    kernel32.CloseHandle.argtypes = [handle]
+    kernel32.WaitForSingleObject.argtypes = [handle, ctypes.c_uint]
+    kernel32.GetExitCodeProcess.argtypes = [handle, ctypes.c_void_p]
+    kernel32.TerminateProcess.argtypes = [handle, ctypes.c_uint]
+    advapi32.OpenProcessToken.argtypes = [handle, ctypes.c_uint, ctypes.c_void_p]
+    advapi32.CreateRestrictedToken.argtypes = [
+        handle,
+        ctypes.c_uint,
+        ctypes.c_uint,
+        handle,
+        ctypes.c_uint,
+        handle,
+        ctypes.c_uint,
+        handle,
+        ctypes.c_void_p,
+    ]
+    advapi32.ConvertStringSidToSidW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p]
+    advapi32.GetLengthSid.argtypes = [handle]
+    advapi32.SetTokenInformation.argtypes = [handle, ctypes.c_int, handle, ctypes.c_uint]
+    advapi32.CreateProcessAsUserW.argtypes = [
+        handle,
+        ctypes.c_wchar_p,
+        ctypes.c_void_p,
+        handle,
+        handle,
+        ctypes.c_int,
+        ctypes.c_uint,
+        ctypes.c_void_p,
+        ctypes.c_wchar_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+
+    class Level(ctypes.Structure):
+        # TOKEN_MANDATORY_LABEL (winnt.h).
+        _fields_ = [("Sid", handle), ("Attributes", ctypes.c_uint)]
+
+    class StartupInfo(ctypes.Structure):
+        # STARTUPINFOW (processthreadsapi.h).
+        _fields_ = [
+            ("cb", ctypes.c_uint),
+            *[(name, ctypes.c_wchar_p) for name in ("lpReserved", "lpDesktop", "lpTitle")],
+            *[(f"dw{place}", ctypes.c_uint) for place in range(8)],
+            ("wShowWindow", ctypes.c_ushort),
+            ("cbReserved2", ctypes.c_ushort),
+            *[(name, handle) for name in ("lpReserved2", "hStdInput", "hStdOutput", "hStdError")],
+        ]
+
+    class ProcessInformation(ctypes.Structure):
+        _fields_ = [
+            ("hProcess", handle),
+            ("hThread", handle),
+            ("dwProcessId", ctypes.c_uint),
+            ("dwThreadId", ctypes.c_uint),
+        ]
+
+    def held(done: int) -> None:
+        if not done:
+            raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
+
+    own, lesser, level = handle(), handle(), handle()
+    # To make a lesser one of what this process runs with and start a
+    # program with it: TOKEN_ASSIGN_PRIMARY, _DUPLICATE, _QUERY and
+    # _ADJUST_DEFAULT.
+    wanted = 0x0001 | 0x0002 | 0x0008 | 0x0080
+    held(advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), wanted, ctypes.byref(own)))
+    try:
+        held(
+            advapi32.CreateRestrictedToken(
+                own, 0x4, 0, None, 0, None, 0, None, ctypes.byref(lesser)
+            )
+        )
+        try:
+            held(advapi32.ConvertStringSidToSidW("S-1-16-8192", ctypes.byref(level)))
+            label = Level(level, 0x20)
+            size = ctypes.sizeof(label) + advapi32.GetLengthSid(level)
+            held(advapi32.SetTokenInformation(lesser, 25, ctypes.byref(label), size))
+            startup, made = StartupInfo(), ProcessInformation()
+            startup.cb = ctypes.sizeof(startup)
+            line = ctypes.create_unicode_buffer(command_line)
+            # With no console window of its own (0x08000000), and this
+            # process's environment.
+            held(
+                advapi32.CreateProcessAsUserW(
+                    lesser,
+                    None,
+                    line,
+                    None,
+                    None,
+                    False,
+                    0x08000000,
+                    None,
+                    str(cwd),
+                    ctypes.byref(startup),
+                    ctypes.byref(made),
+                )
+            )
+        finally:
+            kernel32.CloseHandle(lesser)
+    finally:
+        kernel32.CloseHandle(own)
+    kernel32.CloseHandle(made.hThread)
+    try:
+        if kernel32.WaitForSingleObject(made.hProcess, int(seconds * 1000)) != 0:
+            kernel32.TerminateProcess(made.hProcess, 1)
+            return None
+        code = ctypes.c_uint()
+        kernel32.GetExitCodeProcess(made.hProcess, ctypes.byref(code))
+        return int(code.value)
+    finally:
+        kernel32.CloseHandle(made.hProcess)
 
 
 LOOK = """\
@@ -223,59 +342,74 @@ json.dump(said, open(sys.argv[1], "w"))
 """
 
 
-@on_windows
-def test_on_windows_the_account_keeps_its_folder_where_the_administrators_group_owns_it(
-    tmp_path: Path, desktop: ModuleType
-) -> None:
-    """The failure itself, made on this machine: a folder whose owner is
-    the administrators' group, as Windows has it for what a program makes
-    that was started as an administrator, and a program started as the
-    account's are when it is no administrator at that moment. It reads
-    and writes in a folder made here.
-
-    Beside it, the same of a folder made by `mkdir`'s mode: where Python
-    gives that to its owner alone (3.12.4 and later), the program is
-    refused, which is what stopped the app. Such a folder, which an
-    earlier version of the app made, is the account's again once the
-    account is given it by name, as a folder made here is (what
-    docs/SECURITY.md has a person do)."""
-    import ctypes
-
+def _only_as_an_administrator() -> None:
     if not ctypes.WinDLL("shell32").IsUserAnAdmin():  # type: ignore[attr-defined]
         pytest.skip("only an administrator may hand a folder to the administrators' group")
-    ours, by_mode = tmp_path / "ours", tmp_path / "by-mode"
-    windows_private.make(ours)
-    os.mkdir(by_mode, mode=0o700)
-    for folder in (ours, by_mode):
-        (folder / "status.json").write_bytes(b"{}")
-        subprocess.run(
-            ["icacls", str(folder), "/setowner", f"*{ADMINISTRATORS}", "/T", "/Q"],
-            check=True,
-            capture_output=True,
-            timeout=60,
-        )
-    owners_alone = OWNER in {one for one, _rights, _inherited in _who_may(by_mode)[1]}
-    says, script = tmp_path / "says.json", tmp_path / "look.py"
-    script.write_text(LOOK, encoding="utf-8")
-    command = subprocess.list2cmdline(
-        [sys.executable, str(script), str(says), str(ours), str(by_mode)]
+
+
+def _as_the_administrators_groups(folder: Path) -> None:
+    """Hand a folder, and a file in it, to the administrators' group:
+    what Windows has of what a program makes that was started as an
+    administrator."""
+    (folder / "status.json").write_bytes(b"{}")
+    subprocess.run(
+        ["icacls", str(folder), "/setowner", f"*{ADMINISTRATORS}", "/T", "/Q"],
+        check=True,
+        capture_output=True,
+        timeout=60,
     )
 
-    started = desktop.start_as_a_person(command, env=dict(os.environ), cwd=tmp_path)
 
-    assert started.wait(60) == 0
-    said = json.loads(says.read_text(encoding="utf-8"))
-    assert said["ours"] == "open"
-    if owners_alone:
-        assert said["by-mode"] == "PermissionError"
+def _to_a_person(tmp_path: Path, folder: Path) -> str:
+    """What `folder` is to a program started as the account's are when it
+    is no administrator at that moment: "open" where it reads the file
+    there and writes one, or the name of the error it met."""
+    says, script = tmp_path / "says.json", tmp_path / "look.py"
+    script.write_text(LOOK, encoding="utf-8")
+    says.unlink(missing_ok=True)
+    command = subprocess.list2cmdline([sys.executable, str(script), str(says), str(folder)])
+    assert _run_as_a_person(command, tmp_path) == 0
+    return str(json.loads(says.read_text(encoding="utf-8"))[folder.name])
+
+
+@on_windows
+def test_on_windows_the_account_keeps_its_folder_where_the_administrators_group_owns_it(
+    tmp_path: Path,
+) -> None:
+    """A folder made here, whose owner is the administrators' group as
+    Windows has it after a start as an administrator: a program started
+    as the account's are when it is no administrator at that moment reads
+    and writes in it."""
+    _only_as_an_administrator()
+    ours = tmp_path / "ours"
+    windows_private.make(ours)
+    _as_the_administrators_groups(ours)
+
+    assert _to_a_person(tmp_path, ours) == "open"
+
+
+@on_windows
+def test_on_windows_a_folder_made_by_its_mode_is_closed_to_the_account_until_it_is_given_it(
+    tmp_path: Path,
+) -> None:
+    """Why the shim's folders are not made by `mkdir`'s mode: where
+    Python gives that to the folder's owner alone, a folder the
+    administrators' group owns is closed to the account's own programs.
+    And what docs/SECURITY.md has the account do about a folder made so:
+    given to the account by name, as a folder made here is, it is open."""
+    _only_as_an_administrator()
+    by_mode = tmp_path / "by-mode"
+    os.mkdir(by_mode, mode=0o700)
+    if OWNER not in {one for one, _rights, _inherited in _who_may(by_mode)[1]}:
+        pytest.skip("this Python gives mkdir's mode no effect on Windows (3.12.4 and later do)")
+    _as_the_administrators_groups(by_mode)
+
+    assert _to_a_person(tmp_path, by_mode) == "PermissionError"
+
     subprocess.run(
         ["icacls", str(by_mode), "/grant", f"{os.environ['USERNAME']}:(OI)(CI)F", "/T", "/Q"],
         check=True,
         capture_output=True,
         timeout=60,
     )
-    says.unlink()
-    again = desktop.start_as_a_person(command, env=dict(os.environ), cwd=tmp_path)
-    assert again.wait(60) == 0
-    mended = json.loads(says.read_text(encoding="utf-8"))
-    assert mended == {"ours": "open", "by-mode": "open"}, _who_may(by_mode)
+    assert _to_a_person(tmp_path, by_mode) == "open", _who_may(by_mode)

@@ -5,10 +5,8 @@
 administrators' group, and "the owner", whoever that is. Who the owner is,
 is Windows' to say, and of what a program makes that was started as an
 administrator it says the administrators' group, not the account. The
-same account's programs, started as any program is, then have no way into
-the folder: an app that a Setup opened with "Run as administrator" had
-started stopped at its next start, from the Start menu or at the next
-sign-in, with "Access is denied" for its own folder.
+same account's programs, started as any program is, have no way into such
+a folder.
 
 So a folder is made here for the account by its own name: the system, the
 administrators' group, and the account. That is what the owner's rights
