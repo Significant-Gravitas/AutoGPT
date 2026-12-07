@@ -258,6 +258,31 @@ describe("ExpertTaskCard steps when the status changes", () => {
     expect(toggle(3).getAttribute("aria-expanded")).toBe("true");
   });
 
+  test("a list open through an answer typed in the chat closes when the work ends", () => {
+    const { rerender } = render(card({}));
+    expect(toggle(3).getAttribute("aria-expanded")).toBe("true");
+
+    rerender(card({ status: "needs_you" }));
+    rerender(card({ status: "working" }));
+    rerender(card({ status: "needs_you" }));
+    expect(toggle(3).getAttribute("aria-expanded")).toBe("true");
+
+    rerender(card({ status: "done", steps: steps(4) }));
+    expect(toggle(4).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  test("a list the person opened while it waited on them stays open when it finishes", async () => {
+    const { rerender } = render(card({ defaultStepsOpen: false }));
+    rerender(card({ defaultStepsOpen: false, status: "needs_you" }));
+    await userEvent.click(toggle(3));
+    expect(toggle(3).getAttribute("aria-expanded")).toBe("true");
+
+    rerender(
+      card({ defaultStepsOpen: false, status: "done", steps: steps(4) }),
+    );
+    expect(toggle(4).getAttribute("aria-expanded")).toBe("true");
+  });
+
   test("a stopped task closes its list, even one the person opened", async () => {
     const { rerender } = render(card({ defaultStepsOpen: false }));
     await userEvent.click(toggle(3));

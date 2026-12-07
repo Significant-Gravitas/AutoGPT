@@ -615,10 +615,12 @@ chat never shows tasks.
   "To-do list" without the name when the name is long, and a list that
   cannot load says "Couldn't load this chat's tasks." with "Try again".
   The to-do list opens while a task works (unless it is long) and closes
-  when the work ends (Done, Stuck or Scheduled), so a card that finishes
-  while the person watches looks as it does when they come back; a list
-  the person opened or closed stays as they left it, and a stopped task
-  always closes it. Needs you leaves it as it is. A screen reader hears the
+  when the work ends (Done, Stuck or Scheduled) from Working or Needs you,
+  so a card that finishes while the person watches looks as it does when
+  they come back. It closes from Needs you too because an answer typed in
+  the chat leaves the card on Needs you until the task's record catches
+  up. A list the person opened or closed stays as they left it, and a
+  stopped task always closes it. Moving into Needs you leaves it as it is. A screen reader hears the
   track as stages ("Status: Working, stage 2 of 4"), since "step" is a
   to-do item.
 - **Holding the chat's end.** The chat's scroll area holds a thread at its

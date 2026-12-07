@@ -13,8 +13,14 @@ interface Args {
   defaultOpen: boolean;
 }
 
-/** A turn that ends the work closes the list it opened, so a card that
- *  finishes while the person watches looks as it does when they come back. */
+/** Work that ends closes the list, so a card that finishes while the person
+ *  watches looks as it does when they come back. The work can end from
+ *  Needs you as well as Working: after an answer typed in the chat, the card
+ *  shows Needs you again until the task's record catches up. */
+const OPEN_STATUSES: ReadonlySet<ExpertTaskStatus> = new Set([
+  "working",
+  "needs_you",
+]);
 const CLOSES_AFTER_WORK: ReadonlySet<ExpertTaskStatus> = new Set([
   "done",
   "stuck",
@@ -29,8 +35,10 @@ export function useStepList({ steps, status, defaultOpen }: Args) {
     setSeenStatus(status);
     // A stopped task closes its list: nothing in it moves any more. Work
     // that ends closes it too, unless the person opened or closed it.
+    // Moving into Needs you leaves the list as it is.
     const workEnded =
-      seenStatus === "working" &&
+      seenStatus !== undefined &&
+      OPEN_STATUSES.has(seenStatus) &&
       status !== undefined &&
       CLOSES_AFTER_WORK.has(status);
     if (status === "cancelled" || (workEnded && !touched)) setIsOpen(false);
