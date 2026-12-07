@@ -69,6 +69,7 @@ jobs:
   fullstack:
     needs: changes
     if: needs.changes.outputs.fullstack == 'true'
+    cache-mode: read
     permissions:
       contents: read
       packages: write
@@ -82,6 +83,7 @@ jobs:
   journeys:
     needs: changes
     if: needs.changes.outputs.fullstack == 'true'
+    cache-mode: read
     permissions:
       contents: read
       packages: write
