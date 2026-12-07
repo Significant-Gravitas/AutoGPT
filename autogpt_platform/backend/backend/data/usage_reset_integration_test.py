@@ -14,7 +14,6 @@ from prisma.enums import SubscriptionTier
 from prisma.errors import UniqueViolationError
 from prisma.models import CreditTransaction, UsageReset, User
 
-from backend.util.usage_windows import clock_from_state
 from backend.data import account_deletion
 from backend.data import usage_clock_integration_fixtures as fixtures
 from backend.data import usage_reset, usage_reset_card
@@ -38,6 +37,7 @@ from backend.data.usage_reset_card import (
 )
 from backend.util.exceptions import InsufficientBalanceError
 from backend.util.posthog_events import PostHogEvent
+from backend.util.usage_windows import clock_from_state
 
 billing_user = fixtures.billing_user
 pytestmark = fixtures.pytestmark

@@ -16,7 +16,6 @@ from backend.copilot.usage_counters import (
     read_counters,
     record_spend,
 )
-from backend.util.usage_windows import UsageWindows, windows_for_period
 from backend.data import usage_clock_integration_fixtures as fixtures
 from backend.data.redis_client import get_redis_async
 from backend.data.usage_reset_marker import (
@@ -24,6 +23,7 @@ from backend.data.usage_reset_marker import (
     mark_reset,
     reset_mark_key,
 )
+from backend.util.usage_windows import UsageWindows, windows_for_period
 
 pytestmark = fixtures.pytestmark
 

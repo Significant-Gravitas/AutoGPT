@@ -16,8 +16,6 @@ from prisma.errors import UniqueViolationError
 from prisma.models import UsageReset
 from pydantic import BaseModel
 
-from backend.util.usage_windows import clock_from_state
-from backend.util.usage_windows import CHECKOUT_LIFETIME_SECONDS
 from backend.data.account_deletion import refuse_closed_account
 from backend.data.credit import get_stripe_customer_id
 from backend.data.pro_activation import get_usage_activation_state
@@ -28,6 +26,7 @@ from backend.data.usage_reset import ResetPurchase, announce_reset, find_reset_p
 from backend.util import posthog_client
 from backend.util.posthog_events import PostHogEvent
 from backend.util.settings import Settings
+from backend.util.usage_windows import CHECKOUT_LIFETIME_SECONDS, clock_from_state
 
 logger = logging.getLogger(__name__)
 settings = Settings()

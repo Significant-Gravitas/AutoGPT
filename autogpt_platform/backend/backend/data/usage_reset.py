@@ -37,13 +37,13 @@ from prisma.models import UsageReset
 from pydantic import BaseModel
 from redis.exceptions import RedisClusterException, RedisError
 
-from backend.util.usage_windows import clock_from_state
-from backend.data.usage_reset_marker import mark_reset
 from backend.data.credit import UsageTransactionMetadata, UserCredit
 from backend.data.db import transaction
 from backend.data.pro_activation import get_usage_activation_state
+from backend.data.usage_reset_marker import mark_reset
 from backend.util.exceptions import InsufficientBalanceError
 from backend.util.json import SafeJson
+from backend.util.usage_windows import clock_from_state
 
 logger = logging.getLogger(__name__)
 

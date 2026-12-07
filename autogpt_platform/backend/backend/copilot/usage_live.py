@@ -29,6 +29,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.usage_counters import Recorded, read_counters, record_spend
+from backend.data.pro_activation import UsageActivationState
 from backend.util.usage_windows import (
     ClockSource,
     ResolvedClock,
@@ -37,7 +38,6 @@ from backend.util.usage_windows import (
     reserve_today,
     weekly_limit_for,
 )
-from backend.data.pro_activation import UsageActivationState
 
 logger = logging.getLogger(__name__)
 

@@ -113,11 +113,6 @@ from backend.copilot.usage_state import (
     WindowReading,
     usage_verdict,
 )
-from backend.util.usage_windows import (
-    RESET_CUTOFF_SECONDS,
-    ClockSource,
-    clock_from_state,
-)
 from backend.data.db_accessors import credit_db, user_db
 from backend.data.posthog_lifecycle_sync import schedule_posthog_lifecycle_sync
 from backend.data.pro_activation import UsageActivationState
@@ -128,6 +123,11 @@ from backend.util.cache import cached
 from backend.util.exceptions import UserPaywalledError
 from backend.util.feature_flag import Flag, get_feature_flag_value
 from backend.util.platform_payment import is_platform_payment_enabled
+from backend.util.usage_windows import (
+    RESET_CUTOFF_SECONDS,
+    ClockSource,
+    clock_from_state,
+)
 
 if TYPE_CHECKING:
     import stripe

@@ -23,9 +23,9 @@ nothing here swallows one.
 
 from pydantic import BaseModel
 
-from backend.util.usage_windows import UsageWindows
 from backend.data.redis_client import get_redis_async
 from backend.data.usage_reset_marker import reset_mark_key
+from backend.util.usage_windows import UsageWindows
 
 KEY_PREFIX = "usage:v2"
 # How long a day counter outlives its day, for late costs and inspection.

@@ -25,17 +25,17 @@ from typing import Literal
 
 from backend.copilot.trial_reads import forget_usage_state
 from backend.copilot.usage_activation import get_ready_usage_state
+from backend.data.db_accessors import usage_clock_db
+from backend.data.pro_activation import UsageActivationState
+from backend.data.redis_client import get_redis_async
+from backend.util import posthog_client
+from backend.util.posthog_events import PostHogEvent
 from backend.util.usage_windows import (
     ResolvedClock,
     clock_from_state,
     has_period,
     is_stripe_billed,
 )
-from backend.data.db_accessors import usage_clock_db
-from backend.data.pro_activation import UsageActivationState
-from backend.data.redis_client import get_redis_async
-from backend.util import posthog_client
-from backend.util.posthog_events import PostHogEvent
 
 logger = logging.getLogger(__name__)
 
