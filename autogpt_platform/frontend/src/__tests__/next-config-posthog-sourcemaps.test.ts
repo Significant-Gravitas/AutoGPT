@@ -33,9 +33,10 @@ afterEach(() => {
 });
 
 describe("next.config.mjs PostHog source-map upload", () => {
-  it("uploads with both build-only credentials and keeps the key out of the browser bundle", async () => {
+  it("enables uploads with both build-only credentials and keeps the key out of the browser bundle", async () => {
     vi.stubEnv("POSTHOG_SOURCEMAP_UPLOAD_KEY", uploadKey);
     vi.stubEnv("POSTHOG_SOURCEMAP_PROJECT_ID", "117338");
+    vi.stubEnv("POSTHOG_RELEASE_ID", "test-release-id");
 
     const config = await loadConfig();
 
@@ -45,6 +46,8 @@ describe("next.config.mjs PostHog source-map upload", () => {
       { defaultConfig: {} },
     );
     expect(resolved.productionBrowserSourceMaps).toBe(true);
+    expect(resolved.env?.POSTHOG_RELEASE_ID).toBe("test-release-id");
+    expect(resolved.turbopack?.debugIds).toBe(true);
     expect(JSON.stringify(resolved.env)).not.toContain(uploadKey);
     expect(Object.keys(resolved.env ?? {})).not.toContain(
       "POSTHOG_SOURCEMAP_UPLOAD_KEY",

@@ -170,19 +170,26 @@ function serveWorkflow(
 }
 
 // Opened from the Library, so the URL names no tab or item yet.
-function renderWorkflowPage() {
-  const queryClient = new QueryClient({
+function renderWorkflowPage(
+  queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
-  });
+  }),
+) {
   const onUrlUpdate = vi.fn<(event: UrlUpdateEvent) => void>();
-  render(
+  const { unmount, rerender } = render(
     <NuqsTestingAdapter hasMemory onUrlUpdate={onUrlUpdate}>
-      <AgentLibraryPage />
+      {null}
     </NuqsTestingAdapter>,
     { queryClient },
   );
+  rerender(
+    <NuqsTestingAdapter hasMemory onUrlUpdate={onUrlUpdate}>
+      <AgentLibraryPage />
+    </NuqsTestingAdapter>,
+  );
 
   return {
+    unmount,
     async waitForAnswer(list: List) {
       await waitFor(() =>
         expect(
@@ -256,6 +263,37 @@ test.each(ORDERS)(
     );
   },
 );
+
+test("reopening a cached schedule-only workflow never reads its schedule as a task", async () => {
+  serveWorkflow([]);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const firstVisit = renderWorkflowPage(queryClient);
+  expect(await screen.findByText("Next run")).toBeDefined();
+  await waitFor(() =>
+    expect(firstVisit.openedInURL()).toEqual({
+      tab: "scheduled",
+      item: schedule.id,
+    }),
+  );
+  firstVisit.unmount();
+
+  const readTask = vi.fn(() => {
+    throw HttpResponse.json({ detail: "Not found" }, { status: 404 });
+  });
+  server.use(getGetV1GetExecutionDetailsMockHandler(readTask));
+  const nextVisit = renderWorkflowPage(queryClient);
+
+  expect(await screen.findByText("Next run")).toBeDefined();
+  await waitFor(() =>
+    expect(nextVisit.openedInURL()).toEqual({
+      tab: "scheduled",
+      item: schedule.id,
+    }),
+  );
+  expect(readTask).not.toHaveBeenCalled();
+});
 
 test("a workflow whose task list fails shows the error and doesn't open its schedule", async () => {
   serveWorkflow([], undefined, { failTasks: true });

@@ -245,7 +245,7 @@ class RegistryCacheTests(unittest.TestCase):
         self.assertIn(
             "run: python3 ../../.github/scripts/frontend_typecheck.py", frontend
         )
-        self.assertIn("run: pnpm exec next lint", frontend)
+        self.assertIn("run: pnpm lint:eslint", frontend)
         validation = workflow.split("  build-and-scan:", 1)[1].split(
             "  publish-platform-digests:", 1
         )[0]
