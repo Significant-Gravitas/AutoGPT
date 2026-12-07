@@ -355,9 +355,9 @@ nothing back. Only choosing the entry in the menu turns it on again.
   again at every start.
 - **A service's entry that can't be read (macOS).** On a Mac the service's
   entry is a file in the account's `LaunchAgents`, so the app knows that
-  one is there even where it can't read what the entry starts. Today that
-  is every such entry, since nothing reads a LaunchAgent's command yet;
-  later it is one that `autogpt-shim install` did not write. Every entry
+  one is there even where it can't read what the entry starts: a file
+  that `autogpt-shim install` did not write, or one that can't be opened.
+  Every entry
   a login could start the terminal's service from counts, and not only
   the one whose command is read: the one under the service's label, the
   one under the label it had before (`FORMER_LAUNCHD_LABEL` in
@@ -497,17 +497,20 @@ trust is little, and is said here so that it is not looked for:
   on from the start and ask nothing either way, they are kept in the same
   `tray.json`, and what this page says of the Windows app's menu holds for
   it.
-- **Beside the terminal's service, both start off.** The app can't yet
-  read what a LaunchAgent that `autogpt-shim install` wrote starts, so it
-  can't tell whether that service was set up without commands or computer
-  use, nor which AutoGPT it is for. Where such an entry is in the
-  account's `LaunchAgents`, the app turns both off for its own
-  connection, says so once that connection is the one the Mac has, and
-  leaves the entry in place
+- **Beside the terminal's service, the app goes by what that service was
+  set up with**, as the Windows app does: it reads the service's command
+  from its LaunchAgent, keeps off what the service ran without, and only
+  then takes the service's place.
+- **Beside an entry of that service that it can't read, both start off.**
+  That is an entry under the label the service had before, one launchd
+  has loaded though its file is gone, or a file `autogpt-shim install`
+  did not write: the app can't tell whether it was set up without
+  commands or computer use, nor which AutoGPT it is for. It turns both
+  off for its own connection, says so once that connection is the one
+  the Mac has, and leaves the entry in place
   ([What keeps an off](#what-keeps-an-off-and-where-one-can-still-be-lost)).
-  That is true of every Mac that has the terminal's service, also one set
-  up with both on and one whose service is for another AutoGPT: a person
-  turns them on in the app's menu, once.
+  That is so also where the entry was set up with both on, or is for
+  another AutoGPT: a person turns them on in the app's menu, once.
 - **It is not signed** with an Apple Developer ID, and not notarized. Its
   signature is ad hoc, made by the build, which says nothing of who built
   it: macOS refuses a copy a browser downloaded until a person allows it.

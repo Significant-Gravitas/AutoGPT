@@ -619,13 +619,22 @@ What it is today:
   another one each time. The app can't start at login from there, and
   says to move it to the Applications folder and open it from there.
 - **Beside the command's service** (`autogpt-shim install`, or the setup
-  card's command), the app can't yet read what that service was set up
-  with. So it turns Computer use and Commands off for its own connection
-  and leaves the service as it is. While the service's connection has the
-  Mac, the app shows that connection and its menu can't change it. Once
-  the app's own connection is the one that runs, it says once that both
-  are off: turn either on in the app's menu. Or remove the service first
-  with `autogpt-shim uninstall`.
+  card's command), the app does what [the Windows app](#the-windows-app)
+  does. Where that service is for the same AutoGPT, the app takes its
+  place: what the service was set up without (Computer use, Commands) is
+  off in the app from then on, the service is stopped and removed, and
+  the app starts at login instead. Opened from a folder that is no
+  Applications folder, the app leaves the service in place until you
+  choose Start at login. A service for another AutoGPT is left alone.
+- Where an entry of that service is there that the app can't read (one
+  from before the service's name changed, one macOS has loaded though its
+  file is gone, or a file `autogpt-shim install` did not write), the app
+  turns Computer use and Commands off for its own connection and leaves
+  the entry as it is. While that service's connection has the Mac, the app
+  shows that connection and its menu can't change it. Once the app's own
+  connection is the one that runs, it says once that both are off: turn
+  either on in the app's menu. Or remove the service first with
+  `autogpt-shim uninstall`.
 - It is **not signed** with an Apple Developer ID. A copy downloaded with
   a browser is refused by macOS until it is allowed under System Settings,
   Privacy & Security. Each new build is a new program to macOS, which
