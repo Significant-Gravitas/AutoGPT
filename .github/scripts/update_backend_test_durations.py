@@ -15,7 +15,7 @@ def weights_from_reports(paths: list[Path]) -> dict:
     layouts = {report["layout"] for report in reports}
     if len(sources) != 1 or None in sources or len(layouts) != 1:
         raise ValueError("Use one source revision and one layout per calibration")
-    observations = defaultdict(list)
+    observations = defaultdict(lambda: defaultdict(float))
     versions = defaultdict(set)
     partitioned = any(report.get("partition", 0) for report in reports)
     for report in reports:
@@ -30,7 +30,7 @@ def weights_from_reports(paths: list[Path]) -> dict:
         versions[version].add(shard)
         for name, values in report["files"].items():
             if values["cases"]:
-                observations[name].append(
+                observations[name][version] += (
                     values["collection_seconds"] + values["test_seconds"]
                 )
     if any(shards != set(report_shards(partitioned)) for shards in versions.values()):
@@ -40,7 +40,7 @@ def weights_from_reports(paths: list[Path]) -> dict:
         "source_sha": sources.pop(),
         "measurement": "Median per-file collection, setup, call, and teardown seconds",
         "seconds": {
-            name: round(statistics.median(values), 3)
+            name: round(statistics.median(values.values()), 3)
             for name, values in sorted(observations.items())
         },
     }

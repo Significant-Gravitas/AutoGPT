@@ -1,7 +1,9 @@
+import fnmatch
 import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -20,6 +22,63 @@ from backend_test_shard import (
 
 
 class BackendShardTests(unittest.TestCase):
+    def test_sandbox_isolation_shard_keeps_a_supported_host(self):
+        from backend_shard_weights import (
+            load_weights,
+            partition_file_segments,
+            path_shard,
+        )
+
+        root = Path(__file__).resolve().parents[2]
+        backend = root / "autogpt_platform/backend"
+        config = tomllib.loads((backend / "pyproject.toml").read_text(encoding="utf-8"))
+        patterns = config["tool"]["pytest"]["ini_options"].get(
+            "python_files", ["test_*.py", "*_test.py"]
+        )
+        tracked = subprocess.run(
+            ["git", "ls-files", "-z", "--", "autogpt_platform/backend"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split("\0")
+        files = [
+            path.removeprefix("autogpt_platform/backend/")
+            for path in tracked
+            if path and any(fnmatch.fnmatch(Path(path).name, p) for p in patterns)
+        ]
+        weights = load_weights(root / ".github/scripts/backend-test-durations.json")
+        owners = partition_file_segments(
+            [path for path in files if path_shard(path) == "copilot"],
+            weights,
+            PARTITIONS["copilot"],
+            backend_test_shard.CASE_SPLIT_FILES,
+        )
+        sandbox_parts = owners["backend/copilot/tools/sandbox_isolation_test.py"]
+        workflow = yaml.safe_load(
+            (root / ".github/workflows/platform-backend-ci.yml").read_text(
+                encoding="utf-8"
+            )
+        )
+        job = workflow["jobs"]["test"]
+        self.assertEqual(
+            job["runs-on"],
+            "${{ inputs.test_layout == 'weighted' && 'ubuntu-latest' || "
+            "matrix.runner || 'ubuntu-24.04-arm' }}",
+        )
+        matrix = job["strategy"]["matrix"]
+        for version in matrix["python-version"]:
+            for part in sandbox_parts:
+                matching = [
+                    entry
+                    for entry in matrix["include"]
+                    if entry["python-version"] == version
+                    and entry["test-shard"] == "copilot"
+                    and entry["partition"] == part
+                ]
+                self.assertEqual(len(matching), 1)
+                self.assertEqual(matching[0].get("runner"), "ubuntu-latest")
+
     def test_all_test_locations_are_assigned_once_with_backend_config(self):
         paths = [
             "backend/data/sample_unit_test.py",
