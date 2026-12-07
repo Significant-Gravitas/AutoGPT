@@ -141,7 +141,7 @@ class MyBlock(Block):
 
 **Block initialization:**
 
-- **`id`**: A UUID you generate once and paste in as a string. Never compute it in code: a new ID on every start breaks every saved workflow that uses the block. See [Block ID](new_blocks.md#block-id).
+- **`id`**: A version 4 UUID you generate once and paste in as a string. Never compute it in code: a new ID on every start breaks every saved workflow that uses the block. See [Block ID](new_blocks.md#block-id).
 - **`description`**: Brief description of what the block does
 - **`categories`**: Choose from `BlockCategory` enum (e.g., SEARCH, AI, PRODUCTIVITY)
 - **`input_schema` / `output_schema`**: Assign the Input and Output classes
@@ -177,7 +177,7 @@ The `ProviderBuilder` registers the provider and what it supports. It allows you
 
 ### Block Implementation
 
-1. **Unique ID**: A UUID generated once and pasted in as a string
+1. **Unique ID**: A version 4 UUID generated once and pasted in as a string
 2. **Categories**: Choose from `BlockCategory` enum (e.g., SEARCH, AI, PRODUCTIVITY)
 3. **Effect**: Declare what running the block does with `effect=BlockEffect.…`
 4. **async run()**: Main execution method that yields outputs
@@ -352,7 +352,7 @@ poetry run pytest 'backend/blocks/test/test_block.py::test_available_blocks[MyBl
 - [ ] Add provider to `ProviderName` in `backend/integrations/providers.py` if using that enum in credentials; SDK integrations can register names through `ProviderBuilder`
 - [ ] Define credentials with `_auth.py` helpers or the SDK provider configuration, and register the description and supported auth types in `_config.py`
 - [ ] Implement block class with Input/Output schemas
-- [ ] Generate the block ID once and paste it in as a string
+- [ ] Generate the block ID (a version 4 UUID) once and paste it in as a string
 - [ ] Declare the block's effect with `effect=BlockEffect.…`
 - [ ] Choose appropriate block categories
 - [ ] Implement `async run()` method

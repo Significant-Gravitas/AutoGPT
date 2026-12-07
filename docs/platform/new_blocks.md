@@ -7,7 +7,7 @@ layout:
 
 # Build your own Blocks
 
-A block is one step in a workflow: a Python class with an `Input` schema, an `Output` schema and an async `run` method that yields outputs. The platform finds new blocks on its own, so there's nothing to register: add the file, and your block appears in the builder.
+A block is one step in a workflow: a Python class with an `Input` schema, an `Output` schema and an async `run` method that yields outputs. The platform finds new blocks on its own, so there's nothing to register: add the file, and the loader picks your block up.
 
 This page tells you which existing block to copy, the rules every block has to follow, and how to test and document yours. For the code itself, read the blocks in the repository. Each one runs its own test in CI, so a block you copy is known to work. To run the platform locally, see [Setting Up AutoGPT](getting-started.md).
 
@@ -30,7 +30,7 @@ Newer providers declare themselves with `ProviderBuilder` in a `_config.py`, as 
 ## Steps
 
 1. **Create the module.** A provider's blocks go in a package, `blocks/<provider>/`. A block without a provider can be a single module in `blocks/`. Use only lowercase letters, digits and underscores in the names; the loader refuses anything else.
-2. **Declare the provider** in `<provider>/_config.py` with `ProviderBuilder`, as the example for your kind of credentials does. Skip this for a block without a provider.
+2. **Declare the provider** in `<provider>/_config.py` with `ProviderBuilder`, as the example for your kind of credentials does. Skip this for a block without a provider. A provider that signs in only with OAuth also needs its client ID and secret set, in the environment variables you name in `.with_oauth`. Without them it offers no way to connect, and the loader hides its blocks from the builder and from `test_block.py`.
 3. **Write the block class.** Its name ends in `Block`; a shared base class ends in `Base` instead. Give every `Input` and `Output` field a type and a `SchemaField`. A `bool` input needs a default, and an `error` output, if you declare one, is a `str`. The loader refuses a block that breaks any of these.
 4. **Give it a fixed ID.** See [Block ID](#block-id).
 5. **Declare its effect.** See [Effect](#effect).
@@ -63,7 +63,7 @@ class ReverseTextBlock(Block):
 
     def __init__(self):
         super().__init__(
-            id="paste-a-uuid-you-generated-once",
+            id="paste-a-uuid-you-generated-once",  # see Block ID below
             description="Reverses the characters of a piece of text.",
             categories={BlockCategory.TEXT},
             input_schema=ReverseTextBlock.Input,
@@ -83,7 +83,7 @@ class ReverseTextBlock(Block):
 
 ### Block ID
 
-Saved workflows and the marketplace refer to a block by its ID, so the ID must never change. Generate it once, for example with `python -c "import uuid; print(uuid.uuid4())"`, and paste it in as a string. Never compute it: `id=str(uuid.uuid4())` in `__init__` gives the block a new ID every time the server starts, and every workflow that uses it breaks. The loader only checks that an ID looks like a UUID and that no other block has it, so it can't catch that. Don't reuse another block's ID either.
+Saved workflows and the marketplace refer to a block by its ID, so the ID must never change. Generate a version 4 UUID once, for example with `python -c "import uuid; print(uuid.uuid4())"`, and paste it in as a string; `test_block.py` fails any other version. Never compute it: `id=str(uuid.uuid4())` in `__init__` gives the block a new ID every time the server starts, and every workflow that uses it breaks. The loader only checks that the ID is 36 characters long and that no other block has it, so it can't catch that. Don't reuse another block's ID either.
 
 ### Effect
 
@@ -104,7 +104,7 @@ Raise `BlockInputError` when the user has to change an input, and `BlockExecutio
 
 ### HTTP requests
 
-Make HTTP calls through `Requests` from `backend.util.request`, which `backend.sdk` also exports, never through `requests`, `httpx` or `aiohttp` directly. Before it connects, it resolves the host and refuses private and internal addresses (`BLOCKED_IP_NETWORKS` in [`backend/util/request.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/util/request.py)), so a URL a user typed can't reach the platform's own network. It follows redirects and checks every hop the same way; pass `allow_redirects=False` to stop at the first response. A redirect to another origin goes without the request's credentials. By default it raises on an error status; pass `raise_for_status=False` to get the response instead. Hosts you trust go in `trusted_origins`.
+Make HTTP calls through `Requests` from `backend.util.request`, which `backend.sdk` also exports, never through `requests`, `httpx` or `aiohttp` directly. Before it connects, it resolves the host and refuses private and internal addresses (`BLOCKED_IP_NETWORKS` in [`backend/util/request.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/util/request.py)), so a URL a user typed can't reach the platform's own network. It follows redirects and checks every hop the same way; pass `allow_redirects=False` to stop at the first response. On a redirect to another origin it drops `auth=`, cookies and every header whose name looks like a credential's, such as `Authorization` or any name containing `key`, `token` or `secret`. Name any other secret header in `sensitive_headers`. A 307 or 308 redirect, or a 301 or 302 of any method but POST, sends the request body again, so pass `allow_redirects=False` when the body carries a credential. By default it raises on an error status; pass `raise_for_status=False` to get the response instead. Hosts in `trusted_origins` skip the address check, so list only fixed hosts you trust there, never a host taken from user input.
 
 ### Files
 
@@ -137,7 +137,7 @@ poetry run pytest backend/blocks/test/test_block.py -k ReverseTextBlock
 
 Use your block's class name in place of `ReverseTextBlock`.
 
-For logic the inline test can't reach, add a `<module>_test.py` next to the block. The loader skips `*_test.py` and `test_*.py` files, so the test doesn't run at startup. [`slack/slack_test.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/blocks/slack/slack_test.py) calls blocks directly, and `execute_block_test(MyBlock())` from `backend.util.test` runs a block's inline test from your own. [Running tests](https://agpt.co/docs/contribute/testing) covers the rest of the suite.
+For logic the inline test can't reach, add a `<module>_test.py` next to the block. The loader skips `*_test.py` and `test_*.py` files, so the test doesn't run at startup. [`slack/slack_test.py`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/autogpt_platform/backend/backend/blocks/slack/slack_test.py) calls blocks directly, and `await execute_block_test(MyBlock())` from `backend.util.test` runs a block's inline test from your own async test. [Running tests](https://agpt.co/docs/contribute/testing) covers the rest of the suite.
 
 ## Block docs
 

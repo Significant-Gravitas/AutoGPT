@@ -153,7 +153,7 @@ The expert style eval (`backend/copilot/eval/style/`) reads the roster from that
 
 ### Adding a new block
 
-Read [Build your own Blocks](@../../docs/platform/new_blocks.md) first. It names the tested block to copy for each kind of integration, and the rules every block has to follow. The [Block SDK Guide](../../docs/platform/block-sdk-guide.md) covers `ProviderBuilder` in more detail.
+Read [Build your own Blocks](../../docs/platform/new_blocks.md) first. It names the tested block to copy for each kind of integration, and the rules every block has to follow. The [Block SDK Guide](../../docs/platform/block-sdk-guide.md) covers `ProviderBuilder` in more detail.
 
 Quick steps:
 
@@ -161,7 +161,7 @@ Quick steps:
 2. Configure the provider using `ProviderBuilder` in `_config.py`
 3. Inherit from `Block` and define the input/output schemas with `BlockSchemaInput`, `BlockSchemaOutput` and `SchemaField`
 4. Implement the async `run` method
-5. Give the block a fixed ID: generate a UUID once (`python -c "import uuid; print(uuid.uuid4())"`) and paste it in as a string literal. Never compute it in code; a new ID on every start breaks every saved workflow that uses the block
+5. Give the block a fixed ID: generate a version 4 UUID once (`python -c "import uuid; print(uuid.uuid4())"`) and paste it in as a string literal. Never compute it in code; a new ID on every start breaks every saved workflow that uses the block
 6. Declare what running the block does with `effect=BlockEffect.…`; `test_block_declares_an_effect` fails a block without one
 7. Test with `poetry run pytest backend/blocks/test/test_block.py -k <YourBlock>`
 
