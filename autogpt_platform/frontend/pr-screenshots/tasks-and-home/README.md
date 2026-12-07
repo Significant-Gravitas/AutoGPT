@@ -1,6 +1,6 @@
 # Tasks and the new Home: screenshots
 
-Screens from the real app with the `expert-tasks` flag on, made-up accounts and a scripted model, at 1280 px (desktop) and 390 px (phone). Captured in the design pass (SECRT-3926); each moment's differences from the prototype, and what was done about them, are listed in the pull request.
+Screens from the real app with the `expert-tasks` flag on, made-up accounts and a scripted model, at 1280 px (desktop) and 390 px (phone). Captured in the design pass (SECRT-3926); each moment's differences from the prototype, and what was done about them, are listed in the [design pass record](../../../../docs/engineering/tasks-and-home-design-pass.md).
 
 ## Home
 
