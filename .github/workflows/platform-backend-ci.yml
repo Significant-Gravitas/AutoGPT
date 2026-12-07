@@ -589,8 +589,8 @@ jobs:
             docker run --pull=never -d \
               --name rabbitmq-ci \
               -p 5672:5672 \
-              -e 'RABBITMQ_DEFAULT_USER=${{ env.RABBITMQ_DEFAULT_USER }}' \
-              -e 'RABBITMQ_DEFAULT_PASS=${{ env.RABBITMQ_DEFAULT_PASS }}' \
+              -e "RABBITMQ_DEFAULT_USER=$RABBITMQ_DEFAULT_USER" \
+              -e "RABBITMQ_DEFAULT_PASS=$RABBITMQ_DEFAULT_PASS" \
               --health-cmd 'test -f /var/lib/rabbitmq/.erlang.cookie && rabbitmq-diagnostics -q check_running' \
               --health-interval 30s \
               --health-timeout 10s \
@@ -630,8 +630,9 @@ jobs:
             docker run --pull=never -d \
               --name falkordb-ci \
               -p 6380:6379 \
-              -e 'REDIS_ARGS=--requirepass ci-${{ github.run_id }}-${{ github.run_attempt }}' \
-              --health-cmd 'redis-cli -a ci-${{ github.run_id }}-${{ github.run_attempt }} ping || exit 1' \
+              -e "REDIS_ARGS=--requirepass $GRAPHITI_FALKORDB_PASSWORD" \
+              -e "REDISCLI_AUTH=$GRAPHITI_FALKORDB_PASSWORD" \
+              --health-cmd 'redis-cli ping || exit 1' \
               --health-interval 10s \
               --health-timeout 5s \
               --health-retries 10 \
