@@ -494,13 +494,17 @@ released and unchanged. What that means for trust:
   ("Access is denied"). Besides the system and the administrators' group,
   only that account has an entry on the app's folders. A folder an earlier
   build made as an administrator stays closed, and the app does not open
-  it by itself. The account the folder belongs to opens it, from a prompt that
-  account opened as an administrator, with
+  it by itself. The account the folder belongs to opens it, from a Command
+  Prompt that account opened as an administrator, with
   `icacls "%USERPROFILE%\.autogpt-local-executor" /grant "%USERNAME%:(OI)(CI)F" /T`,
-  which gives it to the account by name, as a new one is given. Both
-  names in that line are whoever opened the prompt: in a prompt opened
-  with another account's name and password, write the folder's path and
-  the account's name out in their place. Where Windows won't make a
+  which gives it to the account by name, as a new one is given. That line
+  is Command Prompt's: PowerShell hands `%USERPROFILE%` and `%USERNAME%`
+  on as they are written, and there it is
+  `icacls "$env:USERPROFILE\.autogpt-local-executor" /grant "${env:USERNAME}:(OI)(CI)F" /T`
+  (with the braces: without them PowerShell drops the name). Both names
+  in either line are whoever opened the prompt: in a prompt opened with
+  another account's name and password, write the folder's path and the
+  account's name out in their place. Where Windows won't make a
   folder for the account by name, it is made for its owner alone, and the
   program says so, and that a later start without an administrator's
   rights may then not be able to open it: in `tray.log` for the tray
