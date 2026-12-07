@@ -480,6 +480,26 @@ released and unchanged. What that means for trust:
   folder is `%LOCALAPPDATA%\AutoGPTLocalPC`, which that account can
   write, as it can the folder the install script uses. Another program
   running as the same account can change either.
+- **Run as an administrator, the app says so and goes on.** Setup asks
+  for no administrator. Opened as one ("Run as administrator"), it starts
+  the app as one, and the app, a chat's commands and computer use then
+  all run as an administrator. Nothing refuses that, as nothing refuses
+  root on a Mac or on Linux: the first window warns of it, and so does
+  one message at a later start that was made so. An account whose every
+  program runs as an administrator is told in the first window and not
+  again. Setup installs for the account it runs as, so one opened as an
+  administrator with another account's name and password installs the
+  app for that account and not for the person at the computer.
+- **The app's own folders are the account's, however it was started.**
+  They are made for the account by name, with the system and the
+  administrators' group (`windows_private.py`), and not for "their
+  owner": Windows calls the administrators' group the owner of what a
+  program makes that was started as an administrator, and the same
+  account's next start, as any program is started, was then refused its
+  own folder ("Access is denied"). A folder an earlier version made that
+  way stays so. From a prompt opened as an administrator,
+  `icacls "%USERPROFILE%\.autogpt-local-executor" /grant "%USERNAME%:(OI)(CI)F" /T`
+  gives it to the account by name, as a new one is given.
 - **What a look sends.** One request to github.com for the feed, whose
   address carries the installed version, the app's ID and a random ID
   that Velopack makes for each install. Nothing else leaves the computer

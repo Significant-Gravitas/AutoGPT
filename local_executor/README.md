@@ -467,6 +467,23 @@ as the tray program, `%LOCALAPPDATA%\AutoGPTLocalPC\current`, for a
 terminal. It is the same build as the `.zip` the command installs, and
 the two share one sign-in and one connection: use one or the other.
 
+**Run as an administrator, it says so and goes on.** Setup asks for no
+administrator, and neither does the app. Opened with **Run as
+administrator**, Setup starts the app as an administrator, and the app
+then runs as one, with everything a chat does on the computer. Nothing
+refuses that. The first window says "Warning: you are running this as an
+administrator, so AutoGPT will run as an administrator on this computer,
+and so will anything a chat does on it.", and a later start that was made
+as an administrator says the same in one message. Where your own account
+started it so, it adds how to run it as yourself: quit it from its icon
+and open **AutoGPT Local PC** from the Start menu. On an account whose
+every program runs as an administrator (User Account Control turned off,
+or Windows' built-in Administrator) the first window says it, and later
+starts say nothing more. Setup installs for the account it runs as: given
+another account's name and password at "Run as administrator", it
+installs the app for that account, in its folders and its Start menu, and
+not for yours.
+
 **It keeps itself up to date.** The app looks for a newer version when it
 starts and about every six hours, at the newest platform release's files.
 It fetches one in the background and puts it in place when nothing is

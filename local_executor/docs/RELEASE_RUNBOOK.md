@@ -481,7 +481,12 @@ and answers it, with the keyboard and through the screen reader. It shows
 the window again for each thing it can have to say, at 100%, 150% and
 200% scaling of the display and with apps set to light and to dark, and
 keeps a picture of each with the run
-(`local-executor-app-pictures-windows-x86_64`). It has five looks for an
+(`local-executor-app-pictures-windows-x86_64`). A build machine runs
+every program as an administrator, so the app the check starts as it is
+runs as one: its first window must warn of that, and is a picture at each
+scaling too. For the window's cases the check starts the app as a person
+starts one who is no administrator at that moment, and that window must
+warn of nothing. Each window must be clear of the taskbar. It has five looks for an
 update fail quietly. It then updates the app from folders laid out as
 releases are:
 

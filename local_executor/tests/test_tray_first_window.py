@@ -224,7 +224,7 @@ def test_a_window_too_tall_for_its_screen_closes_up_and_keeps_its_letters() -> N
         beside = above.top == below.top and below.left >= above.left + above.width
         assert beside or below.top > above.top + above.height, (above.part, below.part)
     # The loosest that fits is taken: not the tightest there is.
-    assert less_tall > fitted(held, 1.0, _measure(), 1)[1]
+    assert less_tall > lay_out(held, 1.0, _measure(), first_window.TIGHTER[-1])[1]
     assert {width for _text, width in asked_for} <= {WIDTH - 2 * MARGIN, WIDTH - 2 * MARGIN - 32}
 
 
@@ -713,10 +713,10 @@ def test_a_warnings_box_is_as_wide_as_the_text_with_its_letters_off_its_edge() -
 
     assert warning.left == MARGIN + across
     assert warning.left + warning.width == WIDTH - MARGIN - across
-    # The box, which is the letters with that room around them, is clear
-    # of what is above it and of what is below.
-    assert warning.top - down > lead.top + lead.height
-    assert intro.top > warning.top + warning.height + down
+    # The box, which is the letters with that room around them, is as far
+    # from what is above it and from what is below as any two parts are.
+    assert warning.top - down == lead.top + lead.height + first_window.ROOM
+    assert intro.top == warning.top + warning.height + down + first_window.ROOM
 
 
 @pytest.mark.parametrize("palette", [LIGHT, DARK], ids=["light", "dark"])
