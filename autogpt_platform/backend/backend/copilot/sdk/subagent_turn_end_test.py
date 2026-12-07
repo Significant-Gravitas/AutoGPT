@@ -37,9 +37,9 @@ from claude_agent_sdk import (
 )
 
 from backend.copilot.config import ChatConfig
-from backend.copilot.sdk.cli_openrouter_compat_test import _resolve_cli_path
 from backend.copilot.sdk.env import build_sdk_env
 from backend.copilot.sdk.launch_env import launch_options
+from backend.copilot.sdk.real_cli_test_support import configured_cli_path
 
 _MAIN_USER_MARKER = "MAIN-USER-7f3a"
 _SUBAGENT_PROMPT = "SUBAGENT-PROMPT-9c41: report the magic word."
@@ -325,7 +325,7 @@ def _agent_tool_result(received: list[Any]) -> str:
 
 @pytest.mark.asyncio
 async def test_subagent_report_reaches_the_turn_that_started_it(tmp_path):
-    cli_path = _resolve_cli_path()
+    cli_path = configured_cli_path()
     if cli_path is None or not cli_path.is_file():
         pytest.skip("No Claude Code CLI binary available")
 
@@ -359,7 +359,7 @@ async def test_subagent_report_reaches_the_turn_that_started_it(tmp_path):
 async def test_subagent_runs_on_the_turns_model(tmp_path, agent_args):
     """A sub-agent requests the turn's model, whatever model its Agent call or
     its agent type (``statusline-setup`` names ``sonnet``) asks for."""
-    cli_path = _resolve_cli_path()
+    cli_path = configured_cli_path()
     if cli_path is None or not cli_path.is_file():
         pytest.skip("No Claude Code CLI binary available")
 

@@ -15,8 +15,8 @@ from claude_agent_sdk import (
 )
 
 from backend.copilot.sdk import cli_prelaunch
-from backend.copilot.sdk.cli_openrouter_compat_test import _resolve_cli_path
 from backend.copilot.sdk.cli_prelaunch import CLIPrelaunch
+from backend.copilot.sdk.real_cli_test_support import configured_cli_path
 from backend.copilot.sdk.subagent_turn_end_test import _text_stream
 
 
@@ -215,7 +215,7 @@ async def test_the_bundled_cli_unclaimed_is_stopped_without_cancelling_the_turn(
 ):
     """The real transport, stopped from the task ``_stop`` makes: its process
     exits, and nothing is left to cancel the task that asked for the stop."""
-    cli_path = _resolve_cli_path()
+    cli_path = configured_cli_path()
     if cli_path is None or not cli_path.is_file():
         pytest.skip("No Claude Code CLI binary available")
     options = ClaudeAgentOptions(
@@ -262,7 +262,7 @@ async def test_the_spawned_cli_answers_the_query_it_was_spawned_ahead_of(
     """The bundled CLI against a fake Messages API, with the client lifecycle
     ``_run_stream_attempt`` uses: the process spawned before the query was
     built is the one that answers it. No API key needed."""
-    cli_path = _resolve_cli_path()
+    cli_path = configured_cli_path()
     if cli_path is None or not cli_path.is_file():
         pytest.skip("No Claude Code CLI binary available")
     app = web.Application()
