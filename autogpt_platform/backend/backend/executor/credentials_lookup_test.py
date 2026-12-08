@@ -88,6 +88,37 @@ async def test_a_store_that_cannot_be_read_is_a_failed_lookup(
     }
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ConnectionError("the database manager is unreachable"),
+        HTTPServerError(503, "the database manager is rolling out"),
+    ],
+    ids=["connection", "rpc"],
+)
+@pytest.mark.asyncio
+async def test_a_shared_connection_that_cannot_be_read_is_a_failed_lookup(
+    mocker: MockerFixture, failure: Exception
+):
+    """The person's own store answered without it, and looking it up among
+    the team's and the organization's connections failed: a failed lookup
+    too, so a scheduled run isn't skipped as if the key were unusable."""
+    _patch_store(mocker, AsyncMock(return_value=[]))
+    mocker.patch(
+        "backend.executor.run_credentials.usable_shared_credential",
+        AsyncMock(side_effect=failure),
+    )
+
+    raised = await _validation_error(
+        mocker, _graph([STORED.id]), organization_id="org-1"
+    )
+
+    assert raised.credentials_lookup_failed
+    assert raised.node_errors == {
+        "node-0": {"credentials": f"{CRED_ERR_NOT_AVAILABLE_PREFIX} {failure}"}
+    }
+
+
 @pytest.mark.parametrize("key", ["expired", "a platform key refused"])
 @pytest.mark.asyncio
 async def test_a_key_from_a_store_that_answered_is_no_failed_lookup(
@@ -131,12 +162,14 @@ async def test_a_key_from_a_store_that_answered_is_no_failed_lookup(
 
 
 async def _validation_error(
-    mocker: MockerFixture, graph: MagicMock
+    mocker: MockerFixture, graph: MagicMock, organization_id: str | None = None
 ) -> GraphValidationError:
     """What validating a run of *graph* raises, its structural checks passing."""
     mocker.patch.object(GraphModel, "validate_graph_get_errors", return_value={})
     with pytest.raises(GraphValidationError) as raised:
-        await _construct_starting_node_execution_input(graph, "user-a", {})
+        await _construct_starting_node_execution_input(
+            graph, "user-a", {}, organization_id=organization_id
+        )
     return raised.value
 
 

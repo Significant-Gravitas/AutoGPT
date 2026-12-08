@@ -41,15 +41,27 @@ class RunCredentials(CredentialsSnapshot):
         super().__init__(load_own)
         self._user_id = user_id
         self._organization_id = organization_id
+        self._shared_failed = False
 
     async def get(self, credentials_id: str) -> Credentials | None:
         own = await super().get(credentials_id)
         if own is not None or self._organization_id is None:
             return own
-        shared = await usable_shared_credential(
-            self._user_id, self._organization_id, credentials_id
-        )
+        try:
+            shared = await usable_shared_credential(
+                self._user_id, self._organization_id, credentials_id
+            )
+        except Exception:
+            self._shared_failed = True
+            raise
         return shared.credentials if shared else None
+
+    @property
+    def failed(self) -> bool:
+        """Also when looking up a team's or the organization's connection
+        raised: it, or the call to it, couldn't be read, as when the
+        person's own couldn't."""
+        return super().failed or self._shared_failed
 
 
 async def credentials_source(
