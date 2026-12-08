@@ -2932,6 +2932,11 @@ describe("onboarding interview by voice: one interview, typed or spoken", () => 
       await screen.findByRole("button", { name: "Type instead" }),
     );
     await user.click(await screen.findByRole("button", { name: "I'm done" }));
+    await user.click(
+      await screen.findByRole("button", {
+        name: /^(That's me|Meet your team)$/,
+      }),
+    );
 
     expect(
       await screen.findByText("That's everything Otto needed."),
@@ -2958,6 +2963,11 @@ describe("onboarding interview by voice: one interview, typed or spoken", () => 
       await screen.findByRole("button", { name: "Type instead" }),
     );
     await user.click(await screen.findByRole("button", { name: "I'm done" }));
+    await user.click(
+      await screen.findByRole("button", {
+        name: /^(That's me|Meet your team)$/,
+      }),
+    );
 
     expect(
       await screen.findByText(

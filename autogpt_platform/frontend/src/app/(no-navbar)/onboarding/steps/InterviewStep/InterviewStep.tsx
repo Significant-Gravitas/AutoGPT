@@ -61,6 +61,7 @@ export function InterviewStep() {
       }
       onSend={interview.onSend}
       onStop={interview.stop}
+      onAskToFinish={interview.askToFinish}
       onFinish={interview.finish}
     />
   ) : null;

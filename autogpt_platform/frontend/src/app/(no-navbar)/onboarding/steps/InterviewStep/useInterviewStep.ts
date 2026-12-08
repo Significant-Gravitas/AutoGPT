@@ -107,9 +107,6 @@ export function useInterviewStep() {
   const [startedStage, setStartedStage] = useState<string | null>(null);
   const [readStage, setReadStage] = useState<string | null>(null);
   const [hasAskedToFinish, setHasAskedToFinish] = useState(false);
-  // The person ended the interview before Otto closed it: it goes straight
-  // on to the plan.
-  const [isFinishingEarly, setIsFinishingEarly] = useState(false);
   const [isLeaving, setIsLeaving] = useState(false);
   const [finishFailure, setFinishFailure] = useState<StartFailure | null>(null);
   // The last finish carried the profile card's edits, so a failure of it can
@@ -505,7 +502,6 @@ export function useInterviewStep() {
     setStartedStage(null);
     setReadStage(null);
     setHasAskedToFinish(false);
-    setIsFinishingEarly(false);
     setFinishFailure(null);
   }
 
@@ -558,10 +554,20 @@ export function useInterviewStep() {
     await microphone.refresh();
   }
 
-  // The person ends the interview, or goes on from its ending, with the
-  // profile card's edits when there are any. A correction the server cannot
-  // take yet (409: the take is still being built) is waited out and asked
-  // again, for a while.
+  // "I'm done": the typed interview reads as over here, so its ending shows
+  // as it does for one Otto closed. The server hears nothing until the
+  // person goes on from that ending.
+  function askToFinish() {
+    if (isLeavingRef.current || isTypedOver) return;
+    endedByPersonRef.current = true;
+    setHasAskedToFinish(true);
+  }
+
+  // The person goes on from the interview's ending, with the profile card's
+  // edits when there are any; the server closes the interview, if it is
+  // still open, and hands it off. A correction the server cannot take yet
+  // (409: the take is still being built) is waited out and asked again, for
+  // a while.
   async function finish(
     edits: ProfileEdits | null = null,
     { isConfirmed = false }: { isConfirmed?: boolean } = {},
@@ -569,9 +575,7 @@ export function useInterviewStep() {
     if (isLeavingRef.current) return;
     isLeavingRef.current = true;
     setIsLeaving(true);
-    if (!isTypedOver) endedByPersonRef.current = true;
     setHasAskedToFinish(true);
-    setIsFinishingEarly(!isTypedOver);
     setHasEdits(!!edits);
     setFinishFailure(null);
     let path: "A" | "B" | null = null;
@@ -591,7 +595,6 @@ export function useInterviewStep() {
         if (refusal.heldBy?.callId) {
           isLeavingRef.current = false;
           setIsLeaving(false);
-          setIsFinishingEarly(false);
           showCallThatHolds(refusal.heldBy);
           return;
         }
@@ -610,7 +613,6 @@ export function useInterviewStep() {
       });
       isLeavingRef.current = false;
       setIsLeaving(false);
-      setIsFinishingEarly(false);
       setFinishFailure(gaveUp);
       return;
     }
@@ -794,19 +796,14 @@ export function useInterviewStep() {
   // The panel sits beside the chat on a wide screen from the first message.
   // A narrow screen shows it above the chat only once the ending is in it,
   // so it keeps its place in the tree as the screen crosses the breakpoint
-  // with an edit in progress; an interview the person ends early opens
-  // nothing on its way to the plan.
-  const isEndingInPanel = endsInPanel(panelState) && !isFinishingEarly;
+  // with an edit in progress.
+  const isEndingInPanel = endsInPanel(panelState);
   const isPanel = !isNarrow || isEndingInPanel;
 
-  // The typed interview's ending shows for one open in this tab: once its
-  // read has answered, unless "I'm done" goes straight on to the plan.
+  // The typed interview's ending shows for one open in this tab, once its
+  // read has answered.
   const isTypedEndingShown =
-    shown === "type" &&
-    isTypedOver &&
-    wasOpenHere &&
-    !isDetailsPending &&
-    !isFinishingEarly;
+    shown === "type" && isTypedOver && wasOpenHere && !isDetailsPending;
   useEffect(() => {
     if (!isTypedEndingShown || !sessionId) return;
     trackInterview(
@@ -898,6 +895,7 @@ export function useInterviewStep() {
     canFinishEarly: hasAnswered(messages) && !isTurnRunning && !isOver,
     isLeaving,
     finishFailure,
+    askToFinish,
     finish,
     canLeaveWithoutChanges: hasEdits && finishFailure !== null,
     leaveWithoutChanges,

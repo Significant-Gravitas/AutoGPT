@@ -42,6 +42,8 @@ interface Props {
   endsBeside: boolean;
   onSend: (message: string) => Promise<void>;
   onStop: () => void;
+  // "I'm done": the interview's ending shows, and the person goes on from it.
+  onAskToFinish: () => void;
   onFinish: () => Promise<void>;
 }
 
@@ -64,6 +66,7 @@ export function InterviewChat({
   endsBeside,
   onSend,
   onStop,
+  onAskToFinish,
   onFinish,
 }: Props) {
   // Everything is covered: finishing is the way on, so it leads.
@@ -77,9 +80,8 @@ export function InterviewChat({
         isMeterLink && "min-h-11 min-w-11 shrink-0 justify-end",
         isAllCovered && "shrink-0",
       )}
-      loading={isLeaving}
       disabled={isLeaving}
-      onClick={() => void onFinish()}
+      onClick={onAskToFinish}
     >
       I&apos;m done
     </Button>

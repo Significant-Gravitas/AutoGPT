@@ -764,15 +764,28 @@ describe("onboarding interview", () => {
     replyHold.release();
   });
 
-  it("finishes with I'm done and moves on as path A", async () => {
+  it("ends the interview on I'm done with nothing sent, and moves on as path A from its ending", async () => {
     serverInterview.messages = [KICKOFF_ROW, GREETING_ROW, ANSWER_ROW];
     startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
     server.use(...interviewHandlers());
+    const user = userEvent.setup();
 
     render(<OnboardingPage />);
-    await userEvent
-      .setup()
-      .click(await screen.findByRole("button", { name: "I'm done" }));
+    await user.click(await screen.findByRole("button", { name: "I'm done" }));
+
+    const chat = screen.getByRole("region", { name: "Interview with Otto" });
+    const meet = await within(chat).findByRole("button", {
+      name: "Meet your team",
+    });
+    expect(
+      within(chat).getByRole("button", { name: "Start over" }),
+    ).toBeDefined();
+    expect(screen.queryByPlaceholderText("Type your answer…")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "I'm done" })).toBeNull();
+    expect(finishCalls).toBe(0);
+
+    await user.click(meet);
 
     await expectPlanStep();
     expect(finishCalls).toBe(1);
@@ -2206,6 +2219,51 @@ describe("onboarding interview: the panel beside the chat on a wide screen", () 
     expect(screen.queryByRole("group", { name: /topics covered$/ })).toBeNull();
   });
 
+  it("turns into Is this you? on I'm done with nothing sent, and sends the edited profile once on That's me", async () => {
+    opensWithReads([CLOSING_DETAILS]);
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await sendAnswer("I run Juniper Print Shop with two partners.");
+    await user.click(await screen.findByRole("button", { name: "I'm done" }));
+
+    await screen.findByText("Is this you?");
+    const panel = screen.getByRole("region", { name: "Your profile" });
+    const chat = screen.getByRole("region", { name: "Interview with Otto" });
+    expect(chat.contains(panel)).toBe(false);
+    expect(within(panel).getByText("Juniper Print Shop")).toBeDefined();
+    expect(screen.queryByPlaceholderText("Type your answer…")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
+    expect(
+      within(chat).getByRole("button", { name: "Start over" }),
+    ).toBeDefined();
+    expect(finishCalls).toBe(0);
+
+    await user.click(
+      within(panel).getByRole("button", { name: "Edit who you work with" }),
+    );
+    const team = screen.getByRole("textbox", { name: "Who you work with" });
+    await user.clear(team);
+    await user.type(team, "just me{Enter}");
+    await user.click(screen.getByRole("button", { name: "That's me" }));
+
+    await expectPlanStep();
+    expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
+      {
+        confirmed: true,
+        corrections:
+          "Not right: Who you work with: two partners\nAlso: Who you work with: just me",
+        profile: {
+          work: "Juniper Print Shop",
+          customers: "",
+          team: "just me",
+          time: "",
+          tools: "",
+        },
+      },
+    ]);
+  });
+
   it("turns into Is this you? in place at the end, with That's me in the panel only", async () => {
     closesBeside(CLOSING_DETAILS);
 
@@ -2731,56 +2789,62 @@ describe("onboarding interview: the ending on a phone", () => {
     );
   }
 
-  it("goes straight on from I'm done, opening no profile on the way", async () => {
+  it("opens Is this you? above the chat on I'm done, scrolled up to, with nothing sent until That's me", async () => {
     answeredAndRunning();
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    server.use(
-      http.post(
-        "/api/proxy/api/onboarding/brain-dump/interview/finish",
-        async () => {
-          finishCalls += 1;
-          await held;
-          return HttpResponse.json(HANDED_OFF.body);
-        },
-      ),
-    );
+    const user = userEvent.setup();
 
     render(<OnboardingPage />);
-    await userEvent
-      .setup()
-      .click(await screen.findByRole("button", { name: "I'm done" }));
-    await waitFor(() => expect(finishCalls).toBe(1));
-
-    expect(
-      await screen.findByRole("button", { name: "Meet your team" }),
-    ).toHaveProperty("disabled", true);
-    expect(screen.queryByRole("region", { name: "Your profile" })).toBeNull();
-    expect(screen.queryByText("Is this you?")).toBeNull();
-    expect(scrollTo).not.toHaveBeenCalled();
-
-    release();
-    await expectPlanStep();
-    expect(scrollTo).not.toHaveBeenCalled();
-  });
-
-  it("opens the profile when the finish from I'm done fails", async () => {
-    answeredAndRunning();
-    finishAnswers = [{ status: 500 }];
-
-    render(<OnboardingPage />);
-    await userEvent
-      .setup()
-      .click(await screen.findByRole("button", { name: "I'm done" }));
+    await user.click(await screen.findByRole("button", { name: "I'm done" }));
 
     expect(await screen.findByText("Is this you?")).toBeDefined();
-    expect(screen.getByRole("button", { name: "That's me" })).toHaveProperty(
-      "disabled",
-      false,
-    );
+    const card = screen.getByRole("region", { name: "Your profile" });
+    const chat = screen.getByRole("region", { name: "Interview with Otto" });
+    expect(chat.contains(card)).toBe(false);
+    // The row drawing the card after the chat in the page reverses it, so
+    // the card shows above the chat.
+    const row = card.closest(".flex-col-reverse") as HTMLElement;
+    expect(row.contains(chat)).toBe(true);
+    expect(precedes(chat, card)).toBe(true);
+    expect(within(card).getByText("Juniper Print Shop")).toBeDefined();
+    expect(within(card).getByText("two partners")).toBeDefined();
+    expect(
+      within(card).getByRole("button", { name: "Edit your work" }),
+    ).toBeDefined();
     expect(scrollTo).toHaveBeenCalledTimes(1);
+    expect(screen.queryByPlaceholderText("Type your answer…")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
+    expect(
+      within(chat).getByRole("button", { name: "Start over" }),
+    ).toBeDefined();
+    expect(finishCalls).toBe(0);
+
+    await user.click(screen.getByRole("button", { name: "That's me" }));
+
+    await expectPlanStep();
+    expect(finishBodies).toEqual(['{"confirmed":true}']);
+    expect(sessionStorage.getItem(INTRO_PATH_KEY)).toBe("A");
+  });
+
+  it("shows a failed finish from the card after I'm done on the card, and sends it again on That's me", async () => {
+    answeredAndRunning();
+    finishAnswers = [{ status: 500 }];
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await user.click(await screen.findByRole("button", { name: "I'm done" }));
+    await user.click(await screen.findByRole("button", { name: "That's me" }));
+
+    const card = screen.getByRole("region", { name: "Your profile" });
+    expect(
+      await within(card).findByText("That didn't go through. Try again."),
+    ).toBeDefined();
+    const confirm = screen.getByRole("button", { name: "That's me" });
+    expect(confirm).toHaveProperty("disabled", false);
+
+    await user.click(confirm);
+
+    await expectPlanStep();
+    expect(finishBodies).toEqual(['{"confirmed":true}', '{"confirmed":true}']);
   });
 });
 
@@ -3393,34 +3457,46 @@ describe("onboarding interview: what the typed interview reports", () => {
     expect(sent("ending_shown")).toEqual([{ mode: "text", ending: "team" }]);
   });
 
-  it("reports the person ended it from I'm done, with no ending shown on the way to the plan", async () => {
+  it("reports the person ended it from I'm done, and the ending it shows, once each", async () => {
     serverInterview.messages = [KICKOFF_ROW, GREETING_ROW, ANSWER_ROW];
     startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
-    server.use(...interviewHandlers());
+    server.use(
+      ...interviewHandlers(),
+      getGetOnboardingInterviewDetailsMockHandler200({
+        details: CLOSING_DETAILS,
+      }),
+    );
+    const user = userEvent.setup();
 
     render(<OnboardingPage />);
-    await userEvent
-      .setup()
-      .click(await screen.findByRole("button", { name: "I'm done" }));
+    await user.click(await screen.findByRole("button", { name: "I'm done" }));
+    await screen.findByText("Is this you?");
+
+    expect(sent("interview_ended")).toEqual([
+      { mode: "text", reason: "user_done", turns: 1 },
+    ]);
+    expect(sent("ending_shown")).toEqual([{ mode: "text", ending: "team" }]);
+
+    await user.click(screen.getByRole("button", { name: "That's me" }));
     await expectPlanStep();
 
     expect(sent("interview_ended")).toEqual([
       { mode: "text", reason: "user_done", turns: 1 },
     ]);
-    expect(sent("ending_shown")).toEqual([]);
+    expect(sent("ending_shown")).toEqual([{ mode: "text", ending: "team" }]);
     expect(sent("interview_finish_failed")).toEqual([]);
   });
 
-  it("reports a finish from I'm done that gave up, and the ending it opens", async () => {
+  it("reports a finish from the ending I'm done opened that gave up", async () => {
     serverInterview.messages = [KICKOFF_ROW, GREETING_ROW, ANSWER_ROW];
     startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
     server.use(...interviewHandlers());
     finishAnswers = [{ status: 500 }];
+    const user = userEvent.setup();
 
     render(<OnboardingPage />);
-    await userEvent
-      .setup()
-      .click(await screen.findByRole("button", { name: "I'm done" }));
+    await user.click(await screen.findByRole("button", { name: "I'm done" }));
+    await clickTheEndingsWayOn();
     await screen.findByText("That didn't go through. Try again.");
 
     expect(sent("interview_finish_failed")).toEqual([
