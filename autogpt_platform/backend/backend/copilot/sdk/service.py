@@ -47,6 +47,7 @@ from pydantic import BaseModel
 from backend.api.features.local_executor.gating import is_computer_use_enabled
 from backend.copilot.local_executor import build_local_pc_env_context
 from backend.copilot.local_pc_access import LocalPCAccess, OffReason
+from backend.copilot.sdk.computer_use_asking import how_chat_asks
 from backend.copilot.sdk.computer_use_policy import guard_scope
 from backend.blocks.desktop._common import workspace_volume_mounts
 from backend.copilot.graphiti import context_refresh
@@ -105,7 +106,7 @@ from backend.integrations.codex.transport import CodexCredentialLease
 from backend.integrations.credential_lease import CredentialLease
 from backend.util.feature_flag import Flag, is_feature_enabled
 from backend.util.exceptions import NotFoundError
-from backend.copilot.gate import active_mode, gate_active
+from backend.copilot.gate import active_mode
 from backend.copilot.gate.held import resolve_answered
 from backend.util.llm.provider_billing import (
     PROVIDER_UNAVAILABLE_CODE,
@@ -5088,18 +5089,18 @@ async def _local_pc_screen_off(
 
     The rollout flag comes first: while it is off the feature does not exist
     for the account, whatever the computer offers. Then what the computer
-    offers. Then whether this chat can ask: computer use runs only on the
-    user's approval, so where no card can be put to them (an account without
-    the approval system, a chat nobody can answer one in) it is off, and a
-    call says so. Nothing is kept per chat: whether the user allows a call is
-    asked when the call is made, so a chat's first turn begins with computer
-    use.
+    offers. Then whether this chat can ask its user about a call at all
+    (``computer_use_asking.how_chat_asks``): through the approval system
+    where that is on, on a review card where it is not. Computer use is never
+    off because the approval system is. Nothing is kept per chat: whether the
+    user allows a call is asked when the call is made, so a chat's first turn
+    begins with computer use.
     """
     if not user_id or not await is_computer_use_enabled(user_id):
         return "not_rolled_out"
     if guard_scope(shim.capture_connection_guard(), shim.capability_set) is None:
         return "not_offered"
-    if not await gate_active(user_id, session):
+    if await how_chat_asks(user_id, session) == "cannot":
         return "cannot_ask"
     return None
 
@@ -5878,7 +5879,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         )
         # The CLI subprocess's beta header follows the same answer as the
         # tools give: the flag, a computer that offers computer use and a
-        # chat that can ask the user to approve it, all at the start of the
+        # chat that can ask its user about a call, all at the start of the
         # turn. A turn that begins without one of them gets the
         # OpenRouter-safe default env (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1).
         computer_use_beta = (

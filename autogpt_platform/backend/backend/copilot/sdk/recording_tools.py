@@ -41,12 +41,19 @@ from backend.copilot.context import (
     get_execution_context,
     is_local_pc_executor,
 )
-from backend.copilot.gate.mcp_seam import CallRefused, approved_for
+from backend.copilot.gate.mcp_seam import CallRefused
 from backend.copilot.gate.subject import Subject
 from backend.copilot.local_pc_access import LocalPCAccess, off_refusal
-from backend.copilot.sdk.computer_use_approval import Computer, use_subject
+from backend.copilot.sdk.computer_use_approval import ActsOn, Computer, use_subject
+from backend.copilot.sdk.computer_use_asking import (
+    Approval,
+    Asks,
+    ComputerUseReview,
+    already_run,
+    answer_unless_allowed,
+    how_this_chat_asks,
+)
 from backend.copilot.sdk.computer_use_policy import guard_scope
-from backend.copilot.sdk.computer_use_tools import chat_can_ask, not_what_was_approved
 from backend.copilot.tools.local_pc_shim import (
     LocalPCShim,
     ShimConnectionGuard,
@@ -371,31 +378,33 @@ async def replay_subject(args: dict[str, Any]) -> Subject:
     if shim is None:
         assert refusal is not None
         raise CallRefused(refusal)
-    guard, refusal = await _require_replay_input(shim)
-    if guard is None:
-        assert refusal is not None
-        raise CallRefused(refusal)
+    replays = await _require_replay_input(shim)
+    if isinstance(replays, dict):
+        raise CallRefused(replays)
+    guard, _ = replays
     return use_subject(Computer.of(shim, guard))
 
 
 async def _require_replay_input(
     shim: LocalPCShim,
-) -> tuple[ShimConnectionGuard | None, dict[str, Any] | None]:
-    """What computer use needs before replay drives the mouse and keyboard:
-    the computer-use flag, a computer that offers computer use with the
-    replayed tools among those it offers, and a chat that can ask the user
-    to approve it (``computer_use_tools.chat_can_ask``). Whether the user
-    allows it is the gate's to say (:func:`replay_subject`)."""
+) -> tuple[ShimConnectionGuard, Asks] | dict[str, Any]:
+    """What computer use needs before replay drives the mouse and keyboard,
+    or the error a dry run is answered with: the computer-use flag, a
+    computer that offers computer use with the replayed tools among those it
+    offers, and a chat that can ask the user to approve it. Returned with the
+    connection it was checked on and how this chat asks
+    (``computer_use_asking.how_chat_asks``). Whether the user allows it is
+    theirs to say."""
     flag_user, _ = get_execution_context()
     if not flag_user or not await is_computer_use_enabled(flag_user):
-        return None, _err(
+        return _err(
             "COMPUTER_USE_DISABLED",
             "Computer control isn't turned on for this account, so a recorded "
             "skill can't be replayed.",
         )
     guard = shim.capture_connection_guard()
     if guard_scope(guard, shim.capability_set) is None:
-        return None, _err(
+        return _err(
             "CAPABILITY_NOT_GRANTED",
             "The connected shim did not advertise the `computer_use` capability, "
             "which replaying a skill needs.",
@@ -403,18 +412,19 @@ async def _require_replay_input(
         )
     missing = sorted(_REPLAY_TOOLS - set(guard.computer_use_tools))
     if missing:
-        return None, _err(
+        return _err(
             "CAPABILITY_NOT_GRANTED",
             "The connected Local PC executor did not grant the input a replay needs.",
             details={"missing": missing},
         )
-    if not await chat_can_ask():
+    asks = await how_this_chat_asks()
+    if asks == "cannot":
         computer = LocalPCAccess(name=shim.display_name, platform=shim.platform)
-        return None, _err(
+        return _err(
             "APPROVAL_REQUIRED",
             off_refusal(_DRY_RUN_TOOL, "screen", "cannot_ask", computer),
         )
-    return guard, None
+    return guard, asks
 
 
 def _handle_shim_error(exc: ShimRecordingError) -> dict[str, Any]:
@@ -586,19 +596,27 @@ def _mistyped_clarification(clarifications: dict[str, Any]) -> str | None:
 
 
 async def _h_dry_run_skill(args: dict[str, Any]) -> dict[str, Any]:
+    return await _dry_run_skill(args)
+
+
+async def resume_dry_run(args: dict[str, Any], approval: Approval) -> dict[str, Any]:
+    """Replay the dry run the user approved on a review card, for
+    ``resume_capability``: under every check a direct call has, once, and
+    only on the computer the card asked about."""
+    return await _dry_run_skill(args, approval)
+
+
+async def _dry_run_skill(
+    args: dict[str, Any], approval: Approval | None = None
+) -> dict[str, Any]:
     shim, gate = _require_recording()
     if shim is None:
         assert gate is not None
         return gate
-    connection_guard, refusal = await _require_replay_input(shim)
-    if refusal:
-        return refusal
-    assert connection_guard is not None
-    # A replay drives the mouse and keyboard: it runs only on the gate's
-    # verdict on computer use on this computer, or the user's approval of
-    # this dry run.
-    if not approved_for(use_subject(Computer.of(shim, connection_guard)).key):
-        return _err("APPROVAL_REQUIRED", not_what_was_approved(_DRY_RUN_TOOL))
+    replays = await _require_replay_input(shim)
+    if isinstance(replays, dict):
+        return replays
+    connection_guard, asks = replays
     recording_id = args.get("recording_id")
     if not isinstance(recording_id, str) or not recording_id:
         return _err("INVALID_ARGUMENT", "recording_id is required")
@@ -643,6 +661,29 @@ async def _h_dry_run_skill(args: dict[str, Any]) -> dict[str, Any]:
             recording_id,
         )
 
+    # A replay drives the mouse and keyboard, so it is computer use on this
+    # computer and runs only on the user's word for that: the gate's verdict
+    # or the approval of this dry run on its card, or, where the gate is off,
+    # their yes on a review card or for the rest of the chat. Asked once the
+    # dry run is known to be one that can replay.
+    computer = Computer.of(shim, connection_guard)
+    acts = ActsOn(subject=use_subject(computer), kind="use", disk_arguments=[])
+    review = ComputerUseReview.of(
+        acts,
+        computer=computer.shown,
+        replays=_DRY_RUN_TOOL,
+        tool=_DRY_RUN_TOOL,
+        arguments=args,
+    )
+    if (
+        answer := await answer_unless_allowed(
+            _DRY_RUN_TOOL, asks, acts, approval, review
+        )
+    ) is not None:
+        return answer
+    if approval is not None and not await approval.claim():
+        return already_run(_DRY_RUN_TOOL)
+
     allow_destructive = bool(args.get("allow_destructive", False))
     try:
         result = await dry_run(
@@ -655,6 +696,10 @@ async def _h_dry_run_skill(args: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:  # defensive — replay drives the live machine
         logger.exception("[Recording] dry_run_skill failed for %s", recording_id)
         return _err("DRY_RUN_FAILED", f"Dry run failed: {exc}")
+    finally:
+        # The replay started, so the yes is used up whatever came of it.
+        if approval is not None:
+            await approval.spend()
     return _ok(result.to_dict())
 
 

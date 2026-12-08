@@ -30,6 +30,7 @@ from backend.copilot.sdk import retry_scenarios_test as scenarios
 from backend.copilot.sdk.cli_prelaunch_turn_test import _patched_turn
 from backend.copilot.sdk.computer_use_approval import use_subject_key
 from backend.copilot.sdk.computer_use_approvals_harness_test import Approvals
+from backend.copilot.sdk.computer_use_reviews_harness_test import Reviews
 from backend.copilot.sdk.security_hooks import create_security_hooks
 from backend.copilot.sdk.service import stream_chat_completion_sdk
 from backend.copilot.sdk.tool_adapter import (
@@ -191,15 +192,18 @@ async def chat(
     *,
     rolled_out: bool = True,
     approvals: Approvals | None = None,
+    reviews: Reviews | None = None,
     mode: AutopilotMode | None = None,
     message: str = ASKED,
     taken: frozenset[str] = frozenset(),
 ) -> Turn:
     """One turn of a chat on *shim* in which the model makes *calls*.
     *approvals* is the approval system as the account has it, kept from turn
-    to turn; without one the account has no approval system. *mode* is the
-    chat's, Auto when left out. *message* starts the turn. *taken* are tools
-    the turn's permissions take away."""
+    to turn; without one the account has no approval system, and a
+    computer-use call asks on a review card in *reviews*, the review table as
+    it stands (an empty one when left out). *mode* is the chat's, Auto when
+    left out. *message* starts the turn. *taken* are tools the turn's
+    permissions take away."""
     turns = scenarios.TestStreamChatCompletionRetryIntegration()
     turn = Turn()
     launches: list[dict] = []
@@ -209,7 +213,9 @@ async def chat(
     def client(*_args: Any, **kwargs: Any) -> Any:
         launches.append(kwargs)
         mock = turns._make_client_mock(result_message=turns._make_result_message())
-        clients.append(_calling(mock.__aenter__.return_value, turn, calls, approvals))
+        clients.append(
+            _calling(mock.__aenter__.return_value, turn, calls, approvals, reviews)
+        )
         return mock
 
     session = _session_on_the_computer(turns, mode, message)
@@ -225,6 +231,9 @@ async def chat(
         if approvals is not None:
             stack.enter_context(approvals.in_place())
             stack.enter_context(patch.object(held, "answered", _ANSWERED_CARDS))
+        else:
+            reviews = reviews if reviews is not None else Reviews(USER)
+            stack.enter_context(reviews.in_place())
         with _context_cleared_after():
             events = [event async for event in _stream(session, message, taken)]
 
@@ -236,19 +245,27 @@ async def chat(
 
 
 def _calling(
-    inner: Any, turn: Turn, calls: list[Call], approvals: Approvals | None
+    inner: Any,
+    turn: Turn,
+    calls: list[Call],
+    approvals: Approvals | None,
+    reviews: Reviews | None,
 ) -> Any:
     """The model: it makes *calls*, in order, before it replies. The user
-    answers a card between two of them."""
+    answers a card between two of them: the approval system's, or a review
+    card where the account has no approval system."""
     reply = inner.receive_response
 
     async def receive():
         for step in calls:
-            if step in _ANSWERS:
-                assert approvals is not None
+            if step in _ANSWERS and approvals is not None:
                 await approvals.answer(
                     rule="allow" if step is THE_USER_APPROVES_FROM_NOW_ON else None
                 )
+                continue
+            if step in _ANSWERS:
+                assert reviews is not None
+                await reviews.answer(remember=step is THE_USER_APPROVES_FROM_NOW_ON)
                 continue
             turn.answers.append(await turn.call(*step))
         async for message in reply():
@@ -313,7 +330,9 @@ def _the_turns_own_parts(turn: Turn, cli_env: MagicMock) -> dict[str, Any]:
 def _stores_a_unit_test_has_not_got(approvals: Approvals | None) -> dict[str, Any]:
     """A search reads nothing of the user's. Without *approvals* the account
     has no approval system; with it the gate runs on its stores, and what a
-    result read from outside is judged by passes through."""
+    result read from outside is judged by passes through. The read-screen
+    switch is off either way: a turn here must not depend on how a flag
+    happens to be set where the tests run."""
     gate: dict[str, Any] = (
         {"backend.copilot.gate.gate_active": AsyncMock(return_value=False)}
         if approvals is None
@@ -330,6 +349,7 @@ def _stores_a_unit_test_has_not_got(approvals: Approvals | None) -> dict[str, An
     )
     return {
         **gate,
+        "backend.copilot.gate.reads.screen_mode": AsyncMock(return_value="off"),
         "backend.copilot.tools.find_capability.load_connection_state": AsyncMock(
             return_value=ConnectionState()
         ),

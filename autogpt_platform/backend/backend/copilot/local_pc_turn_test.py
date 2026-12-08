@@ -13,9 +13,10 @@ The model's part is the calls it made that day. Nothing in the prompt helps:
 it is the prompt ``dev`` has.
 
 That day each chat asked about computer use in a dialog of its own, which a
-chat's first turn began without. The ask is the approval system's card now
-(SECRT-3966): the last tests here run a chat's first message up to the card,
-and on from the user's yes.
+chat's first turn began without. The ask is a card in the chat now
+(SECRT-3966): the approval system's where the account has it, a review card
+where it has not. The last tests here run a chat's first message up to the
+card, and on from the user's yes.
 """
 
 import json
@@ -39,6 +40,7 @@ from backend.copilot.local_pc_turn_harness_test import (
 )
 from backend.copilot.prompting import get_local_pc_sdk_supplement
 from backend.copilot.sdk.computer_use_approvals_harness_test import Approvals
+from backend.copilot.sdk.computer_use_reviews_harness_test import Reviews
 
 _SCREEN_TOOLS = {"local_pc_computer", "local_pc_computer_tools"}
 # The capability's name, and one word each for what it does.
@@ -441,26 +443,86 @@ async def test_an_unsupervised_chat_is_asked_nothing():
     assert approvals.rows == {}
 
 
-async def test_an_account_without_the_approval_system_is_told_it_cannot_ask():
-    """Computer use needs the approval system. The computer offers it and
-    the tools are in the turn, as for a computer that has it switched off;
-    it is off all the same, so the CLI starts without the computer-use beta
-    and each tool says why it did not run."""
+# What the chat page sends once the user has answered a review card.
+_THE_PAGE_SAYS = (
+    "All pending reviews have been processed. For any approved reviews, call "
+    "resume_capability with the corresponding review_id to execute them. For "
+    "rejected reviews, no further action is needed."
+)
+
+
+async def test_an_account_without_the_approval_system_is_asked_on_a_review_card():
+    """Computer use does not depend on the approval system. Without it the
+    first turn has the tools and the CLI's computer-use beta all the same,
+    and the first call asks on a review card: the same question, in the
+    same words. The user's yes there, and the page's message, bring Otto
+    back to run the call, and "for the rest of this chat" covers the next."""
     pc = computer(commands=True, screen=True)
+    reviews = Reviews(USER)
 
-    turn = await chat(pc, [_READ_THE_TOOLS, _SEE])
+    asked = await chat(pc, [_READ_THE_TOOLS, _SEE], reviews=reviews)
+    listed, waiting = asked.answers
 
-    assert _SCREEN_TOOLS <= turn.tools
-    assert turn.cli_beta is False
-    for tool, answer in zip(
-        ("local_pc_computer_tools", "local_pc_computer"), turn.answers, strict=True
-    ):
-        assert (
-            f"`{tool}` did not run. Computer use runs only once the user has "
-            "approved it, and this chat cannot ask them" in answer
-        )
-    pc.computer.tools.assert_not_awaited()
+    assert _SCREEN_TOOLS <= asked.tools
+    assert asked.cli_beta is True
+    assert "Work window by window." in listed
+    told = json.loads(waiting)
+    assert told["type"] == "review_required"
+    assert f"call resume_capability(review_id='{told['review_id']}')" in told["message"]
     pc.computer.call.assert_not_awaited()
+    (card,) = reviews.waiting()
+    assert card.instructions == "Use your computer “OFFICE-PC”"
+    assert card.payload["tool"] == "get_window_state"
+
+    # The user answers the card, with its switch as it opened: on.
+    await reviews.answer()
+    resumed = await chat(
+        pc,
+        [("resume_capability", {"review_id": told["review_id"]}), _CLICK],
+        reviews=reviews,
+        message=_THE_PAGE_SAYS,
+    )
+    saw, clicked = resumed.answers
+
+    assert "Inbox - Mail" in saw
+    assert "Inbox - Mail" in clicked
+    assert _ran(pc) == [("get_window_state", 1), ("click", None)]
+    assert reviews.waiting() == []
+
+
+async def test_on_a_review_card_a_no_runs_nothing_and_otto_is_told():
+    pc = computer(commands=True, screen=True)
+    reviews = Reviews(USER)
+    asked = await chat(pc, [_SEE], reviews=reviews)
+    review_id = json.loads(asked.answers[0])["review_id"]
+
+    await reviews.answer(approved=False)
+    told = await chat(
+        pc,
+        [("resume_capability", {"review_id": review_id})],
+        reviews=reviews,
+        message=_THE_PAGE_SAYS,
+    )
+
+    assert "Review was rejected. The capability will not run." in told.answers[0]
+    pc.computer.call.assert_not_awaited()
+
+
+async def test_on_a_review_card_a_yes_in_the_turn_that_asked_covers_its_next_calls():
+    """The user answers "Allow for the rest of this chat" while the turn that
+    asked is still running. Its next calls run at once; the one that asked
+    runs when Otto resumes it."""
+    pc = computer(commands=True, screen=True)
+    reviews = Reviews(USER)
+
+    turn = await chat(
+        pc, [_SEE, THE_USER_APPROVES_FROM_NOW_ON, _CLICK, _SEE], reviews=reviews
+    )
+    waiting, clicked, saw = turn.answers
+
+    assert json.loads(waiting)["type"] == "review_required"
+    assert "Inbox - Mail" in clicked and "Inbox - Mail" in saw
+    assert _ran(pc) == [("click", None), ("get_window_state", 1)]
 
 
 async def test_nothing_about_the_card_is_in_the_prompt_or_the_message():

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+import backend.copilot.sdk.computer_use_asking as asking
 import backend.copilot.sdk.computer_use_tools as tools
 from backend.copilot.tools.local_pc_shim import (
     ComputerUseDriver,
@@ -72,17 +73,19 @@ def _shim(*, capabilities: tuple[str, ...] = ("computer_use",)) -> LocalPCShim:
 def _install(
     monkeypatch: pytest.MonkeyPatch, shim: LocalPCShim | None, *, approved: bool = True
 ) -> None:
-    """A turn on *shim*, in a chat that can ask the user to approve a call.
+    """A turn on *shim*, in a chat that asks through the approval system.
     *approved*: the gate let the call through on what it acts on, as it does
     under the user's rule."""
     monkeypatch.setattr(tools, "get_current_sandbox", lambda: shim)
-    monkeypatch.setattr(
-        tools,
-        "get_execution_context",
-        lambda: ("user-1", SimpleNamespace(session_id="session-1")),
-    )
-    monkeypatch.setattr(tools, "approved_for", lambda _key: approved)
-    monkeypatch.setattr(tools.gate, "gate_active", AsyncMock(return_value=True))
+    # The handler reads the turn, and so does how the chat asks its user.
+    for module in (tools, asking):
+        monkeypatch.setattr(
+            module,
+            "get_execution_context",
+            lambda: ("user-1", SimpleNamespace(session_id="session-1")),
+        )
+    monkeypatch.setattr(asking, "approved_for", lambda _key: approved)
+    monkeypatch.setattr(asking.gate, "gate_active", AsyncMock(return_value=True))
 
 
 def _payload(result: dict) -> dict:
@@ -176,7 +179,7 @@ class TestGating:
         asked: list[str] = []
         answer = [False]
         monkeypatch.setattr(
-            tools, "approved_for", lambda key: asked.append(key) or answer[0]
+            asking, "approved_for", lambda key: asked.append(key) or answer[0]
         )
 
         refused = await tools._h_computer(call)
@@ -219,17 +222,25 @@ class TestGating:
             ("_h_computer_tools", "local_pc_computer_tools", {}),
         ],
     )
+    @pytest.mark.parametrize(
+        "turn", [("user-1", None), (None, SimpleNamespace(session_id="session-1"))]
+    )
     async def test_where_nothing_can_ask_both_tools_say_computer_use_is_off(
-        self, monkeypatch: pytest.MonkeyPatch, handler: str, name: str, args: dict
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        handler: str,
+        name: str,
+        args: dict,
+        turn: tuple,
     ):
-        """Computer use runs only on the user's approval, so in a chat that
-        cannot ask for one it is off, like on a computer that does not offer
-        it: each tool says so, in its own name, before the computer is asked
-        anything. A yes that somehow stood would change nothing."""
+        """Computer use runs only on the user's word, so where there is no
+        chat to put a card in, or nobody signed in to answer one, it is off:
+        each tool says so, in its own name, before the computer is asked
+        anything. An approval system that is off is not such a case."""
         shim = _shim()
         shim.display_name = "OFFICE-PC"
         _install(monkeypatch, shim, approved=True)
-        monkeypatch.setattr(tools.gate, "gate_active", AsyncMock(return_value=False))
+        monkeypatch.setattr(asking, "get_execution_context", lambda: turn)
 
         result = await getattr(tools, handler)(args)
 
@@ -244,19 +255,6 @@ class TestGating:
             "around it."
         )
         shim.computer.tools.assert_not_awaited()
-        shim.computer.call.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_a_turn_with_no_chat_cannot_ask(
-        self, monkeypatch: pytest.MonkeyPatch
-    ):
-        shim = _shim()
-        _install(monkeypatch, shim)
-        monkeypatch.setattr(tools, "get_execution_context", lambda: ("user-1", None))
-
-        result = await tools._h_computer({"tool": "click"})
-
-        assert "this chat cannot ask them" in _payload(result)["error"]
         shim.computer.call.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -490,7 +488,10 @@ class TestGating:
         monkeypatch.setattr(
             tools, "is_computer_use_enabled", AsyncMock(return_value=rolled_out)
         )
-        monkeypatch.setattr(tools.gate, "gate_active", AsyncMock(return_value=can_ask))
+        if not can_ask:
+            monkeypatch.setattr(
+                asking, "get_execution_context", lambda: ("user-1", None)
+            )
 
         error = _payload(await tools._h_computer({"tool": "click"}))["error"]
 

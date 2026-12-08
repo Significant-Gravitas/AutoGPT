@@ -7,7 +7,7 @@ import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { cn } from "@/lib/utils";
 import { useCopilotUIStore } from "../../store";
 import { ACCORDION_PANEL, accordionState, PANEL_REVEAL } from "./accordion";
-import type { ChainRow } from "./helpers";
+import { type ChainRow, isComputerUseReviewRow } from "./helpers";
 import { ProviderIcon, RowIcon } from "./RowIcon";
 import { useSubSessionEffectiveStatus } from "./SubSessionLive";
 import { StepClock } from "./StepClock";
@@ -129,6 +129,7 @@ export function ChainRowView({ row, isLast, readOnly = false }: Props) {
   const hasContent = isReasoning
     ? !!row.reasoningText
     : !row.supersededSubSession &&
+      !isComputerUseReviewRow(row) &&
       ((row.output !== undefined && row.output !== "" && !row.emptyResult) ||
         liveSubSession ||
         !!row.held?.card ||

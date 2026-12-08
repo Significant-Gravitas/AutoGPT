@@ -7,6 +7,7 @@ import {
   buildChainSegments,
   getChainHeading,
   isChainPart,
+  isComputerUseReviewRow,
   isLiftedSetupRow,
   isToolCallPending,
   markSupersededSubSessionRows,
@@ -309,6 +310,45 @@ describe("toChainRow", () => {
   it("does not require action for plain successful output", () => {
     const row = toChainRow(toolPart("run_block", {}, { ok: true }), 0);
     expect(row?.requiresAction).toBe(false);
+  });
+
+  it.each([
+    ["computer use on “OFFICE-PC”", "Review computer use on “OFFICE-PC”"],
+    ["", "Review this action"],
+  ])(
+    "names the review a tool outside the catalog waits on (%j)",
+    (blockName, expected) => {
+      const row = toChainRow(
+        toolPart(
+          "local_pc_computer",
+          { tool: "click", arguments: {} },
+          {
+            type: "review_required",
+            block_id: "local_pc_computer",
+            block_name: blockName,
+            review_id: "copilot-computer-local_pc_computer:use@m-1:1a2b3c4d",
+          },
+        ),
+        0,
+      );
+
+      expect(row?.requiresAction).toBe(true);
+      expect(row?.text).toBe(expected);
+      expect(row && isComputerUseReviewRow(row)).toBe(true);
+    },
+  );
+
+  it("takes no other review for a computer-use one", () => {
+    const row = toChainRow(
+      toolPart(
+        "run_capability",
+        {},
+        { type: "review_required", review_id: "copilot-mcp-abc:1a2b3c4d" },
+      ),
+      0,
+    );
+
+    expect(row && isComputerUseReviewRow(row)).toBe(false);
   });
 });
 

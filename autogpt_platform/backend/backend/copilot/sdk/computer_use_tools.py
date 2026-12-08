@@ -7,14 +7,15 @@ tools this computer offers, with full input schemas for the ones named;
 ``local_pc_computer`` calls one. Registering each driver tool as its own MCP
 tool would put ~40 large schemas in every turn; Otto reads the ones it needs.
 
-Every call re-checks that a shim is connected and offers computer use, and
-that this chat can ask the user to approve it: where it cannot, computer use
-is off for the chat and both tools say so. ``local_pc_computer`` then runs
-only on the approval system's word: a verdict the gate reached on what the
-call acts on, or the user's approval of the exact call
-(``computer_use_approval``). No chat keeps an answer of its own. A reconnect
-in between fails closed: each request to the computer carries the connection
-it was checked on, and the shim refuses one from another.
+Every call re-checks that a shim is connected and offers computer use.
+``local_pc_computer`` then runs only on the user's word for what the call
+acts on (``computer_use_approval``), asked for by whichever system this chat
+has (``computer_use_asking``): the approval gate's verdict or the user's
+approval of the exact call on its card, or, where the gate is off, the
+user's yes on a review card or for the rest of the chat. No chat keeps an
+answer of its own. A reconnect in between fails closed: each request to the
+computer carries the connection it was checked on, and the shim refuses one
+from another.
 """
 
 from __future__ import annotations
@@ -25,25 +26,33 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
+from pydantic.dataclasses import dataclass
 
 from backend.api.features.local_executor.gating import is_computer_use_enabled
-from backend.copilot import gate
 from backend.copilot.context import (
     get_current_sandbox,
     get_execution_context,
     is_local_pc_executor,
 )
-from backend.copilot.gate.mcp_seam import CallRefused, approved_for
+from backend.copilot.gate.mcp_seam import CallRefused
 from backend.copilot.gate.review import CARD_ARGUMENT_CHARS, card_shows_whole
 from backend.copilot.gate.subject import Subject
 from backend.copilot.local_pc_access import LocalPCAccess, OffReason, off_refusal
 from backend.copilot.local_pc_problems import not_working_refusal
 from backend.copilot.sdk.computer_use_approval import (
+    ActsOn,
     Computer,
-    computer_subject,
+    acts_on,
     tool_spec,
-    used_approval_arguments,
+)
+from backend.copilot.sdk.computer_use_asking import (
+    Approval,
+    Asks,
+    ComputerUseReview,
+    already_run,
+    answer_unless_allowed,
+    how_this_chat_asks,
 )
 from backend.copilot.sdk.computer_use_policy import (
     LOCAL_PC_COMPUTER_TOOL,
@@ -62,22 +71,23 @@ logger = logging.getLogger(__name__)
 _TOOL_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _MAX_TIMEOUT_SECONDS = 600
 
-# A connected computer that offers computer use, and the connection it was
-# checked on.
-Connected = tuple[LocalPCShim, ShimConnectionGuard]
+# A connected computer that offers computer use, the connection it was
+# checked on, and how this chat asks its user about a call.
+Connected = tuple[LocalPCShim, ShimConnectionGuard, Asks]
 
 
-class _Call(BaseModel):
+@dataclass(frozen=True, config=ConfigDict(arbitrary_types_allowed=True))
+class _Call:
     """A call of ``local_pc_computer`` that can run: well formed, for a
-    connected computer that offers computer use and the tool it names."""
-
-    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+    connected computer that offers computer use and the tool it names, in a
+    chat that can ask its user about it."""
 
     tool: str
     arguments: dict[str, Any]
     timeout: int | None
     shim: LocalPCShim
     guard: ShimConnectionGuard
+    asks: Asks
 
     @property
     def computer(self) -> Computer:
@@ -88,7 +98,7 @@ async def _h_computer_tools(args: dict[str, Any]) -> dict[str, Any]:
     connected = await _require_computer_use(LOCAL_PC_COMPUTER_TOOLS_TOOL)
     if isinstance(connected, dict):
         return connected
-    shim, guard = connected
+    shim, guard, _ = connected
     try:
         catalog = await shim.computer.tools(_guard=guard)
     except ShimComputerUseError as exc:
@@ -102,33 +112,78 @@ async def _h_computer_tools(args: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:
+    return await _run(args)
+
+
+async def resume_computer_call(
+    args: dict[str, Any], approval: Approval
+) -> dict[str, Any]:
+    """Run the call the user approved on a review card, for
+    ``resume_capability``: under every check a direct call has, once, and
+    only while it is still the subject the card asked about."""
+    return await _run(args, approval)
+
+
+async def _run(args: dict[str, Any], approval: Approval | None = None) -> dict:
     call = await _call_of(args)
     if isinstance(call, dict):
         return call
     try:
         catalog = await call.shim.computer.tools(_guard=call.guard)
-        spec = tool_spec(catalog, call.tool)
-        used = used_approval_arguments(spec, call.arguments)
-        # The subject as this computer's tool list reads now. The gate
-        # decided on the one it read: a verdict on another, or none at all,
-        # lets nothing through.
-        subject = computer_subject(call.tool, call.arguments, spec, call.computer)
-        if not approved_for(subject.key):
-            return err(
-                "APPROVAL_REQUIRED",
-                not_what_was_approved(call.tool),
-                {"tool": call.tool, "arguments": used},
-            )
-        result = await call.shim.computer.call(
-            call.tool,
-            call.arguments,
-            timeout_seconds=call.timeout,
-            approved_arguments=used,
-            _guard=call.guard,
+        # The subject as this computer's tool list reads now. The user's word
+        # was for the one that was read then: a word on another, or none at
+        # all, lets nothing through.
+        acts = acts_on(
+            call.tool, call.arguments, tool_spec(catalog, call.tool), call.computer
         )
+        if (
+            answer := await _answer_unless_allowed(call, acts, args, approval)
+        ) is not None:
+            return answer
+        if approval is not None and not await approval.claim():
+            return already_run(call.tool)
+        try:
+            result = await call.shim.computer.call(
+                call.tool,
+                call.arguments,
+                timeout_seconds=call.timeout,
+                approved_arguments=acts.disk_arguments,
+                _guard=call.guard,
+            )
+        finally:
+            # Sent to the computer, so the yes is used up whatever came back:
+            # a call that timed out may have run.
+            if approval is not None:
+                await approval.spend()
     except ShimComputerUseError as exc:
         return err(exc.code, str(exc), exc.details)
     return mcp_result(result)
+
+
+async def _answer_unless_allowed(
+    call: _Call, acts: ActsOn, args: dict[str, Any], approval: Approval | None
+) -> dict[str, Any] | None:
+    """What the call is answered with in place of running, or None when the
+    user's word lets it run now."""
+    if approval is None and call.asks == "review":
+        # Checked before the gate asks where it is on (computer_use_subject).
+        if refusal := _too_long_for_a_card(call, acts, args):
+            return refusal
+    return await answer_unless_allowed(
+        call.tool,
+        call.asks,
+        acts,
+        approval,
+        ComputerUseReview.of(
+            acts,
+            computer=call.computer.shown,
+            replays=LOCAL_PC_COMPUTER_TOOL,
+            tool=call.tool,
+            arguments=call.arguments,
+            timeout_seconds=call.timeout,
+        ),
+        details={"tool": call.tool, "arguments": acts.disk_arguments},
+    )
 
 
 async def computer_use_subject(args: dict[str, Any]) -> Subject:
@@ -149,27 +204,35 @@ async def computer_use_subject(args: dict[str, Any]) -> Subject:
         catalog = await call.shim.computer.tools(_guard=call.guard)
     except ShimComputerUseError as exc:
         raise CallRefused(err(exc.code, str(exc), exc.details)) from exc
-    spec = tool_spec(catalog, call.tool)
-    subject = computer_subject(call.tool, call.arguments, spec, call.computer)
-    # The user approves what the card shows, and the call runs whole: a
-    # script or a list of paths past what a card shows would run its unseen
-    # tail on that approval. Computer use and the clipboard are asked about
-    # as abilities, and under the user's rule no card opens at all, so a long
-    # text to type is not refused for its length.
-    if used_approval_arguments(spec, call.arguments) and not card_shows_whole(args):
-        raise CallRefused(
-            err(
-                "TOO_LONG_TO_APPROVE",
-                f"`{call.tool}` waits for the user's approval on a card, and "
-                f"this call is too long for the card to show whole: its "
-                f"arguments run to {len(json.dumps(call.arguments)):,} "
-                f"characters, and a card shows about {CARD_ARGUMENT_CHARS:,}. "
-                "Nothing ran. Make it shorter, a script that does less or "
-                "fewer files or arguments at a time, and call again.",
-                {"tool": call.tool},
-            )
-        )
-    return subject
+    acts = acts_on(
+        call.tool, call.arguments, tool_spec(catalog, call.tool), call.computer
+    )
+    if refusal := _too_long_for_a_card(call, acts, args):
+        raise CallRefused(refusal)
+    return acts.subject
+
+
+def _too_long_for_a_card(
+    call: _Call, acts: ActsOn, args: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The refusal of a call that reaches the disk and is longer than a card
+    shows. The user approves what the card shows, and the call runs whole: a
+    script or a list of paths past what a card shows would run its unseen
+    tail on that approval. Computer use and the clipboard are asked about as
+    abilities, and under the user's word for them no card opens at all, so a
+    long text to type is not refused for its length."""
+    if not acts.reaches_disk or card_shows_whole(args):
+        return None
+    return err(
+        "TOO_LONG_TO_APPROVE",
+        f"`{call.tool}` waits for the user's approval on a card, and this "
+        "call is too long for the card to show whole: its arguments run to "
+        f"{len(json.dumps(call.arguments)):,} characters, and a card shows "
+        f"about {CARD_ARGUMENT_CHARS:,}. Nothing ran. Make it shorter, a "
+        "script that does less or fewer files or arguments at a time, and "
+        "call again.",
+        {"tool": call.tool},
+    )
 
 
 async def _call_of(args: dict[str, Any]) -> _Call | dict[str, Any]:
@@ -197,7 +260,7 @@ async def _call_of(args: dict[str, Any]) -> _Call | dict[str, Any]:
     connected = await _require_computer_use(LOCAL_PC_COMPUTER_TOOL)
     if isinstance(connected, dict):
         return connected
-    shim, guard = connected
+    shim, guard, asks = connected
     if tool not in guard.computer_use_tools:
         return err(
             "FEATURE_NOT_SUPPORTED",
@@ -206,22 +269,28 @@ async def _call_of(args: dict[str, Any]) -> _Call | dict[str, Any]:
             {"tool": tool},
         )
     return _Call(
-        tool=tool, arguments=arguments, timeout=timeout, shim=shim, guard=guard
+        tool=tool,
+        arguments=arguments,
+        timeout=timeout,
+        shim=shim,
+        guard=guard,
+        asks=asks,
     )
 
 
 async def _require_computer_use(name: str) -> Connected | dict[str, Any]:
-    """The shim and its connection guard, or the MCP error to return to a
-    call of the tool *name*.
+    """The shim, its connection guard and how this chat asks its user, or the
+    MCP error to return to a call of the tool *name*.
 
     The two tools are registered wherever the feature is rolled out to the
     account, so registering them grants nothing. This check says whether
     computer use is on for this chat at all, in the order a turn reads the
     same when it begins (``sdk/service._local_pc_screen_off``): the rollout,
     what the computer offers, and whether the chat can ask the user to
-    approve. A call it refuses says why computer use is off and what the user
-    does (``local_pc_access.off_sentence``). Whether the user allows a call
-    is the gate's to say.
+    approve (``computer_use_asking.how_chat_asks``). A call it refuses says
+    why computer use is off and what the user does
+    (``local_pc_access.off_sentence``). Whether the user allows a call is
+    theirs to say, on whichever card this chat asks with.
     """
     flag_user, _ = get_execution_context()
     sandbox = get_current_sandbox()
@@ -245,30 +314,10 @@ async def _require_computer_use(name: str) -> Connected | dict[str, Any]:
             shim,
             {"capabilities": list(shim.capabilities or [])},
         )
-    if not await chat_can_ask():
+    asks = await how_this_chat_asks()
+    if asks == "cannot":
         return _off(name, "APPROVAL_REQUIRED", "cannot_ask", shim)
-    return shim, guard
-
-
-async def chat_can_ask() -> bool:
-    """Whether this chat can ask the user to approve computer use: the
-    account has the approval system, and a card opened here can be answered.
-    Where it cannot, no call could ever be approved, so computer use is off
-    for the chat."""
-    user_id, session = get_execution_context()
-    return session is not None and await gate.gate_active(user_id, session)
-
-
-def not_what_was_approved(called: str) -> str:
-    """What a call no verdict of the gate covers is answered with, in a chat
-    that can ask: the gate ruled on what the call was when it was checked,
-    and it is something else now (the tool list reads differently, or the
-    chat works on another computer). *called* is the tool the model named."""
-    return (
-        f"`{called}` did not run: the call no longer matches what was "
-        "approved, so nothing approved it as it stands. Nothing ran. Make the "
-        "call again."
-    )
+    return shim, guard, asks
 
 
 def _off(

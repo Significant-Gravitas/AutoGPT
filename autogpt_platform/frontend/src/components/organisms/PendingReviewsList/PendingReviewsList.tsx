@@ -2,6 +2,11 @@ import { useMemo, useState } from "react";
 import { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import type { ReviewItem } from "@/app/api/__generated__/models/reviewItem";
 import { PendingReviewCard } from "@/components/organisms/PendingReviewCard/PendingReviewCard";
+import {
+  computerUseCall,
+  isComputerUseReview,
+  REMEMBER_FOR_THIS_CHAT,
+} from "@/components/organisms/PendingReviewCard/components/ComputerUseReview/helpers";
 import { Text } from "@/components/atoms/Text/Text";
 import { Button } from "@/components/atoms/Button/Button";
 import { Switch } from "@/components/atoms/Switch/Switch";
@@ -86,6 +91,15 @@ export function PendingReviewsList({
     setReviewDataMap((prev) => ({ ...prev, [nodeExecId]: data }));
   }
 
+  // A computer-use card says whether its switch is on as it opens; any other
+  // review's is off until the reviewer turns it on.
+  function isAutoApproving(nodeId: string) {
+    const chosen = autoApproveFutureMap[nodeId];
+    if (chosen !== undefined) return chosen;
+    const [first] = groupedReviews[nodeId] ?? [];
+    return (first && computerUseCall(first)?.remember) ?? false;
+  }
+
   function handleAutoApproveFutureToggle(nodeId: string, enabled: boolean) {
     setAutoApproveFutureMap((prev) => ({
       ...prev,
@@ -135,7 +149,7 @@ export function PendingReviewsList({
 
     for (const review of groupReviews) {
       const reviewData = reviewDataMap[review.node_exec_id];
-      const autoApproveThisNode = autoApproveFutureMap[review.node_id || ""];
+      const autoApproveThisNode = isAutoApproving(review.node_id || "");
 
       let parsedData: any = undefined;
 
@@ -347,7 +361,9 @@ export function PendingReviewsList({
                           {reviewTitle}
                         </Text>
                         {(workflowName ||
-                          (!firstReview?.action && !isGateReview(nodeId))) && (
+                          (!firstReview?.action &&
+                            !isGateReview(nodeId) &&
+                            !isComputerUseReview(nodeId))) && (
                           <Text variant="small" tone="muted">
                             {workflowName
                               ? `In workflow “${workflowName}”`
@@ -371,9 +387,7 @@ export function PendingReviewsList({
                           key={review.node_exec_id}
                           review={review}
                           onReviewDataChange={handleReviewDataChange}
-                          autoApproveFuture={
-                            autoApproveFutureMap[nodeId] || false
-                          }
+                          autoApproveFuture={isAutoApproving(nodeId)}
                           externalDataValue={reviewDataMap[review.node_exec_id]}
                           showAutoApprove={false}
                         />
@@ -385,13 +399,15 @@ export function PendingReviewsList({
                           className="flex items-center gap-3 pt-2"
                         >
                           <Switch
-                            checked={autoApproveFutureMap[nodeId] || false}
+                            checked={isAutoApproving(nodeId)}
                             onCheckedChange={(enabled: boolean) =>
                               handleAutoApproveFutureToggle(nodeId, enabled)
                             }
                           />
                           <Text variant="small" tone="body">
-                            Auto-approve future executions of this node
+                            {isComputerUseReview(nodeId)
+                              ? REMEMBER_FOR_THIS_CHAT
+                              : "Auto-approve future executions of this node"}
                           </Text>
                         </div>
                       )}
@@ -430,10 +446,12 @@ export function PendingReviewsList({
             })}
           </div>
 
-          <Text variant="small" tone="body">
-            Each decision applies only to the reviews shown above it. You can
-            turn auto-approval on or off using the toggle for each node.
-          </Text>
+          {reviewGroups.some(([nodeId]) => !isComputerUseReview(nodeId)) && (
+            <Text variant="small" tone="body">
+              Each decision applies only to the reviews shown above it. You can
+              turn auto-approval on or off using the toggle for each node.
+            </Text>
+          )}
         </AttentionCard.Root>
       )}
     </div>

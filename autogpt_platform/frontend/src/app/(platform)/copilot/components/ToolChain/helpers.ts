@@ -1,4 +1,5 @@
 import type { ToolUIPart } from "ai";
+import { isComputerUseReview } from "@/components/organisms/PendingReviewCard/components/ComputerUseReview/helpers";
 import { getBlockDisplayName } from "../../helpers/toolDisplay";
 import type { MessagePart } from "../ChatMessagesContainer/helpers";
 import { EXPERT_ONBOARDING_PART_TYPE } from "../ExpertOnboardingCard/helpers";
@@ -145,6 +146,17 @@ function actionLabel(toolName: string, tool: ToolUIPart): string | null {
   return typeof data.message === "string" && data.message.trim()
     ? data.message.trim()
     : "Action required";
+}
+
+/** A computer-use call waiting on its review card: the card under the chain
+ *  shows the call, and the row's output holds only what Otto is told. */
+export function isComputerUseReviewRow(row: ChainRow): boolean {
+  const data = asObject(row.output);
+  return (
+    data?.type === "review_required" &&
+    typeof data.review_id === "string" &&
+    isComputerUseReview(data.review_id)
+  );
 }
 
 /** Setup-requirements rows whose card registers with the chain and renders
@@ -331,7 +343,7 @@ export function toChainRow(part: MessagePart, index: number): ChainRow | null {
     return {
       key: tool.toolCallId,
       category,
-      text: getAnimationText(stableTool, category),
+      text: requiredActionLabel ?? getAnimationText(stableTool, category),
       state,
       detail,
       providerIconSrc,

@@ -98,6 +98,11 @@ COPILOT_NODE_PREFIX = f"{COPILOT_SYNTHETIC_ID_PREFIX}node-"
 # copilot can recognise one without importing the API layer.
 SPEND_REVIEW_MARKER = "expert-spend:"
 
+# The node of a chat's review of a computer-use call on the user's own
+# computer (``sdk/computer_use_asking``): the rest of the node id is the key
+# of what the call acts on, and ``resume_capability`` runs an approved one.
+COMPUTER_USE_NODE_PREFIX = f"{COPILOT_SYNTHETIC_ID_PREFIX}computer-"
+
 # Separator used in synthetic node_exec_id to encode node_id.
 # Format: "{node_id}:{random_hex}" — extract node_id via rsplit(":", 1)[0]
 COPILOT_NODE_EXEC_ID_SEPARATOR = ":"

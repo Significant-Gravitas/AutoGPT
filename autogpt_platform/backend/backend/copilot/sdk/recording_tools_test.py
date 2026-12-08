@@ -11,11 +11,12 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from prisma.enums import ReviewStatus
 
+import backend.copilot.sdk.computer_use_asking as asking
 import backend.copilot.sdk.recording_tools as rt
 from backend.api.features.local_executor.state import RecordingState
 from backend.copilot.gate import chat_rules, held
@@ -23,7 +24,8 @@ from backend.copilot.gate.mcp_seam import CallRefused, approved_for
 from backend.copilot.model import ChatMessage, ChatSession, ChatSessionMetadata
 from backend.copilot.sdk import tool_adapter
 from backend.copilot.sdk.computer_use_approvals_harness_test import Approvals
-from backend.copilot.sdk.computer_use_tools import chat_can_ask
+from backend.copilot.sdk.computer_use_reviews_harness_test import Reviews
+from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.local_pc_shim import (
     LocalPCShim,
     ShimConnectionGuard,
@@ -75,9 +77,11 @@ def _install(monkeypatch, shim, *, approved: bool = True):
         "get_execution_context",
         lambda: ("user-1", SimpleNamespace(session_id=shim.sandbox_id)),
     )
-    monkeypatch.setattr(rt, "approved_for", lambda _key: approved)
-    # A chat that can ask the user to approve a replay.
-    monkeypatch.setattr(rt, "chat_can_ask", AsyncMock(return_value=True))
+    # A chat that asks through the approval system.
+    monkeypatch.setattr(asking, "approved_for", lambda _key: approved)
+    monkeypatch.setattr(
+        rt, "how_this_chat_asks", AsyncMock(return_value="approval_system")
+    )
     monkeypatch.setattr(
         rt,
         "get_recording_state",
@@ -509,7 +513,9 @@ class TestDryRunSkill:
         _mark_reviewed(shim, "rec_2")
         await rt._h_generate_skill({"recording_id": "rec_2"})
         asked: list[str] = []
-        monkeypatch.setattr(rt, "approved_for", lambda key: asked.append(key) or False)
+        monkeypatch.setattr(
+            asking, "approved_for", lambda key: asked.append(key) or False
+        )
 
         out = await rt._h_dry_run_skill(
             {
@@ -535,13 +541,15 @@ class TestDryRunSkill:
         self, monkeypatch
     ):
         """A replay is computer use, which runs only on the user's approval:
-        in a chat that cannot ask for one it is off, and the dry run says so
-        before anyone's word is looked for."""
+        where there is no chat to ask them in it is off, and the dry run says
+        so before anyone's word is looked for."""
         shim = _shim()
         _install(monkeypatch, shim)
-        monkeypatch.setattr(rt, "chat_can_ask", AsyncMock(return_value=False))
+        monkeypatch.setattr(rt, "how_this_chat_asks", AsyncMock(return_value="cannot"))
         asked: list[str] = []
-        monkeypatch.setattr(rt, "approved_for", lambda key: asked.append(key) or True)
+        monkeypatch.setattr(
+            asking, "approved_for", lambda key: asked.append(key) or True
+        )
 
         out = await rt._h_dry_run_skill(_TWO_ROWS)
 
@@ -757,8 +765,8 @@ class TestDryRunAsksThroughTheApprovalSystem:
         shim = _shim()
         shim.recording.fetch = AsyncMock(return_value=_two_row_recording())
         _install(monkeypatch, shim)
-        monkeypatch.setattr(rt, "approved_for", approved_for)
-        monkeypatch.setattr(rt, "chat_can_ask", chat_can_ask)
+        monkeypatch.setattr(asking, "approved_for", approved_for)
+        monkeypatch.setattr(rt, "how_this_chat_asks", asking.how_this_chat_asks)
         monkeypatch.setattr(
             tool_adapter, "release_non_registry_read", AsyncMock(return_value=None)
         )
@@ -838,19 +846,119 @@ class TestDryRunAsksThroughTheApprovalSystem:
         assert _typed(shim) == ["Alice", "Bob"]
         assert approvals.rows == {}
 
-    @pytest.mark.parametrize("mode", ["auto", "ask_first", "unsupervised"])
-    async def test_without_the_approval_system_a_dry_run_replays_nothing(
-        self, dry_run, mode
-    ):
-        shim, as_otto = dry_run
-        with Approvals(turned_on=False).in_place() as approvals:
-            _session, call = as_otto(mode)
-            out = await call(_TWO_ROWS)
+    @pytest.fixture
+    def reviews(self):
+        """An account without the approval system: a call there asks on a
+        review card, and nothing a replay returns is held to be read first."""
+        with (
+            Approvals(turned_on=False).in_place(),
+            patch(
+                "backend.copilot.gate.reads.screen_mode", AsyncMock(return_value="off")
+            ),
+            Reviews().in_place() as table,
+        ):
+            yield table
 
-        assert _parse(out)["code"] == "APPROVAL_REQUIRED"
-        assert "this chat cannot ask them" in _parse(out)["error"]
+    @staticmethod
+    async def _resume(session, review_id: str) -> dict:
+        """Otto's ``resume_capability`` call, as the page asks for it once the
+        card is answered."""
+        result = await TOOL_REGISTRY["resume_capability"].execute(
+            user_id="user-1",
+            session=session,
+            tool_call_id="call-resume",
+            review_id=review_id,
+        )
+        assert isinstance(result.output, str)
+        return json.loads(result.output)
+
+    @pytest.mark.parametrize("mode", ["auto", "ask_first", "unsupervised"])
+    async def test_without_the_approval_system_a_dry_run_asks_on_a_review_card(
+        self, reviews, dry_run, mode
+    ):
+        """A replay works the mouse and keyboard, so it is computer use on
+        that computer there too: the same subject, the same words, and a yes
+        for the rest of the chat covers the next dry run and a click alike."""
+        shim, as_otto = dry_run
+        session, call = as_otto(mode)
+
+        told = _parse(await call(_TWO_ROWS))
+
+        assert told["type"] == "review_required"
         assert _typed(shim) == []
-        assert approvals.rows == {}
+        (card,) = reviews.waiting()
+        assert card.node_id == "copilot-computer-local_pc_computer:use@machine-1"
+        assert card.instructions == "Use your computer “OFFICE-PC”"
+        assert card.editable is False
+        assert card.payload["tool"] == "dry_run_skill"
+        assert card.payload["arguments"] == _TWO_ROWS
+        assert card.payload["remember"] is True
+        assert card.payload["replays"] == "dry_run_skill"
+
+        await reviews.answer()
+        resumed = await self._resume(session, told["review_id"])
+
+        assert _typed(shim) == ["Alice", "Bob"]
+        assert resumed["type"] == "mcp_tool_output"
+        assert resumed["tool_name"] == "dry_run_skill"
+        assert resumed["server_url"] == "OFFICE-PC"
+        assert json.loads(resumed["result"])["rows_attempted"] == 2
+        assert reviews.waiting() == []
+        again = await call({**_TWO_ROWS, "data_rows": [{"first_name": "Cy"}] * 2})
+        assert again["isError"] is False
+        assert _typed(shim) == ["Alice", "Bob", "Cy", "Cy"]
+
+    async def test_a_dry_run_another_resume_took_is_not_replayed_again(
+        self, reviews, dry_run
+    ):
+        """Two resumes of one yes arrive together and the other one took it:
+        this one replays nothing."""
+        shim, as_otto = dry_run
+        session, call = as_otto("auto")
+        told = _parse(await call(_TWO_ROWS))
+        card = await reviews.answer(remember=False)
+        reviews.rows[card.node_exec_id] = card.model_copy(update={"processed": True})
+
+        late = await self._resume(session, told["review_id"])
+
+        assert late["type"] == "error" and late["error"] == "APPROVAL_SPENT"
+        assert _typed(shim) == []
+
+    async def test_a_yes_does_not_replay_on_another_computer(self, reviews, dry_run):
+        """The card asked about computer use on OFFICE-PC. If the chat works
+        on another computer when Otto resumes it, nothing is replayed there."""
+        shim, as_otto = dry_run
+        session, call = as_otto("auto")
+        told = _parse(await call(_TWO_ROWS))
+        await reviews.answer(remember=False)
+        other = shim.capture_connection_guard.return_value.model_copy(
+            update={"machine_id": "machine-2"}
+        )
+        shim.capture_connection_guard.return_value = other
+
+        refused = await self._resume(session, told["review_id"])
+
+        assert refused["type"] == "error"
+        assert refused["message"] == (
+            "`dry_run_skill` did not run: the call no longer matches what was "
+            "approved, so nothing approved it as it stands. Nothing ran. Make "
+            "the call again."
+        )
+        assert _typed(shim) == []
+        assert reviews.rows == {}
+
+    async def test_a_dry_run_that_cannot_replay_opens_no_review_card(
+        self, reviews, dry_run
+    ):
+        """The card is opened once the dry run is known to be one that can
+        replay: a skill that was never generated asks nobody."""
+        _shim_, as_otto = dry_run
+        _session, call = as_otto("auto")
+
+        out = await call({**_TWO_ROWS, "recording_id": "rec_never_generated"})
+
+        assert _parse(out)["code"] == "SKILL_NOT_GENERATED"
+        assert reviews.rows == {}
 
     @pytest.mark.parametrize("mode", ["auto", "unsupervised"])
     async def test_a_dry_run_on_another_computer_than_was_approved_says_so(

@@ -1,4 +1,6 @@
-"""A computer-use call runs only on the approval system's word.
+"""Where the approval system is on for the account, a computer-use call runs
+only on its word. (Where it is off the call asks on a review card:
+``computer_use_review_test``.)
 
 End to end through the real gate, its card, its held call and its rules, the
 SDK's MCP wrapper and the computer-use handler, with the review table, the
@@ -179,6 +181,10 @@ def old_answer() -> Iterator[AsyncMock]:
 
 @pytest.fixture
 def computer(monkeypatch: pytest.MonkeyPatch) -> LocalPCShim:
+    return a_connected_computer(monkeypatch)
+
+
+def a_connected_computer(monkeypatch: pytest.MonkeyPatch) -> LocalPCShim:
     """A connected shim offering computer use; the read judge passes every
     result through."""
     shim = LocalPCShim.__new__(LocalPCShim)
@@ -322,15 +328,6 @@ async def test_an_unsupervised_chat_runs_a_disk_call_without_asking(rows, comput
 
     assert result["isError"] is False
     assert _sent(computer) == [("clipboard_write", ["file_path"])]
-    assert rows.rows == {}
-
-
-async def test_where_the_gate_cannot_ask_a_disk_call_is_refused(rows, computer):
-    with patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)):
-        result = await _call_as_otto(_session("auto"), computer)(_FILE)
-
-    assert json.loads(result["content"][0]["text"])["code"] == "APPROVAL_REQUIRED"
-    assert _sent(computer) == []
     assert rows.rows == {}
 
 
@@ -672,73 +669,6 @@ async def test_an_unsupervised_chat_uses_the_computer_without_asking(
     assert _sent(computer) == [(call["tool"], [])]
     assert rows.rows == {}
     supervisor.assert_not_awaited()
-
-
-@pytest.mark.parametrize("mode", ["auto", "ask_first", "unsupervised"])
-@pytest.mark.parametrize("call", [_CLICK, _SEE, _PASTE, _FILE])
-async def test_an_account_without_the_approval_system_does_not_use_the_computer(
-    rows, computer, old_answer, mode: AutopilotMode, call: dict
-):
-    """Computer use needs the approval system. Where an account has not got
-    it, nothing can ask, so nothing runs, in any mode and whatever the chat
-    answered the dialog that used to ask. Otto is told it cannot ask."""
-    await chat_rules.set_rule("session-1", _USE, "allow")
-    with patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)):
-        result = await _call_as_otto(_session(mode), computer)(call)
-
-    refusal = _refused(result)
-    assert refusal["code"] == "APPROVAL_REQUIRED"
-    assert refusal["error"] == (
-        "`local_pc_computer` did not run. Computer use runs only once the user "
-        "has approved it, and this chat cannot ask them: approval requests are "
-        "not available here. Nothing the user can switch on changes that. Tell "
-        "the user that computer use needs their approval and that this chat "
-        "cannot ask for it, as said here, and offer no other way around it."
-    )
-    assert _sent(computer) == []
-    assert rows.rows == {}
-    old_answer.assert_not_awaited()
-
-
-async def test_an_account_without_the_approval_system_is_told_so_by_the_list_too(
-    rows, computer
-):
-    """Computer use is off for that chat, and both of its tools say so: Otto
-    is not handed the driver's guidance for calls that can never run."""
-    tool_adapter.set_execution_context("user-1", _session("auto"), sandbox=computer)
-    with patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)):
-        result = await _offered()[tools.LOCAL_PC_COMPUTER_TOOLS_TOOL]({})
-
-    refused = _refused(result)
-    assert refused["code"] == "APPROVAL_REQUIRED"
-    assert refused["error"].startswith(
-        "`local_pc_computer_tools` did not run. Computer use runs only once the "
-        "user has approved it, and this chat cannot ask them"
-    )
-    computer.computer.tools.assert_not_awaited()
-    assert _sent(computer) == [] and rows.rows == {}
-
-
-async def test_an_approval_does_not_run_once_the_account_has_lost_the_approval_system(
-    rows, computer
-):
-    """A call held and approved replays on a later turn. If the account has
-    no approval system by then, the approval is spent and nothing runs."""
-    session = _session("auto")
-    await _call_as_otto(session, computer)(_CLICK)
-    await rows.answer(ReviewStatus.APPROVED)
-
-    with patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)):
-        _, delivered = await _next_turn(session)
-
-    assert _sent(computer) == []
-    (late,) = delivered
-    assert "`local_pc_computer` did not run" in late.content
-    assert "this chat cannot ask them" in late.content
-    # Spent with the answer it got: it does not run on a later turn either.
-    assert rows.rows == {}
-    _, again = await _next_turn(session)
-    assert again == [] and _sent(computer) == []
 
 
 async def test_the_handler_reached_without_the_gate_runs_nothing(rows, computer):

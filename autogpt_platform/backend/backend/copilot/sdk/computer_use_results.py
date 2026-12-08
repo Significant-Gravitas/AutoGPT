@@ -5,6 +5,7 @@ from typing import Any
 
 from backend.copilot.sdk.computer_use_approval import approval_arguments
 from backend.copilot.sdk.computer_use_policy import LOCAL_PC_COMPUTER_TOOL
+from backend.copilot.sdk.e2b_file_tools import DeclaredResult
 
 _SUMMARY_CHARS = 280
 # A structured-content string this long that a text block already shows is
@@ -106,6 +107,14 @@ def ok(payload: dict[str, Any]) -> dict[str, Any]:
         "content": [{"type": "text", "text": json.dumps(payload, default=str)}],
         "isError": False,
     }
+
+
+def ours(text: str) -> dict[str, Any]:
+    """A result that is AutoGPT's own words, none of it read from the
+    computer: the judge of outside content has nothing in it to read."""
+    return DeclaredResult(
+        {"content": [{"type": "text", "text": text}], "isError": False}, outside=()
+    )
 
 
 def err(code: str, message: str, details: dict | None = None) -> dict[str, Any]:

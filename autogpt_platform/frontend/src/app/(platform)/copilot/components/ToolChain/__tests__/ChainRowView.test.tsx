@@ -31,6 +31,64 @@ afterEach(() => {
   server.resetHandlers();
 });
 
+describe("ChainRowView - a computer-use call waiting on its review card", () => {
+  const output = {
+    type: "review_required",
+    message: "`click` needs the user's approval and has not run.",
+    block_id: "local_pc_computer",
+    block_name: "computer use on “OFFICE-PC”",
+    review_id: "copilot-computer-local_pc_computer:use@m-1:1a2b3c4d",
+    input_data: { tool: "click", arguments: { pid: 4 } },
+  };
+
+  it("is a line with nothing to open: its card shows the call", () => {
+    render(
+      <ChainRowView
+        row={row({
+          tool: "local_pc_computer",
+          category: "other",
+          state: "done",
+          text: "Review computer use on “OFFICE-PC”",
+          requiresAction: true,
+          output,
+        })}
+        isLast
+      />,
+    );
+
+    expect(
+      screen.getByText("Review computer use on “OFFICE-PC”"),
+    ).toBeDefined();
+    expect(screen.queryByRole("button")).toBeNull();
+    // What the row holds stays in its closed panel, as any row's does.
+    expect(
+      screen.getByText(/copilot-computer-/).closest('[aria-hidden="true"]'),
+    ).not.toBeNull();
+  });
+
+  it("leaves any other review's row to open as before", () => {
+    render(
+      <ChainRowView
+        row={row({
+          tool: "polish_widgets",
+          category: "other",
+          state: "done",
+          text: "Review this action",
+          requiresAction: true,
+          output: { ...output, review_id: "copilot-mcp-abc:1a2b3c4d" },
+        })}
+        isLast
+      />,
+    );
+
+    expect(
+      screen
+        .getByRole("button", { name: /Review this action/ })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+  });
+});
+
 describe("ChainRowView - live sub-session rows", () => {
   it("auto-opens and shows the pending card for a blocking delegate with no output yet", async () => {
     render(

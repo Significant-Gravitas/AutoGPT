@@ -535,20 +535,23 @@ class TestExecutorSetup:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("rolled_out", "capabilities", "can_ask", "expected"),
+        ("rolled_out", "capabilities", "asks", "expected"),
         [
             # The flag first: while it is off, no switch on the computer helps.
-            (False, ("computer_use",), True, "not_rolled_out"),
-            (False, (), False, "not_rolled_out"),
-            (True, ("files", "shell"), True, "not_offered"),
-            (True, ("files", "shell"), False, "not_offered"),
-            # Then whether the chat can ask the user to approve it.
-            (True, ("computer_use",), False, "cannot_ask"),
-            (True, ("computer_use",), True, None),
+            (False, ("computer_use",), "approval_system", "not_rolled_out"),
+            (False, (), "cannot", "not_rolled_out"),
+            (True, ("files", "shell"), "review", "not_offered"),
+            (True, ("files", "shell"), "cannot", "not_offered"),
+            # Then whether the chat can ask its user about a call at all.
+            (True, ("computer_use",), "cannot", "cannot_ask"),
+            # An approval system that is off is no reason: the chat asks on a
+            # review card.
+            (True, ("computer_use",), "review", None),
+            (True, ("computer_use",), "approval_system", None),
         ],
     )
     async def test_screen_control_is_off_for_the_first_reason_that_holds(
-        self, rolled_out, capabilities, can_ask, expected
+        self, rolled_out, capabilities, asks, expected
     ):
         """SECRT-3953: with the gate a yes or no, nothing could tell the
         model, or the user, which of these it was."""
@@ -559,9 +562,9 @@ class TestExecutorSetup:
                 return_value=rolled_out,
             ) as flag,
             patch(
-                "backend.copilot.sdk.service.gate_active",
+                "backend.copilot.sdk.service.how_chat_asks",
                 new_callable=AsyncMock,
-                return_value=can_ask,
+                return_value=asks,
             ),
         ):
             reason = await _local_pc_screen_off(
@@ -575,10 +578,10 @@ class TestExecutorSetup:
     async def test_a_chat_that_cannot_ask_begins_with_the_tools_and_computer_use_off(
         self,
     ):
-        """Computer use runs only on the user's approval. On an account
-        without the approval system no call could ever be approved, so the
-        turn begins with computer use off (which keeps the CLI's beta header
-        off) and with the tools, and a call says why."""
+        """Computer use runs only on the user's word. Where there is no
+        chat to ask them in, the turn begins with computer use off (which
+        keeps the CLI's beta header off) and with the tools, and a call says
+        why."""
         with (
             patch(
                 "backend.copilot.sdk.service.is_computer_use_enabled",
@@ -586,9 +589,9 @@ class TestExecutorSetup:
                 return_value=True,
             ),
             patch(
-                "backend.copilot.sdk.service.gate_active",
+                "backend.copilot.sdk.service.how_chat_asks",
                 new_callable=AsyncMock,
-                return_value=False,
+                return_value="cannot",
             ) as asked,
         ):
             access = await _local_pc_access(
@@ -614,9 +617,9 @@ class TestExecutorSetup:
                 return_value=True,
             ),
             patch(
-                "backend.copilot.sdk.service.gate_active",
+                "backend.copilot.sdk.service.how_chat_asks",
                 new_callable=AsyncMock,
-                return_value=True,
+                return_value="review",
             ),
             patch(
                 "backend.api.features.local_executor.consent.get_redis_async",
@@ -683,9 +686,9 @@ class TestExecutorSetup:
                 return_value=True,
             ),
             patch(
-                "backend.copilot.sdk.service.gate_active",
+                "backend.copilot.sdk.service.how_chat_asks",
                 new_callable=AsyncMock,
-                return_value=True,
+                return_value="review",
             ),
         ):
             access = await _local_pc_access(

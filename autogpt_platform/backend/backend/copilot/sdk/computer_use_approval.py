@@ -1,9 +1,12 @@
-"""What a computer-use call acts on, for the approval system.
+"""What a computer-use call acts on, for whichever system asks the user.
 
 Computer use reaches past the folder the user shared, so every call of
-``local_pc_computer`` is an outward act: it asks in Ask First and in Auto
-until the user's rule says otherwise, on a card the approval system draws.
-Nothing else asks: a chat keeps no answer of its own.
+``local_pc_computer`` is an outward act the user is asked about. Where the
+approval system is on for the chat it asks, in Ask First and in Auto until
+the user's rule says otherwise, on the card it draws. Where it is off the
+call asks on a review card instead (``computer_use_asking``). Both name the
+subject worked out here, in the same words: one subject, two systems that
+can ask about it.
 
 A call is one of three subjects, each keyed to the computer it would run on,
 so a rule the user sets holds for that computer and no other:
@@ -35,7 +38,7 @@ Nothing here reads the turn or the computer: a subject is worked out from
 what it is handed.
 """
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -119,21 +122,52 @@ class Computer(BaseModel):
         return f"on “{self.shown}”" if self.shown else "on your computer"
 
 
+# Which of the three subjects a call is.
+Kind = Literal["use", "clipboard", "disk"]
+
+
+class ActsOn(BaseModel):
+    """What one computer-use call acts on: its subject, and the approval
+    arguments it uses, which is what makes it a call that reaches the disk."""
+
+    model_config = ConfigDict(frozen=True)
+
+    subject: Subject
+    kind: Kind
+    disk_arguments: list[str]
+
+    @property
+    def reaches_disk(self) -> bool:
+        return self.kind == "disk"
+
+
+def acts_on(
+    tool: str,
+    arguments: dict[str, Any],
+    spec: dict[str, Any] | None,
+    computer: Computer,
+) -> ActsOn:
+    """What one computer-use call acts on, on *computer*: its own subject
+    when it reaches the disk, the clipboard's for a clipboard tool, else
+    computer use. The one place that says whether a call reaches the disk."""
+    used = used_approval_arguments(spec, arguments)
+    if used:
+        subject = _disk_subject(tool, arguments, spec, used, computer)
+        return ActsOn(subject=subject, kind="disk", disk_arguments=used)
+    if tool in CLIPBOARD_TOOLS:
+        subject = _clipboard_subject(computer)
+        return ActsOn(subject=subject, kind="clipboard", disk_arguments=[])
+    return ActsOn(subject=use_subject(computer), kind="use", disk_arguments=[])
+
+
 def computer_subject(
     tool: str,
     arguments: dict[str, Any],
     spec: dict[str, Any] | None,
     computer: Computer,
 ) -> Subject:
-    """The subject of one computer-use call on *computer*: its own when it
-    reaches the disk, the clipboard's for a clipboard tool, else computer
-    use."""
-    used = used_approval_arguments(spec, arguments)
-    if used:
-        return _disk_subject(tool, arguments, spec, used, computer)
-    if tool in CLIPBOARD_TOOLS:
-        return _clipboard_subject(computer)
-    return use_subject(computer)
+    """The subject alone of one computer-use call on *computer*."""
+    return acts_on(tool, arguments, spec, computer).subject
 
 
 def use_subject(computer: Computer) -> Subject:

@@ -3,6 +3,8 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Input } from "@/components/atoms/Input/Input";
 import { Switch } from "@/components/atoms/Switch/Switch";
 import { useEffect, useState } from "react";
+import { ComputerUseReview } from "./components/ComputerUseReview/ComputerUseReview";
+import { computerUseCall } from "./components/ComputerUseReview/helpers";
 import { JsonDataInput } from "./components/JsonDataInput/JsonDataInput";
 import { ReviewInputFields } from "./components/ReviewInputFields/ReviewInputFields";
 import { reviewFields } from "./components/ReviewInputFields/helpers";
@@ -136,6 +138,15 @@ export function PendingReviewCard({
     if (id.length <= 8) return id;
     return `${id.slice(0, 4)}...${id.slice(-4)}`;
   };
+
+  const computerUse = computerUseCall(review);
+  if (computerUse) {
+    return (
+      <div data-slot="pending-review-card" className="space-y-4">
+        <ComputerUseReview call={computerUse} />
+      </div>
+    );
+  }
 
   return (
     <div data-slot="pending-review-card" className="space-y-4">

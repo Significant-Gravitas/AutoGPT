@@ -20,6 +20,7 @@ from backend.copilot.capabilities.mcp_review import (
     open_mcp_review,
 )
 from backend.copilot.constants import (
+    COMPUTER_USE_NODE_PREFIX,
     COPILOT_NODE_PREFIX,
     SPEND_REVIEW_MARKER,
     parse_node_id_from_exec_id,
@@ -119,6 +120,10 @@ class ResumeCapabilityTool(BaseTool):
             if gate_denied(MCP_GATE):
                 return gate_denied_error("MCP servers", session_id)
             return await _resume_mcp(review_id, user_id, session, input_overrides)
+        if review_id.startswith(COMPUTER_USE_NODE_PREFIX):
+            return await _resume_computer_use(
+                review_id, user_id, session, input_overrides
+            )
         if gate_denied(BLOCK_GATE):
             return gate_denied_error("blocks", session_id)
         if input_overrides:
@@ -224,6 +229,33 @@ async def _resume_mcp(
             tool_arguments=arguments,
         ),
     )
+
+
+async def _resume_computer_use(
+    review_id: str,
+    user_id: str,
+    session: ChatSession,
+    input_overrides: dict[str, Any] | None,
+) -> ToolResponseBase:
+    """A computer-use call approved on its review card
+    (``sdk/computer_use_asking``)."""
+    # The computer-use modules import this package, so they cannot be
+    # imported while it is being imported.
+    from backend.copilot.sdk.computer_use_resume import resume_computer_use
+
+    if input_overrides:
+        return ErrorResponse(
+            message=(
+                "The user approved the call their card showed, and "
+                "input_overrides would run another. Resume it as it is, or "
+                "make the changed call again, which asks them about it."
+            ),
+            session_id=session.session_id,
+        ).from_outside()
+    review = await _load_approved_review(review_id, user_id, session)
+    if isinstance(review, ErrorResponse):
+        return review
+    return await resume_computer_use(review, user_id, session)
 
 
 async def _rerun_block(
