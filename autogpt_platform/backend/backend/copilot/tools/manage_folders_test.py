@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from backend.api.features.library import db as library_db
 from backend.api.features.library import model as library_model
 from backend.api.features.library.exceptions import (
     FolderAlreadyExistsError,
@@ -28,6 +29,7 @@ from backend.copilot.tools.models import (
     FolderUpdatedResponse,
 )
 from backend.util.exceptions import NotFoundError
+from backend.util.text_limits import MAX_NAME_LENGTH
 
 from ._test_data import make_session
 
@@ -599,3 +601,29 @@ async def test_an_external_caller_is_told_why_a_folder_change_was_refused(
 
     assert isinstance(result, ErrorResponse)
     assert result.message.endswith(f": {shown}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "supplied, field",
+    [
+        ({"name": "x" * (MAX_NAME_LENGTH + 1)}, "name"),
+        ({"name": "Reports", "color": "red"}, "color"),
+    ],
+    ids=["name too long", "colour not #RRGGBB"],
+)
+async def test_an_external_caller_is_told_which_field_a_folder_write_refused(
+    session, supplied: dict[str, str], field: str
+):
+    """The real write refuses the field against its request model before any
+    query, so this drives that module rather than a double of it."""
+    session.external_caller = True
+    with patch("backend.copilot.tools.manage_folders.library_db", lambda: library_db):
+        result = await CreateFolderTool()._execute(
+            user_id=_TEST_USER_ID, session=session, **supplied
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert field in result.message
+    assert "an internal error" not in result.message
+    assert supplied[field] not in result.message
