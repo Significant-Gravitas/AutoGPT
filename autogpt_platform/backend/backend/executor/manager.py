@@ -38,12 +38,12 @@ from backend.blocks.mcp.block import MCPToolBlock
 from backend.data import redis_client as redis
 from backend.data.block import BlockInput, BlockOutput, BlockOutputEntry
 from backend.data.db_accessors import (
-    UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
     AgentGraphAttachmentLeaseGuard,
     LiveResourceAccessGuard,
     LiveResourceAccessRevoked,
     LiveResourceLeaseGuard,
     acquire_named_live_resource_lease,
+    acquire_named_live_resource_lease_sync,
     experts_db,
     release_live_lease,
 )
@@ -298,13 +298,12 @@ def _handle_completion_communications(
     execution_stats: GraphExecutionStats,
     execution_meta: GraphExecutionMeta,
 ) -> bool:
-    lease_id = db_client.acquire_live_resource_lease(
+    lease_id = acquire_named_live_resource_lease_sync(
+        db_client,
         graph_exec.user_id,
         graph_exec.execution_context.organization_id,
         graph_exec.execution_context.team_id,
         "execute",
-        lease_id=str(uuid.uuid4()),
-        idle_seconds=UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
     )
     if lease_id is None:
         return False
@@ -2346,13 +2345,12 @@ class ExecutionProcessor:
                 try:
                     organization_id = queued_node_exec.execution_context.organization_id
                     if organization_id:
-                        dispatch_lease_id = db_client.acquire_live_resource_lease(
+                        dispatch_lease_id = acquire_named_live_resource_lease_sync(
+                            db_client,
                             queued_node_exec.user_id,
                             organization_id,
                             queued_node_exec.execution_context.team_id,
                             "execute",
-                            lease_id=str(uuid.uuid4()),
-                            idle_seconds=UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
                         )
                         if dispatch_lease_id is None:
                             log_metadata.warning(

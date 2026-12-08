@@ -115,6 +115,12 @@ class LiveLeases:
         self._pending[lease_id] = (release, ready)
         try:
             result = await asyncio.wait_for(asyncio.shield(ready), timeout=timeout)
+        except TimeoutError:
+            # A retry joined to this acquisition times out with it, rather than
+            # failing with a cancel the server would log as an error.
+            timed_out = TimeoutError(f"{log_name} {lease_id} not granted in {timeout}s")
+            await _cancel_acquisition(task, release, ready, timed_out)
+            raise
         except BaseException:
             await _cancel_acquisition(task, release, ready)
             raise
@@ -244,10 +250,19 @@ def _track(
 
 
 async def _cancel_acquisition(
-    task: asyncio.Task[None], release: asyncio.Event, ready: asyncio.Future[Any]
+    task: asyncio.Task[None],
+    release: asyncio.Event,
+    ready: asyncio.Future[Any],
+    error: Exception | None = None,
 ) -> None:
+    """End an acquisition: whoever waits on *ready* gets *error*, or a cancel."""
     release.set()
     if not ready.done():
-        ready.cancel()
+        if error is None:
+            ready.cancel()
+        else:
+            ready.set_exception(error)
+            # Read here, so an error nobody joined isn't logged as unretrieved.
+            ready.exception()
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)

@@ -80,14 +80,15 @@ class LiveResourceLeaseGuard:
             )
 
     async def _check_until_lost(self) -> None:
-        """Ends when a check fails. A lease's check that got no answer is
-        retried while the last good one is recent enough that the database
-        manager still holds the lease and its locks."""
+        """Ends when a check fails. A lease's check that gets no answer, or
+        hangs, is tried again while the last good one was sent recently enough
+        that the database manager still holds the lease and its locks."""
         renewed = monotonic()
         while True:
             await asyncio.sleep(self.check_interval)
+            sent = monotonic()
             try:
-                await self.validate()
+                await self._check(renewed + HEARTBEAT_FAILURE_GRACE_SECONDS - sent)
             except LiveResourceLeaseUnconfirmed as unconfirmed:
                 if monotonic() - renewed >= HEARTBEAT_FAILURE_GRACE_SECONDS:
                     raise
@@ -97,7 +98,17 @@ class LiveResourceLeaseGuard:
                     unconfirmed.__cause__,
                 )
                 continue
-            renewed = monotonic()
+            # From when it was sent: the database manager renewed the lease
+            # after that, however long the answer took to come back.
+            renewed = sent
+
+    async def _check(self, within: float) -> None:
+        """One check of the lease, given up on as unanswered after *within*
+        seconds, so a hung one can't outlast the grace."""
+        try:
+            await asyncio.wait_for(self.validate(), timeout=max(within, 0.0))
+        except TimeoutError as exc:
+            raise LiveResourceLeaseUnconfirmed("workspace_lease_lost") from exc
 
     async def _wait_for_loss(self) -> None:
         if self._heartbeat is None:
@@ -170,6 +181,11 @@ class LiveResourceAccessGuard(LiveResourceLeaseGuard):
             raise LiveResourceAccessRevoked("workspace_access_unavailable") from exc
         if not allowed:
             raise LiveResourceAccessRevoked("workspace_access_revoked")
+
+    async def _check(self, within: float) -> None:
+        # No lease here for a hung check to outlast, and no grace: each check
+        # waits for its answer, and one that fails stops the work.
+        await self.validate()
 
 
 class _ActiveLiveResourceLease(BaseModel):
@@ -401,6 +417,34 @@ async def acquire_named_live_resource_lease(
         )
     except BaseException:
         release_live_lease_in_background(lease_db.release_live_resource_lease, lease_id)
+        raise
+
+
+def acquire_named_live_resource_lease_sync(
+    lease_db,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    access: ResourceAccess,
+) -> str | None:
+    """`acquire_named_live_resource_lease` for synchronous code, which can't
+    renew its lease, so it gets the unrenewed idle window. If the acquire
+    fails, the name is released before the error goes on."""
+    lease_id = str(uuid4())
+    try:
+        return lease_db.acquire_live_resource_lease(
+            user_id,
+            organization_id,
+            team_id,
+            access,
+            lease_id=lease_id,
+            idle_seconds=UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
+        )
+    except BaseException:
+        try:
+            lease_db.release_live_resource_lease(lease_id)
+        except Exception as error:
+            logger.warning("Releasing live lease %s failed: %s", lease_id, error)
         raise
 
 

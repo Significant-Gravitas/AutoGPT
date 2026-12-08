@@ -2,6 +2,7 @@
 (`backend.data.live_leases`); each kind's body is tested in tenancy_test.py."""
 
 import asyncio
+import gc
 from contextlib import asynccontextmanager
 
 import pytest
@@ -77,6 +78,9 @@ async def test_a_retry_joins_an_acquire_still_in_progress():
     await _until(lambda: "named" in leases._pending)
     retry = asyncio.create_task(_acquire(leases, lease_id="named", gate=gate))
     await asyncio.sleep(0)
+    # Still waiting with the first try, not answered from a held lease.
+    assert not retry.done()
+    assert "named" in leases._pending
     gate.set()
 
     assert await asyncio.wait_for(first, 5) == ("named", "held")
@@ -121,6 +125,60 @@ async def test_a_release_ends_an_acquire_still_waiting():
 
     assert not leases.held
     assert not leases.is_active("named")
+
+
+@pytest.mark.asyncio
+async def test_a_retry_joined_to_an_acquire_that_times_out_times_out_too():
+    """An acquire that isn't granted in time ends a retry joined to it with the
+    same timeout, rather than a cancel the server would log as an error."""
+    leases = LiveLeases()
+    gate = asyncio.Event()
+
+    first = asyncio.create_task(
+        _acquire(leases, lease_id="named", gate=gate, timeout=0.2)
+    )
+    await _until(lambda: "named" in leases._pending)
+    retry = asyncio.create_task(_acquire(leases, lease_id="named", gate=gate))
+    await asyncio.sleep(0)
+
+    for waiting in (first, retry):
+        with pytest.raises(TimeoutError):
+            await waiting
+    await _until(lambda: not live_leases.holders)
+
+    assert not leases.held
+
+
+@pytest.mark.asyncio
+async def test_an_acquire_that_times_out_alone_leaves_no_unread_error():
+    """Nobody joined it, so nobody reads the timeout it leaves for joiners;
+    that is no reason for asyncio to report an error."""
+    loop = asyncio.get_running_loop()
+    reports: list[str] = []
+    previous = loop.get_exception_handler()
+    loop.set_exception_handler(
+        lambda _loop, context: reports.append(context["message"])
+    )
+    try:
+        # Not pytest.raises: its record of the error would keep the acquire's
+        # frames, and the future in them, alive past the collection below.
+        try:
+            await _acquire(
+                LiveLeases(), lease_id="named", gate=asyncio.Event(), timeout=0.2
+            )
+        except TimeoutError:
+            pass
+        else:
+            pytest.fail("a lease nobody let in was granted")
+        # Callbacks still queued on the loop hold the acquisition's future
+        # until they run; only then can it be collected, and reported.
+        for _ in range(3):
+            await asyncio.sleep(0)
+        gc.collect()
+    finally:
+        loop.set_exception_handler(previous)
+
+    assert "Future exception was never retrieved" not in reports
 
 
 def test_a_lease_its_caller_gave_up_on_is_a_conflict_not_a_failure():
@@ -187,6 +245,7 @@ async def _acquire(
     idle_seconds: float | None = None,
     gate: asyncio.Event | None = None,
     closed: asyncio.Event | None = None,
+    timeout: float = 5,
 ) -> tuple[str, str]:
     @asynccontextmanager
     async def held():
@@ -200,7 +259,7 @@ async def _acquire(
 
     return await leases.acquire(
         held,
-        timeout=5,
+        timeout=timeout,
         task_name="test-lease",
         log_name="Test lease",
         lease_id=lease_id,

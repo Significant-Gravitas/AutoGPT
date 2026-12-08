@@ -270,7 +270,43 @@ async def test_a_guard_rides_out_failed_checks_only_within_the_grace(
         await asyncio.wait_for(run, 5)
     await guard.stop_heartbeat()
 
-    assert "Live lease lease-1 was lost: ConnectionError" in caplog.text
+    assert "Live lease lease-1 check failed: ConnectionError" in caplog.text
+    assert "Live lease lease-1 was lost" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_guard_stops_work_whose_lease_check_hangs_past_the_grace(
+    mocker,
+) -> None:
+    """A check that neither answers nor fails (a database manager that hangs)
+    is given up on when the grace runs out, before the database manager could
+    let the lease go, so the work is stopped rather than left unguarded."""
+    mocker.patch.object(db_accessors, "HEARTBEAT_FAILURE_GRACE_SECONDS", 0.2)
+    mocker.patch.object(db_accessors.LiveResourceLeaseGuard, "check_interval", 0.01)
+    hanging = asyncio.Event()
+
+    async def is_active(_lease_id: str) -> bool:
+        if hanging.is_set():
+            await asyncio.Event().wait()
+        return True
+
+    client = MagicMock()
+    client.is_live_resource_lease_active = AsyncMock(side_effect=is_active)
+    guard = db_accessors.LiveResourceLeaseGuard(client, "lease-1")
+    guard.start_heartbeat()
+    working = asyncio.Event()
+
+    async def work() -> None:
+        working.set()
+        await asyncio.Event().wait()
+
+    run = asyncio.ensure_future(guard.run(work()))
+    await asyncio.wait_for(working.wait(), 10)
+    hanging.set()
+
+    with pytest.raises(db_accessors.LiveResourceAccessRevoked):
+        await asyncio.wait_for(run, 10)
+    await guard.stop_heartbeat()
 
 
 @pytest.mark.asyncio
@@ -304,6 +340,109 @@ async def test_multi_scope_lease_reuses_one_guard_for_nested_scope_access() -> N
     )
     client.acquire_live_resource_lease.assert_not_awaited()
     client.release_live_resource_lease.assert_awaited_once_with("lease-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["one scope", "several scopes"])
+async def test_a_lease_its_release_finds_gone_raises_as_its_context_ends(kind) -> None:
+    """A lease that ended while held (its access revoked, or no renewal got
+    through) can't be released, and leaving its context says so."""
+    client = MagicMock()
+    client.acquire_live_resource_lease = AsyncMock(return_value="lease-1")
+    client.acquire_live_resource_scopes_lease = AsyncMock(
+        return_value=("lease-1", [("org-1", None)])
+    )
+    client.is_live_resource_lease_active = AsyncMock(return_value=True)
+    client.release_live_resource_lease = AsyncMock(return_value=False)
+    lease = (
+        db_accessors.live_resource_lease("user-1", "org-1", "team-1", "execute")
+        if kind == "one scope"
+        else db_accessors.live_resource_scopes_lease(
+            "user-1", [("org-1", None)], "view"
+        )
+    )
+
+    with (
+        patch("backend.data.db_accessors.credit_db", return_value=client),
+        pytest.raises(
+            db_accessors.LiveResourceAccessRevoked, match="workspace_lease_lost"
+        ),
+    ):
+        async with lease:
+            pass
+
+    client.release_live_resource_lease.assert_awaited_once_with("lease-1")
+
+
+@pytest.mark.asyncio
+async def test_an_abandoned_scopes_acquire_releases_its_lease_in_the_background() -> (
+    None
+):
+    """As for one scope: a caller cancelled while its multi-scope lease is
+    being acquired releases the lease's name on its own."""
+    client = MagicMock()
+    acquiring = asyncio.Event()
+
+    async def slow_acquire(*_args, **_kwargs):
+        acquiring.set()
+        await asyncio.Event().wait()
+
+    client.acquire_live_resource_scopes_lease = AsyncMock(side_effect=slow_acquire)
+    client.release_live_resource_lease = AsyncMock(return_value=False)
+
+    async def hold() -> None:
+        async with db_accessors.live_resource_scopes_lease(
+            "user-1", [("org-1", None)], "view"
+        ):
+            pass
+
+    with patch("backend.data.db_accessors.credit_db", return_value=client):
+        task = asyncio.create_task(hold())
+        await asyncio.wait_for(acquiring.wait(), 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.wait_for(asyncio.gather(*db_accessors._releases_in_flight), 10)
+
+    named = client.acquire_live_resource_scopes_lease.await_args.kwargs["lease_id"]
+    client.release_live_resource_lease.assert_awaited_once_with(named)
+
+
+@pytest.mark.parametrize("release_fails", [False, True])
+def test_a_synchronous_acquire_that_fails_releases_its_name(release_fails) -> None:
+    """Synchronous code names its lease too. If the acquire fails, as when its
+    request times out while the database manager still grants it, the name is
+    released before the error goes on, even if that release fails too."""
+    client = MagicMock()
+    client.acquire_live_resource_lease.side_effect = TimeoutError("no answer")
+    if release_fails:
+        client.release_live_resource_lease.side_effect = ConnectionError("gone")
+
+    with pytest.raises(TimeoutError, match="no answer"):
+        db_accessors.acquire_named_live_resource_lease_sync(
+            client, "user-1", "org-1", "team-1", "execute"
+        )
+
+    asked = client.acquire_live_resource_lease.call_args.kwargs
+    assert asked["idle_seconds"] == db_accessors.UNRENEWED_LIVE_LEASE_IDLE_SECONDS
+    client.release_live_resource_lease.assert_called_once_with(asked["lease_id"])
+
+
+@pytest.mark.asyncio
+async def test_a_background_release_that_fails_is_logged(caplog) -> None:
+    """Nobody waits on a release made in the background, so its failure is
+    logged rather than lost."""
+    caplog.set_level(logging.WARNING, logger=db_accessors.__name__)
+
+    async def release(_lease_id: str) -> bool:
+        raise ConnectionError("database manager out of reach")
+
+    releasing = db_accessors.release_live_lease_in_background(release, "lease-1")
+    await asyncio.gather(releasing, return_exceptions=True)
+    await asyncio.sleep(0)
+
+    assert "Releasing live lease failed: database manager out of reach" in caplog.text
+    assert releasing not in db_accessors._releases_in_flight
 
 
 @pytest.mark.asyncio

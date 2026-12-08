@@ -198,6 +198,52 @@ def test_denied_completion_lease_never_reads_outputs_or_queues_notification():
     analytics.assert_not_called()
 
 
+def test_a_completion_lease_whose_acquire_fails_releases_its_name():
+    """The acquire's request can fail after the database manager granted the
+    lease; the name is released, so that lease doesn't stay held."""
+    db_client = MagicMock()
+    db_client.acquire_live_resource_lease.side_effect = TimeoutError("no answer")
+
+    with (
+        patch("backend.executor.manager.expert_posts.handle_expert_run_post") as post,
+        pytest.raises(TimeoutError),
+    ):
+        _handle_completion_communications(
+            db_client,
+            _graph_execution(),
+            ExecutionStatus.COMPLETED,
+            GraphExecutionStats(),
+            MagicMock(),
+        )
+
+    named = db_client.acquire_live_resource_lease.call_args.kwargs["lease_id"]
+    db_client.release_live_resource_lease.assert_called_once_with(named)
+    post.assert_not_called()
+
+
+def test_a_dispatch_lease_whose_acquire_fails_releases_its_name():
+    db_client = MagicMock()
+    queued = MagicMock()
+    queued.to_node_execution_entry.return_value = _queued_node_execution()
+    db_client.get_node_executions.return_value = [queued]
+    db_client.acquire_live_resource_lease.side_effect = TimeoutError("no answer")
+    processor = ExecutionProcessor()
+    processor.node_evaluation_loop = MagicMock()
+    processor.node_execution_loop = MagicMock()
+
+    with (
+        patch("backend.executor.manager.billing.charge_usage") as charge,
+        patch("backend.executor.manager.send_rate_limited_discord_alert"),
+    ):
+        # The run's timing wrapper returns the error it ended with.
+        ended_with = _run_dispatch(processor, db_client, _graph_execution())
+
+    assert isinstance(ended_with, TimeoutError)
+    named = db_client.acquire_live_resource_lease.call_args.kwargs["lease_id"]
+    db_client.release_live_resource_lease.assert_called_once_with(named)
+    charge.assert_not_called()
+
+
 def _queued_node_execution() -> NodeExecutionEntry:
     return NodeExecutionEntry(
         user_id="user-1",

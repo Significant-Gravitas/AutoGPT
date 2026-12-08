@@ -495,6 +495,35 @@ async def test_a_refused_named_lease_may_be_asked_for_again(mocker):
 
 
 @pytest.mark.asyncio
+async def test_a_named_scopes_lease_is_held_under_its_name_until_released(mocker):
+    """The multi-scope lease takes a caller's name too: granted under it, with
+    the scopes the barrier allowed, deduplicated and sorted, and held until
+    released."""
+    asked: list[list[tuple[str, str | None]]] = []
+
+    @asynccontextmanager
+    async def barrier(_user_id, normalized, _access):
+        asked.append(normalized)
+        yield [normalized[0]]
+
+    mocker.patch.object(tenancy, "_live_resource_scopes_lease_barrier", barrier)
+
+    lease_id, authorized = await tenancy.acquire_live_resource_scopes_lease(
+        "user-1",
+        [("org-1", "team-1"), ("org-1", None), ("org-1", None)],
+        "view",
+        lease_id="scopes-lease",
+        idle_seconds=10,
+    )
+
+    assert (lease_id, authorized) == ("scopes-lease", [("org-1", None)])
+    assert asked == [[("org-1", None), ("org-1", "team-1")]]
+    assert await tenancy.is_live_resource_lease_active("scopes-lease")
+    assert await tenancy.release_live_resource_lease("scopes-lease")
+    assert not tenancy._live_resource_leases
+
+
+@pytest.mark.asyncio
 async def test_a_store_listing_version_lease_holds_its_row_until_released(mocker):
     tx = _store_listing_transaction(mocker, rows=[{"id": "version-1"}])
 
