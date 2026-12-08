@@ -191,8 +191,10 @@ def _classify_message(
         return None, None, None
     if reg_domain in PERSONAL_EMAIL_DOMAINS:
         return None, None, None
-    if _SYSTEM_NOISE_LOCAL_RE.match(local_part) or full_domain.endswith(
-        "messaging.microsoft.com"
+    if (
+        _SYSTEM_NOISE_LOCAL_RE.match(local_part)
+        or full_domain == "messaging.microsoft.com"
+        or full_domain.endswith(".messaging.microsoft.com")
     ):
         return None, None, None
 

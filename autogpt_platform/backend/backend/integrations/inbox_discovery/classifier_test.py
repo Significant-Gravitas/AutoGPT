@@ -1,7 +1,41 @@
 """Tests for the provider-agnostic inbox header precision classifier."""
 
+import pytest
+
+from backend.integrations.inbox_discovery import catalog
 from backend.integrations.inbox_discovery.classifier import classify_inbox_headers
 from backend.integrations.inbox_discovery.models import InboxMessageHeader
+
+
+@pytest.mark.parametrize(
+    "domain, is_noise",
+    [
+        ("messaging.microsoft.com", True),
+        ("eu.messaging.microsoft.com", True),
+        ("notmessaging.microsoft.com", False),
+    ],
+)
+def test_microsoft_mail_system_senders_are_noise_only_on_that_domain(
+    monkeypatch: pytest.MonkeyPatch, domain: str, is_noise: bool
+):
+    entry = catalog.SupportedToolEntry(
+        slug="contoso",
+        display_name="Contoso",
+        domains=("microsoft.com",),
+        category="dev",
+    )
+    monkeypatch.setitem(catalog.SUPPORTED_BY_DOMAIN, "microsoft.com", entry)
+    header = InboxMessageHeader(
+        from_name="Contoso",
+        from_email=f"notifications@{domain}",
+        subject="Your invoice is ready",
+    )
+
+    result = classify_inbox_headers(
+        [header], source="microsoft", user_email="dana@example.com"
+    )
+
+    assert [t.slug for t in result.detected_tools] == ([] if is_noise else ["contoso"])
 
 
 def test_subject_proof_overrides_named_sender_and_unsubscribe():
