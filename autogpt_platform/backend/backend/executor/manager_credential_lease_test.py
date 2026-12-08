@@ -1,7 +1,8 @@
 import asyncio
+import contextlib
 from types import SimpleNamespace
 from typing import Any, Literal
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from pydantic import SecretStr
@@ -296,6 +297,220 @@ async def test_owner_mode_revalidates_exact_grant_and_uses_owner_runtime_lease()
     manager.acquire_lease.assert_awaited_once_with("owner-1", "owner-cred")
     assert captured["credential_leases"] == {"credentials": lease}
     lease.release.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_persons_run_reads_a_shared_connection_through_its_owner():
+    """A connection that isn't the person's own, which their team owns and
+    they may use, is leased under the team's key once their own store has no
+    such one, and its title stays out of the run's record."""
+    lease = _lease(_codex_credentials("cred-1"))
+    manager = MagicMock()
+    manager.acquire_lease = AsyncMock(side_effect=[ValueError("not theirs"), lease])
+    captured: dict[str, object] = {}
+    block = _block_with_credentials({"credentials": CodexCredentialsInput}, captured)
+    source = AsyncMock(return_value=(manager, "team:team-1"))
+    metadata = {**_credential_metadata("cred-1"), "title": "Team sign-in"}
+
+    with patch("backend.executor.run_credentials.shared_source", new=source):
+        outputs = [
+            item
+            async for item in execute_node(
+                _node(block),
+                _entry(
+                    {"credentials": metadata},
+                    execution_context=ExecutionContext(organization_id="org-1"),
+                ),
+                _processor(manager),
+            )
+        ]
+
+    assert outputs == [("response", "ok")]
+    source.assert_awaited_once_with(manager, "user-1", "org-1", "cred-1")
+    assert manager.acquire_lease.await_args_list == [
+        call("user-1", "cred-1"),
+        call("team:team-1", "cred-1"),
+    ]
+    assert captured["input_data"]["credentials"]["title"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_persons_own_connection_needs_no_shared_lookup_and_keeps_its_title():
+    """A person's own connection is read as before: no lookup among the
+    team's and the organization's, so an outage there can't fail it, and its
+    title stays in the run's record."""
+    lease = _lease(_codex_credentials("cred-1"))
+    manager = MagicMock()
+    manager.acquire_lease = AsyncMock(return_value=lease)
+    captured: dict[str, object] = {}
+    block = _block_with_credentials({"credentials": CodexCredentialsInput}, captured)
+    source = AsyncMock(side_effect=ConnectionError("the database manager is down"))
+    metadata = {**_credential_metadata("cred-1"), "title": "My sign-in"}
+
+    with patch("backend.executor.run_credentials.shared_source", new=source):
+        outputs = [
+            item
+            async for item in execute_node(
+                _node(block),
+                _entry(
+                    {"credentials": metadata},
+                    execution_context=ExecutionContext(organization_id="org-1"),
+                ),
+                _processor(manager),
+            )
+        ]
+
+    assert outputs == [("response", "ok")]
+    source.assert_not_awaited()
+    manager.acquire_lease.assert_awaited_once_with("user-1", "cred-1")
+    assert captured["input_data"]["credentials"]["title"] == "My sign-in"
+
+
+@pytest.mark.parametrize(
+    "lookup_fails", [False, True], ids=["nothing shared matches", "lookup raised"]
+)
+@pytest.mark.asyncio
+async def test_a_field_with_a_default_runs_without_only_when_nothing_shared_matches(
+    lookup_fails: bool,
+):
+    """A field with a default, whose connection the person's own store
+    lacks, runs without one when no team's or organization's connection they
+    may use matches either. When that lookup raised, the node fails instead,
+    as a failed read of their own store does: an outage doesn't quietly run
+    the node without a connection they may have."""
+    manager = MagicMock()
+    manager.acquire_lease = AsyncMock(side_effect=ValueError("not theirs"))
+    captured: dict[str, object] = {}
+    block = _block_with_credentials({"credentials": CodexCredentialsInput}, captured)
+    source = AsyncMock(
+        return_value=None,
+        side_effect=(
+            ConnectionError("the database manager is down") if lookup_fails else None
+        ),
+    )
+    run = execute_node(
+        _node(block),
+        _entry(
+            {"credentials": _credential_metadata("cred-1")},
+            execution_context=ExecutionContext(organization_id="org-1"),
+        ),
+        _processor(manager),
+    )
+
+    with patch("backend.executor.run_credentials.shared_source", new=source):
+        if lookup_fails:
+            with pytest.raises(ConnectionError):
+                [item async for item in run]
+            assert "input_data" not in captured
+        else:
+            assert [item async for item in run] == [("response", "ok")]
+            assert captured["input_data"]["credentials"] is None
+
+    source.assert_awaited_once_with(manager, "user-1", "org-1", "cred-1")
+
+
+@pytest.mark.asyncio
+async def test_a_reference_only_field_reads_a_shared_connection_through_its_owner():
+    """A runtime-managed reference to a team's connection is read in the
+    team's store once the person's own has no such one, as a leased one is,
+    and its title stays out of the run's record."""
+    credentials = _codex_credentials("cred-1")
+    manager = MagicMock()
+    manager.get = AsyncMock(side_effect=[None, credentials])
+    captured: dict[str, object] = {}
+    block = _block_with_credentials(
+        {"credentials": CodexCredentialsInput},
+        captured,
+        reference_only_fields={"credentials"},
+    )
+    source = AsyncMock(return_value=(manager, "team:team-1"))
+
+    with (
+        patch("backend.executor.run_credentials.shared_source", new=source),
+        patch("backend.executor.manager.enforce_codex_access", new=AsyncMock()),
+    ):
+        outputs = [
+            item
+            async for item in execute_node(
+                _node(block),
+                _entry(
+                    {
+                        "credentials": {
+                            **_credential_metadata("cred-1"),
+                            "title": "Team sign-in",
+                        }
+                    },
+                    execution_context=ExecutionContext(organization_id="org-1"),
+                ),
+                _processor(manager),
+            )
+        ]
+
+    assert outputs == [("response", "ok")]
+    assert manager.get.await_args_list == [
+        call("user-1", "cred-1"),
+        call("team:team-1", "cred-1"),
+    ]
+    assert captured["input_data"]["credentials"]["title"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_run_hands_its_organization_to_picker_credentials():
+    """Picked sign-ins resolve in the run's organization, as its other
+    credentials do."""
+    manager = MagicMock()
+    picker = AsyncMock(return_value=({}, []))
+
+    with patch("backend.executor.manager.acquire_auto_credentials", new=picker):
+        outputs = [
+            item
+            async for item in execute_node(
+                _node(_block_with_credentials({}, {})),
+                _entry({}, execution_context=ExecutionContext(organization_id="org-1")),
+                _processor(manager),
+            )
+        ]
+
+    assert outputs == [("response", "ok")]
+    assert picker.await_args.kwargs["organization_id"] == "org-1"
+
+
+@pytest.mark.asyncio
+async def test_owner_mode_never_reads_a_shared_connection():
+    """An OWNER-mode reference the owner's store lacks stays the owner's,
+    even in an organization: it never falls back to a team's or the
+    organization's connection."""
+    manager = MagicMock()
+    manager.acquire_lease = AsyncMock(side_effect=ValueError("the owner's is gone"))
+    block = _block_with_credentials({"credentials": CodexCredentialsInput}, {})
+    node = _node(
+        block, input_default={"credentials": _credential_metadata("owner-cred")}
+    )
+    context = ExecutionContext(
+        credentials_owner_id="owner-1",
+        credentials_grant_id="grant-1",
+        organization_id="org-1",
+    )
+    db_client = MagicMock()
+    db_client.validate_execution_credentials_owner = AsyncMock(return_value=True)
+    db_client.acquire_agent_graph_attachment_lease = AsyncMock(return_value="lease-1")
+    db_client.is_agent_graph_attachment_lease_active = AsyncMock(return_value=True)
+    db_client.release_agent_graph_attachment_lease = AsyncMock(return_value=True)
+    source = AsyncMock()
+
+    with (
+        patch("backend.executor.manager.get_db_async_client", return_value=db_client),
+        patch("backend.executor.manager.enforce_codex_access", new=AsyncMock()),
+        patch("backend.executor.run_credentials.shared_source", new=source),
+        contextlib.suppress(ValueError),
+    ):
+        async for _ in execute_node(
+            node, _entry({}, execution_context=context), _processor(manager)
+        ):
+            pass
+
+    source.assert_not_awaited()
+    manager.acquire_lease.assert_awaited_once_with("owner-1", "owner-cred")
 
 
 @pytest.mark.asyncio

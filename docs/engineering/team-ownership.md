@@ -118,15 +118,20 @@ written one row at a time (`backend/data/shared_credentials.py`,
   refresh and locks over an owner's connections, keyed by the owner
   (`team:<id>`, `org:<id>`). The scheduler's idle sweep refreshes team and org
   sign-ins as it does people's.
+- **In runs.** A person's own run uses their own connections and, in the
+  run's organization, the team's and the organization's that they may use
+  (`backend/executor/run_credentials.py`). So a workflow that names a
+  connection its owner gave away keeps running for them. The role is read
+  again when the run validates and at each node: once they leave the team,
+  the next node can't read it, and a connection they may not use reads as
+  unknown, as a missing one does. Its title stays out of the run's record.
+  In an OWNER-mode run (a grant), the workflow owner's references are read
+  in the owner's store only.
 
 ## Not yet
 
-- Running on team and org connections. A run still resolves only its person's
-  own connections, so a team's connection can be listed and picked but not
-  yet used, and a workflow whose node names a connection its owner gave away
-  can't find it. The team-runs change lets a person's own run use a team's
-  or the organization's connection they may use, checked at each run and
-  node. Until it lands, giving stays out of the UI.
+- Team-owned runs. A run of a team's workflow is still its starter's, on the
+  connections the starter may use; running as the team comes next.
 - Team-owned schedules, triggers and webhooks. Today a member's schedule on a
   team workflow is still theirs, so it stops when they leave.
 - Cleaning up after a deleted team or organization. Deleting a team deletes

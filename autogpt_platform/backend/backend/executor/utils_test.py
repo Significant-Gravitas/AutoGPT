@@ -45,6 +45,7 @@ from backend.executor.utils import (
     is_credential_validation_error_message,
     validate_exec,
 )
+from backend.integrations.credentials_store import CredentialsSnapshot
 from backend.util.exceptions import GraphNotInLibraryError
 from backend.util.mock import MockObject
 
@@ -1712,7 +1713,7 @@ async def test_validate_node_input_credentials_auto_creds_missing(
     # A CRED_ERR_* marker lets the copilot credential-race fallback recognise
     # it as a credentials gate failure, and the text says how to fix it.
     assert is_credential_validation_error_message(message)
-    assert "select the file again with your own account" in message
+    assert "select the file again with an account you can use" in message
 
 
 @pytest.mark.asyncio
@@ -2085,6 +2086,55 @@ async def test_validate_node_input_credentials_field_level_optional_none_value_s
 
     assert mock_node.id not in errors
     assert mock_node.id in nodes_to_skip
+
+
+@pytest.mark.asyncio
+async def test_validate_node_input_credentials_optional_picker_lookup_failure_errors(
+    mocker: MockerFixture,
+):
+    """An optional picked file whose credentials can't be read (the store,
+    or the call to it, failed) is a failed lookup, not a missing file: the
+    node isn't skipped, and the error stays on record so a schedule retries
+    the run rather than running it without the node."""
+    mock_node = mocker.MagicMock()
+    mock_node.id = "node-optional-picker-lookup-failed"
+    mock_node.credentials_optional = False
+    mock_node.input_default = {
+        "spreadsheet": {
+            "_credentials_id": "cred-1",
+            "id": "file-1",
+            "name": "sheet.xlsx",
+            "mimeType": "application/vnd.google-apps.spreadsheet",
+        }
+    }
+    mock_block = mocker.MagicMock()
+    mock_block.input_schema.get_credentials_fields.return_value = {}
+    mock_block.input_schema.get_auto_credentials_fields.return_value = {
+        "credentials": {
+            "field_name": "spreadsheet",
+            "config": {"provider": "google", "type": "oauth2"},
+        }
+    }
+    mock_block.input_schema.get_required_fields.return_value = []
+    mock_block.input_schema.model_fields = {
+        "spreadsheet": mocker.MagicMock(annotation=Optional[GoogleDriveFile])
+    }
+    mock_node.block = mock_block
+    snapshot = CredentialsSnapshot(
+        mocker.AsyncMock(side_effect=ConnectionError("store down"))
+    )
+
+    errors, nodes_to_skip = await _validate_node_input_credentials(
+        graph=mocker.MagicMock(nodes=[mock_node]),
+        user_id="some-user",
+        user_credentials=snapshot,
+    )
+
+    assert list(errors[mock_node.id].values()) == [
+        f"{CRED_ERR_NOT_AVAILABLE_PREFIX} store down"
+    ]
+    assert mock_node.id not in nodes_to_skip
+    assert snapshot.failed
 
 
 @pytest.mark.asyncio

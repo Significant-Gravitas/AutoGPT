@@ -89,6 +89,7 @@ from backend.data import memory_schedule as memory_schedule_db
 from backend.data import memory_scope as memory_scope_db
 from backend.data import org_access as org_access_db
 from backend.data import org_plan as org_plan_db
+from backend.data import shared_credential_access
 from backend.data import shared_credentials as shared_credentials_db
 from backend.data import skill_deletion as skill_deletion_data
 from backend.data import skill_learning as skill_learning_data
@@ -542,6 +543,11 @@ class DatabaseManager(AppService):
     update_owner_credential = _(shared_credentials_db.update_owner_credential)
     get_near_expiry_shared_oauth_credentials = _(
         shared_credentials_db.get_near_expiry_shared_oauth_credentials
+    )
+    # A run's lookup of a team's or the organization's connection its starter
+    # may use (backend.executor.run_credentials).
+    get_usable_shared_credential = _(
+        shared_credential_access.get_usable_shared_credential
     )
 
     # ============ User Comms ============ #
@@ -1262,6 +1268,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_near_expiry_shared_oauth_credentials = (
         d.get_near_expiry_shared_oauth_credentials
     )
+    get_usable_shared_credential = d.get_usable_shared_credential
 
     # ============ Human In The Loop ============ #
     cancel_pending_reviews_for_execution = d.cancel_pending_reviews_for_execution

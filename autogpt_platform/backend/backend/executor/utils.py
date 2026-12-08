@@ -85,6 +85,7 @@ from backend.executor.input_depth import (
     validate_starting_node_input_depth,
 )
 from backend.executor.nesting import nested_context, resumed_chain
+from backend.executor.run_credentials import RunCredentials
 from backend.integrations.credentials_store import (
     CredentialsSnapshot,
     is_system_credential,
@@ -965,9 +966,10 @@ async def _validate_node_input_credentials(
                             else user_credentials
                         ).get(cred_id)
                     except Exception as e:
-                        if field_is_optional:
-                            _mark_optional_skip()
-                            continue
+                        # The store, or the call to it, couldn't be read: a
+                        # failed lookup, not a missing file, so even an
+                        # optional field keeps its node, and the run is
+                        # refused for a retry, as a credentials field is.
                         has_missing_credentials = True
                         credential_errors[node.id][
                             field_name
@@ -980,9 +982,9 @@ async def _validate_node_input_credentials(
                         has_missing_credentials = True
                         credential_errors[node.id][field_name] = (
                             f"{CRED_ERR_NOT_AVAILABLE_PREFIX} the selected file "
-                            "was picked with an account you don't have connected "
-                            "(it was removed, or it belongs to someone else). "
-                            "Please select the file again with your own account."
+                            "was picked with an account you can't use (it was "
+                            "removed, or it belongs to someone else). Please "
+                            "select the file again with an account you can use."
                         )
                         continue
                     expected_provider = info.get("config", {}).get("provider")
@@ -1026,6 +1028,16 @@ def _credentials_snapshot(user_id: str) -> CredentialsSnapshot:
     """One user's credentials, loaded once however many lookups need them."""
     return CredentialsSnapshot(
         lambda: get_integration_credentials_store().get_all_creds(user_id)
+    )
+
+
+def _run_credentials(user_id: str, organization_id: str | None) -> RunCredentials:
+    """`_credentials_snapshot` of a run's starter, which also finds the team's
+    and the organization's connections they may use in *organization_id*."""
+    return RunCredentials(
+        lambda: get_integration_credentials_store().get_all_creds(user_id),
+        user_id,
+        organization_id,
     )
 
 
@@ -1187,9 +1199,12 @@ async def _construct_starting_node_execution_input(
     dry_run: bool = False,
     credentials_owner_id: Optional[str] = None,
     trigger_setup: bool = False,
+    organization_id: Optional[str] = None,
 ) -> tuple[list[tuple[str, BlockInput]], set[str]]:
     """
     Validates and prepares the input data for executing a graph.
+    *organization_id* is the run's: the team's and organization's connections
+    the user may use there validate as theirs do.
     This function checks the graph for starting nodes, validates the input data
     against the schema, and resolves dynamic input pins into a single list,
     dictionary, or object.
@@ -1211,7 +1226,7 @@ async def _construct_starting_node_execution_input(
         ]
     """
     # Use new validation function that includes credentials
-    user_credentials = _credentials_snapshot(user_id)
+    user_credentials = _run_credentials(user_id, organization_id)
     validation_errors, nodes_to_skip = await validate_graph_with_credentials(
         graph,
         user_id,
@@ -1402,6 +1417,7 @@ async def validate_and_construct_node_execution_input(
         dry_run=dry_run,
         credentials_owner_id=credentials_owner_id,
         trigger_setup=trigger_setup,
+        organization_id=organization_id,
     )
     validate_starting_node_input_depth(starting_nodes_input)
     # Also enforced by create_graph_execution; here a schedule or a request is

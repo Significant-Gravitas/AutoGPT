@@ -78,6 +78,7 @@ from backend.executor.cost_tracking import (
     drain_pending_cost_logs,
     log_system_credential_cost,
 )
+from backend.executor.run_credentials import read_run_credentials
 from backend.integrations.codex.access import enforce_codex_access
 from backend.integrations.credential_lease import (
     CredentialLease,
@@ -1083,14 +1084,23 @@ async def _execute_node_authorized(
                     "OWNER credential mode does not support runtime-managed "
                     f"credential references (field '{field_name}')"
                 )
+            # A person's run reads their own store first, then a team's or the
+            # organization's connection they may use there.
             if field_info.credential_reference_only:
-                credentials = await creds_manager.get(
-                    resolve_user_id,
-                    credentials_meta.id,
+                credentials, read_key = await read_run_credentials(
+                    lambda manager, key: _get_reference(
+                        manager, key, credentials_meta.id
+                    ),
+                    creds_manager,
+                    user_id=user_id,
+                    resolve_user_id=resolve_user_id,
+                    organization_id=execution_context.organization_id,
+                    credentials_id=credentials_meta.id,
                 )
+                if read_key not in (user_id, resolve_user_id):
+                    input_data[field_name] = _untitled(credentials_meta)
                 if not (
-                    credentials is not None
-                    and provider_matches(
+                    provider_matches(
                         credentials.provider,
                         credentials_meta.provider,
                     )
@@ -1104,8 +1114,15 @@ async def _execute_node_authorized(
                     await enforce_codex_access(user_id)
                 continue
             try:
-                credentials, lease = await _get_node_credentials(
-                    creds_manager, resolve_user_id, credentials_meta
+                (credentials, lease), read_key = await read_run_credentials(
+                    lambda manager, key: _get_node_credentials(
+                        manager, key, credentials_meta
+                    ),
+                    creds_manager,
+                    user_id=user_id,
+                    resolve_user_id=resolve_user_id,
+                    organization_id=execution_context.organization_id,
+                    credentials_id=credentials_meta.id,
                 )
             except ValueError:
                 # Credential was deleted or doesn't exist.
@@ -1134,6 +1151,10 @@ async def _execute_node_authorized(
                     input_data[field_name] = None
                     continue
                 raise
+            if read_key not in (user_id, resolve_user_id):
+                # A team's or the organization's: its title stays out of the
+                # run's record, as an owner's does.
+                input_data[field_name] = _untitled(credentials_meta)
             if lease is not None:
                 credential_leases[field_name] = lease
             if not (
@@ -1170,6 +1191,7 @@ async def _execute_node_authorized(
             credentials_owner_id=credentials_owner_id,
             owner_field_values=owner_field_values,
             expert_id=execution_context.expert_id,
+            organization_id=execution_context.organization_id,
         )
         extra_exec_kwargs.update(auto_extra_kwargs)
     except BaseException:
@@ -1278,6 +1300,26 @@ async def _get_node_credentials(
             f"Credentials #{credentials_meta.id} for user #{user_id} not found"
         )
     return credentials, None
+
+
+async def _get_reference(
+    creds_manager: IntegrationCredentialsManager, user_id: str, credentials_id: str
+) -> Credentials:
+    """A runtime-managed reference's credentials, read but never leased.
+
+    Raises:
+        ValueError: *user_id*'s store has no such credentials.
+    """
+    credentials = await creds_manager.get(user_id, credentials_id)
+    if credentials is None:
+        raise ValueError(f"Credentials #{credentials_id} for user #{user_id} not found")
+    return credentials
+
+
+def _untitled(credentials_meta: CredentialsMetaInput) -> dict[str, object]:
+    """*credentials_meta* as the run records it when the credentials belong to
+    someone else, its title left out."""
+    return credentials_meta.model_copy(update={"title": None}).model_dump(mode="json")
 
 
 async def _release_credential_leases(

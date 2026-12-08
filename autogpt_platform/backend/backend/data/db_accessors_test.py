@@ -8,6 +8,7 @@ from backend.api.features.orgs import db as orgs_module
 from backend.data import bot_installs as bot_installs_module
 from backend.data import db_accessors
 from backend.data import dream_pass as dream_pass_module
+from backend.data import shared_credential_access as shared_access_module
 
 
 def test_orgs_db_uses_direct_module_when_connected():
@@ -46,6 +47,23 @@ def test_bot_installs_db_falls_back_to_database_manager_client():
         ),
     ):
         assert db_accessors.bot_installs_db() is client
+
+
+@pytest.mark.parametrize("connected", [True, False], ids=["direct", "rpc"])
+def test_shared_credential_access_db_reaches_the_database_either_way(connected: bool):
+    # The executor has no Prisma connection: a run's lookup of a team's or the
+    # organization's connection goes through the DatabaseManager.
+    client = MagicMock()
+    with (
+        patch("backend.data.db_accessors.db.is_connected", return_value=connected),
+        patch(
+            "backend.util.clients.get_database_manager_async_client",
+            return_value=client,
+        ),
+    ):
+        reached = db_accessors.shared_credential_access_db()
+
+    assert reached is (shared_access_module if connected else client)
 
 
 @pytest.mark.asyncio

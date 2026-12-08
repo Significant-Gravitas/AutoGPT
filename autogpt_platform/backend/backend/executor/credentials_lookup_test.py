@@ -20,7 +20,9 @@ from backend.executor.utils import (
     CRED_ERR_NOT_AVAILABLE_PREFIX,
     CRED_ERR_UNKNOWN_PREFIX,
     _construct_starting_node_execution_input,
+    _run_credentials,
     _validate_node_input_credentials,
+    validate_and_construct_node_execution_input,
 )
 from backend.integrations.credentials_store import exa_credentials
 from backend.util.exceptions import GraphValidationError
@@ -88,6 +90,106 @@ async def test_a_store_that_cannot_be_read_is_a_failed_lookup(
     }
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ConnectionError("the database manager is unreachable"),
+        HTTPServerError(503, "the database manager is rolling out"),
+    ],
+    ids=["connection", "rpc"],
+)
+@pytest.mark.asyncio
+async def test_a_shared_connection_that_cannot_be_read_is_a_failed_lookup(
+    mocker: MockerFixture, failure: Exception
+):
+    """The person's own store answered without it, and looking it up among
+    the team's and the organization's connections failed: a failed lookup
+    too, so a scheduled run isn't skipped as if the key were unusable."""
+    _patch_store(mocker, AsyncMock(return_value=[]))
+    _patch_shared_lookup(mocker, AsyncMock(side_effect=failure))
+
+    raised = await _validation_error(
+        mocker, _graph([STORED.id]), organization_id="org-1"
+    )
+
+    assert raised.credentials_lookup_failed
+    assert raised.node_errors == {
+        "node-0": {"credentials": f"{CRED_ERR_NOT_AVAILABLE_PREFIX} {failure}"}
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_shared_connection_is_looked_up_once_however_many_nodes_name_it(
+    mocker: MockerFixture,
+):
+    _patch_store(mocker, AsyncMock(return_value=[]))
+    lookup = _patch_shared_lookup(
+        mocker, AsyncMock(return_value=MagicMock(credentials=STORED))
+    )
+
+    errors, _ = await _validate_node_input_credentials(
+        _graph([STORED.id] * 5),
+        "user-a",
+        user_credentials=_run_credentials("user-a", "org-1"),
+    )
+
+    assert dict(errors) == {}
+    lookup.assert_awaited_once_with("user-a", "org-1", STORED.id)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_shared_lookup_is_not_retried_per_node(mocker: MockerFixture):
+    """A lookup of a team's or the organization's connection that raised is
+    shared by every node naming it, as a failed load of the person's own
+    store is: an outage costs one call, not one per node."""
+    _patch_store(mocker, AsyncMock(return_value=[]))
+    lookup = _patch_shared_lookup(
+        mocker, AsyncMock(side_effect=ConnectionError("database manager down"))
+    )
+    credentials = _run_credentials("user-a", "org-1")
+
+    errors, _ = await _validate_node_input_credentials(
+        _graph([STORED.id] * 5), "user-a", user_credentials=credentials
+    )
+
+    lookup.assert_awaited_once_with("user-a", "org-1", STORED.id)
+    assert credentials.failed
+    assert len(errors) == 5
+    assert all(
+        e["credentials"] == f"{CRED_ERR_NOT_AVAILABLE_PREFIX} database manager down"
+        for e in errors.values()
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_runs_credentials_are_validated_in_its_organization(
+    mocker: MockerFixture,
+):
+    """Validating a new run looks up the team's and the organization's
+    connections in the run's organization, so one its starter may use there
+    doesn't read as unknown."""
+    db = MagicMock(
+        get_graph=AsyncMock(return_value=MagicMock()),
+        validate_graph_execution_permissions=AsyncMock(),
+    )
+    # Whichever way the process reaches the database.
+    mocker.patch("backend.executor.utils.graph_db", db)
+    mocker.patch(
+        "backend.executor.utils.get_database_manager_async_client", return_value=db
+    )
+    mocker.patch("backend.executor.utils._check_run_input_size")
+    construct = mocker.patch(
+        "backend.executor.utils._construct_starting_node_execution_input",
+        AsyncMock(return_value=([], set())),
+    )
+
+    await validate_and_construct_node_execution_input(
+        "graph-1", "user-a", {}, organization_id="org-1"
+    )
+
+    assert construct.await_args.kwargs["organization_id"] == "org-1"
+
+
 @pytest.mark.parametrize("key", ["expired", "a platform key refused"])
 @pytest.mark.asyncio
 async def test_a_key_from_a_store_that_answered_is_no_failed_lookup(
@@ -131,13 +233,25 @@ async def test_a_key_from_a_store_that_answered_is_no_failed_lookup(
 
 
 async def _validation_error(
-    mocker: MockerFixture, graph: MagicMock
+    mocker: MockerFixture, graph: MagicMock, organization_id: str | None = None
 ) -> GraphValidationError:
     """What validating a run of *graph* raises, its structural checks passing."""
     mocker.patch.object(GraphModel, "validate_graph_get_errors", return_value={})
     with pytest.raises(GraphValidationError) as raised:
-        await _construct_starting_node_execution_input(graph, "user-a", {})
+        await _construct_starting_node_execution_input(
+            graph, "user-a", {}, organization_id=organization_id
+        )
     return raised.value
+
+
+def _patch_shared_lookup(mocker: MockerFixture, lookup: AsyncMock) -> AsyncMock:
+    """*lookup* answers for the team's and the organization's connections,
+    whichever way the process reaches the database."""
+    mocker.patch(
+        "backend.executor.run_credentials.shared_credential_access_db",
+        return_value=MagicMock(get_usable_shared_credential=lookup),
+    )
+    return lookup
 
 
 def _patch_store(mocker: MockerFixture, get_all_creds: AsyncMock) -> MagicMock:
