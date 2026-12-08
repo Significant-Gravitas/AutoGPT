@@ -47,7 +47,6 @@ from backend.data.graph import (
     create_graph,
     get_graph,
     get_sub_graphs,
-    graph_owner_id,
 )
 from backend.data.user import get_or_create_user
 from backend.util.exceptions import PreconditionFailed
@@ -473,7 +472,11 @@ async def test_a_workflow_of_ones_own_keeps_its_sub_workflows(
     )
     carried = _sub_workflow_feeding(uploaded, "mine").input_default["graph_id"]
     assert carried not in ("", own.id)
-    assert await graph_owner_id(carried) == owner
+    # The carried workflow's first version is the uploader's.
+    first = await prisma.models.AgentGraph.prisma().find_first(
+        where={"id": carried}, order={"version": "asc"}
+    )
+    assert first is not None and first.userId == owner
 
 
 async def _a_listing_naming_the_installers_workflows() -> _Listing:
