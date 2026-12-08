@@ -102,6 +102,8 @@ jobs:
       environment: develop
       code_ref: ${{ needs.migrate.outputs.sha }}
       catalog_ref: ${{ github.event_name == 'push' && 'dev' || needs.migrate.outputs.sha }}
+    secrets:
+      BACKEND_DATABASE_URL: ${{ secrets.BACKEND_DATABASE_URL }}
 
   trigger:
     needs: migrate

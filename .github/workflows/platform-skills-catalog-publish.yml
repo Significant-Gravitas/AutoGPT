@@ -30,6 +30,12 @@ on:
           late still publishes the newest catalog.
         required: true
         type: string
+    secrets:
+      # An environment secret: each caller passes it by name, and the job's
+      # environment supplies the value. A caller that doesn't pass it would
+      # leave it empty without an error.
+      BACKEND_DATABASE_URL:
+        required: true
 
 permissions:
   contents: read
@@ -50,6 +56,13 @@ jobs:
       cancel-in-progress: false
 
     steps:
+      - name: Check that the database secret arrived
+        env:
+          DATABASE_URL: ${{ secrets.BACKEND_DATABASE_URL }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          [[ -n "$DATABASE_URL" ]] || { echo "::error::BACKEND_DATABASE_URL is empty in the $ENVIRONMENT environment" >&2; exit 1; }
+
       - name: Check out the publisher
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:

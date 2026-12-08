@@ -83,6 +83,8 @@ jobs:
       environment: production
       code_ref: ${{ github.sha }}
       catalog_ref: dev
+    secrets:
+      BACKEND_DATABASE_URL: ${{ secrets.BACKEND_DATABASE_URL }}
 
   trigger:
     needs: migrate

@@ -58,29 +58,29 @@ jobs:
     steps:
       # The production deploy that dispatched a rollout last: a platform
       # release, or a deploy run by hand from master or dev. Of the ten such
-      # runs updated last, the one whose trigger job finished last decides,
-      # across attempts, so an older deploy run again to roll back counts from
-      # when it ran again. Its commit must be on master or dev.
+      # runs updated last, across every page of runs, the one whose trigger job
+      # finished last decides, across attempts, so an older deploy run again to
+      # roll back counts from when it ran again. Its commit must be on master
+      # or dev.
       - name: Find the last production deploy
         id: deploy
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           LATEST=""
-          while IFS=$'\t' read -r RUN HEAD; do
+          while IFS=$'\t' read -r _ RUN HEAD; do
             AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?filter=all" \
               --jq '[.jobs[] | select(.name == "trigger" and .conclusion == "success") | .completed_at] | max // empty')
             if [[ -n "$AT" && "$AT" > "${LATEST%%$'\t'*}" ]]; then
               LATEST="$AT"$'\t'"$HEAD"
             fi
-          done < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-autogpt-deploy-prod.yml/runs?per_page=100" \
-            --jq '.workflow_runs
-              | map(select((.event == "release" and ((.head_branch // "") | startswith("autogpt-platform-")))
-                  or (.event == "workflow_dispatch" and (.head_branch == "master" or .head_branch == "dev"))))
-              | sort_by(.updated_at) | reverse | .[:10][]
-              | [.id, .head_sha] | @tsv')
+          done < <(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/platform-autogpt-deploy-prod.yml/runs?per_page=100" \
+            --jq '.workflow_runs[]
+              | select((.event == "release" and ((.head_branch // "") | startswith("autogpt-platform-")))
+                  or (.event == "workflow_dispatch" and (.head_branch == "master" or .head_branch == "dev")))
+              | [.updated_at, .id, .head_sha] | @tsv' | sort -r | head -n 10)
           SHA=${LATEST#*$'\t'}
-          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No platform release or branch deploy among the last 100 production deploy runs" >&2; exit 1; }
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No platform release or branch deploy among production's deploy runs" >&2; exit 1; }
           for BASE in master dev; do
             STATUS=$(gh api "repos/$GITHUB_REPOSITORY/compare/$SHA...$BASE" --jq '.status')
             if [[ "$STATUS" == ahead || "$STATUS" == identical ]]; then
@@ -101,6 +101,8 @@ jobs:
       environment: develop
       code_ref: ${{ github.sha }}
       catalog_ref: dev
+    secrets:
+      BACKEND_DATABASE_URL: ${{ secrets.BACKEND_DATABASE_URL }}
 
   publish-production:
     name: Publish to production
@@ -110,3 +112,5 @@ jobs:
       environment: production
       code_ref: ${{ needs.resolve.outputs.production_sha }}
       catalog_ref: dev
+    secrets:
+      BACKEND_DATABASE_URL: ${{ secrets.BACKEND_DATABASE_URL }}
