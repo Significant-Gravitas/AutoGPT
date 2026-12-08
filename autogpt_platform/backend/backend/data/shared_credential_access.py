@@ -3,7 +3,10 @@ owns, and the writes that do it.
 
 What these rows are is in `backend.data.shared_credentials`. Each write runs
 in one transaction with the role check it depends on, and leaves an audit
-row.
+row. Adds and gives first take the shared side of the tenancy locks
+(`backend.data.tenancy`), so a team's deletion or a role change waits for
+them, or they for it. A removal needs none: its row update already makes the
+team's deletion wait.
 """
 
 from uuid import uuid4
@@ -25,6 +28,7 @@ from backend.data.shared_credentials import (
     shared_owner_key,
     to_shared_credential,
 )
+from backend.data.tenancy import lock_live_scope_shared
 from backend.data.user import lock_user_credentials
 from backend.util.encryption import JSONCryptor
 from backend.util.exceptions import (
@@ -42,6 +46,7 @@ TEAM_NOT_FOUND = "Team not found"
 PERSONAL_ORG = "A connection in a personal organization stays yours"
 HAS_TRIGGERS = "Triggers use this connection; remove them first"
 STAYS_WITH_ACCOUNT = "This connection stays with the account that made it"
+MANAGED = "Connections AutoGPT manages can't be added by hand"
 
 
 async def list_usable_shared_credentials(
@@ -73,6 +78,25 @@ async def get_usable_shared_credential(
     return shared
 
 
+async def get_manageable_shared_credential(
+    user_id: str, organization_id: str, credential_id: str
+) -> SharedCredential:
+    """The team's or organization's connection *credential_id* if *user_id*
+    may manage it, checked before anything waits on it.
+
+    Raises:
+        NotFoundError: there's no such connection, or they may not use it.
+        NotAuthorizedError: they may use it but not manage it.
+    """
+    shared = await get_usable_shared_credential(user_id, organization_id, credential_id)
+    if shared is None:
+        raise NotFoundError(NOT_FOUND)
+    await ownership.require_shared_role(
+        user_id, organization_id, shared.team_id, SharedAction.MANAGE_CONNECTIONS
+    )
+    return shared
+
+
 async def add_shared_credential(
     credentials: Credentials,
     *,
@@ -88,11 +112,14 @@ async def add_shared_credential(
             archived.
         NotAuthorizedError: the organization is personal, or *user_id* may
             not manage connections there.
-        InvalidInputError: that team or organization holds the most
-            connections allowed.
+        InvalidInputError: the credentials claim AutoGPT manages them, or
+            that team or organization holds the most connections allowed.
     """
+    if credentials.is_managed:
+        raise InvalidInputError(MANAGED)
     stored = credentials.model_copy(update={"id": str(uuid4())})
     async with transaction() as tx:
+        await lock_live_scope_shared(tx, user_id, organization_id, team_id)
         owner_type = await _require_manager(user_id, organization_id, team_id, tx)
         await _check_room(organization_id, team_id, tx)
         row = await tx.integrationcredential.create(
@@ -145,6 +172,7 @@ async def give_credential(
             connections allowed.
     """
     async with transaction() as tx:
+        await lock_live_scope_shared(tx, user_id, organization_id, team_id)
         await lock_user_credentials(tx, user_id)
         row = await tx.integrationcredential.find_first(
             where={
@@ -167,8 +195,8 @@ async def give_credential(
         if own.credentials.type == "oauth2" and not confirm_sign_in:
             raise NeedConfirmation(
                 f"This connection signs in to {own.credentials.provider} as you. "
-                "Once it's shared, everyone who runs the shared workflows acts "
-                "as you there."
+                "Once it's shared, everyone who may use it acts as you there, "
+                "in the shared workflows and in their own."
             )
         await _check_room(organization_id, team_id, tx)
         given = await tx.integrationcredential.update(

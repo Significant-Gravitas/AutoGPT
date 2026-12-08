@@ -118,6 +118,11 @@ async def _invoke_creds_changed_hook(user_id: str, provider: str) -> None:
     await publish_creds_changed(user_id, provider)
 
 
+# A refresh grant unused this long after its access token expired is refreshed
+# by the idle sweeps, before a provider retires it.
+IDLE_REFRESH_AFTER_SECONDS = 14 * 24 * 60 * 60
+
+
 class IntegrationCredentialsManager:
     """
     Handles the lifecycle of integration credentials.
@@ -324,7 +329,7 @@ class IntegrationCredentialsManager:
 
     async def refresh_idle_credentials(self) -> None:
         """Maintain unused refresh grants after 14 days of access-token expiry."""
-        refresh_before = int(time()) - 14 * 24 * 60 * 60
+        refresh_before = int(time()) - IDLE_REFRESH_AFTER_SECONDS
         candidates = await self.store.db_manager.get_near_expiry_oauth_credentials(
             refresh_before
         )
@@ -343,7 +348,7 @@ class IntegrationCredentialsManager:
     async def refresh_idle_shared_credentials(self) -> None:
         """`refresh_idle_credentials` for the sign-ins teams and organizations
         own, through each owner's lists and locks."""
-        refresh_before = int(time()) - 14 * 24 * 60 * 60
+        refresh_before = int(time()) - IDLE_REFRESH_AFTER_SECONDS
         candidates = await get_near_expiry_shared_oauth_credentials(refresh_before)
         for owner_key, organization_id, credentials in candidates:
             try:

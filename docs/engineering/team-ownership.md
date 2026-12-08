@@ -107,7 +107,13 @@ written one row at a time (`backend/data/shared_credentials.py`,
   stay with their account. It never happens in a personal organization.
 - **Lifecycle.** Removing someone from the org and erasing their account
   delete only USER rows, so a team's and the org's connections stay. Deleting
-  a team deletes its connections; deleting the org deletes all of them.
+  a team deletes its connections. Deleting the org only marks it deleted, so
+  its connections stay stored but unusable: no request reaches a deleted org,
+  and the refresh sweep skips it. Adding, giving and removing take the shared
+  side of the tenancy locks that membership, role, team and org changes take,
+  so none of them lands on a team or org being deleted. Removing still works
+  after the org's collaboration access is switched off, so its admins can
+  clean up.
 - **Refresh.** `IntegrationCredentialsManager.shared(org)` runs the same
   refresh and locks over an owner's connections, keyed by the owner
   (`team:<id>`, `org:<id>`). The scheduler's idle sweep refreshes team and org
@@ -118,9 +124,15 @@ written one row at a time (`backend/data/shared_credentials.py`,
 - Running on team and org connections. A run still resolves only its person's
   own connections, so a team's connection can be listed and picked but not
   yet used, and a workflow whose node names a connection its owner gave away
-  can't find it.
+  can't find it. The team-runs change lets a person's own run use a team's
+  or the organization's connection they may use, checked at each run and
+  node. Until it lands, giving stays out of the UI.
 - Team-owned schedules, triggers and webhooks. Today a member's schedule on a
   team workflow is still theirs, so it stops when they leave.
+- Cleaning up after a deleted team or organization. Deleting a team deletes
+  its connections and deleting the organization keeps them, and neither
+  revokes a sign-in's tokens at its provider, which stay valid until they
+  expire or someone revokes them there.
 - Publishing a team's workflow to the marketplace. Submission looks the
   workflow up by its person.
 - OWNER-mode grants, which have no person's credentials to run on.

@@ -22,6 +22,7 @@ from backend.api.features.integrations.router import (
     revoke_provider_tokens,
     to_meta_response,
 )
+from backend.api.org_rollout import org_rollout_cleanup
 from backend.data import shared_credential_access as access
 from backend.data.entitlement import enforce_payment_paywall
 from backend.data.model import (
@@ -33,6 +34,7 @@ from backend.data.model import (
 )
 from backend.data.shared_credentials import SharedCredential
 from backend.integrations.credentials_store import (
+    canonical_provider,
     check_storable_size,
     is_system_credential,
     provider_matches,
@@ -153,13 +155,17 @@ async def add_shared_credential(
 
 
 @router.delete("/shared-credentials/{cred_id}", summary="Remove Shared Credential")
+# An org whose collaboration access was switched off can still clean up.
+@org_rollout_cleanup
 async def remove_shared_credential(
     ctx: Annotated[RequestContext, Security(get_request_context)],
     cred_id: Annotated[str, Path(title="The ID of the connection")],
 ) -> CredentialsDeletionResponse:
-    shared = await access.get_usable_shared_credential(ctx.user_id, ctx.org_id, cred_id)
-    if shared is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=CONNECTION_NOT_FOUND)
+    # Who may remove it is settled before taking its lease, so someone who
+    # can't never holds up its refresh.
+    shared = await access.get_manageable_shared_credential(
+        ctx.user_id, ctx.org_id, cred_id
+    )
     # Hold it as a token refresh does, so a refresh in flight finishes first
     # and the token revoked below is the one stored last.
     try:
@@ -214,17 +220,20 @@ async def give_credential(
 
 async def _revoke_at_provider(credentials: Credentials) -> bool | None:
     """Revoke a removed sign-in's tokens at its provider; the connection is
-    already gone, so a failure here is logged, not raised."""
+    already gone, so a failure here is logged, not raised. False when the
+    revoke failed, so the grant may still be live; None when there was
+    nothing to revoke."""
     try:
+        # A row stored on Python 3.13 can spell its provider "ProviderName.X".
         return await revoke_provider_tokens(
-            ProviderName(credentials.provider), credentials
+            ProviderName(canonical_provider(credentials.provider)), credentials
         )
     except Exception as error:
         logger.warning(
             f"Revoking connection #{credentials.id}'s tokens at its provider "
             f"failed ({type(error).__name__})"
         )
-        return None
+        return False
 
 
 def to_shared_meta(shared: SharedCredential) -> SharedCredentialMeta:

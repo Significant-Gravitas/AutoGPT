@@ -23,7 +23,7 @@ from pydantic import SecretStr
 
 from backend.api.features.integrations import shared_credentials_routes as routes
 from backend.api.features.orgs import db as orgs_db
-from backend.api.features.orgs import member_removal
+from backend.api.features.orgs import member_removal, team_db
 from backend.data import shared_credential_access as access
 from backend.data.account_erasure.database import delete_rows
 from backend.data.account_erasure.marketplace import delete_marketplace
@@ -42,6 +42,7 @@ from backend.data.user import (
     get_user_credentials,
     set_user_credentials,
 )
+from backend.integrations import creds_manager
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.providers import ProviderName
 from backend.util.encryption import JSONCryptor
@@ -59,7 +60,7 @@ SECRET = "sk-team-secret-1234"
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_teams_connection_outlives_the_admin_who_added_it(
-    server: SpinTestServer,
+    server: SpinTestServer, mocker
 ):
     owner, team_admin, teammate, colleague = [await _user() for _ in range(4)]
     org = await orgs_db.create_org("Team keys org", f"team-key-{_hex()}", owner)
@@ -92,11 +93,13 @@ async def test_a_teams_connection_outlives_the_admin_who_added_it(
         )
         == []
     )
-    with pytest.raises(HTTPException) as hidden:
+    # A removal someone may not make never takes the lease its refresh waits
+    # on.
+    lease = mocker.spy(IntegrationCredentialsManager, "acquire_lease")
+    with pytest.raises(NotFoundError):
         await routes.remove_shared_credential(
             _ctx(colleague, org.id, other_team), added.id
         )
-    assert hidden.value.status_code == 404
     with pytest.raises(NotFoundError):
         await access.remove_shared_credential(
             added.id, user_id=colleague, organization_id=org.id
@@ -107,6 +110,11 @@ async def test_a_teams_connection_outlives_the_admin_who_added_it(
         await _add(teammate, org.id, team)
     with pytest.raises(NotAuthorizedError):
         await routes.remove_shared_credential(_ctx(teammate, org.id, team), added.id)
+    with pytest.raises(NotAuthorizedError):
+        await access.remove_shared_credential(
+            added.id, user_id=teammate, organization_id=org.id
+        )
+    lease.assert_not_called()
 
     # The teammate takes over the team, so its last admin can leave.
     await _make_team_admin(team, teammate)
@@ -142,7 +150,8 @@ async def test_removing_a_sign_in_survives_its_provider_refusing_the_revoke(
 ):
     owner = await _user()
     org = await orgs_db.create_org("Refused keys org", f"refused-{_hex()}", owner)
-    sign_in = _sign_in()
+    # Stored on Python 3.13, its provider reads "ProviderName.GITHUB".
+    sign_in = _sign_in().model_copy(update={"provider": "ProviderName.GITHUB"})
     await set_user_credentials(owner, [sign_in], org.id)
     await routes.give_credential(
         _ctx(owner, org.id, None),
@@ -157,8 +166,11 @@ async def test_removing_a_sign_in_survives_its_provider_refusing_the_revoke(
         _ctx(owner, org.id, None), sign_in.id
     )
 
+    # It was asked of the provider by its canonical name, and the failure
+    # reads as not revoked, since the grant may still be live.
     revoke.assert_awaited_once()
-    assert (removed.deleted, removed.revoked) == (True, None)
+    assert revoke.await_args.args[0] == ProviderName.GITHUB
+    assert (removed.deleted, removed.revoked) == (True, False)
     row = await prisma.models.IntegrationCredential.prisma().find_unique_or_raise(
         where={"id": sign_in.id}
     )
@@ -247,14 +259,24 @@ async def test_connections_stay_within_their_owners_bounds(
     with pytest.raises(ConflictError):
         await routes.remove_shared_credential(_ctx(team_admin, org.id, team), added.id)
 
-    # Each one is as bounded in size as a person's own.
+    # Each one is as bounded in size as a person's own, and no one adds one
+    # that claims AutoGPT manages it.
     huge = APIKeyCredentials(provider="openai", api_key=SecretStr("k" * 70_000))
-    with pytest.raises(InvalidInputError):
-        await routes.add_shared_credential(
-            _ctx(team_admin, org.id, team),
-            ProviderName.OPENAI,
-            routes.AddSharedCredentialRequest(team_id=team, credentials=huge),
+    managed = _api_key()
+    managed.is_managed = True
+    for refused in (huge, managed):
+        with pytest.raises(InvalidInputError):
+            await routes.add_shared_credential(
+                _ctx(team_admin, org.id, team),
+                ProviderName.OPENAI,
+                routes.AddSharedCredentialRequest(team_id=team, credentials=refused),
+            )
+    assert [
+        credential.id
+        for credential in await routes.list_shared_credentials(
+            _ctx(team_admin, org.id, team), None, None
         )
+    ] == [added.id]
 
     # A team or organization holds a bounded number.
     mocker.patch(
@@ -305,6 +327,58 @@ async def test_two_adds_for_one_owner_cannot_both_take_its_last_place(
         "SharedCredentialMeta",
     ]
     assert counted == [0, 1]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("change", ["add", "give"])
+async def test_no_connection_outlives_a_team_deleted_mid_change(
+    server: SpinTestServer, mocker, change: str
+):
+    """An add or give that found the team live holds the team's tenancy lock,
+    so the team's deletion waits for it, then deletes what it stored."""
+    owner, team_admin = await _user(), await _user()
+    org = await orgs_db.create_org("Gone team org", f"gone-team-{_hex()}", owner)
+    await orgs_db.add_org_member(org.id, team_admin)
+    team = await _team(org.id, team_admin)
+    await _make_team_admin(team, team_admin)
+    own = _api_key()
+    await set_user_credentials(team_admin, [own], org.id)
+
+    # Once it has found the team live, and before it writes, the change waits
+    # for the deletion. The lock keeps the deletion from finishing, so the
+    # wait times out. (After the write, the row's key on the team would hold
+    # the deletion up anyway.)
+    checked, deleted = asyncio.Event(), asyncio.Event()
+    require_manager = access._require_manager
+
+    async def check_then_wait(*args, **kwargs):
+        owner_type = await require_manager(*args, **kwargs)
+        checked.set()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(deleted.wait(), timeout=5)
+        return owner_type
+
+    mocker.patch.object(access, "_require_manager", check_then_wait)
+
+    async def delete_the_team():
+        await asyncio.wait_for(checked.wait(), timeout=10)
+        await team_db.delete_team(team, org_id=org.id, actor_user_id=owner)
+        deleted.set()
+
+    changing = (
+        _add(team_admin, org.id, team)
+        if change == "add"
+        else routes.give_credential(
+            _ctx(team_admin, org.id, team),
+            own.id,
+            routes.GiveCredentialRequest(team_id=team),
+        )
+    )
+    await asyncio.wait_for(asyncio.gather(changing, delete_the_team()), timeout=60)
+
+    assert not await prisma.models.IntegrationCredential.prisma().find_many(
+        where={"organizationId": org.id, "teamId": team, "status": "active"}
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -565,6 +639,17 @@ async def test_removing_a_sign_in_mid_refresh_revokes_the_token_stored_last(
     revoke = mocker.patch.object(
         routes, "revoke_provider_tokens", AsyncMock(return_value=True)
     )
+    # The removal asks for its lease only after reading the connection.
+    removing = asyncio.Event()
+    acquire_lease = IntegrationCredentialsManager.acquire_lease
+
+    async def lease_when_removing(self, *args, **kwargs):
+        removing.set()
+        return await acquire_lease(self, *args, **kwargs)
+
+    mocker.patch.object(
+        IntegrationCredentialsManager, "acquire_lease", lease_when_removing
+    )
 
     refresh = asyncio.create_task(
         IntegrationCredentialsManager()
@@ -575,11 +660,13 @@ async def test_removing_a_sign_in_mid_refresh_revokes_the_token_stored_last(
     remove = asyncio.create_task(
         routes.remove_shared_credential(_ctx(team_admin, org.id, team), sign_in.id)
     )
-    # Give the removal its chance to run ahead of the refresh, then let the
-    # provider answer.
-    await asyncio.wait({remove}, timeout=1)
-    proceed.set()
-    await asyncio.gather(refresh, remove)
+    try:
+        # The removal has read the old token and waits on the refresh; only
+        # then does the provider answer.
+        await asyncio.wait_for(removing.wait(), timeout=10)
+    finally:
+        proceed.set()
+        await asyncio.wait_for(asyncio.gather(refresh, remove), timeout=30)
 
     revoke.assert_awaited_once()
     assert revoke.await_args.args[1].access_token.get_secret_value() == "fresh-access"
@@ -650,14 +737,21 @@ async def test_an_idle_team_sign_in_is_refreshed_where_it_is(
         "_get_oauth_handler",
         AsyncMock(return_value=handler),
     )
+    # Other tests' sign-ins share the database; sweep only this test's.
+    sweep = creds_manager.get_near_expiry_shared_oauth_credentials
+
+    async def sweep_these_orgs(refresh_before: int):
+        found = await sweep(refresh_before)
+        return [row for row in found if row[1] in (org.id, gone.id)]
+
+    mocker.patch.object(
+        creds_manager, "get_near_expiry_shared_oauth_credentials", sweep_these_orgs
+    )
     await IntegrationCredentialsManager().refresh_idle_shared_credentials()
 
-    assert stale.id in {
-        call.args[0].id for call in handler.refresh_tokens.await_args_list
-    }
-    assert other.id not in {
-        call.args[0].id for call in handler.refresh_tokens.await_args_list
-    }
+    assert [call.args[0].id for call in handler.refresh_tokens.await_args_list] == [
+        stale.id
+    ]
     row = await prisma.models.IntegrationCredential.prisma().find_unique_or_raise(
         where={"id": stale.id}
     )
