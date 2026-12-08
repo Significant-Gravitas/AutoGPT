@@ -336,7 +336,12 @@ async def test_schedule_chat_turn_hands_impersonation_to_the_turn() -> None:
 
 
 @pytest.mark.asyncio
-async def test_schedule_chat_turn_tracks_the_session_channel() -> None:
+@pytest.mark.parametrize(
+    "surface", [None, "onboarding_interview"], ids=["ordinary", "interview"]
+)
+async def test_schedule_chat_turn_tracks_the_session_channel(
+    surface: str | None,
+) -> None:
     # A web message in a session opened from Discord still counts as Discord,
     # the same as the engines report it for turns they save themselves.
     slot = MagicMock(admitted=True)
@@ -359,6 +364,7 @@ async def test_schedule_chat_turn_tracks_the_session_channel() -> None:
             expert_id="expert-1",
             session_origin="interactive",
             session_source_platform="discord",
+            session_surface=surface,
         )
 
     tracked.assert_called_once_with(
@@ -368,6 +374,7 @@ async def test_schedule_chat_turn_tracks_the_session_channel() -> None:
         expert_id="expert-1",
         origin="interactive",
         source_platform="discord",
+        surface=surface,
     )
 
 

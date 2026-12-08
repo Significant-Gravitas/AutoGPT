@@ -204,6 +204,18 @@ def is_onboarding_interview(session: "ChatSessionInfo") -> bool:
     return session.metadata.kind == ONBOARDING_INTERVIEW_KIND
 
 
+# The ``surface`` server analytics give an interview's turns, so they can be
+# told apart from ordinary chat.
+INTERVIEW_ANALYTICS_SURFACE = "onboarding_interview"
+
+
+def analytics_surface(session: "ChatSessionInfo") -> str | None:
+    """The ``surface`` a turn's server analytics carry: the interview's for
+    an onboarding interview, None (no property at all) for any other
+    session."""
+    return INTERVIEW_ANALYTICS_SURFACE if is_onboarding_interview(session) else None
+
+
 def get_onboarding_interview_supplement(kind: str | None) -> str:
     """The interviewer's rules, appended only to an onboarding interview.
 
@@ -548,6 +560,7 @@ async def kick_off_onboarding_interview(session: "ChatSession") -> str | None:
         require_fresh_slot=True,
         dedupe_content=False,
         session_origin=session.metadata.origin,
+        session_surface=INTERVIEW_ANALYTICS_SURFACE,
         organization_id=session.organization_id,
         team_id=session.team_id,
         llm_auth_provider=session.metadata.llm_auth_provider,

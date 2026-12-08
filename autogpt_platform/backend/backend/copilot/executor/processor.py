@@ -826,6 +826,7 @@ class CoPilotProcessor:
             from backend.copilot.onboarding_interview import (
                 INTERVIEW_CLOSED,
                 INTERVIEW_PLAIN_USER_TURNS_ONLY,
+                analytics_surface,
                 interview_is_over,
                 is_onboarding_interview,
             )
@@ -908,6 +909,7 @@ class CoPilotProcessor:
             # open takes only its owner's own messages. Whether it is over is
             # read as stored.
             interview = is_onboarding_interview(session)
+            turn.set_surface(analytics_surface(session))
             if interview and interview_is_over(await _as_stored(session)):
                 log.info("Turn not started: the onboarding interview is over")
                 error_msg = "The interview is over."

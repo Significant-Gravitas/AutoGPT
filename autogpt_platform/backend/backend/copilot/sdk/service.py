@@ -160,6 +160,7 @@ from ..onboarding_interview import (
     build_interview_state_block,
     get_onboarding_interview_supplement,
     interview_is_over,
+    analytics_surface,
     is_onboarding_interview,
 )
 from ..pending_message_helpers import (
@@ -5449,6 +5450,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             expert_id=session.expert_id,
             origin=session.metadata.origin,
             source_platform=session.metadata.source_platform,
+            surface=analytics_surface(session),
         )
 
     # Structured log prefix: [SDK][<session>][T<turn>]

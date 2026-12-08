@@ -223,11 +223,14 @@ def track_chat_turn(
     origin: str | None = None,
     source_platform: str | None = None,
     message_length: int | None = None,
+    surface: str | None = None,
 ) -> None:
     """A person sent a chat message. Model-authored turns are not activation.
 
     ``origin`` is the channel (``web``, or the bot platform the message came
     from); the session's own origin only filters out automation turns.
+    ``surface`` names a chat that is not ordinary chat, such as the
+    onboarding interview; unset, the event carries no ``surface``.
     """
     if origin == "automation":
         return
@@ -240,6 +243,7 @@ def track_chat_turn(
             "origin": source_platform or "web",
             "kind": "chat_turn",
             "message_length": message_length,
+            "surface": surface,
         },
     )
 

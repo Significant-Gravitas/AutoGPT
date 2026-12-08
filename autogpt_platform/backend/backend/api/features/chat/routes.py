@@ -115,6 +115,7 @@ from backend.copilot.offers import (
 from backend.copilot.onboarding_interview import (
     INTERVIEW_NO_CONNECTION_CHANGE,
     InterviewTurnPlan,
+    analytics_surface,
     is_onboarding_interview,
 )
 from backend.copilot.pending_message_helpers import (
@@ -2846,6 +2847,7 @@ async def stream_chat_post(
                 expert_id=session.expert_id,
                 session_origin=session.metadata.origin,
                 session_source_platform=session.metadata.source_platform,
+                session_surface=analytics_surface(session),
                 context=request.context,
                 voice=request.voice,
                 file_ids=sanitized_file_ids,
