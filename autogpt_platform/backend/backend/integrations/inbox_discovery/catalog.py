@@ -10,8 +10,10 @@ Two strictly disjoint static catalogs:
    or company domains are discarded without logging.
 """
 
+import functools
 from typing import TypeVar
 
+from publicsuffixlist import PublicSuffixList
 from pydantic.dataclasses import dataclass
 
 _EntryT = TypeVar("_EntryT", "SupportedToolEntry", "UnsupportedToolEntry")
@@ -809,32 +811,6 @@ UNSUPPORTED_SAAS_CATALOG: tuple[UnsupportedToolEntry, ...] = (
     UnsupportedToolEntry("porkbun", "Porkbun", ("porkbun.com",), "infra"),
 )
 
-# Two-level public suffixes needed for registrable-domain matching without a
-# runtime PSL dependency.
-_MULTI_PART_PUBLIC_SUFFIXES: frozenset[str] = frozenset(
-    {
-        "co.uk",
-        "org.uk",
-        "ac.uk",
-        "gov.uk",
-        "com.au",
-        "net.au",
-        "org.au",
-        "co.nz",
-        "co.jp",
-        "ne.jp",
-        "or.jp",
-        "com.br",
-        "com.mx",
-        "co.in",
-        "co.za",
-        "co.il",
-        "com.sg",
-        "com.hk",
-        "com.tr",
-    }
-)
-
 
 def _build_domain_index(
     entries: tuple[SupportedToolEntry, ...] | tuple[UnsupportedToolEntry, ...],
@@ -869,7 +845,8 @@ def extract_domain(email_address: str) -> str:
 
 
 def extract_registrable_domain(domain_or_email: str) -> str:
-    """Reduce a full host (e.g. ``mail.linear.app``) to its registrable domain."""
+    """Reduce a full host (e.g. ``mail.linear.app``) to its registrable domain,
+    the one an organization registers, or ``""`` for a public suffix alone."""
     domain = (
         extract_domain(domain_or_email)
         if "@" in domain_or_email
@@ -877,13 +854,16 @@ def extract_registrable_domain(domain_or_email: str) -> str:
     )
     if not domain or "." not in domain:
         return ""
-    parts = domain.split(".")
-    if len(parts) <= 2:
-        return domain
-    last_two = ".".join(parts[-2:])
-    if last_two in _MULTI_PART_PUBLIC_SUFFIXES and len(parts) >= 3:
-        return ".".join(parts[-3:])
-    return last_two
+    return _registry_suffixes().privatesuffix(domain) or ""
+
+
+# The Public Suffix List ships inside the package, so it refreshes with
+# dependency bumps; built on first use rather than at import. Only its ICANN
+# section: a hosting platform's suffix (``github.io``) is still one company's
+# domain, and its senders are compared by it.
+@functools.cache
+def _registry_suffixes() -> PublicSuffixList:
+    return PublicSuffixList(only_icann=True)
 
 
 def _match_in_index(

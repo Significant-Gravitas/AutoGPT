@@ -15,6 +15,10 @@ Precision rules (empirically validated against real work inboxes):
   named-sender / ``List-Unsubscribe`` marketing penalties (e.g. a billing limit
   alert sent by ``"Ben from PostHog"`` is kept while a product newsletter from
   ``"Alex from AgentMail"`` is dropped).
+- A generic notification, with no proof in its subject, counts only when the
+  sender is known to send without ``List-Unsubscribe``. Microsoft Graph never
+  reports that header, so an Outlook mailbox needs subject proof or a
+  transactional sender.
 """
 
 import re
@@ -273,6 +277,11 @@ def _classify_message(
         for token in ("billing", "invoice", "receipt", "security", "auth", "verify")
     ):
         return supported, unsupported, "transactional"
+    # A generic notification counts only from a sender known to send without
+    # List-Unsubscribe: Graph never reports the header, and a newsletter would
+    # pass for one.
+    if header.has_list_unsubscribe is None:
+        return None, None, None
     return supported, unsupported, "notification"
 
 
@@ -365,9 +374,12 @@ def classify_inbox_headers(
     )
     unsupported_tools.sort(key=lambda u: (-_CONFIDENCE_RANK[u.confidence], u.slug))
 
+    scan_stats = stats or InboxScanStats(messages_inspected=len(headers))
     return InboxDiscoveryResult(
         scanned_providers=[source],
+        # What a partial scan found is kept, but its mailbox is not finished.
+        partial_providers=[source] if scan_stats.partial else [],
         detected_tools=detected_tools,
         unsupported_tools=unsupported_tools,
-        stats=stats or InboxScanStats(messages_inspected=len(headers)),
+        stats=scan_stats,
     )

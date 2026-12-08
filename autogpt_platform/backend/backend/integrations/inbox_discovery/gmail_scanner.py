@@ -8,7 +8,8 @@ Uses Gmail's ``multipart/mixed`` batch endpoint in two bounded passes:
 2. Pass 2 (paced sequential batches of <= 20 requests):
    ``messages.get?format=metadata`` fetching only ``From``, ``Subject``,
    ``Date``, and ``List-Unsubscribe``, paced under Gmail's 250 units/user/sec
-   quota with a single retry on 429 responses.
+   quota with a single retry on rate-limited responses (429, or 403 with a
+   rate or quota reason).
 
 Never requests message bodies or snippets. Requires a Gmail search-capable
 scope (``gmail.readonly``, ``gmail.modify``, or ``mail.google.com``);
@@ -19,12 +20,14 @@ import asyncio
 import json
 import logging
 import re
-import time
 import uuid
 from collections.abc import Sequence
+from time import monotonic
+from typing import Literal
 from urllib.parse import urlencode
 
 import httpx
+from pydantic import BaseModel, Field
 from pydantic.dataclasses import dataclass
 
 from backend.integrations.inbox_discovery.catalog import SUPPORTED_TOOL_CATALOG
@@ -64,6 +67,11 @@ GMAIL_QUOTA_BUDGET_UNITS = 200
 GMAIL_QUOTA_WINDOW_S = 1.05
 GMAIL_RETRY_BACKOFF_S = 1.1
 MAX_METADATA_MESSAGES = 120
+WIDE_DISCOVERY_PRIORITY = 2
+# Roadmap demand is found only by the wide query, whose hits rank after every
+# catalog hit: this much of the metadata cap stays theirs however many
+# catalog hits there are.
+WIDE_DISCOVERY_RESERVED_MESSAGES = 20
 
 _WIDE_DISCOVERY_LOCAL_PARTS = (
     "noreply OR no-reply OR notifications OR alerts OR billing OR "
@@ -72,6 +80,25 @@ _WIDE_DISCOVERY_LOCAL_PARTS = (
 _EXCLUSIONS = "-category:promotions -category:social -in:spam -in:trash"
 _BOUNDARY_RE = re.compile(r'boundary=(?:"([^"]+)"|([^\s;]+))', re.IGNORECASE)
 _HTTP_STATUS_RE = re.compile(r"^HTTP/\d(?:\.\d)?\s+(\d{3})\b")
+_METADATA_QUERY = urlencode(
+    [
+        ("format", "metadata"),
+        ("metadataHeaders", "From"),
+        ("metadataHeaders", "Subject"),
+        ("metadataHeaders", "Date"),
+        ("metadataHeaders", "List-Unsubscribe"),
+    ]
+)
+# Gmail answers a rate or quota limit with 403 as well as 429, and tells it
+# apart from a refusal of access only by the error's reason.
+_RATE_LIMIT_REASONS = frozenset(
+    {
+        "rateLimitExceeded",
+        "userRateLimitExceeded",
+        "dailyLimitExceeded",
+        "quotaExceeded",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -80,6 +107,29 @@ class GmailQuerySpec:
     q: str
     max_results: int
     priority: int  # 0 = dedicated supported, 1 = bucket supported, 2 = wide discovery
+
+
+class _BatchOutcome(BaseModel):
+    """One batch request's answer, by the Content-ID of each request in it."""
+
+    answered: dict[str, dict] = Field(default_factory=dict)
+    """The payload of each request answered 200."""
+    throttled: list[str] = Field(default_factory=list)
+    """Requests held back by a rate or quota limit, worth one retry."""
+    refused: bool = False
+    """Access was refused, so the scan sends nothing more."""
+    failed: bool = False
+    """A request went unanswered, or failed in another way."""
+
+
+class _MetadataRead(BaseModel):
+    """What Pass 2 read of the messages it was given."""
+
+    headers: list[InboxMessageHeader] = Field(default_factory=list)
+    throttled: list[str] = Field(default_factory=list)
+    """Ids of the messages held back by a rate or quota limit."""
+    partial: bool = False
+    refused: bool = False
 
 
 def has_gmail_search_scope(scopes: Sequence[str]) -> bool:
@@ -129,7 +179,7 @@ def build_gmail_queries(
             query_id="wide_discovery",
             q=f"from:({_WIDE_DISCOVERY_LOCAL_PARTS}) {_EXCLUSIONS} {newer}",
             max_results=WIDE_DISCOVERY_MAX_RESULTS,
-            priority=2,
+            priority=WIDE_DISCOVERY_PRIORITY,
         )
     )
     return queries
@@ -248,35 +298,93 @@ async def _send_gmail_batch(
     access_token: str,
     requests: Sequence[tuple[str, str]],
     timeout_s: float,
-) -> tuple[list[tuple[str | None, int, dict]], bool, bool, bool]:
-    """Execute one Gmail batch request.
+) -> _BatchOutcome:
+    """Execute one Gmail batch request and sort its answers.
 
-    Returns ``(parsed_items, auth_failed, throttled_batch, throttled_or_partial)``.
+    Gmail answers each request in a batch with a part of its own, so a
+    request left without one went unread, as one answered with an error did.
+
+    Raises:
+        httpx.HTTPError: when the request fails.
+        TimeoutError: when it has not finished within *timeout_s*.
     """
     boundary = f"batch_{uuid.uuid4().hex}"
     body = _encode_multipart_batch(requests, boundary)
-    resp = await client.post(
-        GMAIL_BATCH_URL,
-        content=body,
-        headers={
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": f"multipart/mixed; boundary={boundary}",
-        },
-        timeout=timeout_s,
-    )
-    if resp.status_code in (401, 403):
-        return [], True, False, True
-    if resp.status_code == 429:
-        return [], False, True, True
-    if resp.status_code >= 500 or resp.status_code != 200:
-        return [], False, False, True
+    # httpx's timeout bounds each wait for a chunk; this bounds the whole
+    # exchange, so a slow answer cannot carry the scan past its deadline.
+    async with asyncio.timeout(timeout_s):
+        resp = await client.post(
+            GMAIL_BATCH_URL,
+            content=body,
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": f"multipart/mixed; boundary={boundary}",
+            },
+            timeout=timeout_s,
+        )
+    requested = [cid for cid, _ in requests]
+    if resp.status_code != 200:
+        kind = _failure_kind(resp.status_code, _json_object(resp))
+        return _BatchOutcome(
+            throttled=requested if kind == "throttled" else [],
+            refused=kind == "refused",
+            failed=kind == "failed",
+        )
 
-    items = parse_multipart_batch_response(
-        resp.headers.get("content-type", ""), resp.content
+    answers = {
+        cid: (status, payload)
+        for cid, status, payload in parse_multipart_batch_response(
+            resp.headers.get("content-type", ""), resp.content
+        )
+        if cid is not None
+    }
+    outcome = _BatchOutcome()
+    for cid in requested:
+        status, payload = answers.get(cid, (None, {}))
+        if status == 200:
+            outcome.answered[cid] = payload
+            continue
+        kind = _failure_kind(status, payload)
+        if kind == "throttled":
+            outcome.throttled.append(cid)
+        elif kind == "refused":
+            outcome.refused = True
+        else:
+            outcome.failed = True
+    return outcome
+
+
+def _failure_kind(
+    status: int | None, payload: dict
+) -> Literal["throttled", "refused", "failed"]:
+    """How a request that was not answered 200 failed; *status* is ``None``
+    for one the batch left without an answer."""
+    if status == 429 or (status == 403 and _is_rate_limited(payload)):
+        return "throttled"
+    if status in (401, 403):
+        return "refused"
+    return "failed"
+
+
+def _is_rate_limited(payload: dict) -> bool:
+    error = payload.get("error")
+    if not isinstance(error, dict):
+        return False
+    if error.get("status") == "RESOURCE_EXHAUSTED":
+        return True
+    details = error.get("errors")
+    return isinstance(details, list) and any(
+        isinstance(item, dict) and str(item.get("reason")) in _RATE_LIMIT_REASONS
+        for item in details
     )
-    auth_failed = any(status in (401, 403) for _, status, _ in items)
-    partial = any(status == 429 or status >= 500 for _, status, _ in items)
-    return items, auth_failed, False, partial
+
+
+def _json_object(resp: httpx.Response) -> dict:
+    try:
+        payload = resp.json()
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
 
 
 class _QuotaPacer:
@@ -290,11 +398,11 @@ class _QuotaPacer:
     ) -> None:
         self._budget = budget_units
         self._window_s = window_s
-        self._window_start = time.monotonic()
+        self._window_start = monotonic()
         self._window_units = 0
 
     async def acquire(self, units: int, deadline: float) -> bool:
-        now = time.monotonic()
+        now = monotonic()
         elapsed = now - self._window_start
         if elapsed >= self._window_s:
             self._window_start = now
@@ -306,14 +414,14 @@ class _QuotaPacer:
                 if deadline - now <= wait_s + 0.25:
                     return False
                 await asyncio.sleep(wait_s)
-            self._window_start = time.monotonic()
+            self._window_start = monotonic()
             self._window_units = 0
 
         self._window_units += units
         return True
 
     def reset_after_backoff(self) -> None:
-        self._window_start = time.monotonic()
+        self._window_start = monotonic()
         self._window_units = 0
 
 
@@ -326,8 +434,14 @@ async def scan_gmail_inbox(
     quota_window_s: float = GMAIL_QUOTA_WINDOW_S,
     retry_backoff_s: float = GMAIL_RETRY_BACKOFF_S,
 ) -> tuple[list[InboxMessageHeader], InboxScanStats]:
-    """Fetch transient metadata headers from Gmail using bounded batch requests."""
-    started = time.monotonic()
+    """Fetch transient metadata headers from Gmail using bounded batch requests.
+
+    The scan is partial when a search or a message it set out to read went
+    unread. Messages past the ``MAX_METADATA_MESSAGES`` cap are left unread
+    by design, so they do not count. A refusal of access ends the scan with
+    what it read before it.
+    """
+    started = monotonic()
     deadline = started + timeout_s
     pacer = _QuotaPacer(window_s=quota_window_s)
     queries = build_gmail_queries(lookback_days=lookback_days)
@@ -343,9 +457,11 @@ async def scan_gmail_inbox(
     ]
 
     partial = False
+    refused = False
     queries_run = 0
     # message_id -> best priority (lower is higher priority)
     discovered_ids: dict[str, int] = {}
+    headers: list[InboxMessageHeader] = []
 
     owns_client = client is None
     http_client = client or httpx.AsyncClient()
@@ -358,13 +474,13 @@ async def scan_gmail_inbox(
             ):
                 partial = True
                 break
-            remaining = deadline - time.monotonic()
+            remaining = deadline - monotonic()
             if remaining <= 0.25:
                 partial = True
                 break
             queries_run += len(chunk)
             try:
-                items, auth_failed, _, batch_partial = await _send_gmail_batch(
+                outcome = await _send_gmail_batch(
                     http_client, access_token, chunk, remaining
                 )
             except (httpx.HTTPError, TimeoutError) as exc:
@@ -372,17 +488,8 @@ async def scan_gmail_inbox(
                 partial = True
                 break
 
-            if batch_partial:
-                partial = True
-            if auth_failed:
-                logger.info("Gmail inbox discovery rejected with 401/403")
-                partial = True
-                break
-
-            for cid, status_code, payload in items:
-                if status_code != 200:
-                    continue
-                prio = priority_by_id.get(cid or "", 2)
+            for cid, payload in outcome.answered.items():
+                prio = priority_by_id.get(cid, WIDE_DISCOVERY_PRIORITY)
                 for msg in payload.get("messages") or []:
                     msg_id = msg.get("id") if isinstance(msg, dict) else None
                     if not isinstance(msg_id, str) or not msg_id:
@@ -390,130 +497,138 @@ async def scan_gmail_inbox(
                     prev = discovered_ids.get(msg_id)
                     if prev is None or prio < prev:
                         discovered_ids[msg_id] = prio
-
-        # Cap Pass 2 to MAX_METADATA_MESSAGES, preferring dedicated & bucket hits.
-        ordered_ids = [
-            msg_id
-            for msg_id, _ in sorted(
-                discovered_ids.items(), key=lambda pair: (pair[1], pair[0])
-            )[:MAX_METADATA_MESSAGES]
-        ]
-
-        headers: list[InboxMessageHeader] = []
-        retry_ids: list[str] = []
-        meta_query = urlencode(
-            [
-                ("format", "metadata"),
-                ("metadataHeaders", "From"),
-                ("metadataHeaders", "Subject"),
-                ("metadataHeaders", "Date"),
-                ("metadataHeaders", "List-Unsubscribe"),
-            ]
-        )
-
-        # Pass 2: paced chunked messages.get?format=metadata batches.
-        for idx in range(0, len(ordered_ids), MAX_GMAIL_METADATA_BATCH_SIZE):
-            batch_ids = ordered_ids[idx : idx + MAX_GMAIL_METADATA_BATCH_SIZE]
-            if not await pacer.acquire(
-                len(batch_ids) * GMAIL_REQUEST_QUOTA_UNITS, deadline
-            ):
+            # Pass 1 retries nothing, so a throttled search goes unread too.
+            if outcome.throttled or outcome.failed or outcome.refused:
                 partial = True
-                break
-            remaining = deadline - time.monotonic()
-            if remaining <= 0.25:
-                partial = True
-                break
-            id_by_cid = {f"m_{i}": msg_id for i, msg_id in enumerate(batch_ids)}
-            meta_requests = [
-                (cid, f"{GMAIL_LIST_PATH}/{msg_id}?{meta_query}")
-                for cid, msg_id in id_by_cid.items()
-            ]
-            try:
-                items, auth_failed, throttled_batch, batch_partial = (
-                    await _send_gmail_batch(
-                        http_client, access_token, meta_requests, remaining
-                    )
-                )
-            except (httpx.HTTPError, TimeoutError) as exc:
-                logger.warning("Gmail inbox discovery Pass 2 failed: %s", exc)
-                partial = True
+            if outcome.refused:
+                logger.info("Gmail inbox discovery was refused its searches")
+                refused = True
                 break
 
-            if auth_failed:
-                partial = True
-                break
-            if throttled_batch:
-                retry_ids.extend(batch_ids)
-                continue
-
-            had_non_retryable_failure = False
-            for cid, status_code, payload in items:
-                if status_code == 200:
-                    header = _message_to_header(payload)
-                    if header is not None:
-                        headers.append(header)
-                elif status_code == 429 and cid and cid in id_by_cid:
-                    retry_ids.append(id_by_cid[cid])
-                elif status_code >= 500 or status_code == 429:
-                    had_non_retryable_failure = True
-
-            if had_non_retryable_failure or (batch_partial and not retry_ids):
-                partial = True
-
-        # Retry any 429-throttled Pass-2 messages once after backoff if budget permits.
-        if retry_ids:
-            remaining = deadline - time.monotonic()
-            if remaining <= retry_backoff_s + 0.25:
-                partial = True
-            else:
-                await asyncio.sleep(retry_backoff_s)
-                pacer.reset_after_backoff()
-                for idx in range(0, len(retry_ids), MAX_GMAIL_METADATA_BATCH_SIZE):
-                    batch_ids = retry_ids[idx : idx + MAX_GMAIL_METADATA_BATCH_SIZE]
-                    if not await pacer.acquire(
-                        len(batch_ids) * GMAIL_REQUEST_QUOTA_UNITS, deadline
-                    ):
-                        partial = True
-                        break
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0.25:
-                        partial = True
-                        break
-                    meta_requests = [
-                        (f"r_{i}", f"{GMAIL_LIST_PATH}/{msg_id}?{meta_query}")
-                        for i, msg_id in enumerate(batch_ids)
-                    ]
-                    try:
-                        items, auth_failed, throttled_batch, batch_partial = (
-                            await _send_gmail_batch(
-                                http_client, access_token, meta_requests, remaining
-                            )
-                        )
-                    except (httpx.HTTPError, TimeoutError) as exc:
-                        logger.warning(
-                            "Gmail inbox discovery Pass 2 retry failed: %s", exc
-                        )
-                        partial = True
-                        break
-
-                    if auth_failed or throttled_batch or batch_partial:
-                        partial = True
-                    if auth_failed:
-                        break
-                    for _, status_code, payload in items:
-                        if status_code != 200:
-                            continue
-                        header = _message_to_header(payload)
-                        if header is not None:
-                            headers.append(header)
+        if not refused:
+            headers, metadata_partial = await _read_all_metadata(
+                http_client,
+                access_token,
+                _select_for_metadata(discovered_ids),
+                pacer=pacer,
+                deadline=deadline,
+                retry_backoff_s=retry_backoff_s,
+            )
+            partial = partial or metadata_partial
     finally:
         if owns_client:
             await http_client.aclose()
 
-    duration_ms = int((time.monotonic() - started) * 1000)
+    duration_ms = int((monotonic() - started) * 1000)
     return headers, InboxScanStats(
         queries_run=queries_run,
         messages_inspected=len(headers),
         duration_ms=duration_ms,
         partial=partial,
     )
+
+
+def _select_for_metadata(discovered_ids: dict[str, int]) -> list[str]:
+    """The messages Pass 2 reads: at most ``MAX_METADATA_MESSAGES``, dedicated
+    catalog hits before bucket hits, with up to
+    ``WIDE_DISCOVERY_RESERVED_MESSAGES`` of the cap kept for messages only the
+    wide query found."""
+    ranked = [
+        msg_id
+        for msg_id, _ in sorted(
+            discovered_ids.items(), key=lambda pair: (pair[1], pair[0])
+        )
+    ]
+    wide = [m for m in ranked if discovered_ids[m] == WIDE_DISCOVERY_PRIORITY]
+    catalog = [m for m in ranked if discovered_ids[m] != WIDE_DISCOVERY_PRIORITY]
+    reserved = min(len(wide), WIDE_DISCOVERY_RESERVED_MESSAGES)
+    kept = catalog[: MAX_METADATA_MESSAGES - reserved]
+    return kept + wide[: MAX_METADATA_MESSAGES - len(kept)]
+
+
+async def _read_all_metadata(
+    client: httpx.AsyncClient,
+    access_token: str,
+    msg_ids: Sequence[str],
+    *,
+    pacer: _QuotaPacer,
+    deadline: float,
+    retry_backoff_s: float,
+) -> tuple[list[InboxMessageHeader], bool]:
+    """Pass 2: the headers of *msg_ids*, and whether any went unread.
+
+    A message held back by a rate or quota limit is retried once, after a
+    backoff, when the deadline leaves time for it.
+    """
+    first = await _read_metadata(
+        client, access_token, msg_ids, pacer=pacer, deadline=deadline, cid_prefix="m"
+    )
+    if not first.throttled:
+        return first.headers, first.partial
+    if first.refused or deadline - monotonic() <= retry_backoff_s + 0.25:
+        return first.headers, True
+
+    await asyncio.sleep(retry_backoff_s)
+    pacer.reset_after_backoff()
+    retry = await _read_metadata(
+        client,
+        access_token,
+        first.throttled,
+        pacer=pacer,
+        deadline=deadline,
+        cid_prefix="r",
+    )
+    return [*first.headers, *retry.headers], (
+        first.partial or retry.partial or bool(retry.throttled)
+    )
+
+
+async def _read_metadata(
+    client: httpx.AsyncClient,
+    access_token: str,
+    msg_ids: Sequence[str],
+    *,
+    pacer: _QuotaPacer,
+    deadline: float,
+    cid_prefix: str,
+) -> _MetadataRead:
+    """Read *msg_ids*' headers in paced batches of at most
+    ``MAX_GMAIL_METADATA_BATCH_SIZE``, until a refusal or the deadline."""
+    read = _MetadataRead()
+    for idx in range(0, len(msg_ids), MAX_GMAIL_METADATA_BATCH_SIZE):
+        batch_ids = msg_ids[idx : idx + MAX_GMAIL_METADATA_BATCH_SIZE]
+        if not await pacer.acquire(
+            len(batch_ids) * GMAIL_REQUEST_QUOTA_UNITS, deadline
+        ):
+            read.partial = True
+            break
+        remaining = deadline - monotonic()
+        if remaining <= 0.25:
+            read.partial = True
+            break
+        id_by_cid = {f"{cid_prefix}_{i}": m for i, m in enumerate(batch_ids)}
+        requests = [
+            (cid, f"{GMAIL_LIST_PATH}/{msg_id}?{_METADATA_QUERY}")
+            for cid, msg_id in id_by_cid.items()
+        ]
+        try:
+            outcome = await _send_gmail_batch(client, access_token, requests, remaining)
+        except (httpx.HTTPError, TimeoutError) as exc:
+            logger.warning("Gmail inbox discovery Pass 2 failed: %s", exc)
+            read.partial = True
+            break
+
+        # What a batch answered is kept even when another of its parts failed.
+        read.headers.extend(
+            header
+            for payload in outcome.answered.values()
+            if (header := _message_to_header(payload)) is not None
+        )
+        read.throttled.extend(id_by_cid[cid] for cid in outcome.throttled)
+        if outcome.failed or outcome.refused:
+            read.partial = True
+        if outcome.refused:
+            logger.info("Gmail inbox discovery was refused message metadata")
+            read.refused = True
+            break
+    return read

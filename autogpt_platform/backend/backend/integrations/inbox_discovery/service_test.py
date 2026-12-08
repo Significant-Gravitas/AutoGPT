@@ -374,6 +374,60 @@ async def test_discover_does_not_cache_empty_partial_failure():
 
 
 @pytest.mark.asyncio
+async def test_a_partial_scan_keeps_its_tools_and_is_scanned_again_on_the_next_discovery():
+    redis = _FakeRedis()
+    msft_cred = _make_oauth_cred(ProviderName.MICROSOFT, ["Mail.Read"])
+    mgr = _make_creds_manager({ProviderName.MICROSOFT: [msft_cred]})
+    scan = AsyncMock(
+        side_effect=[
+            (
+                [
+                    InboxMessageHeader(
+                        from_name="Slack",
+                        from_email="billing@slack.com",
+                        subject="Your Slack invoice is ready",
+                    )
+                ],
+                InboxScanStats(queries_run=4, messages_inspected=1, partial=True),
+            ),
+            (
+                [
+                    InboxMessageHeader(
+                        from_email="Linear <notifications@linear.app>",
+                        subject="Issue assigned to you",
+                    )
+                ],
+                InboxScanStats(queries_run=30, messages_inspected=1),
+            ),
+        ]
+    )
+
+    with (
+        patch.object(service, "is_feature_enabled", AsyncMock(return_value=True)),
+        patch.object(service, "scan_microsoft_inbox", scan),
+        patch.object(service.product_analytics, "track"),
+    ):
+        cut_short = await service.discover_inbox_tools(
+            "user-1", provider="microsoft", creds_manager=mgr, redis=redis
+        )
+        _, kept = await service.get_detected_tools("user-1", redis=redis)
+        rescanned = await service.discover_inbox_tools(
+            "user-1", provider="microsoft", creds_manager=mgr, redis=redis
+        )
+        settled = await service.discover_inbox_tools(
+            "user-1", provider="microsoft", creds_manager=mgr, redis=redis
+        )
+
+    assert cut_short is not None
+    assert [t.slug for t in kept] == ["slack"]
+    assert scan.await_count == 2
+    for found in (rescanned, settled):
+        assert found is not None
+        assert {t.slug for t in found.detected_tools} == {"slack", "linear"}
+        assert found.stats.partial is False
+
+
+@pytest.mark.asyncio
 async def test_discover_uses_in_memory_credentials_without_stored_connection():
     redis = _FakeRedis()
     google_cred = _make_oauth_cred(

@@ -78,12 +78,26 @@ class InboxDiscoveryResult(BaseModel):
     """Cached, PII-free result of scanning one or both connected inboxes."""
 
     scanned_providers: list[MailProvider] = Field(default_factory=list)
+    partial_providers: list[MailProvider] = Field(
+        default_factory=list,
+        description=(
+            "Scanned providers whose latest scan was cut short: their tools "
+            "are kept, and the next discovery scans them again."
+        ),
+    )
     detected_tools: list[DetectedTool] = Field(default_factory=list)
     unsupported_tools: list[UnsupportedToolDemand] = Field(default_factory=list)
     scanned_at: str = Field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
     stats: InboxScanStats = Field(default_factory=InboxScanStats)
+
+    def scanned_in_full(self, provider: MailProvider) -> bool:
+        """Whether *provider*'s latest scan read everything it set out to."""
+        return (
+            provider in self.scanned_providers
+            and provider not in self.partial_providers
+        )
 
     def native_provider_ids(
         self, *, min_confidence: Confidence = "medium"
@@ -124,9 +138,19 @@ class InboxDiscoveryResult(BaseModel):
         return out
 
     def merge(self, other: "InboxDiscoveryResult") -> "InboxDiscoveryResult":
-        """Combine detections from two scans (e.g. Google + Microsoft)."""
+        """Combine detections from two scans (e.g. Google + Microsoft).
+
+        *other* is the newer: for a provider it scanned, its scan decides
+        whether that provider is finished.
+        """
         providers: list[MailProvider] = list(
             dict.fromkeys([*self.scanned_providers, *other.scanned_providers])
+        )
+        still_partial: list[MailProvider] = [
+            p for p in self.partial_providers if p not in other.scanned_providers
+        ]
+        partial: list[MailProvider] = list(
+            dict.fromkeys([*still_partial, *other.partial_providers])
         )
 
         tools_by_slug: dict[str, DetectedTool] = {}
@@ -193,6 +217,7 @@ class InboxDiscoveryResult(BaseModel):
 
         return InboxDiscoveryResult(
             scanned_providers=providers,
+            partial_providers=partial,
             detected_tools=sorted_tools,
             unsupported_tools=sorted_unsupported,
             scanned_at=max(self.scanned_at, other.scanned_at),
@@ -202,6 +227,6 @@ class InboxDiscoveryResult(BaseModel):
                     self.stats.messages_inspected + other.stats.messages_inspected
                 ),
                 duration_ms=max(self.stats.duration_ms, other.stats.duration_ms),
-                partial=self.stats.partial or other.stats.partial,
+                partial=bool(partial),
             ),
         )

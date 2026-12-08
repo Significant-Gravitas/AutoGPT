@@ -273,6 +273,8 @@ async def _find_eligible_credential(
     *,
     creds_manager: IntegrationCredentialsManager,
 ) -> OAuth2Credentials | None:
+    """The first stored *provider* connection that can read mail: the one
+    mailbox discovery scans for that provider."""
     provider_name = (
         ProviderName.GOOGLE if provider == "google" else ProviderName.MICROSOFT
     )
@@ -340,12 +342,17 @@ async def discover_inbox_tools(
 ) -> InboxDiscoveryResult | None:
     """Scan eligible connected inbox(es), cache PII-free results, and track analytics.
 
-    When *provider* is ``None``, scans any connected Google/Microsoft mailbox
-    with mail-read scope that has not yet been scanned. When *credentials* is
-    passed, uses that in-memory token directly for its matching provider (for
-    example, a sign-in access token without a refresh token that cannot be
-    persisted as a renewable connection). Merges smoothly with existing cached
-    results from the other provider. Never raises.
+    Scans one mailbox per provider: the first stored Google or Microsoft
+    connection with mail-read scope, or the in-memory *credentials* for
+    their provider (for example, a sign-in access token without a refresh
+    token that cannot be persisted as a renewable connection). A second
+    connection to the same provider is not scanned.
+
+    Scans *provider*, or both providers when it is ``None``, skipping one
+    already scanned in full unless *force_refresh*. A scan that was cut
+    short keeps the tools it found, and its provider is scanned again on
+    the next discovery. Merges smoothly with existing cached results from
+    the other provider. Never raises.
     """
     if not user_id:
         return None
@@ -364,7 +371,7 @@ async def discover_inbox_tools(
     )
     if not force_refresh and cached is not None:
         missing: list[MailProvider] = [
-            p for p in target_providers if p not in cached.scanned_providers
+            p for p in target_providers if not cached.scanned_in_full(p)
         ]
         if not missing:
             return cached

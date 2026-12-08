@@ -68,6 +68,11 @@ def test_domain_extraction_and_subdomain_matching():
 
     assert extract_registrable_domain("mail.linear.app") == "linear.app"
     assert extract_registrable_domain("alerts.bbc.co.uk") == "bbc.co.uk"
+    # Two companies under one public suffix keep their own domains.
+    assert extract_registrable_domain("mail.acme.co.kr") == "acme.co.kr"
+    assert extract_registrable_domain("mail.other.co.kr") == "other.co.kr"
+    # A public suffix alone belongs to no organization.
+    assert extract_registrable_domain("co.kr") == ""
 
     # Subdomain walks up to exact match.
     gh = match_supported_domain("alerts.mail.github.com")

@@ -4,7 +4,101 @@ import pytest
 
 from backend.integrations.inbox_discovery import catalog
 from backend.integrations.inbox_discovery.classifier import classify_inbox_headers
-from backend.integrations.inbox_discovery.models import InboxMessageHeader
+from backend.integrations.inbox_discovery.models import (
+    InboxMessageHeader,
+    InboxScanStats,
+)
+
+_SLACK_INVOICE = InboxMessageHeader(
+    from_name="Slack",
+    from_email="billing@slack.com",
+    subject="Your Slack invoice is ready",
+)
+
+
+def test_a_partial_scan_keeps_its_tools_but_leaves_its_mailbox_unfinished():
+    result = classify_inbox_headers(
+        [_SLACK_INVOICE],
+        source="microsoft",
+        user_email="dana@example.com",
+        stats=InboxScanStats(queries_run=4, messages_inspected=1, partial=True),
+    )
+
+    assert [t.slug for t in result.detected_tools] == ["slack"]
+    assert result.scanned_providers == ["microsoft"]
+    assert not result.scanned_in_full("microsoft")
+
+
+def test_a_complete_rescan_finishes_a_mailbox_a_partial_scan_left():
+    partial = classify_inbox_headers(
+        [_SLACK_INVOICE],
+        source="microsoft",
+        stats=InboxScanStats(messages_inspected=1, partial=True),
+    )
+    complete = classify_inbox_headers(
+        [
+            InboxMessageHeader(
+                from_email="Linear <notifications@linear.app>",
+                subject="Issue assigned to you",
+            )
+        ],
+        source="microsoft",
+        stats=InboxScanStats(messages_inspected=1),
+    )
+
+    merged = partial.merge(complete)
+
+    assert merged.scanned_in_full("microsoft")
+    assert merged.stats.partial is False
+    assert {t.slug for t in merged.detected_tools} == {"slack", "linear"}
+    # The newer scan decides: cut short again, the mailbox is unfinished again.
+    assert not merged.merge(partial).scanned_in_full("microsoft")
+
+
+def test_newsletters_whose_unsubscribe_header_is_unknown_name_no_tool():
+    """Graph never reports List-Unsubscribe, so two Outlook newsletters must
+    not pass for the notifications Gmail would have dropped."""
+    newsletters = [
+        InboxMessageHeader(
+            from_name="Slack",
+            from_email="team@slack.com",
+            subject=subject,
+            has_list_unsubscribe=None,
+        )
+        for subject in (
+            "Tips to get more from your channels",
+            "Your team's month in Slack",
+        )
+    ]
+
+    result = classify_inbox_headers(
+        newsletters, source="microsoft", user_email="dana@example.com"
+    )
+
+    assert result.detected_tools == []
+
+
+def test_a_vendor_under_the_same_public_suffix_is_not_the_user_s_own_company(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    entry = catalog.SupportedToolEntry(
+        slug="acme",
+        display_name="Acme",
+        domains=("acme.co.kr",),
+        category="dev",
+    )
+    monkeypatch.setitem(catalog.SUPPORTED_BY_DOMAIN, "acme.co.kr", entry)
+    header = InboxMessageHeader(
+        from_name="Acme",
+        from_email="billing@mail.acme.co.kr",
+        subject="Your invoice is ready",
+    )
+
+    result = classify_inbox_headers(
+        [header], source="google", user_email="dana@other.co.kr"
+    )
+
+    assert [t.slug for t in result.detected_tools] == ["acme"]
 
 
 def test_a_limit_of_zero_names_no_tools():
@@ -267,10 +361,10 @@ def test_single_generic_notification_promotes_only_with_proof_or_multi_hit():
             InboxMessageHeader(
                 from_email="noreply@datadoghq.com",
                 subject="Something happened",
-                has_list_unsubscribe=None,
+                has_list_unsubscribe=False,
             )
         ],
-        source="microsoft",
+        source="google",
     )
     # Single generic notification on unknown subject without proof -> dropped
     assert single_weak.unsupported_tools == []
@@ -281,15 +375,15 @@ def test_single_generic_notification_promotes_only_with_proof_or_multi_hit():
             InboxMessageHeader(
                 from_email="noreply@datadoghq.com",
                 subject="Monitor status update",
-                has_list_unsubscribe=None,
+                has_list_unsubscribe=False,
             ),
             InboxMessageHeader(
                 from_email="alerts@datadoghq.com",
                 subject="Service check changed",
-                has_list_unsubscribe=None,
+                has_list_unsubscribe=False,
             ),
         ],
-        source="microsoft",
+        source="google",
     )
     assert [u.slug for u in two_hits.unsupported_tools] == ["datadog"]
     assert two_hits.unsupported_tools[0].confidence == "medium"
@@ -302,13 +396,16 @@ def test_merge_combines_google_and_microsoft_and_upgrades_confidence():
                 from_email="notifications@linear.app",
                 subject="Issue assigned to you: ENG-42",
             ),
+            # Gmail always reports whether List-Unsubscribe was sent.
             InboxMessageHeader(
                 from_email="noreply@slack.com",
                 subject="Message activity",
+                has_list_unsubscribe=False,
             ),
             InboxMessageHeader(
                 from_email="alerts@slack.com",
                 subject="Channel activity",
+                has_list_unsubscribe=False,
             ),
         ],
         source="google",

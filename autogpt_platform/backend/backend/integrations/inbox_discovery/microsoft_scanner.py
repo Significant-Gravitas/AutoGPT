@@ -14,10 +14,11 @@ Works with both Microsoft 365 work/school mailboxes and personal Outlook.com
 accounts granted ``Mail.Read`` or ``Mail.ReadWrite``.
 """
 
+import asyncio
 import logging
-import time
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta, timezone
+from time import monotonic
 from urllib.parse import urlencode
 
 import httpx
@@ -179,7 +180,7 @@ async def scan_microsoft_inbox(
     client: httpx.AsyncClient | None = None,
 ) -> tuple[list[InboxMessageHeader], InboxScanStats]:
     """Fetch transient metadata headers from Outlook/M365 via Graph ``$batch``."""
-    started = time.monotonic()
+    started = monotonic()
     deadline = started + timeout_s
     queries = build_microsoft_queries(
         lookback_days=lookback_days, since_date=since_date
@@ -194,7 +195,7 @@ async def scan_microsoft_inbox(
     http_client = client or httpx.AsyncClient()
     try:
         for idx in range(0, len(queries), MAX_GRAPH_CONCURRENT_BATCH_SIZE):
-            remaining = deadline - time.monotonic()
+            remaining = deadline - monotonic()
             if remaining <= 0.25:
                 partial = True
                 break
@@ -204,15 +205,19 @@ async def scan_microsoft_inbox(
             payload = _build_batch_payload(chunk)
 
             try:
-                resp = await http_client.post(
-                    GRAPH_BATCH_URL,
-                    json=payload,
-                    headers={
-                        "Authorization": f"Bearer {access_token}",
-                        "Content-Type": "application/json",
-                    },
-                    timeout=remaining,
-                )
+                # httpx's timeout bounds each wait for a chunk; this bounds
+                # the whole exchange, so a slow answer cannot carry the scan
+                # past its deadline.
+                async with asyncio.timeout(remaining):
+                    resp = await http_client.post(
+                        GRAPH_BATCH_URL,
+                        json=payload,
+                        headers={
+                            "Authorization": f"Bearer {access_token}",
+                            "Content-Type": "application/json",
+                        },
+                        timeout=remaining,
+                    )
             except (httpx.HTTPError, TimeoutError) as exc:
                 logger.warning("Microsoft Graph inbox discovery batch failed: %s", exc)
                 partial = True
@@ -246,11 +251,17 @@ async def scan_microsoft_inbox(
                 partial = True
                 break
 
+            # Graph ties each answer to its request by id, and a batch can
+            # come back without one of them.
+            answers = {
+                item["id"]: item
+                for item in responses
+                if isinstance(item, dict) and isinstance(item.get("id"), str)
+            }
             abort_auth = False
             abort_throttled = False
-            for item in responses:
-                if not isinstance(item, dict):
-                    continue
+            for spec in chunk:
+                item = answers.get(spec.query_id, {})
                 status = item.get("status")
                 if status in (401, 403):
                     abort_auth = True
@@ -258,15 +269,15 @@ async def scan_microsoft_inbox(
                 if status == 429:
                     abort_throttled = True
                     continue
-                if status != 200:
-                    partial = True
-                    continue
 
-                inner_body = item.get("body")
+                inner_body = item.get("body") if status == 200 else None
                 messages = (
                     inner_body.get("value") if isinstance(inner_body, dict) else None
                 )
+                # Unanswered, answered with another error, or answered without
+                # a result list; an empty list is a search that found nothing.
                 if not isinstance(messages, list):
+                    partial = True
                     continue
                 for msg in messages:
                     if not isinstance(msg, dict):
@@ -287,7 +298,7 @@ async def scan_microsoft_inbox(
         if owns_client:
             await http_client.aclose()
 
-    duration_ms = int((time.monotonic() - started) * 1000)
+    duration_ms = int((monotonic() - started) * 1000)
     return headers, InboxScanStats(
         queries_run=queries_run,
         messages_inspected=len(headers),
