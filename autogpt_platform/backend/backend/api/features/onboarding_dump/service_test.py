@@ -21,17 +21,24 @@ from pytest_mock import MockerFixture
 from backend.api.features.experts.models import Expert
 from backend.api.features.onboarding_dump import (
     db,
+    interview,
     intro,
+    plan_context,
     prompts,
     quality,
     service,
     transcription,
 )
 from backend.api.features.onboarding_dump.models import (
+    INTERVIEW_RECORDING_PREFIX,
     ExpertRecommendations,
     RecommendedExpert,
     SuggestedPrompt,
 )
+from backend.api.features.onboarding_dump.plan_context import (
+    read_plan_context as real_read_plan_context,
+)
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND
 from backend.data.understanding import BusinessUnderstanding, BusinessUnderstandingInput
 
 USER_ID = "user-1"
@@ -73,16 +80,35 @@ class DumpStore:
     async def get_dump(self, user_id: str) -> OnboardingBrainDump | None:
         return self.row
 
-    async def owns_dump(self, user_id: str, recording_id: str) -> bool:
-        return self.row is not None and self.row.recordingId == recording_id
+    async def owns_dump(
+        self, user_id: str, recording_id: str, transcript: str | None = None
+    ) -> bool:
+        """Mirrors the real read: a take given up for a newer one owns
+        nothing, though it is still on the row, and nor does a job of words
+        the take no longer holds."""
+        return (
+            self.row is not None
+            and self.row.recordingId == recording_id
+            and (transcript is None or self.row.transcript == transcript)
+            and not (
+                self.row.status == BrainDumpStatus.failed
+                and self.row.errorCode == db.SUPERSEDED_TAKE
+            )
+        )
 
     async def start_dump(
-        self, user_id: str, recording_id: str, input_mode: BrainDumpInputMode
+        self,
+        user_id: str,
+        recording_id: str,
+        input_mode: BrainDumpInputMode,
+        *,
+        call_take: bool = False,
     ) -> OnboardingBrainDump:
         # Mirrors the real `start_dump`: a take already moving through
         # the pipeline is returned untouched, so a replayed part 0 or a
-        # repeated finalize cannot reset it, and a typed or skipped take
-        # cannot displace one still being processed.
+        # repeated finalize cannot reset it, and a take that is no uploaded
+        # recording (typed, skipped, or a call's) cannot displace one still
+        # being processed.
         processing = (
             BrainDumpStatus.recording_uploaded,
             BrainDumpStatus.transcribing,
@@ -95,7 +121,11 @@ class DumpStore:
                 and self.row.status in (*processing, BrainDumpStatus.completed)
             )
             or (
-                input_mode != BrainDumpInputMode.voice and self.row.status in processing
+                (input_mode != BrainDumpInputMode.voice or call_take)
+                and self.row.status in processing
+                and not db.call_take_displaces(
+                    recording_id, self.row.recordingId, call_take=call_take
+                )
             )
         ):
             return self.row
@@ -135,6 +165,14 @@ class DumpStore:
         if "transcript" in fields:
             self.transcripts.append(fields["transcript"])
         return True
+
+    async def update_take_words(
+        self, user_id: str, recording_id: str, transcript: str, **fields: Any
+    ) -> bool:
+        """Mirrors the guarded UPDATE: words the take no longer holds miss."""
+        if self.row is None or self.row.transcript != transcript:
+            return False
+        return await self.update_dump(user_id, recording_id, **fields)
 
     async def store_greeting(
         self, user_id: str, recording_id: str, greeting: str, prompts: list[Any]
@@ -244,6 +282,7 @@ def dumps(mocker: MockerFixture) -> DumpStore:
     mocker.patch(f"{module}.owns_dump", new=store.owns_dump)
     mocker.patch(f"{module}.start_dump", new=store.start_dump)
     mocker.patch(f"{module}.update_dump", new=store.update_dump)
+    mocker.patch(f"{module}.update_take_words", new=store.update_take_words)
     mocker.patch(f"{module}.mark_failed", new=store.mark_failed)
     mocker.patch(f"{module}.claim_transition", new=store.claim_transition)
     mocker.patch(f"{module}.mark_greeting_seen", new=store.mark_greeting_seen)
@@ -1021,6 +1060,29 @@ async def test_intro_card_is_withheld_from_a_user_who_already_has_a_session(
 
 
 @pytest.mark.asyncio
+async def test_the_onboarding_interview_is_not_the_session_that_retires_the_card(
+    dumps: DumpStore, has_session: AsyncMock
+):
+    """The greeting is written from the interview, so only a session of any
+    other kind says the user is past it."""
+    await dumps.start_dump(USER_ID, RECORDING_ID, BrainDumpInputMode.voice)
+    await dumps.update_dump(
+        USER_ID,
+        RECORDING_ID,
+        status=BrainDumpStatus.completed,
+        transcript=TRANSCRIPT,
+        greeting="You mentioned the weekly order emails.",
+    )
+
+    card = await service.get_intro_card(USER_ID)
+
+    has_session.assert_awaited_once_with(
+        USER_ID, exclude_kinds=(ONBOARDING_INTERVIEW_KIND,)
+    )
+    assert card.greeting == "You mentioned the weekly order emails."
+
+
+@pytest.mark.asyncio
 async def test_intro_card_is_withheld_from_a_chatting_user_without_a_dump_row(
     dumps: DumpStore, has_session: AsyncMock
 ):
@@ -1659,8 +1721,8 @@ async def test_a_failed_team_job_still_stores_an_answer(
     """
     templates.side_effect = RuntimeError("database down")
     generate_team.side_effect = (
-        lambda transcript, *, user_role, pain_points, templates: ExpertRecommendations(
-            source="fallback"
+        lambda transcript, *, user_role, pain_points, templates, context: (
+            ExpertRecommendations(source="fallback")
         )
     )
     await start_voice_take(dumps)
@@ -1846,7 +1908,18 @@ async def test_team_uses_signup_snapshot_and_stays_pending_until_its_job_finishe
     templates: AsyncMock,
     generate_team: AsyncMock,
     extraction: dict[str, AsyncMock],
+    mocker: MockerFixture,
 ):
+    # The greeting and provider jobs run beside the team's; stubbed so the
+    # test makes no model calls of its own.
+    mocker.patch(
+        "backend.api.features.onboarding_dump.intro.generate_intro",
+        new=AsyncMock(return_value=("Welcome!", [])),
+    )
+    mocker.patch(
+        "backend.api.features.onboarding_dump.recommend.generate_recommendations",
+        new=AsyncMock(return_value=[]),
+    )
     saved = asyncio.Event()
     release_team = asyncio.Event()
     extraction["get_business_understanding"].return_value = (
@@ -2205,7 +2278,9 @@ async def test_tasks_and_team_stored_while_the_jobs_ran_stand(
     replace_plan = mocker.spy(db, "replace_plan")
     await start_voice_take(dumps)
 
-    async def settle_first(transcript: str) -> tuple[str, list[SuggestedPrompt]]:
+    async def settle_first(
+        transcript: str, **kwargs: Any
+    ) -> tuple[str, list[SuggestedPrompt]]:
         assert dumps.row is not None
         dumps.row.suggestedPrompts = SETTLED_ROWS
         dumps.row.recommendedExperts = SETTLED_TEAM
@@ -2249,3 +2324,396 @@ async def test_a_team_write_that_loses_a_race_is_written_on_the_next_read(
 
     assert len(attempts) == 2
     assert _stored_team(dumps)["source"] == "llm"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "given_up"),
+    [
+        (BrainDumpStatus.recording_uploaded, True),
+        (BrainDumpStatus.transcribed, True),
+        (BrainDumpStatus.extracting, False),
+        (BrainDumpStatus.completed, False),
+        (BrainDumpStatus.failed, False),
+    ],
+)
+async def test_a_take_is_given_up_only_while_no_pipeline_has_run_it(
+    dumps: DumpStore, status: BrainDumpStatus, given_up: bool
+):
+    """A take the pipeline has moved on, finished above all, is never
+    knocked out."""
+    await dumps.start_dump(USER_ID, RECORDING_ID, BrainDumpInputMode.typed)
+    assert dumps.row is not None
+    dumps.row.status = status
+
+    assert (
+        await service.give_up_unrun_take(USER_ID, RECORDING_ID, "superseded")
+        is given_up
+    )
+    assert dumps.row.status == (BrainDumpStatus.failed if given_up else status)
+    if given_up:
+        assert dumps.row.errorCode == "superseded"
+
+
+@pytest.mark.asyncio
+async def test_giving_up_a_take_leaves_another_take_on_the_row_alone(
+    dumps: DumpStore,
+):
+    await dumps.start_dump(USER_ID, "rec-newer", BrainDumpInputMode.typed)
+    assert dumps.row is not None
+    dumps.row.status = BrainDumpStatus.transcribed
+
+    assert not await service.give_up_unrun_take(USER_ID, RECORDING_ID, "superseded")
+    assert (dumps.row.recordingId, dumps.row.status) == (
+        "rec-newer",
+        BrainDumpStatus.transcribed,
+    )
+
+
+INTERVIEW_TAKE = f"{INTERVIEW_RECORDING_PREFIX}session-1"
+
+
+async def _transcribed_take(dumps: DumpStore, recording_id: str) -> None:
+    await dumps.start_dump(USER_ID, recording_id, BrainDumpInputMode.typed)
+    await dumps.update_dump(
+        USER_ID,
+        recording_id,
+        status=BrainDumpStatus.transcribed,
+        transcript=TRANSCRIPT,
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_interview_take_hands_its_words_to_memory_once(
+    dumps: DumpStore, memory: AsyncMock
+):
+    await _transcribed_take(dumps, INTERVIEW_TAKE)
+
+    await service._run_background_jobs(
+        USER_ID, INTERVIEW_TAKE, TRANSCRIPT, BrainDumpInputMode.typed
+    )
+
+    memory.assert_awaited_once_with(USER_ID, INTERVIEW_TAKE, TRANSCRIPT)
+
+
+@pytest.mark.asyncio
+async def test_a_brain_dump_take_writes_nothing_to_memory(
+    dumps: DumpStore, memory: AsyncMock
+):
+    await _transcribed_take(dumps, RECORDING_ID)
+
+    await service._run_background_jobs(
+        USER_ID, RECORDING_ID, TRANSCRIPT, BrainDumpInputMode.typed
+    )
+
+    memory.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_interview_take_that_lost_the_claim_writes_nothing_to_memory(
+    dumps: DumpStore, memory: AsyncMock
+):
+    await _transcribed_take(dumps, INTERVIEW_TAKE)
+    await dumps.update_dump(USER_ID, INTERVIEW_TAKE, status=BrainDumpStatus.extracting)
+
+    await service._run_background_jobs(
+        USER_ID, INTERVIEW_TAKE, TRANSCRIPT, BrainDumpInputMode.typed
+    )
+
+    memory.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_memory_write_does_not_fail_the_take(
+    dumps: DumpStore, memory: AsyncMock, extraction: dict[str, AsyncMock]
+):
+    memory.side_effect = RuntimeError("graph unavailable")
+    await _transcribed_take(dumps, INTERVIEW_TAKE)
+
+    await service._run_background_jobs(
+        USER_ID, INTERVIEW_TAKE, TRANSCRIPT, BrainDumpInputMode.typed
+    )
+
+    memory.assert_awaited_once()
+    extraction["upsert_business_understanding"].assert_awaited_once()
+    assert dumps.row is not None
+    assert BrainDumpStatus.failed not in dumps.statuses
+    assert dumps.row.errorCode is None
+
+
+@pytest.mark.asyncio
+async def test_a_corrected_interview_take_hands_only_the_edits_to_memory(
+    dumps: DumpStore, memory: AsyncMock
+):
+    await _transcribed_take(dumps, INTERVIEW_TAKE)
+    await dumps.update_dump(USER_ID, INTERVIEW_TAKE, status=BrainDumpStatus.completed)
+    background = BackgroundTasks()
+
+    response = await interview.correct_the_take(
+        USER_ID,
+        INTERVIEW_TAKE,
+        TRANSCRIPT,
+        "  Your customers: wholesale cafes  ",
+        background,
+        input_mode=BrainDumpInputMode.typed,
+        mark_corrected=AsyncMock(return_value=True),
+    )
+    await background()
+
+    assert response is not None
+    assert dumps.row is not None
+    assert dumps.row.transcript == f"{TRANSCRIPT}\nYour customers: wholesale cafes"
+    memory.assert_awaited_once_with(
+        USER_ID, INTERVIEW_TAKE, "Your customers: wholesale cafes"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("corrections", "stated"),
+    [
+        (
+            "Not right: Your tools: Slack\nAlso: Your tools: Notion",
+            "Your tools: Notion",
+        ),
+        ("Not right: Your tools: Slack", None),
+    ],
+)
+async def test_a_card_row_the_person_rejected_stays_out_of_memory(
+    dumps: DumpStore, memory: AsyncMock, corrections: str, stated: str | None
+):
+    await _transcribed_take(dumps, INTERVIEW_TAKE)
+    await dumps.update_dump(USER_ID, INTERVIEW_TAKE, status=BrainDumpStatus.completed)
+    background = BackgroundTasks()
+
+    await interview.correct_the_take(
+        USER_ID,
+        INTERVIEW_TAKE,
+        TRANSCRIPT,
+        corrections,
+        background,
+        input_mode=BrainDumpInputMode.typed,
+        mark_corrected=AsyncMock(return_value=True),
+    )
+    await background()
+
+    assert dumps.row is not None
+    assert dumps.row.transcript == f"{TRANSCRIPT}\n{corrections}"
+    if stated is None:
+        memory.assert_not_awaited()
+    else:
+        memory.assert_awaited_once_with(USER_ID, INTERVIEW_TAKE, stated)
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_given_no_edits_writes_nothing_to_memory(
+    dumps: DumpStore, memory: AsyncMock
+):
+    await _transcribed_take(dumps, INTERVIEW_TAKE)
+    await dumps.update_dump(USER_ID, INTERVIEW_TAKE, status=BrainDumpStatus.completed)
+    background = BackgroundTasks()
+
+    await service.rerun_corrected_take(
+        USER_ID,
+        INTERVIEW_TAKE,
+        f"{TRANSCRIPT} More words.",
+        background,
+        input_mode=BrainDumpInputMode.typed,
+        mark_corrected=AsyncMock(return_value=True),
+    )
+    await background()
+
+    memory.assert_not_awaited()
+
+
+# --- The interview the plan's jobs read ----------------------------------
+
+CALL_TAKE = f"{INTERVIEW_RECORDING_PREFIX}{'ab' * 16}"
+WHOLESALE_PROPOSAL = "Shall your team start on the Friday wholesale order email?"
+INTERVIEW_CONTEXT = plan_context.PlanContext(
+    conversation=f"Otto: {WHOLESALE_PROPOSAL}\nPerson: Yes, that sounds right",
+    first_task="Draft the Friday wholesale order email",
+)
+CORRECTION = "Your customers: wholesale cafes"
+
+
+@pytest.fixture
+def plan_jobs(
+    mocker: MockerFixture,
+    templates: AsyncMock,
+    generate_team: AsyncMock,
+    greeting: AsyncMock,
+    extraction: dict[str, AsyncMock],
+) -> dict[str, AsyncMock]:
+    """Every job a take runs, each a stand-in that records what it was given."""
+    mocker.patch.object(interview, "give_up_the_retired_take", new=AsyncMock())
+    return {
+        "greeting": greeting,
+        "team": generate_team,
+        "judge": mocker.patch.object(
+            service.plan_job.plan, "judge_plan", new=AsyncMock(return_value=None)
+        ),
+        "picks": mocker.patch(
+            "backend.api.features.onboarding_dump.recommend.generate_recommendations",
+            new=AsyncMock(return_value=[]),
+        ),
+        "extract": extraction["extract_business_understanding"],
+    }
+
+
+async def _first_typed_hand_off(dumps: DumpStore) -> tuple[str, str]:
+    background = BackgroundTasks()
+    await interview.hand_off_interview_transcript(
+        USER_ID, "session-1", TRANSCRIPT, background
+    )
+    await background()
+    return INTERVIEW_TAKE, TRANSCRIPT
+
+
+async def _owed_typed_hand_off(dumps: DumpStore) -> tuple[str, str]:
+    """As an owed hand-off makes it: later, with the corrections it was
+    owed with, its jobs run inline rather than after a response."""
+    words = interview.with_corrections(TRANSCRIPT, CORRECTION)
+    tasks = BackgroundTasks()
+    await interview.hand_off_interview_transcript(
+        USER_ID, "session-1", words, tasks, memory_words=TRANSCRIPT
+    )
+    await tasks()
+    return INTERVIEW_TAKE, words
+
+
+async def _call_hand_off(dumps: DumpStore) -> tuple[str, str]:
+    background = BackgroundTasks()
+    await service.finalize_typed_take(
+        USER_ID,
+        CALL_TAKE,
+        TRANSCRIPT,
+        background,
+        input_mode=BrainDumpInputMode.voice,
+        call_take=True,
+    )
+    await background()
+    return CALL_TAKE, TRANSCRIPT
+
+
+async def _corrected_rerun(dumps: DumpStore) -> tuple[str, str]:
+    await _transcribed_take(dumps, INTERVIEW_TAKE)
+    await dumps.update_dump(USER_ID, INTERVIEW_TAKE, status=BrainDumpStatus.completed)
+    background = BackgroundTasks()
+    await interview.correct_the_take(
+        USER_ID,
+        INTERVIEW_TAKE,
+        TRANSCRIPT,
+        CORRECTION,
+        background,
+        input_mode=BrainDumpInputMode.typed,
+        mark_corrected=AsyncMock(return_value=True),
+    )
+    await background()
+    return INTERVIEW_TAKE, f"{TRANSCRIPT}\n{CORRECTION}"
+
+
+HAND_OFFS = pytest.mark.parametrize(
+    "hand_off",
+    [_first_typed_hand_off, _owed_typed_hand_off, _call_hand_off, _corrected_rerun],
+    ids=["first hand-off", "owed hand-off", "call hand-off", "corrected re-run"],
+)
+
+
+@pytest.mark.asyncio
+@HAND_OFFS
+async def test_only_the_plan_s_jobs_get_the_interview(
+    dumps: DumpStore,
+    plan_jobs: dict[str, AsyncMock],
+    interview_context: AsyncMock,
+    memory: AsyncMock,
+    quality_gate: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
+    hand_off: Any,
+):
+    interview_context.return_value = INTERVIEW_CONTEXT
+    caplog.set_level("DEBUG")
+
+    take, words = await hand_off(dumps)
+
+    interview_context.assert_awaited_once_with(USER_ID, take)
+    assert plan_jobs["greeting"].await_args.kwargs["context"] == INTERVIEW_CONTEXT
+    assert plan_jobs["team"].await_args.kwargs["context"] == INTERVIEW_CONTEXT
+    assert plan_jobs["judge"].await_args.kwargs["context"] == INTERVIEW_CONTEXT
+    assert plan_jobs["greeting"].await_args.args == (words,)
+    assert plan_jobs["team"].await_args.args == (words,)
+    assert plan_jobs["judge"].await_args.args[0] == words
+    # Nothing else in the pipeline sees a word of Otto's.
+    for job in (plan_jobs["picks"], plan_jobs["extract"], memory, quality_gate):
+        assert WHOLESALE_PROPOSAL not in repr(job.await_args_list)
+        assert "agreed_first_task" not in repr(job.await_args_list)
+    assert WHOLESALE_PROPOSAL not in caplog.text
+    assert INTERVIEW_CONTEXT.first_task not in caplog.text
+    assert dumps.row is not None
+    assert dumps.row.status == BrainDumpStatus.completed
+
+
+@pytest.mark.asyncio
+@HAND_OFFS
+@pytest.mark.parametrize(
+    "context", [None, INTERVIEW_CONTEXT], ids=["no interview read", "interview read"]
+)
+async def test_the_understanding_picks_and_memory_get_the_person_s_words_either_way(
+    dumps: DumpStore,
+    plan_jobs: dict[str, AsyncMock],
+    interview_context: AsyncMock,
+    memory: AsyncMock,
+    hand_off: Any,
+    context: plan_context.PlanContext | None,
+):
+    interview_context.return_value = context
+
+    take, words = await hand_off(dumps)
+
+    plan_jobs["picks"].assert_awaited_once_with(words)
+    extracted = plan_jobs["extract"].await_args.args[0]
+    assert words in extracted
+    assert WHOLESALE_PROPOSAL not in extracted
+    for call in memory.await_args_list:
+        assert WHOLESALE_PROPOSAL not in repr(call)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_interview_plans_from_the_person_s_words_alone(
+    dumps: DumpStore,
+    plan_jobs: dict[str, AsyncMock],
+    interview_context: AsyncMock,
+):
+    interview_context.return_value = None
+
+    await _first_typed_hand_off(dumps)
+
+    assert plan_jobs["greeting"].await_args.kwargs["context"] is None
+    assert plan_jobs["team"].await_args.kwargs["context"] is None
+    assert plan_jobs["judge"].await_args.kwargs["context"] is None
+    assert dumps.row is not None
+    assert dumps.row.status == BrainDumpStatus.completed
+
+
+@pytest.mark.asyncio
+async def test_the_real_read_failing_does_not_fail_the_take(
+    dumps: DumpStore,
+    plan_jobs: dict[str, AsyncMock],
+    interview_context: AsyncMock,
+    mocker: MockerFixture,
+):
+    """The package stubs the read; here the real one runs and its session
+    store raises."""
+    interview_context.side_effect = real_read_plan_context
+    mocker.patch.object(
+        plan_context,
+        "get_chat_session",
+        new=AsyncMock(side_effect=RuntimeError("session store down")),
+    )
+
+    await _first_typed_hand_off(dumps)
+
+    assert plan_jobs["greeting"].await_args.kwargs["context"] is None
+    assert dumps.row is not None
+    assert dumps.row.status == BrainDumpStatus.completed
+    assert dumps.row.errorCode is None

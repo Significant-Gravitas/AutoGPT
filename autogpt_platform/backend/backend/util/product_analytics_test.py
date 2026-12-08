@@ -597,6 +597,18 @@ def test_the_onboarding_role_is_set_on_the_person(
     assert "$set_once" not in properties
 
 
+@pytest.mark.parametrize("step", ["interview", "brain_dump"])
+def test_the_onboarding_reply_step_is_set_on_the_person(
+    capture: Mock, step: str
+) -> None:
+    assert product_analytics.set_onboarding_reply_step(user_id="user-1", step=step)
+
+    event, properties = _only_call(capture)
+    assert capture.call_args.kwargs["distinct_id"] == "user-1"
+    assert event == "$set"
+    assert properties["$set"] == {"onboarding_reply_step": step}
+
+
 def test_the_backfilled_role_never_replaces_one_posthog_holds(capture: Mock) -> None:
     product_analytics.set_onboarding_role(
         user_id="user-1", role=OnboardingRole(choice="Marketing"), keep_existing=True
