@@ -32,12 +32,15 @@ EXPERT_TASKS_ON_ARM = "on"
 class Experiment(str, Enum):
     """Experiments, each a multivariate PostHog flag read by the frontend or backend."""
 
-    SUBSCRIPTION_PRICING = "subscription-pricing-page-initial-state"
     # Backend-decided: the arm sets the trial's Stripe Checkout text.
     TRIAL_CHECKOUT_NO_CHARGE_COPY = "trial-checkout-no-charge-copy"
     # Tasks and the new Home as a test group: the "on" arm turns tasks on for
     # the user as the ``expert-tasks`` flag does (``copilot.tasks.gating``).
     EXPERT_TASKS = "expert-tasks-test"
+    # Read by both: the onboarding interview (arm ``interview``) or the brain
+    # dump (``control``), for people the ``onboarding-interview`` flag lets
+    # have the interview.
+    ONBOARDING_INTERVIEW = "onboarding-interview-experiment"
 
     @classmethod
     def __get_pydantic_json_schema__(

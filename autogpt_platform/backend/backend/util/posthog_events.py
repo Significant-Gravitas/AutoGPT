@@ -78,7 +78,8 @@ class PostHogEvent(StrEnum):
     RENEWAL_FAILED = "renewal_failed"
 
     # Person properties: backend/data/posthog_lifecycle_sync.py,
-    # product_analytics.set_onboarding_role and
+    # product_analytics.set_onboarding_role,
+    # product_analytics.set_onboarding_reply_step and
     # backend/notifications/posthog_audience.py. PostHog's own person-update
     # event, not a user action; keep it out of funnels.
     SET_PERSON_PROPERTIES = "$set"

@@ -316,6 +316,12 @@ from ._test_data import make_session
 #     dev 7ca3671f6a                              77,726 (89 tools)
 #     + #11220's two arguments        +178        77,904 (89 tools)
 #     + headroom                      +300        78,204
+# Raised 78_204 -> 78_693 for end_interview, the onboarding interview's end
+# signal. Every other kind of session hides it (``interview_disabled_tools``),
+# so the wire budget below does not move. Measured on this branch, which is
+# dev a8af1a85568 plus the interview:
+#     merged tree                                 78,393 (90 tools)
+#     + headroom                      +300        78,693
 # render_ui's block schema adds its whole size. Only sessions with
 # copilot-visual-answers on declare it:
 #     dev + render_ui                 +4,402      82,606
@@ -330,20 +336,31 @@ from ._test_data import make_session
 # Measured on PR #16677 merged with latest dev:
 #     merged tree                                 83,410
 #     + headroom                       +300       83,710
+# Re-measured on the onboarding interview merged with dev 93d5ab1abb, which
+# carries every line above: end_interview beside render_ui.
+#     merged tree                                 83,904
+#     + headroom                       +300       84,204
 # Raised for desktop_browser (SECRT-2652): Otto drives the desktop's Chrome
 # through a fixed action set. It must be eager, since the computer note names
 # it next to start_desktop. Measured on this branch, dev 40072102bf plus the tool:
 #     dev 40072102bf                              83,394 (92 tools)
 #     + desktop_browser                +1,653     85,047 (93 tools)
 #     + headroom                         +300     85,347
+# Re-measured with both on one tree: end_interview beside desktop_browser.
+#     merged tree                                 85,774
+#     + headroom                       +300       86,074
 # Raised for the task tools (SECRT-3912), offer_next_step and list_team_tasks.
 # Both are declared only while tasks are on, so no session's wire budget moves
 # while they are off. Measured on this branch:
 #     branch before the tools                     85,307
 #     + offer_next_step, list_team_tasks +1,263   86,570
 #     + headroom                         +300     86,870
+# Re-measured on the task tools merged with dev 645d0d9e6b, where they meet
+# end_interview:
+#     merged tree                                 87,037
+#     + headroom                         +300     87,337
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 86_870
+_CHAR_BUDGET = 87_337
 
 
 @pytest.fixture(scope="module")
@@ -627,6 +644,7 @@ def _largest_session_wire_chars() -> int:
     )
     from backend.copilot.tools import (
         expert_tool_disabled_groups,
+        interview_disabled_tools,
         origin_disabled_tools,
         tool_names_in_groups,
     )
@@ -646,6 +664,7 @@ def _largest_session_wire_chars() -> int:
     )
     hidden |= set(BASELINE_ONLY_MCP_TOOLS) | {"get_agent_building_guide"}
     hidden |= origin_disabled_tools("interactive")
+    hidden |= interview_disabled_tools("normal")
 
     total = sum(
         wire(name, tool.description, _build_input_schema(tool))

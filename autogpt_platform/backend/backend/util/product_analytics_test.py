@@ -383,7 +383,7 @@ async def test_checkout_started_carries_plan_surface_and_experiment_arms(
 ) -> None:
     async def arms(user_id: str) -> dict[str, str]:
         assert user_id == "user-1"
-        return {"$feature/subscription-pricing-page-initial-state": "yearly-pro"}
+        return {"$feature/trial-checkout-no-charge-copy": "no-charge-copy"}
 
     monkeypatch.setattr(product_analytics, "_experiment_arm_properties", arms)
 
@@ -401,9 +401,7 @@ async def test_checkout_started_carries_plan_surface_and_experiment_arms(
     assert properties["surface"] == "onboarding"
     assert properties["subscription_tier"] == "PRO"
     assert properties["billing_cycle"] == "yearly"
-    assert (
-        properties["$feature/subscription-pricing-page-initial-state"] == "yearly-pro"
-    )
+    assert properties["$feature/trial-checkout-no-charge-copy"] == "no-charge-copy"
 
 
 @pytest.mark.asyncio
@@ -433,8 +431,8 @@ async def test_experiment_arms_become_feature_properties(
     async def list_assignments(user_id: str) -> list[ExperimentAssignment]:
         return [
             ExperimentAssignment(
-                experiment_key="subscription-pricing-page-initial-state",
-                variant="monthly-max",
+                experiment_key="trial-checkout-no-charge-copy",
+                variant="no-charge-copy",
                 source="posthog",
                 assigned_at=datetime.now(timezone.utc),
             )
@@ -443,7 +441,7 @@ async def test_experiment_arms_become_feature_properties(
     monkeypatch.setattr(product_analytics, "list_assignments", list_assignments)
 
     assert await product_analytics._experiment_arm_properties("user-1") == {
-        "$feature/subscription-pricing-page-initial-state": "monthly-max"
+        "$feature/trial-checkout-no-charge-copy": "no-charge-copy"
     }
 
 
@@ -597,6 +595,18 @@ def test_the_onboarding_role_is_set_on_the_person(
     assert event == "$set"
     assert properties["$set"] == person
     assert "$set_once" not in properties
+
+
+@pytest.mark.parametrize("step", ["interview", "brain_dump"])
+def test_the_onboarding_reply_step_is_set_on_the_person(
+    capture: Mock, step: str
+) -> None:
+    assert product_analytics.set_onboarding_reply_step(user_id="user-1", step=step)
+
+    event, properties = _only_call(capture)
+    assert capture.call_args.kwargs["distinct_id"] == "user-1"
+    assert event == "$set"
+    assert properties["$set"] == {"onboarding_reply_step": step}
 
 
 def test_the_backfilled_role_never_replaces_one_posthog_holds(capture: Mock) -> None:
