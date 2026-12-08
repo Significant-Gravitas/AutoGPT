@@ -177,16 +177,13 @@ def _port_nobody_listens_on() -> int:
         return sock.getsockname()[1]
 
 
-NOWHERE_PORT = _port_nobody_listens_on()
-
-
 class _ServiceTestNowhere(ServiceTest):
     """The test service's type at a port nobody listens on, so only a call
     routed elsewhere is answered."""
 
     @classmethod
     def get_port(cls) -> int:
-        return NOWHERE_PORT
+        return _port_nobody_listens_on()
 
 
 class _RoutedServiceTestClient(ServiceTestClient):
@@ -585,7 +582,10 @@ def test_a_routed_call_goes_to_the_replica_it_names(running_service_test):
     address rather than the service's, where nobody listens here."""
     client = get_service_client(_RoutedServiceTestClient, request_retry=False)
 
-    assert client.add(5, 3) == 8
+    try:
+        assert client.add(5, 3) == 8
+    finally:
+        client.close()
 
 
 @pytest.mark.asyncio
@@ -594,7 +594,10 @@ async def test_an_async_routed_call_goes_to_the_replica_it_names(
 ):
     client = get_service_client(_RoutedServiceTestClient, request_retry=False)
 
-    assert await client.add_async(5, 3) == 8
+    try:
+        assert await client.add_async(5, 3) == 8
+    finally:
+        await client.aclose()
 
 
 def test_a_routed_call_to_a_replica_that_is_gone_fails_in_a_few_tries(monkeypatch):
@@ -603,15 +606,75 @@ def test_a_routed_call_to_a_replica_that_is_gone_fails_in_a_few_tries(monkeypatc
     replica could answer gets, so its caller learns in seconds and goes
     elsewhere."""
     monkeypatch.setattr(
-        _RoutedServiceTestClient, "routed_to", f"localhost:{NOWHERE_PORT}"
+        _RoutedServiceTestClient,
+        "routed_to",
+        f"localhost:{_port_nobody_listens_on()}",
     )
     client = get_service_client(_RoutedServiceTestClient, request_retry=True)
     started = time.monotonic()
 
-    with pytest.raises(httpx.ConnectError):
-        client.add(5, 3)
+    try:
+        with pytest.raises(httpx.ConnectError):
+            client.add(5, 3)
+    finally:
+        client.close()
 
     assert time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize(
+    "hangs_up, raised",
+    [(True, httpx.RemoteProtocolError), (False, httpx.ReadTimeout)],
+)
+def test_a_routed_call_that_may_have_reached_its_replica_is_not_sent_again(
+    monkeypatch, hangs_up, raised
+):
+    """A lease call isn't always safe to repeat, so a routed call whose request
+    went out is never sent again, whether the replica reads it and hangs up or
+    never answers. One that never answers fails at the routed call's own read
+    timeout (shortened here), not the usual call timeout."""
+    monkeypatch.setattr(service_module, "ROUTED_CALL_READ_TIMEOUT_SECONDS", 1.0)
+    accepted: list[socket.socket] = []
+    done = threading.Event()
+    with socket.socket() as listener:
+        listener.bind(("localhost", 0))
+        listener.listen()
+        # A blocked accept() doesn't wake when the socket closes, so it polls.
+        listener.settimeout(0.1)
+
+        def answer_nothing() -> None:
+            while not done.is_set():
+                try:
+                    connection, _ = listener.accept()
+                except TimeoutError:
+                    continue
+                accepted.append(connection)
+                connection.recv(65536)
+                if hangs_up:
+                    connection.close()
+
+        replica = threading.Thread(target=answer_nothing, daemon=True)
+        replica.start()
+        monkeypatch.setattr(
+            _RoutedServiceTestClient,
+            "routed_to",
+            f"localhost:{listener.getsockname()[1]}",
+        )
+        client = get_service_client(_RoutedServiceTestClient, request_retry=True)
+        started = time.monotonic()
+        try:
+            with pytest.raises(raised):
+                client.add(5, 3)
+            elapsed = time.monotonic() - started
+        finally:
+            client.close()
+            done.set()
+            replica.join(10)
+            for connection in accepted:
+                connection.close()
+
+    assert len(accepted) == 1
+    assert elapsed < 10
 
 
 def test_service_with_runtime_error_retries(running_service_test):

@@ -31,6 +31,7 @@ from backend.util.json import to_dict
 from backend.util.service import EXPOSED_FLAG
 
 from .db_manager import (
+    LEASE_HOLDER_CALLS,
     DatabaseManager,
     DatabaseManagerAsyncClient,
     DatabaseManagerClient,
@@ -391,18 +392,7 @@ def test_an_older_database_manager_reads_an_executors_sub_graph_check() -> None:
     }
 
 
-LEASE_CALLS = [
-    "acquire_live_resource_lease",
-    "acquire_live_resource_scopes_lease",
-    "is_live_resource_lease_active",
-    "release_live_resource_lease",
-    "acquire_agent_graph_attachment_lease",
-    "release_agent_graph_attachment_lease",
-    "is_agent_graph_attachment_lease_active",
-    "acquire_platform_link_lease",
-    "release_platform_link_lease",
-    "is_platform_link_lease_active",
-]
+LEASE_CALLS = sorted(LEASE_HOLDER_CALLS)
 
 
 @pytest.mark.parametrize("client", [DatabaseManagerClient, DatabaseManagerAsyncClient])
@@ -420,3 +410,22 @@ def test_every_call_about_a_lease_goes_to_the_replica_holding_it(
     )
     assert client.route(method_name, {"lease_id": named_lease(None)}) is None
     assert client.route(method_name, {}) is None
+
+
+@pytest.mark.parametrize("client", [DatabaseManagerClient, DatabaseManagerAsyncClient])
+def test_only_the_calls_about_a_lease_are_routed(client) -> None:
+    """The routed calls are exactly the client's lease calls, and each names
+    its lease in a ``lease_id`` parameter, so a new lease call, or one whose
+    parameter is renamed, can't quietly go to any replica; no other call
+    routes, whatever it is passed."""
+    lease_calls = {
+        name
+        for name in dir(client)
+        if name.endswith(("_lease", "_lease_active")) and not name.startswith("_")
+    }
+
+    assert lease_calls == LEASE_HOLDER_CALLS
+    for name in lease_calls:
+        assert "lease_id" in inspect.signature(getattr(client, name)).parameters, name
+    held = named_lease(LeaseHolder(instance="replica-1", address="10.0.0.5:8005"))
+    assert client.route("get_graph", {"lease_id": held}) is None

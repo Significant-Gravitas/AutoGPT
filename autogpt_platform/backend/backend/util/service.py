@@ -70,7 +70,11 @@ ROUTED_CALL_CONNECT_TIMEOUT_SECONDS = 2.0
 """A call routed to one replica (`AppServiceClient.route`) waits this long to
 connect and is tried this many times: a replica that can't be reached is
 gone, so the caller learns that in seconds and goes elsewhere, rather than
-retrying it the way a call any replica can answer is."""
+retrying it the way a call any replica can answer is. Only a connection that
+never opened is tried again: a lease call isn't always safe to repeat."""
+ROUTED_CALL_READ_TIMEOUT_SECONDS = 30.0
+"""How long a routed call waits for its answer. Lease calls answer within
+seconds; a replica gone silent fails here rather than at the usual timeout."""
 # How long a call waits, from its first missing-route answer, for a server on the
 # previous release to be replaced mid-rollout; past that the method is likelier misnamed.
 rpc_client_missing_route_wait_seconds = 300
@@ -736,12 +740,18 @@ def _usable_adapter(annotation: Any) -> TypeAdapter | None:
         return None
 
 
-def _client_timeout(call_timeout: int | None, address: str | None) -> httpx.Timeout:
-    """The call's timeout; a client routed to one replica connects within
-    `ROUTED_CALL_CONNECT_TIMEOUT_SECONDS`, so a replica that's gone fails fast."""
-    if address is None:
+def _client_timeout(call_timeout: int | None, routed: bool) -> httpx.Timeout:
+    """The call's timeout; a routed call has short ones of its own, so a
+    replica that's gone or gone silent fails fast."""
+    if not routed:
         return httpx.Timeout(call_timeout)
-    return httpx.Timeout(call_timeout, connect=ROUTED_CALL_CONNECT_TIMEOUT_SECONDS)
+    return httpx.Timeout(
+        ROUTED_CALL_READ_TIMEOUT_SECONDS, connect=ROUTED_CALL_CONNECT_TIMEOUT_SECONDS
+    )
+
+
+_ROUTED = "routed"
+"""The client cache's key for the client that sends routed calls."""
 
 
 def _send_trace_headers(request: httpx.Request) -> None:
@@ -762,14 +772,17 @@ def get_service_client(
 ) -> ASC:
 
     def _routed_retry(fn: Callable[..., R]) -> Callable[..., R]:
-        """A routed call's few quick attempts, for a replica that can't be
-        reached; an answer from it, an error included, is never retried."""
+        """A routed call's few quick attempts, for a replica it couldn't
+        connect to. A call that may have reached the replica is never sent
+        again, since a lease call isn't always safe to repeat."""
         return cast(
             Callable[..., R],
             create_retry_decorator(
                 max_attempts=ROUTED_CALL_ATTEMPTS,
                 context="Routed service call",
-                retry_if=lambda error: isinstance(error, httpx.TransportError),
+                retry_if=lambda error: isinstance(
+                    error, (httpx.ConnectError, httpx.ConnectTimeout)
+                ),
                 wait=lambda _state: ROUTED_CALL_RETRY_WAIT_SECONDS,
             )(fn),
         )
@@ -815,12 +828,14 @@ def get_service_client(
 
         # trust_env=False: an HTTP_PROXY meant for outbound traffic must never
         # carry these plain-HTTP calls, nor the internal key they hold.
-        def _create_sync_client(self, address: str | None = None) -> httpx.Client:
+        # A routed client has no base URL: its calls name their replica's,
+        # and its pool keeps connections per replica, retiring idle ones.
+        def _create_sync_client(self, routed: bool = False) -> httpx.Client:
             return httpx.Client(
-                base_url=f"http://{address}" if address else self.base_url,
+                base_url="" if routed else self.base_url,
                 headers=self._headers,
                 trust_env=False,
-                timeout=_client_timeout(call_timeout, address),
+                timeout=_client_timeout(call_timeout, routed),
                 limits=httpx.Limits(
                     max_keepalive_connections=200,  # 10x default for async concurrent calls
                     max_connections=500,  # High limit for burst handling
@@ -829,12 +844,12 @@ def get_service_client(
                 event_hooks={"request": [_send_trace_headers]},
             )
 
-        def _create_async_client(self, address: str | None = None) -> httpx.AsyncClient:
+        def _create_async_client(self, routed: bool = False) -> httpx.AsyncClient:
             return httpx.AsyncClient(
-                base_url=f"http://{address}" if address else self.base_url,
+                base_url="" if routed else self.base_url,
                 headers=self._headers,
                 trust_env=False,
-                timeout=_client_timeout(call_timeout, address),
+                timeout=_client_timeout(call_timeout, routed),
                 limits=httpx.Limits(
                     max_keepalive_connections=200,  # 10x default for async concurrent calls
                     max_connections=500,  # High limit for burst handling
@@ -871,22 +886,22 @@ def get_service_client(
                 return client
             return self._async_clients.setdefault(loop, self._create_async_client())
 
-        def _routed_sync_client(self, address: str) -> httpx.Client:
-            if client := self._sync_clients.get(address):
+        def _routed_sync_client(self) -> httpx.Client:
+            if client := self._sync_clients.get(_ROUTED):
                 return client
             return self._sync_clients.setdefault(
-                address, self._create_sync_client(address)
+                _ROUTED, self._create_sync_client(routed=True)
             )
 
-        def _routed_async_client(self, address: str) -> httpx.AsyncClient:
+        def _routed_async_client(self) -> httpx.AsyncClient:
             try:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
                 loop = None
-            if client := self._async_clients.get((loop, address)):
+            if client := self._async_clients.get((loop, _ROUTED)):
                 return client
             return self._async_clients.setdefault(
-                (loop, address), self._create_async_client(address)
+                (loop, _ROUTED), self._create_async_client(routed=True)
             )
 
         def _handle_connection_error(self, error: Exception) -> None:
@@ -1010,8 +1025,8 @@ def get_service_client(
         ) -> Any:
             return self._handle_call_method_response(
                 method_name=method_name,
-                response=self._routed_sync_client(address).post(
-                    method_name, json=to_dict(kwargs)
+                response=self._routed_sync_client().post(
+                    f"http://{address}/{method_name}", json=to_dict(kwargs)
                 ),
             )
 
@@ -1021,8 +1036,8 @@ def get_service_client(
         ) -> Any:
             return self._handle_call_method_response(
                 method_name=method_name,
-                response=await self._routed_async_client(address).post(
-                    method_name, json=to_dict(kwargs)
+                response=await self._routed_async_client().post(
+                    f"http://{address}/{method_name}", json=to_dict(kwargs)
                 ),
             )
 

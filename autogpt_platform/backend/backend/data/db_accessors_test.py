@@ -572,11 +572,11 @@ async def test_a_lease_is_named_after_the_database_manager_that_will_hold_it(
 ) -> None:
     """The lease's id names the replica holding it, so every later call about
     it (renewals, the release) is sent there."""
-    monkeypatch.setattr(lease_holder, "_pinned", (GONE, math.inf))
     client = MagicMock()
     client.acquire_live_resource_lease = AsyncMock(
         side_effect=lambda *_args, lease_id, **_kwargs: lease_id
     )
+    _pin(monkeypatch, client, GONE)
 
     lease_id = await db_accessors.acquire_named_live_resource_lease(
         client, "user-1", "org-1", "team-1", "execute"
@@ -597,7 +597,6 @@ async def test_a_holder_that_fails_is_dropped_and_the_acquire_tried_again(
     """A replica that can't be reached, or turns out to be another, gets no
     more leases: the acquire asks which replica to use again and tries once
     more under a new name, and the first name is released."""
-    monkeypatch.setattr(lease_holder, "_pinned", (GONE, math.inf))
     names: list[str] = []
 
     async def acquire(*_args, lease_id: str, **_kwargs) -> str:
@@ -610,6 +609,7 @@ async def test_a_holder_that_fails_is_dropped_and_the_acquire_tried_again(
     client.acquire_live_resource_lease = AsyncMock(side_effect=acquire)
     client.release_live_resource_lease = AsyncMock(return_value=False)
     client.live_lease_holder = AsyncMock(return_value=FRESH)
+    _pin(monkeypatch, client, GONE)
 
     lease_id = await db_accessors.acquire_named_live_resource_lease(
         client, "user-1", "org-1", "team-1", "execute"
@@ -624,13 +624,13 @@ async def test_a_holder_that_fails_is_dropped_and_the_acquire_tried_again(
 @pytest.mark.asyncio
 async def test_an_acquire_refused_by_two_holders_fails(monkeypatch) -> None:
     """Only one more try: a second holder that fails too fails the acquire."""
-    monkeypatch.setattr(lease_holder, "_pinned", (GONE, math.inf))
     client = MagicMock()
     client.acquire_live_resource_lease = AsyncMock(
         side_effect=WrongLeaseHolder("replica")
     )
     client.release_live_resource_lease = AsyncMock(return_value=False)
     client.live_lease_holder = AsyncMock(return_value=FRESH)
+    _pin(monkeypatch, client, GONE)
 
     with pytest.raises(WrongLeaseHolder):
         await db_accessors.acquire_named_live_resource_lease(
@@ -642,7 +642,6 @@ async def test_an_acquire_refused_by_two_holders_fails(monkeypatch) -> None:
 
 
 def test_a_synchronous_acquire_tries_a_fresh_holder_once(monkeypatch) -> None:
-    monkeypatch.setattr(lease_holder, "_pinned", (GONE, math.inf))
     names: list[str] = []
 
     def acquire(*_args, lease_id: str, **_kwargs) -> str:
@@ -655,6 +654,7 @@ def test_a_synchronous_acquire_tries_a_fresh_holder_once(monkeypatch) -> None:
     client.acquire_live_resource_lease = MagicMock(side_effect=acquire)
     client.release_live_resource_lease = MagicMock(return_value=False)
     client.live_lease_holder = MagicMock(return_value=FRESH)
+    _pin(monkeypatch, client, GONE)
 
     lease_id = db_accessors.acquire_named_live_resource_lease_sync(
         client, "user-1", "org-1", "team-1", "execute"
@@ -712,3 +712,31 @@ async def test_a_chat_guard_checks_the_workspace_then_the_chat(
         )
     else:
         scope_check.assert_not_awaited()
+
+
+def _pin(monkeypatch, client, holder) -> None:
+    """*client*'s leases named after *holder* until a call to it fails."""
+    monkeypatch.setattr(lease_holder, "_pins", {id(client): (holder, math.inf)})
+
+
+@pytest.mark.asyncio
+async def test_a_process_holding_leases_itself_keeps_its_pin_apart(
+    monkeypatch,
+) -> None:
+    """A process can hold some leases itself and take others from the
+    database manager, from threads without a connection: each lease client
+    has its own pin, so neither names its leases after the other's holder."""
+    monkeypatch.setattr(lease_holder, "_pins", {})
+    here = MagicMock(live_lease_holder=AsyncMock(return_value=None))
+    there = MagicMock(live_lease_holder=AsyncMock(return_value=FRESH))
+
+    async def acquire(lease_id: str) -> str:
+        return lease_id
+
+    held_here = await db_accessors.acquire_named_lease(here, acquire, AsyncMock())
+    held_there = await db_accessors.acquire_named_lease(there, acquire, AsyncMock())
+    held_here_again = await db_accessors.acquire_named_lease(here, acquire, AsyncMock())
+
+    assert lease_holder.holder_of(held_here) is None
+    assert lease_holder.holder_of(held_there) == FRESH
+    assert lease_holder.holder_of(held_here_again) is None

@@ -103,7 +103,7 @@ async def test_a_client_keeps_its_holder_until_it_expires_or_is_dropped(
     next, so they spread across replicas; one that fails is dropped at once."""
     clock = [100.0]
     monkeypatch.setattr(lease_holder, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(lease_holder, "_pinned", None)
+    monkeypatch.setattr(lease_holder, "_pins", {})
     lease_db = MagicMock(
         live_lease_holder=AsyncMock(side_effect=[HERE, ELSEWHERE, HERE])
     )
@@ -126,9 +126,33 @@ def test_a_synchronous_client_asks_again_once_its_holder_expires(
 ) -> None:
     clock = [100.0]
     monkeypatch.setattr(lease_holder, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(lease_holder, "_pinned", None)
+    monkeypatch.setattr(lease_holder, "_pins", {})
     lease_db = MagicMock(live_lease_holder=MagicMock(side_effect=[HERE, ELSEWHERE]))
 
     assert pinned_holder_sync(lease_db) == HERE
     clock[0] += lease_holder.PIN_SECONDS
     assert pinned_holder_sync(lease_db) == ELSEWHERE
+
+
+@pytest.mark.parametrize(
+    "address, routed",
+    [
+        ("10.0.0.5:8005", True),
+        ("[fd00::5]:8005", True),
+        ("database-manager.dev.svc:8005", True),
+        ("10.0.0.5", False),
+        ("10.0.0.5:8005/admin", False),
+        ("evil.example/path:80", False),
+        ("10.0.0.5:8005?next=1", False),
+        ("user@10.0.0.5:8005", False),
+    ],
+)
+def test_a_lease_routes_only_to_a_plain_host_and_port(address, routed) -> None:
+    """Only this code names leases, but a lease's address goes into a URL
+    that carries the internal key, so anything but a host and port routes
+    nowhere, and the replica that gets the call refuses it."""
+    lease_id = f"lease-1@replica-1@{address}"
+
+    assert lease_holder.lease_holder_address({"lease_id": lease_id}) == (
+        address if routed else None
+    )
