@@ -22,10 +22,10 @@ import re
 import time
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
 from urllib.parse import urlencode
 
 import httpx
+from pydantic.dataclasses import dataclass
 
 from backend.integrations.inbox_discovery.catalog import SUPPORTED_TOOL_CATALOG
 from backend.integrations.inbox_discovery.models import (

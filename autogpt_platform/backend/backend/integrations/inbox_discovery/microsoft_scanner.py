@@ -17,11 +17,11 @@ accounts granted ``Mail.Read`` or ``Mail.ReadWrite``.
 import logging
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 import httpx
+from pydantic.dataclasses import dataclass
 
 from backend.integrations.inbox_discovery.catalog import SUPPORTED_TOOL_CATALOG
 from backend.integrations.inbox_discovery.models import (

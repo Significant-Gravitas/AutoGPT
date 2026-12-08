@@ -10,8 +10,9 @@ Two strictly disjoint static catalogs:
    or company domains are discarded without logging.
 """
 
-from dataclasses import dataclass
 from typing import TypeVar
+
+from pydantic.dataclasses import dataclass
 
 _EntryT = TypeVar("_EntryT", "SupportedToolEntry", "UnsupportedToolEntry")
 
