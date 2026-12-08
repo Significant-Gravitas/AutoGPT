@@ -30,7 +30,6 @@ from contextlib import asynccontextmanager
 from contextvars import Context, ContextVar, copy_context
 from datetime import timedelta
 from typing import AsyncIterator, Literal
-from uuid import uuid4
 
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import (
@@ -42,7 +41,9 @@ from autogpt_libs.auth.permissions import (
 from prisma import Prisma
 from prisma.models import OrgMember, TeamMember
 
+from backend.data import live_leases
 from backend.data.db import DATABASE_URL, HTTP_TIMEOUT, add_param, prisma
+from backend.data.live_leases import LiveLeases
 from backend.util.exceptions import NotAuthorizedError
 from backend.util.retry import conn_retry
 
@@ -239,48 +240,18 @@ _active_actor_scopes: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
 _active_graph_scopes: ContextVar[frozenset[str]] = ContextVar(
     "active_graph_scopes", default=frozenset()
 )
-_live_resource_leases: dict[str, tuple[asyncio.Event, asyncio.Task[None]]] = {}
-_graph_attachment_leases: dict[str, tuple[asyncio.Event, asyncio.Task[None]]] = {}
-_alert_condition_leases: dict[str, tuple[asyncio.Event, asyncio.Task[None]]] = {}
-_store_listing_version_leases: dict[str, tuple[asyncio.Event, asyncio.Task[None]]] = {}
-_live_transaction_lease_holders: dict[asyncio.Task[None], asyncio.Event] = {}
-
-
-def _track_live_transaction_lease_task(
-    task: asyncio.Task[None], release: asyncio.Event, ready: asyncio.Future[object]
-) -> asyncio.Task[None]:
-    _live_transaction_lease_holders[task] = release
-
-    def finish(completed: asyncio.Task[None]) -> None:
-        if completed.cancelled() and not ready.done():
-            ready.cancel()
-        _live_transaction_lease_holders.pop(completed, None)
-
-    task.add_done_callback(finish)
-    return task
-
-
-async def _cancel_live_transaction_lease_acquisition(
-    task: asyncio.Task[None], release: asyncio.Event, ready: asyncio.Future[object]
-) -> None:
-    release.set()
-    if not ready.done():
-        ready.cancel()
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
+_LIVE_RESOURCE_LEASES = LiveLeases()
+_GRAPH_ATTACHMENT_LEASES = LiveLeases()
+_ALERT_CONDITION_LEASES = LiveLeases()
+_STORE_LISTING_VERSION_LEASES = LiveLeases()
+# The granted resource leases and every lease's holder, by the names the
+# lease tests read.
+_live_resource_leases = _LIVE_RESOURCE_LEASES.held
+_live_transaction_lease_holders = live_leases.holders
 
 
 async def release_all_live_transaction_leases() -> None:
-    while _live_transaction_lease_holders:
-        holders = list(_live_transaction_lease_holders.items())
-        for task, release in holders:
-            release.set()
-            task.cancel()
-        await asyncio.gather(
-            *(task for task, _ in holders),
-            return_exceptions=True,
-        )
-        await asyncio.sleep(0)
+    await live_leases.release_all_holders()
 
 
 def context_without_live_tenancy_scopes() -> Context:
@@ -630,48 +601,16 @@ async def acquire_live_resource_lease(
     team_id: str | None,
     access: ResourceAccess,
 ) -> str | None:
-    release = asyncio.Event()
-    ready = asyncio.get_running_loop().create_future()
-    lease_id = str(uuid4())
-
-    async def hold() -> None:
-        try:
-            async with _live_resource_lease_barrier(
-                user_id, organization_id, team_id, access
-            ) as allowed:
-                if not ready.done():
-                    ready.set_result(allowed)
-                if allowed:
-                    await release.wait()
-        except asyncio.CancelledError:
-            if not ready.done():
-                ready.cancel()
-            raise
-        except BaseException as error:
-            if not ready.done():
-                ready.set_exception(error)
-            else:
-                logger.exception("Live resource lease %s failed", lease_id)
-        finally:
-            _live_resource_leases.pop(lease_id, None)
-
-    task = _track_live_transaction_lease_task(
-        asyncio.create_task(hold(), name=f"live-resource-lease:{lease_id}"),
-        release,
-        ready,
+    lease_id, allowed = await _LIVE_RESOURCE_LEASES.acquire(
+        lambda: _live_resource_lease_barrier(user_id, organization_id, team_id, access),
+        timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
+        task_name="live-resource-lease",
+        log_name="Live resource lease",
     )
-    try:
-        allowed = await asyncio.wait_for(
-            asyncio.shield(ready), timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS
-        )
-    except BaseException:
-        await _cancel_live_transaction_lease_acquisition(task, release, ready)
-        raise
-    if not allowed:
-        await task
-        return None
-    _live_resource_leases[lease_id] = (release, task)
-    return lease_id
+    if allowed:
+        return lease_id
+    await _LIVE_RESOURCE_LEASES.release(lease_id)
+    return None
 
 
 async def acquire_live_resource_scopes_lease(
@@ -680,281 +619,150 @@ async def acquire_live_resource_scopes_lease(
     access: ResourceAccess,
 ) -> tuple[str, list[tuple[str, str | None]]]:
     normalized = sorted(set(scopes), key=lambda scope: (scope[0], scope[1] or ""))
-    release = asyncio.Event()
-    ready = asyncio.get_running_loop().create_future()
-    lease_id = str(uuid4())
-
-    async def hold() -> None:
-        try:
-            async with _live_transaction_lease_slot("resource") as client:
-                async with client.tx(timeout=LIVE_ACTION_TRANSACTION_TIMEOUT) as tx:
-                    locked_actors: set[tuple[str, str]] = set()
-                    for organization_id, team_id in normalized:
-                        actor_scope = (user_id, organization_id)
-                        await _lock_live_scope(
-                            tx,
-                            user_id,
-                            organization_id,
-                            team_id,
-                            actor_scope_locked=actor_scope in locked_actors,
-                        )
-                        locked_actors.add(actor_scope)
-
-                    authorized: list[tuple[str, str | None]] = []
-                    for organization_id, team_id in normalized:
-                        ctx = await _get_live_context(
-                            user_id, organization_id, team_id, tx
-                        )
-                        if _allows_resource_access(ctx, team_id, access):
-                            authorized.append((organization_id, team_id))
-
-                    if not ready.done():
-                        ready.set_result(authorized)
-                    await release.wait()
-        except asyncio.CancelledError:
-            if not ready.done():
-                ready.cancel()
-            raise
-        except BaseException as error:
-            if not ready.done():
-                ready.set_exception(error)
-            else:
-                logger.exception("Multi-scope live resource lease %s failed", lease_id)
-        finally:
-            _live_resource_leases.pop(lease_id, None)
-
-    task = _track_live_transaction_lease_task(
-        asyncio.create_task(hold(), name=f"live-resource-scopes-lease:{lease_id}"),
-        release,
-        ready,
+    return await _LIVE_RESOURCE_LEASES.acquire(
+        lambda: _live_resource_scopes_lease_barrier(user_id, normalized, access),
+        timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
+        task_name="live-resource-scopes-lease",
+        log_name="Multi-scope live resource lease",
     )
-    try:
-        authorized = await asyncio.wait_for(
-            asyncio.shield(ready), timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS
-        )
-    except BaseException:
-        await _cancel_live_transaction_lease_acquisition(task, release, ready)
-        raise
-    _live_resource_leases[lease_id] = (release, task)
-    return lease_id, authorized
+
+
+@asynccontextmanager
+async def _live_resource_scopes_lease_barrier(
+    user_id: str,
+    normalized: list[tuple[str, str | None]],
+    access: ResourceAccess,
+) -> AsyncIterator[list[tuple[str, str | None]]]:
+    """The scopes of *normalized* that *user_id* may *access*, every one's
+    live-tenancy locks held in one transaction while this is open."""
+    async with _live_transaction_lease_slot("resource") as client:
+        async with client.tx(timeout=LIVE_ACTION_TRANSACTION_TIMEOUT) as tx:
+            locked_actors: set[tuple[str, str]] = set()
+            for organization_id, team_id in normalized:
+                actor_scope = (user_id, organization_id)
+                await _lock_live_scope(
+                    tx,
+                    user_id,
+                    organization_id,
+                    team_id,
+                    actor_scope_locked=actor_scope in locked_actors,
+                )
+                locked_actors.add(actor_scope)
+
+            authorized: list[tuple[str, str | None]] = []
+            for organization_id, team_id in normalized:
+                ctx = await _get_live_context(user_id, organization_id, team_id, tx)
+                if _allows_resource_access(ctx, team_id, access):
+                    authorized.append((organization_id, team_id))
+            yield authorized
 
 
 async def release_live_resource_lease(lease_id: str) -> bool:
-    lease = _live_resource_leases.get(lease_id)
-    if lease is None:
-        return False
-    release, task = lease
-    release.set()
-    await task
-    return True
+    return await _LIVE_RESOURCE_LEASES.release(lease_id)
 
 
 async def is_live_resource_lease_active(lease_id: str) -> bool:
-    lease = _live_resource_leases.get(lease_id)
-    return lease is not None and not lease[1].done()
+    return _LIVE_RESOURCE_LEASES.is_active(lease_id)
 
 
 async def release_all_live_resource_leases() -> None:
-    leases = list(_live_resource_leases.values())
-    for release, _ in leases:
-        release.set()
-    if leases:
-        await asyncio.gather(*(task for _, task in leases), return_exceptions=True)
+    await _LIVE_RESOURCE_LEASES.release_all()
 
 
 async def acquire_agent_graph_attachment_lease(graph_ids: list[str]) -> str:
-    release = asyncio.Event()
-    ready = asyncio.get_running_loop().create_future()
-    lease_id = str(uuid4())
-
-    async def hold() -> None:
-        try:
-            async with _live_transaction_lease_slot("attachment") as client:
-                async with agent_graph_attachment_barriers(
-                    sorted(set(graph_ids)), client=client
-                ):
-                    if not ready.done():
-                        ready.set_result(None)
-                    await release.wait()
-        except asyncio.CancelledError:
-            if not ready.done():
-                ready.cancel()
-            raise
-        except BaseException as error:
-            if not ready.done():
-                ready.set_exception(error)
-            else:
-                logger.exception("Graph attachment lease %s failed", lease_id)
-        finally:
-            _graph_attachment_leases.pop(lease_id, None)
-
-    task = _track_live_transaction_lease_task(
-        asyncio.create_task(hold(), name=f"graph-attachment-lease:{lease_id}"),
-        release,
-        ready,
+    lease_id, _ = await _GRAPH_ATTACHMENT_LEASES.acquire(
+        lambda: _graph_attachment_lease_barrier(graph_ids),
+        timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
+        task_name="graph-attachment-lease",
+        log_name="Graph attachment lease",
     )
-    try:
-        await asyncio.wait_for(
-            asyncio.shield(ready), timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS
-        )
-    except BaseException:
-        await _cancel_live_transaction_lease_acquisition(task, release, ready)
-        raise
-    _graph_attachment_leases[lease_id] = (release, task)
     return lease_id
+
+
+@asynccontextmanager
+async def _graph_attachment_lease_barrier(graph_ids: list[str]) -> AsyncIterator[None]:
+    async with _live_transaction_lease_slot("attachment") as client:
+        async with agent_graph_attachment_barriers(
+            sorted(set(graph_ids)), client=client
+        ):
+            yield
 
 
 async def release_agent_graph_attachment_lease(lease_id: str) -> bool:
-    lease = _graph_attachment_leases.get(lease_id)
-    if lease is None:
-        return False
-    release, task = lease
-    release.set()
-    await task
-    return True
+    return await _GRAPH_ATTACHMENT_LEASES.release(lease_id)
 
 
 async def is_agent_graph_attachment_lease_active(lease_id: str) -> bool:
-    lease = _graph_attachment_leases.get(lease_id)
-    return lease is not None and not lease[1].done()
+    return _GRAPH_ATTACHMENT_LEASES.is_active(lease_id)
 
 
 async def release_all_agent_graph_attachment_leases() -> None:
-    leases = list(_graph_attachment_leases.values())
-    for release, _ in leases:
-        release.set()
-    if leases:
-        await asyncio.gather(*(task for _, task in leases), return_exceptions=True)
+    await _GRAPH_ATTACHMENT_LEASES.release_all()
 
 
 async def acquire_alert_condition_delivery_lease(condition_ids: list[str]) -> str:
-    release = asyncio.Event()
-    ready = asyncio.get_running_loop().create_future()
-    lease_id = str(uuid4())
-
-    async def hold() -> None:
-        try:
-            async with _live_transaction_lease_slot("delivery") as client:
-                async with alert_condition_delivery_barriers(
-                    condition_ids, client=client
-                ):
-                    if not ready.done():
-                        ready.set_result(None)
-                    await release.wait()
-        except asyncio.CancelledError:
-            if not ready.done():
-                ready.cancel()
-            raise
-        except BaseException as error:
-            if not ready.done():
-                ready.set_exception(error)
-            else:
-                logger.exception("Alert condition lease %s failed", lease_id)
-        finally:
-            _alert_condition_leases.pop(lease_id, None)
-
-    task = _track_live_transaction_lease_task(
-        asyncio.create_task(hold(), name=f"alert-condition-lease:{lease_id}"),
-        release,
-        ready,
+    lease_id, _ = await _ALERT_CONDITION_LEASES.acquire(
+        lambda: _alert_condition_lease_barrier(condition_ids),
+        timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
+        task_name="alert-condition-lease",
+        log_name="Alert condition lease",
     )
-    try:
-        await asyncio.wait_for(
-            asyncio.shield(ready), timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS
-        )
-    except BaseException:
-        await _cancel_live_transaction_lease_acquisition(task, release, ready)
-        raise
-    _alert_condition_leases[lease_id] = (release, task)
     return lease_id
+
+
+@asynccontextmanager
+async def _alert_condition_lease_barrier(
+    condition_ids: list[str],
+) -> AsyncIterator[None]:
+    async with _live_transaction_lease_slot("delivery") as client:
+        async with alert_condition_delivery_barriers(condition_ids, client=client):
+            yield
 
 
 async def release_alert_condition_delivery_lease(lease_id: str) -> bool:
-    lease = _alert_condition_leases.get(lease_id)
-    if lease is None:
-        return False
-    release, task = lease
-    release.set()
-    await task
-    return True
+    return await _ALERT_CONDITION_LEASES.release(lease_id)
 
 
 async def is_alert_condition_delivery_lease_active(lease_id: str) -> bool:
-    lease = _alert_condition_leases.get(lease_id)
-    return lease is not None and not lease[1].done()
+    return _ALERT_CONDITION_LEASES.is_active(lease_id)
 
 
 async def acquire_store_listing_version_delivery_lease(version_id: str) -> str:
-    release = asyncio.Event()
-    ready = asyncio.get_running_loop().create_future()
-    lease_id = str(uuid4())
-
-    async def hold() -> None:
-        try:
-            async with _live_transaction_lease_slot("delivery") as client:
-                async with client.tx(timeout=LIVE_ACTION_TRANSACTION_TIMEOUT) as tx:
-                    rows = await tx.query_raw(
-                        'SELECT "id" FROM "StoreListingVersion" '
-                        'WHERE "id" = $1 FOR SHARE',
-                        version_id,
-                    )
-                    if not rows:
-                        raise ValueError("Store listing version no longer exists")
-                    if not ready.done():
-                        ready.set_result(None)
-                    await release.wait()
-        except asyncio.CancelledError:
-            if not ready.done():
-                ready.cancel()
-            raise
-        except BaseException as error:
-            if not ready.done():
-                ready.set_exception(error)
-            else:
-                logger.exception("Store listing version lease %s failed", lease_id)
-        finally:
-            _store_listing_version_leases.pop(lease_id, None)
-
-    task = _track_live_transaction_lease_task(
-        asyncio.create_task(hold(), name=f"store-listing-version-lease:{lease_id}"),
-        release,
-        ready,
+    lease_id, _ = await _STORE_LISTING_VERSION_LEASES.acquire(
+        lambda: _store_listing_version_lease_barrier(version_id),
+        timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
+        task_name="store-listing-version-lease",
+        log_name="Store listing version lease",
     )
-    try:
-        await asyncio.wait_for(
-            asyncio.shield(ready), timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS
-        )
-    except BaseException:
-        await _cancel_live_transaction_lease_acquisition(task, release, ready)
-        raise
-    _store_listing_version_leases[lease_id] = (release, task)
     return lease_id
 
 
+@asynccontextmanager
+async def _store_listing_version_lease_barrier(version_id: str) -> AsyncIterator[None]:
+    async with _live_transaction_lease_slot("delivery") as client:
+        async with client.tx(timeout=LIVE_ACTION_TRANSACTION_TIMEOUT) as tx:
+            rows = await tx.query_raw(
+                'SELECT "id" FROM "StoreListingVersion" WHERE "id" = $1 FOR SHARE',
+                version_id,
+            )
+            if not rows:
+                raise ValueError("Store listing version no longer exists")
+            yield
+
+
 async def release_store_listing_version_delivery_lease(lease_id: str) -> bool:
-    lease = _store_listing_version_leases.get(lease_id)
-    if lease is None:
-        return False
-    release, task = lease
-    release.set()
-    await task
-    return True
+    return await _STORE_LISTING_VERSION_LEASES.release(lease_id)
 
 
 async def is_store_listing_version_delivery_lease_active(lease_id: str) -> bool:
-    lease = _store_listing_version_leases.get(lease_id)
-    return lease is not None and not lease[1].done()
+    return _STORE_LISTING_VERSION_LEASES.is_active(lease_id)
 
 
 async def release_all_notification_source_leases() -> None:
-    leases = [
-        *_alert_condition_leases.values(),
-        *_store_listing_version_leases.values(),
-    ]
-    for release, _ in leases:
-        release.set()
-    if leases:
-        await asyncio.gather(*(task for _, task in leases), return_exceptions=True)
+    await asyncio.gather(
+        _ALERT_CONDITION_LEASES.release_all(),
+        _STORE_LISTING_VERSION_LEASES.release_all(),
+    )
 
 
 @asynccontextmanager
