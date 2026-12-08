@@ -679,7 +679,9 @@ async def _run_skipped_tool_plan_jobs(
     """
     started = time.monotonic()
     try:
-        user_role, pain_points = await wizard_answers(user_id)
+        # Strict: a failed read leaves the role plan to stand rather than
+        # storing a plan made without the person's role and pain points.
+        user_role, pain_points = await read_wizard_answers(user_id)
         team = recommend_experts.fallback_expert_recommendations(
             user_role, pain_points, await safe_templates(user_id)
         )

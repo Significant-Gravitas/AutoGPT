@@ -2229,6 +2229,51 @@ async def test_a_skip_without_tools_leaves_a_concurrent_tool_plan_running(
 
 
 @pytest.mark.asyncio
+async def test_a_skipped_tool_plan_whose_wizard_read_fails_stores_no_plan(
+    dumps: DumpStore,
+    templates: AsyncMock,
+    inbox_detected_tools: AsyncMock,
+    mocker: MockerFixture,
+):
+    from types import SimpleNamespace
+
+    from backend.api.features.onboarding_dump import recommend
+    from backend.integrations.inbox_discovery.models import DetectedTool
+
+    mocker.patch.object(recommend, "known_providers", return_value={"linear": "Issues"})
+    inbox_detected_tools.return_value = (
+        SimpleNamespace(scanned_providers=["google"]),
+        [
+            DetectedTool(
+                slug="linear",
+                display_name="Linear",
+                category="pm",
+                confidence="high",
+                native_provider="linear",
+                sources=["google"],
+            )
+        ],
+    )
+    mocker.patch.object(
+        service,
+        "read_wizard_answers",
+        new=AsyncMock(side_effect=RuntimeError("database unavailable")),
+    )
+    gen_role_tools = mocker.patch.object(
+        intro, "generate_role_tools_prompts", new=AsyncMock(return_value=[])
+    )
+    bg = BackgroundTasks()
+
+    await service.finalize_skipped_dump(USER_ID, RECORDING_ID, background_tasks=bg)
+    await bg()
+
+    gen_role_tools.assert_not_awaited()
+    assert dumps.row is not None
+    assert dumps.row.status == BrainDumpStatus.completed
+    assert not dumps.row.suggestedPrompts
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status_code", [429, 503])
 async def test_a_skipped_take_the_personalization_budget_refuses_keeps_the_role_plan(
     dumps: DumpStore,
