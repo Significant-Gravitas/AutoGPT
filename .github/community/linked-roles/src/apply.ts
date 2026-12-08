@@ -40,6 +40,7 @@ function refused(error: unknown): boolean {
 //   Otherwise a person took it off, and it stays off for the life of the link.
 // - No longer earned (the row was deleted or its threshold raised): the bot
 //   removes it only if its entry says the bot gave it, and drops the entry.
+//   An entry saying a person took it off is kept.
 // A refusal from Discord is logged and tried again on the member's next
 // recheck, not every five minutes.
 async function applyExtras(
@@ -84,7 +85,12 @@ async function applyExtras(
 
   for (const entry of entries.values()) {
     if (earned.includes(entry.role_id)) continue;
-    if (entry.by !== "bot" || entry.off || !member.roles.includes(entry.role_id)) continue;
+    // A removal by a person is kept, so the role stays off if it's earned again later.
+    if (entry.off) {
+      kept.push(entry);
+      continue;
+    }
+    if (entry.by !== "bot" || !member.roles.includes(entry.role_id)) continue;
     try {
       await removeRole(env, deps, link.discord_id, entry.role_id);
     } catch (error) {
@@ -120,9 +126,22 @@ export async function applyTier(
 
     const target = pickTier(tiers, link.opened_prs, link.merged_prs)?.role_id ?? null;
     const managed = tierRoleIds(tiers, link, extras);
-    if (target !== null && !member.roles.includes(target)) await addRole(env, deps, link.discord_id, target);
+    // Discord refusing a tier role, for instance one ranked above the bot, won't
+    // change on its own, so it waits for the member's next recheck rather than
+    // keeping them due every five minutes.
+    const change = async (apply: () => Promise<void>) => {
+      try {
+        await apply();
+      } catch (error) {
+        if (!refused(error)) throw error;
+        log("tier_role_refused", { error: String(error) });
+      }
+    };
+    if (target !== null && !member.roles.includes(target)) {
+      await change(() => addRole(env, deps, link.discord_id, target));
+    }
     for (const role of member.roles) {
-      if (role !== target && managed.has(role)) await removeRole(env, deps, link.discord_id, role);
+      if (role !== target && managed.has(role)) await change(() => removeRole(env, deps, link.discord_id, role));
     }
     const extraState = JSON.stringify(await applyExtras(env, deps, link, member, extras, now, added));
     await markApplied(env, link.discord_id, target, extraState);

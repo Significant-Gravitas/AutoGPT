@@ -2,8 +2,8 @@ import { tokensMatch } from "./crypto";
 import type { Env } from "./env";
 import { isLinked } from "./store";
 
-// The body is one small JSON object; anything bigger is refused unread.
-const MAX_BODY_BYTES = 256;
+// The body is one small JSON object; anything longer is refused.
+const MAX_BODY_CHARS = 256;
 
 function unauthorized(): Response {
   return new Response("Unauthorized", { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
@@ -25,7 +25,7 @@ export async function handleLinkState(request: Request, env: Env): Promise<Respo
   }
 
   const text = await request.text();
-  if (text.length > MAX_BODY_BYTES) return badRequest();
+  if (text.length > MAX_BODY_CHARS) return badRequest();
   let githubId: unknown;
   try {
     githubId = (JSON.parse(text) as { github_id?: unknown } | null)?.github_id;

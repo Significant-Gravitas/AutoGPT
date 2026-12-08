@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
-import { HOUR, MINUTE } from "../src/env";
+import { DAY, HOUR, MINUTE } from "../src/env";
 import { handleRequest } from "../src/index";
 import { parseExtraState, type LinkRow } from "../src/store";
 import { runCron } from "../src/sync";
@@ -269,6 +269,68 @@ describe("extra roles beside the tiers", () => {
     await runCron(world.env, world.deps);
 
     expect(roleCalls("PUT", "d1", ROLE)).toBe(1);
+  });
+
+  it("tries a refused extra role again at the member's next daily recheck", async () => {
+    world.discord.refusedRoles.add(ROLE);
+    await linked("d1", 319, 7);
+    await runCron(world.env, world.deps);
+    expect(world.discord.roles("d1")).toEqual(["role-merged-5"]);
+
+    world.discord.refusedRoles.clear();
+    world.clock.advance(DAY + MINUTE);
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-5"]);
+  });
+
+  it("sets the extra role when Discord refuses the tier role, and doesn't retry it every five minutes", async () => {
+    world.discord.refusedRoles.add("role-merged-5");
+    await linked("d1", 320, 7);
+
+    await runCron(world.env, world.deps);
+    world.clock.advance(5 * MINUTE);
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-contributor"]);
+    expect((await link("d1"))?.apply_due_at).toBeNull();
+    expect(roleCalls("PUT", "d1", "role-merged-5")).toBe(1);
+  });
+
+  it("keeps a removal by a person when the role stops being earned and is earned again", async () => {
+    await linked("d1", 321, 7);
+    await runCron(world.env, world.deps);
+    removeByHand("d1", ROLE);
+    world.clock.advance(HOUR);
+    await makeDue();
+    await runCron(world.env, world.deps);
+
+    await env.DB.prepare("UPDATE extra_roles SET min_merged = 10 WHERE role_id = ?").bind(ROLE).run();
+    await runCron(world.env, world.deps);
+    await env.DB.prepare("UPDATE extra_roles SET min_merged = 5 WHERE role_id = ?").bind(ROLE).run();
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-merged-5"]);
+    expect(roleCalls("PUT", "d1", ROLE)).toBe(1);
+  });
+
+  it("forgets a removal by a person when the Discord account links a different GitHub account", async () => {
+    world.github.users.set(322, { login: "first", opened: 8, merged: 7 });
+    world.github.users.set(323, { login: "second", opened: 9, merged: 8 });
+    world.discord.members.set("dA", { roles: [], pending: false });
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dA", githubUserId: 322 });
+    removeByHand("dA", ROLE);
+    world.clock.advance(HOUR);
+    await makeDue();
+    await runCron(world.env, world.deps);
+    expect(await entries("dA")).toEqual([expect.objectContaining({ off: true })]);
+
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dA", githubUserId: 322 });
+    expect(world.discord.roles("dA")).toEqual(["role-merged-5"]);
+
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dA", githubUserId: 323 });
+    expect(world.discord.roles("dA")).toEqual(["role-contributor", "role-merged-5"]);
+    expect(await entries("dA")).toEqual([{ role_id: ROLE, by: "bot", at: world.clock.now, off: false }]);
   });
 
   it("38. gives a second extra role added as a row, with no code change", async () => {

@@ -107,6 +107,12 @@ export async function saveLink(env: Env, link: NewLink): Promise<LinkRow> {
                            THEN MAX(links.opened_prs, excluded.opened_prs) ELSE excluded.opened_prs END,
          merged_prs = CASE WHEN links.github_id = excluded.github_id
                            THEN MAX(links.merged_prs, excluded.merged_prs) ELSE excluded.merged_prs END,
+         -- A different GitHub account starts a new link, so removals by a person
+         -- under the old one are forgotten. Who gave each role is kept, so the
+         -- next apply can take off what the bot gave and the new account doesn't earn.
+         extra_state = CASE WHEN links.github_id = excluded.github_id THEN links.extra_state
+                            ELSE (SELECT json_group_array(json(entry.value)) FROM json_each(links.extra_state) AS entry
+                                  WHERE json_extract(entry.value, '$.off') = 0) END,
          github_id = excluded.github_id,
          github_login = excluded.github_login,
          dirty_since = excluded.dirty_since,
