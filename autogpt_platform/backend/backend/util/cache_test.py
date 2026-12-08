@@ -1280,7 +1280,10 @@ class TestCacheHMAC:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("caller", ["sync", "async"])
     async def test_an_install_with_no_signing_key_stores_nothing_and_trusts_nothing(
-        self, caller: str, unconfigured_signing_key: None
+        self,
+        caller: str,
+        unconfigured_signing_key: None,
+        caplog: pytest.LogCaptureFixture,
     ):
         """With `encryption_key` unset there is no key, so the shared cache
         writes no entry and accepts none — including one signed with a key the
@@ -1315,9 +1318,17 @@ class TestCacheHMAC:
         redis_key = cache_key("unsigned_lookup", key=key)
         redis = await asyncio.to_thread(cache_module._get_redis)
         try:
-            assert await call(key) == f"answer to {key}"
+            with caplog.at_level(logging.ERROR, logger=cache_module.logger.name):
+                assert await call(key) == f"answer to {key}"
             # Nothing was written, so the next call computes it again.
             assert await asyncio.to_thread(redis.get, redis_key) is None
+            # Each setter skips the write rather than hand Redis a `None`,
+            # which redis-py refuses and the setter's `except` logs per call.
+            assert not [
+                record
+                for record in caplog.records
+                if "Redis error storing cache" in record.getMessage()
+            ]
             assert await call(key) == f"answer to {key}"
             assert calls == 2
 
