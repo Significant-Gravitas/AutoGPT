@@ -2,7 +2,8 @@ name: AutoGPT Platform - Auto-publish Skills Catalog
 
 # A catalog change merged to dev goes live in dev and production within
 # minutes, without a deploy or a release. Each environment publishes it with
-# the code it runs: dev with dev, production with the commit it last deployed.
+# the code it runs: dev with dev, production with the commit its newest deploy
+# dispatched.
 on:
   push:
     branches: [dev]
@@ -19,8 +20,8 @@ cache-mode: none
 jobs:
   # A push that also changes code outside the catalog starts the dev deploy,
   # which publishes after its migrations. Publishing here as well could run
-  # ahead of them.
-  dev-deploy:
+  # ahead of them. If the comparison fails, dev is published here.
+  check-dev-deploy:
     name: Check whether this push deploys dev
     if: github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
@@ -35,8 +36,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           DEPLOYS=false
-          # The first 300 files, as the deploy's path filter reads them. If
-          # the comparison fails, dev is published here.
+          # The first 300 files, as the deploy's path filter reads them.
           if [[ "$EVENT" == push ]] &&
             gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename' |
             grep '^autogpt_platform/' | grep -qv '^autogpt_platform/catalog/'; then
@@ -50,43 +50,56 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read
+      contents: read
     outputs:
       production_sha: ${{ steps.deploy.outputs.sha }}
     steps:
-      # The newest production deploy that started a rollout, whatever it
-      # deployed: a release, a prerelease or a ref run by hand.
-      - name: Find the last production rollout
+      # The newest production deploy that dispatched a rollout: a platform
+      # release, or a deploy run by hand from master or dev. Its commit must be
+      # on master or dev.
+      - name: Find the last production deploy
         id: deploy
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           SHA=""
-          for RUN in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-autogpt-deploy-prod.yml/runs?per_page=30" \
-            --jq '.workflow_runs[] | "\(.id):\(.head_sha)"'); do
-            ROLLED_OUT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${RUN%%:*}/jobs" \
+          while IFS=$'\t' read -r RUN EVENT BRANCH HEAD; do
+            case "$EVENT:$BRANCH" in
+              release:autogpt-platform-* | workflow_dispatch:master | workflow_dispatch:dev) ;;
+              *) continue ;;
+            esac
+            DISPATCHED=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs" \
               --jq '[.jobs[] | select(.name == "trigger" and .conclusion == "success")] | length')
-            if [[ "$ROLLED_OUT" == 1 ]]; then
-              SHA=${RUN#*:}
-              break
-            fi
-          done
-          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No production rollout in the last 30 deploy runs" >&2; exit 1; }
+            [[ "$DISPATCHED" == 1 ]] || continue
+            for BASE in master dev; do
+              STATUS=$(gh api "repos/$GITHUB_REPOSITORY/compare/$HEAD...$BASE" --jq '.status')
+              if [[ "$STATUS" == ahead || "$STATUS" == identical ]]; then
+                SHA=$HEAD
+                break 2
+              fi
+            done
+          done < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-autogpt-deploy-prod.yml/runs?per_page=30" \
+            --jq '.workflow_runs[] | [.id, .event, .head_branch, .head_sha] | @tsv')
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No production deploy of a release, master or dev in the last 30 deploy runs" >&2; exit 1; }
           echo "Production runs $SHA"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
   publish-dev:
     name: Publish to dev
-    needs: dev-deploy
-    if: needs.dev-deploy.outputs.deploys == 'false'
+    needs: check-dev-deploy
+    if: needs.check-dev-deploy.outputs.deploys == 'false'
     uses: $/.github/workflows/platform-skills-catalog-publish.yml
     with:
       environment: develop
       code_ref: ${{ github.sha }}
       catalog_ref: dev
 
+  # After dev's publish, and not when it failed: a catalog that breaks on
+  # publish doesn't reach production first.
   publish-production:
     name: Publish to production
-    needs: resolve
+    needs: [resolve, publish-dev]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.publish-dev.result != 'failure' }}
     uses: $/.github/workflows/platform-skills-catalog-publish.yml
     with:
       environment: production
