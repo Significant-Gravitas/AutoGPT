@@ -624,7 +624,13 @@ def test_a_routed_call_to_a_replica_that_is_gone_fails_in_a_few_tries(monkeypatc
 
 @pytest.mark.parametrize(
     "hangs_up, raised",
-    [(True, httpx.RemoteProtocolError), (False, httpx.ReadTimeout)],
+    [
+        # Hanging up on unread request bytes resets the connection, so the
+        # client hears either.
+        (True, (httpx.RemoteProtocolError, httpx.ReadError)),
+        (False, httpx.ReadTimeout),
+    ],
+    ids=["hangs-up", "never-answers"],
 )
 def test_a_routed_call_that_may_have_reached_its_replica_is_not_sent_again(
     monkeypatch, hangs_up, raised
