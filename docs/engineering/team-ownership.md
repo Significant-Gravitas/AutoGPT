@@ -117,7 +117,12 @@ written one row at a time (`backend/data/shared_credentials.py`,
 - **Refresh.** `IntegrationCredentialsManager.shared(org)` runs the same
   refresh and locks over an owner's connections, keyed by the owner
   (`team:<id>`, `org:<id>`). The scheduler's idle sweep refreshes team and org
-  sign-ins as it does people's.
+  sign-ins as it does people's. A lease or a refresh reads and writes the one
+  connection, never the owner's whole list. The shared store refuses adding,
+  removing and replacing connections, which go through
+  `backend/data/shared_credential_access.py` with its role checks, and
+  everything that belongs only to a person: the integrations record, with
+  its sign-in state and managed credentials.
 - **In runs.** A person's own run uses their own connections and, in the
   run's organization, the team's and the organization's that they may use
   (`backend/executor/run_credentials.py`). So a workflow that names a
