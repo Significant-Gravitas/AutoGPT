@@ -84,7 +84,9 @@ export interface HomeFeed {
     state: string;
     scheduled: number;
     next_run_at: string | null;
+    line?: string | null;
   }[];
+  summary: { working: number; carrying_on?: number };
   finished: Task[];
   scheduled: Task[];
   tasks_group: string | null;

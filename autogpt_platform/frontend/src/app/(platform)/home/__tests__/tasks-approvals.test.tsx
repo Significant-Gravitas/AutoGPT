@@ -142,14 +142,14 @@ describe("Several approvals from one task, one card", () => {
       { node_exec_id: tenEmails.approvals![2].review_id, approved: false },
     ]);
     expect(
-      await screen.findByText(/^8 emails approved\. \w+ is on it\.$/),
+      await screen.findByText(/^8 approved\. \w+ is on it\.$/),
     ).toBeDefined();
     const next = await screen.findByRole("heading", {
       name: "OK to send the intro email?",
     });
     await waitFor(() => expect(document.activeElement).toBe(next));
     expect(screen.getByRole("status", { name: "" }).textContent).toContain(
-      "8 emails approved.",
+      "8 approved.",
     );
   });
 
@@ -167,7 +167,9 @@ describe("Several approvals from one task, one card", () => {
     const body = posts.bodies[0] as { reviews: { approved: boolean }[] };
     expect(body.reviews.every((review) => !review.approved)).toBe(true);
     expect(
-      await screen.findByText("None of the 10 emails sent."),
+      await screen.findByText(
+        /^None approved\. \w+ is carrying on without them\.$/,
+      ),
     ).toBeDefined();
   });
 

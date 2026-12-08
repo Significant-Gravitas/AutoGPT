@@ -23,24 +23,23 @@ export function noneTickedReason(group: HomeTaskApprovalGroup) {
   return `Tick at least one ${group.noun.one} to ${lower(group.verb)}, or pick "${declineLabel(group)}".`;
 }
 
-/** Said the moment the button is pressed: the approvals are given, and the
- *  Expert's next turn runs them, so the result card says what came of them. */
-export function approveConfirmation(
-  group: HomeTaskApprovalGroup,
-  ticked: number,
-  name: string,
-) {
-  const onIt = `${name} is on it.`;
-  if (group.parts.length === 1) {
-    const noun = group.noun.one;
-    return `${noun.charAt(0).toUpperCase()}${noun.slice(1)} approved. ${onIt}`;
-  }
-  const noun = ticked === 1 ? group.noun.one : group.noun.many;
-  return `${ticked} ${noun} approved. ${onIt}`;
+/** Said the moment the button is pressed, in the words the server's line
+ *  says until the Expert's reply lands ("3 approved. Max is on it."): the
+ *  approvals are given, and the Expert's next turn runs them, so the result
+ *  card says what came of them. Without a name, the name's sentence is
+ *  left out, as the server leaves it out. */
+export function approveConfirmation(ticked: number, name: string) {
+  return withName(`${ticked} approved.`, name, "is on it.");
 }
 
-export function declineConfirmation(group: HomeTaskApprovalGroup) {
-  const total = group.parts.length;
-  if (total === 1) return `Not ${group.pastVerb}.`;
-  return `None of the ${total} ${group.noun.many} ${group.pastVerb}.`;
+export function declineConfirmation(
+  group: HomeTaskApprovalGroup,
+  name: string,
+) {
+  const them = group.parts.length === 1 ? "it" : "them";
+  return withName("None approved.", name, `is carrying on without ${them}.`);
+}
+
+function withName(said: string, name: string, then: string) {
+  return name ? `${said} ${name} ${then}` : said;
 }

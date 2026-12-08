@@ -24,12 +24,16 @@ import {
 import { finishedThisWeek, nextRunText, toDate } from "./timeHelpers";
 import type { FeedCard } from "./useStickyCards";
 
-/** How often Home reads the feed: every minute, and every 15 seconds while
- *  someone works, so a finished result shows soon after it lands. */
+/** How often Home reads the feed: every minute, every 15 seconds while
+ *  someone works, so a finished result shows soon after it lands, and
+ *  every 5 seconds while a task carries an answer its Expert has not
+ *  replied to yet, so the reply shows as soon as it lands. */
 export const REFRESH_MS = 60_000;
 export const WORKING_REFRESH_MS = 15_000;
+export const ANSWERED_REFRESH_MS = 5_000;
 
 export function feedRefreshMs(feed: HomeFeed | null | undefined) {
+  if ((feed?.summary?.carrying_on ?? 0) > 0) return ANSWERED_REFRESH_MS;
   return (feed?.summary?.working ?? 0) > 0 ? WORKING_REFRESH_MS : REFRESH_MS;
 }
 
@@ -87,6 +91,7 @@ export function toHomeTasksView(
         }
       : null,
     attentionCount: feed.attention?.length ?? 0,
+    readAt: now.getTime(),
     startingId,
     canStart,
     receipt: feed.receipt ? toReceiptView(feed.receipt, now) : null,

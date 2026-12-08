@@ -243,6 +243,9 @@ export interface HomeTasksView {
   starter: HomeTaskStarters | null;
   /** Rows under the card that no card asks (the old Home's rows). */
   attentionCount?: number;
+  /** When the feed behind this view was read (ms since the epoch): an
+   *  answer given here since then is not in it yet. */
+  readAt?: number;
   /** The idea or starter on its way to a chat now. */
   startingId?: string | null;
   /** False while an idea can't be started yet. */

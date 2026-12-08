@@ -27,6 +27,7 @@ interface Args {
   sticky: {
     markSending: (id: string, isSending: boolean) => void;
     markAnsweredHere: (id: string) => void;
+    markTaskAnswered: (taskId: string) => void;
   };
   /** Reads the feed again now and resolves to it. */
   reread: () => Promise<HomeFeed | null>;
@@ -51,6 +52,7 @@ export function useFeedAnswers({ sticky, reread, refreshSoon }: Args) {
     const outcome = await send();
     if (outcome.kind === "failed") sticky.markSending(id, false);
     else sticky.markAnsweredHere(id);
+    if (outcome.kind === "done") sticky.markTaskAnswered(card.task.id);
     return outcome;
   }
 

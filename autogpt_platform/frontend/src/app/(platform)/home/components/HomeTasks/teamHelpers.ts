@@ -1,5 +1,11 @@
-import { expertKey, needsAnswer } from "./helpers";
+import { ANSWERED_ELSEWHERE, expertKey, needsAnswer } from "./helpers";
 import type { HomeTaskCardView, HomeTeamMemberView } from "./types";
+
+/** An ask answered on this page, and what the answer said. */
+export interface AnsweredHere {
+  card: HomeTaskCardView;
+  line: string;
+}
 
 export function getMemberLine(member: HomeTeamMemberView) {
   switch (member.state) {
@@ -22,10 +28,13 @@ export function getMemberLine(member: HomeTeamMemberView) {
 
 /** The row as the cards still open here say: an answer given on this page
  *  moves its Expert on at once, and a result kept on screen still counts.
- *  Members without counts (no feed behind them) are shown as given. */
+ *  An Expert whose ask was answered here since the feed was read
+ *  (*answered*) works on it, with what the answer said, until a read says
+ *  more. Members without counts (no feed behind them) are shown as given. */
 export function liveTeam(
   team: HomeTeamMemberView[],
   open: HomeTaskCardView[],
+  answered: AnsweredHere[] = [],
 ): HomeTeamMemberView[] {
   return team.map((member) => {
     if (!member.counts) return member;
@@ -34,12 +43,35 @@ export function liveTeam(
     const needs = mine.filter(needsAnswer).length;
     const results = mine.length - needs;
     const { working, scheduled } = member.counts;
+    const answer = answered.find(({ card }) => expertKey(card.expert) === key);
     if (needs) return { ...member, state: "needs_you", count: needs };
     if (results) return { ...member, state: "new_result", count: results };
+    if (answer) {
+      const line = answer.line || member.line;
+      return { ...member, state: "working", count: undefined, line };
+    }
     if (working) return { ...member, state: "working", count: undefined };
     if (scheduled) return { ...member, state: "scheduled", count: undefined };
     return { ...member, state: "ready", count: undefined };
   });
+}
+
+/** The asks answered on this page after *readAt*, newest first: the feed
+ *  read then does not know of them. A card said to be answered elsewhere is
+ *  not one; without a read time (a view no feed is behind) there are none. */
+export function answeredSince(
+  cards: HomeTaskCardView[],
+  answered: Record<string, string>,
+  answeredAt: Record<string, number>,
+  readAt: number | undefined,
+): AnsweredHere[] {
+  if (readAt === undefined) return [];
+  return cards
+    .filter(needsAnswer)
+    .filter((card) => (answeredAt[card.id] ?? 0) > readAt)
+    .filter((card) => answered[card.id] !== ANSWERED_ELSEWHERE)
+    .sort((a, b) => answeredAt[b.id] - answeredAt[a.id])
+    .map((card) => ({ card, line: answered[card.id] ?? "" }));
 }
 
 const STATE_RANK: Record<HomeTeamMemberView["state"], number> = {

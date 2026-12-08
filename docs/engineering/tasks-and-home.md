@@ -1009,9 +1009,19 @@ and asks for no tasks.
   can follow the turn it starts (not in the side panels: the team page's
   drawer, the builder's and memory's chats).
 - **Grouped approvals** say, once answered, that the actions were approved,
-  not done ("8 folders approved. Max is on it."): the Expert's next turn
-  runs them, and the result card later counts what came of them in each
-  action's own past verb.
+  not done, in the words the server's answered line uses ("3 approved. Max
+  is on it.", "None approved. Max is carrying on without them."): the
+  Expert's next turn runs them, and the result card later counts what came
+  of them in each action's own past verb. Home reads the feed 400 ms after
+  an answer, then every 5 seconds while the feed says a task carries an
+  answer (`summary.carrying_on`), until the Expert's reply lands. Until the
+  first read after the answer lands, the answering Expert shows in the team
+  row and the heading as working with the answer's line, never Ready. A card
+  that then leaves the feed for a task the person answered on this page this
+  visit leaves quietly: no "Answered elsewhere", not counted in the "N done"
+  chip. Other asks that leave the feed still say "Answered elsewhere" (as
+  the toast when the card was in front, and a done tick in the stepper);
+  such a card is never on screen again as a live ask.
 - **Loading and failing.** While the feed loads, Home shows the cards'
   shape in a status region that says "Loading your tasks" to a screen
   reader. When it cannot be read, Home says "Couldn't load your tasks."
@@ -1039,8 +1049,11 @@ and asks for no tasks.
 - **While someone works** the heading says who ("Max is working. It'll show
   here when something needs you."; Home promises no message, since whether
   Otto's email can reach the person is checked only on the chat card) and
-  no idea is offered, though the feed may carry one.
-- **The team row** shows a working teammate's `line` in place of "Working",
+  no idea is offered, though the feed may carry one. Home reads the feed
+  every 15 seconds while someone works, every 5 while a task carries an
+  answer in flight, and every minute otherwise.
+- **The team row** shows a working teammate's `line` in place of "Working"
+  ("3 approved. Max is on it." while a task of theirs carries an answer),
   on up to two lines; without one it says "Working". A cell truncates a long
   name, which its spoken name and the sheet's heading give whole. Their
   sheet shows their asks, then "New", "Working now" (each task they work

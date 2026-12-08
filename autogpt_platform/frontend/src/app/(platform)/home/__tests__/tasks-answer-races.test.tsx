@@ -113,7 +113,7 @@ describe("An answer that meets one given elsewhere", () => {
     const said = new Set<string>();
     await waitFor(() => {
       said.add(liveText());
-      expect(liveText()).toContain("3 emails approved. Max is on it.");
+      expect(liveText()).toContain("3 approved. Max is on it.");
     });
     expect([...said].some((text) => text.includes("Answered elsewhere"))).toBe(
       false,
@@ -169,7 +169,7 @@ describe("An answer that meets one given elsewhere", () => {
     expect((send as HTMLButtonElement).disabled).toBe(true);
 
     expect(
-      await screen.findByText("3 emails approved. Max is on it.", undefined, {
+      await screen.findByText("3 approved. Max is on it.", undefined, {
         timeout: 4_000,
       }),
     ).toBeDefined();
@@ -208,7 +208,7 @@ describe("An answer that meets one given elsewhere", () => {
     );
     await screen.findByRole("article", { name: "OK to send the intro email?" });
     expect(
-      await screen.findByText("3 emails approved. Max is on it.", undefined, {
+      await screen.findByText("3 approved. Max is on it.", undefined, {
         timeout: 3_000,
       }),
     ).toBeDefined();

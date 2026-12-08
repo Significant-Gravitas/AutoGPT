@@ -6,6 +6,7 @@ import {
   nextCardAfter,
   placeOf,
 } from "./helpers";
+import { answeredSince } from "./teamHelpers";
 import type { HomeTaskCardView } from "./types";
 import type {
   HomeTaskAnswer,
@@ -24,6 +25,8 @@ export function useCardQueue(
   callbacks: HomeTasksCallbacks,
 ) {
   const [answered, setAnswered] = useState<Record<string, string>>({});
+  // When each answer from this page landed, to tell it from the feed's.
+  const [answeredAt, setAnsweredAt] = useState<Record<string, number>>({});
   const [skipped, setSkipped] = useState<string[]>([]);
   const [unticked, setUnticked] = useState<Record<string, string[]>>({});
   const { confirmation, show } = useConfirmation();
@@ -47,6 +50,7 @@ export function useCardQueue(
     fromSheet: boolean,
   ) {
     setAnswered((prev) => ({ ...prev, [card.id]: text }));
+    setAnsweredAt((prev) => ({ ...prev, [card.id]: Date.now() }));
     setUnticked((prev) => without(prev, card.id));
     show(text);
     setFront((prev) =>
@@ -159,6 +163,10 @@ export function useCardQueue(
     open,
     current,
     doneCount: getDoneCount(cards, answered),
+    /** The asks answered here since the feed was read at *readAt*, with
+     *  what each answer said: their Experts carry on with them. */
+    answeredSince: (readAt: number | undefined) =>
+      answeredSince(cards, answered, answeredAt, readAt),
     confirmation,
     handlers: handlersFor(false),
     sheetHandlers: handlersFor(true),

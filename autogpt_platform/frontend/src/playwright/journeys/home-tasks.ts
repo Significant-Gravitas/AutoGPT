@@ -58,6 +58,23 @@ export async function holdHomeFeed(page: Page) {
   };
 }
 
+/** Records each read of Home's feed the page makes from now on, with when
+ *  it landed, into `reads`. */
+export function recordHomeReads<Feed>(
+  page: Page,
+  reads: { at: number; feed: Feed }[],
+) {
+  page.on("response", async (response) => {
+    if (new URL(response.url()).pathname !== "/api/proxy/api/tasks/home") {
+      return;
+    }
+    if (response.request().method() !== "GET" || !response.ok()) return;
+    const at = Date.now();
+    const feed = (await response.json().catch(() => null)) as Feed | null;
+    if (feed) reads.push({ at, feed });
+  });
+}
+
 /** The card's tick for one approval of a group: "Include Client 3". */
 export function includeToggle(scope: Locator, title: string) {
   return scope.getByRole("checkbox", { name: `Include ${title}`, exact: true });

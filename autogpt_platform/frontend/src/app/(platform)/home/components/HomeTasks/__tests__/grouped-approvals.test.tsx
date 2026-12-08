@@ -65,7 +65,7 @@ describe("A group of approvals from one task", () => {
     expect(approved).not.toContain("b1-r2");
     expect(declined).toEqual(["b1-r2", "b1-r10"]);
     expect(
-      await screen.findByText(/^8 emails approved\. \w+ is on it\.$/),
+      await screen.findByText(/^8 approved\. \w+ is on it\.$/),
     ).toBeDefined();
   });
 

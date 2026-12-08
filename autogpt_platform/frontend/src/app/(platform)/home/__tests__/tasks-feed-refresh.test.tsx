@@ -133,6 +133,32 @@ describe("Home reads the feed sooner while someone works", () => {
     expect(reads).toHaveLength(3);
   });
 
+  test("while a task carries an answer, Home reads every 5 seconds until the reply lands", async () => {
+    const carrying = homeFeed({
+      team: [
+        member(max, "working", {
+          working: 1,
+          line: "3 approved. Max is on it.",
+        }),
+        member(null, "ready"),
+      ],
+      summary: { needs_you: 0, new_results: 0, working: 1, carrying_on: 1 },
+    });
+    const { reads, wait } = renderFeed(carrying, finished);
+    await screen.findByRole("button", {
+      name: "Max, 3 approved. Max is on it.",
+    });
+    expect(reads).toHaveLength(1);
+
+    await wait(6_000);
+
+    expect(reads).toHaveLength(2);
+    expect(await screen.findByRole("article", { name: RESULT })).toBeDefined();
+
+    await wait(6_000);
+    expect(reads).toHaveLength(2);
+  });
+
   test("with nobody working it reads once a minute", async () => {
     const { reads, wait } = renderFeed(homeFeed());
     await screen.findByRole("button", { name: "Otto, Ready" });

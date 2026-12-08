@@ -33,7 +33,11 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
   const headingId = useId();
   const trial = useTrialReceipt(view.receipt);
   const queue = useCardQueue(view.cards, callbacks);
-  const team = liveTeam(view.team, queue.open);
+  const team = liveTeam(
+    view.team,
+    queue.open,
+    queue.answeredSince(view.readAt),
+  );
   const sheets = useHomeSheets({ ...view, team }, queue.open, callbacks);
   const receipt = trial.receipt;
   // While the receipt leads, no card is on screen, so none is reported
@@ -51,7 +55,7 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
         waitingOn: waitingNames(needs),
         working,
       })
-    : getHeading(view, queue.open, queue.isSkipped);
+    : getHeading({ ...view, team }, queue.open, queue.isSkipped);
   const lists = getWorkLists(view, receipt);
   useFocusOnMount(headingId, queue.focusFor(FOCUS_HEADING));
   useFocusOnMount(headingId, trial.focus);

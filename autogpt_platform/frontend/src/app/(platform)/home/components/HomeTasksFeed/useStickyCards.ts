@@ -15,11 +15,15 @@ export interface FeedCard {
  *  landed, stays as it was: the cards' own answered state takes it away,
  *  in the same step that says what happened. A result marked seen here
  *  stays on screen until the person moves on; one that leaves unseen here
- *  was seen somewhere else, and leaves quietly, as nothing was asked. */
+ *  was seen somewhere else, and leaves quietly, as nothing was asked. So
+ *  does any other card of a task the person answered here this visit: its
+ *  Expert is carrying on with that answer, and a card that came and went
+ *  meanwhile asked for nothing new. */
 export function useStickyCards(feedCards: HomeTaskCard[] | undefined) {
   const [known, setKnown] = useState(() => byViewId(feedCards));
   const [lastFeed, setLastFeed] = useState(feedCards);
   const [answeredHere, setAnsweredHere] = useState<string[]>([]);
+  const [answeredTasks, setAnsweredTasks] = useState<string[]>([]);
   const [sending, setSending] = useState<string[]>([]);
   const [seenHere, setSeenHere] = useState<string[]>([]);
   const [skippedHere, setSkippedHere] = useState<string[]>([]);
@@ -34,13 +38,15 @@ export function useStickyCards(feedCards: HomeTaskCard[] | undefined) {
   const gone = Object.entries(known).filter(([id]) => !live.has(id));
   const isHandledHere = (id: string) =>
     answeredHere.includes(id) || sending.includes(id);
+  const isKept = (id: string, card: HomeTaskCard) =>
+    isHandledHere(id) ||
+    (card.kind === "result"
+      ? seenHere.includes(id)
+      : !answeredTasks.includes(card.task.id));
   const cards: FeedCard[] = [
     ...(feedCards ?? []).map((card) => ({ card, answeredElsewhere: false })),
     ...gone
-      .filter(
-        ([id, card]) =>
-          card.kind !== "result" || isHandledHere(id) || seenHere.includes(id),
-      )
+      .filter(([id, card]) => isKept(id, card))
       .map(([id, card]) => ({
         card,
         answeredElsewhere: card.kind !== "result" && !isHandledHere(id),
@@ -56,6 +62,10 @@ export function useStickyCards(feedCards: HomeTaskCard[] | undefined) {
     markAnsweredHere(id: string) {
       setAnsweredHere((prev) => toggle(prev, id, true));
       setSending((prev) => toggle(prev, id, false));
+    },
+    /** An answer from this page landed for this task. */
+    markTaskAnswered(taskId: string) {
+      setAnsweredTasks((prev) => toggle(prev, taskId, true));
     },
     markSeenHere(id: string) {
       setSeenHere((prev) => toggle(prev, id, true));

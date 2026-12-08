@@ -14,6 +14,7 @@ import {
   createChat,
   heldResults,
   type HomeCard,
+  type HomeFeed,
   homeFeed,
   routineRow,
   servedFlags,
@@ -66,6 +67,7 @@ import {
   includeToggles,
   isReviewAction,
   openTasksHome,
+  recordHomeReads,
   reviewActionBody,
   teamMember,
   teamMemberLine,
@@ -124,6 +126,11 @@ const RESUMED_AFTER_FINISH: ExpectedResponse = {
   method: "GET",
   url: /\/api\/chat\/sessions\/[^/]+\/stream\?turn=/,
 };
+// While a task carries an answer the expert has not replied to, Home reads
+// its feed every 5 seconds (and 400 ms after the answer): two reads land
+// within 10 seconds, and the result within a read of the task finishing.
+const ANSWERED_READS_WITHIN = 10_000;
+const RESULT_AFTER_DONE = 7_000;
 const TASKS_ON = {
   accountFlags: ["expert-tasks"],
   flagOverrides: { "expert-tasks": true },
@@ -1155,6 +1162,7 @@ test.describe("tasks with approvals, flag on", () => {
   test("J4. an approval asked in the chat, answered on Home, gets a reply in the chat that quotes where the task started", async ({
     page,
     journeyUser,
+    heldReplies,
   }) => {
     test.setTimeout(JOURNEY_TIMEOUT);
     const folder = `Journey ${Date.now()}`;
@@ -1176,6 +1184,10 @@ test.describe("tasks with approvals, flag on", () => {
       ]);
     });
 
+    // Every read Home makes of its feed from here on, with when it landed.
+    const reads: { at: number; feed: HomeFeed }[] = [];
+    let answeredAt = 0;
+
     await test.step("J4.4 Home shows the approval on the task's card, and the person approves it there", async () => {
       const region = await openTasksHome(page);
       await expect(
@@ -1184,6 +1196,11 @@ test.describe("tasks with approvals, flag on", () => {
       ).toContainText(`OK to create library folder “${folder}”?`);
       const button = approveButton(region);
       await expect(button, "the card should offer to approve it").toBeVisible();
+      recordHomeReads(page, reads);
+      // The expert's reply to the answer holds after two words, so the time
+      // between the answer and the reply is long enough to watch.
+      heldReplies.hold(aside.nonce);
+      answeredAt = Date.now();
       const [request] = await Promise.all([
         page.waitForRequest(isReviewAction),
         button.click(),
@@ -1193,6 +1210,47 @@ test.describe("tasks with approvals, flag on", () => {
       expect(body.reviews.map((review) => review.approved)).toEqual([true]);
     });
 
+    await test.step("J4.4b until the reply lands, Home says the expert is on it and asks nothing", async () => {
+      const region = yourTasks(page);
+      const onIt = `1 approved. ${chat.expert.name} is on it.`;
+      await expect
+        .poll(() => teamMemberLine(page, chat.expert.name), {
+          message: "the team row should say the expert has the answer",
+          timeout: 10_000,
+        })
+        .toBe(onIt);
+      await expect
+        .poll(
+          () =>
+            reads.filter(({ at }) => at - answeredAt <= ANSWERED_READS_WITHIN)
+              .length,
+          {
+            message: `Home should read its feed at least twice within ${ANSWERED_READS_WITHIN / 1000} s of the answer`,
+            timeout: ANSWERED_READS_WITHIN,
+          },
+        )
+        .toBeGreaterThanOrEqual(2);
+      const asked = reads.flatMap(({ feed }) =>
+        feed.cards
+          .filter((card) => card.task.id === chat.taskID)
+          .filter((card) => card.kind !== "result")
+          .map((card) => card.ask),
+      );
+      expect(asked, "no feed should ask again for the answered OK").toEqual([]);
+      expect(
+        reads.at(-1)?.feed.summary.carrying_on,
+        "the feed should count the task as carrying the answer",
+      ).toBe(1);
+      await expect(region).not.toContainText("I need your OK in the chat");
+      await expect(page.getByText("Answered elsewhere")).toHaveCount(0);
+      expect(
+        (await chatTasks(page, chat.sessionID)).tasks[0]?.standing,
+        "the chat card says the same",
+      ).toBe(onIt);
+      await heldReplies.release(aside.nonce);
+    });
+
+    let doneAt = 0;
     await test.step("J4.5 the expert is woken, the folder is made and the task is done", async () => {
       const task = await waitForTask(
         page,
@@ -1201,10 +1259,30 @@ test.describe("tasks with approvals, flag on", () => {
         "the task should finish once the approved folder is made",
         MODEL_TURN_TIMEOUT,
       );
+      doneAt = Date.now();
       expect(task.result?.sent, "one action sent").toBe(1);
       expect(await folderNames(page), "the folder should exist").toContain(
         folder,
       );
+    });
+
+    await test.step("J4.5b Home, still open, shows the result soon after the task is done", async () => {
+      const resultCard = () =>
+        reads
+          .filter(({ at }) => at >= doneAt)
+          .flatMap(({ feed }) => feed.cards)
+          .find((card) => card.task.id === chat.taskID);
+      await expect
+        .poll(() => resultCard()?.kind ?? null, {
+          message: "Home's next read should carry the result",
+          timeout: RESULT_AFTER_DONE,
+        })
+        .toBe("result");
+      await expect(
+        yourTasks(page).getByRole("article", { name: resultCard()!.ask }),
+        "Home should show the result card",
+      ).toBeVisible();
+      await expect(page.getByText("Answered elsewhere")).toHaveCount(0);
     });
 
     await test.step("J4.6 in the chat, the update quotes the message the task started from", async () => {
