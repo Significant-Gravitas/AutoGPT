@@ -1,7 +1,16 @@
+---
+description: Read a Hacker News user's public profile from Hacker News's official API, with no account or API key.
+layout:
+  description:
+    visible: false
+---
+
 # Hacker News Users
 <!-- MANUAL: file_description -->
 Read a Hacker News user's public profile from Hacker News's official API (hacker-news.firebaseio.com), which needs no account or API key.
 <!-- END MANUAL -->
+
+[Hacker News on AutoGPT](https://agpt.co/integrations/hacker-news/)
 
 ## Hacker News Get User
 

@@ -112,6 +112,8 @@ def setup_app_auth(mock_jwt_user, mocker: pytest_mock.MockerFixture):
     from autogpt_libs.auth.dependencies import get_request_context
 
     mocker.patch.object(chat_routes, "cancel_background_subtasks", new=AsyncMock())
+    # The cancel route's stop step is a Redis script; its tests run it for real.
+    mocker.patch.object(chat_routes, "stop_follow_ups", new=AsyncMock(return_value=[]))
     mocker.patch.object(
         chat_routes,
         "background_task_db",
@@ -5373,8 +5375,8 @@ def test_cancel_confirms_once_the_next_turn_holds_the_session(
 
     assert response.json()["cancelled"] is True
     mock_registry.mark_session_completed.assert_not_awaited()
-    # Only the up-front clear; the next turn's follow-ups stay queued.
-    clear_pending.assert_awaited_once()
+    # No clear once the next turn holds the session; its follow-ups stay queued.
+    clear_pending.assert_not_awaited()
 
 
 def test_cancel_session_clears_pending_buffer(
@@ -5382,45 +5384,28 @@ def test_cancel_session_clears_pending_buffer(
 ) -> None:
     """Cancelling a turn must drop any queued follow-ups so they don't
     leak into the next unrelated turn (the pending buffer only exists to
-    feed the running turn).  Regression test for the orphan-pending bug:
-    before the fix, cancel published the executor event but left the
-    Redis buffer intact until its 1h TTL."""
+    feed the running turn), and report them for the client to give back."""
     _mock_validate_session(mocker)
     mocker.patch(
         "backend.copilot.turn_queue.cancel_queued_turn",
         new=AsyncMock(return_value=True),
     )
-    mock_clear = mocker.patch(
-        "backend.api.features.chat.routes.clear_pending_messages_unsafe",
-        new_callable=AsyncMock,
+    mock_stop = mocker.patch.object(
+        chat_routes,
+        "stop_follow_ups",
+        new=AsyncMock(
+            return_value=[
+                pending_messages_module.PendingMessage(content="typed before")
+            ]
+        ),
     )
 
     response = client.post("/sessions/sess-1/cancel")
 
     assert response.status_code == 200
     assert response.json()["cancelled"] is True
-    mock_clear.assert_awaited_once_with("sess-1")
-
-
-def test_cancel_session_survives_pending_clear_failure(
-    mocker: pytest_mock.MockerFixture,
-) -> None:
-    """A Redis hiccup while clearing the pending buffer must not block the
-    cancel itself — the clear is best-effort cleanup, the cancel is not."""
-    _mock_validate_session(mocker)
-    mocker.patch(
-        "backend.copilot.turn_queue.cancel_queued_turn",
-        new=AsyncMock(return_value=True),
-    )
-    mocker.patch(
-        "backend.api.features.chat.routes.clear_pending_messages_unsafe",
-        new=AsyncMock(side_effect=RuntimeError("redis down")),
-    )
-
-    response = client.post("/sessions/sess-1/cancel")
-
-    assert response.status_code == 200
-    assert response.json()["cancelled"] is True
+    assert response.json()["discarded_messages"] == ["typed before"]
+    mock_stop.assert_awaited_once_with("sess-1")
 
 
 def test_cancel_session_reclears_pending_buffer_after_running_settles(
@@ -5428,10 +5413,9 @@ def test_cancel_session_reclears_pending_buffer_after_running_settles(
 ) -> None:
     """The running path must clear the buffer a second time after the turn
     is confirmed stopped.  The first clear only drops what existed when
-    cancel started; a follow-up CAS-pushed during the 0-5s cancel window
-    (stream meta still ``status='running'``) would otherwise survive and
-    leak into the next turn.  Re-clearing once status flips out of running —
-    when the CAS gate rejects new writes — closes that race."""
+    cancel started; the Stop's hold keeps HTTP sends out after it, but an
+    internal sender writes past that gate during the 0-5s cancel window and
+    would otherwise leak into the next turn."""
     from backend.copilot.stream_registry import ActiveSession
 
     _mock_validate_session(mocker)
@@ -5463,6 +5447,9 @@ def test_cancel_session_reclears_pending_buffer_after_running_settles(
         "backend.api.features.chat.routes.enqueue_cancel_task",
         new_callable=AsyncMock,
     )
+    mock_stop = mocker.patch.object(
+        chat_routes, "stop_follow_ups", new=AsyncMock(return_value=[])
+    )
     mock_clear = mocker.patch(
         "backend.api.features.chat.routes.clear_pending_messages_unsafe",
         new_callable=AsyncMock,
@@ -5472,9 +5459,9 @@ def test_cancel_session_reclears_pending_buffer_after_running_settles(
 
     assert response.status_code == 200
     assert response.json()["cancelled"] is True
-    # Once up front, once after the turn settles.
-    assert mock_clear.await_count == 2
-    assert all(call.args == ("sess-1",) for call in mock_clear.await_args_list)
+    # Taken up front, cleared again after the turn settles.
+    mock_stop.assert_awaited_once_with("sess-1")
+    mock_clear.assert_awaited_once_with("sess-1")
 
 
 # ─── session_assign_user ──────────────────────────────────────────────
@@ -6725,7 +6712,7 @@ def test_start_session_desktop_returns_the_stream(
     config = mocker.patch("backend.api.features.chat.routes.ChatConfig")
     config.return_value.active_e2b_api_key = "e2b-key"
     mocker.patch(
-        "backend.api.features.chat.routes.open_desktop",
+        "backend.api.features.chat.routes.open_desktop_from_ui",
         new_callable=AsyncMock,
         return_value=(
             DesktopStream(url="https://6080-sbx.e2b.app/vnc.html", sandbox_id="sbx"),
@@ -6749,13 +6736,40 @@ def test_start_session_desktop_refused_under_a_sandbox_limit_is_a_429_saying_so(
     config = mocker.patch("backend.api.features.chat.routes.ChatConfig")
     config.return_value.active_e2b_api_key = "e2b-key"
     mocker.patch(
-        "backend.api.features.chat.routes.open_desktop",
+        "backend.api.features.chat.routes.open_desktop_from_ui",
         new_callable=AsyncMock,
         side_effect=SandboxLimitError("Too many sandboxes are running right now."),
     )
     response = client.post("/sessions/sess-1/desktop")
     assert response.status_code == 429
     assert response.json()["detail"] == "Too many sandboxes are running right now."
+
+
+def test_start_session_desktop_past_the_usage_allowance_is_a_429_and_opens_nothing(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """No turn's admission stands behind the panel's open, so the route itself
+    must refuse a box on the platform's E2B key once the allowance is spent."""
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=_session_like(None),
+    )
+    config = mocker.patch("backend.api.features.chat.routes.ChatConfig")
+    config.return_value.active_e2b_api_key = "e2b-key"
+    mocker.patch(
+        "backend.copilot.computer.platform_spend_refusal",
+        new_callable=AsyncMock,
+        return_value="You've reached your daily usage limit.",
+    )
+    mocker.patch("backend.copilot.computer._charge_box_time", new_callable=AsyncMock)
+    open_desktop = mocker.patch(
+        "backend.copilot.computer.open_desktop", new_callable=AsyncMock
+    )
+    response = client.post("/sessions/sess-1/desktop")
+    assert response.status_code == 429
+    assert response.json()["detail"] == "You've reached your daily usage limit."
+    open_desktop.assert_not_awaited()
 
 
 def test_start_session_desktop_without_e2b_is_503(
@@ -6792,7 +6806,7 @@ def test_start_session_desktop_is_refused_for_a_local_pc_chat(
     config = mocker.patch("backend.api.features.chat.routes.ChatConfig")
     config.return_value.active_e2b_api_key = "e2b-key"
     open_desktop = mocker.patch(
-        "backend.api.features.chat.routes.open_desktop", new_callable=AsyncMock
+        "backend.api.features.chat.routes.open_desktop_from_ui", new_callable=AsyncMock
     )
 
     response = client.post("/sessions/sess-1/desktop")
@@ -6818,7 +6832,7 @@ def test_start_session_desktop_is_refused_for_an_archived_experts_chat(
         return_value=False,
     )
     open_desktop = mocker.patch(
-        "backend.api.features.chat.routes.open_desktop", new_callable=AsyncMock
+        "backend.api.features.chat.routes.open_desktop_from_ui", new_callable=AsyncMock
     )
     response = client.post("/sessions/sess-1/desktop")
     # Same non-enumerable 404 a turn gets for a fired or foreign expert.

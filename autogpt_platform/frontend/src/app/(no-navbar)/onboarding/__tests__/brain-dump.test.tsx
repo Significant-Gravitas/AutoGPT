@@ -5,6 +5,7 @@ import {
   getUploadBrainDumpPartMockHandler200,
 } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump.msw";
 import type { FinalizeResponseOttoReplyKind } from "@/app/api/__generated__/models/finalizeResponseOttoReplyKind";
+import { resetClientRequestFailureLog } from "@/app/api/mutators/request-failure-log";
 import openapi from "@/app/api/openapi.json";
 import { server } from "@/mocks/mock-server";
 import {
@@ -16,6 +17,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import * as Sentry from "@sentry/nextjs";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import posthog from "posthog-js";
@@ -126,6 +128,12 @@ vi.mock("@/services/environment", async (importOriginal) => {
 
 vi.mock("posthog-js", () => ({
   default: { capture: vi.fn() },
+}));
+
+vi.mock("@sentry/nextjs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@sentry/nextjs")>()),
+  addBreadcrumb: vi.fn(),
+  captureMessage: vi.fn(),
 }));
 
 // AnimatePresence can retain the outgoing timer in happy-dom even after the
@@ -442,6 +450,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // A refusal the request log saw opens a 10 s window; clear it so no timer
+  // outlives the file.
+  resetClientRequestFailureLog();
 });
 
 describe("onboarding brain dump", () => {
@@ -957,6 +968,224 @@ describe("onboarding brain dump — finishing a take", () => {
     await waitFor(() => expect(finishDiscard).toBeDefined());
     finishDiscard!();
     expect(await screen.findByRole("button", { name: "Talk" })).toBeDefined();
+  });
+});
+
+const PART_REFUSED =
+  "Request failed on client: POST /api/onboarding/brain-dump/parts 409";
+const TAKE_DISCARDED_WHILE_RECORDING =
+  "Brain dump part refused: its take was discarded while being recorded";
+const DISCARDED_DETAIL = "This recording was discarded";
+
+function partRefusalsReported() {
+  return vi
+    .mocked(Sentry.captureMessage)
+    .mock.calls.map(([message]) => message)
+    .filter(
+      (message) =>
+        message === PART_REFUSED || message === TAKE_DISCARDED_WHILE_RECORDING,
+    );
+}
+
+function partRefusalsLeftAsBreadcrumbs() {
+  return vi
+    .mocked(Sentry.addBreadcrumb)
+    .mock.calls.filter(([breadcrumb]) => breadcrumb.message === PART_REFUSED);
+}
+
+// The first part stays on the wire until `refuse()`, then gets the server's
+// answer for a part of a take it has dropped. Later parts are accepted, and
+// the take each belongs to is kept in `accepted`.
+function holdFirstPartThenRefuseIt() {
+  const parts = { held: false, accepted: [] as string[], refuse: () => {} };
+  const refusal = new Promise<void>((resolve) => {
+    parts.refuse = resolve;
+  });
+  onTestFinished(() => parts.refuse());
+  server.use(
+    http.post(
+      "/api/proxy/api/onboarding/brain-dump/parts",
+      async ({ request }) => {
+        const recordingId = String(
+          (await request.formData()).get("recording_id"),
+        );
+        if (!parts.held) {
+          parts.held = true;
+          await refusal;
+          return HttpResponse.json(
+            { detail: DISCARDED_DETAIL },
+            { status: 409 },
+          );
+        }
+        parts.accepted.push(recordingId);
+        return HttpResponse.json({
+          recording_id: recordingId,
+          part_index: 0,
+          received_bytes: 9,
+          total_bytes: 9,
+        });
+      },
+    ),
+  );
+  return parts;
+}
+
+function recordDiscardedTakes() {
+  const discarded: string[] = [];
+  server.use(
+    getDiscardBrainDumpMockHandler200((info) => {
+      discarded.push(
+        new URL(info.request.url).searchParams.get("recording_id") ?? "",
+      );
+      return { status: null };
+    }),
+  );
+  return discarded;
+}
+
+async function pressTalk() {
+  landOnPainPointsStep();
+  render(<OnboardingPage />);
+  await screen.findByText(DUMP_HEADLINE);
+  await userEvent.click(screen.getByRole("button", { name: "Talk" }));
+}
+
+// BUILDER-9A6. A take's last part can still be on its way when the person
+// throws the take away. The server drops the take first and refuses the part.
+describe("onboarding brain dump — a part still on its way when the take is thrown away", () => {
+  beforeEach(() => {
+    resetClientRequestFailureLog();
+    vi.mocked(Sentry.captureMessage).mockClear();
+    vi.mocked(Sentry.addBreadcrumb).mockClear();
+  });
+
+  it("sends the fresh take after Retry recording, and reports nothing", async () => {
+    const parts = holdFirstPartThenRefuseIt();
+    const discarded = recordDiscardedTakes();
+    const finalized = finalizeReturns({ status: "completed" });
+    await pressTalk();
+    await waitFor(() => expect(parts.held).toBe(true));
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Retry recording" }),
+    );
+    await waitFor(() => expect(discarded).toHaveLength(1));
+    parts.refuse();
+    await waitFor(() =>
+      expect(partRefusalsLeftAsBreadcrumbs()).toHaveLength(1),
+    );
+    await waitFor(() => expect(parts.accepted).toHaveLength(1));
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Send recording" })
+          .getAttribute("aria-disabled"),
+      ).toBe("false"),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Send recording" }),
+    );
+
+    expect(await screen.findByTestId("step-plan")).toBeDefined();
+    const sent = (finalized[0] as { recording_id: string }).recording_id;
+    expect(sent).not.toBe(discarded[0]);
+    expect(parts.accepted).toEqual([sent]);
+    expect(partRefusalsReported()).toEqual([]);
+  });
+
+  it("goes back to Talk after Discard recording, and reports nothing", async () => {
+    const parts = holdFirstPartThenRefuseIt();
+    const discarded = recordDiscardedTakes();
+    await pressTalk();
+    await waitFor(() => expect(parts.held).toBe(true));
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Cancel recording" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Discard recording" }),
+    );
+    await waitFor(() => expect(discarded).toHaveLength(1));
+    parts.refuse();
+
+    expect(await screen.findByRole("button", { name: "Talk" })).toBeDefined();
+    await waitFor(() =>
+      expect(partRefusalsLeftAsBreadcrumbs()).toHaveLength(1),
+    );
+    expect(partRefusalsReported()).toEqual([]);
+  });
+
+  // Back unmounts the step while its part uploads; coming forward offers the
+  // take back, and Start over throws it away under the part still on its way.
+  it("goes back to Talk after Back and Start over, and reports nothing", async () => {
+    const parts = holdFirstPartThenRefuseIt();
+    const discarded = recordDiscardedTakes();
+    await pressTalk();
+    await waitFor(() => expect(parts.held).toBe(true));
+
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByTestId("step-role");
+    act(() => useOnboardingWizardStore.getState().nextStep());
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Start over" }),
+    );
+    await waitFor(() => expect(discarded).toHaveLength(1));
+    parts.refuse();
+
+    expect(await screen.findByRole("button", { name: "Talk" })).toBeDefined();
+    await waitFor(() =>
+      expect(partRefusalsLeftAsBreadcrumbs()).toHaveLength(1),
+    );
+    expect(partRefusalsReported()).toEqual([]);
+  });
+
+  // Nothing here threw the take away: something else did, such as a second
+  // tab's recovery prompt, while the person was still talking into it.
+  it("reports a take refused while it is being recorded, once, and says the recording didn't reach us", async () => {
+    const attempts: string[] = [];
+    server.use(
+      http.post(
+        "/api/proxy/api/onboarding/brain-dump/parts",
+        async ({ request }) => {
+          attempts.push(String((await request.formData()).get("recording_id")));
+          return HttpResponse.json(
+            { detail: DISCARDED_DETAIL },
+            { status: 409 },
+          );
+        },
+      ),
+    );
+    await pressTalk();
+    await waitFor(() =>
+      expect(partRefusalsReported()).toEqual([TAKE_DISCARDED_WHILE_RECORDING]),
+    );
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Send recording" }),
+    );
+
+    expect(
+      await screen.findByText("Part of your recording didn't reach us."),
+    ).toBeDefined();
+    // Sending tried the part again; the take is still reported once.
+    expect(attempts.length).toBeGreaterThan(1);
+    expect(partRefusalsReported()).toEqual([TAKE_DISCARDED_WHILE_RECORDING]);
+  });
+
+  it("reports another 409 on a part as a failed request, not as a discarded take", async () => {
+    server.use(
+      http.post("/api/proxy/api/onboarding/brain-dump/parts", () =>
+        HttpResponse.json(
+          { detail: "Another conflict on this part" },
+          { status: 409 },
+        ),
+      ),
+    );
+    await pressTalk();
+    await waitFor(() => expect(partRefusalsReported()).toContain(PART_REFUSED));
+    expect(partRefusalsReported()).not.toContain(
+      TAKE_DISCARDED_WHILE_RECORDING,
+    );
   });
 });
 

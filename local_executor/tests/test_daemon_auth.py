@@ -630,6 +630,68 @@ async def test_a_refresh_that_could_not_reach_the_server_is_retried(
         assert await daemon._get_access_token(refresh_on_fail=True, rejected_token="stale") is None
 
 
+def _refresh_failure(name: str) -> Exception:
+    import httpx
+
+    from autogpt_local_executor.auth import ExchangeTimeoutError
+
+    request = httpx.Request("POST", "https://platform.example/api/oauth/token")
+    if name == "ExchangeTimeoutError":
+        return ExchangeTimeoutError("The platform took longer than 30 s to answer.")
+    return getattr(httpx, name)(name, request=request)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "may_have_arrived"),
+    [
+        # No connection was made, so the request never left.
+        ("ConnectError", False),
+        ("ConnectTimeout", False),
+        ("PoolTimeout", False),
+        ("ProxyError", False),
+        ("UnsupportedProtocol", False),
+        # The request was on its way, or sent: whether the platform took it
+        # can't be told from here.
+        ("ReadTimeout", True),
+        ("ReadError", True),
+        ("WriteTimeout", True),
+        ("WriteError", True),
+        ("RemoteProtocolError", True),
+        ("ExchangeTimeoutError", True),
+    ],
+)
+async def test_a_refresh_whose_answer_never_came_says_the_retry_may_be_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str, may_have_arrived: bool
+) -> None:
+    """The platform replaces the refresh token as it answers an exchange.
+    When the answer is lost after the request went out, the shim still
+    holds the old token, and the retry sends it: right if the platform never
+    took the request, and refused as reuse if it did, which ends the
+    sign-in. The retry stays, since not retrying would end the sign-in in
+    both cases, but its message only said "retrying". It now says what the
+    retry may meet, where the request may have arrived, and doesn't where
+    it never left."""
+    from autogpt_local_executor.auth import OAuthFlow
+    from autogpt_local_executor.daemon import TokenRefreshUnavailableError
+
+    daemon = _daemon(tmp_path)
+    daemon.token_store = SimpleNamespace(get_access_token=AsyncMock(return_value="stale"))
+
+    async def refresh(_flow) -> None:
+        raise _refresh_failure(failure)
+
+    monkeypatch.setattr(OAuthFlow, "refresh_token", refresh)
+
+    with pytest.raises(TokenRefreshUnavailableError) as retried:
+        await daemon._get_access_token(refresh_on_fail=True, rejected_token="stale")
+
+    message = str(retried.value)
+    assert "retrying" in message
+    assert ("`autogpt-shim auth`" in message) is may_have_arrived, message
+    assert ("refuse the retry" in message) is may_have_arrived, message
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("where", "error", "restart"),

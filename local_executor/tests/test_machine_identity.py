@@ -801,6 +801,123 @@ def test_a_value_that_was_not_written_whole_leaves_no_file(monkeypatch) -> None:
     assert list(path.parent.iterdir()) == []
 
 
+def _the_name_is_made_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A filesystem where the value can only get its name by the name being
+    made new and the value written under it, on whichever OS the test runs:
+    no hard links, and no rename that refuses to replace in one step."""
+
+    def no_links(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(machine_identity.os, "link", no_links, raising=False)
+    monkeypatch.setattr(machine_identity, "rename_no_replace_in_one_step", lambda _src, _dst: False)
+
+
+def test_a_value_whose_line_ending_alone_was_not_written_is_not_taken_away_again(
+    monkeypatch,
+) -> None:
+    """A value under its name counts as whole with or without its line
+    ending (test_a_value_without_its_newline_is_whole). The write that
+    failed was cleaned up after by another rule, though: the file stayed
+    only if all of it had been written. With the 64 digits on the disk and
+    the disk full for the line ending, another start read the value and
+    went on under its ID, and then the file was removed: the next start
+    made a new value, and the computer had two IDs."""
+    _the_name_is_made_first(monkeypatch)
+    path = machine_identity.seed_path()
+    fdopen = machine_identity.os.fdopen
+    opened = 0
+    read_by_another_start: list[bytes] = []
+
+    class AllButTheLineEnding:
+        """The file the value is written under its name through. Its flush
+        gets the digits to the disk and fails on the byte after them."""
+
+        def __init__(self, handle: Any) -> None:
+            self._handle = handle
+            self._unwritten = b""
+
+        def __enter__(self) -> AllButTheLineEnding:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            self._handle.close()
+
+        def write(self, data: bytes) -> int:
+            self._unwritten += data
+            return len(data)
+
+        def flush(self) -> None:
+            assert self._unwritten.endswith(b"\n")
+            self._handle.write(self._unwritten[:-1])
+            self._handle.flush()
+            # Another start comes by now, and finds a whole value.
+            read_by_another_start.append(machine_identity.stored_seed())
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        def fileno(self) -> int:
+            return self._handle.fileno()
+
+    def the_disk_fills_under_the_name(descriptor: int, mode: str) -> Any:
+        nonlocal opened
+        opened += 1
+        handle = fdopen(descriptor, mode)
+        # The first file is this start's own, which the value is copied from.
+        return handle if opened == 1 else AllButTheLineEnding(handle)
+
+    monkeypatch.setattr(machine_identity.os, "fdopen", the_disk_fills_under_the_name)
+    # The start whose write failed still stops.
+    with pytest.raises(machine_identity.MachineIdError) as stopped:
+        machine_identity.stored_seed()
+    monkeypatch.setattr(machine_identity.os, "fdopen", fdopen)
+
+    assert stopped.value.error is not None and stopped.value.error.errno == errno.ENOSPC
+    assert opened == 2 and len(read_by_another_start) == 1
+    # What the other start read is still there, and the next start has it.
+    assert path.read_bytes() == read_by_another_start[0].hex().encode("ascii")
+    assert machine_identity.stored_seed() == read_by_another_start[0]
+    assert [entry.name for entry in path.parent.iterdir()] == ["machine-id-seed"]
+
+
+@pytest.mark.parametrize("digits", [0, 10, 63])
+def test_a_value_cut_short_of_its_digits_still_leaves_no_file(monkeypatch, digits: int) -> None:
+    """What no start would take for a value is still taken away again, on
+    every OS: left there, it would stop every later start."""
+    _the_name_is_made_first(monkeypatch)
+    path = machine_identity.seed_path()
+    fdopen = machine_identity.os.fdopen
+    opened = 0
+
+    class CutShort:
+        def __init__(self, handle: Any) -> None:
+            self._handle = handle
+
+        def __enter__(self) -> CutShort:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            self._handle.close()
+
+        def write(self, data: bytes) -> int:
+            self._handle.write(data[:digits])
+            self._handle.flush()
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    def second_file_fills_the_disk(descriptor: int, mode: str) -> Any:
+        nonlocal opened
+        opened += 1
+        handle = fdopen(descriptor, mode)
+        return handle if opened == 1 else CutShort(handle)
+
+    monkeypatch.setattr(machine_identity.os, "fdopen", second_file_fills_the_disk)
+
+    with pytest.raises(machine_identity.MachineIdError):
+        machine_identity.stored_seed()
+
+    assert opened == 2
+    assert list(path.parent.iterdir()) == []
+
+
 def test_a_value_another_start_is_still_writing_is_waited_for() -> None:
     """Where the name is made first and the value written into it, another
     start can find the name with less than a value under it. It waits for
@@ -1018,6 +1135,410 @@ def test_a_start_that_cannot_read_the_identifier_stops_rather_than_be_another_co
     _this_computer_is(monkeypatch, tmp_path, "macos")
     third = _daemon(_config(tmp_path, audit_log_path=tmp_path / "third.log")).machine_id
     assert third == first
+
+
+# ── A Linux identifier that may no longer be read ────────────────────────────
+
+OTHER_LINUX_MACHINE_ID = "4a8d2c6e0b174f93a5d7e1c3b9f20846"
+
+
+def _a_linux_computer(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    identifier: str = LINUX_MACHINE_ID,
+    name: str = "machine-id",
+) -> Path:
+    """Have the shim be on a Linux computer whose identifier is in a file of
+    the test's, for the rest of the test, and return the file."""
+    file = tmp_path / name
+    if not file.exists():
+        file.write_text(identifier + "\n", encoding="utf-8")
+    monkeypatch.setattr(platform_info, "detect_platform", lambda: "linux")
+    monkeypatch.setattr(platform_info, "_LINUX_MACHINE_ID_FILES", (str(file),), raising=False)
+    _READ.cache_clear()
+    return file
+
+
+def _may_no_longer_be_read(monkeypatch: pytest.MonkeyPatch, file: Path) -> None:
+    """`file` is still there, and this account may no longer read it: what
+    opening it gives once its mode, its access list or a sandbox shuts the
+    account out, on whichever OS the test runs. Nothing else about the file
+    changes, as nothing does when its permissions do."""
+
+    def not_ours(name: Any, *args: Any, **kwargs: Any) -> Any:
+        if os.path.abspath(os.fspath(name)) == os.path.abspath(file):
+            raise PermissionError(errno.EACCES, "Permission denied", os.fspath(name))
+        return open(name, *args, **kwargs)
+
+    # The reader's own `open`, not everyone's.
+    monkeypatch.setattr(platform_info, "open", not_ours, raising=False)
+    _READ.cache_clear()
+
+
+def _start(tmp_path: Path, log: str) -> str:
+    """The machine ID a start runs under, as another process: the
+    identifier is read again."""
+    _READ.cache_clear()
+    return _daemon(_config(tmp_path, audit_log_path=tmp_path / log)).machine_id
+
+
+def _kept() -> Path:
+    return machine_identity.seed_path().with_name("machine-id-kept")
+
+
+def test_a_linux_identifier_that_may_no_longer_be_read_leaves_the_computer_its_id(
+    monkeypatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A file this account may not read counts as no identifier, since it
+    stays that way from one start to the next. Not when it could be read
+    at an earlier start: the ID from the stored value alone is another one,
+    so the platform saw a new computer, and each chat bound to this one
+    asked for its computer and folder again. Permissions can change between
+    two starts (a hardened /etc, a sandbox the service now runs in)."""
+    import logging
+
+    file = _a_linux_computer(monkeypatch, tmp_path)
+    first = _start(tmp_path, "first.log")
+    seed = machine_identity.stored_seed()
+    assert first == machine_identity.derive_machine_id(LINUX_MACHINE_ID, seed)
+
+    _may_no_longer_be_read(monkeypatch, file)
+    assert platform_info.os_machine_identifier() is None
+    with caplog.at_level(logging.WARNING, logger="autogpt_local_executor.machine_identity"):
+        second = _start(tmp_path, "second.log")
+
+    # The same computer, and not the one the stored value alone would give.
+    assert second == first
+    assert second != machine_identity.derive_machine_id(None, seed)
+    # It is said, with the file's name and without the identifier.
+    assert str(file) in caplog.text
+    for spelling in _spellings(LINUX_MACHINE_ID):
+        assert spelling not in caplog.text
+    # And at the start after that, and once the file can be read again.
+    assert _start(tmp_path, "third.log") == first
+    monkeypatch.delattr(platform_info, "open")
+    assert _start(tmp_path, "fourth.log") == first
+
+
+def test_a_linux_identifier_whose_mode_shuts_the_account_out_leaves_the_computer_its_id(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The same with the file's own mode, where that binds this account."""
+    file = _a_linux_computer(monkeypatch, tmp_path)
+    first = _start(tmp_path, "first.log")
+    file.chmod(0)
+    try:
+        if os.access(file, os.R_OK):
+            pytest.skip("this account reads the file whatever its mode (root, or Windows)")
+        assert _start(tmp_path, "second.log") == first
+    finally:
+        file.chmod(0o644)
+
+
+@pytest.mark.parametrize("how", ["replaced", "written-again"])
+def test_an_identifier_file_that_is_another_one_now_gives_no_id_back(
+    monkeypatch, tmp_path: Path, how: str
+) -> None:
+    """The ID is kept for the file that was read, as long as it is that
+    file as it was: written again or replaced, it may hold another
+    identifier, and an ID is never kept for an identifier nobody read."""
+    file = _a_linux_computer(monkeypatch, tmp_path)
+    first = _start(tmp_path, "first.log")
+    seed = machine_identity.stored_seed()
+    written = file.stat().st_mtime_ns
+
+    if how == "replaced":
+        newer = tmp_path / "newer"
+        newer.write_text(OTHER_LINUX_MACHINE_ID + "\n", encoding="utf-8")
+        os.replace(newer, file)
+    else:
+        file.write_text(OTHER_LINUX_MACHINE_ID + "\n", encoding="utf-8")
+    # Whatever the clock's steps on this filesystem.
+    os.utime(file, ns=(written + 5_000_000_000, written + 5_000_000_000))
+    _may_no_longer_be_read(monkeypatch, file)
+
+    second = _start(tmp_path, "second.log")
+
+    assert second == machine_identity.derive_machine_id(None, seed)
+    assert second != first
+
+
+def _two_identifier_files(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, Path]:
+    """A Linux computer with a different identifier in each of the two
+    files the identifier is looked for in, in that order."""
+    first = _a_linux_computer(monkeypatch, tmp_path, LINUX_MACHINE_ID, "etc-machine-id")
+    second = tmp_path / "dbus-machine-id"
+    second.write_text(OTHER_LINUX_MACHINE_ID + "\n", encoding="utf-8")
+    both = (str(first), str(second))
+    monkeypatch.setattr(platform_info, "_LINUX_MACHINE_ID_FILES", both, raising=False)
+    return first, second
+
+
+def test_the_second_files_identifier_does_not_take_over_when_the_first_is_shut(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The identifier is looked for in two files, which can hold two. With
+    the first one shut, the read goes on to the second and finds an
+    identifier, so the kept ID was never asked for: the computer came out
+    as a new one, under the second file's identifier."""
+    first_file, _ = _two_identifier_files(monkeypatch, tmp_path)
+    first = _start(tmp_path, "first.log")
+    seed = machine_identity.stored_seed()
+    assert first == machine_identity.derive_machine_id(LINUX_MACHINE_ID, seed)
+
+    _may_no_longer_be_read(monkeypatch, first_file)
+    assert platform_info.os_machine_identifier() == OTHER_LINUX_MACHINE_ID
+
+    assert _start(tmp_path, "second.log") == first
+    # Nothing was kept for the second file meanwhile, so the first file's
+    # ID stands at the start after that too, and once it can be read again.
+    assert _start(tmp_path, "third.log") == first
+    monkeypatch.delattr(platform_info, "open")
+    assert _start(tmp_path, "fourth.log") == first
+
+
+def test_a_first_file_that_could_never_be_read_leaves_the_second_files_id(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Nothing is kept for a file no start read, so the identifier that
+    can be read is the computer's, as it always was there."""
+    first_file, second_file = _two_identifier_files(monkeypatch, tmp_path)
+    _may_no_longer_be_read(monkeypatch, first_file)
+
+    first = _start(tmp_path, "first.log")
+
+    seed = machine_identity.stored_seed()
+    assert first == machine_identity.derive_machine_id(OTHER_LINUX_MACHINE_ID, seed)
+    assert _start(tmp_path, "second.log") == first
+    # And it is the second file the ID is kept for. (Read as JSON: a
+    # Windows path's backslashes are written doubled in the file.)
+    kept_for = [entry["path"] for entry in json.loads(_kept().read_text(encoding="utf-8"))["files"]]
+    assert kept_for == [str(second_file)]
+
+
+def test_a_shut_second_file_is_not_asked_while_the_first_can_be_read(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The first file's identifier is the computer's. An ID kept for the
+    second, from when the first wasn't there, doesn't come back in its
+    place because the second is shut now."""
+    first_file, second_file = _two_identifier_files(monkeypatch, tmp_path)
+    aside = first_file.with_name("aside")
+    first_file.rename(aside)
+    from_the_second = _start(tmp_path, "first.log")
+    seed = machine_identity.stored_seed()
+    assert from_the_second == machine_identity.derive_machine_id(OTHER_LINUX_MACHINE_ID, seed)
+
+    aside.rename(first_file)
+    _may_no_longer_be_read(monkeypatch, second_file)
+
+    assert _start(tmp_path, "second.log") == machine_identity.derive_machine_id(
+        LINUX_MACHINE_ID, seed
+    )
+
+
+def test_a_shut_second_file_is_not_asked_while_the_first_holds_no_identifier(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The read stops at the first file that holds anything, an identifier
+    or not: systemd's `uninitialized`, say, which is no identifier. The
+    computer's ID is then the one it has without one. Shutting the second
+    file, which that read never got to, brought back the ID once kept for
+    it: a file the answer didn't come from changed the computer's ID."""
+    first_file, second_file = _two_identifier_files(monkeypatch, tmp_path)
+    first_file.unlink()
+    from_the_second = _start(tmp_path, "first.log")
+    seed = machine_identity.stored_seed()
+    assert from_the_second == machine_identity.derive_machine_id(OTHER_LINUX_MACHINE_ID, seed)
+
+    first_file.write_text("uninitialized\n", encoding="utf-8")
+    without_one = _start(tmp_path, "second.log")
+    assert without_one == machine_identity.derive_machine_id(None, seed)
+
+    _may_no_longer_be_read(monkeypatch, second_file)
+    assert _start(tmp_path, "third.log") == without_one
+
+
+def test_a_file_written_again_while_it_is_read_has_no_id_kept_for_it(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """What stat says is taken after the read. A file written again between
+    the two gave the identifier of one write and the look of the next, and
+    the ID was kept for that: a later start that may not read the file
+    would have taken the ID of an identifier the file no longer holds."""
+    _a_linux_computer(monkeypatch, tmp_path)
+    # Written again at every look: no two say the same.
+    written_at = iter(range(100, 10_000))
+    monkeypatch.setattr(platform_info, "_as_written", lambda status: (1, next(written_at), 33))
+
+    (read,) = platform_info.machine_identifier_files()
+
+    assert read.content == LINUX_MACHINE_ID
+    assert read.written is None
+    # And a start has its ID from what it read, and keeps nothing for it.
+    first = _start(tmp_path, "first.log")
+    seed = machine_identity.stored_seed()
+    assert first == machine_identity.derive_machine_id(LINUX_MACHINE_ID, seed)
+    assert not _kept().exists()
+
+
+def test_two_computers_that_share_a_home_folder_do_not_take_each_others_kept_id(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """They share the shim's folder, so what one start kept is there for
+    the other computer's starts. A computer that could never read its own
+    identifier must not come out as the one that could."""
+    ours = _a_linux_computer(monkeypatch, tmp_path, LINUX_MACHINE_ID, "ours")
+    first = _start(tmp_path, "ours-1.log")
+    seed = machine_identity.stored_seed()
+
+    # The other computer: its own file, which it could never read.
+    theirs = _a_linux_computer(monkeypatch, tmp_path, OTHER_LINUX_MACHINE_ID, "theirs")
+    _may_no_longer_be_read(monkeypatch, theirs)
+    other = _start(tmp_path, "theirs-1.log")
+    assert other == machine_identity.derive_machine_id(None, seed)
+    assert other != first
+    assert _start(tmp_path, "theirs-2.log") == other
+
+    # One that can read its own keeps an ID of its own beside the first's.
+    monkeypatch.delattr(platform_info, "open")
+    theirs_read = _start(tmp_path, "theirs-3.log")
+    assert theirs_read == machine_identity.derive_machine_id(OTHER_LINUX_MACHINE_ID, seed)
+    _may_no_longer_be_read(monkeypatch, theirs)
+    assert _start(tmp_path, "theirs-4.log") == theirs_read
+
+    # And the first computer still has its own.
+    _a_linux_computer(monkeypatch, tmp_path, LINUX_MACHINE_ID, "ours")
+    _may_no_longer_be_read(monkeypatch, ours)
+    assert _start(tmp_path, "ours-2.log") == first
+
+
+def test_a_new_stored_value_takes_no_id_kept_under_the_old_one(monkeypatch, tmp_path: Path) -> None:
+    """Deleting the stored value gives the computer a new ID. What was kept
+    for the identifier's file belongs to the old value, and doesn't bring
+    the old ID back."""
+    file = _a_linux_computer(monkeypatch, tmp_path)
+    first = _start(tmp_path, "first.log")
+    assert _kept().exists()
+
+    machine_identity.seed_path().unlink()
+    _may_no_longer_be_read(monkeypatch, file)
+    second = _start(tmp_path, "second.log")
+
+    assert second == machine_identity.derive_machine_id(None, machine_identity.stored_seed())
+    assert second != first
+
+
+def test_what_is_kept_holds_neither_the_identifier_nor_the_stored_value(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The operating system's identifier is never stored, in any spelling:
+    what is kept is the ID, which the platform is sent anyway, and what
+    stat says of the file."""
+    _a_linux_computer(monkeypatch, tmp_path)
+    first = _start(tmp_path, "first.log")
+
+    kept = _kept().read_text(encoding="utf-8")
+    assert first in kept
+    for spelling in _spellings(LINUX_MACHINE_ID):
+        assert spelling not in kept
+    assert machine_identity.stored_seed().hex() not in kept
+    if os.name != "nt":
+        assert stat.S_IMODE(_kept().stat().st_mode) == 0o600
+
+
+def test_a_start_with_nothing_new_to_keep_leaves_the_folder_as_it_was(
+    monkeypatch, tmp_path: Path
+) -> None:
+    _a_linux_computer(monkeypatch, tmp_path)
+    first = _start(tmp_path, "first.log")
+    folder = machine_identity.seed_path().parent
+    assert sorted(entry.name for entry in folder.iterdir()) == [
+        "machine-id-kept",
+        "machine-id-seed",
+    ]
+    before = (_kept().read_bytes(), _kept().stat().st_mtime_ns, _kept().stat().st_ino)
+
+    assert _start(tmp_path, "second.log") == first
+
+    assert (_kept().read_bytes(), _kept().stat().st_mtime_ns, _kept().stat().st_ino) == before
+    assert len(list(folder.iterdir())) == 2
+
+
+def test_an_identifier_that_could_never_be_read_keeps_nothing_and_stays_none(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A sandbox or a hardened /etc from the first start on: the ID comes
+    from the stored value alone at every start, as before, and the start
+    isn't stopped."""
+    file = _a_linux_computer(monkeypatch, tmp_path)
+    _may_no_longer_be_read(monkeypatch, file)
+
+    first = _start(tmp_path, "first.log")
+
+    assert first == machine_identity.derive_machine_id(None, machine_identity.stored_seed())
+    assert _start(tmp_path, "second.log") == first
+    assert not _kept().exists()
+
+
+@pytest.mark.parametrize(
+    "left_there",
+    [
+        b"",
+        b"\x00\xff not json",
+        b"[]",
+        b'{"files": "none"}',
+        b'{"files": [{"path": 3}, 4]}',
+        # Nested past what the parser follows: a RecursionError, which is no
+        # ValueError, and stopped the start.
+        b"[" * 50_000,
+        b'{"files": ' + b"[" * 50_000,
+        # And one far too long to be what a start wrote.
+        b'{"files": [' + b" " * 200_000 + b"]}",
+    ],
+    ids=["empty", "not-json", "a-list", "no-files", "no-entries", "nested", "nested-files", "long"],
+)
+def test_a_kept_file_that_cannot_be_made_sense_of_is_not_in_the_way(
+    monkeypatch, tmp_path: Path, left_there: bytes
+) -> None:
+    file = _a_linux_computer(monkeypatch, tmp_path)
+    seed = machine_identity.stored_seed()
+    _kept().write_bytes(left_there)
+
+    # Nothing to go by: as with no file.
+    _may_no_longer_be_read(monkeypatch, file)
+    assert _start(tmp_path, "first.log") == machine_identity.derive_machine_id(None, seed)
+
+    # A start that reads the identifier writes it anew.
+    monkeypatch.delattr(platform_info, "open")
+    second = _start(tmp_path, "second.log")
+    assert second == machine_identity.derive_machine_id(LINUX_MACHINE_ID, seed)
+    _may_no_longer_be_read(monkeypatch, file)
+    assert _start(tmp_path, "third.log") == second
+
+
+def test_a_folder_that_cannot_take_what_is_kept_does_not_stop_the_start(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Keeping it is for a later start's sake. This one has its identifier
+    and its ID."""
+    _a_linux_computer(monkeypatch, tmp_path)
+    seed = machine_identity.stored_seed()
+    replace = machine_identity.os.replace
+
+    def full(src: Any, dst: Any) -> None:
+        if Path(dst) == _kept():
+            raise OSError(errno.ENOSPC, "No space left on device")
+        replace(src, dst)
+
+    monkeypatch.setattr(machine_identity.os, "replace", full)
+
+    assert _start(tmp_path, "first.log") == machine_identity.derive_machine_id(
+        LINUX_MACHINE_ID, seed
+    )
+    assert [entry.name for entry in machine_identity.seed_path().parent.iterdir()] == [
+        "machine-id-seed"
+    ]
 
 
 def test_a_first_start_that_cannot_read_the_identifier_keeps_no_value(

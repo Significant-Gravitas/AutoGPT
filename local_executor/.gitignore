@@ -7,3 +7,7 @@ dist/
 build/
 .venv/
 
+
+# The repository ignores *.spec, as files PyInstaller writes. This one is
+# written by hand, and is what the standalone build is made from.
+!packaging/standalone/autogpt-shim.spec

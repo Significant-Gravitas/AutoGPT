@@ -21,10 +21,15 @@ product does what the user expects.
       expectedResponses: [{ status: 401, url: "/api/proxy/api/auth/user" }],
     });
     ```
+    Give `test.use` one entry, with a RegExp `url` to cover several URLs:
+    Playwright reads a list of two or more as a fixture's `[value, options]`
+    pair, so the guard gets the first entry instead of a list and throws.
     App-wide noise that is reviewed and harmless goes in `KNOWN_BENIGN` in
     `guard.ts`, with its reason. A real bug never goes there: if the guard
     catches one, that's a finding. Report it, and fix it or pin it (see
-    **Known bugs**).
+    **Known bugs**). The one exception is an open bug that shows only now
+    and then (see **Intermittent bugs**): the guard notes its errors
+    instead of failing on them.
   - **Hosted flags.** The frontend serves the values in `hosted-flags.json`
     (see below). Change single flags per journey with
     `test.use({ flagOverrides: { "<flag>": value } })`; the rest keep their
@@ -40,13 +45,19 @@ product does what the user expects.
     as a new hosted user does (`subscription-journey.spec.ts`).
     A journey never shares a user with another one and never depends on CI's
     seeded accounts.
+  - **No out-of-credits prompt.** The day's prompt counts as already shown
+    (`coverage-fixture.ts`), so it never opens over the page, for example once
+    a team organization with an empty balance is active. A test about that
+    prompt sets `test.use({ topUpPromptOpens: true })`
+    (`signup-onboarding-first-journey.spec.ts`).
 - **More than one person.** Give each other person (an admin, a second user)
-  a browser context of their own, made in a local `test.extend` fixture so it
-  is closed after the test, with `serveHostedFlags` from `./fixtures` and its
-  own `watchForUnexpectedErrors` guard, and sign them up with
-  `provisionNewJourneyUser`. `grantAdminRole` (`admin-role.ts`) makes one an
-  admin; it writes the stack's database, so skip with `adminGrantUnavailable()`
-  where that can't be reached. `marketplace-journey.spec.ts` does all of this.
+  a fixture of their own in a local `test.extend`, made with `asAnotherPerson`
+  from `./fixtures`: it signs up a new user in a browser context of their own
+  that gets the journey context's user agent, flags and first-visit prompts,
+  with a guard of its own, and closes it after the test. `grantAdminRole`
+  (`admin-role.ts`) makes one an admin; it writes the stack's database, so
+  skip with `adminGrantUnavailable()` where that can't be reached.
+  `marketplace-journey.spec.ts` does all of this.
 - **Undo what you change on the stack in a fixture's teardown,** not in a
   `finally` in the test's body: Playwright abandons the body when the test
   times out, but still tears its fixtures down. Wrap `provide()` in
@@ -76,6 +87,37 @@ product does what the user expects.
   - One pin per test, and a one-line check message.
   - The check must fail as an assertion, not by timing out. Give it a timeout
     well inside the test's.
+- **Intermittent bugs.** An open bug that shows only now and then, on runs
+  where nothing else changed, can't be pinned: CI accepts a pinned test only
+  if it fails every run. It goes in `INTERMITTENT_BUGS`
+  (`intermittent-bugs.ts`) with its issue, the pages it has been seen on
+  and a pattern matching its error, if all three hold: its issue is open,
+  it is intermittent, and no visit shows it every time, so no test can pin
+  it with `test.fail`. A bug that shows every time is pinned instead.
+  - **Only the pages it has been seen on.** `pages` is matched against a
+    page's path, without its query or hash, and anchored at both ends, so
+    `/build` covers `/build?flowID=…` but not `/builder`. The same error on
+    any other page, or on one the guard can't put down to a page, still
+    fails: a new bug can throw the same message, and catching it is what
+    the guard is for. When the bug shows on another page, add that page,
+    with the run or job it showed in, beside the others in the entry. Never
+    widen `pages` to cover every page.
+  - The guard then notes a page error or `console.error` that matches, on
+    one of those pages, instead of failing, in every browser it watches:
+    the journey's own, each `asAnotherPerson` one, the run-sharing
+    journey's visitor and each page the route crawl opens. The note is an
+    annotation, `known bug seen`, with `#<issue> on <path>: <error>`, so the
+    report still shows each one. The guard notes reports, one note each,
+    from whichever tab: an error the browser reported both as a page error
+    and as a `console.error` would make two. A hydration error is reported as
+    a page error alone (Next's production build hands it to `reportError`),
+    so each note of one is one occurrence.
+  - A note is not an error, and CI's report validator counts only errors: a
+    pinned test that also notes one still fails on its pin alone, and a note
+    excuses no other error.
+  - The list holds open bugs only. The guard's and the crawl's tests don't
+    depend on it: they note an example entry, #16925's former one
+    (`__tests__/example-intermittent-bug.ts`).
 - **Keep each journey under ~60 s.** The test timeout is 90 s.
 - **Reuse page objects** from `../pages/` and helpers from `../utils/`. Put
   helpers only journeys need (credits, users) in this folder.
@@ -102,7 +144,65 @@ calls to go quiet and the browser to go idle. That is a heuristic for
   for exists there and is served (the crawl answers a missing one itself, so
   the server logs no error for it);
 - none of its API requests stays open longer than 15 s;
-- the guard sees no failed API call, page error or `console.error`.
+- its tab has its title once the load has settled (below);
+- the guard sees no failed API call, page error or `console.error`;
+- at phone width, it fits the screen (below).
+
+**The tab's title** (`tab-title.ts`). A page names its tab in Next's
+metadata, or with a `<title>` it renders when only the browser knows the name
+(a workflow's). Either way React puts the title in place after it hydrates,
+and until then the title can still change: on a full load, React put Next's
+metadata title back over one a page had set in an effect (#17588). So the
+crawl waits, up to 5 s, for React to have put the document's title in place,
+then checks it:
+
+- it must be the page's title in `PAGE_TITLES` (`route-table.ts`), or the
+  app's own, "AutoGPT Platform", for a page that isn't listed. A visit that
+  sends the user on is checked against the page it lands on. A dynamic
+  route's entry is a pattern; its sample can give the exact title;
+- the page must not have named itself through `document.title`, on the page
+  it lands on, unless the title it set is still there after React put
+  Next's in place. That fails a page that names itself in an effect, listed
+  or not: name it in its metadata instead (a `layout.tsx` beside a client
+  page), or with a `<title>` on a route whose metadata has no title
+  (`title: null`), as the workflow page does.
+
+React puts Next's metadata in place at its lowest priority, after the rest
+of the page has hydrated, which on a busy page can take longer than the
+wait. A page whose title is right and that set none itself then passes, as
+the title is the server's and React keeps it, with a "tab title not put in
+place" note.
+
+**At phone width.** A page that passed the checks above is checked again in
+the same tab, resized to 390 × 844 (`phone-layout.ts`). It settles the same
+way, its API quiet counted from the resize, then:
+
+- it must not scroll sideways (`scrollWidth` at most the screen's width,
+  plus 1 px). The failure names the outermost boxes past the screen's right
+  edge that widen the page, and text that runs past its box;
+- no visible button, link, input, select, textarea or `[role=button]` may
+  run off the screen sideways, or be cut off by a box that clips its
+  overflow, past where scrolling that box reaches. One that is off screen but
+  can still be tabbed to counts too.
+
+A control inside scroll boxes is cut off only if no scroll positions of
+those boxes together show it whole inside every box that clips it (and,
+across, the screen). A box that can't scroll is a fixed edge, and overflow
+before a scroll box's start is out of its range. The check
+leaves alone a control on a carousel's slide, what a box truncating its text
+with an ellipsis or a line clamp hides of an inline control such as a link,
+and a control a person can't see: hidden, transparent, `aria-hidden`, inert,
+or 1 px or smaller.
+A cut-off control is put down to the nearest box that cuts it off, or to
+the screen when no box does. Each control and box it finds is a problem of
+its own, so a pin can match each one; a failure lists a page's first ten,
+and the test's `pages.json` all of them. A failing page gets a screenshot at
+390 px with what was found outlined, attached to its test. A visit that
+lands on another page by design isn't checked, as that page is; it is noted
+"unchecked at phone width", as is one whose other checks left less than 5 s
+of its time, or whose phone check runs into its last second.
+`phone-layout-journey.spec.ts` tests the check itself on pages made for it,
+without the stack.
 
 The pages are read from `src/app` when the tests are listed, so a new page is
 crawled as soon as it exists. It is crawled signed in, or as an admin under
@@ -118,6 +218,14 @@ page it opened and found broken still fails.
 - **A page that sends the user on, needs query parameters, or is public**
   gets an entry in `ROUTE_RULES` (`route-table.ts`), with the reason. Say
   where it lands, what it shows, or which error response it gets by design.
+- **A page that names its tab** lists its title in `PAGE_TITLES`
+  (`route-table.ts`): its visit fails otherwise, as its tab no longer says
+  "AutoGPT Platform".
+- **A page slow by design** sets its own time in its entry, with the reason:
+  `landingTimeoutMs` to land and `visitTimeoutMs` for its whole visit, its
+  phone check included. Every other page keeps the defaults, 20 s and 30 s.
+  `/account-closed` (it probes the account, reloads and is sent on) and
+  `/copilot/styleguide` (it renders every tool sample) do.
 - **A page only some stacks serve** is `localOnly` (only a local stack, such
   as the test-data page) or `hostedOnly` (only a stack that takes payments,
   such as Billing, which a self-hosted build without payments answers with
@@ -132,9 +240,11 @@ page it opened and found broken still fails.
   why it can't on this stack.
 - **A page with an open bug:** add it to `KNOWN_BUGS` (`route-table.ts`):
   the page, the issue, whom it shows for, what goes wrong, and a pattern
-  matching the problems it causes. The page is then left out of its group
-  and crawled in a test of its own per bug, pinned to it. Any other problem
-  on the page still fails that test. A bug a plain visit shows only now and
+  matching the problems it causes. The page's visit as that person is then
+  left out of its group and crawled in a test of its own per bug, pinned to
+  it; its visits as anyone else stay in their groups, so a bug that shows
+  for them too gets a pin for each. Any other problem on the page still
+  fails that test. A bug a plain visit shows only now and
   then, or a page with a dynamic segment, needs a visit that shows it every
   time, in the spec's `REPRODUCTIONS`; a hydration bug can open its page
   with the browser's clock ahead (`clockAheadMs`). A pinned test tries its
@@ -142,15 +252,67 @@ page it opened and found broken still fails.
   it pass; a try the crawl runs out of time for ends the tries, and with
   none made the test only notes the page. A bug other pages show too,
   depending on what they list, is `showsElsewhere`: their groups note it
-  rather than fail on it.
+  rather than fail on it. A test that opens a pinned page for another
+  reason, as the admin Marketplace's clock test does, notes that page's
+  known bugs too. A layout bug the phone check finds is pinned the same way,
+  with `atPhoneWidth`: its pattern matches the check's wording for that bug
+  alone ("its button … is cut off on the right", "it scrolls sideways to …
+  px: div… reaches"), and a try whose visit had no time left for the phone
+  check doesn't count; with no try that ran it, the test notes "pin not
+  evaluated at phone width" rather than pass as if the bug were fixed.
 - **When the fix lands,** drop the bug from `KNOWN_BUGS` and its visit from
   `REPRODUCTIONS`, and keep a visit that showed it every time as a test of
   its own that must load cleanly: the pages that show an age (#17309,
   #17310) still open with the browser's clock ahead.
 - **A bug that shows only now and then**, with no visit that shows it every
   time, can't be pinned: CI accepts a pinned test only if it fails every
-  run. Add it to `INTERMITTENT_BUGS` with its issue. The crawl then notes it
-  on any page it shows on, with an annotation, rather than fail.
+  run. Add it to `INTERMITTENT_BUGS` (see **Intermittent bugs** above), with
+  the pages it has been seen on. On those pages the guard notes its errors,
+  and the crawl does the same for a problem its own checks find, with a
+  `known bug seen` annotation rather than a failure. Each is matched against
+  the page it happened on, never the path the visit opened: what the checks
+  found, against the page they ran on, where the visit's tab ended up; what
+  the guard collected, as the guard decided it, against the page each error
+  came from. On any other
+  page it still fails, until that page is added with the run that showed it
+  there.
+
+## What people type, and one-time links' secrets
+
+`url-privacy-journey.spec.ts` keeps both out of URLs and out of analytics.
+
+**Forms before a page is ready.** Until a page hydrates, a form in its server
+HTML has no submit handler: a submit is the browser's own, a GET unless the
+form says POST, which puts every named field in the URL, and from there in
+history, request logs and what analytics record. The journey opens every page
+in `src/app` (`route-table.ts`) with JavaScript off, signed out, signed in
+and as an admin, as the route crawl picks them. Pages rendered in the browser
+are opened at any id; the Marketplace's and the admin preview use real
+samples. In each form it types a value of its own into every field a person
+types in (`forms-before-hydration.ts`), then sends it the two ways it can be
+sent before the page is ready:
+
+- **as a person:** the first enabled submit button, or Enter in the form's
+  only typed field. A disabled button stops both;
+- **as a script:** the form's own `submit()`, as a password manager's
+  auto-submit can call it. No disabled button stops it, so a form whose
+  fields would go in a URL says `method="post"`.
+
+No typed value may reach the page's URL or any URL the browser requested. A
+form whose fields refuse the journey's values fails too: where a person's
+would go is unknown. The report (`forms.json`, attached) lists every form,
+who sent it and where it went.
+
+**A reset link's token and analytics.** The journey points the browser's
+PostHog at a host its context answers (`analytics-capture.ts`): a
+`NEXT_PUBLIC_PW_TEST=true` build reads `autogpt-pw-analytics` from local
+storage and runs PostHog against that host, with analytics allowed
+(`services/analytics/pw-analytics.ts`). A signed-in user opens
+`/reset-password?token=…`, types a new password, sends it, and follows a link
+on. Every page view must carry the link masked (`token=[REDACTED]`), as its
+URL and as the next page's referrer, and so must the person's initial URL in
+their sign-in and their flag requests. No request to analytics may carry the
+token or the password.
 
 ## Run locally
 
@@ -178,6 +340,31 @@ pnpm exec playwright test --config playwright.journeys.config.ts --project hoste
 Journeys that call the backend directly, such as a webhook delivery, use
 `PLAYWRIGHT_BACKEND_URL` (default `http://localhost:8006`). Set it whenever
 `PLAYWRIGHT_BASE_URL` points at a remote stack.
+
+The external API (`/api/v2`, keys made in Settings) goes through
+`ExternalAPI` in `external-api.ts`, with no cookies, so only the key lets a
+call in. A test revokes every key it makes at teardown, and deletes the
+schedules of its own workflows only, so an account it reuses
+(`PLAYWRIGHT_JOURNEY_EMAIL`) keeps its own; its schedule checks look at its
+own workflow's alone, for the same reason. On such an account it first
+revokes the keys an earlier run left live, so a killed run's keys don't pile
+up: only those named as the journey names its keys (`Journey <role>
+<stamp>`, `journey-keys.ts`), so none a person made, and only those over an
+hour old, so none of a test running beside it.
+
+The API lets 5 unauthenticated calls a minute through per client address, a
+revoked key's included:
+
+- Against a backend on this machine, where every journey shares one address,
+  each call names an address of its own in `X-Forwarded-For`, as sign-ups do
+  (`authHeaders`). That works only while the stack leaves `TRUSTED_PROXIES`
+  unset, as CI's does.
+- Elsewhere (a deployed preview, or a stack with `TRUSTED_PROXIES` set),
+  `UnauthenticatedPace` keeps within the limit by the API's
+  `X-RateLimit-Remaining` and `X-RateLimit-Reset`. The revoked-key test's
+  first call still goes at once; a later one can wait up to a minute for the
+  window to roll over. Other unauthenticated calls from that address share the
+  window, so run that test on one worker there.
 
 The expert roster's workflows are the official marketplace listings
 (`backend/agents`), and `publish_skills` installs the roster when the stack
@@ -279,6 +466,85 @@ period end. The helpers are in `fake-stripe.ts`:
 They skip against a deployed app, whose Stripe is real (test mode on
 previews).
 
+### Reading email: the fake Postmark
+
+`docker-compose.journeys.yml` points the backend's Postmark client at the
+scripted model too (its "Fake Postmark" section, `POSTMARK_API_URL`), so every
+email the stack sends stays in it: notifications, and Better Auth's reset and
+verification emails, which the frontend hands to the backend's mailer. A
+journey reads what was sent with `fake-postmark.ts`:
+
+```ts
+const user = await provisionNewJourneyUser(page, {
+  emailDomain: CAPTURED_EMAIL_DOMAIN,
+});
+// … the step that sends it …
+const [email] = await waitForEmails(user.email, 1, {
+  matching: (sent) => sent.subject === "Reset your AutoGPT Platform password",
+});
+await page.goto(emailLink(email, /\/api\/auth\/reset-password\//));
+```
+
+- **Sign the user up at `CAPTURED_EMAIL_DOMAIN`.** The backend never mails
+  `@previews.agpt.co`, the journey users' domain against a deployed app, and
+  `PLAYWRIGHT_JOURNEY_EMAIL_DOMAIN` can name any other.
+- `waitForEmails(address, count, { matching, timeout })` waits for `count`
+  emails to the address, counting only those `matching` picks out, and
+  returns them oldest first. It fails when the deadline passes first, and
+  when more than `count` have arrived. A copy can still arrive after it
+  returns, so read `capturedEmails(address)` again once the journey's steps
+  are done, to check the email went once.
+- The default deadline (15 s) suits auth email, which is sent while the
+  request that asked for it is answered. A notification email waits in
+  RabbitMQ for the notification service, so give it
+  `timeout: QUEUED_EMAIL_TIMEOUT_MS`.
+- Each email has `to`, `cc`, `bcc`, `subject`, `tag` (the notification type,
+  `auth` or `owner_email`), `text_body`, `html_body` and `headers`.
+- `emailLink(email, pattern)` returns the one link `pattern` matches. It must
+  be in the plain-text part, and the HTML part must link there and nowhere
+  else matching.
+- `forgetCapturedEmails(address)` empties the address's inbox.
+- **Product email** (Marketplace reviews, Alerts, Briefings) goes only to an
+  address its owner has verified, on a plan: journey users have one; verify
+  the address the way `verifyAddress` in `email-journey.spec.ts` does.
+- An absence ("no email once it's switched off") needs a sign that the
+  sender has worked past it, and none is exact: a skipped notification
+  leaves no trace, and the notification queue runs ten handlers at once, so
+  a later email doesn't strictly follow it. `email-journey.spec.ts` waits
+  for another user's email, sent after a few more steps, and says so in a
+  comment. Such a check can miss a regression in a rare run; it never fails
+  a working one.
+
+They skip against a deployed app, whose email is real.
+`email-journey.spec.ts` checks a password reset and a Marketplace review's
+email this way.
+
+### Calling an MCP server: the fake MCP server
+
+The scripted model is also an MCP server (its "Fake MCP server" section) that
+speaks both eras of the protocol the platform's client does, with a few
+tools that answer, fail with a tool error, answer 503 or hang up. The stack
+trusts its host the way an operator trusts a server on their own network
+(`TRUST_ENDPOINTS_FOR_REQUESTS`), so a workflow or AutoPilot reaches it.
+`mcp-client.ts` has the helpers:
+
+- `fakeMCPServer(era, { secure })` gives a server no other test uses: its
+  URL, plain http for a workflow, https for AutoPilot, which reaches an MCP
+  server only over https. A person types that URL; give the chat's script a
+  `$from_user_text` read for it.
+- `sentToServer(server)` lists what the platform sent it, a request an entry
+  (`server/discover`, `tools/call add`); `oneConnection(era, ...requests)` is
+  what one connection of the client sends that era's server around them.
+  `fakeMCPCalls(server)` has each request's arguments, session, TLS and how
+  the fake answered.
+- `addMCPTool(page, server, tool)` adds the MCP Tool block in the builder
+  through its connect dialog; `runInBuilder` runs the saved workflow and reads
+  its steps back; `expectNodeShows` checks a node's status and output.
+
+`mcp-client-journey.spec.ts` runs a tool from a workflow on each era, a tool
+error and a server going down mid-run, and asks AutoPilot to run one, which
+waits for the person's approval first. They skip against a deployed app.
+
 ### Projects: `hosted` and `selfhost`
 
 `selfhost-journey.spec.ts` asserts that nothing hosted-only exists (no
@@ -299,6 +565,9 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
   pnpm exec playwright test --config playwright.journeys.config.ts --project hosted
 ```
 
+- The route crawl's pinned phone-layout bugs attach a 390 px screenshot on
+  every run, admin pages' included. Against a deployed stack, `test-results`
+  and the HTML report keep what those pages showed, so keep them to the team.
 - Journeys present a normal Chrome user agent (`user-agent.ts`; override with
   `PLAYWRIGHT_USER_AGENT`). PostHog's edge returns no flags at all to a
   `HeadlessChrome` user agent, so with the default headless one, dev and
@@ -306,7 +575,7 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
   A context you create with `browser.newContext()` doesn't inherit the
   config, so pass it `userAgent: JOURNEY_USER_AGENT` yourself, and call
   `markChangelogSeen(context)` so its pages get the changelog from the
-  fixture instead of agpt.co.
+  fixture instead of agpt.co (`asAnotherPerson` does both).
 - Users sign up as `journey-<id>@previews.agpt.co`, which the preview
   allowlist accepts. Override the domain with `PLAYWRIGHT_JOURNEY_EMAIL_DOMAIN`.
 - Previews run with `ENABLE_PLATFORM_PAYMENT` on, so a fresh user is
@@ -325,8 +594,8 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
 
 ## In CI
 
-Journeys run as two Playwright shards, jobs `end-to-end tests (journeys 1/2)`
-and `end-to-end tests (journeys 2/2)` in
+Journeys run as three Playwright shards, jobs `end-to-end tests (journeys 1/3)`
+to `end-to-end tests (journeys 3/3)` in
 `.github/workflows/platform-fullstack-ci.yml`. Each is a matrix leg beside the
 smoke suite with its own runner and stack, so they add no wall clock. They're
 **advisory** for now (`ADVISORY_CHECK_RUN_PREFIXES` in
@@ -334,13 +603,12 @@ smoke suite with its own runner and stack, so they add no wall clock. They're
 PR but doesn't block merging. They become blocking once they have proven
 stable.
 
-- **Shards:** the two legs are identical except `shard_index`; Playwright
+- **Shards:** the three legs are identical except `shard_index`; Playwright
   gets `--shard=<shard_index>/<shard_total>`. The journeys config inherits
   `fullyParallel: true` from `playwright.config.ts`, so Playwright cuts the
   listed tests, not files, in file order, into slices of equal count: shard 1
-  runs the first half of the list. The slices hold equal counts, not equal
-  times: the long journeys
-  aren't spread evenly through the list.
+  runs the first third of the list. The slices hold equal counts, not equal
+  times: the long journeys aren't spread evenly through the list.
 - **The floor:** `min_tests` on the journeys legs is the pinned inventory of
   the whole suite, the same number on every leg, not a per-shard count. Raise
   it when you add journeys (`.github/scripts/test_e2e_seed_cache_contract.py`
@@ -356,24 +624,25 @@ stable.
   `playwright-report-journeys-<shard_index>` and
   `playwright-test-results-journeys-<shard_index>`. A test's trace and
   `results.json` entry are in the artifact of the shard that ran it; download
-  both with
+  them all with
   `gh run download <run> -p 'playwright-test-results-journeys-*'`.
 - Check a new journey for flakiness before relying on it: dispatch the
   workflow on your branch with `journeys_repeat_each`, e.g.
   `gh workflow run platform-fullstack-ci.yml --ref <branch> -f journeys_repeat_each=10`.
   The repeated list is split the same way, so each journey still runs 10
   times across the shards.
-- **When to add a shard:** keep each shard's Playwright step under ~200 s at
-  4 workers. When the slower one goes past that, add a shard rather than
-  lengthening it: copy a journeys leg with the next `shard_index`, and set
+- **When to add a shard:** no journeys leg should be the run's slowest job.
+  When the slowest one keeps finishing after the smoke leg, add a shard rather
+  than lengthening it: copy a journeys leg with the next `shard_index`, and set
   `shard_total` on every leg to the new count. Every leg's name changes
-  (`journeys 1/2` becomes `journeys 1/3`); the status check treats any
+  (`journeys 1/3` becomes `journeys 1/4`); the status check treats any
   `end-to-end tests (journeys …` check as advisory, so it needs no edit. Then
   update `.github/scripts/test_e2e_seed_cache_contract.py`, which pins the
   shard legs and their arguments (`test_journeys_run_as_identical_shards`)
   and their job and artifact names
-  (`test_each_leg_has_its_own_job_and_artifact_names`). Each shard costs a runner that builds its own stack, about
-  10 minutes before the first test.
+  (`test_each_leg_has_its_own_job_and_artifact_names`). Each shard costs a
+  runner that builds its own stack, 10 to 15 minutes before the first test,
+  so a shard shortens a leg's Playwright step but never its setup.
 
 ## Hosted vs self-hosted configuration
 
@@ -406,6 +675,6 @@ Differences from hosted that are still open:
 | `BEHAVE_AS`        | `LOCAL` on both sides; the frontend's is build time                                                                                                                                                                                       | `CLOUD`                                                                        |
 | Pods               | One `executor`, one `copilot_executor`                                                                                                                                                                                                    | Many                                                                           |
 | Frontend runtime   | Next.js standalone server in Docker                                                                                                                                                                                                       | Vercel (body size limits, edge routing)                                        |
-| External services  | No OAuth providers, Postmark or E2B; Stripe is the fake in the scripted model; ClamAV, Redis, RabbitMQ and FalkorDB are real                                                                                                              | Real                                                                           |
+| External services  | No OAuth providers or E2B; Stripe, Postmark and an MCP server are fakes in the scripted model, whose host is the one internal host trusted; ClamAV, Redis, RabbitMQ and FalkorDB are real                                                 | Real                                                                           |
 | LLM keys           | None; blocks that need platform credentials fail. Anthropic clients point at the scripted model, so a block run with the user's own Anthropic key reaches it                                                                              | Platform keys                                                                  |
 | Origin             | `http://localhost:3000`                                                                                                                                                                                                                   | HTTPS                                                                          |

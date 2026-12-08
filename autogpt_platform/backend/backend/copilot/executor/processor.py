@@ -170,6 +170,7 @@ def sync_fail_close_session(
     turn_id: str,
     log: "CoPilotLogMetadata | TruncatedLogger",
     execution_loop: asyncio.AbstractEventLoop,
+    origin: str | None = None,
 ) -> None:
     """Synchronously mark *session_id* as failed from the pool worker thread.
 
@@ -196,7 +197,10 @@ def sync_fail_close_session(
     async def _bounded() -> None:
         await asyncio.wait_for(
             stream_registry.mark_session_completed(
-                session_id, error_message=SHUTDOWN_ERROR_MESSAGE, turn_id=turn_id
+                session_id,
+                error_message=SHUTDOWN_ERROR_MESSAGE,
+                turn_id=turn_id,
+                turn_origin=origin,
             ),
             timeout=_FAIL_CLOSE_REDIS_TIMEOUT,
         )
@@ -622,7 +626,11 @@ class CoPilotProcessor:
         finally:
             if fail_close:
                 sync_fail_close_session(
-                    entry.session_id, entry.turn_id, log, self.execution_loop
+                    entry.session_id,
+                    entry.turn_id,
+                    log,
+                    self.execution_loop,
+                    turn_origin(entry),
                 )
             elapsed = time.monotonic() - start_time
             log.info(f"Execution completed in {elapsed:.2f}s")
@@ -892,6 +900,9 @@ class CoPilotProcessor:
                                 session.team_id if is_expert_session else entry.team_id
                             ),
                         )
+                        if credit_turn is not None:
+                            # Also when the turn ends before it is billed.
+                            cost_context_stack.push_async_callback(credit_turn.release)
                 except RateLimitUnavailable:
                     error_msg = RATE_LIMIT_UNAVAILABLE_MESSAGE
                     error_code = RATE_LIMIT_UNAVAILABLE_CODE
@@ -914,7 +925,8 @@ class CoPilotProcessor:
             if credit_turn is not None:
                 log.info(
                     f"The {credit_turn.refusal.reason} limit is used up: "
-                    f"billing this block turn to credits, up to "
+                    f"billing this block turn to credits, holding "
+                    f"{credit_turn.held_credits} of up to "
                     f"{credit_turn.cap_credits} credits"
                 )
                 await cost_context_stack.enter_async_context(
@@ -1228,6 +1240,9 @@ class CoPilotProcessor:
                                 and error_msg == stream_registry.CANCELLED_MESSAGE
                             ),
                             turn_id=entry.turn_id,
+                            # A turn that failed before its session loaded
+                            # has only the entry to go by.
+                            turn_origin=turn.origin or turn_origin(entry),
                         )
                     )
                 except Exception as mark_err:

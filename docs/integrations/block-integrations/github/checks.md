@@ -1,3 +1,10 @@
+---
+description: Create and update GitHub check runs for custom CI integration and detailed status reporting on commits and pull requests.
+layout:
+  description:
+    visible: false
+---
+
 # GitHub Checks
 <!-- MANUAL: file_description -->
 Blocks for creating and updating GitHub check runs, enabling custom CI integration and detailed status reporting on commits and pull requests.
