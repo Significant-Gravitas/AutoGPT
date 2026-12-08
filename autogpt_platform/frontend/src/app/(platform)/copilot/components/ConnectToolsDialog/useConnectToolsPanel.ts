@@ -317,8 +317,14 @@ export function useConnectToolsPanel({
         (item) =>
           item.origin === "search" || item.origin === "popular_fallback",
       ).length,
+      // An inbox chip's tool was read from the mailbox, so it is counted
+      // above but never named.
       connectedProviders: Array.from(
-        new Set(connections.map((item) => item.providerId)),
+        new Set(
+          connections
+            .filter((item) => item.origin !== "inbox_chip")
+            .map((item) => item.providerId),
+        ),
       ),
       inboxPickCount: filteredInboxProviders.length,
       conversationPickCount: conversationProviders.length,

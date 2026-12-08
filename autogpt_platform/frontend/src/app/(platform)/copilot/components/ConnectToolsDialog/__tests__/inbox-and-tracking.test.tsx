@@ -1,5 +1,10 @@
 import { server } from "@/mocks/mock-server";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -61,6 +66,13 @@ const REGISTRY = [
 beforeEach(() => {
   posthog.capture.mockReset();
 });
+
+function capturedProperties(eventName: string) {
+  const call = posthog.capture.mock.calls.find(
+    (args) => args[0] === eventName,
+  ) as unknown[] | undefined;
+  return call?.[1] as Record<string, unknown> | undefined;
+}
 
 describe("ConnectToolsPanel — inbox chips and PostHog tracking", () => {
   it("shows inbox chips alongside conversation picks and tracks connects through completion", async () => {
@@ -153,20 +165,27 @@ describe("ConnectToolsPanel — inbox chips and PostHog tracking", () => {
     );
 
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: /Linear/ }));
+    const inboxChips = screen.getByRole("list", {
+      name: "Tools found in your Gmail",
+    });
+    await user.click(
+      within(inboxChips).getByRole("button", { name: "Linear" }),
+    );
 
-    expect(posthog.capture).toHaveBeenCalledWith(
-      "connect_tools_provider_selected",
+    // A tool an inbox chip offered was read from the mailbox: never named.
+    const selected = capturedProperties("connect_tools_provider_selected");
+    expect(selected).toEqual(
       expect.objectContaining({
         surface: "onboarding_step",
-        provider_id: "linear",
         origin: "inbox_chip",
         is_mcp: false,
         already_connected: false,
       }),
     );
+    expect(selected).not.toHaveProperty("provider_id");
+    expect(selected).not.toHaveProperty("service_id");
 
-    await user.click(await screen.findByRole("button", { name: /API Key/ }));
+    await user.click(await screen.findByRole("button", { name: /^API Key/ }));
     await user.type(await screen.findByLabelText("Name"), "Linear key");
     await user.type(
       screen.getByLabelText("API key", { selector: "input" }),
@@ -175,17 +194,18 @@ describe("ConnectToolsPanel — inbox chips and PostHog tracking", () => {
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
     expect(await screen.findByText("1 connected")).toBeDefined();
-    expect(posthog.capture).toHaveBeenCalledWith(
-      "connect_tools_connected",
+    const connected = capturedProperties("connect_tools_connected");
+    expect(connected).toEqual(
       expect.objectContaining({
         surface: "onboarding_step",
-        provider_id: "linear",
         origin: "inbox_chip",
         auth_method: "api_key",
         is_mcp: false,
         connected_count_in_session: 1,
       }),
     );
+    expect(connected).not.toHaveProperty("provider_id");
+    expect(connected).not.toHaveProperty("service_id");
 
     await user.click(screen.getByRole("button", { name: "Continue" }));
     expect(onNext).toHaveBeenCalledOnce();
@@ -197,7 +217,7 @@ describe("ConnectToolsPanel — inbox chips and PostHog tracking", () => {
         connected_count_in_session: 1,
         connected_from_inbox_count: 1,
         connected_from_conversation_count: 0,
-        connected_providers: ["linear"],
+        connected_providers: [],
         inbox_pick_count: 1,
         conversation_pick_count: 1,
       }),

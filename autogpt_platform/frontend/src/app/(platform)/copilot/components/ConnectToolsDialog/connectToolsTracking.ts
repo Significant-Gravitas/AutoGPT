@@ -96,6 +96,17 @@ export function trackConnectToolsShown({
   });
 }
 
+// A tool an inbox chip offered was read from the person's mailbox, so a pick
+// made from one is reported without naming the tool.
+function pickedToolFields(
+  origin: ConnectToolsOrigin,
+  providerId: string,
+  serviceId: string,
+) {
+  if (origin === "inbox_chip") return {};
+  return { provider_id: providerId, service_id: serviceId };
+}
+
 export function trackConnectToolsProviderSelected({
   surface,
   providerId,
@@ -113,8 +124,7 @@ export function trackConnectToolsProviderSelected({
 }) {
   capturePostHogEvent(ConnectToolsEvent.CONNECT_TOOLS_PROVIDER_SELECTED, {
     surface,
-    provider_id: providerId,
-    service_id: serviceId,
+    ...pickedToolFields(origin, providerId, serviceId),
     origin,
     is_mcp: isMcp,
     already_connected: alreadyConnected,
@@ -140,8 +150,7 @@ export function trackConnectToolsConnected({
 }) {
   capturePostHogEvent(ConnectToolsEvent.CONNECT_TOOLS_CONNECTED, {
     surface,
-    provider_id: providerId,
-    service_id: serviceId,
+    ...pickedToolFields(origin, providerId, serviceId),
     origin,
     auth_method: authMethod,
     is_mcp: isMcp,
