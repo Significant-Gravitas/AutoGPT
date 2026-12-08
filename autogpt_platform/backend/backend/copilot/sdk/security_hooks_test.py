@@ -809,6 +809,33 @@ async def test_only_the_chats_own_compaction_reaches_on_compact(agent, compacted
     assert seen == compacted
 
 
+@pytest.mark.skipif(not _sdk_available(), reason="claude_agent_sdk not installed")
+@pytest.mark.asyncio
+async def test_a_subagents_compaction_is_logged_with_its_values_cleaned(caplog):
+    pre_compact = create_security_hooks(user_id="u1", allowed_tools=ALLOWED)[
+        "PreCompact"
+    ][0].hooks[0]
+
+    with caplog.at_level(logging.INFO, logger="backend.copilot.sdk.security_hooks"):
+        await pre_compact(
+            {
+                "hook_event_name": "PreCompact",
+                "trigger": "auto",
+                "agent_id": "a1\n-forged\u202e",
+                "agent_type": "type\r\x00",
+            },
+            None,
+            {"signal": None},
+        )
+
+    (line,) = [
+        r.getMessage()
+        for r in caplog.records
+        if "Sub-agent context compaction" in r.getMessage()
+    ]
+    assert not [c for c in ("\n", "\r", "\x00", "\u202e") if c in line]
+
+
 # -- PostToolUse: mid-turn pending-message drain ------------------------------
 
 

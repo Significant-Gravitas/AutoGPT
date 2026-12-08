@@ -216,14 +216,14 @@ async def test_a_subagents_compaction_gets_nothing(part, caplog):
     callback = _session_start_matcher(_context).hooks[part]
     with caplog.at_level(logging.INFO, logger=after_compaction_handout.__name__):
         (result,), _ = await _fire_hooks(
-            [callback], agent_id="a1\n-forged‮", agent_type="general-purpose"
+            [callback], agent_id="a1\n-forged\u202e", agent_type="general-purpose"
         )
 
     assert result == {}
     assert rebuilds == []
     logged = [r.getMessage() for r in caplog.records if "sub-agent" in r.getMessage()]
     assert len(logged) == (1 if part == 0 else 0)
-    assert not [line for line in logged if "\n" in line or "‮" in line]
+    assert not [line for line in logged if "\n" in line or "\u202e" in line]
 
 
 @pytest.mark.asyncio

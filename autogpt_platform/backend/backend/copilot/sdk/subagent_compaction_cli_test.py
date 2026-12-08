@@ -37,6 +37,7 @@ from claude_agent_sdk.types import (
     HookJSONOutput,
     HookMatcher,
 )
+from pydantic import BaseModel
 
 from backend.copilot.context import set_execution_context
 
@@ -80,9 +81,13 @@ async def test_a_subagents_compaction_reaches_the_hooks_and_is_ignored(
         _one_turn(cli, tmp_path, _context, tracker, hook_inputs), _HANG_SECONDS
     )
 
+    # Each message carries the turn as it ran, so a failure explains itself.
+    trace = _trace(calls, hook_inputs)
     summaries = [c for c in calls if is_summary_request(c.payload())]
-    assert [c for c in summaries if c.subagent_id()], "no sub-agent compaction"
-    assert [c for c in summaries if not c.subagent_id()], "no main compaction"
+    assert [
+        c for c in summaries if c.subagent_id()
+    ], f"no sub-agent compaction\n{trace}"
+    assert [c for c in summaries if not c.subagent_id()], f"no main compaction\n{trace}"
     # Both compactions must reach both hooks, the sub-agent's with its
     # ``agent_id``; otherwise the counts below prove nothing about the guards.
     reached = {
@@ -95,48 +100,120 @@ async def test_a_subagents_compaction_reaches_the_hooks_and_is_ignored(
         ("SessionStart", True),
         ("PreCompact", False),
         ("SessionStart", False),
-    }, reached
-    assert tracker.attempt_count == 1, "PreCompact guard"
-    assert len(rebuilds) == 1, "SessionStart guard"
+    }, trace
+    assert tracker.attempt_count == 1, f"PreCompact guard\n{trace}"
+    assert len(rebuilds) == 1, f"SessionStart guard\n{trace}"
     main = [c for c in calls if not c.subagent_id()]
     compacted = next(i for i, c in enumerate(main) if is_summary_request(c.payload()))
-    assert _MARKER in main[compacted + 1].body
-    assert not [c for c in calls if c.subagent_id() and _MARKER in c.body]
+    after = main[compacted + 1 : compacted + 2]
+    assert after and _MARKER in after[0].body, f"no re-send after it\n{trace}"
+    assert not [c for c in calls if c.subagent_id() and _MARKER in c.body], trace
+
+
+_CALL_SUBAGENT = ToolUse(
+    name="Agent",
+    input={
+        "description": "Read the note",
+        "prompt": "Read the note and report back.",
+        "subagent_type": "general-purpose",
+    },
+)
 
 
 class _Script:
-    """Answers each thread's n-th model call, compaction requests left out;
-    a call it has no answer for gets the stub's text reply, which ends that
-    thread's turn."""
+    """Answers the turn's model calls; one it has no answer for gets the
+    stub's text reply, which ends that thread's turn.
+
+    The main thread's replies follow what each call carries, so an extra call
+    the CLI makes cannot shift them: a call that offers no ``Agent`` tool is
+    not the turn itself; the turn's first call calls ``Agent``; and its first
+    call that carries the sub-agent's result is refused as too long.  Each
+    sub-agent's calls are counted, compaction requests left out: two
+    ``Read`` calls, which AutoPilot's hooks refuse, give it a conversation
+    to compact, and its third call is refused.
+    """
 
     def __init__(self, work: Path) -> None:
         read = ToolUse(name="Read", input={"file_path": str(work / "note.txt")})
-        self._main: dict[int, ToolUse | PromptTooLong] = {
-            1: ToolUse(
-                name="Agent",
-                input={
-                    "description": "Read the note",
-                    "prompt": "Read the note and report back.",
-                    "subagent_type": "general-purpose",
-                },
-            ),
-            2: PromptTooLong(),
-        }
-        # AutoPilot's hooks refuse ``Read``; the refusals give the sub-agent
-        # a conversation to compact.
         self._subagent: dict[int, ToolUse | PromptTooLong] = {
             1: read,
             2: read,
             3: PromptTooLong(),
         }
-        self._calls: dict[str | None, int] = {}
+        self._subagent_calls: dict[str, int] = {}
+        self._called_agent = False
+        self._refused_main = False
 
     def __call__(self, call: CapturedRequest) -> ToolUse | PromptTooLong | None:
         if is_summary_request(call.payload()):
             return None
         thread = call.subagent_id()
-        self._calls[thread] = number = self._calls.get(thread, 0) + 1
-        return (self._main if thread is None else self._subagent).get(number)
+        if thread is not None:
+            number = self._subagent_calls.get(thread, 0) + 1
+            self._subagent_calls[thread] = number
+            return self._subagent.get(number)
+        request = _Request.model_validate(call.payload())
+        if not request.offers("Agent"):
+            return None
+        if not request.has_tool_result():
+            if self._called_agent:
+                return None
+            self._called_agent = True
+            return _CALL_SUBAGENT
+        if self._refused_main:
+            return None
+        self._refused_main = True
+        return PromptTooLong()
+
+
+class _Block(BaseModel):
+    type: str
+
+
+class _Message(BaseModel):
+    content: str | list[_Block]
+
+    def block_types(self) -> list[str]:
+        match self.content:
+            case str():
+                return ["text"]
+            case blocks:
+                return [block.type for block in blocks]
+
+
+class _Tool(BaseModel):
+    name: str = ""
+
+
+class _Request(BaseModel):
+    """The parts of a model call the script reads."""
+
+    messages: list[_Message] = []
+    tools: list[_Tool] = []
+
+    def offers(self, tool: str) -> bool:
+        return any(offered.name == tool for offered in self.tools)
+
+    def has_tool_result(self) -> bool:
+        return any("tool_result" in m.block_types() for m in self.messages)
+
+
+def _trace(calls: list[CapturedRequest], hook_inputs: list[dict[str, Any]]) -> str:
+    """The model calls and the compaction hooks' inputs, each in the order
+    they came."""
+    call_lines = [
+        "call "
+        + ("sub-agent" if c.subagent_id() else "main")
+        + (" compaction" if is_summary_request(c.payload()) else "")
+        + (" re-send" if _MARKER in c.body else "")
+        for c in calls
+    ]
+    hook_lines = [
+        f"hook {i['hook_event_name']} source={i.get('source')!r}"
+        f" agent_id={i.get('agent_id')!r}"
+        for i in hook_inputs
+    ]
+    return "\n".join(["calls:", *call_lines, "hooks:", *hook_lines])
 
 
 async def _one_turn(
