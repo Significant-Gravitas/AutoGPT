@@ -22,6 +22,7 @@ from backend.data.shared_credentials import (
     SharedCredential,
     get_shared_credential,
     list_shared_credentials,
+    shared_owner_key,
     to_shared_credential,
 )
 from backend.data.user import lock_user_credentials
@@ -271,7 +272,24 @@ def _check_giveable(credentials: Credentials) -> None:
 
 
 async def _check_room(organization_id: str, team_id: str | None, tx: Prisma) -> None:
-    held = await tx.integrationcredential.count(
+    """Refuse a new connection for an owner already at the limit. Adds and
+    gives for one owner take its lock until their transaction ends, so two
+    can't both count the room left and both take it."""
+    await tx.execute_raw(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        f"shared-credentials:{shared_owner_key(organization_id, team_id)}",
+    )
+    if await _held(organization_id, team_id, tx) >= MAX_SHARED_CREDENTIALS_PER_OWNER:
+        raise InvalidInputError(
+            f"A team or organization holds at most "
+            f"{MAX_SHARED_CREDENTIALS_PER_OWNER} connections; remove one first"
+        )
+
+
+async def _held(organization_id: str, team_id: str | None, tx: Prisma) -> int:
+    """How many active connections the team *team_id*, or the organization
+    when it is None, holds."""
+    return await tx.integrationcredential.count(
         where={
             "organizationId": organization_id,
             "ownerType": {"in": SHARED_OWNER_TYPES},
@@ -279,11 +297,6 @@ async def _check_room(organization_id: str, team_id: str | None, tx: Prisma) -> 
             "status": "active",
         }
     )
-    if held >= MAX_SHARED_CREDENTIALS_PER_OWNER:
-        raise InvalidInputError(
-            f"A team or organization holds at most "
-            f"{MAX_SHARED_CREDENTIALS_PER_OWNER} connections; remove one first"
-        )
 
 
 async def _audit(

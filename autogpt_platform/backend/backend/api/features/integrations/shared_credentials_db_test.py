@@ -268,6 +268,46 @@ async def test_connections_stay_within_their_owners_bounds(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_two_adds_for_one_owner_cannot_both_take_its_last_place(
+    server: SpinTestServer, mocker
+):
+    owner, team_admin = await _user(), await _user()
+    org = await orgs_db.create_org("Room keys org", f"room-key-{_hex()}", owner)
+    await orgs_db.add_org_member(org.id, team_admin)
+    team = await _team(org.id, team_admin)
+    await _make_team_admin(team, team_admin)
+    mocker.patch.object(access, "MAX_SHARED_CREDENTIALS_PER_OWNER", 1)
+
+    # Each add, once it has counted, waits for the other to count too. The
+    # owner's lock keeps the second from counting until the first commits,
+    # so the wait times out and the second counts the first's connection.
+    counted, both_counted = [], asyncio.Event()
+    held = access._held
+
+    async def count_then_wait(*args, **kwargs):
+        room = await held(*args, **kwargs)
+        counted.append(room)
+        if len(counted) == 2:
+            both_counted.set()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(both_counted.wait(), timeout=5)
+        return room
+
+    mocker.patch.object(access, "_held", count_then_wait)
+    results = await asyncio.gather(
+        _add(team_admin, org.id, team),
+        _add(team_admin, org.id, team),
+        return_exceptions=True,
+    )
+
+    assert sorted(type(result).__name__ for result in results) == [
+        "InvalidInputError",
+        "SharedCredentialMeta",
+    ]
+    assert counted == [0, 1]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_giving_a_connection_keeps_its_id_for_the_workflows_that_name_it(
     server: SpinTestServer, mocker
 ):
