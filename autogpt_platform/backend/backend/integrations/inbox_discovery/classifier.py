@@ -113,6 +113,12 @@ _SECURITY_PROOF_RE = re.compile(
     re.IGNORECASE,
 )
 
+# A repo, an issue key or a pull request number: no marketing blast carries one.
+_STRUCTURAL_WORKSPACE_RE = re.compile(
+    r"\[[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\]|\[[A-Z]{2,10}-\d+\]|\(#\d+\)",
+    re.IGNORECASE,
+)
+
 _WORKSPACE_PROOF_RE = re.compile(
     r"(?:\[[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\]|\[[A-Z]{2,10}-\d+\]|\(#\d+\)|\b(?:"
     r"invited\s+you|invitation\s+to\s+join|joined\s+(?:your|the)|added\s+you\s+to|"
@@ -224,7 +230,9 @@ def _classify_message(
     is_automated_local = bool(_AUTOMATED_LOCAL_RE.search(local_part))
     is_reply = bool(_REPLY_PREFIX_RE.match(subject))
     is_named_sender = bool(from_name and _NAMED_SENDER_RE.match(from_name))
-    is_marketing_subject = bool(_MARKETING_SUBJECT_RE.search(subject))
+    is_marketing_subject = bool(
+        _MARKETING_SUBJECT_RE.search(subject)
+    ) and not _STRUCTURAL_WORKSPACE_RE.search(subject)
 
     # 1:1 replies/forwards are dropped unless sent by an automated address with
     # clear transactional or workspace proof (e.g. GitHub/Linear reply threads).

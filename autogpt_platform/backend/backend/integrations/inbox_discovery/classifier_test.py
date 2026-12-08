@@ -33,6 +33,31 @@ def test_a_marketing_subject_is_no_proof_whatever_billing_or_security_words_it_h
 
 @pytest.mark.parametrize(
     "subject",
+    [
+        "[acme/api] Update CHANGELOG for v1.2 (#412)",
+        "[acme/web] Introducing dark mode",
+    ],
+)
+def test_a_repo_marker_keeps_a_notification_whose_subject_sounds_like_marketing(
+    subject: str,
+):
+    header = InboxMessageHeader(
+        from_name="GitHub",
+        from_email="notifications@github.com",
+        subject=subject,
+        has_list_unsubscribe=True,
+    )
+
+    result = classify_inbox_headers(
+        [header], source="google", user_email="dana@example.com"
+    )
+
+    assert [t.slug for t in result.detected_tools] == ["github"]
+    assert "workspace" in result.detected_tools[0].evidence
+
+
+@pytest.mark.parametrize(
+    "subject",
     ["New Event: Jane Doe - Intro call", "Confirmed: Weekly triage with Dana"],
 )
 def test_a_subject_phrase_ending_in_a_colon_is_workspace_proof(subject: str):
