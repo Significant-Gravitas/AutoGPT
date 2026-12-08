@@ -1,8 +1,10 @@
 """A call's start: the model connect, the room join and the name read run side
 by side; the call is ready only once the person's microphone is in its room
-and their browser has taken Otto's track; then it is counted, goes live, the
-browser hears ``ready``, and the model is sent the call's opening. A call
-that cannot get there ends before ``ready``, unpaid for."""
+and their browser has taken Otto's track; then it is capped at what the
+account has left of its voice budget, goes live, the browser hears
+``ready``, and the model is sent the call's opening. A call that cannot get
+there, or whose account has nothing left, ends before ``ready``, unpaid
+for."""
 
 import asyncio
 import gc
@@ -11,11 +13,13 @@ import logging
 import pytest
 from prometheus_client import REGISTRY
 
+from backend.api.features.onboarding_dump import rate_limit
 from backend.voice_relay import locks, rooms
+from backend.voice_relay.config import SPEND_CAP_USD
 from backend.voice_relay.conftest import (
     FakeMedia,
     FakeSocket,
-    counted_calls,
+    account_spend,
     livekit_edge,
     speech,
     until,
@@ -101,8 +105,9 @@ def _observed(histogram: str) -> float:
 async def test_the_model_is_sent_nothing_until_the_call_is_ready(redis, counted):
     """Not while the browser still asks for the person's microphone, nor once
     it is in the room and they speak before their browser has taken Otto's
-    track. Then, in order: the call counts against the person's allowance,
+    track. Then, in order: the call is capped at what the account has left,
     goes live, the browser hears ready, and the model gets the opening."""
+    await rate_limit.add_voice_spend(redis, USER, 0.30)
     media = FakeMedia(user=None)
     media.otto_heard_gate = asyncio.Event()
     call = _starting(redis, media=media, read_first_name=_named("Dana"))
@@ -122,7 +127,7 @@ async def test_the_model_is_sent_nothing_until_the_call_is_ready(redis, counted)
     assert call.session.away_since is None
     assert call.ws.types() == []
     assert _sent(live) == ([], 0, 0, [])
-    assert await counted_calls(redis) == []
+    assert call.session.meter.cap_usd == SPEND_CAP_USD
     record = await locks.read_call(redis, call.session.call_id)
     assert record is None or record.connect_s is None
 
@@ -130,7 +135,7 @@ async def test_the_model_is_sent_nothing_until_the_call_is_ready(redis, counted)
     await call.ws.wait_for("ready")
     await until(lambda: bool(live.notes))
 
-    assert await counted_calls(redis) == [1, 1]
+    assert call.session.meter.cap_usd == pytest.approx(0.20)
     record = await locks.read_call(redis, call.session.call_id)
     assert record is not None and record.connect_s is not None
     assert live.notes[0] == (KICKOFF, True)
@@ -214,9 +219,28 @@ async def test_a_call_that_ends_before_it_is_ready_never_goes_live(
 
     assert "ready" not in call.ws.types()
     assert call.vendor.sessions[0].notes == []
-    assert await counted_calls(redis) == []
+    assert await account_spend(redis) == 0
     record = await locks.read_call(redis, call.session.call_id)
     assert record is not None and record.never_went_live
+
+
+async def test_with_nothing_left_at_ready_the_call_ends_before_the_model_hears_a_word(
+    redis, counted
+):
+    """What an earlier call spent landed after this start was admitted: the
+    call ends at the spend cap before it goes live."""
+    await rate_limit.add_voice_spend(redis, USER, 0.50)
+    call = _starting(redis)
+    await call.run()
+
+    assert await call.ended() == "spend_cap"
+
+    assert call.ws.types() == ["ended"]
+    assert call.ws.sent[0]["reason"] == "spend_cap"
+    assert all(opened.notes == [] for opened in call.vendor.sessions)
+    record = await locks.read_call(redis, call.session.call_id)
+    assert record is not None and record.never_went_live
+    assert record.end_reason == "spend_cap"
 
 
 async def test_a_start_the_model_refuses_at_once_leaves_no_coroutine_unawaited(

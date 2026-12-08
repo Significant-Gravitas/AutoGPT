@@ -35,9 +35,10 @@ production Redis cluster unchanged:
   written by each sweep of the registry that closed all it had to, and the
   REST API starts a call only while it is there (``room_reaper``).
 
-The person's call allowance is counted on its own keys
-(``onboarding_dump.rate_limit``): the REST API reads it, and the call counts
-itself once it is ready (:meth:`CallStore.count_call`).
+What each account has spent on voice calls is kept on a key of its own
+(``onboarding_dump.rate_limit``): every call's meter adds to it, the REST
+API reads it before a start, and a call reads what is left of the account's
+budget once it is ready (:meth:`CallStore.voice_budget_left`).
 """
 
 import json
@@ -58,7 +59,7 @@ from backend.api.features.onboarding_dump.models import (
     VoiceCallInterview,
     VoiceCallStatus,
 )
-from backend.api.features.onboarding_dump.rate_limit import count_voice_call
+from backend.api.features.onboarding_dump.rate_limit import voice_budget_left
 from backend.copilot.onboarding_interview_details import InterviewDetails
 from backend.data.redis_client import AsyncRedisClient
 from backend.data.redis_helpers import (
@@ -580,6 +581,9 @@ class CallRecord(BaseModel):
     # profile card the call ends on; None for the other arms, and when it
     # could not be read.
     details: InterviewDetails | None = None
+    # The last details read live that filled any row, written as the call
+    # ends: what the read of the transcript of record starts from.
+    live_details: InterviewDetails | None = None
     # When the transcript was stored, in seconds since the epoch.
     transcribed_at: float | None = None
     # Whether the transcript was made from the call's last upload, which a
@@ -595,7 +599,8 @@ class CallRecord(BaseModel):
     # take (:func:`claim_correction`).
     corrections: int = 0
     # The profile's rows as the person last confirmed them for the call's
-    # take (:func:`keep_confirmed_profile`); display text only.
+    # take (:func:`keep_confirmed_profile`), shown back to them and read by
+    # the plan's jobs.
     confirmed_profile: ConfirmedProfile | None = None
     # Attempts at the transcript job, and at the hand-off, and when the
     # hand-off's next attempt is due, in seconds since the epoch.
@@ -636,6 +641,7 @@ _JSON_FIELDS = frozenset(
         "turns",
         "transcript",
         "details",
+        "live_details",
         "hand_off",
         "end_tool",
         "duplex",
@@ -1087,16 +1093,25 @@ class CallStore:
     async def claim_postcall(self) -> bool:
         """Claim the call's post-call job for this process, unless it holds it
         already. False when there is no holder, another holds it, or Redis did
-        not answer."""
+        not answer.
+
+        A claim that reached Redis but answered after the bound leaves the
+        key holding this process's name; a later claim finds it there and
+        counts it as held."""
         if self.holder is None:
             return False
-        if not self.claimed:
-            self.claimed = bool(
-                await self._bounded(
-                    "post-call claim",
-                    claim_postcall(self.redis, self.call_id, self.holder),
-                )
+        if self.claimed:
+            return True
+        taken = await self._bounded(
+            "post-call claim", claim_postcall(self.redis, self.call_id, self.holder)
+        )
+        if taken is False:
+            held_by = await self._bounded(
+                "post-call claim read",
+                self.redis.get(postcall_claim_key(self.call_id)),
             )
+            taken = as_str(held_by) == self.holder
+        self.claimed = bool(taken)
         return self.claimed
 
     async def refresh_live(self, now: float) -> None:
@@ -1119,10 +1134,13 @@ class CallStore:
             await self._bounded("end flag", end_requested(self.redis, self.call_id))
         )
 
-    async def count_call(self) -> None:
-        """Count the call against the person's call allowance, once its model
-        session has opened: the first moment it costs anything."""
-        await self._bounded("allowance", count_voice_call(self.redis, self.user_id))
+    async def voice_budget_left(self) -> float | None:
+        """What the person's account has left of its voice budget, or None
+        where the budget does not apply or could not be read in time (the
+        failure is logged)."""
+        return await self._bounded(
+            "voice budget read", voice_budget_left(self.redis, self.user_id)
+        )
 
     async def release(self) -> None:
         """Free the user's lock and stop counting the call as live. Idempotent."""

@@ -52,7 +52,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 
@@ -70,6 +70,10 @@ from backend.api.features.onboarding_dump.models import (
     MAX_TYPED_CHARS,
     ConfirmedProfile,
     FinalizeResponse,
+)
+from backend.api.features.onboarding_dump.plan_context import (
+    answer_counts,
+    typed_turns,
 )
 from backend.api.features.onboarding_dump.rate_limit import (
     check_interview_turn_budget,
@@ -123,7 +127,10 @@ from backend.copilot.service import (
     strip_injected_context_for_display,
     strip_server_injected_tags,
 )
+from backend.data import onboarding_interview_takes as takes
 from backend.data.db_accessors import chat_db
+from backend.data.experiments import Experiment, ExperimentAssignment
+from backend.data.experiments import assign as assign_experiment
 from backend.data.onboarding import (
     forget_onboarding_interview_session,
     forget_onboarding_voice_calls,
@@ -132,6 +139,7 @@ from backend.data.onboarding import (
 )
 from backend.data.redis_client import AsyncRedisClient, get_redis_async
 from backend.data.redis_helpers import as_str
+from backend.util import background
 from backend.util.background import spawn_background_task
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, evaluate_feature_flag
@@ -148,6 +156,10 @@ TURN_IN_PROGRESS = "turn_in_progress"
 # The take a hand-off answers with when a newer take owns the user's row
 # (``service.finalize_typed_dump``).
 SUPERSEDED = "superseded"
+
+# The arm of the interview experiment (``Experiment.ONBOARDING_INTERVIEW``)
+# that gets the interview; its other arm, ``control``, gets the brain dump.
+INTERVIEW_ARM = "interview"
 
 # Failed takes that are still the pipeline's last word on an interview's
 # words: a verdict on them, or a newer take that must not be replaced.
@@ -244,6 +256,12 @@ async def start_onboarding_interview(
             await apply_start_over(user_id, plan)
     await refuse_while_a_call_holds_the_interview(user_id)
     session = await get_or_create_onboarding_interview_session(user_id)
+    record_take(
+        takes.open_take(
+            user_id, session.session_id, mode="typed", started_at=session.started_at
+        ),
+        session.session_id,
+    )
     if interview_is_over(session):
         _hand_off_in_background(user_id, session)
         return StartedInterview(session=session, turn_id=None)
@@ -658,9 +676,16 @@ def _voice_calls_unreadable() -> HTTPException:
 
 async def interview_enabled(user_id: str) -> bool:
     """Whether the onboarding interview is on for the person: its flag's
-    answer, and off while the flag cannot be read. Off, nothing starts or
-    extends an interview or a call; finishing, ending and reading what is
-    under way stay open."""
+    answer, then their arm of the interview experiment
+    (:func:`interview_arm_admits`), and off while either cannot be read. The
+    arm is read only once the flag says on, so nobody the flag leaves out is
+    enrolled. Off, nothing starts or extends an interview or a call;
+    finishing, ending and reading what is under way stay open.
+
+    The arm decides only who starts an interview. A person whose arm does
+    not admit them but who already has one, typed or as a call
+    (:func:`_has_an_interview`), keeps it: someone let in with no arm can be
+    given another arm on a later read, partway through their interview."""
     try:
         enabled, _ = await evaluate_feature_flag(
             Flag.ONBOARDING_INTERVIEW, user_id, default=False
@@ -668,7 +693,39 @@ async def interview_enabled(user_id: str) -> bool:
     except Exception:
         logger.warning("Onboarding interview flag could not be read", exc_info=True)
         return False
-    return enabled
+    if not enabled:
+        return False
+    try:
+        assignment = await assign_experiment(user_id, Experiment.ONBOARDING_INTERVIEW)
+    except Exception:
+        logger.warning("Onboarding interview arm could not be read", exc_info=True)
+        return False
+    if interview_arm_admits(assignment):
+        return True
+    return await _has_an_interview(user_id)
+
+
+async def _has_an_interview(user_id: str) -> bool:
+    """Whether the person already has an onboarding interview: a typed one,
+    or a voice call on their onboarding row. False while neither can be
+    read."""
+    try:
+        if await find_onboarding_interview_session(user_id) is not None:
+            return True
+        return await get_onboarding_voice_call_id(user_id) is not None
+    except Exception:
+        logger.warning(
+            "Onboarding interview: whether the person has one could not be read",
+            exc_info=True,
+        )
+        return False
+
+
+def interview_arm_admits(assignment: ExperimentAssignment | None) -> bool:
+    """Whether the person's arm of the interview experiment gives them the
+    interview: the arm :data:`INTERVIEW_ARM`, or none at all, as nobody is
+    enrolled while no experiment runs. Any other arm gets the brain dump."""
+    return assignment is None or assignment.variant == INTERVIEW_ARM
 
 
 async def admit_onboarding_interview_turn(
@@ -854,8 +911,10 @@ async def record_onboarding_interview_turn_started(
 ) -> None:
     """Record what a dispatched interview turn is for, and settle the
     interview once that turn is over, in one background task per turn
-    (:func:`_settle_turn`). Called once the turn is dispatched or queued,
-    never for a message that rides a running turn."""
+    (:func:`_settle_turn`). The take's answer counts are set from the
+    interview as it stands now and again once the turn ends, so an
+    abandoned interview shows how far it got. Called once the turn is
+    dispatched or queued, never for a message that rides a running turn."""
     if plan.wraps_up:
         try:
             await update_session_interview_stage(
@@ -866,9 +925,38 @@ async def record_onboarding_interview_turn_started(
                 f"Onboarding interview {session_id[:12]}: wrap-up not recorded",
                 exc_info=True,
             )
+    record_take(_count_typed_take(user_id, session_id), session_id)
     spawn_background_task(
         _settle_turn(user_id, session_id, plan),
         name=f"interview-settle-{session_id[:12]}",
+    )
+
+
+def record_take(write: Coroutine[Any, Any, None], take_id: str) -> None:
+    """Run a write to the take's row (``onboarding_interview_takes``) in the
+    background, so it never holds up the request that made it."""
+    background.spawn_background_task(write, name=f"interview-take-{take_id[:12]}")
+
+
+async def _count_typed_take(user_id: str, session_id: str) -> None:
+    """Set the typed take's answer counts from the interview as it stands,
+    while it has not ended. Never raises."""
+    try:
+        session = await get_chat_session(session_id, user_id)
+    except Exception as exc:
+        logger.warning(
+            f"Onboarding interview take {session_id[:12]}: counts not read: "
+            f"{type(exc).__name__}"
+        )
+        return
+    if session is None:
+        return
+    await takes.set_take_counts(
+        user_id,
+        session_id,
+        mode="typed",
+        started_at=session.started_at,
+        counts=answer_counts(typed_turns(session.messages)),
     )
 
 
@@ -886,6 +974,8 @@ async def _settle_turn(user_id: str, session_id: str, plan: InterviewTurnPlan) -
     if reason is None and interview_scope_classifier() is not None:
         reason = await _scope_verdict(user_id, session_id)
     await close_after_turn(user_id, session_id, reason)
+    # Messages queued on the turn are in the interview once it has ended.
+    await _count_typed_take(user_id, session_id)
 
 
 async def _scope_verdict(user_id: str, session_id: str) -> InterviewEndReason | None:
@@ -1022,6 +1112,9 @@ async def close_onboarding_interview(
     the session once (:func:`_stamp_ending`), and hands the interview off,
     whatever the ending. A
     finish's *corrections* reach the hand-off as the person's own words.
+    The take's row (``onboarding_interview_takes``) records the end, its
+    final counts and whether a first task was agreed, in the background; the
+    first close recorded wins.
 
     Safe to call again: an interview closes and is handed off once, and a
     call on one already handed off describes its take as it stands. It is
@@ -1062,6 +1155,23 @@ async def close_onboarding_interview(
             f"{type(exc).__name__}"
         )
         raise _voice_calls_unreadable() from exc
+    record_take(
+        takes.end_take(
+            user_id,
+            session_id,
+            mode="typed",
+            started_at=session.started_at,
+            ended_at=datetime.now(UTC),
+            end_reason=(
+                "superseded"
+                if taken_by is not None
+                else takes.take_end_reason("typed", reason)
+            ),
+            counts=answer_counts(typed_turns(session.messages)),
+            first_task_agreed=bool(stored.metadata.onboarding_interview_first_task),
+        ),
+        session_id,
+    )
     if taken_by is not None:
         logger.info(
             f"Onboarding interview {session_id[:12]}: voice call "
@@ -1641,7 +1751,8 @@ async def finalize_onboarding_interview(
     changed within :data:`TYPED_CORRECTION_WINDOW`; later corrections are
     answered with the take as it stands and spend nothing. The *profile*
     rows the person confirmed are kept with the take once it stands on
-    these corrections (:func:`take_stands_on`). Runs through
+    these corrections (:func:`take_stands_on`), before any of the take's
+    pipeline jobs runs, so the plan's jobs read them. Runs through
     :func:`close_onboarding_interview`, so it is idempotent the same way: an
     interview already handed off is not handed off again, so a newer take
     the user made since is never replaced by it, and the response describes
@@ -1665,12 +1776,35 @@ async def finalize_onboarding_interview(
     # Read before the close queues any pipeline job on this response: a read
     # that fails then refuses the finish with nothing left half done.
     made = await _typed_corrections(session_id) if edits else 0
+    # The take's pipeline jobs run only once the rows are kept: the plan's
+    # jobs read them (``plan_context.read_plan_context``).
+    tasks = background_tasks if background_tasks is not None else BackgroundTasks()
+    try:
+        return await _finish_and_keep(
+            user_id, session_id, tasks, corrections, edits, made, profile
+        )
+    finally:
+        if background_tasks is None:
+            await tasks()
+
+
+async def _finish_and_keep(
+    user_id: str,
+    session_id: str,
+    tasks: BackgroundTasks,
+    corrections: str | None,
+    edits: str,
+    made: int,
+    profile: ConfirmedProfile | None,
+) -> FinalizeResponse:
+    """:func:`finalize_onboarding_interview`'s hand-off or correction, with
+    the take's jobs queued on *tasks*, and the *profile* rows kept."""
     closure = await close_onboarding_interview(
         user_id,
         session_id,
         reason="user",
         corrections=corrections,
-        background_tasks=background_tasks,
+        background_tasks=tasks,
     )
     response = closure.hand_off
     if profile is not None and profile.is_empty():
@@ -1681,7 +1815,6 @@ async def finalize_onboarding_interview(
     transcript = interview_transcript(session.messages)
     recording_id = interview_recording_id(session_id)
     if edits and made < MAX_TAKE_CORRECTIONS and not _past_its_correction(stored):
-        tasks = background_tasks if background_tasks is not None else BackgroundTasks()
         corrected = await correct_the_take(
             user_id,
             recording_id,
@@ -1691,8 +1824,6 @@ async def finalize_onboarding_interview(
             input_mode=BrainDumpInputMode.typed,
             mark_corrected=lambda: _count_typed_correction(session_id),
         )
-        if background_tasks is None:
-            await tasks()
         response = corrected or response
     if profile is not None:
         await _keep_typed_profile(

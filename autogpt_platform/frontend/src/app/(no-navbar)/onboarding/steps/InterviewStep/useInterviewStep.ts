@@ -18,6 +18,7 @@ import { setIntroPath } from "@/services/onboarding/brain-dump-handoff";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import { useQueryClient } from "@tanstack/react-query";
 import type { UIDataTypes, UIMessage, UITools } from "ai";
+import { useReducedMotion } from "framer-motion";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useOnboardingWizardStore } from "../../store";
 import { trackInterview } from "../../tracking";
@@ -25,7 +26,9 @@ import { recordSkippedTake } from "../BrainDumpStep/useBrainDumpStep";
 import { useMicrophonePermission } from "../BrainDumpStep/useMicrophonePermission";
 import { forgetShownPlan } from "../SubscriptionStep/components/PlanPanel/helpers";
 import {
+  CALLS_SPENT_COPY,
   callProgressOf,
+  errorNameOf,
   type MicrophoneRefusal,
   microphoneRefusalOf,
   OPENING_READ_TIMEOUT_MS,
@@ -39,9 +42,9 @@ import {
 } from "./components/Endings/useInterviewDetails";
 import {
   type EndingArm,
-  endingArmOf,
-  keptEndingOf,
+  endsInPanel,
   panelStateOf,
+  finishBodyOf,
   type ProfileEdits,
   screenEndingOf,
   typedStartBody,
@@ -82,22 +85,16 @@ export type InterviewMode = "choose" | "talk" | "type";
 export function useInterviewStep() {
   const nextStep = useOnboardingWizardStore((s) => s.nextStep);
   const setStepBusy = useOnboardingWizardStore((s) => s.setStepBusy);
+  const setStepBack = useOnboardingWizardStore((s) => s.setStepBack);
   const queryClient = useQueryClient();
   const userID = useOnboardingWizardStore((s) => s.userID);
   const voiceFlag = useFlagStatus(Flag.ONBOARDING_INTERVIEW_VOICE);
   const microphone = useMicrophonePermission();
-  // The typed interview ends on the coverage meter on a narrow screen and on
-  // the profile card on a wide one.
+  // While the typed interview runs, a narrow screen shows the coverage meter
+  // and a wide one the profile panel; both end on the profile card.
   const isNarrow = useIsMobile();
   const screenEnding = screenEndingOf(isNarrow);
-  // The ending kept once the interview is over, and whether it sits beside
-  // the chat; until then the screen decides.
-  const [keptEnding, setKeptEnding] = useState<{
-    arm: EndingArm;
-    isPanel: boolean;
-  } | null>(null);
-  // The ending the server stamped, as a stage read after a turn found it.
-  const [readEnding, setReadEnding] = useState<string | null>(null);
+  const reduceMotion = useReducedMotion();
 
   // What the person, or a server's answer, put on the step: the typed chat
   // or the call. Until then the opening below decides.
@@ -159,6 +156,7 @@ export function useInterviewStep() {
     onMicrophoneRefused: refuseMicrophone,
     onNoCall: openWithoutCall,
     onStartOverRefused: refuseStartOverByCall,
+    onVoiceOff: () => setIsVoiceUnavailable(true),
   });
 
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
@@ -236,6 +234,22 @@ export function useInterviewStep() {
   // it.
   const isOver = shown === "voice" ? voice.isOver : isTypedOver;
   if (session && !isTypedOver && !wasOpenHere) setWasOpenHere(true);
+  // The person pressed "I'm done" on the interview open in this tab.
+  const endedByPersonRef = useRef(false);
+
+  // The typed interview open in this tab is seen over, once per interview.
+  useEffect(() => {
+    if (!sessionId || !wasOpenHere || !isTypedOver) return;
+    trackInterview(
+      "interview_ended",
+      {
+        mode: "text",
+        reason: endedByPersonRef.current ? "user_done" : "closed",
+        turns,
+      },
+      { oncePerTabKey: `interview_ended_text_${sessionId}` },
+    );
+  }, [sessionId, wasOpenHere, isTypedOver, turns]);
 
   const mode: InterviewMode | null =
     shown === null
@@ -254,6 +268,28 @@ export function useInterviewStep() {
     return () => setStepBusy(false);
   }, [isStepBusy, setStepBusy]);
 
+  const canOfferCall =
+    voiceFlag.enabled &&
+    !isVoiceUnavailable &&
+    !voice.isVoiceSpent &&
+    micRefusal === null &&
+    microphone.state !== "denied";
+
+  // Back from the typed chat puts the choice between a call and typing on
+  // the step again, while a call can still be offered. The typed interview
+  // is kept: typing again opens it with its messages.
+  const canChooseAgain =
+    mode === "type" && canOfferCall && !isTypedOver && !isLeaving;
+  useEffect(() => {
+    if (!canChooseAgain) return;
+    setStepBack(() => {
+      forgetTyping(userID);
+      setStartFailure(null);
+      setSurface("voice");
+    });
+    return () => setStepBack(null);
+  }, [canChooseAgain, setStepBack, userID]);
+
   // Otto's end signal closes the interview inside the turn; the reply cap and
   // the scope guard close it just after. So once a turn ends the stage is read
   // for a while.
@@ -268,13 +304,11 @@ export function useInterviewStep() {
     async function readUntilOver(id: string) {
       const deadline = Date.now() + STAGE_READ_WINDOW_MS;
       while (!cancelled && Date.now() < deadline) {
-        const read = await fetchStage(id);
+        const stage = await fetchStage(id);
         if (cancelled) return;
-        if (isEndedStage(read?.stage)) {
-          setReadStage(read?.stage ?? null);
-          if (read?.ending) setReadEnding(read.ending);
-          // Read on until the ending is stamped.
-          if (read?.ending) return;
+        if (isEndedStage(stage)) {
+          setReadStage(stage);
+          return;
         }
         await pause(STAGE_READ_INTERVAL_MS);
       }
@@ -303,15 +337,34 @@ export function useInterviewStep() {
     return response;
   }
 
+  // A start answered with an interview that is open, once per interview.
+  function reportTypedStart(id: string, stage: string | null | undefined) {
+    if (isEndedStage(stage)) return;
+    trackInterview(
+      "interview_started",
+      { mode: "text" },
+      { oncePerTabKey: `interview_started_text_${id}` },
+    );
+  }
+
+  function reportTypedStartFailed(failure: StartFailure) {
+    trackInterview("interview_start_failed", {
+      mode: "text",
+      kind: failure.kind,
+    });
+  }
+
   async function openInterview() {
     const attempt = ++startAttemptRef.current;
     try {
       const response = await typedStart(null);
       if (attempt !== startAttemptRef.current) return;
       if (response.status !== 200) {
+        reportTypedStartFailed({ kind: "failed" });
         setStartFailure({ kind: "failed" });
         return;
       }
+      reportTypedStart(response.data.session_id, response.data.stage);
       setStartedStage(response.data.stage ?? null);
       rememberInterviewSession(response.data.session_id);
       setSessionId(response.data.session_id);
@@ -322,7 +375,9 @@ export function useInterviewStep() {
         showCallThatHolds(heldBy);
         return;
       }
-      setStartFailure(startFailureOf(startError));
+      const failure = startFailureOf(startError);
+      reportTypedStartFailed(failure);
+      setStartFailure(failure);
     }
   }
 
@@ -397,9 +452,11 @@ export function useInterviewStep() {
       const response = await typedStart(setAside);
       if (attempt !== startAttemptRef.current) return;
       if (response.status !== 200) {
+        reportTypedStartFailed({ kind: "failed" });
         refuseStartOver(startFailureCopy({ kind: "failed" }), fromCall);
         return;
       }
+      reportTypedStart(response.data.session_id, response.data.stage);
       clearTypedInterview();
       if (fromCall) voice.clearEnding();
       rememberTyping(userID);
@@ -416,7 +473,9 @@ export function useInterviewStep() {
         showCallThatHolds(heldBy);
         return;
       }
-      refuseStartOver(startFailureCopy(startFailureOf(startError)), fromCall);
+      const failure = startFailureOf(startError);
+      reportTypedStartFailed(failure);
+      refuseStartOver(startFailureCopy(failure), fromCall);
     } finally {
       setIsStartingOver(false);
     }
@@ -432,16 +491,16 @@ export function useInterviewStep() {
 
   // A call asked for from the typed interview's ending was refused: that
   // ending shows again, as it was.
-  function refuseStartOverByCall(message: string) {
+  function refuseStartOverByCall(message: string | null) {
     setSurface("type");
     setStartOverFailure(message);
   }
 
   function clearTypedInterview() {
+    endedByPersonRef.current = false;
     setSessionId(null);
     setStartedStage(null);
     setReadStage(null);
-    setReadEnding(null);
     setHasAskedToFinish(false);
     setFinishFailure(null);
   }
@@ -482,6 +541,9 @@ export function useInterviewStep() {
       });
       stream.getTracks().forEach((track) => track.stop());
     } catch (micError) {
+      trackInterview("voice_interview_mic_failed", {
+        error_name: errorNameOf(micError),
+      });
       setMicRefusal(microphoneRefusalOf(micError));
       await microphone.refresh();
       return;
@@ -492,11 +554,24 @@ export function useInterviewStep() {
     await microphone.refresh();
   }
 
-  // The person ends the interview, or goes on from its ending, with the
-  // profile card's edits when there are any. A correction the server cannot
-  // take yet (409: the take is still being built) is waited out and asked
-  // again, for a while.
-  async function finish(edits: ProfileEdits | null = null) {
+  // "I'm done": the typed interview reads as over here, so its ending shows
+  // as it does for one Otto closed. The server hears nothing until the
+  // person goes on from that ending.
+  function askToFinish() {
+    if (isLeavingRef.current || isTypedOver) return;
+    endedByPersonRef.current = true;
+    setHasAskedToFinish(true);
+  }
+
+  // The person goes on from the interview's ending, with the profile card's
+  // edits when there are any; the server closes the interview, if it is
+  // still open, and hands it off. A correction the server cannot take yet
+  // (409: the take is still being built) is waited out and asked again, for
+  // a while.
+  async function finish(
+    edits: ProfileEdits | null = null,
+    { isConfirmed = false }: { isConfirmed?: boolean } = {},
+  ) {
     if (isLeavingRef.current) return;
     isLeavingRef.current = true;
     setIsLeaving(true);
@@ -509,9 +584,7 @@ export function useInterviewStep() {
     for (;;) {
       try {
         const response = await finishOnboardingInterview(
-          edits
-            ? { corrections: edits.corrections, profile: edits.profile }
-            : undefined,
+          finishBodyOf(edits, isConfirmed),
         );
         path = response.status === 200 ? finishPathOf(response.data) : null;
         break;
@@ -533,9 +606,14 @@ export function useInterviewStep() {
       await pause(FINISH_RETRY_MS);
     }
     if (path === null) {
+      const gaveUp = failure ?? { kind: "failed" };
+      trackInterview("interview_finish_failed", {
+        mode: "text",
+        kind: gaveUp.kind,
+      });
       isLeavingRef.current = false;
       setIsLeaving(false);
-      setFinishFailure(failure ?? { kind: "failed" });
+      setFinishFailure(gaveUp);
       return;
     }
     // Back on this step reads what was confirmed, and what is left to put
@@ -567,6 +645,16 @@ export function useInterviewStep() {
 
   async function skip() {
     if (isOver || isStepBusy || isReplying || isLeavingRef.current) return;
+    trackInterview("interview_skipped", {
+      mode: shown === "voice" ? "voice" : "text",
+      from:
+        shown === "voice" && voice.phase === "ended"
+          ? "ending"
+          : mode === "type"
+            ? "typed"
+            : "choice",
+      answered: hasAnswered(messages) || voice.hasAnswered,
+    });
     isLeavingRef.current = true;
     setIsLeaving(true);
     setIntroPath("B");
@@ -671,26 +759,6 @@ export function useInterviewStep() {
     resendTimerRef.current = null;
   }
 
-  const shownArm = screenEnding;
-  if (isTypedOver && keptEnding === null) {
-    const arm = keptEndingOf({
-      wasOpenHere,
-      shown: shownArm,
-      stamped: endingArmOf(
-        readEnding ?? session?.metadata?.onboarding_interview_ending,
-      ),
-    });
-    if (arm) {
-      setKeptEnding({ arm, isPanel: arm === "02-profile-card" && !isNarrow });
-    }
-  }
-  if (!isTypedOver && keptEnding !== null) setKeptEnding(null);
-  const typedArm = keptEnding?.arm ?? shownArm;
-  // On a wide screen the profile card sits beside the chat.
-  const isPanel = keptEnding
-    ? keptEnding.isPanel
-    : shownArm === "02-profile-card" && !isNarrow;
-
   // Until a read of the interview that is over has answered, its ending
   // waits: nothing offers the way on without what was heard. A session that
   // cannot be read leaves nothing to read.
@@ -718,6 +786,44 @@ export function useInterviewStep() {
   const isTypedEndingSettled =
     isTypedSettled && !wasOpenHere && detailsQuery.correctionsLeft === 0;
   const confirmed = isTypedSettled ? detailsQuery.confirmed : null;
+  const panelState = panelStateOf(
+    isTypedOver,
+    isTypedEndingSettled,
+    details,
+    isDetailsPending,
+    confirmed,
+  );
+  // The panel sits beside the chat on a wide screen from the first message.
+  // A narrow screen shows it above the chat only once the ending is in it,
+  // so it keeps its place in the tree as the screen crosses the breakpoint
+  // with an edit in progress.
+  const isEndingInPanel = endsInPanel(panelState);
+  const isPanel = !isNarrow || isEndingInPanel;
+
+  // The typed interview's ending shows for one open in this tab, once its
+  // read has answered.
+  const isTypedEndingShown =
+    shown === "type" && isTypedOver && wasOpenHere && !isDetailsPending;
+  useEffect(() => {
+    if (!isTypedEndingShown || !sessionId) return;
+    trackInterview(
+      "ending_shown",
+      { mode: "text", ending: "team" },
+      { oncePerTabKey: `text_ending_shown_${sessionId}` },
+    );
+  }, [isTypedEndingShown, sessionId]);
+
+  // The interview ends here on a narrow screen: the page goes up to the
+  // profile above the chat.
+  const wasEndingInPanelRef = useRef(false);
+  useEffect(() => {
+    const wasEndingInPanel = wasEndingInPanelRef.current;
+    wasEndingInPanelRef.current = isEndingInPanel;
+    if (!isEndingInPanel || wasEndingInPanel || !isNarrow || !wasOpenHere) {
+      return;
+    }
+    window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
+  }, [isEndingInPanel, isNarrow, wasOpenHere, reduceMotion]);
 
   // The call's progress sits beside it on a wide screen and is a meter above
   // its buttons on a narrow one. Once the call asks "Is this you?", where it
@@ -742,35 +848,22 @@ export function useInterviewStep() {
           ? (voice.details?.topics ?? [])
           : null,
     },
-    typedEnding: {
-      arm: typedArm,
-      data: { details, confirmed },
-      isSettled: isTypedEndingSettled,
-      isDetailsPending,
-    },
+    meter: isNarrow && !isTypedOver ? (details?.topics ?? []) : null,
+    isDetailsPending,
     panel: isPanel
       ? {
-          state: panelStateOf(
-            isTypedOver,
-            isTypedEndingSettled,
-            details,
-            isDetailsPending,
-            confirmed,
-          ),
+          state: panelState,
           details,
           confirmed,
           readAt: detailsQuery.readAt,
         }
       : null,
     typedStartOver: {
-      canCall:
-        voiceFlag.enabled &&
-        !isVoiceUnavailable &&
-        micRefusal === null &&
-        microphone.state !== "denied",
+      canCall: canOfferCall,
       hasKept: hasAnswered(messages),
       isStartingOver,
       failure: startOverFailure,
+      note: voice.isVoiceSpent ? CALLS_SPENT_COPY : null,
       onOpen: () => trackTypedEndingAction("start_over"),
       onCallAgain: startOverByCall,
       onTypeInstead: startOverByTyping,
@@ -802,6 +895,7 @@ export function useInterviewStep() {
     canFinishEarly: hasAnswered(messages) && !isTurnRunning && !isOver,
     isLeaving,
     finishFailure,
+    askToFinish,
     finish,
     canLeaveWithoutChanges: hasEdits && finishFailure !== null,
     leaveWithoutChanges,
@@ -834,20 +928,11 @@ async function readTypedInterview() {
   }
 }
 
-interface StageRead {
-  stage: string | null;
-  ending: string | null;
-}
-
-async function fetchStage(sessionId: string): Promise<StageRead | null> {
+async function fetchStage(sessionId: string) {
   try {
     const response = await getV2GetSession(sessionId, { limit: 1 });
     if (response.status !== 200) return null;
-    const metadata = response.data.metadata;
-    return {
-      stage: metadata?.onboarding_interview_stage ?? null,
-      ending: metadata?.onboarding_interview_ending ?? null,
-    };
+    return response.data.metadata?.onboarding_interview_stage ?? null;
   } catch {
     return null;
   }

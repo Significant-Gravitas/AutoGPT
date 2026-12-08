@@ -4,7 +4,11 @@ import ast
 import collections
 import re
 
-from backend.util.architecture_test import BACKEND_ROOT, _iter_backend_py_files
+from backend.util.architecture_test import (
+    BACKEND_ROOT,
+    _iter_backend_py_files,
+    _parsed,
+)
 
 # ---------------------------------------------------------------------------
 # Rule: platform-key model calls and raw turn publishes are listed
@@ -25,10 +29,13 @@ _OUTSIDE_TURNS = "a platform feature's call outside any AutoPilot turn"
 _VOICE_INTERVIEW_BOUNDS = (
     "the voice interview's Gemini client, for its live session, scope labels "
     "and post-call transcript; bounded by the per-call spend and length caps, "
-    "the person's call allowance and the platform's daily voice budget"
+    "the account's voice budget and the platform's daily voice budget"
 )
 
 _PLATFORM_KEY_MODEL_CALLS = {
+    "api/features/experts/raise_profile.py draft_profile": (
+        "one bounded call after a successful create, subject to the lifetime create cap"
+    ),
     "api/features/onboarding_dump/interview_details.py _read": (
         "the typed interview's details for its ending screen: the model is "
         "asked at most twice per turn of the person's (a Redis counter per "
@@ -108,7 +115,7 @@ def _call_sites(matches) -> set[str]:
         if py.name.endswith("_test.py") or py.name == "conftest.py":
             continue
         try:
-            tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+            tree = _parsed(py)
         except SyntaxError:
             continue
         rel = py.relative_to(BACKEND_ROOT).as_posix()
@@ -139,7 +146,7 @@ def _calls_an_allowance_check(site: str) -> bool:
 
 def _calls_by_function(path) -> dict[str, set[str]]:
     calls: dict[str, set[str]] = collections.defaultdict(set)
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    tree = _parsed(path)
     for scope, call in _scoped_calls(tree, ()):
         if name := _call_name(call):
             calls[".".join(scope)].add(name)

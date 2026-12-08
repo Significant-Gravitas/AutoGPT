@@ -1,7 +1,16 @@
+---
+description: Generate images with Flux models on Replicate, using advanced settings.
+layout:
+  description:
+    visible: false
+---
+
 # Replicate Flux Advanced
 <!-- MANUAL: file_description -->
 Blocks for generating images using Flux models on Replicate with advanced settings.
 <!-- END MANUAL -->
+
+[Replicate on AutoGPT](https://agpt.co/integrations/replicate/)
 
 ## Replicate Flux Advanced Model
 

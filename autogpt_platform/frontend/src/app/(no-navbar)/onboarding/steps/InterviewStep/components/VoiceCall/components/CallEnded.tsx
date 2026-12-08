@@ -8,14 +8,18 @@ import {
   type EndingData,
   InterviewEnding,
 } from "../../Endings/InterviewEnding";
-import type { ProfileEdits } from "../../Endings/helpers";
+import type { ProfileConfirm } from "../../Endings/helpers";
 import { savedBeforeCopy } from "../earlierTake";
 import { type CallEnding, endedCopy } from "../helpers";
 import { CallInsufficient } from "./CallInsufficient";
 
 interface Props {
+  // The microphone check, in place of the ways on while it runs.
+  check?: ReactNode;
   ending: CallEnding;
   endReason: string | null;
+  // Another call may be offered: the person's voice time is not used up.
+  canCall: boolean;
   isLeaving: boolean;
   finishFailure: StartFailure | null;
   endingData: EndingData;
@@ -25,9 +29,7 @@ interface Props {
   // The step opened on a call already over that can be put right no more:
   // the ending asks nothing again.
   isSettled: boolean;
-  // The way to do the interview over, under a call that took it.
-  startOver: ReactNode;
-  onConfirm: (edits: ProfileEdits | null) => void;
+  onConfirm: ProfileConfirm;
   // The ending's edits could not be saved: the way on without them.
   onLeaveWithoutChanges?: () => void;
   onMeetTeam: () => void;
@@ -40,14 +42,15 @@ interface Props {
 // What became of a call's words: read from how the call ended first, then
 // from the hand-off's answer.
 export function CallEnded({
+  check = null,
   ending,
   endReason,
+  canCall,
   isLeaving,
   finishFailure,
   endingData,
   endsBeside,
   isSettled,
-  startOver,
   onConfirm,
   onLeaveWithoutChanges,
   onMeetTeam,
@@ -59,6 +62,7 @@ export function CallEnded({
   if (ending.kind === "insufficient") {
     return (
       <CallInsufficient
+        canCall={canCall}
         onCallAgain={onCallAgain}
         onTypeInstead={onTypeInstead}
         onSkip={onSkip}
@@ -81,16 +85,18 @@ export function CallEnded({
     ending.kind === "team" ||
     ending.kind === "lost" ||
     ending.kind === "saved_before";
-  const otherWays = (
+  const otherWays = check ?? (
     <>
-      <Button
-        variant={leadsWithCall ? "primary" : "secondary"}
-        size="large"
-        disabled={isLeaving}
-        onClick={onCallAgain}
-      >
-        Call again
-      </Button>
+      {canCall && (
+        <Button
+          variant={leadsWithCall ? "primary" : "secondary"}
+          size="large"
+          disabled={isLeaving}
+          onClick={onCallAgain}
+        >
+          Call again
+        </Button>
+      )}
       <Button
         variant="ghost"
         size="large"
@@ -143,34 +149,36 @@ export function CallEnded({
             it yet.
           </Text>
         )}
-        {ending.kind === "no_words" && (
-          <Text variant="body" align="center">
-            We didn&apos;t hear you on that call. You can call again or type
-            instead.
-          </Text>
-        )}
-        {ending.kind === "unsaved" && (
-          <Text variant="body" align="center">
-            Something went wrong saving that call. You can call again or type
-            instead.
-          </Text>
+        {/* These two name Call again and Type instead, which the microphone
+            check stands in place of while it shows. */}
+        {!check && (
+          <>
+            {ending.kind === "no_words" && (
+              <Text variant="body" align="center">
+                We didn&apos;t hear you on that call. You can call again or type
+                instead.
+              </Text>
+            )}
+            {ending.kind === "unsaved" && (
+              <Text variant="body" align="center">
+                Something went wrong saving that call. You can call again or
+                type instead.
+              </Text>
+            )}
+          </>
         )}
       </div>
 
       <div className="flex flex-wrap items-center justify-center gap-3">
         {meetsTeam && ending.kind !== "team" && meetButton}
-        {ending.kind === "team" && (
+        {ending.kind === "team" && !endsBeside && (
           <InterviewEnding
-            arm={endsBeside ? null : "02-profile-card"}
             data={endingData}
             isLeaving={isLeaving}
             isSettled={isSettled}
             onConfirm={onConfirm}
-            onLeaveWithoutChanges={
-              endsBeside ? undefined : onLeaveWithoutChanges
-            }
-            fallback={endsBeside ? null : meetButton}
-            startOver={startOver}
+            onLeaveWithoutChanges={onLeaveWithoutChanges}
+            fallback={meetButton}
           />
         )}
         {ending.kind === "retry" && (

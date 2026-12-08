@@ -194,6 +194,43 @@ describe("what a finish answered", () => {
   });
 });
 
+describe("a refusal's code", () => {
+  it("is read from a detail that names one", () => {
+    expect(
+      refusalOf(
+        new ApiError("spent", 429, {
+          detail: {
+            code: "voice_budget_spent",
+            message: "Used up.",
+            retry_after_seconds: null,
+          },
+        }),
+      ),
+    ).toEqual({
+      status: 429,
+      retryAfterSeconds: null,
+      heldBy: null,
+      code: "voice_budget_spent",
+    });
+  });
+
+  it("is null for a detail with no code, or a code that is not text", () => {
+    expect(
+      refusalOf(
+        new ApiError("busy", 429, {
+          detail: { message: "Later.", retry_after_seconds: 60 },
+        }),
+      ).code,
+    ).toBeNull();
+    expect(
+      refusalOf(new ApiError("busy", 409, { detail: "turn_in_progress" })).code,
+    ).toBeNull();
+    expect(
+      refusalOf(new ApiError("odd", 429, { detail: { code: 7 } })).code,
+    ).toBeNull();
+  });
+});
+
 describe("a refusal because a voice call holds the interview", () => {
   const CALL_ID = "e".repeat(32);
 
@@ -208,6 +245,7 @@ describe("a refusal because a voice call holds the interview", () => {
       status: 409,
       retryAfterSeconds: null,
       heldBy: { kind: "call_in_progress", callId: CALL_ID },
+      code: "call_in_progress",
     });
   });
 
@@ -242,6 +280,7 @@ describe("a refusal because a voice call holds the interview", () => {
       status: null,
       retryAfterSeconds: null,
       heldBy: null,
+      code: null,
     });
   });
 

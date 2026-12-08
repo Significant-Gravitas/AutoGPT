@@ -70,7 +70,8 @@ export function WorkOutputSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
-        className="flex w-full flex-col gap-4 overflow-y-auto sm:max-w-xl"
+        // ph-no-capture keeps the run's output out of session replays.
+        className="ph-no-capture flex w-full flex-col gap-4 overflow-y-auto sm:max-w-xl"
       >
         <SheetHeader className="text-left">
           <SheetTitle className="truncate">{title}</SheetTitle>

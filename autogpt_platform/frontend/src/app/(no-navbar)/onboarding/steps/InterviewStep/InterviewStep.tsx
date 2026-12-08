@@ -10,16 +10,17 @@ import { PanelFailure } from "./components/Endings/components/PanelFailure";
 import { SidePanel } from "./components/Endings/components/SidePanel";
 import { endsInPanel } from "./components/Endings/helpers";
 import { StartOver } from "./components/Endings/components/StartOver";
+import { isOnCallPhase } from "./components/VoiceCall/helpers";
 import { VoiceCall } from "./components/VoiceCall/VoiceCall";
 import { startFailureCopy } from "./helpers";
 import { useInterviewStep } from "./useInterviewStep";
 
 export function InterviewStep() {
   const interview = useInterviewStep();
-  const isMeter = interview.typedEnding.arm === "06-coverage-ring";
   const panel = interview.panel;
   const isCallTalking =
     interview.mode === "choose" || interview.mode === "talk";
+  const isOnCall = isCallTalking && isOnCallPhase(interview.voice.phase);
   const isPanelShowing =
     (!!panel && interview.isChatShowing) ||
     (isCallTalking && !!interview.callProgress.panel);
@@ -41,7 +42,8 @@ export function InterviewStep() {
       canFinishEarly={interview.canFinishEarly}
       isLeaving={interview.isLeaving}
       finishFailure={interview.finishFailure}
-      ending={interview.typedEnding}
+      meter={interview.meter}
+      isDetailsPending={interview.isDetailsPending}
       endsBeside={endsInPanel(panel?.state ?? null)}
       startOver={
         <StartOver
@@ -51,7 +53,7 @@ export function InterviewStep() {
             interview.isLeaving || interview.typedStartOver.isStartingOver
           }
           failure={interview.typedStartOver.failure}
-          isInline={isMeter}
+          note={interview.typedStartOver.note}
           onOpen={interview.typedStartOver.onOpen}
           onCallAgain={interview.typedStartOver.onCallAgain}
           onTypeInstead={interview.typedStartOver.onTypeInstead}
@@ -59,8 +61,8 @@ export function InterviewStep() {
       }
       onSend={interview.onSend}
       onStop={interview.stop}
+      onAskToFinish={interview.askToFinish}
       onFinish={interview.finish}
-      onLeaveWithoutChanges={leaveWithoutChanges}
     />
   ) : null;
 
@@ -78,14 +80,17 @@ export function InterviewStep() {
         className={cn(
           "flex w-full max-w-2xl flex-col items-center gap-6 px-4",
           isPanelShowing && "lg:max-w-[64.5rem]",
+          // A call in progress fits the window under the page's padding, so
+          // its buttons never fall below the fold.
+          isOnCall && "h-[calc(100svh-6rem)]",
         )}
       >
         <div
           className={cn(
             "flex flex-col items-center gap-2 text-center",
-            // A phone gives the typed chat the height; screen readers keep
-            // the heading.
-            interview.isChatShowing && "max-lg:sr-only",
+            // A phone gives the typed chat, or the call, the height; screen
+            // readers keep the heading.
+            (interview.isChatShowing || isOnCall) && "max-lg:sr-only",
           )}
         >
           <Text variant="h3">Tell Otto about your work</Text>
@@ -142,7 +147,8 @@ export function InterviewStep() {
                 {panel && (
                   // Beside the chat, out of the row's flow, so the chat never
                   // moves when the panel's content changes, and no taller
-                  // than the chat; above it on a narrow screen.
+                  // than the chat; above it on a narrow screen, where it
+                  // shows once the interview is over.
                   <div className="relative w-full lg:w-[336px] lg:shrink-0">
                     <div className="flex flex-col lg:absolute lg:inset-x-0 lg:top-0 lg:max-h-full lg:overflow-y-auto">
                       <SidePanel
@@ -151,7 +157,9 @@ export function InterviewStep() {
                         confirmed={panel.confirmed}
                         readAt={panel.readAt}
                         isLeaving={interview.isLeaving}
-                        onConfirm={(edits) => void interview.finish(edits)}
+                        onConfirm={(edits, isConfirmed) =>
+                          void interview.finish(edits, { isConfirmed })
+                        }
                         footer={
                           <PanelFailure
                             failure={interview.finishFailure}

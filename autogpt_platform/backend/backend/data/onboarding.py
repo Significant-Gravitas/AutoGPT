@@ -1,3 +1,5 @@
+import asyncio
+import logging
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -32,7 +34,10 @@ from backend.data.onboarding_wizard import (
 from backend.data.subscription_trial import get_subscription_trial
 from backend.data.user import get_user_by_id
 from backend.util.json import SafeJson
-from backend.util.product_analytics import track_onboarding_completed
+from backend.util.product_analytics import (
+    set_onboarding_reply_step,
+    track_onboarding_completed,
+)
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
 # Mapping from user reason id to categories to search for when choosing agent to show
@@ -44,6 +49,16 @@ REASON_MAPPING: dict[str, list[str]] = {
     "personal_productivity": ["personal", "productivity"],
 }
 POINTS_AGENT_COUNT = 50  # Number of agents to calculate points for
+
+# The wizard steps the user replies on, and what ``replyStepShown`` calls each:
+# the onboarding interview, or the brain dump in its place.
+REPLY_STEPS_SHOWN: dict[str, str] = {
+    "interview": "interview",
+    "painPoints": "brain_dump",
+}
+REPLY_STEP_WRITE_TIMEOUT_S = 5.0
+
+logger = logging.getLogger(__name__)
 
 # OnboardingStep and FrontendOnboardingStep are imported from
 # backend.data.onboarding_steps and remain importable from this module for
@@ -331,7 +346,15 @@ async def update_user_onboarding(user_id: str, data: UserOnboardingUpdate):
         ):
             update["role"] = role.choice
             update["roleOther"] = role.other
-        return await _save_wizard_progress(user_id, data, update)
+        saved = await _save_wizard_progress(user_id, data, update)
+        shown = (
+            REPLY_STEPS_SHOWN.get(data.wizardProgress.currentStep)
+            if data.wizardProgress is not None
+            else None
+        )
+        if shown is not None and onboarding.replyStepShown is None:
+            await _record_reply_step_shown(user_id, shown)
+        return saved
 
     return await UserOnboarding.prisma().upsert(
         where={"userId": user_id},
@@ -377,6 +400,41 @@ async def _save_wizard_progress(
         if changed != 1:
             raise OnboardingWizardConflict()
         return await tx.useronboarding.find_unique_or_raise(where={"userId": user_id})
+
+
+async def _record_reply_step_shown(user_id: str, shown: str) -> None:
+    """Record which reply step the wizard showed the user, unless one is
+    recorded already: the first save naming either step wins. Made once the
+    save it rides on went through, bounded, and never raised, so it cannot
+    fail or hold up that save.
+
+    The write that sets it also sets the person property
+    ``onboarding_reply_step`` in PostHog, the same way: browser events wait
+    on consent, so the server's marker is the one the comparison can use."""
+    try:
+        async with asyncio.timeout(REPLY_STEP_WRITE_TIMEOUT_S):
+            recorded = await UserOnboarding.prisma().update_many(
+                where={"userId": user_id, "replyStepShown": None},
+                data={
+                    "replyStepShown": shown,
+                    "replyStepShownAt": datetime.now(timezone.utc),
+                },
+            )
+    except Exception as exc:
+        logger.warning(
+            f"Onboarding reply step not recorded for user {user_id}: "
+            f"{type(exc).__name__}"
+        )
+        return
+    if not recorded:
+        return
+    try:
+        set_onboarding_reply_step(user_id=user_id, step=shown)
+    except Exception as exc:
+        logger.warning(
+            f"Onboarding reply step not sent for user {user_id}: "
+            f"{type(exc).__name__}"
+        )
 
 
 async def _reward_user(user_id: str, onboarding: UserOnboarding, step: OnboardingStep):

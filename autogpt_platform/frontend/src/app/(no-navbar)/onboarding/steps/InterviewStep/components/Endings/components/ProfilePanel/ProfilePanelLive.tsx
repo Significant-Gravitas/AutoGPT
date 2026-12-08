@@ -23,6 +23,7 @@ export function ProfilePanelLive({ slots, readAt, detectedTools }: Props) {
           key={slot.key}
           slot={slot}
           isChanged={changed.includes(slot.key)}
+          isEmptyQuiet
           extra={slot.key === "tools" ? detectedTools : null}
         />
       ))}

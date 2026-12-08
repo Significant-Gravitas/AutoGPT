@@ -43,6 +43,7 @@ export default function OnboardingPage() {
   } = useOnboardingPage();
   const prevStep = useOnboardingWizardStore((s) => s.prevStep);
   const isStepBusy = useOnboardingWizardStore((s) => s.isStepBusy);
+  const stepBack = useOnboardingWizardStore((s) => s.stepBack);
 
   if (isLoading && paidConfirmation.error)
     return (
@@ -130,7 +131,7 @@ export default function OnboardingPage() {
           variant="toggle"
           size="xs"
           shape="sharp"
-          onClick={prevStep}
+          onClick={() => (stepBack ?? prevStep)()}
           leadingIcon={ArrowLeft01Icon}
           className="absolute top-6 left-6"
         >

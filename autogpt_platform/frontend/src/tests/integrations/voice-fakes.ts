@@ -84,7 +84,12 @@ export class FakeWebSocket {
 }
 
 class FakeAudioNode {
+  // What feeds this node, for an analyser to know whose audio it reads.
+  input: FakeAudioNode | null = null;
+  stream: MediaStream | null = null;
+
   connect<T>(target: T): T {
+    if (target instanceof FakeAudioNode) target.input = this;
     return target;
   }
 
@@ -97,6 +102,10 @@ let audioContexts: FakeAudioContext[] = [];
 let soundLevel = 0;
 // Tests waiting for the page to read Otto's speech carrying sound.
 let soundReadWaiters: (() => void)[] = [];
+// The level an analyser reads off the person's microphone: silence, until a
+// test has the person speak.
+let microphoneLevel = 0;
+const microphones = new WeakSet<MediaStream>();
 
 export class FakeAudioContext {
   state: AudioContextState = "running";
@@ -113,8 +122,8 @@ export class FakeAudioContext {
     audioContexts.push(this);
   }
 
-  createMediaStreamSource(_stream: MediaStream) {
-    return new FakeAudioNode();
+  createMediaStreamSource(stream: MediaStream) {
+    return Object.assign(new FakeAudioNode(), { stream });
   }
 
   createGain() {
@@ -127,12 +136,17 @@ export class FakeAudioContext {
   }
 
   createAnalyser() {
-    return Object.assign(new FakeAudioNode(), {
+    const analyser: FakeAudioNode = Object.assign(new FakeAudioNode(), {
       fftSize: 2048,
       smoothingTimeConstant: 0.8,
       frequencyBinCount: 1024,
       getByteFrequencyData: (_samples: Uint8Array) => undefined,
       getFloatTimeDomainData: (samples: Float32Array) => {
+        const stream = analyser.input?.stream;
+        if (stream && microphones.has(stream)) {
+          samples.fill(microphoneLevel);
+          return;
+        }
         samples.fill(soundLevel);
         if (soundLevel === 0) return;
         // A waiting test resumes after the page has acted on this read.
@@ -141,6 +155,10 @@ export class FakeAudioContext {
         waiters.forEach((resolve) => resolve());
       },
     });
+    return analyser as FakeAudioNode & {
+      fftSize: number;
+      getFloatTimeDomainData: (samples: Float32Array) => void;
+    };
   }
 }
 
@@ -156,12 +174,14 @@ export function fakeMediaStream() {
       autoGainControl: false,
     }),
   };
-  return {
+  const stream = {
     id: "fake-stream",
     active: true,
     getTracks: () => [track],
     getAudioTracks: () => [track],
   } as unknown as MediaStream;
+  microphones.add(stream);
+  return stream;
 }
 
 // --- LiveKit -----------------------------------------------------------------
@@ -202,6 +222,9 @@ export class FakeRemoteTrack {
     id: "otto-track",
   } as unknown as MediaStreamTrack;
   readonly attachedTo: HTMLMediaElement[] = [];
+
+  // The WebRTC receiver under the track; none unless a test gives one.
+  constructor(readonly receiver?: object) {}
 
   attach(element: HTMLMediaElement) {
     this.attachedTo.push(element);
@@ -267,11 +290,12 @@ export class FakeRoom {
 
   // --- LiveKit's side ---
 
-  // The relay joins as Otto, and its speech reaches the page.
-  ottoJoins() {
+  // The relay joins as Otto, and its speech reaches the page, over
+  // *receiver* when one is given.
+  ottoJoins(receiver?: object) {
     const otto = { identity: "otto" };
     this.remoteParticipants.set(otto.identity, otto);
-    const track = new FakeRemoteTrack();
+    const track = new FakeRemoteTrack(receiver);
     this.emit(ROOM_EVENTS.TrackSubscribed, track, {}, otto);
     return track;
   }
@@ -324,11 +348,17 @@ export interface VoiceFakes {
   // The relay socket the page opened last.
   socket(): FakeWebSocket | undefined;
   contexts(): FakeAudioContext[];
-  // Otto's speech in the call's room carries sound from now on.
+  // Otto's speech in the call's room carries sound from now on, or silence
+  // again.
   ottoSounds(): void;
+  ottoFallsSilent(): void;
   // Resolves once the page next reads Otto's speech carrying sound, after it
   // has acted on what it heard.
   ottoSoundRead(): Promise<void>;
+  // The person's microphone carries sound at *level* from now on, or
+  // silence again.
+  personSpeaks(level?: number): void;
+  personFallsSilent(): void;
   // WebRTC's stats for Otto's speech say *stats* from now on; how often the
   // page has read them.
   ottoStats(stats: Record<string, unknown>[]): void;
@@ -367,6 +397,7 @@ export function installVoiceFakes(): VoiceFakes {
   audioContexts = [];
   soundLevel = 0;
   soundReadWaiters = [];
+  microphoneLevel = 0;
   ottoStatsReport = undefined;
   ottoStatsReads = 0;
   liveKitRooms = [];
@@ -412,6 +443,15 @@ export function installVoiceFakes(): VoiceFakes {
     contexts: () => audioContexts,
     ottoSounds() {
       soundLevel = 0.2;
+    },
+    ottoFallsSilent() {
+      soundLevel = 0;
+    },
+    personSpeaks(level = 0.2) {
+      microphoneLevel = level;
+    },
+    personFallsSilent() {
+      microphoneLevel = 0;
     },
     ottoSoundRead() {
       return new Promise<void>((resolve) => {

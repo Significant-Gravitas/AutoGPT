@@ -168,6 +168,26 @@ describe("useOnboardingWizardStore", () => {
     });
   });
 
+  describe("setStepBack", () => {
+    it("holds the current step's own Back until it is cleared", () => {
+      const back = () => undefined;
+
+      useOnboardingWizardStore.getState().setStepBack(back);
+      expect(useOnboardingWizardStore.getState().stepBack).toBe(back);
+
+      useOnboardingWizardStore.getState().setStepBack(null);
+      expect(useOnboardingWizardStore.getState().stepBack).toBeNull();
+    });
+
+    it("is cleared by reset", () => {
+      useOnboardingWizardStore.getState().setStepBack(() => undefined);
+
+      useOnboardingWizardStore.getState().reset();
+
+      expect(useOnboardingWizardStore.getState().stepBack).toBeNull();
+    });
+  });
+
   describe("reset", () => {
     it("resets all fields to defaults", () => {
       useOnboardingWizardStore.getState().setRole("Engineer");

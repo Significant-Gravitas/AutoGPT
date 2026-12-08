@@ -13,6 +13,33 @@ import { RoomJoinTimeout } from "./helpers";
 // The relay's identity in every call's room.
 const OTTO = "otto";
 
+// The least audio the browser holds before playing Otto. Left to itself it
+// starts his track with almost nothing buffered and makes up sound for audio
+// that arrives a little late, heard as static as he starts to speak; this
+// much delay on his speech buys none of that.
+export const OTTO_PLAYOUT_FLOOR_MS = 200;
+
+// An older receiver's name for the same floor, in seconds.
+type ReceiverWithHint = RTCRtpReceiver & { playoutDelayHint?: number | null };
+
+// Sets the floor on the receiver under Otto's track: the standard
+// `jitterBufferTarget` where the browser has it, else the older
+// `playoutDelayHint`. A browser that refuses the value plays him as it would
+// have.
+function setPlayoutFloor(receiver: RTCRtpReceiver | undefined) {
+  if (!receiver) return;
+  try {
+    if ("jitterBufferTarget" in receiver) {
+      receiver.jitterBufferTarget = OTTO_PLAYOUT_FLOOR_MS;
+    } else if ("playoutDelayHint" in receiver) {
+      (receiver as ReceiverWithHint).playoutDelayHint =
+        OTTO_PLAYOUT_FLOOR_MS / 1000;
+    }
+  } catch {
+    // Played without the floor.
+  }
+}
+
 export interface CallRoomEvents {
   // LiveKit lost the call's media and is getting it back, then has it.
   onReconnecting: () => void;
@@ -30,6 +57,8 @@ export interface CallRoomEvents {
 export interface CallRoom {
   // Stops sending the microphone to the room.
   mute(): void;
+  // Stops playing Otto now; the room stays joined.
+  silence(): void;
   // Leaves once Otto has, so its last words play out; at most *ms* later.
   leaveAfterOtto(ms: number): void;
   leave(): void;
@@ -98,6 +127,10 @@ export async function joinCallRoom({
         .unpublishTrack(track, false)
         .catch(() => undefined);
     },
+    silence() {
+      player.muted = true;
+      player.pause();
+    },
     leaveAfterOtto(ms) {
       if (isLeaving) return;
       if (!room?.remoteParticipants.has(OTTO)) {
@@ -125,6 +158,9 @@ export async function joinCallRoom({
           return;
         }
         ottoTrack = remote;
+        // Every track Otto brings, a reconnect's included, has a receiver
+        // of its own.
+        setPlayoutFloor(remote.receiver);
         remote.attach(player);
         events.onOttoTrack(remote.mediaStreamTrack);
       },

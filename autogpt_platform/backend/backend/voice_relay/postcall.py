@@ -15,7 +15,10 @@ what the onboarding pipeline reads. A call's transcript job:
 3. joins the turns one per line without the server's tags
    (:func:`transcript_of_record`) and stores the transcript on the call's
    record, ``transcribed``, in the same write that forgets the recording,
-   which is then deleted.
+   which is then deleted;
+4. sets the call's take's row from the transcript (``settle_take``): the
+   person's answers counted from it and whether a first task was agreed,
+   over what the call's end counted from its captions.
 
 Then the relay is done with the call. It stays in ``voice:postcall:pending``,
 and the REST API hands its transcript to the person's interview
@@ -50,6 +53,7 @@ import logging
 import time
 import traceback
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -58,8 +62,18 @@ from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 from pydantic import BaseModel, ConfigDict
 
 from backend.api.features.onboarding_dump.models import FinalizeResponse
+from backend.api.features.onboarding_dump.plan_context import (
+    answer_counts,
+    record_turns,
+)
+from backend.copilot.onboarding_interview_details import ProfileRows, rows_of
 from backend.copilot.onboarding_interview_voice import DEFAULT_CALL_LANGUAGE
 from backend.copilot.service import strip_server_injected_tags
+from backend.data.onboarding_interview_takes import (
+    AnswerCounts,
+    TakeEndReason,
+    take_end_reason,
+)
 from backend.data.redis_client import AsyncRedisClient
 from backend.util.gcs_utils import is_not_found_error
 from backend.voice_relay import locks, vad
@@ -83,6 +97,7 @@ from backend.voice_relay.locks import CallRecord
 from backend.voice_relay.metering import (
     POSTCALL_SECONDS,
     POSTCALLS,
+    TRANSCRIBED_CALLS,
     CallMeter,
     CostSink,
 )
@@ -313,6 +328,23 @@ async def _transcribe(
 
 # --- the job and the sweep -------------------------------------------------
 
+
+class SettleTake(Protocol):
+    """Sets a call's take's row from its transcript of record
+    (``onboarding_interview_takes.settle_call_take``)."""
+
+    async def __call__(
+        self,
+        user_id: str,
+        take_id: str,
+        *,
+        started_at: datetime,
+        counts: AnswerCounts,
+        first_task_agreed: bool,
+        end_reason: TakeEndReason | None,
+    ) -> None: ...
+
+
 # The job's outcomes besides the statuses it can leave: left for another
 # attempt, given up after its attempts, the call's record gone or naming no
 # owner, the claim lost to another holder, or the call answered already.
@@ -372,8 +404,12 @@ class PostCall:
         running_window_s: float = (
             CAPS.max_call_s + DEFAULT_DRAIN_S + LIVE_CALL_STALE_S
         ),
+        settle_take: SettleTake | None = None,
     ) -> None:
         self._redis = redis
+        # Sets a call's take's row from its transcript of record; None sets
+        # nothing.
+        self.settle_take = settle_take
         self.recordings = recordings
         self.transcriber = transcriber
         self.details_reader = details_reader
@@ -570,6 +606,7 @@ class PostCall:
         made = await self._make_transcript(redis, record, recording, pcm, first_name)
         if made is None:
             return RECORDING_UNAVAILABLE
+        await self._settle_take(made)
         # The call is the REST API's to hand off from here: its claim goes
         # before the recording's deletion, however long that takes.
         await self._bounded(
@@ -577,7 +614,37 @@ class PostCall:
         )
         await self._discard_recording(recording, made)
         logger.info(f"Voice call {call_id}: transcribed after ending {made.end_reason}")
+        TRANSCRIBED_CALLS.labels(
+            words="some" if (made.transcript_of_record or "").strip() else "none",
+            reason=made.end_reason or "unknown",
+        ).inc()
         return locks.TRANSCRIBED
+
+    async def _settle_take(self, record: CallRecord) -> None:
+        """Set the call's take's row from its transcript of record: the
+        person's answers counted from it, whether a first task was agreed,
+        and the call's end reason where its end recorded none, as for a call
+        whose server died. A call that never went live has no row. The write
+        is the row's own best effort, and never raises."""
+        if self.settle_take is None or record.connect_s is None:
+            return
+        started = (
+            datetime.fromtimestamp(record.started + record.connect_s, UTC)
+            if record.started is not None
+            else datetime.now(UTC)
+        )
+        await self.settle_take(
+            record.uid,
+            record.call_id,
+            started_at=started,
+            counts=answer_counts(record_turns(record.transcript_of_record or "")),
+            first_task_agreed=bool(record.first_task),
+            end_reason=(
+                take_end_reason("voice", record.end_reason)
+                if record.end_reason
+                else None
+            ),
+        )
 
     async def _make_transcript(
         self,
@@ -681,8 +748,9 @@ class PostCall:
     async def _read_details(
         self, redis: AsyncRedisClient, record: CallRecord, transcript: str
     ) -> None:
-        """Read the person's details from the transcript and keep them on
-        the record before the call reads ``transcribed``, so the profile the
+        """Read the person's details from the transcript, starting from the
+        rows as they stand (:func:`rows_so_far`), and keep them on the
+        record before the call reads ``transcribed``, so the profile the
         call ends on finds them. A read that fails leaves none: the screen
         falls back to the plain ending."""
         reader = self.details_reader
@@ -690,7 +758,10 @@ class PostCall:
             return
         lines = [("user", line) for line in transcript.splitlines() if line.strip()]
         try:
-            read = await bounded(reader(lines), timeout=POSTCALL_DETAILS_TIMEOUT_S)
+            read = await bounded(
+                reader(lines, rows_so_far(record)),
+                timeout=POSTCALL_DETAILS_TIMEOUT_S,
+            )
         except Exception as error:
             logger.warning(
                 f"Voice call {record.call_id}: details not read: {failure_of(error)}"
@@ -843,3 +914,13 @@ def failure_of(error: BaseException) -> str:
         f" at {Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else ""
     )
     return f"{type(error).__name__}{where}"
+
+
+def rows_so_far(record: CallRecord) -> ProfileRows | None:
+    """The rows a read of *record*'s transcript starts from: those the person
+    confirmed, else the details an earlier read of it kept, else the last
+    read during the call; None with none of them."""
+    confirmed = record.confirmed_profile
+    if confirmed is not None and not confirmed.is_empty():
+        return ProfileRows.model_validate(confirmed.model_dump())
+    return rows_of(record.details or record.live_details)

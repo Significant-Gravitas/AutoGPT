@@ -100,6 +100,7 @@ from backend.copilot.onboarding_interview import (
     INTERVIEW_LAST_ROUND_HINT,
     INTERVIEW_LOST_PLACE_REPLY,
     INTERVIEW_MAX_TOOL_ROUNDS,
+    analytics_surface,
     build_interview_state_block,
     get_interview_detected_tools,
     get_onboarding_interview_supplement,
@@ -2149,6 +2150,7 @@ async def stream_chat_completion_baseline(
                 expert_id=session.expert_id,
                 origin=session.metadata.origin,
                 source_platform=session.metadata.source_platform,
+                surface=analytics_surface(session),
             )
 
     # Capture count *before* the pending drain so is_first_turn and the

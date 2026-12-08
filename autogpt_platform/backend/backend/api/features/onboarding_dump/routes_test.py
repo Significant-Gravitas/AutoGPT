@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock
+from unittest.mock import call as mocker_call
 
 import fastapi
 import fastapi.testclient
@@ -475,8 +476,9 @@ def reads(mocker: MockerFixture) -> Iterator[dict[str, AsyncMock]]:
     mocker.patch.object(
         service, "read_wizard_answers", new=mocks["read_wizard_answers"]
     )
-    for module in (service, plan_service, suggested_tasks):
+    for module in (service, suggested_tasks):
         mocker.patch.object(module, "list_templates", new=templates)
+    mocker.patch.object(plan_service, "list_all_templates", new=templates)
     mocker.patch.object(experts_db, "list_experts", new=mocks["list_experts"])
     mocker.patch.object(
         recommend_experts,
@@ -2908,6 +2910,104 @@ def test_an_interview_under_way_still_finishes_once_its_flag_is_off(
 
     assert response.status_code == 200
     finalize_interview.assert_awaited_once()
+
+
+@pytest.fixture
+def take_writes(mocker: MockerFixture) -> MagicMock:
+    """The take writes the routes start, run by nobody: each is the
+    coroutine handed over, closed once read."""
+    return mocker.patch.object(interview, "record_take")
+
+
+def _confirmed_profiles(take_writes: MagicMock, interview_takes) -> list:
+    for call in take_writes.call_args_list:
+        call.args[0].close()
+    return interview_takes.confirm_take_profile.call_args_list
+
+
+@pytest.mark.parametrize(
+    "body, edited",
+    [
+        ({"confirmed": True}, False),
+        (
+            {
+                "confirmed": True,
+                "corrections": "Also: Your tools: Square",
+                "profile": {"tools": "Square"},
+            },
+            True,
+        ),
+        ({"confirmed": True, "profile": {"team": "Eight staff"}}, True),
+    ],
+    ids=["unchanged", "with_corrections", "with_a_changed_profile"],
+)
+def test_that_s_me_records_the_confirmed_profile_on_the_take(
+    finalize_interview: AsyncMock,
+    find_interview: AsyncMock,
+    take_writes: MagicMock,
+    interview_takes,
+    test_user_id: str,
+    body: dict,
+    edited: bool,
+):
+    finalize_interview.return_value = FinalizeResponse(
+        status=BrainDumpStatus.completed, input_mode=BrainDumpInputMode.typed
+    )
+
+    response = client.post(INTERVIEW_FINISH_URL, json=body)
+
+    assert response.status_code == 200
+    session = find_interview.return_value
+    assert _confirmed_profiles(take_writes, interview_takes) == [
+        mocker_call(
+            test_user_id,
+            INTERVIEW_SESSION_ID,
+            mode="typed",
+            started_at=session.started_at,
+            edited=edited,
+        )
+    ]
+    take_writes.assert_called_once_with(ANY, INTERVIEW_SESSION_ID)
+    # The finish itself is the same, confirmed or not.
+    assert finalize_interview.await_args.kwargs.keys() == {"corrections", "profile"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [None, {}, {"confirmed": False}, {"corrections": "Also: Eight staff"}],
+    ids=["no_body", "empty", "not_confirmed", "corrections_alone"],
+)
+def test_every_other_way_on_records_no_profile(
+    finalize_interview: AsyncMock,
+    find_interview: AsyncMock,
+    take_writes: MagicMock,
+    interview_takes,
+    body: dict | None,
+):
+    finalize_interview.return_value = FinalizeResponse(
+        status=BrainDumpStatus.completed, input_mode=BrainDumpInputMode.typed
+    )
+
+    response = client.post(INTERVIEW_FINISH_URL, json=body)
+
+    assert response.status_code == 200
+    assert _confirmed_profiles(take_writes, interview_takes) == []
+
+
+def test_a_finish_that_fails_records_no_profile(
+    finalize_interview: AsyncMock,
+    find_interview: AsyncMock,
+    take_writes: MagicMock,
+    interview_takes,
+):
+    finalize_interview.side_effect = fastapi.HTTPException(
+        status_code=409, detail={"code": "take_not_ready"}
+    )
+
+    response = client.post(INTERVIEW_FINISH_URL, json={"confirmed": True})
+
+    assert response.status_code == 409
+    take_writes.assert_not_called()
 
 
 def test_finishing_with_no_interview_on_record_is_a_404(

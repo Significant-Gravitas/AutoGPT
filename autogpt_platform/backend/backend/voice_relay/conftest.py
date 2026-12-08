@@ -6,6 +6,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from typing import Any
 
 import jwt
 import numpy as np
@@ -58,17 +59,19 @@ async def redis():
 
 @pytest.fixture
 def counted(mocker, set_platform_payment) -> None:
-    """Calls count against the person's allowance: the platform takes payment
-    and runs as the cloud."""
+    """The account's voice budget applies: the platform takes payment and
+    runs as the cloud, with a budget of $0.50."""
     mocker.patch.object(rate_limit.settings.config, "behave_as", BehaveAs.CLOUD)
+    mocker.patch.object(
+        rate_limit.settings.config, "voice_interview_user_budget_usd", 0.50
+    )
     set_platform_payment(True)
 
 
-async def counted_calls(redis) -> list[int]:
-    """The person's calls counted against their allowance, today's and this
-    hour's."""
-    keys = sorted(await redis.keys("onboarding:voice_interview:*"))
-    return [int(await redis.get(key)) for key in keys]
+async def account_spend(redis) -> float:
+    """What every account has spent on voice calls, together."""
+    keys = await redis.keys("onboarding:voice_spend:*")
+    return sum([float(await redis.get(key)) for key in keys])
 
 
 def speech(seconds: float) -> list[bytes]:
@@ -721,8 +724,14 @@ class RunningRelay:
         recorded: dict[str, str],
         postcall: PostCall,
         recordings: MemoryRecordings,
+        take_ends: list[dict[str, Any]],
+        take_settles: list[dict[str, Any]],
     ) -> None:
         self.relay = relay
+        # What the calls wrote to their takes' rows as they ended, and once
+        # their transcripts were made: each write's arguments.
+        self.take_ends = take_ends
+        self.take_settles = take_settles
         self.server = server
         self.serving = serving
         self.port = port
@@ -818,6 +827,15 @@ async def running_relay(
         recorded[user_id] = call_id
         return replaced
 
+    take_ends: list[dict[str, Any]] = []
+    take_settles: list[dict[str, Any]] = []
+
+    async def record_take_end(user_id: str, take_id: str, **written: Any) -> None:
+        take_ends.append({"user_id": user_id, "take_id": take_id, **written})
+
+    async def settle_take(user_id: str, take_id: str, **written: Any) -> None:
+        take_settles.append({"user_id": user_id, "take_id": take_id, **written})
+
     spool = tempfile.TemporaryDirectory()
     postcall = PostCall(
         redis=get_redis,
@@ -827,6 +845,7 @@ async def running_relay(
         live_model="gemini-3.8-live",
         pod="relay-test",
         cost_sink=sink,
+        settle_take=settle_take,
     )
     relay = Relay(
         max_calls=max_calls,
@@ -837,6 +856,7 @@ async def running_relay(
             redis=get_redis,
             account_name=account_name,
             record_call=record_call,
+            record_take_end=record_take_end,
             live_model="gemini-3.8-live",
             max_concurrent=max_concurrent,
             postcall=postcall,
@@ -877,6 +897,8 @@ async def running_relay(
         recorded=recorded,
         postcall=postcall,
         recordings=recordings,
+        take_ends=take_ends,
+        take_settles=take_settles,
     )
     try:
         yield running

@@ -32,10 +32,11 @@ socket carries the call's events, its captions and the resume ticket, and no
 audio. The call opens everything at once: the model session, which is sent
 nothing yet, the relay's join of the room, and the read of the person's first
 name. It is ready once those have landed, the person's microphone is in the
-room and their browser has taken Otto's track. Only then is it counted against
-the person's allowance and goes live, the browser hears ``ready``, and the
-model is sent the call's opening, so the first token paid for comes after the
-count. An opening the model session does not take, by failing or by not
+room and their browser has taken Otto's track. Only then is it capped at what
+the person's account has left of its voice budget and goes live, the browser
+hears ``ready``, and the model is sent the call's opening, so the first token
+paid for comes after the cap is set; with nothing left, it ends ``spend_cap``
+before it goes live. An opening the model session does not take, by failing or by not
 answering within ``VENDOR_SEND_TIMEOUT_S``, is that session dropped: it is
 replaced the usual way, and its replacement opens the call instead. A call
 that cannot get there ends before ``ready``, and the browser reads that as a
@@ -60,11 +61,18 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict
 
+from backend.api.features.onboarding_dump.plan_context import answer_counts, call_turns
 from backend.copilot.onboarding_interview import MAX_FIRST_TASK_CHARS
+from backend.copilot.onboarding_interview_details import (
+    InterviewDetails,
+    rows_of,
+    rows_text,
+)
 from backend.copilot.onboarding_interview_goals import END_SIGNAL_FIRST_TASK
 from backend.copilot.onboarding_interview_scope import ScopeLabel, scope_verdict
 from backend.copilot.onboarding_interview_voice import (
@@ -72,6 +80,13 @@ from backend.copilot.onboarding_interview_voice import (
     language_name,
     voice_interview_kickoff,
 )
+from backend.data.onboarding_interview_takes import (
+    AnswerCounts,
+    TakeEndReason,
+    TakeMode,
+    take_end_reason,
+)
+from backend.util.background import spawn_background_task
 from backend.voice_relay import tokens, vad
 from backend.voice_relay.config import (
     BURST_S,
@@ -84,6 +99,7 @@ from backend.voice_relay.config import (
     OUT_RATE,
     RELAY_ROOM_GRACE_S,
     RESUME_GRACE_S,
+    SPEND_CAP_USD,
     TIMING,
     Caps,
     RoomCloseWhy,
@@ -292,6 +308,25 @@ _LEAVE_AT_ONCE: frozenset[str] = frozenset(
 )
 
 
+@runtime_checkable
+class EndTake(Protocol):
+    """Records how a take ended on its row
+    (``onboarding_interview_takes.end_take``)."""
+
+    async def __call__(
+        self,
+        user_id: str,
+        take_id: str,
+        *,
+        mode: TakeMode,
+        started_at: datetime,
+        ended_at: datetime,
+        end_reason: TakeEndReason,
+        counts: AnswerCounts,
+        first_task_agreed: bool,
+    ) -> None: ...
+
+
 class _StartFailed(Exception):
     """The call could not open: its room, or its model session."""
 
@@ -349,7 +384,12 @@ class Session:
         recording: CallRecording | None = None,
         reaper: RoomCloser | None = None,
         clock: Callable[[], float] = time.monotonic,
+        record_take_end: EndTake | None = None,
     ) -> None:
+        # Records the call on its take's row as it ends, once it went live.
+        self.record_take_end = record_take_end
+        # When the call went live, in seconds since the epoch.
+        self.live_at: float | None = None
         # The call's monotonic clock: every moment the call keeps or compares
         # is read from it.
         self.clock = clock
@@ -372,6 +412,8 @@ class Session:
         self.details_reader = details_reader
         self._details_task: asyncio.Task | None = None
         self._details_again = False
+        # The latest read that filled any row, which the next one starts from.
+        self.details: InterviewDetails | None = None
         # The language the call started in, and how many of Otto's turns came
         # out plainly in another one, counted for the call's log.
         self.language = language
@@ -664,12 +706,26 @@ class Session:
                 presence.cancel()
 
     async def _go_live(self, live: VendorSession) -> None:
-        """The call is ready: it is counted against the person's allowance and
-        goes live, the browser hears ``ready``, and then the model is sent the
-        call's opening, so the first token paid for comes after the count."""
-        self.t0 = self.clock()
+        """The call is ready: it is capped at what the person's account has
+        left of its voice budget and goes live, the browser hears ``ready``,
+        and then the model is sent the call's opening, so the first token paid
+        for comes after the cap is set. With nothing left (what an earlier
+        call spent landed after the start was admitted), it ends ``spend_cap``
+        before it goes live, and the model is sent nothing. A budget that
+        does not apply, or could not be read, leaves the per-call cap."""
+        ready_at = self.clock()
+        left = await self.store.voice_budget_left()
+        if self.ended.is_set():
+            # It ended while the budget was read: it never went live.
+            return
+        if left is not None:
+            if left <= 0:
+                self.end("spend_cap")
+                return
+            self.meter.cap_usd = min(SPEND_CAP_USD, left)
+        self.t0 = ready_at
+        self.live_at = time.time()
         self.bucket_at = self.t0
-        await self.store.count_call()
         await self.store.advance(
             LIVE,
             moves_from=(None, CONNECTING),
@@ -749,7 +805,11 @@ class Session:
                 reattaches=self.reattaches,
                 vendor_reconnects=self.vendor_reconnects,
                 transcript=self.transcript(),
+                live_details=(
+                    self.details.model_dump(mode="json") if self.details else None
+                ),
             )
+            self._record_take_end(reason)
             if self.off_language_turns:
                 logger.info(
                     f"Voice call {self.call_id}: {self.off_language_turns} of "
@@ -788,6 +848,28 @@ class Session:
             finally:
                 self.closed.set()
                 self._socket_done.set()
+
+    def _record_take_end(self, reason: EndReason) -> None:
+        """Record the call on its take's row, in the background so its end
+        waits on nothing: when it went live and ended, why, its first task,
+        and the person's answers counted from the captions, which its
+        transcript of record later replaces (``postcall``). A call that
+        never went live has no row."""
+        if self.record_take_end is None or self.live_at is None:
+            return
+        spawn_background_task(
+            self.record_take_end(
+                self.user_id,
+                self.call_id,
+                mode="voice",
+                started_at=datetime.fromtimestamp(self.live_at, UTC),
+                ended_at=datetime.now(UTC),
+                end_reason=take_end_reason("voice", reason),
+                counts=answer_counts(call_turns(self.transcript())),
+                first_task_agreed=bool(self.first_task),
+            ),
+            name=f"voice-take-end-{self.call_id[:12]}",
+        )
 
     def _duplex_stats(self) -> dict[str, object]:
         """The call's echo gate as its record keeps it (``DuplexStats``)."""
@@ -1800,7 +1882,7 @@ class Session:
             self._details_again = False
             try:
                 read = await bounded(
-                    reader(self.conversation()),
+                    reader(self.conversation(), rows_of(self.details)),
                     timeout=self.timing.details_timeout_s,
                 )
             except Exception as error:
@@ -1816,6 +1898,8 @@ class Session:
                 if self.meter.over_cap:
                     self.end("spend_cap")
                     return
+                if read.details is not None and rows_text(rows_of(read.details)):
+                    self.details = read.details
                 if read.details is not None and not self.ended.is_set():
                     await self.send_json(
                         {"type": "details", "details": read.details.model_dump()}

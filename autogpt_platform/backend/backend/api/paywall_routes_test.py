@@ -73,7 +73,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/memory/overview",
     "DELETE /api/memory/understanding",
     "GET /api/memory/understanding",
-    "GET /api/oauth/app/{client_id}",
+    "GET /api/oauth/app/{client_id:path}",
     "PATCH /api/oauth/apps/{app_id}/logo",
     "PATCH /api/oauth/apps/{app_id}/status",
     "GET /api/oauth/apps/mine",
@@ -113,6 +113,9 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/platform-linking/user-links",
     "DELETE /api/platform-linking/user-links/{link_id}",
     "POST /api/platform-linking/user-tokens/{token}/confirm",
+    # A phone registers and leaves like a browser's Web Push subscription.
+    "DELETE /api/push/devices",
+    "POST /api/push/devices",
     "POST /api/push/subscribe",
     "POST /api/push/unsubscribe",
     "GET /api/store/profile",
@@ -189,7 +192,7 @@ OPEN_WHILE_PAYWALLED = {
     # bounds it.
     "GET /api/onboarding/brain-dump/interview/details",
     # The onboarding voice call starts before the plan step, so before anything
-    # is paid for. The person's own call allowance and the platform's daily
+    # is paid for. The account's own voice budget and the platform's daily
     # voice budget bound it.
     "POST /api/onboarding/brain-dump/interview/voice",
     # The person's own call after it starts, still before the plan step:
@@ -349,6 +352,7 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/workspace/folders/{folder_id}",
     # No signed-in user to check: public pages, provider webhooks and token
     # endpoints. A webhook's runs check their owner (add_graph_execution).
+    "GET /.well-known/oauth-authorization-server",
     "GET /.well-known/oauth-protected-resource/api/v2/mcp",
     "POST /api/auth/email/ban-record",
     "POST /api/auth/email/send",
@@ -367,6 +371,8 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/email/mailerlite/webhook",
     "GET /api/email/unsubscribe",
     "POST /api/email/unsubscribe",
+    # A read-only preview of marketplace skills. Creating the expert checks the paywall.
+    "GET /api/experts/starter-skills",
     "GET /api/experts/templates",
     "GET /api/feature-flags",
     "GET /api/integrations/providers",
@@ -381,6 +387,7 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/anthropic-relay/v1/messages/count_tokens",
     "POST /api/oauth/introspect",
     "POST /api/oauth/revoke",
+    "POST /api/oauth/register",
     "POST /api/oauth/token",
     "GET /api/platform-config",
     "GET /api/public/shared/chats/{share_token}",

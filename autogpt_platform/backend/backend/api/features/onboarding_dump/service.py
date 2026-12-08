@@ -634,7 +634,7 @@ async def _run_skipped_tool_plan_jobs(
     try:
         user_role, pain_points = await wizard_answers(user_id)
         team = recommend_experts.fallback_expert_recommendations(
-            user_role, pain_points, await safe_templates()
+            user_role, pain_points, await safe_templates(user_id)
         )
         team_stored, generated = await asyncio.gather(
             _store_team(user_id, recording_id, team),
@@ -1220,14 +1220,13 @@ async def _run_expert_recommendations(
     team_kwargs: dict[str, Any] = {
         "user_role": user_role,
         "pain_points": pain_points,
-        "templates": await safe_templates(),
+        "templates": await safe_templates(user_id),
         "context": context,
     }
     if detected_tools:
         team_kwargs["detected_tools"] = detected_tools
     team = await recommend_experts.generate_expert_recommendations(
-        transcript,
-        **team_kwargs,
+        transcript, **team_kwargs
     )
     logger.info(
         f"Brain dump team for user {user_id} took {time.monotonic() - started:.1f}s"
@@ -1315,9 +1314,9 @@ def _saved_wizard_answers(stored: object) -> tuple[str, list[str]] | None:
     return role, list(progress.painPoints)
 
 
-async def safe_templates() -> list[Expert]:
+async def safe_templates(user_id: str) -> list[Expert]:
     try:
-        return await list_templates()
+        return await list_templates(user_id=user_id)
     except Exception as e:
         logger.warning("Brain dump team: roster read failed: %s", e)
         return []
@@ -1372,7 +1371,7 @@ async def team_for_dump(
 async def _fallback_team(user_id: str) -> ExpertRecommendations:
     user_role, pain_points = await wizard_answers(user_id)
     return recommend_experts.fallback_expert_recommendations(
-        user_role, pain_points, await safe_templates()
+        user_role, pain_points, await safe_templates(user_id)
     )
 
 

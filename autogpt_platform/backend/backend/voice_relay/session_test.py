@@ -4,6 +4,7 @@ import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from google.genai import errors
@@ -12,16 +13,28 @@ from websockets.datastructures import Headers
 from websockets.exceptions import InvalidStatus
 from websockets.http11 import Response
 
-from backend.copilot.onboarding_interview_details import DetailsRead, InterviewDetails
+from backend.api.features.onboarding_dump import rate_limit
+from backend.copilot.onboarding_interview_details import (
+    DetailsRead,
+    InterviewDetails,
+    ProfileRows,
+)
 from backend.copilot.onboarding_interview_scope import ScopeLabel
+from backend.data.onboarding_interview_takes import AnswerCounts
 from backend.voice_relay import locks, tokens
-from backend.voice_relay.config import DETAILS_MODEL, IN_RATE, Caps, Timing
+from backend.voice_relay.config import (
+    DETAILS_MODEL,
+    IN_RATE,
+    SPEND_CAP_USD,
+    Caps,
+    Timing,
+)
 from backend.voice_relay.conftest import (
     FakeMedia,
     FakeSocket,
     ManualClock,
     MemoryRecordings,
-    counted_calls,
+    account_spend,
     livekit_edge,
     silence,
     speech,
@@ -32,7 +45,13 @@ from backend.voice_relay.locks import CallStore
 from backend.voice_relay.metering import CallMeter, Row
 from backend.voice_relay.record import CallRecording
 from backend.voice_relay.scope import ScopeJudgement
-from backend.voice_relay.session import GOODBYES, NUDGES, SERVER_NOTE, Session
+from backend.voice_relay.session import (
+    GOODBYES,
+    NUDGES,
+    SERVER_NOTE,
+    Session,
+    UserTurn,
+)
 from backend.voice_relay.vendor import AgentText, GoingAway, Usage
 
 USER = "user-1"
@@ -402,9 +421,11 @@ class ScriptedDetails:
     def __init__(self, *, fails: bool = False) -> None:
         self.fails = fails
         self.seen: list[list[tuple[str, str]]] = []
+        self.rows: list[ProfileRows | None] = []
 
-    async def __call__(self, lines) -> DetailsRead:
+    async def __call__(self, lines, rows=None) -> DetailsRead:
         self.seen.append(list(lines))
+        self.rows.append(rows)
         if self.fails:
             raise RuntimeError("vendor down")
         said = " ".join(text for who, text in lines if who == "user")
@@ -453,6 +474,40 @@ async def test_the_details_sent_carry_the_topics_the_person_covered(redis):
     sent = await call.ws.wait_for("details")
 
     assert sent["details"]["topics"] == ["work"]
+
+
+async def test_each_details_read_starts_from_the_rows_the_last_one_filled(redis):
+    reader = ScriptedDetails()
+    call = await open_call(redis, _two_turn_vendor(), details_reader=reader)
+    await call.ws.wait_for("turn_complete", count=1)
+    await call.answer(speech(0.2))
+    await call.ws.wait_for("details")
+    await call.ws.wait_for("turn_complete", count=2)
+    await call.answer(speech(0.2))
+
+    await until(lambda: len(reader.rows) >= 2)
+
+    assert reader.rows[0] is None
+    assert reader.rows[1] is not None
+    assert reader.rows[1].work == "I run a bakery"
+
+
+async def test_the_last_rows_read_live_are_kept_on_the_record_as_the_call_ends(
+    redis,
+):
+    reader = ScriptedDetails()
+    call = await open_call(redis, _two_turn_vendor(), details_reader=reader)
+    await call.ws.wait_for("turn_complete", count=1)
+    await call.answer(speech(0.2))
+    await call.ws.wait_for("details")
+
+    call.ws.send_json({"type": "hangup"})
+    await call.ended()
+
+    record = await locks.read_call(redis, call.session.call_id)
+    assert record is not None
+    assert record.live_details is not None
+    assert record.live_details.business == "I run a bakery"
 
 
 async def test_a_details_read_that_fails_is_dropped_and_the_call_goes_on(redis):
@@ -1185,21 +1240,92 @@ async def test_a_call_ending_after_a_post_call_job_took_it_keeps_the_jobs_status
     assert json.loads(record["agent_turns"]) == 1
 
 
-# --- the person's allowance, and the reply's latency --------------------------
+# --- the account's voice budget, and the reply's latency ---------------------
 
 
-async def test_a_call_counts_against_the_persons_allowance_once_it_opens(
-    redis, counted
-):
-    vendor = FakeVendor([Reply(text="Hi", audio_s=0.4)], drop_sessions={1})
-    call = await open_call(redis, vendor)
-
-    assert await counted_calls(redis) == [1, 1]
-    # A model session that drops and is replaced is the same call.
-    await until(lambda: len(vendor.sessions) == 2)
+async def _hang_up(call) -> None:
     call.ws.send_json({"type": "hangup"})
     await call.ended()
-    assert await counted_calls(redis) == [1, 1]
+
+
+async def test_at_go_live_the_call_is_capped_at_what_the_account_has_left(
+    redis, counted
+):
+    await rate_limit.add_voice_spend(redis, USER, 0.30)
+
+    call = await open_call(redis, FakeVendor([Reply(text="Hi", audio_s=0.1)]))
+
+    assert call.session.meter.cap_usd == pytest.approx(0.20)
+    await _hang_up(call)
+
+
+async def test_with_more_left_than_one_call_may_spend_the_per_call_cap_holds(
+    redis, counted, mocker
+):
+    mocker.patch.object(
+        rate_limit.settings.config, "voice_interview_user_budget_usd", 5.0
+    )
+    await rate_limit.add_voice_spend(redis, USER, 1.0)
+
+    call = await open_call(redis, FakeVendor([Reply(text="Hi", audio_s=0.1)]))
+
+    assert call.session.meter.cap_usd == SPEND_CAP_USD
+    await _hang_up(call)
+
+
+async def test_where_the_voice_budget_does_not_apply_the_per_call_cap_holds(redis):
+    await rate_limit.add_voice_spend(redis, USER, 0.45)
+
+    call = await open_call(redis, FakeVendor([Reply(text="Hi", audio_s=0.1)]))
+
+    assert call.session.meter.cap_usd == SPEND_CAP_USD
+    await _hang_up(call)
+
+
+async def test_a_voice_budget_that_cannot_be_read_leaves_the_per_call_cap(
+    redis, counted, mocker, caplog
+):
+    mocker.patch.object(
+        locks,
+        "voice_budget_left",
+        side_effect=ConnectionError("redis is down"),
+    )
+
+    with caplog.at_level(logging.WARNING, logger=locks.logger.name):
+        call = await open_call(redis, FakeVendor([Reply(text="Hi", audio_s=0.1)]))
+
+    assert call.session.meter.cap_usd == SPEND_CAP_USD
+    assert "voice budget read failed" in caplog.text
+    await _hang_up(call)
+
+
+async def test_a_call_ends_at_the_spend_cap_once_the_accounts_total_reaches_its_budget(
+    redis, counted
+):
+    await rate_limit.add_voice_spend(redis, USER, 0.40)
+    # 10,000 audio tokens out at $12 per million is $0.12: under the per-call
+    # cap, past the $0.10 the account has left.
+    pricey = Usage(response_tokens=10_000, response_by_modality={"audio": 10_000})
+    vendor = FakeVendor([Reply(text="Hi", usage=pricey), Reply(text="Never heard")])
+
+    call = await open_call(redis, vendor)
+    ended = await call.ended()
+
+    assert ended["reason"] == "spend_cap"
+    assert call.session.meter.usd < SPEND_CAP_USD
+    assert await rate_limit.voice_spend_usd(redis, USER) >= 0.50
+
+
+async def test_what_a_call_spends_is_added_to_the_accounts_voice_spend(redis, counted):
+    vendor = FakeVendor([Reply(text="Hi", audio_s=0.4)], drop_sessions={1})
+    call = await open_call(redis, vendor)
+    # A model session that drops and is replaced is the same call.
+    await until(lambda: len(vendor.sessions) == 2)
+
+    await _hang_up(call)
+
+    assert call.session.meter.usd > 0
+    assert await account_spend(redis) == pytest.approx(call.session.meter.usd)
 
 
 async def test_a_call_whose_room_could_not_be_joined_costs_the_person_nothing(
@@ -1214,7 +1340,7 @@ async def test_a_call_whose_room_could_not_be_joined_costs_the_person_nothing(
     await asyncio.wait_for(session.run(), timeout=5)
 
     assert session.end_reason == "room_error"
-    assert await counted_calls(redis) == []
+    assert await account_spend(redis) == 0
 
 
 async def test_a_call_whose_model_never_connected_costs_the_person_nothing(
@@ -1231,7 +1357,7 @@ async def test_a_call_whose_model_never_connected_costs_the_person_nothing(
     await asyncio.wait_for(session.run(), timeout=5)
 
     assert session.end_reason == "vendor_error"
-    assert await counted_calls(redis) == []
+    assert await account_spend(redis) == 0
 
 
 def _replies() -> tuple[float, float]:
@@ -1451,6 +1577,52 @@ async def test_a_call_with_every_turn_in_its_language_logs_no_count(redis, caplo
     await call.ended()
     assert call.session.off_language_turns == 0
     assert not [r for r in caplog.records if "call's language" in r.getMessage()]
+
+
+async def test_a_call_that_never_went_live_records_no_take(redis):
+    recorded = AsyncMock()
+    session = _session(redis, FakeVendor([]), FakeSocket(), [])
+    session.record_take_end = recorded
+
+    session._record_take_end("client_gone")
+    await asyncio.sleep(0)
+
+    recorded.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "reason, recorded_as",
+    [("user_hangup", "hangup"), ("wall_clock", "clock"), ("room_error", "cut_off")],
+)
+async def test_a_call_that_went_live_records_its_take_as_it_ends(
+    redis, reason, recorded_as
+):
+    recorded = AsyncMock()
+    session = _session(redis, FakeVendor([]), FakeSocket(), [])
+    session.record_take_end = recorded
+    session.live_at = time.time()
+    session.user_turns = [
+        UserTurn(after=-1, text="We bake bread"),
+        UserTurn(after=0, text="  "),
+    ]
+
+    session._record_take_end(reason)
+    await asyncio.gather(
+        *(
+            task
+            for task in asyncio.all_tasks()
+            if task.get_name().startswith("voice-take-end-")
+        )
+    )
+
+    recorded.assert_awaited_once()
+    args, kwargs = recorded.await_args
+    assert args == (USER, session.call_id)
+    assert kwargs["mode"] == "voice"
+    assert kwargs["end_reason"] == recorded_as
+    assert kwargs["counts"] == AnswerCounts(answers=1, words=3, answer_words=[3])
+    assert kwargs["first_task_agreed"] is False
+    assert kwargs["started_at"] <= kwargs["ended_at"]
 
 
 async def test_a_call_passes_inbox_detected_tools_into_opening_and_reseed(redis):

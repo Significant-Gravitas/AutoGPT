@@ -5,11 +5,13 @@ import {
   answerOf,
   callStartFailureCopy,
   callStartFailureOf,
+  callWaitLabel,
   callStatusCopy,
   finishingOf,
   ENDING_POLL_MS,
   ENDING_WINDOW_MS,
   endedCopy,
+  isListeningShown,
   isRelaySocketUrl,
   microphoneRefusalOf,
   parseRelayMessage,
@@ -21,7 +23,6 @@ import {
   roomPassOf,
   secondsBetween,
   timeLeftCopy,
-  turnsLeftCopy,
   voiceFinishOutcome,
   withCaption,
 } from "../helpers";
@@ -487,17 +488,33 @@ describe("the call's copy", () => {
     ).toBeNull();
   });
 
+  it("shows Otto listening only while the person is heard on a live call that is not hanging up or reconnecting", () => {
+    const heard = {
+      phase: "live" as const,
+      isWrappingUp: true,
+      wasResumed: true,
+      isHangingUp: false,
+      isAudioReconnecting: false,
+      isHearing: true,
+    };
+
+    expect(isListeningShown(heard)).toBe(true);
+    expect(isListeningShown({ ...heard, isHearing: false })).toBe(false);
+    expect(isListeningShown({ ...heard, isHangingUp: true })).toBe(false);
+    expect(isListeningShown({ ...heard, isAudioReconnecting: true })).toBe(
+      false,
+    );
+    expect(isListeningShown({ ...heard, phase: "reconnecting" })).toBe(false);
+  });
+
   it("counts a call's length to a tenth of a second", () => {
     expect(secondsBetween(1_000, 93_440)).toBe(92.4);
     expect(secondsBetween(5_000, 1_000)).toBe(0);
   });
 
-  it("counts the time and the turns left", () => {
+  it("counts the time left", () => {
     expect(timeLeftCopy(299_400)).toBe("4:59 left");
     expect(timeLeftCopy(-5_000)).toBe("0:00 left");
-    expect(turnsLeftCopy(2)).toBe("2 turns left");
-    expect(turnsLeftCopy(1)).toBe("1 turn left");
-    expect(turnsLeftCopy(0)).toBe("Wrapping up");
   });
 
   it("explains a call that could not start, and when another can", () => {
@@ -507,22 +524,20 @@ describe("the call's copy", () => {
           status: 429,
           retryAfterSeconds: 3_600,
           heldBy: null,
+          code: null,
         }),
       ),
-    ).toBe(
-      "You've made a few calls already. You can call again in an hour, or type instead.",
-    );
+    ).toBe("You can call Otto again in an hour. Typing works right now.");
     expect(
       callStartFailureCopy({ kind: "busy", retryAfterSeconds: null }),
-    ).toBe(
-      "You've made a few calls already. You can call again a little later, or type instead.",
-    );
+    ).toBe("You can call Otto again a little later. Typing works right now.");
     expect(
       callStartFailureCopy(
         callStartFailureOf({
           status: 503,
           retryAfterSeconds: 30,
           heldBy: null,
+          code: null,
         }),
       ),
     ).toBe(
@@ -547,15 +562,48 @@ describe("the call's copy", () => {
           status: null,
           retryAfterSeconds: null,
           heldBy: null,
+          code: null,
         }),
       ),
     ).toBe("We couldn't start the call. Try again, or type instead.");
+    expect(callStartFailureCopy({ kind: "spent" })).toBe(
+      "You've used your voice time with Otto. Typing works right now.",
+    );
     expect(callStartFailureCopy({ kind: "audio" })).toBe(
       "We couldn't connect the call's audio. Try again, or type instead.",
     );
     expect(callStartFailureCopy({ kind: "unsupported" })).toBe(
       "This browser can't make calls. You can type instead, or call from another browser.",
     );
+  });
+});
+
+describe("a call refused at the account's voice budget", () => {
+  it("is spent, with no wait, only for a 429 that names the code", () => {
+    expect(
+      callStartFailureOf({
+        status: 429,
+        retryAfterSeconds: null,
+        heldBy: null,
+        code: "voice_budget_spent",
+      }),
+    ).toEqual({ kind: "spent" });
+    expect(
+      callStartFailureOf({
+        status: 429,
+        retryAfterSeconds: 600,
+        heldBy: null,
+        code: null,
+      }),
+    ).toEqual({ kind: "busy", retryAfterSeconds: 600 });
+    expect(
+      callStartFailureOf({
+        status: 503,
+        retryAfterSeconds: 30,
+        heldBy: null,
+        code: "voice_budget_spent",
+      }),
+    ).toEqual({ kind: "unavailable", retryAfterSeconds: 30 });
   });
 });
 
@@ -638,5 +686,14 @@ describe("the call's room", () => {
       "failed",
     );
     expect(roomJoinFailureOf(null)).toBe("failed");
+  });
+});
+
+describe("the call button while calls wait", () => {
+  it("names the wait in whole minutes, then hours", () => {
+    expect(callWaitLabel(10)).toBe("Call in 1 min");
+    expect(callWaitLabel(400)).toBe("Call in 7 min");
+    expect(callWaitLabel(3_540)).toBe("Call in 59 min");
+    expect(callWaitLabel(3_660)).toBe("Call in 2 hr");
   });
 });

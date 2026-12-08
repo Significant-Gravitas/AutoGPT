@@ -1,6 +1,7 @@
 """Authenticated, user-scoped onboarding brain-dump endpoints."""
 
 import logging
+from datetime import UTC, datetime
 from typing import Annotated
 
 import autogpt_libs.auth as autogpt_auth_lib
@@ -61,6 +62,7 @@ from backend.api.features.onboarding_dump.plan_models import (
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
 from backend.copilot.onboarding_interview import find_onboarding_interview_session
 from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.onboarding_interview_takes import TakeMode, confirm_take_profile
 from backend.util.exceptions import NotFoundError
 
 logger = logging.getLogger(__name__)
@@ -256,8 +258,9 @@ async def start_onboarding_interview(
     ``Retry-After``: the browser's API client keeps a refusal's body, not its
     headers.
 
-    ``screen_ending`` is the ending the person's screen shows, kept for the
-    interview's close; each start says it again, so the last one decides.
+    ``screen_ending`` names the person's screen layout while the interview
+    runs (both end on the profile card), kept for the interview's close;
+    each start says it again, so the last one decides.
 
     ``start_over`` asks for a fresh interview in place of the one that is
     over and named by ``start_over_from`` (the typed interview's session or
@@ -367,14 +370,19 @@ async def get_onboarding_interview_details(
 
 
 def _with_wait_in_body(refusal: fastapi.HTTPException) -> fastapi.HTTPException:
-    """*refusal* with its message and its ``Retry-After`` wait in the body."""
+    """*refusal* with its message and its ``Retry-After`` wait in the body,
+    and its ``code`` when its detail names one."""
     retry_after = (refusal.headers or {}).get("Retry-After", "")
+    wait = int(retry_after) if retry_after.isdigit() else None
+    detail = refusal.detail
+    body: dict[str, object] = (
+        {"code": detail.get("code"), "message": detail.get("message")}
+        if isinstance(detail, dict)
+        else {"message": detail}
+    )
     return fastapi.HTTPException(
         status_code=refusal.status_code,
-        detail={
-            "message": refusal.detail,
-            "retry_after_seconds": int(retry_after) if retry_after.isdigit() else None,
-        },
+        detail={**body, "retry_after_seconds": wait},
         headers=refusal.headers,
     )
 
@@ -391,15 +399,19 @@ async def start_onboarding_voice_call(
     this one call within a minute. The browser joins the room and opens the
     socket at the same time, and sends the token as the socket's first
     message; a browser that cannot join the room ends the call (``/end``).
-    The call counts against the person's allowance once it is ready on the
-    relay.
+    What the call and its transcript cost is added to the account's voice
+    budget, and the relay ends the call when the budget runs out.
 
     404 while the interview or voice is off for the person, though a call
     under way can still be read, ended and finished; 409 once their
     interview is over, or while a call of theirs is live (``call_id`` names
-    it); 429 past their call allowance; 503 past the platform's voice budget
-    or live-call ceiling, or while voice cannot be served. A 429 or 503 carries its wait
-    in the body (``retry_after_seconds``) as well as in ``Retry-After``.
+    it); 429 past their start budget, or with the code
+    ``voice_budget_spent`` once their account's voice budget has too little
+    left for a call; 503 past the platform's voice budget or live-call
+    ceiling, or while voice cannot be served. A 429 or 503 carries its wait
+    in the body (``retry_after_seconds``) as well as in ``Retry-After``; the
+    spent voice budget has no wait, so its ``retry_after_seconds`` is null
+    and it sends no ``Retry-After``.
 
     ``start_over`` asks for the call to start a fresh interview in place of
     the one that is over and named by ``start_over_from``: instead of the
@@ -489,7 +501,7 @@ async def finish_onboarding_voice_call(
     body (``retry_after_seconds``).
     """
     try:
-        return await voice.finish_call(
+        response = await voice.finish_call(
             user_id,
             call_id,
             background_tasks,
@@ -500,6 +512,11 @@ async def finish_onboarding_voice_call(
         if e.status_code in (429, 503):
             raise _with_wait_in_body(e) from e
         raise
+    if request is not None and request.confirmed:
+        # The call's row is the relay's from when the call went live; this
+        # time stands in only for a row its end never wrote.
+        _record_profile(user_id, call_id, "voice", datetime.now(UTC), request)
+    return response
 
 
 @router.post(
@@ -553,7 +570,7 @@ async def finish_onboarding_interview(
     if opened is None:
         raise fastapi.HTTPException(status_code=404, detail="No onboarding interview")
     try:
-        return await interview.finalize_onboarding_interview(
+        response = await interview.finalize_onboarding_interview(
             user_id,
             opened.session_id,
             background_tasks,
@@ -568,6 +585,30 @@ async def finish_onboarding_interview(
         if e.status_code == 429:
             raise _with_wait_in_body(e) from e
         raise
+    if request is not None and request.confirmed:
+        _record_profile(user_id, opened.session_id, "typed", opened.started_at, request)
+    return response
+
+
+def _record_profile(
+    user_id: str,
+    take_id: str,
+    mode: TakeMode,
+    started_at: datetime,
+    request: InterviewFinishRequest | VoiceCallFinishRequest,
+) -> None:
+    """Record on the take's row that the person confirmed its profile, once
+    their finish went through: ``edited`` when this finish carried
+    corrections or a changed profile."""
+    edited = bool((request.corrections or "").strip()) or (
+        request.profile is not None and not request.profile.is_empty()
+    )
+    interview.record_take(
+        confirm_take_profile(
+            user_id, take_id, mode=mode, started_at=started_at, edited=edited
+        ),
+        take_id,
+    )
 
 
 @router.get("/status", operation_id="get_brain_dump_status")

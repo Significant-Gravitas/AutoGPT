@@ -64,6 +64,9 @@ export const ROOM_JOIN_TIMEOUT_MS = 10_000;
 // Once the call ends, the browser stays in the room while Otto's last words
 // play, until the relay leaves it, for at most this long.
 export const ROOM_PLAYOUT_MS = 20_000;
+// The microphone check before a call after one that heard nothing gives the
+// person this long to be heard.
+export const MIC_CHECK_WINDOW_MS = 10_000;
 // How often the page reads how Otto's speech fares in the call's room.
 export const OTTO_STATS_POLL_MS = 5_000;
 
@@ -274,6 +277,11 @@ export interface HeldCall {
   wentElsewhere: boolean;
 }
 
+// The call itself is on screen: starting, live, or re-attaching.
+export function isOnCallPhase(phase: CallPhase) {
+  return phase === "starting" || phase === "live" || phase === "reconnecting";
+}
+
 interface CallStatus {
   phase: CallPhase;
   isWrappingUp: boolean;
@@ -308,6 +316,18 @@ export function callStatusCopy({
     default:
       return null;
   }
+}
+
+// While the person is heard on a live call, the line under Otto shows that
+// he is listening, over any of the live call's lines but hanging up and
+// reconnecting.
+export function isListeningShown({
+  phase,
+  isHearing,
+  isHangingUp,
+  isAudioReconnecting,
+}: CallStatus & { isHearing: boolean }) {
+  return phase === "live" && isHearing && !isHangingUp && !isAudioReconnecting;
 }
 
 // --- Finishing a call -------------------------------------------------------
@@ -588,8 +608,13 @@ export function endedCopy(
 
 // --- Starting a call --------------------------------------------------------
 
+// What the start answers once the account's voice budget is spent, which no
+// wait brings back.
+const VOICE_BUDGET_SPENT = "voice_budget_spent";
+
 export type CallStartFailure =
   | { kind: "busy"; retryAfterSeconds: number | null }
+  | { kind: "spent" }
   | { kind: "unavailable"; retryAfterSeconds: number | null }
   // The call started, and its audio never connected.
   | { kind: "audio" }
@@ -599,18 +624,17 @@ export type CallStartFailure =
 
 export function callStartFailureOf(refusal: Refusal): CallStartFailure {
   const retryAfterSeconds = refusal.retryAfterSeconds;
+  if (refusal.status === 429 && refusal.code === VOICE_BUDGET_SPENT) {
+    return { kind: "spent" };
+  }
   if (refusal.status === 429) return { kind: "busy", retryAfterSeconds };
   if (refusal.status === 503) return { kind: "unavailable", retryAfterSeconds };
   return { kind: "failed" };
 }
 
 export function callStartFailureCopy(failure: CallStartFailure) {
-  if (failure.kind === "busy") {
-    const wait = failure.retryAfterSeconds
-      ? `in ${describeWait(failure.retryAfterSeconds)}`
-      : "a little later";
-    return `You've made a few calls already. You can call again ${wait}, or type instead.`;
-  }
+  if (failure.kind === "busy") return callWaitCopy(failure.retryAfterSeconds);
+  if (failure.kind === "spent") return CALLS_SPENT_COPY;
   if (failure.kind === "unavailable") {
     const wait = failure.retryAfterSeconds
       ? describeWait(failure.retryAfterSeconds)
@@ -626,18 +650,42 @@ export function callStartFailureCopy(failure: CallStartFailure) {
   return "We couldn't start the call. Try again, or type instead.";
 }
 
+export const CALLS_SPENT_COPY =
+  "You've used your voice time with Otto. Typing works right now.";
+
+// The person's calls are spent for now: when they come back, and that
+// typing is open meanwhile.
+export function callWaitCopy(retryAfterSeconds: number | null) {
+  const wait = retryAfterSeconds
+    ? `in ${describeWait(retryAfterSeconds)}`
+    : "a little later";
+  return `You can call Otto again ${wait}. Typing works right now.`;
+}
+
+// The call button's label while the person's calls wait.
+export function callWaitLabel(seconds: number) {
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  if (minutes < 60) return `Call in ${minutes} min`;
+  return `Call in ${Math.ceil(minutes / 60)} hr`;
+}
+
 export type MicrophoneRefusal = "blocked" | "unavailable";
 
 // A refused permission is the person's or the browser's settings; anything
 // else (no microphone, one another app holds) is the device.
 export function microphoneRefusalOf(error: unknown): MicrophoneRefusal {
-  const name =
-    typeof error === "object" && error !== null && "name" in error
-      ? String((error as { name: unknown }).name)
-      : "";
+  const name = errorNameOf(error);
   return name === "NotAllowedError" || name === "SecurityError"
     ? "blocked"
     : "unavailable";
+}
+
+// The `name` of what the browser threw (NotAllowedError, NotFoundError, …),
+// or "" when it names none.
+export function errorNameOf(error: unknown) {
+  return typeof error === "object" && error !== null && "name" in error
+    ? String((error as { name: unknown }).name)
+    : "";
 }
 
 // A start-over by call whose microphone was refused: it never started, and
@@ -672,7 +720,7 @@ export function withCaption(
   return [...lines, { id: (last?.id ?? 0) + 1, who, text: text.trimStart() }];
 }
 
-// --- The clock and the turns ------------------------------------------------
+// --- The clock ------------------------------------------------
 
 // Seconds from *start* (epoch ms) to *end*, to a tenth, as the relay counts
 // a call's length.
@@ -683,9 +731,4 @@ export function secondsBetween(start: number, end: number) {
 export function timeLeftCopy(msLeft: number) {
   const seconds = Math.max(0, Math.round(msLeft / 1000));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} left`;
-}
-
-export function turnsLeftCopy(turnsLeft: number) {
-  if (turnsLeft <= 0) return "Wrapping up";
-  return turnsLeft === 1 ? "1 turn left" : `${turnsLeft} turns left`;
 }

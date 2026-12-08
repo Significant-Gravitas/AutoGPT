@@ -1055,6 +1055,42 @@ async def test_rows_confirmed_with_edits_before_the_hand_off_are_kept(
     assert voice.corrections_left(record) == MAX_TAKE_CORRECTIONS
 
 
+def _rows_seen_by_the_plan(
+    rig: Rig, interview_context: AsyncMock, call_id: str
+) -> list[ConfirmedProfile | None]:
+    """The rows on *call_id*'s record each time the plan's jobs read the
+    interview."""
+    seen: list[ConfirmedProfile | None] = []
+
+    async def read(*_: object) -> None:
+        seen.append((await rig.read(call_id)).confirmed_profile)
+
+    interview_context.side_effect = read
+    return seen
+
+
+async def test_the_corrected_plan_of_a_call_reads_the_rows_confirmed_with_the_edits(
+    rig: Rig, dumps: DumpStore, interview_context: AsyncMock
+):
+    call_id = await _handed_off_card_call(rig)
+    seen = _rows_seen_by_the_plan(rig, interview_context, call_id)
+
+    await _finish(call_id, corrections=EDITS, profile=CALL_PROFILE)
+
+    assert seen == [CALL_PROFILE]
+
+
+async def test_the_first_plan_of_a_call_reads_the_rows_confirmed_before_its_hand_off(
+    rig: Rig, dumps: DumpStore, interview_context: AsyncMock
+):
+    call_id = await rig.call(ending=InterviewEnding.PROFILE_CARD.value)
+    seen = _rows_seen_by_the_plan(rig, interview_context, call_id)
+
+    await _finish(call_id, corrections=EDITS, profile=CALL_PROFILE)
+
+    assert seen == [CALL_PROFILE]
+
+
 async def test_a_call_finish_without_rows_keeps_none(rig: Rig, dumps: DumpStore):
     call_id = await _handed_off_card_call(rig)
 
@@ -2349,12 +2385,16 @@ async def test_a_call_cut_off_or_hung_up_leaves_room_for_a_new_call(
     assert started.call_id != call_id
 
 
-async def test_a_call_after_a_hang_up_still_counts_against_the_persons_allowance(
+async def test_a_call_after_a_hang_up_still_spends_the_accounts_voice_budget(
     rig: Rig, voice_starts: None, mocker: MockerFixture, set_platform_payment
 ):
-    """Call again after a hang-up is a call like any other: the relay counts
-    it once it is ready, and a start past the person's allowance waits."""
+    """Call again after a hang-up is a call like any other: what it spends is
+    added to the account's voice budget, and once too little is left the
+    next start is refused."""
     mocker.patch.object(rate_limit.settings.config, "behave_as", BehaveAs.CLOUD)
+    mocker.patch.object(
+        rate_limit.settings.config, "voice_interview_user_budget_usd", 0.50
+    )
     set_platform_payment(True)
     mocker.patch.object(
         rate_limit, "get_redis_async", AsyncMock(return_value=rig.redis)
@@ -2364,20 +2404,19 @@ async def test_a_call_after_a_hang_up_still_counts_against_the_persons_allowance
         "get_user_subscription_tier",
         AsyncMock(return_value=SubscriptionTier.PRO),
     )
-    # The person's calls this hour, the one they hung up last, each counted
-    # once it was ready.
-    for _ in range(rate_limit.VOICE_HOURLY_CALLS - 1):
-        await rate_limit.count_voice_call(rig.redis, USER)
+    # What the call they hung up spent, with its transcript.
+    await rate_limit.add_voice_spend(rig.redis, USER, 0.25)
     hung_up = await rig.call(end_reason=HUNG_UP)
     await rig.hand_off(hung_up)
 
     again = await voice.start_voice_call(USER)
-    await locks.CallStore(rig.redis, call_id=again.call_id, user_id=USER).count_call()
+    await rate_limit.add_voice_spend(rig.redis, USER, 0.20)
 
     with pytest.raises(HTTPException) as refused:
         await voice.start_voice_call(USER)
     assert again.call_id != hung_up
     assert refused.value.status_code == 429
+    assert refused.value.detail["code"] == rate_limit.VOICE_BUDGET_SPENT
 
 
 # ---------- a later call that produced no take ----------

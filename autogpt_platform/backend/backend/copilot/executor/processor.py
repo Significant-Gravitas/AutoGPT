@@ -170,6 +170,7 @@ def sync_fail_close_session(
     turn_id: str,
     log: "CoPilotLogMetadata | TruncatedLogger",
     execution_loop: asyncio.AbstractEventLoop,
+    origin: str | None = None,
 ) -> None:
     """Synchronously mark *session_id* as failed from the pool worker thread.
 
@@ -196,7 +197,10 @@ def sync_fail_close_session(
     async def _bounded() -> None:
         await asyncio.wait_for(
             stream_registry.mark_session_completed(
-                session_id, error_message=SHUTDOWN_ERROR_MESSAGE, turn_id=turn_id
+                session_id,
+                error_message=SHUTDOWN_ERROR_MESSAGE,
+                turn_id=turn_id,
+                turn_origin=origin,
             ),
             timeout=_FAIL_CLOSE_REDIS_TIMEOUT,
         )
@@ -646,7 +650,11 @@ class CoPilotProcessor:
         finally:
             if fail_close:
                 sync_fail_close_session(
-                    entry.session_id, entry.turn_id, log, self.execution_loop
+                    entry.session_id,
+                    entry.turn_id,
+                    log,
+                    self.execution_loop,
+                    turn_origin(entry),
                 )
             elapsed = time.monotonic() - start_time
             log.info(f"Execution completed in {elapsed:.2f}s")
@@ -818,6 +826,7 @@ class CoPilotProcessor:
             from backend.copilot.onboarding_interview import (
                 INTERVIEW_CLOSED,
                 INTERVIEW_PLAIN_USER_TURNS_ONLY,
+                analytics_surface,
                 interview_is_over,
                 is_onboarding_interview,
             )
@@ -900,6 +909,7 @@ class CoPilotProcessor:
             # open takes only its owner's own messages. Whether it is over is
             # read as stored.
             interview = is_onboarding_interview(session)
+            turn.set_surface(analytics_surface(session))
             if interview and interview_is_over(await _as_stored(session)):
                 log.info("Turn not started: the onboarding interview is over")
                 error_msg = "The interview is over."
@@ -1290,6 +1300,9 @@ class CoPilotProcessor:
                                 and error_msg == stream_registry.CANCELLED_MESSAGE
                             ),
                             turn_id=entry.turn_id,
+                            # A turn that failed before its session loaded
+                            # has only the entry to go by.
+                            turn_origin=turn.origin or turn_origin(entry),
                         )
                     )
                 except Exception as mark_err:

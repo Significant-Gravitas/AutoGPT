@@ -14,7 +14,7 @@ interface Args {
 }
 
 // What the typed interview has heard, read once per answer of the person's;
-// the server keeps each read. Both typed endings show it.
+// the server keeps each read. The profile panel and the meter show it.
 export function useInterviewDetails({ sessionId, turns, isTurnRunning }: Args) {
   const query = useGetOnboardingInterviewDetails({
     query: {

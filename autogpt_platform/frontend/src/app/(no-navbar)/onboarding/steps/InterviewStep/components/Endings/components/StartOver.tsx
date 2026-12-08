@@ -2,7 +2,6 @@
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import { cn } from "@/lib/utils";
 import { useState } from "react";
 
 interface Props {
@@ -13,9 +12,9 @@ interface Props {
   isDisabled: boolean;
   // Why the server refused the last start-over; the ending above stays.
   failure?: string | null;
-  // The link sits at the end of a line that wraps; the ways open on a line
-  // of their own under it.
-  isInline?: boolean;
+  // A word about the ways on that are not offered, such as calls once the
+  // person's voice time is used up.
+  note?: string | null;
   onOpen: () => void;
   onCallAgain: () => void;
   onTypeInstead: () => void;
@@ -27,7 +26,7 @@ export function StartOver({
   hasKept,
   isDisabled,
   failure = null,
-  isInline = false,
+  note = null,
   onOpen,
   onCallAgain,
   onTypeInstead,
@@ -45,11 +44,16 @@ export function StartOver({
     </Text>
   ) : null;
 
+  const notice = note ? (
+    <Text variant="small" tone="secondary" role="status" align="center">
+      {note}
+    </Text>
+  ) : null;
+
   const link = (
     <Button
       variant="link"
-      size={isInline ? "inline-xs" : "small"}
-      className={cn(isInline && "min-h-11 min-w-11 shrink-0 justify-end")}
+      size="small"
       disabled={isDisabled}
       onClick={handleOpen}
     >
@@ -61,15 +65,13 @@ export function StartOver({
     <div
       role="group"
       aria-label="Start over"
-      className={cn(
-        "flex flex-col items-center gap-2",
-        isInline && "basis-full pt-2",
-      )}
+      className="flex flex-col items-center gap-2"
     >
       {refused}
+      {notice}
       {hasKept && (
         <Text variant="small" tone="muted" align="center">
-          This replaces what you told Otto.
+          Your plan is rebuilt from the new conversation.
         </Text>
       )}
       <div className="flex flex-wrap items-center justify-center gap-2">
@@ -103,21 +105,11 @@ export function StartOver({
     </div>
   );
 
-  if (isInline) {
-    return (
-      <>
-        {!isOpen && link}
-        {isOpen
-          ? ways
-          : refused && <div className="basis-full pt-2">{refused}</div>}
-      </>
-    );
-  }
-
   if (!isOpen) {
     return (
       <div className="flex flex-col items-center gap-2">
         {refused}
+        {notice}
         {link}
       </div>
     );

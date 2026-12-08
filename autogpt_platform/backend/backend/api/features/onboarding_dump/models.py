@@ -492,9 +492,10 @@ ProfileRowText = Annotated[str | None, BeforeValidator(_profile_row)]
 
 class ConfirmedProfile(BaseModel):
     """The profile's five rows as the person confirmed them on the ending
-    screen, each cut to :data:`MAX_PROFILE_ROW_CHARS`. Display text only:
-    shown back to them, never read by a model. A row not sent is left
-    out, and a key that names no row is dropped."""
+    screen, each cut to :data:`MAX_PROFILE_ROW_CHARS`: shown back to them,
+    and read by the plan's jobs as the person's checked word
+    (``plan_context.confirmed_rows``). A row not sent is left out, and a
+    key that names no row is dropped."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -593,10 +594,11 @@ class InterviewStartRequest(BaseModel):
     """The typed interview's start."""
 
     screen_ending: str | None = Field(default=None, max_length=64)
-    """The ending the person's screen shows: ``06-coverage-ring`` on a
-    narrow one, ``02-profile-card`` on a wide one. Kept for the interview
-    and stamped when it closes; any other value is ignored, as is a start
-    without one."""
+    """The layout the person's screen shows while the interview runs:
+    ``06-coverage-ring`` (the coverage meter) on a narrow one,
+    ``02-profile-card`` (the profile panel) on a wide one. Both end on the
+    profile card. Kept for the interview and stamped when it closes; any
+    other value is ignored, as is a start without one."""
 
     start_over: bool = False
     """The person asked to do their interview over: a closed interview is
@@ -630,6 +632,11 @@ class InterviewFinishRequest(BaseModel):
     """The profile's rows as they confirmed them, kept with the take once it
     stands on these corrections; absent, nothing is kept."""
 
+    confirmed: bool = False
+    """The person checked the profile and said it is right ("That's me"),
+    with or without edits; every other way on sends nothing. Recorded on the
+    take's row, never changing what the finish does."""
+
 
 class VoiceCallFinishRequest(BaseModel):
     """The person's finish of a voice call."""
@@ -641,3 +648,8 @@ class VoiceCallFinishRequest(BaseModel):
     profile: ConfirmedProfile | None = None
     """The profile's rows as they confirmed them, kept with the call's take
     once it stands on these corrections; absent, nothing is kept."""
+
+    confirmed: bool = False
+    """The person checked the profile and said it is right ("That's me"),
+    with or without edits; every other way on sends nothing. Recorded on the
+    take's row, never changing what the finish does."""

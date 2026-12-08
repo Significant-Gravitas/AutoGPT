@@ -3,6 +3,7 @@
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
 import { InterviewSurfaceContext } from "@/app/(platform)/copilot/components/ChatMessagesContainer/InterviewSurfaceContext";
+import { MessageFootersContext } from "@/app/(platform)/copilot/components/ChatMessagesContainer/MessageFootersContext";
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -11,8 +12,7 @@ import { cn } from "@/lib/utils";
 import type { ReactNode } from "react";
 import { finishFailureCopy, type StartFailure } from "../helpers";
 import { CoverageMeter } from "./Endings/components/CoverageMeter";
-import { type EndingData, InterviewEnding } from "./Endings/InterviewEnding";
-import { type EndingArm, type ProfileEdits } from "./Endings/helpers";
+import { coveredCount, METER_TOPICS } from "./Endings/helpers";
 
 type ChatProps = React.ComponentProps<typeof ChatMessagesContainer>;
 
@@ -29,24 +29,22 @@ interface Props {
   canFinishEarly: boolean;
   isLeaving: boolean;
   finishFailure: StartFailure | null;
-  ending: {
-    arm: EndingArm | null;
-    data: EndingData;
-    isSettled: boolean;
-    // The interview is over and the read of what it heard has not answered:
-    // its ending waits, and no plain way on shows meanwhile.
-    isDetailsPending?: boolean;
-  };
+  // Above the text box on a narrow screen while the interview runs: the
+  // topics covered.
+  meter: string[] | null;
+  // The interview is over and the read of what it heard has not answered:
+  // its ending waits, and no plain way on shows meanwhile.
+  isDetailsPending: boolean;
   // The way to do the interview over, under its ending.
   startOver: ReactNode;
-  // The ending's button, and any failure of it, are in the panel beside
-  // the chat: the footer keeps only the way to start over.
-  endsBeside?: boolean;
+  // The ending's button, and any failure of it, are in the profile panel:
+  // the footer keeps only the way to start over.
+  endsBeside: boolean;
   onSend: (message: string) => Promise<void>;
   onStop: () => void;
-  onFinish: (edits?: ProfileEdits | null) => Promise<void>;
-  // The ending's edits could not be saved: the way on without them.
-  onLeaveWithoutChanges?: () => void;
+  // "I'm done": the interview's ending shows, and the person goes on from it.
+  onAskToFinish: () => void;
+  onFinish: () => Promise<void>;
 }
 
 export function InterviewChat({
@@ -62,24 +60,28 @@ export function InterviewChat({
   canFinishEarly,
   isLeaving,
   finishFailure,
-  ending,
+  meter,
+  isDetailsPending,
   startOver,
-  endsBeside = false,
+  endsBeside,
   onSend,
   onStop,
+  onAskToFinish,
   onFinish,
-  onLeaveWithoutChanges,
 }: Props) {
-  const isMeter = ending.arm === "06-coverage-ring";
-  const covered = ending.data.details?.topics ?? [];
+  // Everything is covered: finishing is the way on, so it leads.
+  const isAllCovered = !!meter && coveredCount(meter) === METER_TOPICS.length;
+  const isMeterLink = !!meter && !isAllCovered;
   const finishButton = canFinishEarly && (
     <Button
-      variant={isMeter ? "link" : "secondary"}
-      size={isMeter ? "inline-xs" : "small"}
-      className={cn(isMeter && "min-h-11 min-w-11 shrink-0 justify-end")}
-      loading={isLeaving}
+      variant={isAllCovered ? "primary" : isMeterLink ? "link" : "secondary"}
+      size={isMeterLink ? "inline-xs" : "small"}
+      className={cn(
+        isMeterLink && "min-h-11 min-w-11 shrink-0 justify-end",
+        isAllCovered && "shrink-0",
+      )}
       disabled={isLeaving}
-      onClick={() => void onFinish()}
+      onClick={onAskToFinish}
     >
       I&apos;m done
     </Button>
@@ -96,69 +98,50 @@ export function InterviewChat({
       >
         <div className="flex min-h-0 flex-1 flex-col">
           <InterviewSurfaceContext value={true}>
-            <ChatMessagesContainer
-              messages={messages}
-              status={status}
-              error={error}
-              isLoading={isHydrating}
-              sessionID={sessionId}
-              queuedMessages={queuedMessages}
-              isTurnSettling={isTurnSettling}
-              variant="compact"
-              // The step's heading names Otto; a chip floating over the top
-              // of a card this small would cover the transcript's first line.
-              showThreadHeader={false}
-            />
+            {/* The interview is no chat of its own: no message shows its
+                time, copy, feedback or read-aloud footer. */}
+            <MessageFootersContext value={false}>
+              <ChatMessagesContainer
+                messages={messages}
+                status={status}
+                error={error}
+                isLoading={isHydrating}
+                sessionID={sessionId}
+                queuedMessages={queuedMessages}
+                isTurnSettling={isTurnSettling}
+                variant="compact"
+                // The step's heading names Otto; a chip floating over the top
+                // of a card this small would cover the transcript's first line.
+                showThreadHeader={false}
+              />
+            </MessageFootersContext>
           </InterviewSurfaceContext>
         </div>
         <div className="flex shrink-0 flex-col gap-2 border-t border-separator px-3 py-3">
-          {isMeter ? (
+          {meter && (
             <CoverageMeter
-              covered={covered}
-              isOver={isOver}
-              action={isOver ? startOver : finishButton}
+              covered={meter}
+              isOver={false}
+              action={finishButton}
             />
-          ) : null}
-          {isOver && isMeter ? (
-            <Button
-              variant="primary"
-              size="large"
-              className="w-full"
-              loading={isLeaving}
-              disabled={isLeaving}
-              onClick={() => void onFinish()}
-            >
-              Done, build my team
-            </Button>
-          ) : isOver ? (
+          )}
+          {isOver ? (
             // One element for every way the ending shows under the chat, so
             // Start over keeps its place, and whether it is open, as the
             // ending's details come in.
-            <div className="flex justify-center">
-              <InterviewEnding
-                arm={endsBeside ? null : ending.arm}
-                data={ending.data}
-                isLeaving={isLeaving}
-                isSettled={ending.isSettled}
-                startOver={startOver}
-                onConfirm={(edits) => void onFinish(edits)}
-                onLeaveWithoutChanges={
-                  endsBeside ? undefined : onLeaveWithoutChanges
-                }
-                fallback={
-                  endsBeside || ending.isDetailsPending ? null : (
-                    <Button
-                      variant="primary"
-                      size="large"
-                      loading={isLeaving}
-                      disabled={isLeaving}
-                      onClick={() => void onFinish()}
-                    >
-                      Meet your team
-                    </Button>
-                  )
-                }
-              />
+            <div className="flex w-full flex-col items-center gap-3">
+              {!endsBeside && (!isDetailsPending || isLeaving) && (
+                <Button
+                  variant="primary"
+                  size="large"
+                  loading={isLeaving}
+                  disabled={isLeaving}
+                  onClick={() => void onFinish()}
+                >
+                  Meet your team
+                </Button>
+              )}
+              {startOver}
             </div>
           ) : (
             <div className="flex items-end gap-2">
@@ -177,7 +160,7 @@ export function InterviewChat({
                   textOnly
                 />
               </div>
-              {!isMeter && finishButton}
+              {!meter && finishButton}
             </div>
           )}
           {finishFailure && !(isOver && endsBeside) && (

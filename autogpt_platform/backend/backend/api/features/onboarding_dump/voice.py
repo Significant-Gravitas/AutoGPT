@@ -20,9 +20,11 @@ the browser's token for it. In order, it checks:
   503 with ``Retry-After``;
 - the platform's daily voice budget and its live-call ceiling: 503 with
   ``Retry-After``;
-- the person's own call allowance, on every tier: 429 with ``Retry-After``.
-  Read, not written: the relay counts a call once it is ready, so a call
-  that never got that far takes nothing from it.
+- what the person's account has left of its voice budget, on every tier:
+  429 with the code ``voice_budget_spent`` and no ``Retry-After`` once too
+  little is left for a call, as no wait brings it back. Read, not written:
+  each call's meter adds what the call and its transcript spend, and the
+  relay caps the call at what is left once it is ready.
 
 The checks' reads are independent and run side by side, each in a span of
 its own under the start's span in its trace; their refusals are still made in

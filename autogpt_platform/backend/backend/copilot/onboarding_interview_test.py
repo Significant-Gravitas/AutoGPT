@@ -154,6 +154,21 @@ _ENDING_TRIGGER = (
 )
 
 
+def test_a_topic_that_never_came_up_is_asked_about_once_before_the_first_task() -> None:
+    supplement = get_onboarding_interview_supplement(ONBOARDING_INTERVIEW_KIND)
+
+    assert (
+        "Before you name the first task, if one of these five has not come up "
+        "at all, ask about it once, in one short question: their work, their "
+        "customers, who they work with, what eats their time, and their tools. "
+        "If they don't answer it, move on: never ask it again, and never hold "
+        "the ending back for it."
+    ) in supplement
+    assert supplement.index("if one of these five has not come up") < (
+        supplement.index(_ENDING_TRIGGER)
+    )
+
+
 def test_the_interview_ends_once_their_team_can_start_on_something() -> None:
     supplement = get_onboarding_interview_supplement(ONBOARDING_INTERVIEW_KIND)
 
@@ -238,7 +253,7 @@ def test_the_supplement_stays_short() -> None:
     quick, so it is a short brief, not a protocol."""
     supplement = get_onboarding_interview_supplement(ONBOARDING_INTERVIEW_KIND)
 
-    assert len(supplement.split()) < 900
+    assert len(supplement.split()) < 1000
 
 
 def test_the_supplement_writes_no_dashes_the_reply_rules_forbid() -> None:

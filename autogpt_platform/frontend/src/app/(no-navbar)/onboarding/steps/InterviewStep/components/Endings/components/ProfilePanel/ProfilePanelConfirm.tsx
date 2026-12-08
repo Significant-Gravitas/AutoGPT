@@ -1,16 +1,16 @@
 "use client";
 
 import { Button } from "@/components/atoms/Button/Button";
-import { Input } from "@/components/atoms/Input/Input";
-import { Text } from "@/components/atoms/Text/Text";
 import type { ReactNode } from "react";
 import {
-  type ProfileEdits,
+  type ProfileConfirm,
   type ProfileRow,
   profileEditsOf,
   rowActionId,
 } from "../../helpers";
 import { useEditableRows } from "../../useEditableRows";
+import { RowEditor } from "../RowEditor";
+import { UpdatedMark } from "../UpdatedMark";
 import { PanelFrame } from "./components/PanelFrame";
 import { SlotRow } from "./components/SlotRow";
 
@@ -20,7 +20,7 @@ interface Props {
   // since.
   heard?: ProfileRow[];
   isLeaving: boolean;
-  onConfirm: (edits: ProfileEdits | null) => void;
+  onConfirm: ProfileConfirm;
   // A failed finish, and the way on without the edits, by the button.
   footer?: ReactNode;
   detectedTools?: ReactNode;
@@ -36,11 +36,21 @@ export function ProfilePanelConfirm({
   footer,
   detectedTools,
 }: Props) {
-  const { edited, editing, change, edit, handleKeyDown, stopEditing } =
-    useEditableRows(slots);
+  const {
+    edited,
+    editing,
+    change,
+    edit,
+    save,
+    cancel,
+    isUpdated,
+    handleKeyDown,
+    stopEditing,
+  } = useEditableRows(slots);
   return (
     <PanelFrame
       title="Is this you?"
+      isTitleProminent
       footer={
         <div className="flex flex-col items-center gap-2 pt-1">
           <Button
@@ -50,7 +60,7 @@ export function ProfilePanelConfirm({
             loading={isLeaving}
             disabled={isLeaving}
             onClick={() =>
-              onConfirm(profileEditsOf({ heard, shown: slots, edited }))
+              onConfirm(profileEditsOf({ heard, shown: slots, edited }), true)
             }
           >
             That&apos;s me
@@ -63,25 +73,20 @@ export function ProfilePanelConfirm({
         <SlotRow
           key={slot.key}
           slot={slot}
+          mark={isUpdated(index) ? <UpdatedMark /> : null}
           extra={slot.key === "tools" ? detectedTools : null}
           field={
             editing === index ? (
-              <div className="flex w-full flex-col gap-1">
-                <Input
-                  id={`profile-${slot.key}`}
-                  label={slot.label}
-                  hideLabel
-                  size="small"
-                  value={slot.value}
-                  autoFocus
-                  onChange={(event) => change(index, event.target.value)}
-                  onKeyDown={(event) => handleKeyDown(index, event)}
-                  onBlur={stopEditing}
-                />
-                <Text variant="small" tone="muted">
-                  Enter to keep · Esc to undo
-                </Text>
-              </div>
+              <RowEditor
+                id={`profile-${slot.key}`}
+                label={slot.label}
+                value={slot.value}
+                onChange={(value) => change(index, value)}
+                onKeyDown={(event) => handleKeyDown(index, event)}
+                onBlur={stopEditing}
+                onSave={() => save(index)}
+                onCancel={() => cancel(index)}
+              />
             ) : null
           }
           action={

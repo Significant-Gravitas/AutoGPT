@@ -929,6 +929,7 @@ async def schedule_chat_turn(
     expert_id: str | None = None,
     session_origin: str | None = None,
     session_source_platform: str | None = None,
+    session_surface: str | None = None,
     context: dict[str, str] | None = None,
     voice: bool = False,
     file_ids: list[str] | None = None,
@@ -1023,6 +1024,7 @@ async def schedule_chat_turn(
                     expert_id=expert_id,
                     origin=session_origin,
                     source_platform=session_source_platform,
+                    surface=session_surface,
                 )
 
         if is_duplicate:

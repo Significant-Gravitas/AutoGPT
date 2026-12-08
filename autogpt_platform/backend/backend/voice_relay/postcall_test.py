@@ -7,6 +7,7 @@ which the REST API hands off (``onboarding_dump.voice_handoff``).
 
 import asyncio
 import time
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
@@ -15,7 +16,16 @@ from google.genai import types
 from prisma.enums import BrainDumpInputMode
 from pytest_mock import MockerFixture
 
-from backend.copilot.onboarding_interview_details import DetailsRead, InterviewDetails
+from backend.api.features.onboarding_dump import rate_limit
+from backend.api.features.onboarding_dump.plan_context import (
+    answer_counts,
+    record_turns,
+)
+from backend.copilot.onboarding_interview_details import (
+    DetailsRead,
+    InterviewDetails,
+    ProfileRows,
+)
 from backend.voice_relay import locks, postcall, tokens, vad
 from backend.voice_relay.config import (
     CAPS,
@@ -29,7 +39,7 @@ from backend.voice_relay.config import (
 )
 from backend.voice_relay.conftest import MemoryRecordings, ScriptedTranscriber
 from backend.voice_relay.locks import DuplexStats, TurnMark
-from backend.voice_relay.metering import POSTCALLS, Row
+from backend.voice_relay.metering import POSTCALLS, TRANSCRIBED_CALLS, Row
 from backend.voice_relay.names import NamesRead
 from backend.voice_relay.postcall import (
     GeminiTranscriber,
@@ -88,6 +98,7 @@ class Rig:
         max_jobs: int = 4,
         details_reader=None,
         names_reader=None,
+        settle_take=None,
     ) -> PostCall:
         async def get_redis():
             return self.redis
@@ -110,6 +121,7 @@ class Rig:
             cost_sink=sink,
             attempts=attempts,
             max_jobs=max_jobs,
+            settle_take=settle_take,
         )
 
     async def call(
@@ -125,6 +137,8 @@ class Rig:
         ending: str | None = None,
         captions: list[dict[str, str]] | None = None,
         language: str | None = None,
+        connect_s: float | None = None,
+        first_task: str | None = None,
     ) -> str:
         """A call as the relay leaves it on its record: pending, its recording
         uploaded. It started an hour ago unless *started* says otherwise.
@@ -139,6 +153,8 @@ class Rig:
             "ending": ending,
             "language": language,
             "transcript": captions,
+            "connect_s": connect_s,
+            "first_task": first_task,
             "turns": [
                 TurnMark(index=index, at=at).model_dump()
                 for index, at in enumerate(marks)
@@ -372,9 +388,11 @@ class ReadsDetails:
     def __init__(self, *, fails: bool = False) -> None:
         self.fails = fails
         self.seen: list[list[tuple[str, str]]] = []
+        self.rows: list[ProfileRows | None] = []
 
-    async def __call__(self, lines) -> DetailsRead:
+    async def __call__(self, lines, rows=None) -> DetailsRead:
         self.seen.append(list(lines))
+        self.rows.append(rows)
         if self.fails:
             raise RuntimeError("vendor down")
         return DetailsRead(
@@ -409,9 +427,9 @@ async def test_details_are_written_only_while_the_job_holds_its_claim(rig: Rig):
     redis = rig.redis
 
     class ClaimTakenMeanwhile(ReadsDetails):
-        async def __call__(self, lines) -> DetailsRead:
+        async def __call__(self, lines, rows=None) -> DetailsRead:
             await redis.set(locks.postcall_claim_key(call_id), "pod-b")
-            return await super().__call__(lines)
+            return await super().__call__(lines, rows)
 
     record = await rig.run(
         rig.postcall(
@@ -440,6 +458,65 @@ async def test_a_call_whose_record_names_no_ending_still_keeps_its_details(
 
     assert reader.seen == [[("user", SAID[0])]]
     assert record.details is not None
+
+
+async def test_the_read_of_record_starts_from_the_rows_read_live(rig: Rig):
+    pcm, marks = recording_of(answer())
+    call_id = await rig.call(pcm, marks, ending="02-profile-card")
+    await locks.write_call_record(
+        rig.redis,
+        call_id,
+        {"live_details": {"role": "Leads product at Acme", "tools": ["Notion"]}},
+    )
+    reader = ReadsDetails()
+
+    await rig.run(
+        rig.postcall(ScriptedTranscriber(SAID[:1]), details_reader=reader),
+        call_id,
+        pcm=pcm,
+    )
+
+    assert reader.rows == [ProfileRows(work="Leads product at Acme", tools="Notion")]
+
+
+async def test_the_read_of_record_starts_from_the_rows_the_person_confirmed(
+    rig: Rig,
+):
+    pcm, marks = recording_of(answer())
+    call_id = await rig.call(pcm, marks, ending="02-profile-card")
+    await locks.write_call_record(
+        rig.redis,
+        call_id,
+        {
+            "live_details": {"role": "Lead product"},
+            "confirmed_profile": {"work": "Head of product at Acme"},
+        },
+    )
+    reader = ReadsDetails()
+
+    await rig.run(
+        rig.postcall(ScriptedTranscriber(SAID[:1]), details_reader=reader),
+        call_id,
+        pcm=pcm,
+    )
+
+    assert reader.rows == [ProfileRows(work="Head of product at Acme")]
+
+
+async def test_a_call_with_no_rows_read_starts_its_read_of_record_from_none(
+    rig: Rig,
+):
+    pcm, marks = recording_of(answer())
+    call_id = await rig.call(pcm, marks, ending="02-profile-card")
+    reader = ReadsDetails()
+
+    await rig.run(
+        rig.postcall(ScriptedTranscriber(SAID[:1]), details_reader=reader),
+        call_id,
+        pcm=pcm,
+    )
+
+    assert reader.rows == [None]
 
 
 async def test_a_details_read_that_fails_never_holds_the_transcript_back(rig: Rig):
@@ -613,6 +690,17 @@ async def test_each_transcribed_turn_is_on_the_calls_bill(rig: Rig):
     assert billed.count((TRANSCRIBE_MODEL, "text_out", 10)) == 2
 
 
+async def test_a_calls_transcript_is_added_to_the_accounts_voice_spend(rig: Rig):
+    pcm, marks = recording_of(answer(), answer())
+    call_id = await rig.call(pcm, marks)
+
+    await rig.run(rig.postcall(ScriptedTranscriber(SAID)), call_id, pcm=pcm)
+
+    billed = sum(row.usd for row in rig.rows)
+    assert billed > 0
+    assert await rate_limit.voice_spend_usd(rig.redis, USER) == pytest.approx(billed)
+
+
 async def test_a_near_silent_clip_is_an_empty_turn_and_the_job_completes(rig: Rig):
     """A 0.7 s clip barely above the speech threshold comes back from the
     transcription model with no candidates at all."""
@@ -635,6 +723,36 @@ async def test_a_near_silent_clip_is_an_empty_turn_and_the_job_completes(rig: Ri
     assert record.transcript_of_record == ""
     assert record.hand_off is None
     assert await locks.postcall_pending(rig.redis) == [call_id]
+
+
+def _transcribed(words: str, reason: str) -> float:
+    return TRANSCRIBED_CALLS.labels(words=words, reason=reason)._value.get()
+
+
+async def test_a_call_with_no_word_from_the_person_is_counted_apart(rig: Rig):
+    silent, marks = recording_of(quiet(2.0))
+    call_id = await rig.call(silent, marks, end_reason="idle")
+    none_before = _transcribed("none", "idle")
+    some_before = _transcribed("some", "idle")
+
+    await rig.run(rig.postcall(ScriptedTranscriber(SAID[:1])), call_id, pcm=silent)
+
+    assert _transcribed("none", "idle") == none_before + 1
+    assert _transcribed("some", "idle") == some_before
+
+
+async def test_a_call_that_had_words_then_went_quiet_is_counted_with_words(
+    rig: Rig,
+):
+    pcm, marks = recording_of(answer())
+    call_id = await rig.call(pcm, marks, end_reason="idle")
+    none_before = _transcribed("none", "idle")
+    some_before = _transcribed("some", "idle")
+
+    await rig.run(rig.postcall(ScriptedTranscriber(SAID[:1])), call_id, pcm=pcm)
+
+    assert _transcribed("some", "idle") == some_before + 1
+    assert _transcribed("none", "idle") == none_before
 
 
 async def test_a_call_where_nothing_was_heard_stores_an_empty_transcript(rig: Rig):
@@ -1105,3 +1223,54 @@ async def test_a_call_that_took_none_of_the_persons_audio_has_an_empty_transcrip
 
     assert record.status == locks.TRANSCRIBED
     assert record.transcript_of_record == ""
+
+
+# ---------- the call's take ----------
+
+
+async def test_a_calls_take_is_set_from_its_transcript_of_record(rig: Rig):
+    settle = AsyncMock()
+    pcm, marks = recording_of(answer(), answer())
+    started = time.time() - 600
+    call_id = await rig.call(
+        pcm, marks, started=started, connect_s=1.5, first_task="Bake bread"
+    )
+
+    await rig.run(
+        rig.postcall(ScriptedTranscriber(SAID), settle_take=settle),
+        call_id,
+        pcm=pcm,
+    )
+
+    settle.assert_awaited_once_with(
+        USER,
+        call_id,
+        started_at=datetime.fromtimestamp(started + 1.5, UTC),
+        counts=answer_counts(record_turns("\n".join(SAID))),
+        first_task_agreed=True,
+        end_reason="otto",
+    )
+
+
+async def test_a_crashed_calls_take_is_cut_off_with_no_first_task(rig: Rig):
+    settle = AsyncMock()
+    pcm, marks = recording_of(answer(), answer())
+    call_id = await rig.call(pcm, marks, status="live", end_reason=None, connect_s=2)
+
+    await rig.run(rig.postcall(ScriptedTranscriber(SAID), settle_take=settle), call_id)
+
+    assert settle.await_args.kwargs["end_reason"] == "cut_off"
+    assert settle.await_args.kwargs["first_task_agreed"] is False
+    assert settle.await_args.kwargs["counts"].answers == len(SAID)
+
+
+async def test_a_call_that_never_went_live_sets_no_take(rig: Rig):
+    settle = AsyncMock()
+    pcm, marks = recording_of(answer())
+    call_id = await rig.call(pcm, marks, end_reason="room_error")
+
+    await rig.run(
+        rig.postcall(ScriptedTranscriber(SAID), settle_take=settle), call_id, pcm=pcm
+    )
+
+    settle.assert_not_awaited()

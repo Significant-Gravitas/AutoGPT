@@ -366,14 +366,19 @@ async def test_a_typed_start_over_past_the_turn_budget_sets_nothing_aside(
     opening["open"].assert_not_awaited()
 
 
-async def test_a_call_start_over_past_the_call_allowance_sets_nothing_aside(
+async def test_a_call_start_over_with_the_voice_budget_spent_sets_nothing_aside(
     rig: Rig, voice_starts: None, mocker: MockerFixture
 ):
     taken = await _call_took_the_interview(rig)
     mocker.patch.object(
         voice,
         "enforce_voice_call_budget",
-        AsyncMock(side_effect=HTTPException(status_code=429, detail="later")),
+        AsyncMock(
+            side_effect=HTTPException(
+                status_code=429,
+                detail={"code": "voice_budget_spent", "message": "spent"},
+            )
+        ),
     )
 
     with pytest.raises(HTTPException) as refused:

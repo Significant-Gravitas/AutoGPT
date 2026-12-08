@@ -6,21 +6,26 @@ pipeline tests use, so these assert what reaches the understanding and the
 three background jobs, not just that a function was called.
 """
 
+import asyncio
+import logging
 import time
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 from fakeredis import FakeServer
 from fakeredis.aioredis import FakeRedis
 from fastapi import BackgroundTasks, HTTPException
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
+from prisma.errors import PrismaError
 from pytest_mock import MockerFixture
 
 from backend.api.features.onboarding_dump import (
     interview,
     quality,
+    routes,
     service,
+    voice,
 )
 from backend.api.features.onboarding_dump.interview_endings import InterviewEnding
 from backend.api.features.onboarding_dump.models import (
@@ -65,6 +70,8 @@ from backend.copilot.onboarding_interview import (
     onboarding_interview_kickoff_metadata,
 )
 from backend.copilot.prompting import VOICE_TURN_PREFIX
+from backend.data.experiments import Experiment, ExperimentAssignment
+from backend.data.onboarding_interview_takes import AnswerCounts
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag
 from backend.voice_relay import locks
@@ -1119,6 +1126,172 @@ async def test_a_message_is_refused_while_the_interview_is_off_for_the_person(
     allowance.assert_not_awaited()
 
 
+def _arm(variant: str) -> ExperimentAssignment:
+    return ExperimentAssignment(
+        experiment_key=Experiment.ONBOARDING_INTERVIEW.value,
+        variant=variant,
+        source="backend",
+        assigned_at=datetime.now(UTC),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "arm, expected",
+    [
+        (None, True),
+        (_arm(interview.INTERVIEW_ARM), True),
+        (_arm("control"), False),
+        (_arm("a-later-arm"), False),
+    ],
+    ids=["not_enrolled", "interview_arm", "control_arm", "unknown_arm"],
+)
+async def test_the_interview_is_on_by_the_flag_and_the_persons_arm(
+    onboarding_interview_flag: AsyncMock,
+    onboarding_interview_arm: AsyncMock,
+    arm: ExperimentAssignment | None,
+    expected: bool,
+):
+    onboarding_interview_arm.return_value = arm
+
+    assert await interview.interview_enabled(USER_ID) is expected
+    onboarding_interview_arm.assert_awaited_once_with(
+        USER_ID, Experiment.ONBOARDING_INTERVIEW
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arm", [None, _arm(interview.INTERVIEW_ARM), _arm("control")])
+async def test_the_interview_is_off_with_its_flag_off_and_no_arm_is_read(
+    onboarding_interview_flag: AsyncMock,
+    onboarding_interview_arm: AsyncMock,
+    arm: ExperimentAssignment | None,
+):
+    """Nobody the flag leaves out is enrolled in the experiment."""
+    onboarding_interview_flag.return_value = (False, True)
+    onboarding_interview_arm.return_value = arm
+
+    assert await interview.interview_enabled(USER_ID) is False
+    onboarding_interview_arm.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_interview_is_off_while_the_persons_arm_cannot_be_read(
+    onboarding_interview_arm: AsyncMock, caplog: pytest.LogCaptureFixture
+):
+    onboarding_interview_arm.side_effect = PrismaError("connection lost")
+
+    with caplog.at_level(logging.WARNING):
+        assert await interview.interview_enabled(USER_ID) is False
+    assert "Onboarding interview arm could not be read" in caplog.text
+    assert USER_ID not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_message_is_refused_for_a_person_on_the_brain_dump_arm(
+    stored: StoredInterview,
+    allowance: AsyncMock,
+    onboarding_interview_arm: AsyncMock,
+):
+    onboarding_interview_arm.return_value = _arm("control")
+
+    with pytest.raises(HTTPException) as refused:
+        await interview.admit_onboarding_interview_turn(stored.session, USER_ID)
+
+    assert refused.value.status_code == 404
+    allowance.assert_not_awaited()
+
+
+async def _every_gate_admits(session: ChatSession, mocker: MockerFixture) -> None:
+    """The turn admission, the interview read and the details read (both
+    behind the routes' gate), and the voice availability check, each
+    admit."""
+    mocker.patch.object(voice, "voice_configured", return_value=True)
+    mocker.patch.object(voice.settings.secrets, "gemini_api_key", "g" * 39)
+    mocker.patch.object(
+        voice, "evaluate_feature_flag", new=AsyncMock(return_value=(True, True))
+    )
+    await interview.admit_onboarding_interview_turn(session, USER_ID)
+    await routes._interview_enabled(USER_ID)
+    assert await voice.voice_available(USER_ID)
+
+
+@pytest.mark.asyncio
+async def test_an_interview_under_way_survives_a_later_control_arm(
+    stored: StoredInterview,
+    allowance: AsyncMock,
+    voice_calls: VoiceCalls,
+    onboarding_interview_arm: AsyncMock,
+    mocker: MockerFixture,
+):
+    onboarding_interview_arm.return_value = None
+    assert await interview.interview_enabled(USER_ID)
+    voice_calls.typed = stored.session
+
+    onboarding_interview_arm.return_value = _arm("control")
+
+    await _every_gate_admits(stored.session, mocker)
+
+
+@pytest.mark.asyncio
+async def test_a_call_under_way_survives_a_later_control_arm(
+    stored: StoredInterview,
+    allowance: AsyncMock,
+    voice_calls: VoiceCalls,
+    onboarding_interview_arm: AsyncMock,
+    mocker: MockerFixture,
+):
+    voice_calls.latest = "call-a"
+    onboarding_interview_arm.return_value = _arm("control")
+
+    await _every_gate_admits(stored.session, mocker)
+
+
+@pytest.mark.asyncio
+async def test_a_control_arm_without_an_interview_is_refused_every_gate(
+    onboarding_interview_arm: AsyncMock,
+):
+    onboarding_interview_arm.return_value = _arm("control")
+
+    assert await interview.interview_enabled(USER_ID) is False
+    with pytest.raises(HTTPException) as refused:
+        await routes._interview_enabled(USER_ID)
+    assert refused.value.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arm", [None, _arm("control")])
+async def test_the_flag_off_refuses_someone_who_already_has_an_interview(
+    stored: StoredInterview,
+    voice_calls: VoiceCalls,
+    onboarding_interview_flag: AsyncMock,
+    onboarding_interview_arm: AsyncMock,
+    arm: ExperimentAssignment | None,
+):
+    voice_calls.typed = stored.session
+    voice_calls.latest = "call-a"
+    onboarding_interview_flag.return_value = (False, True)
+    onboarding_interview_arm.return_value = arm
+
+    assert await interview.interview_enabled(USER_ID) is False
+
+
+@pytest.mark.asyncio
+async def test_a_control_arm_is_refused_while_its_interview_cannot_be_read(
+    voice_calls: VoiceCalls,
+    onboarding_interview_arm: AsyncMock,
+    mocker: MockerFixture,
+):
+    onboarding_interview_arm.return_value = _arm("control")
+    mocker.patch.object(
+        interview,
+        "find_onboarding_interview_session",
+        new=AsyncMock(side_effect=PrismaError("connection lost")),
+    )
+
+    assert await interview.interview_enabled(USER_ID) is False
+
+
 @pytest.mark.asyncio
 async def test_a_closed_interview_refuses_the_turn_and_hands_itself_off(
     stored: StoredInterview, allowance: AsyncMock, mocker: MockerFixture
@@ -1670,6 +1843,70 @@ async def test_the_window_leaves_no_corrections(
 
     assert standing.corrections_left == 0
     assert standing.confirmed_profile == CONFIRMED
+
+
+def _rows_seen_by_the_plan(
+    interview_context: AsyncMock, session_id: str
+) -> list[ConfirmedProfile | None]:
+    """The rows kept for *session_id* each time the plan's jobs read the
+    interview."""
+    seen: list[ConfirmedProfile | None] = []
+
+    async def read(*_: object) -> None:
+        standing = await interview.typed_take_standing(USER_ID, session_id)
+        seen.append(standing.confirmed_profile)
+
+    interview_context.side_effect = read
+    return seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("from_a_route", [True, False])
+async def test_the_corrected_plan_reads_the_rows_confirmed_with_the_edits(
+    from_a_route: bool,
+    stored: StoredInterview,
+    dumps: DumpStore,
+    ending: AsyncMock,
+    corrections_store,
+    interview_context: AsyncMock,
+):
+    ending.return_value = InterviewEnding.PROFILE_CARD.value
+    session_id = stored.session.session_id
+    await _close(session_id)
+    seen = _rows_seen_by_the_plan(interview_context, session_id)
+
+    if from_a_route:
+        await _finalize(session_id, corrections=ROUNDS[0], profile=CONFIRMED)
+    else:
+        await interview.finalize_onboarding_interview(
+            USER_ID, session_id, None, corrections=ROUNDS[0], profile=CONFIRMED
+        )
+
+    assert seen == [CONFIRMED]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("from_a_route", [True, False])
+async def test_the_first_plan_reads_the_rows_confirmed_before_the_hand_off(
+    from_a_route: bool,
+    stored: StoredInterview,
+    dumps: DumpStore,
+    ending: AsyncMock,
+    corrections_store,
+    interview_context: AsyncMock,
+):
+    ending.return_value = InterviewEnding.PROFILE_CARD.value
+    session_id = stored.session.session_id
+    seen = _rows_seen_by_the_plan(interview_context, session_id)
+
+    if from_a_route:
+        await _finalize(session_id, corrections=ROUNDS[0], profile=CONFIRMED)
+    else:
+        await interview.finalize_onboarding_interview(
+            USER_ID, session_id, None, corrections=ROUNDS[0], profile=CONFIRMED
+        )
+
+    assert seen == [CONFIRMED]
 
 
 def test_a_confirmed_row_is_cut_to_its_limit_and_unknown_rows_are_dropped() -> None:
@@ -2926,3 +3163,189 @@ async def test_a_page_otto_read_never_reaches_the_take_or_memory(
     written = memory.await_args.args[2]
     assert PAGE_TEXT not in written
     assert written.startswith(SAID)
+
+
+# ---------- the take's row ----------
+
+# Bound before the API tests' fixture replaces it with a fake.
+COUNT_TYPED_TAKE = interview._count_typed_take
+SAID_COUNTS = AnswerCounts(answers=3, words=16, answer_words=[7, 6, 3])
+
+
+async def _takes_written() -> None:
+    """Wait for the take writes the code started in the background."""
+    await asyncio.gather(
+        *(
+            task
+            for task in asyncio.all_tasks()
+            if task.get_name().startswith("interview-take-")
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_opening_the_interview_creates_its_take(
+    opening: dict[str, MagicMock], allowance: AsyncMock, interview_takes
+):
+    session = opening["session"]
+
+    await interview.start_onboarding_interview(USER_ID)
+    await _takes_written()
+
+    interview_takes.open_take.assert_awaited_once_with(
+        USER_ID, session.session_id, mode="typed", started_at=session.started_at
+    )
+
+
+@pytest.mark.asyncio
+async def test_each_dispatched_turn_sets_the_take_s_counts_now_and_once_it_ends(
+    stored: StoredInterview, mocker: MockerFixture, interview_takes
+):
+    mocker.patch.object(interview, "interview_scope_classifier", return_value=None)
+    close = mocker.patch.object(interview, "close_after_turn", new=AsyncMock())
+    session_id = stored.session.session_id
+
+    await interview.record_onboarding_interview_turn_started(
+        USER_ID, session_id, InterviewTurnPlan(reply=2)
+    )
+    await asyncio.gather(
+        *(
+            task
+            for task in asyncio.all_tasks()
+            if task.get_name().startswith(("interview-take-", "interview-settle-"))
+        )
+    )
+
+    close.assert_awaited_once()
+    assert interview_takes.count_typed_take.await_args_list == [
+        mocker.call(USER_ID, session_id),
+        mocker.call(USER_ID, session_id),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_take_s_counts_are_the_person_s_answers_as_they_stand(
+    stored: StoredInterview, interview_takes
+):
+    await COUNT_TYPED_TAKE(USER_ID, stored.session.session_id)
+
+    interview_takes.set_take_counts.assert_awaited_once_with(
+        USER_ID,
+        stored.session.session_id,
+        mode="typed",
+        started_at=stored.session.started_at,
+        counts=SAID_COUNTS,
+    )
+
+
+@pytest.mark.asyncio
+async def test_counts_that_cannot_be_read_are_logged_and_never_raised(
+    mocker: MockerFixture, interview_takes, caplog: pytest.LogCaptureFixture
+):
+    session_id = "0f9d311b-79a4-4c43-9d1e-5f1c2b9e0a77"
+    mocker.patch.object(
+        interview, "get_chat_session", new=AsyncMock(side_effect=ConnectionError())
+    )
+
+    with caplog.at_level(logging.WARNING):
+        await COUNT_TYPED_TAKE(USER_ID, session_id)
+
+    interview_takes.set_take_counts.assert_not_awaited()
+    assert f"take {session_id[:12]}: counts not read: ConnectionError" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason, recorded",
+    [
+        ("confirmed", "otto"),
+        ("cap", "turn_cap"),
+        ("scope", "scope"),
+        ("user", "user_done"),
+    ],
+)
+async def test_closing_records_the_take_s_end_its_counts_and_first_task(
+    stored: StoredInterview,
+    dumps: DumpStore,
+    interview_takes,
+    reason: str,
+    recorded: str,
+):
+    stored.session.metadata.onboarding_interview_first_task = "Answer order emails"
+
+    await interview.close_onboarding_interview(
+        USER_ID,
+        stored.session.session_id,
+        reason=reason,
+        corrections="Not right: a bakery\nAlso: a bakery and cafe",
+    )
+    await _takes_written()
+
+    interview_takes.end_take.assert_awaited_once_with(
+        USER_ID,
+        stored.session.session_id,
+        mode="typed",
+        started_at=stored.session.started_at,
+        ended_at=ANY,
+        end_reason=recorded,
+        # The profile card's corrections are no answers of the interview's.
+        counts=SAID_COUNTS,
+        first_task_agreed=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_close_with_no_first_task_records_none_agreed(
+    stored: StoredInterview, dumps: DumpStore, interview_takes
+):
+    await _close(stored.session.session_id)
+    await _takes_written()
+
+    assert interview_takes.end_take.await_args.kwargs["first_task_agreed"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_typed_interview_a_call_took_ends_superseded(
+    stored: StoredInterview, voice_calls: VoiceCalls, interview_takes
+):
+    voice_calls.took("call-1")
+
+    await interview.close_onboarding_interview(
+        USER_ID, stored.session.session_id, reason="user"
+    )
+    await _takes_written()
+
+    assert interview_takes.end_take.await_args.kwargs["end_reason"] == "superseded"
+
+
+@pytest.mark.asyncio
+async def test_closing_an_interview_already_handed_off_records_nothing_again(
+    stored: StoredInterview, dumps: DumpStore, interview_takes
+):
+    await _close(stored.session.session_id)
+    await _takes_written()
+
+    await _close(stored.session.session_id)
+    await _takes_written()
+
+    interview_takes.end_take.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_take_write_that_fails_never_fails_the_close(
+    stored: StoredInterview, dumps: DumpStore, interview_takes
+):
+    interview_takes.end_take.side_effect = ConnectionError("database is down")
+
+    closure = await _close(stored.session.session_id)
+    await asyncio.gather(
+        *(
+            task
+            for task in asyncio.all_tasks()
+            if task.get_name().startswith("interview-take-")
+        ),
+        return_exceptions=True,
+    )
+
+    assert closure.hand_off.status != BrainDumpStatus.failed
+    assert stored.stages == [INTERVIEW_STAGE_CLOSED, INTERVIEW_STAGE_HANDED_OFF]

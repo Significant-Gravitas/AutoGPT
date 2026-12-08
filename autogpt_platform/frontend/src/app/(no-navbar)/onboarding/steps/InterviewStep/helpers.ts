@@ -147,17 +147,27 @@ export interface Refusal {
   status: number | null;
   retryAfterSeconds: number | null;
   heldBy: HeldBy | null;
+  // The refusal's code, when its detail names one.
+  code: string | null;
 }
 
 export function refusalOf(error: unknown): Refusal {
   if (!(error instanceof ApiError)) {
-    return { status: null, retryAfterSeconds: null, heldBy: null };
+    return { status: null, retryAfterSeconds: null, heldBy: null, code: null };
   }
+  const detail: unknown = error.response?.detail;
   return {
     status: error.status,
     retryAfterSeconds: retryAfterSecondsOf(error),
-    heldBy: error.status === 409 ? heldByOf(error.response?.detail) : null,
+    heldBy: error.status === 409 ? heldByOf(detail) : null,
+    code: codeOf(detail),
   };
+}
+
+function codeOf(detail: unknown) {
+  if (!detail || typeof detail !== "object") return null;
+  const code = (detail as { code?: unknown }).code;
+  return typeof code === "string" ? code : null;
 }
 
 // How long a start sent again for the screen waits after a failure that

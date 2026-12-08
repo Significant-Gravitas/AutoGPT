@@ -538,6 +538,18 @@ function handlers() {
   ];
 }
 
+// The start's refusal once the account's voice budget is spent: no wait.
+const VOICE_BUDGET_SPENT = {
+  detail: {
+    code: "voice_budget_spent",
+    message:
+      "You have used your voice time with Otto. Your progress is saved; you can type instead.",
+    retry_after_seconds: null,
+  },
+};
+const VOICE_TIME_USED =
+  "You've used your voice time with Otto. Typing works right now.";
+
 // The call's start answers this once, ahead of the usual start.
 function refuseCallStartOnce(answer: Answer) {
   server.use(
@@ -909,12 +921,95 @@ describe("onboarding interview by voice: opening", () => {
       .setup()
       .click(await screen.findByRole("button", { name: "Talk to Otto" }));
 
+    const wait = await screen.findByText(
+      "You can call Otto again in 20 minutes. Typing works right now.",
+    );
+    expect(wait.getAttribute("role")).toBe("status");
+    expect(wait.className).toContain("text-foreground-secondary");
+    expect(wait.className).not.toContain("text-error");
+    expect(screen.queryByRole("alert")).toBeNull();
+    const typeInstead = screen.getByRole("button", { name: "Type instead" });
+    expect(typeInstead.className).toContain("bg-action");
+    const call = screen.getByRole("button", { name: "Call in 20 min" });
+    expect((call as HTMLButtonElement).disabled).toBe(true);
+    expect(call.className).not.toContain("bg-action");
+    expect(screen.queryByRole("button", { name: "Talk to Otto" })).toBeNull();
+  });
+
+  it("counts the call button down, and offers the call again once the wait is over", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    refuseCallStartOnce({
+      status: 429,
+      body: { detail: { message: "Calls used.", retry_after_seconds: 400 } },
+    });
+    render(<OnboardingPage />);
+    await talkToOtto();
     expect(
-      await screen.findByText(
-        "You've made a few calls already. You can call again in 20 minutes, or type instead.",
+      await screen.findByRole("button", { name: "Call in 7 min" }),
+    ).toBeDefined();
+
+    await passTime(120_000);
+    expect(
+      await screen.findByRole("button", { name: "Call in 5 min" }),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "You can call Otto again in 5 minutes. Typing works right now.",
       ),
     ).toBeDefined();
-    expect(screen.getByRole("button", { name: "Type instead" })).toBeDefined();
+
+    await passTime(281_000);
+    const talk = await screen.findByRole("button", { name: "Talk to Otto" });
+    expect((talk as HTMLButtonElement).disabled).toBe(false);
+    expect(talk.className).toContain("bg-action");
+    expect(screen.queryByText(/Typing works right now/)).toBeNull();
+  });
+
+  it("says the voice time is used, leads with typing, and offers no call or countdown once the account's voice budget is spent", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    refuseCallStartOnce({ status: 429, body: VOICE_BUDGET_SPENT });
+
+    render(<OnboardingPage />);
+    await talkToOtto();
+
+    const spent = await screen.findByText(VOICE_TIME_USED);
+    expect(spent.getAttribute("role")).toBe("status");
+    expect(spent.className).toContain("text-foreground-secondary");
+    expect(spent.className).not.toContain("text-error");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Type instead" }).className,
+    ).toContain("bg-action");
+    expect(screen.queryByRole("button", { name: "Talk to Otto" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Call in/ })).toBeNull();
+    expect(screen.queryByText(/You can call Otto again/)).toBeNull();
+    expect(screen.queryByText(/Talk it through with Otto/)).toBeNull();
+
+    // No wait runs out: it stays that way.
+    await passTime(2 * 3600 * 1000);
+    expect(screen.getByText(VOICE_TIME_USED)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Talk to Otto" })).toBeNull();
+    expect(mints).toBe(1);
+  });
+
+  it("leads with typing but keeps the call open when the wait is not said", async () => {
+    refuseCallStartOnce({
+      status: 429,
+      body: { detail: { message: "Calls used." } },
+    });
+    render(<OnboardingPage />);
+    await talkToOtto();
+
+    expect(
+      await screen.findByText(
+        "You can call Otto again a little later. Typing works right now.",
+      ),
+    ).toBeDefined();
+    const talk = screen.getByRole("button", { name: "Talk to Otto" });
+    expect((talk as HTMLButtonElement).disabled).toBe(false);
+    expect(
+      screen.getByRole("button", { name: "Type instead" }).className,
+    ).toContain("bg-action");
   });
 
   it("offers Rejoin and End that call when a call of the person's is live", async () => {
@@ -1023,7 +1118,7 @@ describe("onboarding interview by voice: opening", () => {
 
     render(<OnboardingPage />);
     await talkToOtto();
-    await screen.findByText(/You've made a few calls already/);
+    await screen.findByText(/Typing works right now/);
 
     // The context the click made, beside the aura's own.
     expect(fakes.contexts()[0].close).toHaveBeenCalled();
@@ -1150,7 +1245,7 @@ describe("onboarding interview by voice: opening", () => {
 });
 
 describe("onboarding interview by voice: the call", () => {
-  it("starts the clock and the turns when the call goes live", async () => {
+  it("starts the clock, and shows no count of turns, when the call goes live", async () => {
     render(<OnboardingPage />);
     const socket = await callOtto();
     expect(socket.url).toBe(RELAY_URL);
@@ -1159,7 +1254,7 @@ describe("onboarding interview by voice: the call", () => {
     ready(socket);
 
     expect(await screen.findByText("5:00 left")).toBeDefined();
-    expect(screen.getByText("16 turns left")).toBeDefined();
+    expect(screen.queryByText(/turns? left/)).toBeNull();
     // How long each step of the start took, from the microphone on, and
     // what the browser applied to the microphone.
     expect(tracked("interview_started")).toEqual([
@@ -1186,7 +1281,6 @@ describe("onboarding interview by voice: the call", () => {
     expect(line.getAttribute("role")).toBe("status");
     expect(tracked("voice_interview_echo")).toEqual([{ by: "probe" }]);
     act(() => socket.relay({ type: "turn_complete", turn: 0, turns_left: 15 }));
-    expect(await screen.findByText("15 turns left")).toBeDefined();
     expect(screen.getByText(HEARS_HIMSELF)).toBeDefined();
 
     endCall(socket, "finished");
@@ -1385,7 +1479,8 @@ describe("onboarding interview by voice: the call", () => {
 
     expect(await screen.findByText(GREETING)).toBeDefined();
     expect(ends).toEqual([CALL_ID]);
-    expect(tracked("interview_started")).toEqual([]);
+    // Only the typed interview that opened started.
+    expect(tracked("interview_started")).toEqual([{ mode: "text" }]);
     expect(tracked("interview_ended")).toEqual([]);
   });
 
@@ -1409,7 +1504,8 @@ describe("onboarding interview by voice: the call", () => {
     expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
     expect(socket.messages()).toEqual([{ type: "start", token: TOKEN }]);
     expect(fakes.joinedRooms()).toEqual([]);
-    expect(tracked("interview_started")).toEqual([]);
+    // Only the typed interview that opened started.
+    expect(tracked("interview_started")).toEqual([{ mode: "text" }]);
     expect(tracked("voice_interview_mic_denied")).toEqual([{}]);
   });
 
@@ -1520,13 +1616,14 @@ describe("onboarding interview by voice: the call", () => {
     expect(screen.getByText("I run a bakery.")).toBeDefined();
   });
 
-  it("counts down Otto's turns as they complete", async () => {
+  it("shows no count of Otto's turns as they complete, only the time left", async () => {
     render(<OnboardingPage />);
     const socket = await liveCall();
 
     act(() => socket.relay({ type: "turn_complete", turn: 0, turns_left: 15 }));
 
-    expect(await screen.findByText("15 turns left")).toBeDefined();
+    expect(screen.queryByText(/turns? left/)).toBeNull();
+    expect(screen.getByText(/^\d+:\d\d left$/)).toBeDefined();
   });
 
   it("re-attaches a dropped call with its ticket, showing Reconnecting then Reconnected", async () => {
@@ -1583,7 +1680,7 @@ describe("onboarding interview by voice: the call", () => {
     act(() => socket.relay({ type: "resumed", gap_s: 4.1 }));
 
     expect(await screen.findByText("Reconnected")).toBeDefined();
-    expect(screen.getByText("12 turns left")).toBeDefined();
+    expect(screen.getByText(/^\d+:\d\d left$/)).toBeDefined();
     expect(mints).toBe(0);
   });
 
@@ -1877,7 +1974,7 @@ describe("onboarding interview by voice: the call", () => {
     });
 
     expect(await screen.findByText("Still here.")).toBeDefined();
-    expect(screen.getByText("16 turns left")).toBeDefined();
+    expect(screen.getByText(/^\d+:\d\d left$/)).toBeDefined();
     expect(screen.getByText("You're on the call with Otto")).toBeDefined();
   });
 });
@@ -2030,6 +2127,61 @@ describe("onboarding interview by voice: how a call ends", () => {
     await relaySocketAfter(socket);
     expect(mints).toBe(2);
     expect(finishes).toEqual([]);
+  });
+
+  it("after a call that ended, Call again with the voice budget spent keeps the ending, says so and offers no call", async () => {
+    callStates[CALL_ID] = [callRecord({ end_reason: "user_hangup" })];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+    endCall(socket, "user_hangup");
+    refuseCallStartOnce({ status: 429, body: VOICE_BUDGET_SPENT });
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Call again" }));
+
+    const spent = await screen.findByText(VOICE_TIME_USED);
+    expect(spent.getAttribute("role")).toBe("status");
+    expect(screen.getByText("What you said so far is saved.")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Meet your team" }),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Type instead" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Call again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Talk to Otto" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(mints).toBe(2);
+    expect(tracked("voice_interview_start_failed")).toEqual([
+      { stage: "server", why: "spent" },
+    ]);
+
+    // Meet your team still finishes the call's words.
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Meet your team" }));
+    await expectPlanStep();
+    expect(finishes).toEqual([CALL_ID]);
+  });
+
+  it("after a call that ended, Call again refused for any other reason shows the choice as before", async () => {
+    callStates[CALL_ID] = [callRecord({ end_reason: "user_hangup" })];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+    endCall(socket, "user_hangup");
+    refuseCallStartOnce({ status: 503, body: { detail: "Unavailable" } });
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Call again" }));
+
+    expect(
+      await screen.findByText(
+        "Otto can't take calls right now. You can type instead, or try again in a moment.",
+      ),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Talk to Otto" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Meet your team" })).toBeNull();
+    expect(screen.queryByText(VOICE_TIME_USED)).toBeNull();
   });
 
   it.each([
@@ -2780,6 +2932,11 @@ describe("onboarding interview by voice: one interview, typed or spoken", () => 
       await screen.findByRole("button", { name: "Type instead" }),
     );
     await user.click(await screen.findByRole("button", { name: "I'm done" }));
+    await user.click(
+      await screen.findByRole("button", {
+        name: /^(That's me|Meet your team)$/,
+      }),
+    );
 
     expect(
       await screen.findByText("That's everything Otto needed."),
@@ -2806,6 +2963,11 @@ describe("onboarding interview by voice: one interview, typed or spoken", () => 
       await screen.findByRole("button", { name: "Type instead" }),
     );
     await user.click(await screen.findByRole("button", { name: "I'm done" }));
+    await user.click(
+      await screen.findByRole("button", {
+        name: /^(That's me|Meet your team)$/,
+      }),
+    );
 
     expect(
       await screen.findByText(
@@ -3260,6 +3422,57 @@ describe("onboarding interview by voice: the call's room", () => {
     await screen.findByRole("button", { name: "Meet your team" });
   });
 
+  it("lets Otto's goodbye play out when he ends the call himself", async () => {
+    callStates[CALL_ID] = [callRecord({ interview: "taken" })];
+    render(<OnboardingPage />);
+    const { socket, room } = await liveRoomCall();
+    let otto: FakeRemoteTrack | undefined;
+    act(() => {
+      otto = room.ottoJoins();
+    });
+    const player = otto!.attachedTo[0] as HTMLAudioElement;
+
+    endCall(socket, "finished");
+
+    expect(player.muted).toBe(false);
+    expect(room.isLeft).toBe(false);
+  });
+
+  it("stops Otto's voice the moment the person presses Hang up", async () => {
+    render(<OnboardingPage />);
+    const { room } = await liveRoomCall();
+    let otto: FakeRemoteTrack | undefined;
+    act(() => {
+      otto = room.ottoJoins();
+    });
+    const player = otto!.attachedTo[0] as HTMLAudioElement;
+    expect(player.muted).toBe(false);
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Hang up" }));
+
+    expect(player.muted).toBe(true);
+  });
+
+  it("stops Otto's voice the moment the person chooses Type instead mid-call", async () => {
+    render(<OnboardingPage />);
+    const { room } = await liveRoomCall();
+    let otto: FakeRemoteTrack | undefined;
+    act(() => {
+      otto = room.ottoJoins();
+    });
+    const player = otto!.attachedTo[0] as HTMLAudioElement;
+    expect(player.srcObject).not.toBeNull();
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Type instead" }));
+
+    expect(player.srcObject).toBeNull();
+    expect(room.isLeft).toBe(true);
+  });
+
   it("leaves the room once its wait for Otto's last words runs out", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     callStates[CALL_ID] = [callRecord({ interview: "taken" })];
@@ -3621,13 +3834,14 @@ describe("onboarding interview by voice: the ending screens", () => {
 
     await expectPlanStep();
     expect(JSON.parse(finishBodies[0])).toEqual({
+      confirmed: true,
       corrections:
         "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me",
       profile: expect.objectContaining({ team: "just me" }),
     });
   });
 
-  it("keeps a live-closed card editable while its plan builds, and leads on at once when nothing changed", async () => {
+  it("keeps a live-closed card editable while its plan builds, and leads on at once when nothing changed, saying only that the profile was confirmed", async () => {
     callStates[CALL_ID] = [
       callRecord({
         ending: "02-profile-card",
@@ -3650,8 +3864,10 @@ describe("onboarding interview by voice: the ending screens", () => {
     await userEvent.setup().click(confirm);
 
     await expectPlanStep();
-    // Handed off as it closed: nothing more to send.
-    expect(finishes).toEqual([]);
+    // Handed off as it closed: it leads on at once, telling the server
+    // only that the profile was confirmed.
+    await waitFor(() => expect(finishes).toEqual([CALL_ID]));
+    expect(finishBodies).toEqual(['{"confirmed":true}']);
   });
 
   it("sends a live-closed card's edits as a correction, keeping the card up while the build is not ready", async () => {
@@ -3697,9 +3913,9 @@ describe("onboarding interview by voice: the ending screens", () => {
       "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me";
     const profile = expect.objectContaining({ team: "just me" });
     expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
-      { corrections, profile },
-      { corrections, profile },
-      { corrections, profile },
+      { corrections, profile, confirmed: true },
+      { corrections, profile, confirmed: true },
+      { corrections, profile, confirmed: true },
     ]);
   });
 
@@ -3817,6 +4033,7 @@ describe("onboarding interview by voice: the ending screens", () => {
 
     await expectPlanStep();
     expect(JSON.parse(finishBodies[0])).toEqual({
+      confirmed: true,
       corrections:
         "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me",
       profile: expect.objectContaining({ team: "just me" }),
@@ -3845,7 +4062,7 @@ describe("onboarding interview by voice: the ending screens", () => {
     await user.click(screen.getByRole("button", { name: "That's me" }));
 
     await expectPlanStep();
-    expect(finishBodies).toEqual([""]);
+    expect(finishBodies).toEqual(['{"confirmed":true}']);
   });
 
   it.each([
@@ -3930,7 +4147,9 @@ describe("onboarding interview by voice: starting over", () => {
 
     const ways = await openStartOver();
 
-    expect(ways.textContent).toContain("This replaces what you told Otto.");
+    expect(ways.textContent).toContain(
+      "Your plan is rebuilt from the new conversation.",
+    );
     expect(screen.getByRole("button", { name: "Call again" })).toBeDefined();
     expect(screen.getByRole("button", { name: "Type instead" })).toBeDefined();
     expect(tracked("ending_action")).toEqual([
@@ -4117,7 +4336,7 @@ describe("onboarding interview by voice: starting over", () => {
       .click(screen.getByRole("button", { name: "Call again" }));
 
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "You've made a few calls already. You can call again in 20 minutes, or type instead.",
+      "You can call Otto again in 20 minutes. Typing works right now.",
     );
     expect(
       screen.getByRole("button", { name: "Meet your team" }),
@@ -4222,7 +4441,7 @@ describe("onboarding interview by voice: starting over", () => {
       .click(screen.getByRole("button", { name: "Call again" }));
 
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "You've made a few calls already. You can call again in 20 minutes, or type instead.",
+      "You can call Otto again in 20 minutes. Typing works right now.",
     );
     expect(
       screen.getByRole("button", { name: "Meet your team" }),
@@ -4394,6 +4613,7 @@ describe("onboarding interview by voice: the call's progress", () => {
       await expectPlanStep();
       expect(finishes).toEqual([CALL_ID]);
       expect(JSON.parse(finishBodies[0])).toEqual({
+        confirmed: true,
         corrections:
           "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me",
         profile: expect.objectContaining({ team: "just me" }),
@@ -4446,6 +4666,46 @@ describe("onboarding interview by voice: the call's progress", () => {
 
       await expectPlanStep();
       expect(finishes).toEqual([CALL_ID]);
+    });
+
+    it("lets Is this you? grow past the window with That's me held at its bottom, and Start over under the transcript", async () => {
+      callStates[CALL_ID] = [confirmableCall()];
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+      act(() => socket.relay({ type: "agent_text", text: "Hi, I'm Otto." }));
+
+      endCall(socket, "finished");
+
+      const title = await inProfile((panel) =>
+        within(panel).getByText("Is this you?"),
+      );
+      expect(title.className).toContain("text-body");
+      expect(title.className).not.toContain("text-caption");
+      const rows = screen.getByTestId("profile-panel-rows");
+      expect(rows.className).not.toContain("overflow-y-auto");
+      const panel = screen.getByTestId("call-side-panel");
+      expect(panel.className).not.toContain("overflow-y-auto");
+      expect(panel.className).not.toContain("max-h-full");
+      const footer = within(profile()).getByTestId("profile-card-footer");
+      expect(footer.className).toContain("sticky");
+      expect(footer.className).toContain("bottom-0");
+      expect(
+        within(footer).getByRole("button", { name: "That's me" }),
+      ).toBeDefined();
+      const captions = screen.getByRole("log", { name: "Call captions" });
+      const startOver = screen.getByRole("button", { name: "Start over" });
+      expect(precedes(captions, startOver)).toBe(true);
+      expect(precedes(screen.getByText(/^That's everything/), startOver)).toBe(
+        true,
+      );
+    });
+
+    it("keeps What Otto has heard so far a step smaller than Is this you?", async () => {
+      render(<OnboardingPage />);
+      await liveCall();
+
+      const title = within(profile()).getByText("What Otto has heard so far");
+      expect(title.className).toContain("text-caption");
     });
 
     it("shows no panel on the ending of a call that heard nothing", async () => {
@@ -4507,14 +4767,98 @@ describe("onboarding interview by voice: the call's progress", () => {
       expect(
         await inProfile((panel) => within(panel).getByText("Is this you?")),
       ).toBeDefined();
-      // The card: only the rows heard, each to put right.
+      // The card: all five rows, each to put right or add to.
+      expect(within(profile()).getAllByRole("term")).toHaveLength(5);
+      expect(within(profile()).getByText("Not yet")).toBeDefined();
       expect(
-        within(profile()).queryByRole("button", { name: "Add your customers" }),
-      ).toBeNull();
+        within(profile()).getByRole("button", { name: "Add your customers" }),
+      ).toBeDefined();
+      // That's me is held at the bottom of the window as the card runs on.
+      const footer = within(profile()).getByTestId("profile-card-footer");
+      expect(footer.className).toContain("sticky");
+      expect(
+        within(footer).getByRole("button", { name: "That's me" }),
+      ).toBeDefined();
+      expect(within(profile()).getByText("Is this you?").className).toContain(
+        "text-body",
+      );
       expect(screen.getAllByRole("button", { name: "That's me" })).toHaveLength(
         1,
       );
       expect(meter()).toBeNull();
+    });
+
+    it("sends a row added on the card as an addition, with the rows", async () => {
+      callStates[CALL_ID] = [confirmableCall()];
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+      const user = userEvent.setup();
+
+      endCall(socket, "finished");
+      await user.click(
+        await inProfile((panel) =>
+          within(panel).getByRole("button", { name: "Add your customers" }),
+        ),
+      );
+      await user.type(
+        screen.getByRole("textbox", { name: "Your customers" }),
+        "local homeowners{Enter}",
+      );
+      await user.click(screen.getByRole("button", { name: "That's me" }));
+
+      await expectPlanStep();
+      expect(finishes).toEqual([CALL_ID]);
+      expect(JSON.parse(finishBodies[0])).toEqual({
+        confirmed: true,
+        corrections: "Also: Your customers: local homeowners",
+        profile: {
+          work: "Fernbrook Gardens, owner",
+          customers: "local homeowners",
+          team: "a crew of six",
+          time: "quotes",
+          tools: "QuickBooks",
+        },
+      });
+    });
+  });
+
+  describe("editing a row on the phone's card", () => {
+    beforeEach(() => setScreenWidth(PHONE_WIDTH));
+
+    it("saves with Save under the field and marks the row Updated until it is confirmed", async () => {
+      callStates[CALL_ID] = [confirmableCall()];
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+      const user = userEvent.setup();
+      endCall(socket, "finished");
+
+      await user.click(
+        await inProfile((panel) =>
+          within(panel).getByRole("button", { name: "Edit your tools" }),
+        ),
+      );
+      const tools = screen.getByRole("textbox", { name: "Your tools" });
+      expect(tools.className).toContain("text-body-lg");
+      expect(screen.queryByText(/Enter to keep/)).toBeNull();
+      await user.type(tools, ", Square");
+      await user.click(screen.getByRole("button", { name: "Save" }));
+
+      expect(within(profile()).getByText("QuickBooks, Square")).toBeDefined();
+      expect(within(profile()).getByText("Updated")).toBeDefined();
+
+      await user.click(
+        within(profile()).getByRole("button", {
+          name: "Edit who you work with",
+        }),
+      );
+      await user.type(
+        screen.getByRole("textbox", { name: "Who you work with" }),
+        "!",
+      );
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+      expect(within(profile()).getAllByText("Updated")).toHaveLength(1);
+      expect(within(profile()).getByText("a crew of six")).toBeDefined();
     });
   });
 
@@ -4599,12 +4943,418 @@ describe("onboarding interview by voice: the call's progress", () => {
 
       expect(within(profile()).getByText("Is this you?")).toBeDefined();
       expect(
-        within(profile()).queryByRole("button", { name: "Add your customers" }),
-      ).toBeNull();
+        within(profile()).getByRole("button", { name: "Add your customers" }),
+      ).toBeDefined();
       expect(
         screen.getAllByRole("region", { name: "Your profile" }),
       ).toHaveLength(1);
     });
+  });
+});
+
+describe("onboarding interview by voice: the microphone check after a call that heard nothing", () => {
+  const UNHEARD_KEY = "autogpt:onboarding-voice-unheard";
+  const SAY_HI = "Say hi so we know we can hear you.";
+  const COULDNT_HEAR = "We couldn't hear you";
+  const MIC_HELP =
+    "Check that your microphone isn't muted and that your browser is using the right one. Then try again, or type instead.";
+  const INVITATION = /Talk it through with Otto/;
+
+  function unheardHeading() {
+    return screen.findByRole("heading", { name: COULDNT_HEAR });
+  }
+
+  // A call that ends with nothing heard from the person.
+  async function callHeardNothing() {
+    callStates[CALL_ID] = [
+      callRecord({
+        status: "failed",
+        end_reason: "user_hangup",
+        hand_off: {
+          status: "failed",
+          input_mode: "typed",
+          error_code: "no_usable_speech",
+        },
+      }),
+    ];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+    endCall(socket, "user_hangup");
+    await screen.findByText(DIDNT_HEAR_YOU);
+    return socket;
+  }
+
+  // The microphone the page asked for *nth* (from 0).
+  async function microphone(nth: number) {
+    const stream = (await fakes.getUserMedia.mock.results[nth]
+      ?.value) as MediaStream;
+    return stream.getTracks()[0] as unknown as { stop: () => void };
+  }
+
+  async function clickButton(name: string) {
+    await userEvent.setup().click(screen.getByRole("button", { name }));
+  }
+
+  it("remembers in the browser that the last call heard nothing", async () => {
+    await callHeardNothing();
+
+    expect(localStorage.getItem(UNHEARD_KEY)).toBe(USER_ID);
+  });
+
+  it("checks the microphone instead of calling again, then calls on its own once the person is heard", async () => {
+    const first = await callHeardNothing();
+
+    await clickButton("Call again");
+
+    expect(await screen.findByText(SAY_HI)).toBeDefined();
+    expect(
+      screen.getByRole("meter", { name: "Microphone level" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Call again" })).toBeNull();
+    expect(mints).toBe(1);
+    expect(fakes.getUserMedia).toHaveBeenCalledTimes(2);
+    // The check's click began the audio the call will play through.
+    const checkContext = fakes.contexts().at(-1)!;
+
+    fakes.personSpeaks();
+
+    const socket = await relaySocketAfter(first);
+    act(() => socket.accept());
+    expect(mints).toBe(2);
+    // The call takes the check's microphone, and the audio its click began.
+    expect(fakes.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(checkContext.close).not.toHaveBeenCalled();
+    expect((await microphone(1)).stop).not.toHaveBeenCalled();
+    expect(screen.queryByText(SAY_HI)).toBeNull();
+  });
+
+  it("makes no request and starts no call while it listens", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await callHeardNothing();
+    await clickButton("Call again");
+    await screen.findByText(SAY_HI);
+    const before = requests.length;
+
+    await passTime(5_000);
+
+    expect(requests.slice(before)).toEqual([]);
+    expect(mints).toBe(1);
+    expect(fakes.sockets).toHaveLength(1);
+  });
+
+  it("says it still can't hear the person after 10 seconds, lets the microphone go, and tries again as often as asked", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await callHeardNothing();
+    await clickButton("Call again");
+    await screen.findByText(SAY_HI);
+
+    await passTime(10_000);
+
+    const heading = await unheardHeading();
+    const status = heading.closest('[role="status"]') as HTMLElement;
+    expect(within(status).getByText(MIC_HELP)).toBeDefined();
+    expect(screen.queryByText("We still can't hear you.")).toBeNull();
+    expect((await microphone(1)).stop).toHaveBeenCalled();
+    expect(fakes.contexts().at(-1)!.close).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Type instead" })).toBeDefined();
+
+    for (const attempt of [2, 3]) {
+      await clickButton("Try again");
+      expect(await screen.findByText(SAY_HI)).toBeDefined();
+      expect(fakes.getUserMedia).toHaveBeenCalledTimes(attempt + 1);
+      await passTime(10_000);
+      expect(await unheardHeading()).toBeDefined();
+    }
+
+    await clickButton("Try again");
+    await screen.findByText(SAY_HI);
+    fakes.personSpeaks();
+
+    await waitFor(() => expect(mints).toBe(2));
+  });
+
+  it("does not take a single click for the person", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await callHeardNothing();
+    await clickButton("Call again");
+    await screen.findByText(SAY_HI);
+
+    fakes.personSpeaks(0.9);
+    await passTime(50);
+    fakes.personFallsSilent();
+    await passTime(1_000);
+
+    expect(screen.getByText(SAY_HI)).toBeDefined();
+    expect(mints).toBe(1);
+  });
+
+  it("opens the typed interview on Type instead, with no microphone left open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await callHeardNothing();
+    await clickButton("Call again");
+    await screen.findByText(SAY_HI);
+    await passTime(10_000);
+    await unheardHeading();
+
+    await clickButton("Type instead");
+
+    expect(
+      await screen.findByRole("region", { name: "Interview with Otto" }),
+    ).toBeDefined();
+    expect((await microphone(1)).stop).toHaveBeenCalled();
+    expect(fakes.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(mints).toBe(1);
+  });
+
+  it("lets the microphone go and shows the ending again on Cancel", async () => {
+    await callHeardNothing();
+    await clickButton("Call again");
+    await screen.findByText(SAY_HI);
+    await waitFor(() => expect(fakes.getUserMedia).toHaveBeenCalledTimes(2));
+
+    await clickButton("Cancel");
+
+    expect(screen.getByRole("button", { name: "Call again" })).toBeDefined();
+    expect(screen.queryByText(SAY_HI)).toBeNull();
+    expect((await microphone(1)).stop).toHaveBeenCalled();
+  });
+
+  it("leaves the check, starting no call, when the browser refuses the microphone", async () => {
+    await callHeardNothing();
+    fakes.refuseMicrophone("NotAllowedError");
+
+    await clickButton("Call again");
+
+    await waitFor(() => expect(screen.queryByText(SAY_HI)).toBeNull());
+    expect(tracked("voice_interview_mic_denied")).toHaveLength(1);
+    expect(mints).toBe(1);
+    expect(fakes.contexts().at(-1)!.close).toHaveBeenCalled();
+  });
+
+  it("lets the microphone go when the step goes mid-check", async () => {
+    await callHeardNothing();
+    await clickButton("Call again");
+    await screen.findByText(SAY_HI);
+    await waitFor(() => expect(fakes.getUserMedia).toHaveBeenCalledTimes(2));
+
+    cleanup();
+
+    expect((await microphone(1)).stop).toHaveBeenCalled();
+  });
+
+  it("checks the microphone before Talk to Otto after a reload, and forgets once a call hears the person", async () => {
+    localStorage.setItem(UNHEARD_KEY, USER_ID);
+    render(<OnboardingPage />);
+
+    await talkToOtto();
+
+    expect(await screen.findByText(SAY_HI)).toBeDefined();
+    expect(mints).toBe(0);
+    fakes.personSpeaks();
+    const socket = await relaySocketAfter();
+    act(() => socket.accept());
+    ready(socket);
+    await screen.findByText("You're on the call with Otto");
+    expect(localStorage.getItem(UNHEARD_KEY)).toBe(USER_ID);
+
+    act(() => socket.relay({ type: "user_text", text: "Hello?" }));
+
+    expect(localStorage.getItem(UNHEARD_KEY)).toBeNull();
+  });
+
+  it("drops the choice's invitation while the check shows on the choice, and brings it back on Cancel", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    localStorage.setItem(UNHEARD_KEY, USER_ID);
+    render(<OnboardingPage />);
+    await screen.findByRole("button", { name: "Talk to Otto" });
+    expect(screen.getByText(INVITATION)).toBeDefined();
+
+    await talkToOtto();
+
+    expect(await screen.findByText(SAY_HI)).toBeDefined();
+    expect(screen.queryByText(INVITATION)).toBeNull();
+
+    await passTime(10_000);
+
+    expect(await unheardHeading()).toBeDefined();
+    expect(screen.getByText(MIC_HELP)).toBeDefined();
+    expect(screen.queryByText(INVITATION)).toBeNull();
+
+    await clickButton("Try again");
+    await screen.findByText(SAY_HI);
+    await clickButton("Cancel");
+
+    expect(
+      await screen.findByRole("button", { name: "Talk to Otto" }),
+    ).toBeDefined();
+    expect(screen.getByText(INVITATION)).toBeDefined();
+  });
+
+  it("drops the ending's message while the check shows on the ending, and brings it back on Cancel", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await callHeardNothing();
+
+    await clickButton("Call again");
+
+    expect(await screen.findByText(SAY_HI)).toBeDefined();
+    expect(screen.queryByText(DIDNT_HEAR_YOU)).toBeNull();
+
+    await passTime(10_000);
+
+    expect(await unheardHeading()).toBeDefined();
+    expect(screen.getByText(MIC_HELP)).toBeDefined();
+    expect(screen.queryByText(DIDNT_HEAR_YOU)).toBeNull();
+
+    await clickButton("Try again");
+    await screen.findByText(SAY_HI);
+    await clickButton("Cancel");
+
+    expect(await screen.findByText(DIDNT_HEAR_YOU)).toBeDefined();
+    expect(screen.getByRole("button", { name: "Call again" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Type instead" })).toBeDefined();
+  });
+
+  it("calls at once from Talk to Otto when the browser's storage is unavailable", async () => {
+    localStorage.setItem(UNHEARD_KEY, USER_ID);
+    const getItem = window.localStorage.getItem.bind(window.localStorage);
+    const read = vi
+      .spyOn(window.localStorage, "getItem")
+      .mockImplementation((key: string) => {
+        if (key === UNHEARD_KEY) throw new Error("Storage is off");
+        return getItem(key);
+      });
+    try {
+      render(<OnboardingPage />);
+
+      await talkToOtto();
+      await relaySocketAfter();
+
+      expect(screen.queryByText(SAY_HI)).toBeNull();
+      expect(mints).toBe(1);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("starts a first call without any check", async () => {
+    render(<OnboardingPage />);
+
+    await talkToOtto();
+    await relaySocketAfter();
+
+    expect(screen.queryByText(SAY_HI)).toBeNull();
+    expect(mints).toBe(1);
+  });
+
+  it("calls again at once after any other ending", async () => {
+    callStates[CALL_ID] = [callRecord({ end_reason: "client_gone" })];
+    render(<OnboardingPage />);
+    const first = await liveCall();
+    endCall(first, "client_gone");
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Call again" }));
+    await relaySocketAfter(first);
+
+    expect(screen.queryByText(SAY_HI)).toBeNull();
+    expect(mints).toBe(2);
+  });
+});
+
+describe("onboarding interview by voice: the call fits the window", () => {
+  // The step's column, which the page's padding and the window size.
+  function stepColumn() {
+    return screen.getByText("Tell Otto about your work").parentElement!
+      .parentElement!;
+  }
+
+  function captions() {
+    return screen.getByRole("log", { name: "Call captions" });
+  }
+
+  function controls() {
+    return screen.getByTestId("call-controls");
+  }
+
+  async function longCall() {
+    const socket = await liveCall();
+    for (let turn = 0; turn < 30; turn += 1) {
+      act(() => {
+        socket.relay({ type: "agent_text", text: `Question ${turn}?` });
+        socket.relay({ type: "turn_complete", turn, turns_left: 15 });
+        socket.relay({ type: "user_text", text: `Answer ${turn}.` });
+        socket.relay({ type: "turn_complete", turn, turns_left: 15 });
+      });
+    }
+    await screen.findByText("Answer 29.");
+    return socket;
+  }
+
+  it.each([
+    ["on a phone", PHONE_WIDTH],
+    ["on a wide screen", DESKTOP_WIDTH],
+  ])(
+    "keeps Hang up and Type instead below captions that scroll in the height left, %s",
+    async (_screen, width) => {
+      setScreenWidth(width);
+      render(<OnboardingPage />);
+      await longCall();
+
+      expect(stepColumn().className).toContain("h-[calc(100svh-6rem)]");
+      expect(captions().className).toContain("overflow-y-auto");
+      expect(captions().className).toContain("min-h-0");
+      expect(captions().className).not.toContain("max-h-64");
+      const hangUp = within(controls()).getByRole("button", {
+        name: "Hang up",
+      });
+      expect(
+        within(controls()).getByRole("button", { name: "Type instead" }),
+      ).toBeDefined();
+      expect(precedes(captions(), hangUp)).toBe(true);
+      expect(controls().className).toContain("shrink-0");
+    },
+  );
+
+  it("gives a phone's call the height by hiding the step's heading, kept for screen readers", async () => {
+    setScreenWidth(PHONE_WIDTH);
+    render(<OnboardingPage />);
+    const heading = await screen.findByText("Tell Otto about your work");
+    expect(heading.parentElement!.className).not.toContain("sr-only");
+
+    await liveCall();
+
+    expect(heading.parentElement!.className).toContain("max-lg:sr-only");
+  });
+
+  it("puts the meter just above the call's buttons on a phone", async () => {
+    setScreenWidth(PHONE_WIDTH);
+    render(<OnboardingPage />);
+    await longCall();
+
+    const meter = within(controls()).getByRole("group", {
+      name: /topics covered$/,
+    });
+    expect(
+      precedes(
+        meter,
+        within(controls()).getByRole("button", { name: "Hang up" }),
+      ),
+    ).toBe(true);
+  });
+
+  it("lets the page take its natural height again once the call ends", async () => {
+    callStates[CALL_ID] = [callRecord({ status: "transcribing" })];
+    setScreenWidth(PHONE_WIDTH);
+    render(<OnboardingPage />);
+    const socket = await longCall();
+
+    endCall(socket, "user_hangup");
+
+    await screen.findByText(FINISHING_LINE);
+    expect(stepColumn().className).not.toContain("h-[calc(100svh-6rem)]");
+    expect(captions().className).toContain("max-h-64");
+    expect(screen.queryByRole("button", { name: "Hang up" })).toBeNull();
   });
 });
 
@@ -4657,7 +5407,7 @@ describe("onboarding interview by voice: back to a profile already confirmed", (
     ).toBeDefined();
   });
 
-  it("leads on from That's me with no finish when nothing changed", async () => {
+  it("leads on from That's me at once when nothing changed, saying only that the profile was confirmed", async () => {
     setScreenWidth(DESKTOP_WIDTH);
     returnsConfirmed(2);
     render(<OnboardingPage />);
@@ -4667,7 +5417,8 @@ describe("onboarding interview by voice: back to a profile already confirmed", (
       .click(await screen.findByRole("button", { name: "That's me" }));
 
     await expectPlanStep();
-    expect(finishes).toEqual([]);
+    await waitFor(() => expect(finishes).toEqual([CALL_ID]));
+    expect(finishBodies).toEqual(['{"confirmed":true}']);
   });
 
   it("shows the confirmed rows on the card on a phone, and sends a further edit from what Otto heard", async () => {
@@ -4687,6 +5438,7 @@ describe("onboarding interview by voice: back to a profile already confirmed", (
     await expectPlanStep();
     expect(finishes).toEqual([CALL_ID]);
     expect(JSON.parse(finishBodies[0])).toEqual({
+      confirmed: true,
       corrections:
         "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me\nNot right: Your tools: QuickBooks\nAlso: Your tools: QuickBooks, Square",
       profile: { ...CONFIRMED, tools: "QuickBooks, Square" },
@@ -4742,4 +5494,954 @@ describe("onboarding interview by voice: back to a profile already confirmed", (
       expect(screen.queryByRole("button", { name: "That's me" })).toBeNull();
     },
   );
+});
+
+describe("onboarding interview by voice: showing the person is heard", () => {
+  const ON_CALL = "You're on the call with Otto";
+
+  function listening() {
+    return screen.queryByTestId("call-listening");
+  }
+
+  // A fresh call gone live, past Otto's first turn: he spoke, then fell
+  // quiet past the pause he takes between phrases.
+  async function pastOttosFirstTurn() {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<OnboardingPage />);
+    const { socket, room } = await liveRoomCall();
+    act(() => {
+      room.ottoJoins();
+      fakes.ottoSounds();
+    });
+    await passTime(100);
+    act(() => fakes.ottoFallsSilent());
+    await passTime(600);
+    return { socket, room };
+  }
+
+  it("shows Listening once the person has spoken for about 200 ms after Otto's first turn", async () => {
+    await pastOttosFirstTurn();
+    expect(listening()).toBeNull();
+
+    fakes.personSpeaks();
+    await passTime(250);
+
+    const line = listening();
+    expect(line?.textContent).toBe("Listening…");
+    expect(line?.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("does not show Listening for a single knock", async () => {
+    await pastOttosFirstTurn();
+
+    fakes.personSpeaks(0.9);
+    await passTime(50);
+    fakes.personFallsSilent();
+    await passTime(500);
+
+    expect(listening()).toBeNull();
+  });
+
+  it("goes back to the usual line about a second after the person goes quiet", async () => {
+    await pastOttosFirstTurn();
+    fakes.personSpeaks();
+    await passTime(250);
+    expect(listening()).not.toBeNull();
+
+    fakes.personFallsSilent();
+    await passTime(700);
+    expect(listening()).not.toBeNull();
+    await passTime(400);
+
+    expect(listening()).toBeNull();
+    expect(screen.getByTestId("call-status").className).not.toContain(
+      "opacity-0",
+    );
+  });
+
+  it("never shows Listening while Otto's voice carries sound, nor in the 500 ms after", async () => {
+    await pastOttosFirstTurn();
+    fakes.personSpeaks();
+    await passTime(250);
+    expect(listening()).not.toBeNull();
+
+    act(() => fakes.ottoSounds());
+    await passTime(100);
+    expect(listening()).toBeNull();
+    await passTime(1_000);
+    expect(listening()).toBeNull();
+
+    act(() => fakes.ottoFallsSilent());
+    await passTime(450);
+    expect(listening()).toBeNull();
+    await passTime(400);
+
+    expect(listening()).not.toBeNull();
+  });
+
+  it("never shows Listening before Otto is first heard on a fresh call", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<OnboardingPage />);
+    const { room } = await liveRoomCall();
+    act(() => {
+      room.ottoJoins();
+    });
+
+    fakes.personSpeaks();
+    await passTime(2_000);
+
+    expect(listening()).toBeNull();
+    expect(screen.getByText(ON_CALL)).toBeDefined();
+  });
+
+  it("shows Listening at once on a call rejoined after a drop, before Otto speaks again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    keepTicket();
+    latestCall = liveRoomRecord();
+    callStates[CALL_ID] = [latestCall];
+    render(<OnboardingPage />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Rejoin" }));
+    const socket = await relaySocketAfter();
+    act(() => socket.accept());
+    act(() => socket.relay({ type: "resumed", gap_s: 4.1 }));
+    expect(await screen.findByText("Reconnected")).toBeDefined();
+
+    fakes.personSpeaks();
+    await passTime(250);
+
+    expect(listening()).not.toBeNull();
+  });
+
+  it("clears Listening the moment the person presses Hang up", async () => {
+    await pastOttosFirstTurn();
+    fakes.personSpeaks();
+    await passTime(250);
+    expect(listening()).not.toBeNull();
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Hang up" }));
+
+    expect(listening()).toBeNull();
+    expect(screen.getByText("Hanging up…")).toBeDefined();
+    await passTime(500);
+    expect(listening()).toBeNull();
+  });
+
+  it("keeps the status screen readers hear unchanged as Listening comes and goes", async () => {
+    await pastOttosFirstTurn();
+    const status = screen.getByText(ON_CALL);
+    expect(status.getAttribute("role")).toBe("status");
+    const changes: MutationRecord[] = [];
+    const observer = new MutationObserver((records) =>
+      changes.push(...records),
+    );
+    observer.observe(status, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+
+    fakes.personSpeaks();
+    await passTime(250);
+    const line = listening();
+    expect(line).not.toBeNull();
+    // Listening is drawn over the status, in the same cell, so the line
+    // keeps its height; it is hidden from screen readers and sits outside
+    // the status region.
+    expect(line?.getAttribute("aria-hidden")).toBe("true");
+    expect(line?.closest("[role=status]")).toBeNull();
+    const shown = screen.getByTestId("call-status");
+    expect(shown.contains(status)).toBe(true);
+    expect(line?.parentElement).toBe(shown.parentElement);
+    expect(shown.className).toContain("opacity-0");
+    expect(shown.className).toContain("col-start-1 row-start-1");
+    expect(line?.className).toContain("col-start-1 row-start-1");
+    fakes.personFallsSilent();
+    await passTime(1_200);
+    expect(listening()).toBeNull();
+    observer.disconnect();
+
+    expect(changes).toEqual([]);
+    expect(screen.getByText(ON_CALL)).toBe(status);
+    expect(screen.getByTestId("call-status").className).not.toContain(
+      "opacity-0",
+    );
+    expect(
+      screen
+        .getAllByRole("status")
+        .some((region) => region.textContent?.includes("Listening")),
+    ).toBe(false);
+  });
+});
+
+describe("onboarding interview by voice: Back from the typed interview", () => {
+  const TYPING_KEY = `autogpt:onboarding-interview-typing:${USER_ID}`;
+  const TYPED_ANSWER = "I run a bakery with five staff.";
+
+  async function clickButton(name: string) {
+    await userEvent.setup().click(await screen.findByRole("button", { name }));
+  }
+
+  async function typeInsteadFromChoice() {
+    render(<OnboardingPage />);
+    await clickButton("Type instead");
+    await screen.findByText(GREETING);
+  }
+
+  function expectTheChoice() {
+    return waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Talk to Otto" }),
+      ).toBeDefined();
+      expect(
+        screen.getByRole("button", { name: "Type instead" }),
+      ).toBeDefined();
+    });
+  }
+
+  function expectStillOnTheInterview() {
+    const state = useOnboardingWizardStore.getState();
+    expect(state.currentStep).toBe(state.steps.interview);
+    expect(screen.queryByTestId("step-role")).toBeNull();
+  }
+
+  function expectRoleStep() {
+    return waitFor(() => expect(screen.getByTestId("step-role")).toBeDefined());
+  }
+
+  it("shows the choice again, staying on the interview step", async () => {
+    await typeInsteadFromChoice();
+
+    await clickButton("Back");
+
+    await expectTheChoice();
+    expect(screen.queryByText(GREETING)).toBeNull();
+    expectStillOnTheInterview();
+  });
+
+  it("goes to the previous step from the choice itself", async () => {
+    render(<OnboardingPage />);
+    await screen.findByRole("button", { name: "Talk to Otto" });
+
+    await clickButton("Back");
+
+    await expectRoleStep();
+  });
+
+  it("goes to the previous step on a second Back, from the choice it showed", async () => {
+    await typeInsteadFromChoice();
+    await clickButton("Back");
+    await expectTheChoice();
+
+    await clickButton("Back");
+
+    await expectRoleStep();
+  });
+
+  it("opens the same interview, with its messages, on Type instead again", async () => {
+    typedMessages = [KICKOFF_ROW, GREETING_ROW, TYPED_ANSWER_ROW];
+    await typeInsteadFromChoice();
+    expect(screen.getByText(TYPED_ANSWER)).toBeDefined();
+    await clickButton("Back");
+    await expectTheChoice();
+
+    await clickButton("Type instead");
+
+    expect(await screen.findByText(TYPED_ANSWER)).toBeDefined();
+    expect(screen.getByText(GREETING)).toBeDefined();
+    expect(mints).toBe(0);
+  });
+
+  it("clears a start failure, and opens the interview on Type instead again", async () => {
+    refuseTypedStartOnce({ status: 500, body: { detail: "boom" } });
+    render(<OnboardingPage />);
+    await clickButton("Type instead");
+    await screen.findByRole("button", { name: "Try again" });
+
+    await clickButton("Back");
+    await expectTheChoice();
+    await clickButton("Type instead");
+
+    expect(await screen.findByText(GREETING)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("forgets the choice to type, so a reload opens the choice", async () => {
+    await typeInsteadFromChoice();
+    expect(sessionStorage.getItem(TYPING_KEY)).toBe("1");
+
+    await clickButton("Back");
+    await expectTheChoice();
+
+    expect(sessionStorage.getItem(TYPING_KEY)).toBeNull();
+    cleanup();
+    useOnboardingWizardStore.getState().reset();
+    resetCopilotChatRegistry();
+    useCopilotStreamStore.getState().resetAll();
+    render(<OnboardingPage />);
+
+    await expectTheChoice();
+    expect(screen.queryByText(GREETING)).toBeNull();
+  });
+
+  it("goes to the previous step while the voice flag is off", async () => {
+    flags = { [FrontendFlag.ONBOARDING_INTERVIEW]: true };
+    render(<OnboardingPage />);
+    await screen.findByText(GREETING);
+
+    await clickButton("Back");
+
+    await expectRoleStep();
+    expect(useOnboardingWizardStore.getState().stepBack).toBeNull();
+  });
+
+  it("goes to the previous step when the browser has denied the microphone", async () => {
+    fakes.denyMicrophonePermission();
+    render(<OnboardingPage />);
+    await screen.findByText(GREETING);
+
+    await clickButton("Back");
+
+    await expectRoleStep();
+  });
+
+  it("goes to the previous step when the microphone was refused on the call", async () => {
+    fakes.refuseMicrophone("NotAllowedError");
+    render(<OnboardingPage />);
+    await clickButton("Talk to Otto");
+    await screen.findByText(GREETING);
+
+    await clickButton("Back");
+
+    await expectRoleStep();
+  });
+
+  it("goes to the previous step when the server cannot offer a call", async () => {
+    server.use(
+      http.get("/api/proxy/api/onboarding/brain-dump/interview", () =>
+        HttpResponse.json({ ...NO_INTERVIEW, voice_available: false }),
+      ),
+    );
+    render(<OnboardingPage />);
+    await screen.findByText(GREETING);
+
+    await clickButton("Back");
+
+    await expectRoleStep();
+  });
+
+  it("goes to the previous step once the typed interview is over", async () => {
+    server.use(
+      http.get("/api/proxy/api/onboarding/brain-dump/interview", () =>
+        HttpResponse.json({
+          ...NO_INTERVIEW,
+          session_id: SESSION_ID,
+          stage: "handed_off",
+          is_over: true,
+        }),
+      ),
+      getStartOnboardingInterviewMockHandler200(() => ({
+        session_id: SESSION_ID,
+        turn_id: null,
+        stage: "handed_off",
+      })),
+    );
+    typedMessages = [KICKOFF_ROW, GREETING_ROW, TYPED_ANSWER_ROW];
+    render(<OnboardingPage />);
+    await screen.findByText(TYPED_ANSWER);
+
+    await clickButton("Back");
+
+    await expectRoleStep();
+  });
+});
+
+describe("onboarding interview by voice: what the step reports", () => {
+  const UNHEARD_KEY = "autogpt:onboarding-voice-unheard";
+  const SAY_HI = "Say hi so we know we can hear you.";
+
+  async function clickButton(name: string) {
+    await userEvent.setup().click(await screen.findByRole("button", { name }));
+  }
+
+  // The call's ending after a hang-up that kept the person's words.
+  async function hungUpCall() {
+    callStates[CALL_ID] = [callRecord({ end_reason: "user_hangup" })];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+    endCall(socket, "user_hangup");
+    await screen.findByRole("button", { name: "Call again" });
+    return socket;
+  }
+
+  // A call that ends with nothing heard from the person.
+  async function callHeardNothing() {
+    callStates[CALL_ID] = [
+      callRecord({
+        status: "failed",
+        end_reason: "user_hangup",
+        hand_off: {
+          status: "failed",
+          input_mode: "typed",
+          error_code: "no_usable_speech",
+        },
+      }),
+    ];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+    endCall(socket, "user_hangup");
+    await screen.findByText(DIDNT_HEAR_YOU);
+    return socket;
+  }
+
+  describe("how the person chose to do it", () => {
+    it("reports Talk to Otto on the choice as voice, at the press", async () => {
+      fakes.refuseMicrophone("NotAllowedError");
+      render(<OnboardingPage />);
+
+      await clickButton("Talk to Otto");
+      await screen.findByText(GREETING);
+
+      expect(tracked("interview_mode_chosen")).toEqual([{ mode: "voice" }]);
+    });
+
+    it("reports Talk to Otto before the microphone check it opens", async () => {
+      localStorage.setItem(UNHEARD_KEY, USER_ID);
+      render(<OnboardingPage />);
+
+      await clickButton("Talk to Otto");
+
+      expect(await screen.findByText(SAY_HI)).toBeDefined();
+      expect(tracked("interview_mode_chosen")).toEqual([{ mode: "voice" }]);
+      expect(mints).toBe(0);
+    });
+
+    it("reports Type instead on the choice as text", async () => {
+      render(<OnboardingPage />);
+
+      await clickButton("Type instead");
+      await screen.findByText(GREETING);
+
+      expect(tracked("interview_mode_chosen")).toEqual([{ mode: "text" }]);
+    });
+
+    it("reports Type instead on the microphone check as text", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      await callHeardNothing();
+      await clickButton("Call again");
+      await screen.findByText(SAY_HI);
+      await passTime(10_000);
+      await screen.findByRole("heading", { name: "We couldn't hear you" });
+
+      await clickButton("Type instead");
+      await screen.findByRole("region", { name: "Interview with Otto" });
+
+      // The first call's Talk to Otto, then the check's Type instead.
+      expect(tracked("interview_mode_chosen")).toEqual([
+        { mode: "voice" },
+        { mode: "text" },
+      ]);
+    });
+
+    it("reports nothing when typing opens because the browser denied the microphone", async () => {
+      fakes.denyMicrophonePermission();
+      render(<OnboardingPage />);
+
+      await screen.findByText(GREETING);
+
+      expect(tracked("interview_mode_chosen")).toEqual([]);
+    });
+
+    it("reports nothing when typing opens because the server cannot offer a call", async () => {
+      server.use(
+        http.get("/api/proxy/api/onboarding/brain-dump/interview", () =>
+          HttpResponse.json({ ...NO_INTERVIEW, voice_available: false }),
+        ),
+      );
+      render(<OnboardingPage />);
+
+      await screen.findByText(GREETING);
+
+      expect(tracked("interview_mode_chosen")).toEqual([]);
+    });
+
+    it("reports nothing when typing opens from a choice remembered in the tab", async () => {
+      sessionStorage.setItem(
+        `autogpt:onboarding-interview-typing:${USER_ID}`,
+        "1",
+      );
+      render(<OnboardingPage />);
+
+      await screen.findByText(GREETING);
+
+      expect(tracked("interview_mode_chosen")).toEqual([]);
+    });
+
+    it("reports nothing more for Type instead on a call's ending", async () => {
+      await hungUpCall();
+      vi.mocked(capturePostHogEvent).mockClear();
+
+      await clickButton("Type instead");
+      await screen.findByRole("region", { name: "Interview with Otto" });
+
+      expect(tracked("interview_mode_chosen")).toEqual([]);
+    });
+  });
+
+  describe("the microphone check", () => {
+    it("reports the person was heard", async () => {
+      await callHeardNothing();
+      await clickButton("Call again");
+      await screen.findByText(SAY_HI);
+
+      fakes.personSpeaks();
+
+      await waitFor(() => expect(mints).toBe(2));
+      expect(tracked("voice_interview_mic_check")).toEqual([
+        { outcome: "heard" },
+      ]);
+    });
+
+    it("reports nothing was heard in the check's window", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      await callHeardNothing();
+      await clickButton("Call again");
+      await screen.findByText(SAY_HI);
+
+      await passTime(10_000);
+      await screen.findByRole("heading", { name: "We couldn't hear you" });
+      // Leaving a check that already ended says nothing more.
+      await clickButton("Type instead");
+      await screen.findByRole("region", { name: "Interview with Otto" });
+
+      expect(tracked("voice_interview_mic_check")).toEqual([
+        { outcome: "unheard" },
+      ]);
+    });
+
+    it("reports a check left on Cancel", async () => {
+      await callHeardNothing();
+      await clickButton("Call again");
+      await screen.findByText(SAY_HI);
+      await waitFor(() => expect(fakes.getUserMedia).toHaveBeenCalledTimes(2));
+
+      await clickButton("Cancel");
+
+      expect(tracked("voice_interview_mic_check")).toEqual([
+        { outcome: "cancelled" },
+      ]);
+    });
+
+    it("reports a check the browser refused the microphone for", async () => {
+      await callHeardNothing();
+      fakes.refuseMicrophone("NotFoundError");
+
+      await clickButton("Call again");
+
+      await waitFor(() =>
+        expect(tracked("voice_interview_mic_check")).toEqual([
+          { outcome: "refused" },
+        ]),
+      );
+      expect(tracked("voice_interview_mic_failed")).toEqual([
+        { error_name: "NotFoundError" },
+      ]);
+    });
+  });
+
+  describe("a microphone that did not open", () => {
+    it("reports a denial by its name, beside the denial", async () => {
+      fakes.refuseMicrophone("NotAllowedError");
+      render(<OnboardingPage />);
+
+      await clickButton("Talk to Otto");
+      await screen.findByText(GREETING);
+
+      expect(tracked("voice_interview_mic_failed")).toEqual([
+        { error_name: "NotAllowedError" },
+      ]);
+      expect(tracked("voice_interview_mic_denied")).toEqual([{}]);
+    });
+
+    it("reports a microphone in use elsewhere, which is no denial", async () => {
+      fakes.refuseMicrophone("NotReadableError");
+      render(<OnboardingPage />);
+
+      await clickButton("Talk to Otto");
+      await screen.findByText(GREETING);
+
+      expect(tracked("voice_interview_mic_failed")).toEqual([
+        { error_name: "NotReadableError" },
+      ]);
+      expect(tracked("voice_interview_mic_denied")).toEqual([]);
+    });
+  });
+
+  describe("a call the server refuses to start", () => {
+    it.each([
+      [
+        "a limit",
+        {
+          status: 429,
+          body: { detail: { message: "Used.", retry_after_seconds: 60 } },
+        },
+        "busy",
+      ],
+      ["a spent budget", { status: 429, body: VOICE_BUDGET_SPENT }, "spent"],
+      ["unavailable", { status: 503, body: { detail: "Down" } }, "unavailable"],
+      ["any other refusal", { status: 500, body: { detail: "Err" } }, "failed"],
+    ])("reports %s by its kind", async (_name, answer: Answer, why: string) => {
+      refuseCallStartOnce(answer);
+      render(<OnboardingPage />);
+
+      await clickButton("Talk to Otto");
+
+      await waitFor(() =>
+        expect(tracked("voice_interview_start_failed")).toEqual([
+          { stage: "server", why },
+        ]),
+      );
+    });
+
+    it("reports voice off for the person as the server's refusal", async () => {
+      refuseCallStartOnce({
+        status: 404,
+        body: { detail: "Feature not available" },
+      });
+      render(<OnboardingPage />);
+
+      await clickButton("Talk to Otto");
+      await screen.findByText(GREETING);
+
+      expect(tracked("voice_interview_start_failed")).toEqual([
+        { stage: "server", why: "off" },
+      ]);
+    });
+
+    it("reports nothing for a start refused because a call holds the interview", async () => {
+      refuseCallStartOnce({
+        status: 409,
+        body: { detail: { code: "call_in_progress", call_id: OTHER_CALL_ID } },
+      });
+      render(<OnboardingPage />);
+
+      await clickButton("Talk to Otto");
+      await screen.findByRole("button", { name: "End that call" });
+
+      expect(tracked("voice_interview_start_failed")).toEqual([]);
+    });
+  });
+
+  describe("a call's socket that closes before the call goes live", () => {
+    it("reports the close code once the relay refuses the start outright", async () => {
+      render(<OnboardingPage />);
+
+      await refusedStart(1008, { error: "token_invalid" });
+      await screen.findByText(
+        "We couldn't start the call. Try again, or type instead.",
+      );
+
+      expect(tracked("voice_interview_start_failed")).toEqual([
+        { stage: "socket", why: "1008" },
+      ]);
+    });
+
+    it("reports once, after the retries the relay asks for", async () => {
+      render(<OnboardingPage />);
+      let socket = await refusedStart(1013);
+      for (let retry = 0; retry < 3; retry += 1) {
+        expect(tracked("voice_interview_start_failed")).toEqual([]);
+        socket = await relaySocketAfter(socket);
+        act(() => socket.accept());
+        act(() => socket.drop(1013));
+      }
+
+      await screen.findByText(/Otto can't take calls right now/);
+      expect(tracked("voice_interview_start_failed")).toEqual([
+        { stage: "socket", why: "1013" },
+      ]);
+    });
+
+    it("says closed for a close that names no code", async () => {
+      render(<OnboardingPage />);
+
+      await refusedStart(0);
+      await screen.findByText(
+        "We couldn't start the call. Try again, or type instead.",
+      );
+
+      expect(tracked("voice_interview_start_failed")).toEqual([
+        { stage: "socket", why: "closed" },
+      ]);
+    });
+  });
+
+  it("reports a call's finish that gave up", async () => {
+    callStates[CALL_ID] = [
+      callRecord({
+        status: "failed",
+        hand_off: {
+          status: "failed",
+          input_mode: "typed",
+          error_code: "quality_check_unavailable",
+        },
+      }),
+    ];
+    server.use(
+      http.post(`${VOICE}/:callId/finish`, () =>
+        HttpResponse.json({ detail: "Internal error" }, { status: 500 }),
+      ),
+    );
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+    endCall(socket, "finished");
+
+    await clickButton("Try again");
+    await screen.findByText("That didn't go through. Try again.");
+
+    expect(tracked("interview_finish_failed")).toEqual([
+      { mode: "voice", kind: "failed" },
+    ]);
+  });
+
+  describe("Skip", () => {
+    it("reports a skip from the choice, before anything was said", async () => {
+      render(<OnboardingPage />);
+      await screen.findByRole("button", { name: "Talk to Otto" });
+
+      await clickButton("Skip for now");
+      await expectPlanStep();
+
+      expect(tracked("interview_skipped")).toEqual([
+        { mode: "voice", from: "choice", answered: false },
+      ]);
+    });
+
+    it("reports a skip from a call's ending beside its ending action", async () => {
+      callStates[CALL_ID] = [
+        callRecord({
+          status: "failed",
+          hand_off: {
+            status: "failed",
+            input_mode: "typed",
+            error_code: "insufficient_content",
+          },
+        }),
+      ];
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+      endCall(socket, "finished");
+
+      await clickButton("Continue without it");
+      await expectPlanStep();
+
+      expect(tracked("interview_skipped")).toEqual([
+        { mode: "voice", from: "ending", answered: true },
+      ]);
+      expect(tracked("ending_action")).toEqual([
+        { mode: "voice", ending: "insufficient", action: "skip" },
+      ]);
+    });
+
+    it("says the person answered once a call heard them", async () => {
+      callStates[CALL_ID] = [
+        callRecord({
+          status: "failed",
+          end_reason: "user_hangup",
+          hand_off: {
+            status: "failed",
+            input_mode: "typed",
+            error_code: "some_new_failure",
+          },
+        }),
+      ];
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+      act(() => socket.relay({ type: "user_text", text: "I run a shop." }));
+      endCall(socket, "user_hangup");
+      await screen.findByText(SAVE_FAILED);
+
+      await clickButton("Skip for now");
+      await expectPlanStep();
+
+      expect(tracked("interview_skipped")).toEqual([
+        { mode: "voice", from: "ending", answered: true },
+      ]);
+    });
+  });
+});
+
+describe("onboarding interview by voice: a silent call after one that left a take", () => {
+  const UNHEARD_KEY = "autogpt:onboarding-voice-unheard";
+  const SAY_HI = "Say hi so we know we can hear you.";
+
+  async function clickButton(name: string) {
+    await userEvent.setup().click(await screen.findByRole("button", { name }));
+  }
+
+  // The call's ending after a hang-up that kept the person's words.
+  async function hungUpCall() {
+    callStates[CALL_ID] = [callRecord({ end_reason: "user_hangup" })];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+    endCall(socket, "user_hangup");
+    await screen.findByRole("button", { name: "Call again" });
+  }
+  it("checks the microphone before the next call, whichever ending shows", async () => {
+    await hungUpCall();
+    const first = fakes.socket()!;
+    mintAnswer = { ...STARTED, call_id: OTHER_CALL_ID };
+    callStates[OTHER_CALL_ID] = [
+      callRecord({
+        call_id: OTHER_CALL_ID,
+        status: "failed",
+        end_reason: "user_hangup",
+        hand_off: {
+          status: "failed",
+          input_mode: "typed",
+          error_code: "no_usable_speech",
+        },
+      }),
+    ];
+    latestCall = callRecord({ end_reason: "user_hangup" });
+    await clickButton("Call again");
+    const second = await relaySocketAfter(first);
+    act(() => second.accept());
+    ready(second);
+    await screen.findByText("You're on the call with Otto");
+    endCall(second, "user_hangup");
+    await screen.findByText(
+      "We didn't hear you on that call. What you said before is still saved.",
+    );
+    expect(localStorage.getItem(UNHEARD_KEY)).toBe(USER_ID);
+
+    await clickButton("Call again");
+
+    expect(await screen.findByText(SAY_HI)).toBeDefined();
+    expect(mints).toBe(2);
+    // The saved words' line stays: it is what Meet your team rests on.
+    expect(
+      screen.getByText(
+        "We didn't hear you on that call. What you said before is still saved.",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Meet your team" }),
+    ).toBeDefined();
+  });
+});
+
+describe("onboarding interview by voice: a spent voice budget from an ending's Call again", () => {
+  async function clickButton(name: string) {
+    await userEvent.setup().click(await screen.findByRole("button", { name }));
+  }
+
+  // The call's ending after a hang-up that kept the person's words.
+  async function hungUpCall() {
+    callStates[CALL_ID] = [callRecord({ end_reason: "user_hangup" })];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+    endCall(socket, "user_hangup");
+    await screen.findByRole("button", { name: "Call again" });
+  }
+
+  // The typed interview, over, with a call offered from its ending.
+  function typedInterviewOver() {
+    server.use(
+      http.get("/api/proxy/api/onboarding/brain-dump/interview", () =>
+        HttpResponse.json({
+          ...NO_INTERVIEW,
+          session_id: SESSION_ID,
+          stage: "handed_off",
+          is_over: true,
+        }),
+      ),
+      getStartOnboardingInterviewMockHandler200(() => ({
+        session_id: SESSION_ID,
+        turn_id: null,
+        stage: "handed_off",
+      })),
+    );
+    typedMessages = [KICKOFF_ROW, GREETING_ROW, TYPED_ANSWER_ROW];
+  }
+
+  async function openStartOver() {
+    await clickButton("Start over");
+    return screen.getByRole("group", { name: "Start over" });
+  }
+  it("keeps the typed ending, says so, and offers no call from then on", async () => {
+    typedInterviewOver();
+    refuseCallStartOnce({ status: 429, body: VOICE_BUDGET_SPENT });
+    render(<OnboardingPage />);
+    await screen.findByRole("button", { name: "Meet your team" });
+    await openStartOver();
+
+    await clickButton("Call again");
+
+    const spent = await screen.findByText(VOICE_TIME_USED);
+    expect(spent.getAttribute("role")).toBe("status");
+    expect(
+      screen.getByRole("button", { name: "Meet your team" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+    const ways = await openStartOver();
+    expect(within(ways).queryByRole("button", { name: "Call again" })).toBe(
+      null,
+    );
+    expect(
+      within(ways).getByRole("button", { name: "Type instead" }),
+    ).toBeDefined();
+    expect(mints).toBe(1);
+  });
+
+  it("keeps a call's ending and its Start over without Call again after a spent start-over", async () => {
+    await hungUpCall();
+    const first = fakes.socket()!;
+    callStates[CALL_ID] = [callRecord()];
+    mintAnswer = { ...STARTED, call_id: OTHER_CALL_ID };
+    callStates[OTHER_CALL_ID] = [callRecord({ call_id: OTHER_CALL_ID })];
+    await clickButton("Call again");
+    const second = await relaySocketAfter(first);
+    act(() => second.accept());
+    ready(second);
+    await screen.findByText("You're on the call with Otto");
+    endCall(second, "finished");
+    await screen.findByRole("button", { name: "Start over" });
+    refuseCallStartOnce({ status: 429, body: VOICE_BUDGET_SPENT });
+
+    await openStartOver();
+    await clickButton("Call again");
+
+    expect(await screen.findByText(VOICE_TIME_USED)).toBeDefined();
+    const ways = await openStartOver();
+    expect(within(ways).queryByRole("button", { name: "Call again" })).toBe(
+      null,
+    );
+    expect(screen.queryByRole("button", { name: "Talk to Otto" })).toBeNull();
+    expect(mints).toBe(3);
+  });
+});
+
+describe("onboarding interview by voice: a call's start that says voice is off", () => {
+  it("goes to the previous step on Back from the typing it opens", async () => {
+    refuseCallStartOnce({
+      status: 404,
+      body: { detail: "Feature not available" },
+    });
+    render(<OnboardingPage />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Talk to Otto" }));
+    await screen.findByText(GREETING);
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Back" }));
+
+    await waitFor(() => expect(screen.getByTestId("step-role")).toBeDefined());
+    expect(mints).toBe(1);
+  });
 });
