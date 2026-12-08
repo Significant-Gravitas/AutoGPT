@@ -113,14 +113,14 @@ class InboxDiscoveryResult(BaseModel):
         seen: set[str] = set()
         out: list[str] = []
         for tool in self.detected_tools:
+            if len(out) >= limit:
+                break
             if _CONFIDENCE_RANK[tool.confidence] < threshold:
                 continue
             if tool.display_name in seen:
                 continue
             seen.add(tool.display_name)
             out.append(tool.display_name)
-            if len(out) >= limit:
-                break
         return out
 
     def merge(self, other: "InboxDiscoveryResult") -> "InboxDiscoveryResult":

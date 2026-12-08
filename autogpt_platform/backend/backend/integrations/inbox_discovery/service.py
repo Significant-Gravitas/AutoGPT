@@ -505,12 +505,12 @@ async def get_detected_tool_display_names(
     seen: set[str] = set()
     out: list[str] = []
     for tool in tools:
+        if len(out) >= limit:
+            break
         if tool.display_name in seen:
             continue
         seen.add(tool.display_name)
         out.append(tool.display_name)
-        if len(out) >= limit:
-            break
     return out
 
 
