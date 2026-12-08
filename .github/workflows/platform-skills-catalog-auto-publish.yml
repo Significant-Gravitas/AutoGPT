@@ -38,9 +38,12 @@ jobs:
         run: |
           DEPLOYS=false
           if [[ "$EVENT" == push ]]; then
-            # The first 300 files, as the deploy's path filter reads them.
+            # The comparison lists at most 300 files. A push that reaches the
+            # limit may change code the list leaves out, so it counts as one
+            # that deploys.
             FILES=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename')
-            if grep '^autogpt_platform/' <<< "$FILES" | grep -qv '^autogpt_platform/catalog/'; then
+            if (( $(grep -c . <<< "$FILES" || true) >= 300 )) ||
+              grep '^autogpt_platform/' <<< "$FILES" | grep -qv '^autogpt_platform/catalog/'; then
               DEPLOYS=true
             fi
           fi
@@ -58,10 +61,11 @@ jobs:
     steps:
       # The production deploy that dispatched a rollout last: a platform
       # release, or a deploy run by hand from master or dev. Of the ten such
-      # runs updated last, across every page of runs, the one whose trigger job
-      # finished last decides, across attempts, so an older deploy run again to
-      # roll back counts from when it ran again. Its commit must be on master
-      # or dev.
+      # runs started last, across every page of runs, the one whose trigger
+      # job finished last decides, across attempts. A re-run starts a run
+      # again and other updates don't, so an older deploy run again to roll
+      # back counts from when it ran again. Its commit must be on master or
+      # dev.
       - name: Find the last production deploy
         id: deploy
         env:
@@ -73,7 +77,7 @@ jobs:
             --jq '.workflow_runs[]
               | select((.event == "release" and ((.head_branch // "") | startswith("autogpt-platform-")))
                   or (.event == "workflow_dispatch" and (.head_branch == "master" or .head_branch == "dev")))
-              | [.updated_at, .id, .head_sha] | @tsv')
+              | [(.run_started_at // .created_at), .id, .head_sha] | @tsv')
           LATEST=""
           while IFS=$'\t' read -r _ RUN HEAD; do
             [[ -n "$RUN" ]] || continue

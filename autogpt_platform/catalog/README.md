@@ -97,7 +97,8 @@ publishes the catalog at the commit it deploys.
 A new expert-file field that production's code doesn't know yet fails
 production's checks and changes nothing there until the release that brings the
 code. Older code ignores new fields in `catalog.yml` and skill frontmatter and
-publishes the rest, so land the code for any new field first.
+publishes the rest, so release the code for any new field before the catalog
+uses it: production gets catalog changes on merge, but code only at a release.
 
 - New or changed packages become immutable, content-addressed marketplace
   versions. An unchanged package is a no-op.
