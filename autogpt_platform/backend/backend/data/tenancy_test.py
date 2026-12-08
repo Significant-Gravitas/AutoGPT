@@ -443,6 +443,33 @@ async def test_nested_persistent_lease_classes_make_progress_without_deadlock(mo
 
 
 @pytest.mark.asyncio
+async def test_a_refused_resource_lease_holds_nothing(mocker):
+    """When the barrier refuses access, no lease is granted: its body is
+    closed, no holder is left and the slot is free again."""
+    exited = False
+
+    @asynccontextmanager
+    async def refused(*_args, **_kwargs):
+        nonlocal exited
+        try:
+            yield False
+        finally:
+            exited = True
+
+    mocker.patch.object(tenancy, "live_resource_access_barrier", refused)
+
+    lease_id = await tenancy.acquire_live_resource_lease(
+        "user-1", "org-1", None, "execute"
+    )
+
+    assert lease_id is None
+    assert exited is True
+    assert not tenancy._live_resource_leases
+    assert not tenancy._live_transaction_lease_holders
+    assert tenancy._get_live_transaction_lease_slots("resource")._value == 3
+
+
+@pytest.mark.asyncio
 async def test_personal_resource_lease_bypasses_persistent_transaction_pool(mocker):
     @asynccontextmanager
     async def barrier(*_args, **kwargs):
