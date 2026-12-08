@@ -301,7 +301,11 @@ def _track_discovery(
     *,
     trigger: str,
 ) -> None:
-    """Emit strictly PII-free aggregate metrics to PostHog."""
+    """Send PostHog the scan's counts only.
+
+    Which tools a mailbox shows is data read from Gmail or Outlook, so no
+    tool name leaves for a third party; only how many were found.
+    """
     if len(result.scanned_providers) >= 2:
         mail_provider = "both"
     elif result.scanned_providers:
@@ -309,21 +313,17 @@ def _track_discovery(
     else:
         return
 
-    supported_slugs = sorted({t.slug for t in result.detected_tools})
-    native_providers = sorted(set(result.native_provider_ids()))
-    unsupported_slugs = sorted({u.slug for u in result.unsupported_tools})
-
     product_analytics.track(
         user_id,
         PostHogEvent.INBOX_TOOLS_DISCOVERED,
         {
             "mail_provider": mail_provider,
             "trigger": trigger,
-            "detected_supported_tools": supported_slugs,
-            "detected_supported_count": len(supported_slugs),
-            "detected_native_providers": native_providers,
-            "detected_unsupported_tools": unsupported_slugs,
-            "detected_unsupported_count": len(unsupported_slugs),
+            "detected_supported_count": len({t.slug for t in result.detected_tools}),
+            "detected_native_count": len(set(result.native_provider_ids())),
+            "detected_unsupported_count": len(
+                {u.slug for u in result.unsupported_tools}
+            ),
             "queries_run": result.stats.queries_run,
             "messages_inspected": result.stats.messages_inspected,
             "duration_ms": result.stats.duration_ms,

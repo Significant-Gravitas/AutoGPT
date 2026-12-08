@@ -161,17 +161,24 @@ async def test_discover_merges_google_then_microsoft_and_tracks_pii_free_posthog
         native = await service.get_detected_native_tools("user-1", redis=redis)
         assert {t.native_provider for t in native} == {"github", "slack"}
 
-        # PostHog emitted strictly PII-free properties.
+        # PostHog gets counts only: no tool name, address or subject.
         assert mock_track.call_count == 2
         event_user, event_name, props = mock_track.call_args_list[-1].args
         assert event_user == "user-1"
         assert event_name == PostHogEvent.INBOX_TOOLS_DISCOVERED
         assert props["mail_provider"] == "both"
-        assert props["detected_supported_tools"] == ["github", "slack"]
-        assert props["detected_unsupported_tools"] == ["vercel"]
+        assert props["detected_supported_count"] == 2
+        assert props["detected_native_count"] == 2
+        assert props["detected_unsupported_count"] == 1
         serialized_props = str(props)
-        assert "nick@agpt.co" not in serialized_props
-        assert "Pull request #16759" not in serialized_props
+        for read_from_the_mailbox in (
+            "github",
+            "slack",
+            "vercel",
+            "nick@agpt.co",
+            "Pull request #16759",
+        ):
+            assert read_from_the_mailbox not in serialized_props
 
 
 @pytest.mark.asyncio

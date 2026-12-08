@@ -58,7 +58,6 @@ export function useDetectedTools() {
     setDismissedSlugs((current) => [...current, slug]);
     capturePostHogEvent(ConnectToolsEvent.DETECTED_TOOL_DISMISSED, {
       surface: "interview_panel",
-      tool_slug: slug,
       mail_provider: mailProvider,
       remaining_count: remainingCount,
     });

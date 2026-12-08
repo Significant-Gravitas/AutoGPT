@@ -79,7 +79,6 @@ describe("SidePanel — pre-paywall detected tools", () => {
     expect(screen.getByText("Notion")).toBeDefined();
     await waitFor(() => expect(dismissedSlugs).toEqual(["linear"]));
     expect(posthog.capture).toHaveBeenCalledWith("detected_tool_dismissed", {
-      tool_slug: "linear",
       mail_provider: "google",
       surface: "interview_panel",
       remaining_count: 1,
