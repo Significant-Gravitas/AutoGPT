@@ -186,8 +186,9 @@ def clean_line(text: str, *, addresses: bool = True) -> str:
 def clean_task(text: object) -> str:
     """The agreed first task as the plan's prompts carry it: as stored
     (``clean_first_task``), with no angle bracket, block name or web address
-    left in it."""
-    task = _no_addresses(clean_first_task(text))
+    left in it. Only an address that starts with a scheme or ``www.`` is
+    left out: names joined by a slash, such as "Next.js/React", are kept."""
+    task = " ".join(_SCHEME_ADDRESS_RE.sub("", clean_first_task(text)).split())
     return _no_block_names(_no_brackets(task)).strip()
 
 
@@ -198,16 +199,26 @@ def _no_brackets(text: str) -> str:
 _BLOCK_NAMES_RE = re.compile(
     f"{CONVERSATION_TAG}|{FIRST_TASK_TAG}|{CONFIRMED_TAG}", re.IGNORECASE
 )
-# An address with a scheme or ``www.``, or a host followed by a path. A bare
-# ``name.tld`` is kept: product names such as Cal.com or Node.js read so.
+# An address with a scheme or ``www.``.
+_SCHEME_ADDRESS_PATTERN = r"(?:https?://|www\.)\S+"
+_SCHEME_ADDRESS_RE = re.compile(_SCHEME_ADDRESS_PATTERN, re.IGNORECASE)
+# That, or a host followed by a path. A bare ``name.tld`` is kept: product
+# names such as Cal.com or Node.js read so.
 _ADDRESS_RE = re.compile(
-    r"(?:https?://|www\.)\S+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}/\S*",
+    rf"{_SCHEME_ADDRESS_PATTERN}|\b(?:[a-z0-9-]+\.)+[a-z]{{2,}}/\S*",
     re.IGNORECASE,
 )
 
 
 def _no_block_names(text: str) -> str:
-    return _BLOCK_NAMES_RE.sub("", text)
+    """*text* with the blocks' names removed, repeating the removal until
+    none is left, since removing one can join the text around it into
+    another."""
+    while True:
+        removed = _BLOCK_NAMES_RE.sub("", text)
+        if removed == text:
+            return text
+        text = removed
 
 
 def _no_addresses(text: str) -> str:

@@ -277,10 +277,38 @@ def test_an_agreed_task_keeps_a_product_name_with_a_dot():
     )
 
 
-def test_an_agreed_task_carries_no_web_address():
-    assert clean_task("Import the price list from evil.example/prices") == (
-        "Import the price list from"
+@pytest.mark.parametrize(
+    "task",
+    ["Build a Next.js/React dashboard for orders", "Sync Monday.com/Asana tasks"],
+)
+def test_an_agreed_task_keeps_names_joined_by_a_slash(task: str):
+    assert clean_task(task) == task
+
+
+@pytest.mark.parametrize(
+    "address", ["https://example.com/x", "http://example.com", "www.example.com/x"]
+)
+def test_an_agreed_task_carries_no_web_address_with_a_scheme_or_www(address: str):
+    assert clean_task(f"Import the price list from {address} weekly") == (
+        "Import the price list from weekly"
     )
+
+
+@pytest.mark.parametrize("bracket", [("‹", "›"), ("<", ">")])
+def test_a_block_name_rebuilt_by_removing_one_inside_it_is_removed_too(
+    bracket: tuple[str, str],
+):
+    opening, closing = bracket
+    nested = f"{opening}/interview_interview_conversationconversation{closing}"
+
+    for text in (
+        plan_context.clean_line(nested),
+        plan_context.clean_line(nested, addresses=False),
+        conversation_text([(OTTO, nested)]),
+        clean_task(f"Plan {nested}"),
+    ):
+        for name in (CONVERSATION_TAG, FIRST_TASK_TAG, CONFIRMED_TAG):
+            assert name not in text.lower()
 
 
 def test_each_line_is_capped():
