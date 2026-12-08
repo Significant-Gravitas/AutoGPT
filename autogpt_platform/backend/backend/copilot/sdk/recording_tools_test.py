@@ -23,6 +23,7 @@ from backend.copilot.gate.mcp_seam import CallRefused, approved_for
 from backend.copilot.model import ChatMessage, ChatSession, ChatSessionMetadata
 from backend.copilot.sdk import tool_adapter
 from backend.copilot.sdk.computer_use_approvals_harness_test import Approvals
+from backend.copilot.sdk.computer_use_tools import chat_can_ask
 from backend.copilot.tools.local_pc_shim import (
     LocalPCShim,
     ShimConnectionGuard,
@@ -75,6 +76,8 @@ def _install(monkeypatch, shim, *, approved: bool = True):
         lambda: ("user-1", SimpleNamespace(session_id=shim.sandbox_id)),
     )
     monkeypatch.setattr(rt, "approved_for", lambda _key: approved)
+    # A chat that can ask the user to approve a replay.
+    monkeypatch.setattr(rt, "chat_can_ask", AsyncMock(return_value=True))
     monkeypatch.setattr(
         rt,
         "get_recording_state",
@@ -517,12 +520,43 @@ class TestDryRunSkill:
 
         assert asked == ["local_pc_computer:use@machine-1"]
         assert out["isError"] is True
-        body = _parse(out)
-        assert body["code"] == "APPROVAL_REQUIRED"
-        assert body["error"].startswith(
-            "`dry_run_skill` did not run. Computer use runs only once the user "
-            "has approved it, and this chat cannot ask them"
-        )
+        assert _parse(out) == {
+            "code": "APPROVAL_REQUIRED",
+            "error": (
+                "`dry_run_skill` did not run: the call no longer matches what "
+                "was approved, so nothing approved it as it stands. Nothing "
+                "ran. Make the call again."
+            ),
+        }
+        shim.computer.call.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_where_the_chat_cannot_ask_a_dry_run_says_computer_use_is_off(
+        self, monkeypatch
+    ):
+        """A replay is computer use, which runs only on the user's approval:
+        in a chat that cannot ask for one it is off, and the dry run says so
+        before anyone's word is looked for."""
+        shim = _shim()
+        _install(monkeypatch, shim)
+        monkeypatch.setattr(rt, "chat_can_ask", AsyncMock(return_value=False))
+        asked: list[str] = []
+        monkeypatch.setattr(rt, "approved_for", lambda key: asked.append(key) or True)
+
+        out = await rt._h_dry_run_skill(_TWO_ROWS)
+
+        assert _parse(out) == {
+            "code": "APPROVAL_REQUIRED",
+            "error": (
+                "`dry_run_skill` did not run. Computer use runs only once the "
+                "user has approved it, and this chat cannot ask them: approval "
+                "requests are not available here. Nothing the user can switch "
+                "on changes that. Tell the user that computer use needs their "
+                "approval and that this chat cannot ask for it, as said here, "
+                "and offer no other way around it."
+            ),
+        }
+        assert asked == []
         shim.computer.call.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -724,6 +758,7 @@ class TestDryRunAsksThroughTheApprovalSystem:
         shim.recording.fetch = AsyncMock(return_value=_two_row_recording())
         _install(monkeypatch, shim)
         monkeypatch.setattr(rt, "approved_for", approved_for)
+        monkeypatch.setattr(rt, "chat_can_ask", chat_can_ask)
         monkeypatch.setattr(
             tool_adapter, "release_non_registry_read", AsyncMock(return_value=None)
         )

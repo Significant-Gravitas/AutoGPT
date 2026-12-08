@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-import backend.copilot.sdk.computer_use_approval as approval
 import backend.copilot.sdk.computer_use_tools as tools
 from backend.copilot.tools.local_pc_shim import (
     ComputerUseDriver,
@@ -73,19 +72,17 @@ def _shim(*, capabilities: tuple[str, ...] = ("computer_use",)) -> LocalPCShim:
 def _install(
     monkeypatch: pytest.MonkeyPatch, shim: LocalPCShim | None, *, approved: bool = True
 ) -> None:
-    """A turn on *shim*. *approved*: the gate let the call through on what it
-    acts on, as it does under the user's rule."""
+    """A turn on *shim*, in a chat that can ask the user to approve a call.
+    *approved*: the gate let the call through on what it acts on, as it does
+    under the user's rule."""
     monkeypatch.setattr(tools, "get_current_sandbox", lambda: shim)
-    # The handler reads the turn, and so does what it says of a call nothing
-    # approved (``computer_use_approval.unapproved_refusal``).
-    for module in (tools, approval):
-        monkeypatch.setattr(
-            module,
-            "get_execution_context",
-            lambda: ("user-1", SimpleNamespace(session_id="session-1")),
-        )
+    monkeypatch.setattr(
+        tools,
+        "get_execution_context",
+        lambda: ("user-1", SimpleNamespace(session_id="session-1")),
+    )
     monkeypatch.setattr(tools, "approved_for", lambda _key: approved)
-    monkeypatch.setattr(approval.gate, "gate_active", AsyncMock(return_value=True))
+    monkeypatch.setattr(tools.gate, "gate_active", AsyncMock(return_value=True))
 
 
 def _payload(result: dict) -> dict:
@@ -215,32 +212,61 @@ class TestGating:
         shim.computer.call.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_where_nothing_can_ask_a_call_says_so(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("handler", "name", "args"),
+        [
+            ("_h_computer", "local_pc_computer", {"tool": "click"}),
+            ("_h_computer_tools", "local_pc_computer_tools", {}),
+        ],
+    )
+    async def test_where_nothing_can_ask_both_tools_say_computer_use_is_off(
+        self, monkeypatch: pytest.MonkeyPatch, handler: str, name: str, args: dict
     ):
+        """Computer use runs only on the user's approval, so in a chat that
+        cannot ask for one it is off, like on a computer that does not offer
+        it: each tool says so, in its own name, before the computer is asked
+        anything. A yes that somehow stood would change nothing."""
         shim = _shim()
         shim.display_name = "OFFICE-PC"
-        _install(monkeypatch, shim, approved=False)
-        monkeypatch.setattr(approval.gate, "gate_active", AsyncMock(return_value=False))
+        _install(monkeypatch, shim, approved=True)
+        monkeypatch.setattr(tools.gate, "gate_active", AsyncMock(return_value=False))
 
-        result = await tools._h_computer({"tool": "click"})
+        result = await getattr(tools, handler)(args)
 
         payload = _payload(result)
         assert payload["code"] == "APPROVAL_REQUIRED"
-        assert payload["error"].startswith(
-            "`local_pc_computer` did not run. Computer use runs only once the "
-            "user has approved it, and this chat cannot ask them"
+        assert payload["error"] == (
+            f"`{name}` did not run. Computer use runs only once the user has "
+            "approved it, and this chat cannot ask them: approval requests are "
+            "not available here. Nothing the user can switch on changes that. "
+            "Tell the user that computer use needs their approval and that this "
+            "chat cannot ask for it, as said here, and offer no other way "
+            "around it."
         )
+        shim.computer.tools.assert_not_awaited()
+        shim.computer.call.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_turn_with_no_chat_cannot_ask(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        shim = _shim()
+        _install(monkeypatch, shim)
+        monkeypatch.setattr(tools, "get_execution_context", lambda: ("user-1", None))
+
+        result = await tools._h_computer({"tool": "click"})
+
+        assert "this chat cannot ask them" in _payload(result)["error"]
         shim.computer.call.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_reading_the_tool_list_needs_no_ones_word(
         self, monkeypatch: pytest.MonkeyPatch
     ):
-        """The driver's guidance and schemas, nothing from the user's screen."""
+        """The driver's guidance and schemas, nothing from the user's screen:
+        where the chat can ask, the list is read without anyone's yes."""
         shim = _shim()
         _install(monkeypatch, shim, approved=False)
-        monkeypatch.setattr(approval.gate, "gate_active", AsyncMock(return_value=False))
 
         result = await tools._h_computer_tools({})
 
@@ -464,9 +490,7 @@ class TestGating:
         monkeypatch.setattr(
             tools, "is_computer_use_enabled", AsyncMock(return_value=rolled_out)
         )
-        monkeypatch.setattr(
-            approval.gate, "gate_active", AsyncMock(return_value=can_ask)
-        )
+        monkeypatch.setattr(tools.gate, "gate_active", AsyncMock(return_value=can_ask))
 
         error = _payload(await tools._h_computer({"tool": "click"}))["error"]
 

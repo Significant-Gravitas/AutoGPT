@@ -43,12 +43,10 @@ from backend.copilot.context import (
 )
 from backend.copilot.gate.mcp_seam import CallRefused, approved_for
 from backend.copilot.gate.subject import Subject
-from backend.copilot.sdk.computer_use_approval import (
-    Computer,
-    unapproved_refusal,
-    use_subject,
-)
+from backend.copilot.local_pc_access import LocalPCAccess, off_refusal
+from backend.copilot.sdk.computer_use_approval import Computer, use_subject
 from backend.copilot.sdk.computer_use_policy import guard_scope
+from backend.copilot.sdk.computer_use_tools import chat_can_ask, not_what_was_approved
 from backend.copilot.tools.local_pc_shim import (
     LocalPCShim,
     ShimConnectionGuard,
@@ -384,9 +382,10 @@ async def _require_replay_input(
     shim: LocalPCShim,
 ) -> tuple[ShimConnectionGuard | None, dict[str, Any] | None]:
     """What computer use needs before replay drives the mouse and keyboard:
-    the computer-use flag, a computer that offers computer use, and the
-    replayed tools among those it offers. Whether the user allows it is the
-    gate's to say (:func:`replay_subject`)."""
+    the computer-use flag, a computer that offers computer use with the
+    replayed tools among those it offers, and a chat that can ask the user
+    to approve it (``computer_use_tools.chat_can_ask``). Whether the user
+    allows it is the gate's to say (:func:`replay_subject`)."""
     flag_user, _ = get_execution_context()
     if not flag_user or not await is_computer_use_enabled(flag_user):
         return None, _err(
@@ -408,6 +407,12 @@ async def _require_replay_input(
             "CAPABILITY_NOT_GRANTED",
             "The connected Local PC executor did not grant the input a replay needs.",
             details={"missing": missing},
+        )
+    if not await chat_can_ask():
+        computer = LocalPCAccess(name=shim.display_name, platform=shim.platform)
+        return None, _err(
+            "APPROVAL_REQUIRED",
+            off_refusal(_DRY_RUN_TOOL, "screen", "cannot_ask", computer),
         )
     return guard, None
 
@@ -591,9 +596,9 @@ async def _h_dry_run_skill(args: dict[str, Any]) -> dict[str, Any]:
     assert connection_guard is not None
     # A replay drives the mouse and keyboard: it runs only on the gate's
     # verdict on computer use on this computer, or the user's approval of
-    # this dry run. Where the gate cannot ask, nothing runs.
+    # this dry run.
     if not approved_for(use_subject(Computer.of(shim, connection_guard)).key):
-        return _err("APPROVAL_REQUIRED", await unapproved_refusal(_DRY_RUN_TOOL, shim))
+        return _err("APPROVAL_REQUIRED", not_what_was_approved(_DRY_RUN_TOOL))
     recording_id = args.get("recording_id")
     if not isinstance(recording_id, str) or not recording_id:
         return _err("INVALID_ARGUMENT", "recording_id is required")

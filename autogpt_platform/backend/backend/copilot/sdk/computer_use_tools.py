@@ -7,13 +7,14 @@ tools this computer offers, with full input schemas for the ones named;
 ``local_pc_computer`` calls one. Registering each driver tool as its own MCP
 tool would put ~40 large schemas in every turn; Otto reads the ones it needs.
 
-Every call re-checks that a shim is connected and offers computer use.
-``local_pc_computer`` then runs only on the approval system's word: a verdict
-the gate reached on what the call acts on, or the user's approval of the
-exact call (``computer_use_approval``). No chat keeps an answer of its own,
-and where the gate cannot ask, nothing runs. A reconnect in between fails
-closed: each request to the computer carries the connection it was checked
-on, and the shim refuses one from another.
+Every call re-checks that a shim is connected and offers computer use, and
+that this chat can ask the user to approve it: where it cannot, computer use
+is off for the chat and both tools say so. ``local_pc_computer`` then runs
+only on the approval system's word: a verdict the gate reached on what the
+call acts on, or the user's approval of the exact call
+(``computer_use_approval``). No chat keeps an answer of its own. A reconnect
+in between fails closed: each request to the computer carries the connection
+it was checked on, and the shim refuses one from another.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from backend.api.features.local_executor.gating import is_computer_use_enabled
+from backend.copilot import gate
 from backend.copilot.context import (
     get_current_sandbox,
     get_execution_context,
@@ -41,8 +43,6 @@ from backend.copilot.sdk.computer_use_approval import (
     Computer,
     computer_subject,
     tool_spec,
-    unapproved_refusal,
-    unreadable_subject,
     used_approval_arguments,
 )
 from backend.copilot.sdk.computer_use_policy import (
@@ -116,7 +116,7 @@ async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:
         if not approved_for(subject.key):
             return err(
                 "APPROVAL_REQUIRED",
-                await unapproved_refusal(LOCAL_PC_COMPUTER_TOOL, call.shim, call.tool),
+                not_what_was_approved(call.tool),
                 {"tool": call.tool, "arguments": used},
             )
         result = await call.shim.computer.call(
@@ -137,25 +137,26 @@ async def computer_use_subject(args: dict[str, Any]) -> Subject:
 
     A call that cannot run is refused here, before the gate decides anything:
     the tool is in the turn's list whether computer use is on or not, and the
-    gate would otherwise ask the user to approve an action that cannot run."""
+    gate would otherwise ask the user to approve an action that cannot run.
+    That holds while the computer's tool list cannot be read: the handler
+    needs it to run the call, and only it says which subject the call is. So
+    the call answers here as it would there, with the computer's own error,
+    and every card is for a subject somebody could read."""
     call = await _call_of(args)
     if isinstance(call, dict):
         raise CallRefused(call)
     try:
         catalog = await call.shim.computer.tools(_guard=call.guard)
-    except ShimComputerUseError:
-        subject, shown_whole = unreadable_subject(call.computer), True
-    else:
-        spec = tool_spec(catalog, call.tool)
-        subject = computer_subject(call.tool, call.arguments, spec, call.computer)
-        shown_whole = bool(used_approval_arguments(spec, call.arguments))
+    except ShimComputerUseError as exc:
+        raise CallRefused(err(exc.code, str(exc), exc.details)) from exc
+    spec = tool_spec(catalog, call.tool)
+    subject = computer_subject(call.tool, call.arguments, spec, call.computer)
     # The user approves what the card shows, and the call runs whole: a
     # script or a list of paths past what a card shows would run its unseen
     # tail on that approval. Computer use and the clipboard are asked about
     # as abilities, and under the user's rule no card opens at all, so a long
-    # text to type is not refused for its length. A call nobody could read
-    # may be either: approved on its card it runs whole, so it must fit one.
-    if shown_whole and not card_shows_whole(args):
+    # text to type is not refused for its length.
+    if used_approval_arguments(spec, call.arguments) and not card_shows_whole(args):
         raise CallRefused(
             err(
                 "TOO_LONG_TO_APPROVE",
@@ -214,10 +215,13 @@ async def _require_computer_use(name: str) -> Connected | dict[str, Any]:
     call of the tool *name*.
 
     The two tools are registered wherever the feature is rolled out to the
-    account, so registering them grants nothing. This check says whether the
-    computer can take a call at all, and a call it refuses says why computer
-    use is off and what the user does (``local_pc_access.off_sentence``).
-    Whether the user allows a call is the gate's to say.
+    account, so registering them grants nothing. This check says whether
+    computer use is on for this chat at all, in the order a turn reads the
+    same when it begins (``sdk/service._local_pc_screen_off``): the rollout,
+    what the computer offers, and whether the chat can ask the user to
+    approve. A call it refuses says why computer use is off and what the user
+    does (``local_pc_access.off_sentence``). Whether the user allows a call
+    is the gate's to say.
     """
     flag_user, _ = get_execution_context()
     sandbox = get_current_sandbox()
@@ -241,7 +245,30 @@ async def _require_computer_use(name: str) -> Connected | dict[str, Any]:
             shim,
             {"capabilities": list(shim.capabilities or [])},
         )
+    if not await chat_can_ask():
+        return _off(name, "APPROVAL_REQUIRED", "cannot_ask", shim)
     return shim, guard
+
+
+async def chat_can_ask() -> bool:
+    """Whether this chat can ask the user to approve computer use: the
+    account has the approval system, and a card opened here can be answered.
+    Where it cannot, no call could ever be approved, so computer use is off
+    for the chat."""
+    user_id, session = get_execution_context()
+    return session is not None and await gate.gate_active(user_id, session)
+
+
+def not_what_was_approved(called: str) -> str:
+    """What a call no verdict of the gate covers is answered with, in a chat
+    that can ask: the gate ruled on what the call was when it was checked,
+    and it is something else now (the tool list reads differently, or the
+    chat works on another computer). *called* is the tool the model named."""
+    return (
+        f"`{called}` did not run: the call no longer matches what was "
+        "approved, so nothing approved it as it stands. Nothing ran. Make the "
+        "call again."
+    )
 
 
 def _off(

@@ -22,6 +22,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from backend.copilot.local_pc_name import one_line
+
 # The two MCP tools that are computer use on a connected computer
 # (``sdk/computer_use_tools.py``). Named here so the text about them needs
 # nothing from the modules that run them.
@@ -44,7 +46,6 @@ CLOUD_DESKTOP_TOOLS = frozenset({"start_desktop", "desktop_browser"})
 # the file tool. A turn that hid either name does not have the tool.
 _TAKEN_AS = {"grep": "Grep", "glob": "Glob", "read_file": "Read"}
 
-_NAME_MAX_CHARS = 64
 # The entry in the Windows app's menu, and the flag that turns each off for a
 # computer started from a command line.
 _SWITCH: dict[Capability, tuple[str, str]] = {
@@ -77,6 +78,7 @@ class LocalPCAccess(BaseModel):
     platform: str = ""
     commands: bool = True
     # Why the turn began without computer use; None when it began with it.
+    # A call says the same reason when it is made.
     screen_off: OffReason | None = None
 
     @property
@@ -294,11 +296,3 @@ def _not_offered(capability: Capability, access: LocalPCAccess) -> str:
         f"offering {them}, which means {were} turned off there or could not "
         f"start. {switch} {after}"
     )
-
-
-def one_line(value: str) -> str:
-    """*value* as one line that cannot close a quote, a code span or a tag."""
-    cleaned = "".join(
-        " " if not ch.isprintable() or ch in '"`<>' else ch for ch in value
-    )
-    return " ".join(cleaned.split())[:_NAME_MAX_CHARS]

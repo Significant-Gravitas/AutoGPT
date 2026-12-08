@@ -558,6 +558,8 @@ def test_executor_status_never_reopens_the_dialog_that_used_to_ask(
     assert response.status_code == 200
     assert response.json()["computer_use_consent"] == "approved"
     assert response.json()["computer_use_tools"] == ["click", "type_text"]
+    # The one check here that fails if the route reads the old record again:
+    # a record that matches would still come out "approved".
     redis.get.assert_not_awaited()
 
 

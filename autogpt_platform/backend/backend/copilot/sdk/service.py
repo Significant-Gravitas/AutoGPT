@@ -105,7 +105,7 @@ from backend.integrations.codex.transport import CodexCredentialLease
 from backend.integrations.credential_lease import CredentialLease
 from backend.util.feature_flag import Flag, is_feature_enabled
 from backend.util.exceptions import NotFoundError
-from backend.copilot.gate import active_mode
+from backend.copilot.gate import active_mode, gate_active
 from backend.copilot.gate.held import resolve_answered
 from backend.util.llm.provider_billing import (
     PROVIDER_UNAVAILABLE_CODE,
@@ -5064,7 +5064,9 @@ async def _detach_turn_local_executor_unshielded(
         await shim.kill()
 
 
-async def _local_pc_access(shim: LocalPCShim, user_id: str | None) -> LocalPCAccess:
+async def _local_pc_access(
+    shim: LocalPCShim, user_id: str | None, session: ChatSession
+) -> LocalPCAccess:
     """The turn's view of its connected computer, read once when the turn
     begins: it decides the tools the turn has (``LocalPCAccess.hidden_tools``
     and ``screen_tools``). Whether a call then runs is checked when the call
@@ -5073,24 +5075,32 @@ async def _local_pc_access(shim: LocalPCShim, user_id: str | None) -> LocalPCAcc
         name=shim.display_name,
         platform=shim.platform,
         commands="shell" in shim.capability_set,
-        screen_off=await _local_pc_screen_off(shim, user_id),
+        screen_off=await _local_pc_screen_off(shim, user_id, session),
     )
 
 
 async def _local_pc_screen_off(
-    shim: LocalPCShim, user_id: str | None
+    shim: LocalPCShim, user_id: str | None, session: ChatSession
 ) -> OffReason | None:
-    """Why this turn begins without computer use, or None when it has it.
+    """Why this turn begins without computer use, or None when it has it,
+    in the order a call checks the same
+    (``computer_use_tools._require_computer_use``).
 
     The rollout flag comes first: while it is off the feature does not exist
     for the account, whatever the computer offers. Then what the computer
-    offers. Nothing is kept per chat: whether the user allows a call is asked
-    when the call is made, so a chat's first turn begins with computer use.
+    offers. Then whether this chat can ask: computer use runs only on the
+    user's approval, so where no card can be put to them (an account without
+    the approval system, a chat nobody can answer one in) it is off, and a
+    call says so. Nothing is kept per chat: whether the user allows a call is
+    asked when the call is made, so a chat's first turn begins with computer
+    use.
     """
     if not user_id or not await is_computer_use_enabled(user_id):
         return "not_rolled_out"
     if guard_scope(shim.capture_connection_guard(), shim.capability_set) is None:
         return "not_offered"
+    if not await gate_active(user_id, session):
+        return "cannot_ask"
     return None
 
 
@@ -5859,17 +5869,18 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # (``computer_use_tools._require_computer_use``). Registering grants
         # nothing: a call runs only on the approval system's word.
         local_pc_access = (
-            await _local_pc_access(e2b_sandbox, user_id)
+            await _local_pc_access(e2b_sandbox, user_id, session)
             if isinstance(e2b_sandbox, LocalPCShim)
             else None
         )
         use_local_pc_computer = (
             local_pc_access is not None and local_pc_access.screen_tools
         )
-        # The CLI subprocess's beta header follows the flag and a computer
-        # that offers computer use, both at the start of the turn. A turn
-        # that begins without one of them gets the OpenRouter-safe default
-        # env (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1).
+        # The CLI subprocess's beta header follows the same answer as the
+        # tools give: the flag, a computer that offers computer use and a
+        # chat that can ask the user to approve it, all at the start of the
+        # turn. A turn that begins without one of them gets the
+        # OpenRouter-safe default env (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1).
         computer_use_beta = (
             local_pc_access is not None and local_pc_access.screen_off is None
         )

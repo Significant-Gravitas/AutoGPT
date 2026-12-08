@@ -189,6 +189,8 @@ async def get_session_executor(
     # approval system (``copilot/sdk/computer_use_approval``). The field
     # reads "approved" wherever computer-use tools are offered, which keeps
     # the website's dialog for it shut: that opens on any other value.
+    # A stopgap: the follow-up that deletes that dialog (SECRT-3966) takes
+    # this field out with it.
     consent: ComputerUseConsent = (
         "approved" if _grantable_computer_use_tools(computer) else "pending"
     )
@@ -220,6 +222,10 @@ async def set_session_computer_use_consent(
     user_id: Annotated[str, Security(auth.get_user_id)],
 ) -> ComputerUseConsentResponse:
     """Persist the authenticated owner's explicit per-session decision."""
+    # Nothing reads what this writes: a computer-use call asks through the
+    # approval system. A stopgap for a tab that still shows the website's
+    # dialog: the follow-up that deletes that dialog (SECRT-3966) takes this
+    # route and ``consent.py`` out with it.
     session = await _require_owned_session(session_id, user_id)
     if session.metadata.execution_target.kind != "local":
         raise HTTPException(

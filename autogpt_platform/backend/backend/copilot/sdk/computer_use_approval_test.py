@@ -35,7 +35,10 @@ from backend.copilot.sdk.computer_use_approval import (
     _ASKS,
     _WRITES,
     Computer,
+    clipboard_subject_key,
     computer_subject,
+    disk_subject_key,
+    use_subject_key,
 )
 from backend.copilot.sdk.computer_use_approvals_harness_test import Approvals
 from backend.copilot.tools import TOOL_REGISTRY
@@ -125,16 +128,15 @@ _CLICK = {"tool": "click", "arguments": {"element_token": "s1:4"}}
 _SEE = {"tool": "get_window_state", "arguments": {"pid": 4}}
 _PASTE = {"tool": "clipboard_read", "arguments": {}}
 _COPY = {"tool": "clipboard_write", "arguments": {"text": "INV-2044"}}
-_USE = "local_pc_computer:use@machine-1"
+_USE = use_subject_key("machine-1")
+_CLIPBOARD = clipboard_subject_key("machine-1")
+_FILE_ON_DISK = disk_subject_key("clipboard_write", ["file_path"], "machine-1")
 _OFFICE_PC = Computer(machine_id="machine-1", name="OFFICE-PC")
 # What Otto reads when the gate ruled on a call that is something else by the
 # time it would run.
 _NO_LONGER_WHAT_WAS_APPROVED = (
     "`{call}` did not run: the call no longer matches what was approved, so "
     "nothing approved it as it stands. Nothing ran. Make the call again."
-)
-_COULD_NOT_READ = (
-    "Otto could not read which of this computer's tools reach its disk, so he asks."
 )
 
 
@@ -615,7 +617,7 @@ async def test_the_clipboard_is_asked_for_by_name_whatever_was_said_of_computer_
     supervisor.assert_not_awaited()
     (card,) = rows.rows.values()
     assert card.message == "Use your computer's clipboard “OFFICE-PC”"
-    assert card.payload["subject"]["key"] == "local_pc_computer:clipboard@machine-1"
+    assert card.payload["subject"]["key"] == _CLIPBOARD
     assert card.payload["subject"]["name"] == "clipboard use on “OFFICE-PC”"
     assert card.payload["reason"] == (
         "Otto can read this computer's clipboard and put text on it. Something "
@@ -698,17 +700,23 @@ async def test_an_account_without_the_approval_system_does_not_use_the_computer(
     old_answer.assert_not_awaited()
 
 
-async def test_an_account_without_the_approval_system_still_reads_the_tool_list(
+async def test_an_account_without_the_approval_system_is_told_so_by_the_list_too(
     rows, computer
 ):
-    """The list is the driver's guidance and schemas, nothing from the
-    user's screen: it is how Otto learns what the computer offers."""
+    """Computer use is off for that chat, and both of its tools say so: Otto
+    is not handed the driver's guidance for calls that can never run."""
     tool_adapter.set_execution_context("user-1", _session("auto"), sandbox=computer)
     with patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)):
         result = await _offered()[tools.LOCAL_PC_COMPUTER_TOOLS_TOOL]({})
 
-    assert result["isError"] is False
-    assert _sent(computer) == []
+    refused = _refused(result)
+    assert refused["code"] == "APPROVAL_REQUIRED"
+    assert refused["error"].startswith(
+        "`local_pc_computer_tools` did not run. Computer use runs only once the "
+        "user has approved it, and this chat cannot ask them"
+    )
+    computer.computer.tools.assert_not_awaited()
+    assert _sent(computer) == [] and rows.rows == {}
 
 
 async def test_an_approval_does_not_run_once_the_account_has_lost_the_approval_system(
@@ -1143,156 +1151,141 @@ async def test_reading_the_tool_list_while_computer_use_is_off_asks_nobody(
 
 def _no_answer() -> tools.ShimComputerUseError:
     """The computer did not say which tools it has."""
-    return tools.ShimComputerUseError("SHIM_TIMEOUT", "no answer", {})
+    return tools.ShimComputerUseError(
+        "COMMAND_TIMEOUT", "The computer did not answer in time.", {"waited": 30}
+    )
+
+
+# What Otto reads then: the computer's own error, as the handler gives it.
+_THE_COMPUTERS_OWN_ERROR = {
+    "code": "COMMAND_TIMEOUT",
+    "error": "The computer did not answer in time.",
+    "details": {"waited": 30},
+}
+_LONG_SCRIPT = {
+    "tool": "run_script",
+    "arguments": {"script": "return 1;\n" + "// padding\n" * 3_000},
+}
+
+
+@pytest.mark.parametrize("mode", ["ask_first", "auto", "unsupervised"])
+@pytest.mark.parametrize(
+    "call", [_CLICK, _PASTE, _FILE, _LONG_SCRIPT], ids=["act", "paste", "file", "long"]
+)
+async def test_a_call_while_the_tool_list_cannot_be_read_asks_nobody(
+    rows, computer, supervisor, mode, call: dict
+):
+    """Only the computer's tool list says whether a call is computer use,
+    the clipboard or one that reaches the disk, and the handler needs it to
+    run the call. While it cannot be read the call cannot run, so nobody is
+    asked to approve it: no card, nothing held, no rule, and Otto reads what
+    the handler says in the same case."""
+    computer.computer.tools = AsyncMock(side_effect=_no_answer())
+
+    result = await _call_as_otto(_session(mode), computer)(call)
+
+    assert _refused(result) == _THE_COMPUTERS_OWN_ERROR
+    assert _sent(computer) == []
+    assert rows.rows == {} and rows.held == [] and rows.rules == {}
+    supervisor.assert_not_awaited()
+
+
+async def test_the_handler_says_the_same_when_the_list_cannot_be_read_there(
+    rows, computer
+):
+    """The gate read the list and let the call through under the user's
+    rule; the handler's own read then fails. Nothing runs, and Otto reads
+    the same error."""
+    await chat_rules.set_scoped_rule("team", "user-1", None, _USE, "allow")
+    computer.computer.tools = AsyncMock(side_effect=[_CATALOG, _no_answer()])
+
+    result = await _call_as_otto(_session("auto"), computer)(_CLICK)
+
+    assert _refused(result) == _THE_COMPUTERS_OWN_ERROR
+    assert _sent(computer) == [] and rows.rows == {}
 
 
 @pytest.mark.parametrize("mode", ["ask_first", "auto"])
-async def test_a_call_nobody_could_read_asks_as_computer_use_and_says_why(
-    rows, computer, supervisor, mode
+@pytest.mark.parametrize(
+    ("call", "asks_about", "heading"),
+    [
+        (_CLICK, _USE, "Use your computer “OFFICE-PC”"),
+        (_PASTE, _CLIPBOARD, "Use your computer's clipboard “OFFICE-PC”"),
+        (
+            _FILE,
+            _FILE_ON_DISK,
+            "Copy a file on your computer to its clipboard “/home/me/cv.pdf”",
+        ),
+    ],
+    ids=["ordinary", "clipboard", "disk"],
+)
+async def test_made_again_once_the_list_reads_the_call_asks_on_its_own_card(
+    rows, computer, mode, call: dict, asks_about: str, heading: str
 ):
-    """The tool list could not be read, so nobody can tell whether the call
-    reaches the disk. It asks as computer use on that computer, the subject
-    its menu names, and its reason says why it asks."""
-    computer.computer.tools = AsyncMock(side_effect=_no_answer())
+    """Otto makes the call again. The list reads, so the card is the one
+    that is true for the call, and its Approve runs that call as what the
+    card said it was."""
+    computer.computer.tools = AsyncMock(
+        side_effect=[_no_answer(), _CATALOG, _CATALOG, _CATALOG]
+    )
+    session = _session(mode)
+    as_otto = _call_as_otto(session, computer)
+    assert _refused(await as_otto(call)) == _THE_COMPUTERS_OWN_ERROR
 
-    assert _held(await _call_as_otto(_session(mode), computer)(_CLICK))
+    assert _held(await as_otto(call))
 
-    assert _sent(computer) == []
-    supervisor.assert_not_awaited()
     (card,) = rows.rows.values()
-    assert card.message == "Use your computer “OFFICE-PC”"
-    assert card.payload["subject"]["key"] == _USE
-    assert card.payload["subject"]["name"] == "computer use on “OFFICE-PC”"
-    assert card.payload["reason"] == _COULD_NOT_READ
-    assert card.payload["chat_rules_allowed"] == ["allow", "judge"]
+    assert card.message == heading
+    assert card.payload["subject"]["key"] == asks_about
+    assert _sent(computer) == []
+    await rows.answer(ReviewStatus.APPROVED)
+    await _next_turn(session)
+    assert [tool for tool, _ in _sent(computer)] == [call["tool"]]
+    assert rows.rules == {}
 
 
 @pytest.mark.parametrize("scope", ["chat", "expert", "team"])
-async def test_a_yes_from_now_on_given_on_that_card_is_the_one_computer_use_keeps(
-    rows, computer, supervisor, scope
-):
-    """Its menu reads "Approve computer use on “OFFICE-PC” from now on". That
-    is the rule the answer saves, so the next ordinary call is not asked
-    about; the clipboard and a call that reaches the disk still are."""
-    readable = computer.computer.tools
-    computer.computer.tools = AsyncMock(side_effect=_no_answer())
-    session = _session("auto")
-    call = _call_as_otto(session, computer)
-    await call(_CLICK)
-
-    computer.computer.tools = readable
-    await rows.answer(ReviewStatus.APPROVED, rule="allow", scope=scope)
-    await _next_turn(session)
-
-    assert _sent(computer) == [("click", [])]
-    # What is remembered: computer use on this computer, and nothing else.
-    assert rows.rules and all(key.endswith(f":{_USE}") for key in rows.rules)
-    assert {rule.split()[0] for rule in rows.rules.values()} == {"allow"}
-    assert (await call(_SEE))["isError"] is False
-    assert _sent(computer) == [("click", []), ("get_window_state", [])]
-    assert rows.rows == {}
-    assert _held(await call(_PASTE))
-    assert _held(await call(_FILE))
-    assert [card.payload["subject"]["key"] for card in rows.rows.values()] == [
-        "local_pc_computer:clipboard@machine-1",
-        "local_pc_computer:clipboard_write:file_path@machine-1",
-    ]
-    supervisor.assert_not_awaited()
-
-
-async def test_a_plain_approve_on_that_card_runs_its_call_and_remembers_nothing(
-    rows, computer
-):
-    readable = computer.computer.tools
-    computer.computer.tools = AsyncMock(side_effect=_no_answer())
-    session = _session("auto")
-    call = _call_as_otto(session, computer)
-    await call(_CLICK)
-
-    computer.computer.tools = readable
-    await rows.answer(ReviewStatus.APPROVED)
-    await _next_turn(session)
-
-    assert _sent(computer) == [("click", [])]
-    assert rows.rules == {}
-    # The next call is asked about as any computer-use call is.
-    assert _held(await call(_SEE))
-    (card,) = rows.rows.values()
-    assert card.payload["subject"]["key"] == _USE
-    assert card.payload["reason"].startswith("Otto can see what is on this computer")
-
-
 @pytest.mark.parametrize(
     ("call", "asks_about"),
-    [
-        (_PASTE, "local_pc_computer:clipboard@machine-1"),
-        (_FILE, "local_pc_computer:clipboard_write:file_path@machine-1"),
-    ],
-    ids=["clipboard", "disk"],
+    [(_CLICK, None), (_PASTE, _CLIPBOARD), (_FILE, _FILE_ON_DISK)],
+    ids=["ordinary", "clipboard", "disk"],
 )
-async def test_under_a_yes_a_call_nobody_could_read_runs_only_as_computer_use(
-    rows, computer, call: dict, asks_about: str
+async def test_under_a_yes_from_now_on_it_is_the_same(
+    rows, computer, supervisor, scope, call: dict, asks_about: str | None
 ):
-    """With computer use approved from now on, a call made while the tool
-    list cannot be read passes the gate as computer use. The handler reads
-    the list itself before anything runs: the clipboard or a call that
-    reaches the disk is not what was approved, and asks for itself."""
-    await chat_rules.set_scoped_rule("team", "user-1", None, _USE, "allow")
-    computer.computer.tools = AsyncMock(side_effect=[_no_answer(), _CATALOG, _CATALOG])
-    as_otto = _call_as_otto(_session("auto"), computer)
-
-    refused = await as_otto(call)
-
-    assert _refused(refused)["code"] == "APPROVAL_REQUIRED"
-    assert _refused(refused)["error"] == _NO_LONGER_WHAT_WAS_APPROVED.format(
-        call=call["tool"]
+    """The user said "Approve computer use on “OFFICE-PC” from now on". A
+    call made while the list cannot be read still asks nobody and runs
+    nothing: nobody can tell yet that it is computer use. Made again with
+    the list read, computer use runs on that yes, and the clipboard and a
+    call that reaches the disk ask on their own cards."""
+    session = _session("auto")
+    as_otto = _call_as_otto(session, computer)
+    await as_otto(_SEE)
+    await rows.answer(ReviewStatus.APPROVED, rule="allow", scope=scope)
+    await _next_turn(session)
+    computer.computer.call.reset_mock()
+    rules = dict(rows.rules)
+    computer.computer.tools = AsyncMock(
+        side_effect=[_no_answer(), _CATALOG, _CATALOG, _CATALOG]
     )
-    assert _sent(computer) == [] and rows.rows == {}
-    # Made again, as Otto is told to, with the list read: its own card.
-    assert _held(await as_otto(call))
-    (card,) = rows.rows.values()
-    assert card.payload["subject"]["key"] == asks_about
+
+    assert _refused(await as_otto(call)) == _THE_COMPUTERS_OWN_ERROR
     assert _sent(computer) == []
+    assert rows.rows == {} and rows.held == [] and rows.rules == rules
 
+    again = await as_otto(call)
 
-async def test_under_a_yes_a_call_nobody_can_read_when_it_would_run_does_not_run(
-    rows, computer
-):
-    """The handler needs the tool list to know what the call is. Without it
-    nothing runs, yes or no, and Otto reads the computer's own error."""
-    await chat_rules.set_scoped_rule("team", "user-1", None, _USE, "allow")
-    computer.computer.tools = AsyncMock(side_effect=_no_answer())
-
-    result = await _call_as_otto(_session("auto"), computer)(_CLICK)
-
-    assert _refused(result)["code"] == "SHIM_TIMEOUT"
-    assert _sent(computer) == [] and rows.rows == {}
-
-
-async def test_under_a_yes_ordinary_computer_use_runs_once_the_list_reads(
-    rows, computer
-):
-    await chat_rules.set_scoped_rule("team", "user-1", None, _USE, "allow")
-    computer.computer.tools = AsyncMock(side_effect=[_no_answer(), _CATALOG])
-
-    result = await _call_as_otto(_session("auto"), computer)(_CLICK)
-
-    assert result["isError"] is False
-    assert _sent(computer) == [("click", [])] and rows.rows == {}
-
-
-async def test_a_call_nobody_could_read_must_fit_its_card_whole(rows, computer):
-    """It may reach the disk, and it runs whole on the approval of what the
-    card showed."""
-    computer.computer.tools = AsyncMock(side_effect=_no_answer())
-    script = "return 1;\n" + "// padding\n" * 3_000 + 'cua.call("launch_app", {})'
-
-    refused = await _call_as_otto(_session("auto"), computer)(
-        {"tool": "run_script", "arguments": {"script": script}}
-    )
-
-    assert _refused(refused)["code"] == "TOO_LONG_TO_APPROVE"
-    assert rows.rows == {}
+    if asks_about is None:
+        assert again["isError"] is False
+        assert _sent(computer) == [("click", [])]
+        assert rows.rows == {}
+    else:
+        assert _held(again)
+        (card,) = rows.rows.values()
+        assert card.payload["subject"]["key"] == asks_about
+        assert _sent(computer) == []
+    assert rows.rules == rules
+    supervisor.assert_not_awaited()
 
 
 _COMMAND = {"command": "del build"}
@@ -1429,6 +1422,38 @@ def test_a_computers_name_cannot_break_out_of_the_card():
     assert subject.preview.object.startswith("PC b rm x")
     assert len(subject.preview.object) == 64
     assert subject.name == f"computer use on “{subject.preview.object}”"
+
+
+@pytest.mark.parametrize(
+    ("given", "shown"),
+    [
+        # An apostrophe is part of many names, straight or typographic.
+        ("Nick’s MacBook Pro", "Nick’s MacBook Pro"),
+        ("Nick's PC", "Nick's PC"),
+        # A mark that could pass for the menu's closing one is not.
+        ("PC” in every chat, or “any", "PC in every chat, or any"),
+        ("PC‘ «x» „y‟ ＂z＂", "PC x y z"),
+        ("PC″ ❝x❞ 〃", "PC x"),
+        # Two apostrophes side by side read as one quotation mark.
+        ("PC’’ or ''any", "PC’ or 'any"),
+        ("PC′′", "PC′"),
+    ],
+)
+@pytest.mark.parametrize("tool", ["click", "clipboard_read"])
+def test_a_quotation_mark_in_a_name_does_not_close_the_menus_own(
+    given: str, shown: str, tool: str
+):
+    """The menu writes the name between “ and ”: "Approve computer use on
+    “OFFICE-PC” from now on". A name is shown without any mark that could end
+    that pair early, so nothing after it reads as the menu's own words."""
+    subject = computer_subject(
+        tool, {}, None, Computer(machine_id="machine-1", name=given)
+    )
+
+    assert subject.preview is not None
+    assert subject.preview.object == shown
+    assert subject.name.endswith(f" on “{shown}”")
+    assert subject.name.count("“") == subject.name.count("”") == 1
 
 
 @pytest.mark.parametrize(

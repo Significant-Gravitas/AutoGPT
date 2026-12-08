@@ -529,31 +529,75 @@ class TestExecutorSetup:
         shim.computer_use_tools = ["click", "type_text"]
         return shim
 
+    # The chat a turn belongs to, as far as these read it: the gate is
+    # patched where it is asked whether the chat can ask.
+    _CHAT = cast(ChatSession, SimpleNamespace(session_id="session-1"))
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("rolled_out", "capabilities", "expected"),
+        ("rolled_out", "capabilities", "can_ask", "expected"),
         [
             # The flag first: while it is off, no switch on the computer helps.
-            (False, ("computer_use",), "not_rolled_out"),
-            (False, (), "not_rolled_out"),
-            (True, ("files", "shell"), "not_offered"),
-            (True, ("computer_use",), None),
+            (False, ("computer_use",), True, "not_rolled_out"),
+            (False, (), False, "not_rolled_out"),
+            (True, ("files", "shell"), True, "not_offered"),
+            (True, ("files", "shell"), False, "not_offered"),
+            # Then whether the chat can ask the user to approve it.
+            (True, ("computer_use",), False, "cannot_ask"),
+            (True, ("computer_use",), True, None),
         ],
     )
     async def test_screen_control_is_off_for_the_first_reason_that_holds(
-        self, rolled_out, capabilities, expected
+        self, rolled_out, capabilities, can_ask, expected
     ):
         """SECRT-3953: with the gate a yes or no, nothing could tell the
         model, or the user, which of these it was."""
-        with patch(
-            "backend.copilot.sdk.service.is_computer_use_enabled",
-            new_callable=AsyncMock,
-            return_value=rolled_out,
-        ) as flag:
-            reason = await _local_pc_screen_off(self._computer(*capabilities), "user-1")
+        with (
+            patch(
+                "backend.copilot.sdk.service.is_computer_use_enabled",
+                new_callable=AsyncMock,
+                return_value=rolled_out,
+            ) as flag,
+            patch(
+                "backend.copilot.sdk.service.gate_active",
+                new_callable=AsyncMock,
+                return_value=can_ask,
+            ),
+        ):
+            reason = await _local_pc_screen_off(
+                self._computer(*capabilities), "user-1", self._CHAT
+            )
 
         assert reason == expected
         flag.assert_awaited_once_with("user-1")
+
+    @pytest.mark.asyncio
+    async def test_a_chat_that_cannot_ask_begins_with_the_tools_and_computer_use_off(
+        self,
+    ):
+        """Computer use runs only on the user's approval. On an account
+        without the approval system no call could ever be approved, so the
+        turn begins with computer use off (which keeps the CLI's beta header
+        off) and with the tools, and a call says why."""
+        with (
+            patch(
+                "backend.copilot.sdk.service.is_computer_use_enabled",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "backend.copilot.sdk.service.gate_active",
+                new_callable=AsyncMock,
+                return_value=False,
+            ) as asked,
+        ):
+            access = await _local_pc_access(
+                self._computer("computer_use"), "user-1", self._CHAT
+            )
+
+        assert access.screen_off == "cannot_ask"
+        assert access.screen_tools is True
+        asked.assert_awaited_once_with("user-1", self._CHAT)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("stored", [None, "denied", "pending"])
@@ -570,12 +614,19 @@ class TestExecutorSetup:
                 return_value=True,
             ),
             patch(
+                "backend.copilot.sdk.service.gate_active",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
                 "backend.api.features.local_executor.consent.get_redis_async",
                 new_callable=AsyncMock,
                 return_value=record,
             ) as read,
         ):
-            access = await _local_pc_access(self._computer("computer_use"), "user-1")
+            access = await _local_pc_access(
+                self._computer("computer_use"), "user-1", self._CHAT
+            )
 
         assert access.screen_off is None
         assert access.screen_tools is True
@@ -590,7 +641,9 @@ class TestExecutorSetup:
             new_callable=AsyncMock,
             return_value=True,
         ):
-            assert await _local_pc_screen_off(shim, "user-1") == "not_offered"
+            assert (
+                await _local_pc_screen_off(shim, "user-1", self._CHAT) == "not_offered"
+            )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -605,7 +658,9 @@ class TestExecutorSetup:
             new_callable=AsyncMock,
             return_value=False,
         ):
-            access = await _local_pc_access(self._computer(*capabilities), "user-1")
+            access = await _local_pc_access(
+                self._computer(*capabilities), "user-1", self._CHAT
+            )
 
         assert access.name == "OFFICE-PC"
         assert access.platform == "windows"
@@ -621,12 +676,21 @@ class TestExecutorSetup:
         """Whatever the computer offers: the tools are how the model knows
         the computer can do it, and a call says what is off. Registering them
         grants nothing."""
-        with patch(
-            "backend.copilot.sdk.service.is_computer_use_enabled",
-            new_callable=AsyncMock,
-            return_value=True,
+        with (
+            patch(
+                "backend.copilot.sdk.service.is_computer_use_enabled",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "backend.copilot.sdk.service.gate_active",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
         ):
-            access = await _local_pc_access(self._computer(*capabilities), "user-1")
+            access = await _local_pc_access(
+                self._computer(*capabilities), "user-1", self._CHAT
+            )
 
         assert access.screen_tools is True
 
@@ -3204,7 +3268,9 @@ async def test_local_pc_shell_tools_follow_hello_capabilities(
         new_callable=AsyncMock,
         return_value=False,
     ):
-        access = await _local_pc_access(shim, "user-1")
+        access = await _local_pc_access(
+            shim, "user-1", cast(ChatSession, SimpleNamespace(session_id="session-1"))
+        )
     assert access.hidden_tools() == expected
 
 

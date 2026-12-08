@@ -442,28 +442,44 @@ async def test_an_unsupervised_chat_is_asked_nothing():
 
 
 async def test_an_account_without_the_approval_system_is_told_it_cannot_ask():
-    """Computer use needs the approval system. The tools are there, the
-    computer offers it, and a call says why it did not run."""
+    """Computer use needs the approval system. The computer offers it and
+    the tools are in the turn, as for a computer that has it switched off;
+    it is off all the same, so the CLI starts without the computer-use beta
+    and each tool says why it did not run."""
     pc = computer(commands=True, screen=True)
 
     turn = await chat(pc, [_READ_THE_TOOLS, _SEE])
-    listed, refused = turn.answers
 
     assert _SCREEN_TOOLS <= turn.tools
-    assert "Work window by window." in listed
-    assert (
-        "`local_pc_computer` did not run. Computer use runs only once the user "
-        "has approved it, and this chat cannot ask them" in refused
-    )
+    assert turn.cli_beta is False
+    for tool, answer in zip(
+        ("local_pc_computer_tools", "local_pc_computer"), turn.answers, strict=True
+    ):
+        assert (
+            f"`{tool}` did not run. Computer use runs only once the user has "
+            "approved it, and this chat cannot ask them" in answer
+        )
+    pc.computer.tools.assert_not_awaited()
     pc.computer.call.assert_not_awaited()
 
 
 async def test_nothing_about_the_card_is_in_the_prompt_or_the_message():
     """What Otto learns of the ask, it learns from the call that was held."""
     pc = computer(commands=True, screen=True)
+    approvals = Approvals(USER)
 
-    turn = await chat(pc, [_SEE], approvals=Approvals(USER))
+    turn = await chat(pc, [_SEE], approvals=approvals)
 
+    (card,) = approvals.rows.values()
+    said_by_the_card = (
+        card.message,
+        card.payload["headline"]["ask"],
+        card.payload["subject"]["name"],
+        card.payload["reason"],
+        "from now on",
+        "local_pc_computer",
+    )
+    assert card.payload["headline"]["ask"] == "Use your computer"
     for told in (turn.system_prompt, turn.query):
-        for phrase in ("from now on", "local_pc_computer", "OFFICE-PC", "omputer use"):
+        for phrase in said_by_the_card:
             assert phrase not in told, phrase

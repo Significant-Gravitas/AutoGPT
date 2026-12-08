@@ -21,13 +21,18 @@ so a rule the user sets holds for that computer and no other:
   links or files to open, an inspector port). A call that uses one asks on
   a card that shows the path, the script or what runs.
 
-A call made while the tool list could not be read is asked about as computer
-use, with why it asks: nobody can tell yet which of the three it is.
+Which of the three a call is, only the computer's tool list says. While that
+cannot be read the call cannot run either, so it is refused before the gate
+asks anyone (``computer_use_tools.computer_use_subject``): every card is for
+a subject somebody could read.
 
 The handler runs a call only on a verdict the gate reached on that call's
 subject as the tool list reads when it runs, or on the user's approval of the
 exact call (``mcp_seam.approved_for``), and the shim refuses a disk argument
 it was not sent as approved.
+
+Nothing here reads the turn or the computer: a subject is worked out from
+what it is handed.
 """
 
 from typing import Any
@@ -35,12 +40,10 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from backend.blocks._preview import ChangePreview
-from backend.copilot import gate
 from backend.copilot.constants import AUTOPILOT_NAME
-from backend.copilot.context import get_execution_context
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import Subject
-from backend.copilot.local_pc_access import LocalPCAccess, off_refusal, one_line
+from backend.copilot.local_pc_name import one_line
 from backend.copilot.tools.local_pc_shim import LocalPCShim, ShimConnectionGuard
 
 _KEY_PREFIX = "local_pc_computer"
@@ -148,41 +151,12 @@ def use_subject(computer: Computer) -> Subject:
     )
 
 
-def unreadable_subject(computer: Computer) -> Subject:
-    """The tool list could not be read, so nobody can tell whether the call
-    reaches the disk. It is asked about as computer use on *computer*, with
-    why it asks, the way the gate asks about a workflow with a step it cannot
-    read: under that workflow's own key (``gate.subject.workflow_subject``).
-    So the rule its card offers is the one computer use keeps. The handler
-    still runs the call only as what the tool list says it is, once it reads."""
-    return use_subject(computer).model_copy(
-        update={
-            "reason": (
-                f"{AUTOPILOT_NAME} could not read which of this computer's tools "
-                "reach its disk, so he asks."
-            )
-        }
-    )
-
-
-async def unapproved_refusal(name: str, shim: LocalPCShim, call: str = "") -> str:
-    """Why a call of the tool *name* that no verdict of the gate covers did
-    not run: this chat cannot ask, or the gate's verdict is on what the call
-    was when it was checked. *call* names the call in the second sentence,
-    where *name* carries a driver tool's."""
-    user_id, session = get_execution_context()
-    if session is None or not await gate.gate_active(user_id, session):
-        access = LocalPCAccess(name=shim.display_name, platform=shim.platform)
-        return off_refusal(name, "screen", "cannot_ask", access)
-    return (
-        f"`{call or name}` did not run: the call no longer matches what was "
-        "approved, so nothing approved it as it stands. Nothing ran. Make the "
-        "call again."
-    )
-
-
 def use_subject_key(machine_id: str) -> str:
     return f"{_KEY_PREFIX}:use@{machine_id}"
+
+
+def clipboard_subject_key(machine_id: str) -> str:
+    return f"{_KEY_PREFIX}:clipboard@{machine_id}"
 
 
 def disk_subject_key(tool: str, used: list[str], machine_id: str) -> str:
@@ -223,7 +197,7 @@ def tool_spec(catalog: dict[str, Any], tool: str) -> dict[str, Any] | None:
 
 def _clipboard_subject(computer: Computer) -> Subject:
     return Subject(
-        key=_clipboard_subject_key(computer.machine_id),
+        key=clipboard_subject_key(computer.machine_id),
         name=f"clipboard use {computer.placed}",
         effect=Effect.EXTERNAL,
         reason=(
@@ -235,10 +209,6 @@ def _clipboard_subject(computer: Computer) -> Subject:
             ask="Use your computer's clipboard", object=computer.shown or None
         ),
     )
-
-
-def _clipboard_subject_key(machine_id: str) -> str:
-    return f"{_KEY_PREFIX}:clipboard@{machine_id}"
 
 
 def _disk_subject(
