@@ -20,7 +20,9 @@ from backend.executor.utils import (
     CRED_ERR_NOT_AVAILABLE_PREFIX,
     CRED_ERR_UNKNOWN_PREFIX,
     _construct_starting_node_execution_input,
+    _run_credentials,
     _validate_node_input_credentials,
+    validate_and_construct_node_execution_input,
 )
 from backend.integrations.credentials_store import exa_credentials
 from backend.util.exceptions import GraphValidationError
@@ -117,6 +119,55 @@ async def test_a_shared_connection_that_cannot_be_read_is_a_failed_lookup(
     assert raised.node_errors == {
         "node-0": {"credentials": f"{CRED_ERR_NOT_AVAILABLE_PREFIX} {failure}"}
     }
+
+
+@pytest.mark.asyncio
+async def test_a_shared_connection_is_looked_up_once_however_many_nodes_name_it(
+    mocker: MockerFixture,
+):
+    _patch_store(mocker, AsyncMock(return_value=[]))
+    lookup = mocker.patch(
+        "backend.executor.run_credentials.usable_shared_credential",
+        AsyncMock(return_value=MagicMock(credentials=STORED)),
+    )
+
+    errors, _ = await _validate_node_input_credentials(
+        _graph([STORED.id] * 5),
+        "user-a",
+        user_credentials=_run_credentials("user-a", "org-1"),
+    )
+
+    assert dict(errors) == {}
+    lookup.assert_awaited_once_with("user-a", "org-1", STORED.id)
+
+
+@pytest.mark.asyncio
+async def test_a_runs_credentials_are_validated_in_its_organization(
+    mocker: MockerFixture,
+):
+    """Validating a new run looks up the team's and the organization's
+    connections in the run's organization, so one its starter may use there
+    doesn't read as unknown."""
+    db = MagicMock(
+        get_graph=AsyncMock(return_value=MagicMock()),
+        validate_graph_execution_permissions=AsyncMock(),
+    )
+    # Whichever way the process reaches the database.
+    mocker.patch("backend.executor.utils.graph_db", db)
+    mocker.patch(
+        "backend.executor.utils.get_database_manager_async_client", return_value=db
+    )
+    mocker.patch("backend.executor.utils._check_run_input_size")
+    construct = mocker.patch(
+        "backend.executor.utils._construct_starting_node_execution_input",
+        AsyncMock(return_value=([], set())),
+    )
+
+    await validate_and_construct_node_execution_input(
+        "graph-1", "user-a", {}, organization_id="org-1"
+    )
+
+    assert construct.await_args.kwargs["organization_id"] == "org-1"
 
 
 @pytest.mark.parametrize("key", ["expired", "a platform key refused"])

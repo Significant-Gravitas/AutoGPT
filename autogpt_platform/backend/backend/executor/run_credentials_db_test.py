@@ -18,14 +18,14 @@ from backend.blocks.tavily.search import TavilySearchBlock
 from backend.data.model import APIKeyCredentials, CredentialsMetaInput
 from backend.data.user import get_or_create_user, set_user_credentials
 from backend.executor import manager
-from backend.executor.run_credentials import RunCredentials, credentials_source
+from backend.executor.run_credentials import credentials_source
 from backend.executor.utils import (
     CRED_ERR_UNKNOWN_PREFIX,
+    _run_credentials,
     _validate_node_input_credentials,
 )
 from backend.integrations.credential_scope import credential_scope
 from backend.integrations.creds_manager import IntegrationCredentialsManager
-from backend.util.clients import get_integration_credentials_store
 from backend.util.test import SpinTestServer
 
 SECRET = "tvly-team-secret-1234"
@@ -132,11 +132,7 @@ async def _validation_errors(
         errors, _ = await _validate_node_input_credentials(
             _graph(credentials_id),
             user_id,
-            user_credentials=RunCredentials(
-                lambda: get_integration_credentials_store().get_all_creds(user_id),
-                user_id,
-                organization_id,
-            ),
+            user_credentials=_run_credentials(user_id, organization_id),
         )
     return dict(errors)
 

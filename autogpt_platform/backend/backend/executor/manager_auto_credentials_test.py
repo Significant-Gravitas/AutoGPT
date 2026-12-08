@@ -90,6 +90,71 @@ async def test_auto_credentials_happy_path(
 
 
 @pytest.mark.asyncio
+async def test_a_picked_sign_in_a_team_owns_is_leased_under_the_teams_key(
+    mocker: MockerFixture,
+    google_drive_file_data,
+    mock_input_model,
+    mock_creds_manager,
+):
+    """In a person's own run, a picked sign-in their team owns, which they may
+    use in the run's organization, is leased through the team's store."""
+    from backend.executor.auto_credentials import acquire_auto_credentials
+
+    manager, mock_creds, mock_lease = mock_creds_manager
+    shared_manager = mocker.AsyncMock()
+    shared_manager.acquire_lease.return_value = mock_lease
+    source = mocker.patch(
+        "backend.executor.auto_credentials.credentials_source",
+        mocker.AsyncMock(return_value=(shared_manager, "team:team-1")),
+    )
+
+    extra_kwargs, leases = await acquire_auto_credentials(
+        input_model=mock_input_model,
+        input_data={"spreadsheet": google_drive_file_data["valid"]},
+        creds_manager=manager,
+        user_id="user-1",
+        organization_id="org-1",
+    )
+
+    source.assert_awaited_once_with(manager, "user-1", "org-1", "cred-id-123")
+    shared_manager.acquire_lease.assert_awaited_once_with("team:team-1", "cred-id-123")
+    manager.acquire_lease.assert_not_awaited()
+    assert extra_kwargs["credentials"] == mock_creds
+    assert leases == [mock_lease]
+
+
+@pytest.mark.asyncio
+async def test_an_owner_referenced_sign_in_never_resolves_a_shared_connection(
+    mocker: MockerFixture,
+    google_drive_file_data,
+    mock_input_model,
+    mock_creds_manager,
+):
+    """In an OWNER-mode run, even in an organization, the workflow owner's
+    picked sign-in is read in the owner's store only."""
+    from backend.executor.auto_credentials import acquire_auto_credentials
+
+    manager, _, _ = mock_creds_manager
+    source = mocker.patch(
+        "backend.executor.auto_credentials.credentials_source", mocker.AsyncMock()
+    )
+    owner_value = {**google_drive_file_data["valid"], "id": "owner-resource"}
+
+    await acquire_auto_credentials(
+        input_model=mock_input_model,
+        input_data={"spreadsheet": google_drive_file_data["valid"]},
+        creds_manager=manager,
+        user_id="consumer-1",
+        credentials_owner_id="owner-1",
+        owner_field_values={"spreadsheet": owner_value},
+        organization_id="org-1",
+    )
+
+    source.assert_not_awaited()
+    manager.acquire_lease.assert_awaited_once_with("owner-1", "cred-id-123")
+
+
+@pytest.mark.asyncio
 async def test_auto_credentials_field_none_static_raises(
     mocker: MockerFixture,
     mock_input_model,

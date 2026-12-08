@@ -330,6 +330,61 @@ async def test_a_persons_run_reads_a_shared_connection_through_its_owner():
 
 
 @pytest.mark.asyncio
+async def test_a_reference_only_field_reads_a_shared_connection_through_its_owner():
+    """A runtime-managed reference to a team's connection is read in the
+    team's store, as a leased one is."""
+    credentials = _codex_credentials("cred-1")
+    manager = MagicMock()
+    manager.get = AsyncMock(return_value=credentials)
+    block = _block_with_credentials(
+        {"credentials": CodexCredentialsInput},
+        {},
+        reference_only_fields={"credentials"},
+    )
+    source = AsyncMock(return_value=(manager, "team:team-1"))
+
+    with (
+        patch("backend.executor.manager.credentials_source", new=source),
+        patch("backend.executor.manager.enforce_codex_access", new=AsyncMock()),
+    ):
+        outputs = [
+            item
+            async for item in execute_node(
+                _node(block),
+                _entry(
+                    {"credentials": _credential_metadata("cred-1")},
+                    execution_context=ExecutionContext(organization_id="org-1"),
+                ),
+                _processor(manager),
+            )
+        ]
+
+    assert outputs == [("response", "ok")]
+    manager.get.assert_awaited_once_with("team:team-1", "cred-1")
+
+
+@pytest.mark.asyncio
+async def test_a_run_hands_its_organization_to_picker_credentials():
+    """Picked sign-ins resolve in the run's organization, as its other
+    credentials do."""
+    manager = MagicMock()
+    picker = AsyncMock(return_value=({}, []))
+
+    with patch("backend.executor.manager.acquire_auto_credentials", new=picker):
+        outputs = [
+            item
+            async for item in execute_node(
+                _node(_block_with_credentials({}, {})),
+                _entry({}, execution_context=ExecutionContext(organization_id="org-1")),
+                _processor(manager),
+            )
+        ]
+
+    assert outputs == [("response", "ok")]
+    assert picker.await_args.kwargs["organization_id"] == "org-1"
+
+
+@pytest.mark.asyncio
 async def test_owner_mode_never_reads_a_shared_connection():
     """A team's or the organization's connection resolves only for a person's
     own run; an OWNER-mode reference is read in the owner's store alone."""

@@ -125,7 +125,8 @@ written one row at a time (`backend/data/shared_credentials.py`,
   again when the run validates and at each node: once they leave the team,
   the next node can't read it, and a connection they may not use reads as
   unknown, as a missing one does. Its title stays out of the run's record.
-  An OWNER-mode run (a grant) never reads one.
+  In an OWNER-mode run (a grant), the workflow owner's references are read
+  in the owner's store only.
 
 ## Not yet
 

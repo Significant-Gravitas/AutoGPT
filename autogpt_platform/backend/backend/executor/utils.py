@@ -1030,6 +1030,16 @@ def _credentials_snapshot(user_id: str) -> CredentialsSnapshot:
     )
 
 
+def _run_credentials(user_id: str, organization_id: str | None) -> RunCredentials:
+    """`_credentials_snapshot` of a run's starter, which also finds the team's
+    and the organization's connections they may use in *organization_id*."""
+    return RunCredentials(
+        lambda: get_integration_credentials_store().get_all_creds(user_id),
+        user_id,
+        organization_id,
+    )
+
+
 def owner_referenced_credentials(
     input_default: Mapping[str, Any],
     input_model: type[BlockSchema],
@@ -1215,11 +1225,7 @@ async def _construct_starting_node_execution_input(
         ]
     """
     # Use new validation function that includes credentials
-    user_credentials = RunCredentials(
-        lambda: get_integration_credentials_store().get_all_creds(user_id),
-        user_id,
-        organization_id,
-    )
+    user_credentials = _run_credentials(user_id, organization_id)
     validation_errors, nodes_to_skip = await validate_graph_with_credentials(
         graph,
         user_id,
