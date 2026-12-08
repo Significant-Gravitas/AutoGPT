@@ -61,6 +61,7 @@ import approvalOne from "./model-scripts/task-approval-one.json";
 import approvalsTen from "./model-scripts/task-approvals-ten.json";
 import {
   approveButton,
+  holdHomeFeed,
   includeToggle,
   includeToggles,
   isReviewAction,
@@ -561,6 +562,50 @@ test.describe("tasks, flag on", () => {
         tasks.map((t) => t.id),
         "one task in the chat",
       ).toEqual([chat.taskID]);
+    });
+
+    await test.step("J7.6b back on Home from the chat, nothing from the last visit shows and the result is no longer new", async () => {
+      const read = await holdHomeFeed(page);
+      try {
+        // Through the sidebar, as a person goes back: a reload would empty
+        // the page's cache and hide a feed drawn from the last visit.
+        await page
+          .locator('[data-sidebar="sidebar"]')
+          .getByRole("link", { name: "Home", exact: true })
+          .click();
+        await page.waitForURL((url) => url.pathname === "/home");
+        await read.started;
+        const region = yourTasks(page);
+        await expect(
+          region.getByRole("status", { name: "Loading your tasks" }),
+          "Home waits for this visit's own read",
+        ).toBeVisible();
+        await expect(
+          region.getByRole("button", { name: "Open report.md" }),
+          "the last visit's result card is not drawn",
+        ).toHaveCount(0);
+        await expect(
+          region.getByText("New", { exact: true }),
+          "nothing reads as new",
+        ).toHaveCount(0);
+      } finally {
+        await read.release();
+      }
+      await expect(
+        yourTasks(page).getByRole("status", { name: "Loading your tasks" }),
+        "Home's tasks should finish loading",
+      ).toHaveCount(0, { timeout: KEEPER_TIMEOUT });
+      const feed = await homeFeed(page);
+      expect(
+        feed.cards.map((card) => card.task.id),
+        "a seen result leaves Home's feed",
+      ).not.toContain(chat.taskID);
+      await expect
+        .poll(() => teamMemberLine(page, chat.expert.name), {
+          message: "the expert no longer has a new result",
+        })
+        .not.toBe("New result");
+      expect((await taskDetail(page, chat.taskID)).seen).toBe(true);
     });
 
     await test.step("J7.7 each model turn ran once and was charged as billed", async () => {

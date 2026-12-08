@@ -24,7 +24,8 @@ interface Args {
 
 /** Home's tasks: the feed read every minute (sooner while someone works) and
  *  on focus, kept steady under the person (nothing leaves without an answer),
- *  as the cards' view. */
+ *  as the cards' view. Only a feed read during this visit is drawn: one the
+ *  cache holds from an earlier visit is never shown as current. */
 export function useHomeTasksFeed({
   suggestions,
   canStartIdeas,
@@ -35,11 +36,17 @@ export function useHomeTasksFeed({
     query: {
       select: (response) => okData(response) ?? null,
       staleTime: 0,
+      // Dropped when Home closes, and read again on every visit.
+      gcTime: 0,
+      refetchOnMount: "always",
       refetchInterval: (query) => feedRefreshMs(okData(query.state.data)),
       refetchOnWindowFocus: true,
     },
   });
-  const feed = query.data ?? null;
+  // Set once this visit's own read lands; later reads keep the cards.
+  const [isRead, setIsRead] = useState(false);
+  if (!isRead && query.isFetchedAfterMount && query.isSuccess) setIsRead(true);
+  const feed = isRead ? (query.data ?? null) : null;
   const sticky = useStickyCards(feed?.cards);
   const [ideaIndex, setIdeaIndex] = useState(0);
   const refreshSoon = useRefreshSoon();
@@ -70,12 +77,22 @@ export function useHomeTasksFeed({
   return {
     view,
     attention: feed?.attention ?? [],
-    // A failed refresh keeps the last feed; only a first load that failed
-    // takes the section.
-    status: query.isLoading ? "loading" : view ? "ready" : "error",
+    // A failed refresh keeps the last feed; only this visit's first read
+    // failing takes the section.
+    status: feedStatus(isRead, query, Boolean(view)),
     retry: () => void query.refetch(),
     callbacks,
   } as const;
+}
+
+function feedStatus(
+  isRead: boolean,
+  query: { isFetchedAfterMount: boolean; isError: boolean },
+  hasView: boolean,
+) {
+  if (!isRead)
+    return query.isFetchedAfterMount && query.isError ? "error" : "loading";
+  return hasView ? "ready" : "error";
 }
 
 /** One feed read per burst of answers; the cards stay steady meanwhile. */

@@ -981,6 +981,18 @@ and asks for no tasks.
   with one "Try again", in an alert, the same form as the chat's card
   (`ExpertTaskCardError`); the shared `ErrorCard` and its report buttons
   are not used here.
+- **No cached first paint.** Home draws only a feed read during this visit
+  (`useHomeTasksFeed`). The feed's query is dropped when Home closes
+  (`gcTime: 0`) and read again on every visit (`refetchOnMount: "always"`),
+  and a feed the cache already holds (from a remount, or a future prefetch)
+  is not drawn until this visit's own read lands: until then Home shows the
+  loading shape, and if that read fails, "Couldn't load your tasks." rather
+  than the older cards. Nothing from an older feed is marked seen, counted
+  as answered elsewhere or reported shown, and `home_viewed` waits for the
+  read too. Once it has landed, refreshes (focus, the poll, after an answer)
+  keep the cards on screen, so ticks and the card in front are not lost. A
+  tab hidden for long is drawn from its last read until the focus read
+  lands; swapping it for the loading shape would lose the queue's state.
 - **While someone works** the heading says who ("Max is working. It'll show
   here when something needs you."; Home promises no message, since whether
   Otto's email can reach the person is checked only on the chat card) and

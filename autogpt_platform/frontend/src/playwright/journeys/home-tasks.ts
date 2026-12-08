@@ -3,6 +3,7 @@ import {
   type Locator,
   type Page,
   type Request,
+  type Route,
 } from "@playwright/test";
 
 // Home with tasks on (home/components/HomeTasks): one card at a time under
@@ -24,6 +25,37 @@ export async function openTasksHome(page: Page) {
 
 export function yourTasks(page: Page) {
   return page.getByRole("region", { name: "Your tasks", exact: true });
+}
+
+const HOME_FEED = "**/api/proxy/api/tasks/home";
+
+/** Holds the page's reads of Home's feed until `release()`. `started`
+ *  settles once the page asks for one. The test's own reads (`homeFeed`)
+ *  go around the page and are not held. */
+export async function holdHomeFeed(page: Page) {
+  let open = () => {};
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  async function hold(route: Route) {
+    await gate;
+    // The page may have moved on, and dropped the request, meanwhile.
+    await route.continue().catch(() => undefined);
+  }
+  const started = page.waitForRequest(
+    (request) =>
+      new URL(request.url()).pathname === "/api/proxy/api/tasks/home",
+    { timeout: 30_000 },
+  );
+  void started.catch(() => undefined);
+  await page.route(HOME_FEED, hold);
+  return {
+    started,
+    async release() {
+      open();
+      await page.unroute(HOME_FEED, hold);
+    },
+  };
 }
 
 /** The card's tick for one approval of a group: "Include Client 3". */
