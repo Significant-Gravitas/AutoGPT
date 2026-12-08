@@ -84,7 +84,7 @@ The rules, per member and role:
 - **Earned and not held:** the bot adds it, and records that it did.
 - **Earned and already held:** recorded as given by hand. The bot never removes it.
 - **Taken off by a person:** it stays off for the life of the link, whoever gave it, even if the member stops earning it and earns it again. Linking a different GitHub account starts a new link.
-- **Gone because the member left the server and came back,** which takes every role away: the bot gives it back.
+- **The member left the server and came back:** Discord takes every role away, so the bot gives it back, even one a person had taken off.
 - **No longer earned,** because the row was deleted or its threshold raised: the bot takes off the copies it gave, and leaves the rest.
 - **Discord refuses it,** for instance because the role sits above the bot's: the bot logs `extra_role_refused`, still sets the tier role, and tries again at the member's next recheck rather than every five minutes. A refused tier role is handled the same way, logged as `tier_role_refused`.
 

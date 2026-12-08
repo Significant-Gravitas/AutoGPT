@@ -271,6 +271,30 @@ describe("extra roles beside the tiers", () => {
     expect(roleCalls("PUT", "d1", ROLE)).toBe(1);
   });
 
+  it("gives back a role a person took off once the member leaves and rejoins, then keeps a later removal", async () => {
+    await linked("d1", 324, 7);
+    await runCron(world.env, world.deps);
+    removeByHand("d1", ROLE);
+    world.clock.advance(HOUR);
+    await makeDue();
+    await runCron(world.env, world.deps);
+    expect(await entries("d1")).toEqual([expect.objectContaining({ off: true })]);
+
+    world.clock.advance(HOUR);
+    world.discord.members.set("d1", { roles: [], pending: false, joinedAt: world.clock.now });
+    world.clock.advance(MINUTE);
+    await makeDue();
+    await runCron(world.env, world.deps);
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-5"]);
+
+    removeByHand("d1", ROLE);
+    world.clock.advance(HOUR);
+    await makeDue();
+    await runCron(world.env, world.deps);
+    expect(world.discord.roles("d1")).toEqual(["role-merged-5"]);
+    expect(await entries("d1")).toEqual([expect.objectContaining({ off: true })]);
+  });
+
   it("tries a refused extra role again at the member's next daily recheck", async () => {
     world.discord.refusedRoles.add(ROLE);
     await linked("d1", 319, 7);

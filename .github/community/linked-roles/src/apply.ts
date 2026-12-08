@@ -36,8 +36,9 @@ function refused(error: unknown): boolean {
 // - Earned, and the member already holds it with no entry: recorded as given by hand.
 // - Earned, not held, no entry: the bot adds it.
 // - An entry, and the member no longer holds it: if they joined the server
-//   after the entry, they left and came back, and the bot adds it again.
-//   Otherwise a person took it off, and it stays off for the life of the link.
+//   after the entry, they left and came back, and the bot adds it again, even
+//   if a person had taken it off. Otherwise a person took it off, and it stays
+//   off for the life of the link.
 // - No longer earned (the row was deleted or its threshold raised): the bot
 //   removes it only if its entry says the bot gave it, and drops the entry.
 //   An entry saying a person took it off is kept.
@@ -74,10 +75,14 @@ async function applyExtras(
     if (entry === undefined) {
       if (holds) kept.push({ role_id: roleId, by: "hand", at: now, off: false });
       else await give(roleId, undefined);
-    } else if (entry.off || holds) {
+    } else if (holds) {
       kept.push(entry);
     } else if (member.joinedAt !== null && member.joinedAt > entry.at) {
+      // Rejoining takes every role away, so the bot can't tell why this one
+      // went. It gives it back, even after a removal by a person.
       await give(roleId, entry);
+    } else if (entry.off) {
+      kept.push(entry);
     } else {
       kept.push({ ...entry, off: true });
     }

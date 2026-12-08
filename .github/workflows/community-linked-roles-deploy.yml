@@ -37,6 +37,20 @@ jobs:
         with:
           persist-credentials: false
 
+      # wrangler.jsonc ships with placeholders until the README's setup fills them in.
+      - name: Check the setup's ids are in the config
+        run: |
+          if grep -q '"database_id": "00000000-0000-0000-0000-000000000000"' wrangler.jsonc; then
+            echo "::error::wrangler.jsonc still has the placeholder database_id. Finish the README's setup first."
+            exit 1
+          fi
+          for key in DISCORD_APPLICATION_ID BADGE_ROLE_ID GITHUB_APP_CLIENT_ID GITHUB_APP_INSTALLATION_ID; do
+            if grep -q "\"$key\": \"\"" wrangler.jsonc; then
+              echo "::error::wrangler.jsonc has no $key. Finish the README's setup first."
+              exit 1
+            fi
+          done
+
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: .github/community/linked-roles/package.json
