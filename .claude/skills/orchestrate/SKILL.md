@@ -38,12 +38,12 @@ STATE_FILE=~/.claude/orchestrator-state.json
 Orchestrating Claude (this Claude session — IS the supervisor)
   └── Reads pane output, checks CI, intervenes with targeted guidance
         run-loop.sh (separate tmux window, every 30s)
-          └── Mechanical only: idle restart, dialog approval, recycle on ORCHESTRATOR:DONE
+          └── Mechanical only: idle restart, dialog approval, count completed agents (orchestrator verifies and recycles)
 ```
 
 **You (the orchestrating Claude)** are the supervisor. After spawning agents, stay in this conversation and actively monitor: poll each agent's pane every 2-3 minutes, check CI, nudge stalled agents, and verify completions. Do not spawn a separate supervisor Claude window — it loses context, is hard to observe, and compounds context compression problems.
 
-**run-loop.sh** is the mechanical layer — zero tokens, handles things that need no judgment: restart crashed agents, press Enter on dialogs, recycle completed worktrees (only after `verify-complete.sh` passes).
+**run-loop.sh** is the mechanical layer — zero tokens, handles things that need no judgment: restart crashed agents, press Enter on dialogs, and count completed agents (which `poll-cycle.sh` transitions to `pending_evaluation`), while the orchestrator runs `verify-complete.sh` and `recycle-agent.sh`.
 
 ## Checkpoint protocol
 
@@ -53,7 +53,7 @@ Agents output checkpoints as they complete each required step:
 CHECKPOINT:<step-name>
 ```
 
-Required steps are passed as args to `spawn-agent.sh` (e.g. `pr-address pr-test`). `run-loop.sh` will not recycle a window until all required checkpoints are found in the pane output. If `verify-complete.sh` fails, the agent is re-briefed automatically.
+Required steps are passed as args to `spawn-agent.sh` (e.g. `pr-address pr-test`). The orchestrator (not `run-loop.sh`) runs `verify-complete.sh` to check all required checkpoints before calling `recycle-agent.sh`, and re-briefs the agent if verification fails.
 
 ## Worktree lifecycle
 
@@ -137,7 +137,7 @@ Per-agent fields:
 - `session_id` — UUID passed to `claude --session-id` at spawn; use with `claude --resume UUID` to restore exact session context after a crash or window close.
 - `last_rebriefed_at` — Unix timestamp of last re-brief; enforces 5-min cooldown to prevent spam.
 
-Agent states: `running` | `idle` | `stuck` | `waiting_approval` | `complete` | `done` | `escalated`
+Agent states: `running` | `idle` | `stuck` | `waiting_approval` | `pending_evaluation` | `complete` | `done` | `escalated`
 
 `done` means verified complete — window is still open, session still alive, worktree still on task branch. Not recycled yet.
 
