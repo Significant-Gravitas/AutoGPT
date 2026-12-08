@@ -377,11 +377,12 @@ def cached(
                 return _MISSING
             payload = _verify_and_strip(cached_bytes)
             if payload is None:
-                logger.warning(
-                    "[SECURITY] Cache HMAC verification failed "
-                    f"for {func_name}, discarding entry: "
-                    "possible tampering or legacy unsigned value"
-                )
+                if _get_hmac_key() is not None:
+                    logger.warning(
+                        "[SECURITY] Cache HMAC verification failed "
+                        f"for {func_name}, discarding entry: "
+                        "possible tampering or legacy unsigned value"
+                    )
                 return _MISSING
             return pickle.loads(payload)
 
@@ -389,7 +390,10 @@ def cached(
             """Set HMAC-signed pickled value in Redis with TTL."""
             try:
                 pickled = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
-                _get_redis().setex(redis_key, ttl_seconds, _sign_payload(pickled))
+                signed = _sign_payload(pickled)
+                if signed is None:
+                    return
+                _get_redis().setex(redis_key, ttl_seconds, signed)
             except Exception as e:
                 logger.error(f"Redis error storing cache for {func_name}: {e}")
 
@@ -423,9 +427,12 @@ def cached(
             """``_set_to_redis`` for a coroutine, bounded the same way."""
             try:
                 pickled = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
+                signed = _sign_payload(pickled)
+                if signed is None:
+                    return
                 async with asyncio.timeout(REDIS_OP_TIMEOUT_S):
                     redis = await _get_async_redis()
-                    await redis.set(redis_key, _sign_payload(pickled), ex=ttl_seconds)
+                    await redis.set(redis_key, signed, ex=ttl_seconds)
             except _NOT_NOW as e:
                 logger.warning(f"Cache write for {func_name} gave up on Redis ({e!r})")
             except Exception as e:
@@ -661,14 +668,21 @@ def _bind_arguments(
     return (), dict(bound.arguments)
 
 
-def _sign_payload(data: bytes) -> bytes:
-    """Return *signature + data* (32-byte HMAC-SHA256 prefix)."""
-    sig = hmac.new(_get_hmac_key(), data, hashlib.sha256).digest()
+def _sign_payload(data: bytes) -> bytes | None:
+    """Return *signature + data* (32-byte HMAC-SHA256 prefix), or `None` when
+    there is no key, in which case the entry must not be stored."""
+    key = _get_hmac_key()
+    if key is None:
+        return None
+    sig = hmac.new(key, data, hashlib.sha256).digest()
     return sig + data
 
 
 def _verify_and_strip(blob: bytes) -> bytes | None:
     """Verify the HMAC prefix and return the payload, or `None`.
+
+    `None` whenever there is no key: nothing can be verified, so every entry
+    counts as a miss rather than being trusted.
 
     During deployment, the cache may still contain unsigned (legacy) entries.
     These will fail verification and return `None`, causing callers to treat
@@ -677,33 +691,33 @@ def _verify_and_strip(blob: bytes) -> bytes | None:
     flush is required, and all entries self-heal on next access within their
     TTL window (max 1 hour for the longest-lived entries).
     """
-    if len(blob) <= _HMAC_SIG_LEN:
+    key = _get_hmac_key()
+    if key is None or len(blob) <= _HMAC_SIG_LEN:
         return None
     sig, data = blob[:_HMAC_SIG_LEN], blob[_HMAC_SIG_LEN:]
-    expected = hmac.new(_get_hmac_key(), data, hashlib.sha256).digest()
+    expected = hmac.new(key, data, hashlib.sha256).digest()
     if hmac.compare_digest(sig, expected):
         return data
     return None
 
 
 @cache
-def _get_hmac_key() -> bytes:
-    """Derive a stable HMAC key for signing cached values in Redis.
+def _get_hmac_key() -> bytes | None:
+    """The key cached values are signed and verified with, or `None`.
 
-    Uses `encryption_key` — a backend-only secret that Redis never sees.
-    This ensures that even if an attacker compromises Redis, they cannot forge
-    valid HMAC signatures for cache entries.
-
-    Falls back to a hardcoded default with a loud warning so the decorator
-    never crashes in development/test environments without secrets configured.
+    Uses `encryption_key` — a backend-only secret that Redis never sees, so a
+    Redis writer cannot forge a signature. Unset, there is no key to sign or
+    verify with, and the shared cache refuses both rather than trust what it
+    cannot check.
     """
     secret = settings.secrets.encryption_key
     if not secret:
-        logger.warning(
-            "[SECURITY] No encryption_key configured: cache HMAC signing will use a "
-            "weak default key. Set ENCRYPTION_KEY for production deployments."
+        logger.error(
+            "[SECURITY] No encryption_key configured: the shared Redis cache is "
+            "disabled, since its entries can be neither signed nor trusted. "
+            "Set ENCRYPTION_KEY to enable it."
         )
-        secret = "autogpt-cache-default-hmac-key"
+        return None
     return hashlib.sha256(secret.encode()).digest()
 
 
