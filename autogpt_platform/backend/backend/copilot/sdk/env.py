@@ -310,8 +310,8 @@ def build_sdk_env(
     )
     # Harden the multi-tenant deployment (cli_flags.py). Every other mode
     # strips the experimental betas, context-management-2025-06-27 included:
-    # OpenRouter refuses them, and Anthropic direct mode loses nothing it
-    # turns on by default.
+    # OpenRouter refuses them, and Anthropic direct mode doesn't turn them on
+    # by default, so it loses nothing.
     env.update(hardened_cli_flags(experimental_betas=computer_use_via_cli))
     if computer_use_via_cli:
         existing_betas = (env.get("ANTHROPIC_BETAS") or "").strip()

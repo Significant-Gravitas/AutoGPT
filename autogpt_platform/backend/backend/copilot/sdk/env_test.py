@@ -501,6 +501,19 @@ class TestHardenedCliFlags:
 
         assert hardened_cli_flags().items() <= result.items()
 
+    @pytest.mark.parametrize(
+        "overrides",
+        [{"use_openrouter": False}, {"use_claude_code_subscription": True}],
+        ids=["direct", "subscription"],
+    )
+    @patch("backend.copilot.sdk.env.validate_subscription")
+    def test_computer_use_keeps_the_always_on_settings(self, _mock_validate, overrides):
+        result = _build_in_mode(overrides, {"enable_computer_use_beta": True})
+
+        # The computer-use path ran: its betas stay on.
+        assert "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS" not in result
+        assert hardened_cli_flags(experimental_betas=True).items() <= result.items()
+
 
 class TestSubagentsRunOnTheTurnsModel:
     """Every mode pins sub-agents to the turn's model, whatever model the Agent

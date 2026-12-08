@@ -1823,12 +1823,12 @@ class OrchestratorBlock(Block):
 
         sdk_error: Exception | None = None
         try:
-            # The copilot's hardened settings (cli_flags.py). Among them: the
-            # CLI's experimental betas hide MCP tools behind its ToolSearch
-            # (the model then sees none of the graph's tools until it
-            # searches) and send the context-management beta OpenRouter
-            # refuses, and its nonessential traffic turns on built-ins such
-            # as DesignSync.
+            # The hardened settings every tenant CLI starts with
+            # (cli_flags.py). Among them: the CLI's experimental betas hide
+            # MCP tools behind its ToolSearch (the model then sees none of the
+            # graph's tools until it searches) and send the context-management
+            # beta OpenRouter refuses, and its nonessential traffic turns on
+            # built-ins such as DesignSync.
             sdk_env = {**await key_relay.start(), **hardened_cli_flags()}
             # Build SDK options
             options = ClaudeAgentOptions(
