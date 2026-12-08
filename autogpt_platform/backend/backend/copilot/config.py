@@ -1,8 +1,9 @@
 """Configuration management for chat system."""
 
+import json
 import logging
 import os
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 from pydantic import (
@@ -13,7 +14,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from backend.util.clients import OPENROUTER_BASE_URL
 from backend.util.llm.providers import ProviderLiteral
@@ -48,12 +49,38 @@ ANTHROPIC_OPENAI_COMPAT_BASE_URL = "https://api.anthropic.com/v1/"
 # can't drift.
 _DEFAULT_TITLE_MODEL = "anthropic/claude-haiku-5.5"
 _DEFAULT_SIMULATION_MODEL = "google/gemini-2.5-flash-lite"
+# The onboarding interview's floor: a fast model with thinking off reaches its
+# first token in well under a second on the interviewer prompt.
+_DEFAULT_ONBOARDING_INTERVIEW_MODEL = "anthropic/claude-haiku-5.5"
 # Default for ``fast_advanced_model`` — kept in sync with the field default
 # below. ``_apply_local_aux_models`` reads this to detect "operator left it
 # at the cloud default" so it can rewrite to ``fast_standard_model`` under
 # local transport (otherwise an "advanced" tier request 404s against
 # Ollama's OpenAI shim — no ``anthropic/`` slugs there).
 _DEFAULT_FAST_ADVANCED_MODEL = "anthropic/claude-opus-5-5"
+
+# Vendor prefixes that exist in the OpenRouter catalog (i.e. accepted by the
+# cloud transports and rejected by Ollama's OpenAI shim). Kept as an explicit
+# set rather than detecting any '/' so a custom registry path
+# ('myregistry.io/foo') used as a model name isn't taken for a cloud slug.
+_CLOUD_VENDOR_PREFIXES = (
+    "openai/",
+    "anthropic/",
+    "google/",
+    "meta-llama/",
+    "mistralai/",
+    "deepseek/",
+    "qwen/",
+    "x-ai/",
+    "cohere/",
+)
+
+
+def is_cloud_vendor_slug(model: str) -> bool:
+    """Whether ``model`` names a cloud vendor's model, which a local server
+    doesn't have. Bare tags and custom registry paths don't."""
+    return model.startswith(_CLOUD_VENDOR_PREFIXES)
+
 
 TransportName = Literal["subscription", "openrouter", "direct_anthropic", "local"]
 CopilotLlmAuthProvider = Literal["platform", "codex", "microsoft_365_copilot"]
@@ -237,6 +264,15 @@ class ChatConfig(BaseSettings):
         ),
         description="SDK (extended-thinking) path, 'advanced' tier.  LD "
         "override: ``copilot-model-routing[thinking][advanced]``.",
+    )
+    onboarding_interview_model: str = Field(
+        default=_DEFAULT_ONBOARDING_INTERVIEW_MODEL,
+        description="Model for Otto's onboarding interview, which always runs "
+        "on the baseline path with thinking off and ignores the tier toggle. "
+        "The catalog's ``copilot_onboarding_interview`` routing cell comes "
+        "first (see ``copilot/model_router.py``); this value is the fallback. "
+        "Auto-overridden to match ``fast_standard_model`` under ``use_local`` "
+        "when left at the cloud default — see ``_apply_local_aux_models``.",
     )
     learning_reviewer_model: str = Field(
         default="",
@@ -729,6 +765,11 @@ class ChatConfig(BaseSettings):
         "also requires the credentials to be valid — use the ``openrouter_active`` "
         "property for the final answer.",
     )
+    openrouter_provider_order: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        description="Ordered allowed providers for Claude-only OpenRouter SDK sessions. "
+        "Empty preserves default routing; a nonempty list forbids outside fallbacks.",
+    )
     use_claude_code_subscription: bool = Field(
         default=False,
         description="For personal/dev use: use Claude Code CLI subscription auth instead of API keys. Requires `claude login` on the host. Only works with SDK mode.",
@@ -798,7 +839,7 @@ class ChatConfig(BaseSettings):
         description="E2B API key. Falls back to E2B_API_KEY environment variable.",
     )
     e2b_sandbox_template: str = Field(
-        default="agpt-desktop-1x2-cfc276e0",
+        default="agpt-desktop-1x2-a8372fd1",
         description="E2B sandbox template for copilot sessions. The default is our "
         "own image (E2B's desktop image at 1 vCPU / 2 GiB, ~$0.08/h running, "
         "no display started), built on the team automatically the first time "
@@ -817,6 +858,14 @@ class ChatConfig(BaseSettings):
     e2b_sandbox_on_timeout: Literal["kill", "pause"] = Field(
         default="pause",
         description="E2B lifecycle action on timeout: 'pause' (default, free) or 'kill'.",
+    )
+    e2b_desktop_usd_per_hour: float = Field(
+        default=0.08,
+        ge=0,
+        allow_inf_nan=False,
+        description="What a box's running time costs, charged to the user's usage "
+        "allowance when they open its desktop from the Computer tab or side panel. "
+        "The default is E2B's price for the default template; 0 charges nothing.",
     )
 
     # --- Local PC executor ---
@@ -1146,6 +1195,31 @@ class ChatConfig(BaseSettings):
             )
         return v
 
+    @field_validator("openrouter_provider_order", mode="before")
+    @classmethod
+    def split_openrouter_provider_order(cls, v):
+        """Read a comma-separated provider list or a JSON array."""
+        if isinstance(v, str):
+            v = v.strip()
+            if not v:
+                return []
+            try:
+                parsed = json.loads(v)
+            except json.JSONDecodeError:
+                if v.startswith(("[", "{")):
+                    raise
+                return [name.strip().strip("\"'") for name in v.split(",")]
+            return [parsed] if isinstance(parsed, str) else parsed
+        return v
+
+    @field_validator("openrouter_provider_order")
+    @classmethod
+    def validate_openrouter_provider_order(cls, v: list[str]) -> list[str]:
+        names = [name.strip() for name in v]
+        if any(not name for name in names):
+            raise ValueError("Provider entries must not be blank")
+        return names
+
     @field_validator("claude_agent_cli_path", mode="before")
     @classmethod
     def get_claude_agent_cli_path(cls, v):
@@ -1254,7 +1328,8 @@ class ChatConfig(BaseSettings):
         across half a dozen ``CHAT_*_MODEL`` envs. Only fires when the
         field is still at the cloud default — explicit overrides win.
 
-        Covers ``title_model`` + ``simulation_model`` (aux call sites)
+        Covers ``title_model`` + ``simulation_model`` (aux call sites),
+        ``onboarding_interview_model`` (the interview's own route)
         AND ``fast_advanced_model`` (the "advanced" baseline tier);
         without the advanced derivation, a user clicking the advanced
         toggle in the UI sends ``anthropic/claude-opus-5-5`` to Ollama
@@ -1288,33 +1363,14 @@ class ChatConfig(BaseSettings):
         if not self.transport.inherit_fast_model_for_aux:
             return self
 
-        # Vendor prefixes that exist in the OpenRouter catalog (i.e.
-        # accepted by the cloud transports and rejected by Ollama's
-        # OpenAI shim). Kept as an explicit set rather than detecting
-        # any '/' so a custom registry path ('myregistry.io/foo') used
-        # as a model name doesn't get silently rewritten.
-        _CLOUD_VENDOR_PREFIXES = (
-            "openai/",
-            "anthropic/",
-            "google/",
-            "meta-llama/",
-            "mistralai/",
-            "deepseek/",
-            "qwen/",
-            "x-ai/",
-            "cohere/",
-        )
-
-        def _is_cloud_default(value: str, default: str) -> bool:
-            return value == default or value.startswith(_CLOUD_VENDOR_PREFIXES)
-
         for field_name, default in (
             ("title_model", _DEFAULT_TITLE_MODEL),
             ("simulation_model", _DEFAULT_SIMULATION_MODEL),
             ("fast_advanced_model", _DEFAULT_FAST_ADVANCED_MODEL),
+            ("onboarding_interview_model", _DEFAULT_ONBOARDING_INTERVIEW_MODEL),
         ):
             current = getattr(self, field_name)
-            if _is_cloud_default(current, default):
+            if current == default or is_cloud_vendor_slug(current):
                 object.__setattr__(self, field_name, self.fast_standard_model)
             elif "/" in current:
                 logger.warning(
@@ -1368,8 +1424,9 @@ class ChatConfig(BaseSettings):
         ``normalize_model_for_transport``: SDK tiers
         (``thinking_standard_model``, ``thinking_advanced_model``),
         baseline tiers (``fast_standard_model``,
-        ``fast_advanced_model``), and the SDK fallback
-        (``claude_agent_fallback_model`` via ``_resolve_fallback_model``).
+        ``fast_advanced_model``), the SDK fallback
+        (``claude_agent_fallback_model`` via ``_resolve_fallback_model``),
+        and the onboarding interview's floor (``onboarding_interview_model``).
         """
         if self.use_local:
             return self
@@ -1388,6 +1445,7 @@ class ChatConfig(BaseSettings):
             "fast_standard_model",
             "fast_advanced_model",
             "claude_agent_fallback_model",
+            "onboarding_interview_model",
         ):
             value: str = getattr(self, field_name)
             if not value:
@@ -1401,7 +1459,8 @@ class ChatConfig(BaseSettings):
                         f"CHAT_THINKING_ADVANCED_MODEL / "
                         f"CHAT_FAST_STANDARD_MODEL / "
                         f"CHAT_FAST_ADVANCED_MODEL / "
-                        f"CHAT_CLAUDE_AGENT_FALLBACK_MODEL to an "
+                        f"CHAT_CLAUDE_AGENT_FALLBACK_MODEL / "
+                        f"CHAT_ONBOARDING_INTERVIEW_MODEL to an "
                         f"``{constraint}/*`` or ``claude-*`` slug, or set "
                         f"CHAT_USE_OPENROUTER=true."
                     )

@@ -150,7 +150,7 @@ _PLATFORM = frozenset(
 # there; Ask First still asks, as that chat runs in Auto.
 _TEAM = frozenset({"delegate_to_expert", "handoff_to_expert"})
 
-_EXTERNAL = frozenset({"browser_act"})
+_EXTERNAL = frozenset({"browser_act", "desktop_browser"})
 
 # A bot post in a chat platform the user linked: the supervisor judges it.
 _EXTERNAL_JUDGED = frozenset({"edit_chat_platform_message", "post_to_chat_platform"})
@@ -160,6 +160,9 @@ _UNGATED = frozenset(
         "connect_integration",
         "request_credential_grant",
         "resume_capability",
+        # Closes the onboarding interview it is called in, and reaches nothing
+        # outside that chat.
+        "end_interview",
         # A preview parks a proposal on its own card, and its confirm applies
         # it only on the user's Approve there (``card_approval``): one answer.
         "hire_expert",

@@ -1,8 +1,8 @@
 """The caller's role in the organization, and in the team, on v1.
 
 A membership whose only role is billing manager covers spend, not workflows and
-runs. A credential acting in the organization is refused v1's workflow and run
-routes, as the web app refuses them, and keeps the rest.
+runs. A credential acting in the organization is refused the v1 routes that
+run or change them, as the web app refuses them, and keeps the rest.
 """
 
 import inspect
@@ -23,7 +23,10 @@ from backend.data.tenancy import BILLING_ONLY_ORG_ROLE, BILLING_ONLY_TEAM_ROLE
 
 ROLE_CHECK = require_resource_permission().__code__
 
-ON_WORKFLOWS_AND_RUNS = {
+# The v1 routes that run or change the organization's workflows and runs, a
+# single block's run included; the role model covers these and no others.
+ROLE_CHECKED_ROUTES = {
+    "POST /blocks/{block_id}/execute",
     "POST /graphs",
     "POST /graphs/{graph_id}/execute/{graph_version}",
     "GET /graphs/{graph_id}/executions/{graph_exec_id}/results",
@@ -42,12 +45,12 @@ def _auth(organization_id: str | None, team_id: str | None = None):
     )
 
 
-def test_the_workflow_and_run_routes_check_the_role_and_no_other_does():
-    """Identity, blocks, the marketplace and credentials stay open to a billing
-    manager's credential."""
+def test_these_routes_check_the_role_and_no_other_does():
+    """Identity, the block list, the marketplace and credentials stay open to a
+    billing manager's credential."""
     checked = {key for key, route in _routes() if _checks_the_role(route.dependant)}
 
-    assert checked == ON_WORKFLOWS_AND_RUNS
+    assert checked == ROLE_CHECKED_ROUTES
 
 
 @pytest.mark.parametrize(
@@ -82,19 +85,40 @@ async def test_a_role_that_covers_workflows_passes(roles_cover_workflows: AsyncM
     roles_cover_workflows.assert_awaited_once_with("user-1", "org-1", "team-1")
 
 
-async def test_a_credential_without_an_organization_reads_no_role(
+async def test_a_credential_without_an_organization_acts_in_the_personal_one(
     mocker: pytest_mock.MockFixture,
 ):
-    """It acts in its owner's personal organization, which its owner owns."""
+    """Its owner owns that organization, so no role is read."""
     lookup = mocker.patch(
         "backend.api.external.middleware.resource_role_refusal",
         new_callable=AsyncMock,
         return_value=BILLING_ONLY_ORG_ROLE,
     )
-    auth = _auth(None)
+    mocker.patch(
+        "backend.api.external.middleware.get_user_default_team",
+        new_callable=AsyncMock,
+        return_value=("personal-org", "personal-team"),
+    )
 
-    assert await require_resource_permission()(auth=auth) is auth
+    bound = await require_resource_permission()(auth=_auth(None))
+
+    assert (bound.organization_id, bound.team_id_restriction) == ("personal-org", None)
     lookup.assert_not_awaited()
+
+
+async def test_a_credential_without_an_organization_is_refused_without_a_personal_one(
+    mocker: pytest_mock.MockFixture,
+):
+    mocker.patch(
+        "backend.api.external.middleware.get_user_default_team",
+        new_callable=AsyncMock,
+        return_value=(None, None),
+    )
+
+    with pytest.raises(HTTPException) as raised:
+        await require_resource_permission()(auth=_auth(None))
+
+    assert raised.value.status_code == 403
 
 
 def _routes():
