@@ -14,14 +14,16 @@ import {
 } from "../components/HomeTasksFeed/__fixtures__/feeds";
 import { capturePosts, serveFeeds } from "./taskFeed";
 
+const { push } = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+  useRouter: () => ({ push, replace: vi.fn(), prefetch: vi.fn() }),
   usePathname: () => "/home",
   useSearchParams: () => new URLSearchParams(),
   useParams: () => ({}),
 }));
 
 beforeEach(() => {
+  push.mockReset();
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
 });
 
@@ -125,6 +127,80 @@ describe("A finished task's result on Home", () => {
     expect(answers.urls[0]).toMatch(/t-agencies\/next-step$/);
     expect(
       await screen.findByText("Max will do this on a schedule now."),
+    ).toBeDefined();
+  });
+});
+
+describe("A result seen once stays seen", () => {
+  const refund = taskView("t-refund", { title: "Refund for Brightline" });
+  const question = askCard(
+    "question",
+    refund,
+    "Should the refund go back to the card?",
+  );
+  const behind = homeFeed({
+    cards: [question, resultCard],
+    team: [
+      member(max, "needs_you", { needs_you: 1, new_results: 1 }),
+      member(null, "ready"),
+    ],
+  });
+
+  test("a result opened in the chat from a teammate's sheet is marked seen", async () => {
+    serveFeeds(behind);
+    const seen = capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    await screen.findByRole("article", {
+      name: "Should the refund go back to the card?",
+    });
+    const team = screen.getByRole("region", { name: "Your team" });
+    await user.click(within(team).getByRole("button", { name: /^Max, / }));
+    const sheet = await screen.findByRole("dialog", { name: /Max/ });
+    await user.click(
+      within(sheet).getByRole("button", {
+        name: /^I found 20 design agencies in Berlin/,
+      }),
+    );
+
+    await waitFor(() => expect(seen.urls).toHaveLength(1));
+    expect(seen.urls[0]).toMatch(/\/api\/tasks\/t-agencies\/seen$/);
+    await waitFor(() =>
+      expect(push).toHaveBeenCalledWith(
+        "/copilot?sessionId=chat-t-agencies#task-t-agencies",
+      ),
+    );
+  });
+
+  test("a result seen elsewhere leaves the steps without counting as done", async () => {
+    serveFeeds(
+      behind,
+      homeFeed({
+        // Its why-now line moves, so the test sees this read land.
+        cards: [{ ...question, why_now: "Asked again today" }],
+        team: [
+          member(max, "needs_you", { needs_you: 1 }),
+          member(null, "ready"),
+        ],
+      }),
+    );
+    capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
+    renderTasksFeed();
+
+    await screen.findByRole("article", {
+      name: "Should the refund go back to the card?",
+    });
+    expect(screen.getByRole("button", { name: /card 2 of 2$/ })).toBeDefined();
+    await refocus();
+    expect(await screen.findByText("Asked again today")).toBeDefined();
+
+    expect(screen.queryByText("1 done")).toBeNull();
+    expect(screen.queryByText("Answered elsewhere")).toBeNull();
+    expect(
+      screen.getByRole("article", {
+        name: "Should the refund go back to the card?",
+      }),
     ).toBeDefined();
   });
 });

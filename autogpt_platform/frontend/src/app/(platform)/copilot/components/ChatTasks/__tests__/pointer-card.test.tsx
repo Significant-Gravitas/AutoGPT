@@ -9,7 +9,9 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { getMarkTaskSeenMockHandler } from "@/app/api/__generated__/endpoints/tasks/tasks.msw";
 import { flags, renderChat, serveChat } from "./chatHarness";
+import { ShownAtOnce } from "./chatMocks";
 import {
   OTTO_SESSION,
   chatTasks,
@@ -75,6 +77,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   cleanup();
 });
 
@@ -107,6 +110,58 @@ describe("the pointer card in the chat that handed the work over", () => {
         .getAttribute("href"),
     ).toBe("/copilot?sessionId=chat-max#task-task-max");
     expect(screen.queryByTestId("expert-task-card")).toBeNull();
+  });
+  test("Otto's pointer showing a finished result marks it seen", async () => {
+    const seen: string[] = [];
+    vi.stubGlobal("IntersectionObserver", ShownAtOnce);
+    const finished = pointer({
+      status: "DONE",
+      live_status: "DONE",
+      result: {
+        summary: "8 follow-ups sent.",
+        files: [{ id: "file-1", name: "follow-ups.csv" }],
+      },
+    });
+    server.use(
+      getMarkTaskSeenMockHandler(({ params }) => {
+        seen.push(String(params.taskId));
+        return { ...finished, seen: true };
+      }),
+    );
+    serveChat({ tasks: chatTasks([], [finished]) });
+    renderChat(ROWS, { sessionID: OTTO_SESSION });
+
+    const card = await findPointer();
+    expect(within(card).getByText("8 follow-ups sent.")).toBeDefined();
+    await waitFor(() => expect(seen).toEqual(["task-max"]));
+  });
+  test("Otto's pointer to a result already seen does not mark it again", async () => {
+    const seen: string[] = [];
+    vi.stubGlobal("IntersectionObserver", ShownAtOnce);
+    server.use(
+      getMarkTaskSeenMockHandler(({ params }) => {
+        seen.push(String(params.taskId));
+        return pointer({ status: "DONE", live_status: "DONE", seen: true });
+      }),
+    );
+    serveChat({
+      tasks: chatTasks(
+        [],
+        [
+          pointer({
+            status: "DONE",
+            live_status: "DONE",
+            seen: true,
+            result: { summary: "8 follow-ups sent.", files: [] },
+          }),
+        ],
+      ),
+    });
+    renderChat(ROWS, { sessionID: OTTO_SESSION });
+
+    const card = await findPointer();
+    expect(within(card).getByText("8 follow-ups sent.")).toBeDefined();
+    expect(seen).toEqual([]);
   });
   test("its dot is still while the other chat runs no turn", async () => {
     serveChat({ tasks: chatTasks([], [pointer({ chat_running: false })]) });

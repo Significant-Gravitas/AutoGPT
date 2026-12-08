@@ -1,9 +1,14 @@
 import type { ExpertTaskFile } from "@/app/api/__generated__/models/expertTaskFile";
 import type { PointerKind } from "../../asks";
 
+function finishedLead(name: string) {
+  return `${name} finished `;
+}
+
 const LEADS: Record<PointerKind, (name: string) => string> = {
   approval: (name) => `${name} needs your OK on `,
-  offer: (name) => `${name} finished `,
+  offer: finishedLead,
+  finished: finishedLead,
   working: (name) => `${name} is working on `,
   stuck: (name) => `${name} is stuck on `,
 };

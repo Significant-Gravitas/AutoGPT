@@ -16,6 +16,7 @@ import {
   userRow,
 } from "./fixtures";
 import { flags, renderChat, serveChat, tasksRequests } from "./chatHarness";
+import { ShownAtOnce } from "./chatMocks";
 
 vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) =>
   (await import("./chatMocks")).flagMock(importOriginal as never),
@@ -50,19 +51,6 @@ const ROWS = [
   userRow(2, ASK),
   assistantRow(3, "I'm on it."),
 ];
-
-// An observer that sees every element at once, as a card on screen would be.
-class ShownAtOnce {
-  constructor(private callback: IntersectionObserverCallback) {}
-  observe(element: Element) {
-    this.callback(
-      [{ isIntersecting: true, target: element } as IntersectionObserverEntry],
-      this as unknown as IntersectionObserver,
-    );
-  }
-  disconnect() {}
-  unobserve() {}
-}
 
 beforeEach(() => {
   flags.tasks = true;

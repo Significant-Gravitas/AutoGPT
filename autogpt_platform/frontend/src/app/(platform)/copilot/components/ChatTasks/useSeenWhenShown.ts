@@ -1,10 +1,16 @@
 import { useEffect, useRef } from "react";
 
 /** Calls `onSeen` once, the first time the element is at least partly on
- *  screen while `enabled`: a finished task's result has been shown. */
+ *  screen while `enabled`: a finished task's result has been shown. The
+ *  latest `onSeen` is called, so a new one each render does not start the
+ *  watch over. */
 export function useSeenWhenShown(enabled: boolean, onSeen: () => void) {
   const ref = useRef<HTMLDivElement>(null);
   const done = useRef(false);
+  const latest = useRef(onSeen);
+  useEffect(() => {
+    latest.current = onSeen;
+  });
 
   useEffect(() => {
     const element = ref.current;
@@ -12,7 +18,7 @@ export function useSeenWhenShown(enabled: boolean, onSeen: () => void) {
     function see() {
       if (done.current) return;
       done.current = true;
-      onSeen();
+      latest.current();
     }
     if (typeof IntersectionObserver === "undefined") {
       see();
@@ -28,7 +34,7 @@ export function useSeenWhenShown(enabled: boolean, onSeen: () => void) {
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, [enabled, onSeen]);
+  }, [enabled]);
 
   return ref;
 }

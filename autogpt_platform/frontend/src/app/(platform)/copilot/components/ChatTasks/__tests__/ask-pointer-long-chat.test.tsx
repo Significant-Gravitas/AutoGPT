@@ -1,3 +1,5 @@
+import { getMarkTaskSeenMockHandler } from "@/app/api/__generated__/endpoints/tasks/tasks.msw";
+import { server } from "@/mocks/mock-server";
 import {
   cleanup,
   screen,
@@ -8,6 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { folder } from "../../ApprovalQueue/__tests__/fixtures";
 import { flags, renderChat, serveChat, tasksRequests } from "./chatHarness";
+import { ShownAtOnce } from "./chatMocks";
 import { assistantRow, chatTasks, taskView, userRow } from "./fixtures";
 
 vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) =>
@@ -77,11 +80,25 @@ beforeEach(() => {
 
 afterEach(() => {
   Element.prototype.scrollIntoView = originalScroll;
+  vi.unstubAllGlobals();
   cleanup();
 });
 
 async function findPointer() {
   return screen.findByTestId("task-ask-pointer");
+}
+
+/** The tasks marked seen, by id, with every element on screen at once. */
+function captureSeen() {
+  const seen: string[] = [];
+  vi.stubGlobal("IntersectionObserver", ShownAtOnce);
+  server.use(
+    getMarkTaskSeenMockHandler(({ params }) => {
+      seen.push(String(params.taskId));
+      return report({ status: "DONE", live_status: "DONE", seen: true });
+    }),
+  );
+  return seen;
 }
 
 describe("a task whose card is above the loaded messages", () => {
@@ -114,6 +131,41 @@ describe("a task whose card is above the loaded messages", () => {
     await waitFor(() => expect(document.activeElement).toBe(card));
     expect(onLoadMore).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(/Something went wrong/)).toBeNull();
+  });
+
+  test("a finished task offering a next step is marked seen once its pointer shows", async () => {
+    const seen = captureSeen();
+    serveChat({ tasks: chatTasks([DONE]) });
+    renderChat(NEWER, { hasMoreMessages: true, onLoadMore: vi.fn() });
+
+    await findPointer();
+    await waitFor(() => expect(seen).toEqual(["task-1"]));
+  });
+
+  test("a finished task with no next step whose card is not loaded gets a pointer and is marked seen", async () => {
+    const seen = captureSeen();
+    serveChat({ tasks: chatTasks([{ ...DONE, next_step: null }]) });
+    renderChat(NEWER, { hasMoreMessages: true, onLoadMore: vi.fn() });
+
+    const pointer = await findPointer();
+    expect(pointer.textContent).toContain(
+      `Max finished “${TITLE}”. report.md is ready.`,
+    );
+    expect(pointer.textContent).not.toContain("Max asks:");
+    await waitFor(() => expect(seen).toEqual(["task-1"]));
+  });
+
+  test("a finished task already seen gets no pointer and is not marked again", async () => {
+    const seen = captureSeen();
+    serveChat({
+      tasks: chatTasks([{ ...DONE, next_step: null, seen: true }]),
+    });
+    renderChat(NEWER, { hasMoreMessages: true, onLoadMore: vi.fn() });
+
+    await waitFor(() => expect(tasksRequests.length).toBeGreaterThan(0));
+    await screen.findByText("Yes, one short one.");
+    expect(screen.queryByTestId("task-ask-pointer")).toBeNull();
+    expect(seen).toEqual([]);
   });
 
   test("a stuck task says so at the end", async () => {

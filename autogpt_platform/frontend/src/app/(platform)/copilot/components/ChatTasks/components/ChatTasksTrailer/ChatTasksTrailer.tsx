@@ -2,8 +2,10 @@
 
 import { ExpertTaskCardError } from "../../../ExpertTaskCard/components/ExpertTaskCardError/ExpertTaskCardError";
 import { ExpertTaskCardSkeleton } from "../../../ExpertTaskCard/components/ExpertTaskCardSkeleton/ExpertTaskCardSkeleton";
+import { isUnseenResult } from "../../asks";
 import { useChatTasks, type ChatTasksValue } from "../../ChatTasksContext";
 import { useScrollRelease } from "../../useScrollRelease";
+import { useTaskResultActions } from "../../useTaskResultActions";
 import { PlacedCards } from "../PlacedCards/PlacedCards";
 import { TaskAskPointer } from "../TaskAskPointer/TaskAskPointer";
 
@@ -22,6 +24,7 @@ interface Props {
 
 function Trailer({ tasks }: Props) {
   const { placement, awaitedTaskId, isError, asksAbove } = tasks;
+  const results = useTaskResultActions();
   useScrollRelease(tasks.releaseScroll);
 
   return (
@@ -42,6 +45,8 @@ function Trailer({ tasks }: Props) {
           view={view}
           chatRunning={tasks.chatRunning}
           emailReachable={tasks.emailReachable}
+          isUnseen={isUnseenResult(view)}
+          onSeen={() => results.markSeen(view)}
           onJump={() => tasks.jump(view, false)}
         />
       ))}

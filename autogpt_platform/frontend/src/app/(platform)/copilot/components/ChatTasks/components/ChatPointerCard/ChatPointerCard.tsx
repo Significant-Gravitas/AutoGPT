@@ -14,19 +14,27 @@ import {
   taskChatHref,
   teammatesFor,
 } from "../../helpers";
+import { isUnseenResult } from "../../asks";
 import { cancelInfo } from "../../cancelInfo";
 import { stuckReasonOf } from "../../cardFacts";
+import { useSeenWhenShown } from "../../useSeenWhenShown";
 import { useTaskActions } from "../../useTaskActions";
+import { useTaskResultActions } from "../../useTaskResultActions";
 
 interface Props {
   view: TaskView;
 }
 
 /** In the chat that handed the work over: who has it, where it stands, and
- *  the way to their chat, where the task's own card is. */
+ *  the way to their chat, where the task's own card is. A finished task's
+ *  result shown here counts as seen. */
 export function ChatPointerCard({ view }: Props) {
   const tasks = useChatTasks();
   const actions = useTaskActions();
+  const results = useTaskResultActions();
+  const seenRef = useSeenWhenShown(isUnseenResult(view), () =>
+    results.markSeen(view),
+  );
   const [stoppedHere, setStoppedHere] = useState(false);
   const roster = tasks?.roster ?? new Map();
   // The other chat's turns are not streamed here: the server's word stands.
@@ -53,24 +61,26 @@ export function ChatPointerCard({ view }: Props) {
   }
 
   return (
-    <TaskPointerCard
-      id={taskCardId(view.id)}
-      title={view.title}
-      expert={expert}
-      status={status}
-      currentLine={currentLine(view, status, null, "fact")}
-      resultLine={
-        resultOf(view.result, Boolean(view.plain_result))?.summary || null
-      }
-      stuckReason={stuckReasonOf(view)}
-      cancelReason={cancel.reason}
-      chatHref={taskChatHref(view)}
-      isLive={Boolean(view.chat_running)}
-      teammates={teammatesFor(tasks?.team ?? [], view)}
-      onReassign={handleReassign}
-      onStopTracking={() => void handleStopTracking()}
-      onTrack={view.cancel_reason === "untracked" ? handleTrack : undefined}
-      isTracking={actions.isTracking}
-    />
+    <div ref={seenRef} className="flex w-full">
+      <TaskPointerCard
+        id={taskCardId(view.id)}
+        title={view.title}
+        expert={expert}
+        status={status}
+        currentLine={currentLine(view, status, null, "fact")}
+        resultLine={
+          resultOf(view.result, Boolean(view.plain_result))?.summary || null
+        }
+        stuckReason={stuckReasonOf(view)}
+        cancelReason={cancel.reason}
+        chatHref={taskChatHref(view)}
+        isLive={Boolean(view.chat_running)}
+        teammates={teammatesFor(tasks?.team ?? [], view)}
+        onReassign={handleReassign}
+        onStopTracking={() => void handleStopTracking()}
+        onTrack={view.cancel_reason === "untracked" ? handleTrack : undefined}
+        isTracking={actions.isTracking}
+      />
+    </div>
   );
 }

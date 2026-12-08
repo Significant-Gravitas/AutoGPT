@@ -14,7 +14,8 @@ export interface FeedCard {
  *  leaves the feed while its answer from here is on its way, or after it
  *  landed, stays as it was: the cards' own answered state takes it away,
  *  in the same step that says what happened. A result marked seen here
- *  stays on screen until the person moves on. */
+ *  stays on screen until the person moves on; one that leaves unseen here
+ *  was seen somewhere else, and leaves quietly, as nothing was asked. */
 export function useStickyCards(feedCards: HomeTaskCard[] | undefined) {
   const [known, setKnown] = useState(() => byViewId(feedCards));
   const [lastFeed, setLastFeed] = useState(feedCards);
@@ -31,15 +32,19 @@ export function useStickyCards(feedCards: HomeTaskCard[] | undefined) {
 
   const live = new Set((feedCards ?? []).map(viewIdOf));
   const gone = Object.entries(known).filter(([id]) => !live.has(id));
+  const isHandledHere = (id: string) =>
+    answeredHere.includes(id) || sending.includes(id);
   const cards: FeedCard[] = [
     ...(feedCards ?? []).map((card) => ({ card, answeredElsewhere: false })),
-    ...gone.map(([id, card]) => ({
-      card,
-      answeredElsewhere:
-        !answeredHere.includes(id) &&
-        !sending.includes(id) &&
-        !(card.kind === "result" && seenHere.includes(id)),
-    })),
+    ...gone
+      .filter(
+        ([id, card]) =>
+          card.kind !== "result" || isHandledHere(id) || seenHere.includes(id),
+      )
+      .map(([id, card]) => ({
+        card,
+        answeredElsewhere: card.kind !== "result" && !isHandledHere(id),
+      })),
   ];
 
   return {

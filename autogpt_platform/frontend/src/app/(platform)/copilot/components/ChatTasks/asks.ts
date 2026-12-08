@@ -61,8 +61,8 @@ export function asksAboveEnd(
 
 /** Tasks whose card is not on screen, because the message that started
  *  them is on a page not loaded yet, and that still matter: a next step
- *  offered, Stuck, or worked on now. One waiting for an approval is left
- *  out, as the chat's queue shows its approval. */
+ *  offered, a result not seen yet, Stuck, or worked on now. One waiting
+ *  for an approval is left out, as the chat's queue shows its approval. */
 export function hiddenAsks(
   tasks: TaskView[],
   placement: TaskPlacement,
@@ -70,21 +70,32 @@ export function hiddenAsks(
 ) {
   return tasks.filter((view) => {
     if (placement.shown.has(view.id) || hasWaitingApproval(view)) return false;
-    if (offersNextStep(view)) return true;
+    if (offersNextStep(view) || isUnseenResult(view)) return true;
     const status = cardStatus(view, chatRunning);
     return status === "stuck" || (chatRunning && status === "working");
   });
 }
 
-export type PointerKind = "approval" | "offer" | "working" | "stuck";
+export type PointerKind =
+  | "approval"
+  | "offer"
+  | "finished"
+  | "working"
+  | "stuck";
 
 /** What the end-of-chat pointer says about a task. */
 export function pointerKind(view: TaskView, chatRunning: boolean): PointerKind {
   if (offersNextStep(view)) return "offer";
+  if (view.status === "DONE") return "finished";
   const status = cardStatus(view, chatRunning);
   if (status === "stuck") return "stuck";
   if (status === "working") return "working";
   return "approval";
+}
+
+/** A finished task whose result the person has not seen anywhere yet. */
+export function isUnseenResult(view: TaskView) {
+  return view.status === "DONE" && !view.seen;
 }
 
 /** A finished task whose next step is offered and not answered yet. */

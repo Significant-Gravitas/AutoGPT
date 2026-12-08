@@ -596,11 +596,19 @@ chat never shows tasks.
   Expert's question. A task whose card is on a page of older messages not
   loaded yet gets the same line at the end when it still matters: worked on
   in the running turn ("Max is working on “…”.", with the leave line),
-  Stuck, or finished with a next step offered. "Go to the task" pages the
-  older messages in until the card is there. One waiting for an approval
-  gets no line, as the chat's queue shows that approval. The line quotes
-  the title and leaves out the full stop after one that ends in "?", "!"
-  or the "…" of a trimmed title.
+  Stuck, finished with a next step offered, or finished with a result not
+  seen yet ("Max finished “…”. report.md is ready."). "Go to the task"
+  pages the older messages in until the card is there. One waiting for an
+  approval gets no line, as the chat's queue shows that approval. The line
+  quotes the title and leaves out the full stop after one that ends in
+  "?", "!" or the "…" of a trimmed title.
+- **Seen.** Every chat surface that shows a finished task's result marks it
+  seen (`POST /api/tasks/{id}/seen`) once it is at least partly on screen
+  (`useSeenWhenShown`): the task's card, the end-of-chat line for a
+  finished task, and the pointer card in the chat that handed the work out.
+  Home marks it too (see Home). The write is idempotent, so two surfaces
+  showing the same result cost at most two requests, and a seen result is
+  neither "New" on Home nor emailed.
 - **What the card says.** A task that needs the person for anything but an
   approval says so in its Expert's voice ("I need your answer.", "I need
   you to connect an account."). The pointer card in the chat that handed it
@@ -993,6 +1001,12 @@ and asks for no tasks.
   keep the cards on screen, so ticks and the card in front are not lost. A
   tab hidden for long is drawn from its last read until the focus read
   lands; swapping it for the loading shape would lose the queue's state.
+- **A result seen once stays seen.** Home marks a result seen when its card
+  comes to the front and when it is opened from Home: "Open in chat" on the
+  card, its row under "New" in a teammate's sheet, or its file. A result
+  that leaves the feed because it was seen somewhere else (the chat, an
+  email) leaves quietly: it is not counted in the "N done" chip and not
+  said to be "Answered elsewhere", which is for asks.
 - **While someone works** the heading says who ("Max is working. It'll show
   here when something needs you."; Home promises no message, since whether
   Otto's email can reach the person is checked only on the chat card) and

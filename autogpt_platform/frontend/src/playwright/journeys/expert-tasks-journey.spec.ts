@@ -822,7 +822,7 @@ test.describe("tasks, flag on", () => {
       ).toEqual([task.id]);
     });
 
-    await test.step("J9.4 Otto's chat shows a pointer card naming the expert", async () => {
+    await test.step("J9.4 Otto's chat shows a pointer card naming the expert, and showing the finished task marks it seen", async () => {
       const pointer = pointerCards(page);
       await expect(pointer, "one pointer card").toHaveCount(1, {
         timeout: KEEPER_TIMEOUT,
@@ -831,6 +831,12 @@ test.describe("tasks, flag on", () => {
       await expect(taskCards(page), "no task card in Otto's chat").toHaveCount(
         0,
       );
+      await expect
+        .poll(async () => (await taskDetail(page, task.id)).seen, {
+          message: "the pointer showing the finished task marks it seen",
+          timeout: KEEPER_TIMEOUT,
+        })
+        .toBe(true);
     });
 
     await test.step("J9.5 the pointer card's link opens the expert's chat at the task's card", async () => {

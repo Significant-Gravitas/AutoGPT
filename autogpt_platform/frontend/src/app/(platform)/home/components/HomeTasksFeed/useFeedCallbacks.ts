@@ -46,6 +46,15 @@ export function useFeedCallbacks({
     router.push(taskChatHref(task));
   }
 
+  // A result opened from Home has been seen, wherever on Home it was:
+  // the card, a teammate's sheet, its file.
+  function markSeen(id: string) {
+    const card = cards.get(id);
+    if (card?.kind !== "result" || sticky.wasSeenHere(id)) return;
+    sticky.markSeenHere(id);
+    void markTaskSeen(card.task.id).catch(() => undefined);
+  }
+
   // Starts a suggested task the way the suggestions list does: to its
   // owner, marked sent with the chat it started.
   function startIdea(id: string) {
@@ -85,9 +94,7 @@ export function useFeedCallbacks({
       const card = cards.get(view.id);
       if (!card) return;
       events.cardShown(card, place);
-      if (card.kind !== "result" || sticky.wasSeenHere(view.id)) return;
-      sticky.markSeenHere(view.id);
-      void markTaskSeen(card.task.id).catch(() => undefined);
+      markSeen(view.id);
     },
     onSkip(id, place) {
       const card = cards.get(id);
@@ -100,9 +107,12 @@ export function useFeedCallbacks({
     },
     onOpenInChat(view) {
       const card = cards.get(view.id);
-      if (card) openChat(card.task);
+      if (!card) return;
+      markSeen(view.id);
+      openChat(card.task);
     },
-    onOpenFile(_, fileId) {
+    onOpenFile(id, fileId) {
+      markSeen(id);
       window.open(
         `/api/proxy/api/workspace/files/${encodeURIComponent(fileId)}/download`,
         "_blank",

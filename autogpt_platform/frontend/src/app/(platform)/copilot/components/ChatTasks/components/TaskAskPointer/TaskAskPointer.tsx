@@ -8,6 +8,7 @@ import { ArrowUp02Icon } from "@hugeicons/core-free-icons";
 import { LeaveLine } from "../../../ExpertTaskCard/components/LeaveLine/LeaveLine";
 import { pointerKind } from "../../asks";
 import { closeSentence } from "../../helpers";
+import { useSeenWhenShown } from "../../useSeenWhenShown";
 import { bareTitle, filesReady, pointerLead } from "./helpers";
 
 interface Props {
@@ -16,6 +17,10 @@ interface Props {
   chatRunning: boolean;
   /** Otto's task email can reach the person, for the leave line. */
   emailReachable: boolean;
+  /** The task finished and its result has not been seen yet. */
+  isUnseen?: boolean;
+  /** Called once when the pointer to an unseen result is on screen. */
+  onSeen?: () => void;
   onJump: () => void;
 }
 
@@ -25,14 +30,22 @@ export function TaskAskPointer({
   view,
   chatRunning,
   emailReachable,
+  isUnseen = false,
+  onSeen,
   onJump,
 }: Props) {
   const name = view.expert?.name || AUTOPILOT_NAME;
   const kind = pointerKind(view, chatRunning);
   const title = bareTitle(view.title);
   const ask = kind === "offer" ? (view.next_step?.ask.trim() ?? "") : "";
+  const isFinished = kind === "offer" || kind === "finished";
+  const seenRef = useSeenWhenShown(
+    isFinished && isUnseen && Boolean(onSeen),
+    () => onSeen?.(),
+  );
   return (
     <div
+      ref={seenRef}
       data-testid="task-ask-pointer"
       data-kind={kind}
       className="flex flex-col gap-3 rounded-xl border border-border-base bg-surface px-4 py-3"
@@ -45,7 +58,7 @@ export function TaskAskPointer({
               {`“${title}”`}
             </Text>
             {closeSentence(title)}
-            {kind === "offer" ? filesReady(view.result?.files ?? []) : null}
+            {isFinished ? filesReady(view.result?.files ?? []) : null}
           </Text>
           {ask ? (
             <Text variant="body" tone="secondary" className="break-words">

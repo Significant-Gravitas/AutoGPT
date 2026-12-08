@@ -55,3 +55,17 @@ export const chainMock = {
 };
 
 export const actionsMock = { AssistantMessageActions: () => null };
+
+/** An observer that sees every element at once, as a card on screen would
+ *  be. Stub it with `vi.stubGlobal("IntersectionObserver", ShownAtOnce)`. */
+export class ShownAtOnce {
+  constructor(private callback: IntersectionObserverCallback) {}
+  observe(element: Element) {
+    this.callback(
+      [{ isIntersecting: true, target: element } as IntersectionObserverEntry],
+      this as unknown as IntersectionObserver,
+    );
+  }
+  disconnect() {}
+  unobserve() {}
+}

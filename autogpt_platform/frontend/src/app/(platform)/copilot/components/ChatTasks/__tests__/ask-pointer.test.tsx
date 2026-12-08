@@ -220,10 +220,15 @@ describe("tasks whose card is above the loaded messages", () => {
     expect(pointerKind(stuck, true)).toBe("working");
   });
 
-  test("a task on screen, finished with nothing to answer, or cancelled gets none", () => {
+  test("a task on screen, finished and seen with nothing to answer, or cancelled gets none", () => {
     const tasks = [
       offered,
-      taskView({ id: "task-done", status: "DONE", live_status: "DONE" }),
+      taskView({
+        id: "task-done",
+        status: "DONE",
+        live_status: "DONE",
+        seen: true,
+      }),
       taskView({
         id: "task-cancelled",
         status: "CANCELLED",
@@ -232,10 +237,26 @@ describe("tasks whose card is above the loaded messages", () => {
       {
         ...offered,
         id: "task-answered",
+        seen: true,
         next_step: { ...NEXT_STEP, state: "declined" as const },
       },
     ];
     expect(hiddenAsks(tasks, shown("task-report"), true)).toEqual([]);
+  });
+
+  test("a hidden finished task whose result is not seen yet is pointed to as finished", () => {
+    const unseen = taskView({
+      id: "task-unseen",
+      status: "DONE",
+      live_status: "DONE",
+      title: "Write this week's report",
+      result: { summary: "", files: [{ id: "file-1", name: "report.md" }] },
+    });
+    expect(hiddenAsks([unseen], shown(), false)).toEqual([unseen]);
+    expect(pointerKind(unseen, false)).toBe("finished");
+    expect(pointerText(unseen)).toBe(
+      "Max finished “Write this week's report”. report.md is ready.Go to the task",
+    );
   });
 
   test("a hidden task waiting for an approval is left to the chat's queue", () => {
