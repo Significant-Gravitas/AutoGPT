@@ -23,6 +23,8 @@ jobs:
     # A fork's timer does nothing.
     if: github.repository == 'Significant-Gravitas/AutoGPT'
     runs-on: ubuntu-latest
+    # Runs share one queue, so a hung call must not hold it for long.
+    timeout-minutes: 10
     permissions:
       issues: write # create and add the label
       pull-requests: write # comment on the PR
@@ -50,11 +52,12 @@ jobs:
 
             // Newest PRs first. Keep each outside author's oldest PR opened in the window
             // that is still open or was merged.
+            const pageSize = 50;
             const prByAuthor = new Map();
             let reachedCutoff = false;
             for (let page = 1; page <= 10 && !reachedCutoff; page++) {
               const { data: prs } = await github.rest.pulls.list({
-                owner, repo, state: 'all', sort: 'created', direction: 'desc', per_page: 50, page,
+                owner, repo, state: 'all', sort: 'created', direction: 'desc', per_page: pageSize, page,
               });
               for (const pr of prs) {
                 if (Date.parse(pr.created_at) < cutoff) {
@@ -65,7 +68,7 @@ jobs:
                 if (pr.state === 'closed' && !pr.merged_at) continue;
                 prByAuthor.set(pr.user.id, pr);
               }
-              if (prs.length < 50) break;
+              if (prs.length < pageSize) break;
             }
             const candidates = [...prByAuthor.values()]
               .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
