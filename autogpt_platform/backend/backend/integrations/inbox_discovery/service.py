@@ -356,12 +356,15 @@ async def discover_inbox_tools(
     """
     if not user_id:
         return None
+    # The scan belongs to the onboarding interview and shares its flag, so
+    # switching the interview off stops it too; off while the flag can't be
+    # read, as the interview is.
     try:
         enabled = await is_feature_enabled(
-            Flag.ONBOARDING_INBOX_TOOL_DISCOVERY, user_id, default=True
+            Flag.ONBOARDING_INTERVIEW, user_id, default=False
         )
     except Exception:
-        enabled = True
+        enabled = False
     if not enabled:
         return None
 

@@ -333,14 +333,42 @@ async def test_a_failed_re_read_writes_nothing_over_a_newer_entry():
 
 
 @pytest.mark.asyncio
-async def test_discover_respects_feature_flag_off():
+async def test_no_scan_while_the_interview_flag_is_off():
     redis = _FakeRedis()
     mgr = _make_creds_manager({})
-    with patch.object(service, "is_feature_enabled", AsyncMock(return_value=False)):
+    flag = AsyncMock(return_value=False)
+    with patch.object(service, "is_feature_enabled", flag):
         res = await service.discover_inbox_tools(
             "user-off", provider="google", creds_manager=mgr, redis=redis
         )
     assert res is None
+    assert redis.store == {}
+    flag.assert_awaited_once_with(
+        service.Flag.ONBOARDING_INTERVIEW, "user-off", default=False
+    )
+
+
+@pytest.mark.asyncio
+async def test_no_scan_while_the_interview_flag_cannot_be_read():
+    redis = _FakeRedis()
+    google_cred = _make_oauth_cred(
+        ProviderName.GOOGLE, ["https://www.googleapis.com/auth/gmail.readonly"]
+    )
+    mgr = _make_creds_manager({ProviderName.GOOGLE: [google_cred]})
+    scan = AsyncMock()
+    with (
+        patch.object(
+            service,
+            "is_feature_enabled",
+            AsyncMock(side_effect=RuntimeError("flags unavailable")),
+        ),
+        patch.object(service, "scan_gmail_inbox", scan),
+    ):
+        res = await service.discover_inbox_tools(
+            "user-1", provider="google", creds_manager=mgr, redis=redis
+        )
+    assert res is None
+    scan.assert_not_awaited()
     assert redis.store == {}
 
 
