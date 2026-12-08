@@ -328,6 +328,29 @@ logger = logging.getLogger(__name__)
 P = ParamSpec("P")
 R = TypeVar("R")
 
+LEASE_HOLDER_CALLS = frozenset(
+    {
+        "acquire_live_resource_lease",
+        "acquire_live_resource_scopes_lease",
+        "is_live_resource_lease_active",
+        "release_live_resource_lease",
+        "acquire_agent_graph_attachment_lease",
+        "release_agent_graph_attachment_lease",
+        "is_agent_graph_attachment_lease_active",
+        "acquire_alert_condition_delivery_lease",
+        "release_alert_condition_delivery_lease",
+        "is_alert_condition_delivery_lease_active",
+        "acquire_store_listing_version_delivery_lease",
+        "release_store_listing_version_delivery_lease",
+        "is_store_listing_version_delivery_lease_active",
+        "acquire_platform_link_lease",
+        "release_platform_link_lease",
+        "is_platform_link_lease_active",
+    }
+)
+"""The calls about a live lease, each sent to the replica holding the lease
+its ``lease_id`` names (`backend.data.lease_holder`). No other call routes."""
+
 
 async def _spend_credits(
     user_id: str,
@@ -1091,6 +1114,8 @@ class DatabaseManagerClient(AppServiceClient):
 
     @classmethod
     def route(cls, method_name: str, params: dict[str, Any]) -> str | None:
+        if method_name not in LEASE_HOLDER_CALLS:
+            return None
         return lease_holder_address(params)
 
     # Executions
@@ -1226,6 +1251,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     @classmethod
     def route(cls, method_name: str, params: dict[str, Any]) -> str | None:
+        if method_name not in LEASE_HOLDER_CALLS:
+            return None
         return lease_holder_address(params)
 
     # ============ Graph Executions ============ #

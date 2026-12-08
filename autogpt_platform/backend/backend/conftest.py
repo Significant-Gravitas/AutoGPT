@@ -291,6 +291,13 @@ def no_force_all_flags(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("NEXT_PUBLIC_FORCE_ALL_FLAGS", raising=False)
 
 
+class _NoHolderPins(dict):
+    """Every lease client pinned to no holder, until a test pins its own."""
+
+    def get(self, key, default=None):
+        return super().get(key, (None, math.inf))
+
+
 @pytest.fixture(autouse=True)
 def leases_name_no_holder(monkeypatch: pytest.MonkeyPatch):
     """A lease is named after the database manager that will hold it, asked
@@ -298,7 +305,7 @@ def leases_name_no_holder(monkeypatch: pytest.MonkeyPatch):
     tests give stand in for a single replica, so leases name none, as where
     the database manager advertises no address. Tests of the routing pin a
     holder themselves."""
-    monkeypatch.setattr(lease_holder, "_pinned", (None, math.inf))
+    monkeypatch.setattr(lease_holder, "_pins", _NoHolderPins())
 
 
 @pytest.fixture(autouse=True)

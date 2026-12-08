@@ -16,9 +16,14 @@ from prisma.errors import UniqueViolationError
 from prisma.models import PlatformLink, PlatformLinkToken, PlatformUserLink
 
 from backend.copilot.db import get_chat_session_metadata
+from backend.data import lease_holder
 from backend.data.account_deletion import is_account_closed
 from backend.data.db import transaction
-from backend.data.lease_holder import require_held_here, require_routable
+from backend.data.lease_holder import (
+    LeaseHolder,
+    require_held_here,
+    require_routable,
+)
 from backend.data.workspace import get_workspace, get_workspace_file
 from backend.data.workspace_scope import (
     WorkspaceAccessDeniedError,
@@ -56,7 +61,9 @@ logger = logging.getLogger(__name__)
 
 LINK_TOKEN_EXPIRY_MINUTES = 30
 PLATFORM_LINK_LEASE_TIMEOUT = timedelta(minutes=31)
-_platform_link_leases: dict[str, tuple[asyncio.Event, asyncio.Task[None]]] = {}
+_platform_link_leases: dict[
+    str, tuple[asyncio.Event, asyncio.Task[None], asyncio.Future[None]]
+] = {}
 
 
 def _link_base_url() -> str:
@@ -100,8 +107,14 @@ async def acquire_platform_link_lease(
     if lease_id is None:
         lease_id = str(uuid4())
     require_held_here(lease_id)
+    if (taken := _platform_link_leases.get(lease_id)) is not None:
+        # The same name again: a retry of an acquire whose answer was lost.
+        # It joins that lease rather than taking a second lock nobody would
+        # release.
+        await asyncio.shield(taken[2])
+        return lease_id
     release = asyncio.Event()
-    ready = asyncio.get_running_loop().create_future()
+    ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
     async def hold() -> None:
         try:
@@ -122,17 +135,28 @@ async def acquire_platform_link_lease(
             else:
                 logger.exception("Platform link lease %s failed", lease_id)
         finally:
-            _platform_link_leases.pop(lease_id, None)
+            if _platform_link_leases.get(lease_id) is entry:
+                del _platform_link_leases[lease_id]
 
     task = asyncio.create_task(hold(), name=f"platform-link-lease:{lease_id}")
+    # Registered while it waits for its lock, so a release, or a retry under
+    # the same name, finds it.
+    entry = (release, task, ready)
+    _platform_link_leases[lease_id] = entry
     try:
         await asyncio.shield(ready)
     except BaseException:
         release.set()
         await task
         raise
-    _platform_link_leases[lease_id] = (release, task)
     return lease_id
+
+
+async def live_lease_holder() -> LeaseHolder | None:
+    """Where this process holds the platform-link leases it grants, asked by
+    a named acquire whose `platform_linking_db()` is this module, as the
+    database manager answers its clients."""
+    return await lease_holder.live_lease_holder()
 
 
 async def release_platform_link_lease(lease_id: str) -> bool:
@@ -140,7 +164,7 @@ async def release_platform_link_lease(lease_id: str) -> bool:
     lease = _platform_link_leases.get(lease_id)
     if lease is None:
         return False
-    release, task = lease
+    release, task, _ = lease
     release.set()
     await task
     return True

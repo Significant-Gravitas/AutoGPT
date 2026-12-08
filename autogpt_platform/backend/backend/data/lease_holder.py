@@ -18,6 +18,7 @@ a single replica of it, such as docker compose.
 
 import logging
 import os
+import re
 from time import monotonic
 from typing import Any
 from uuid import uuid4
@@ -40,7 +41,10 @@ PIN_SECONDS = 30.0
 so its leases spread across replicas as pins expire."""
 
 _refusing_leases = False
-_pinned: "tuple[LeaseHolder | None, float] | None" = None
+_pins: "dict[int, tuple[LeaseHolder | None, float]]" = {}
+"""Each lease client's pinned holder and when it expires, by the client's
+id. A process can hold some leases itself and take others from the
+database manager, from threads without a connection; they mustn't share."""
 
 
 class LeaseHolder(BaseModel):
@@ -69,30 +73,30 @@ async def pinned_holder(lease_db) -> LeaseHolder | None:
     """The database manager this process names its leases after: whichever
     replica answered *lease_db*'s `live_lease_holder`, for `PIN_SECONDS`, or
     until `drop_pin`."""
-    global _pinned
-    if _pinned is not None and monotonic() < _pinned[1]:
-        return _pinned[0]
+    pin = _pins.get(id(lease_db))
+    if pin is not None and monotonic() < pin[1]:
+        return pin[0]
     holder = await lease_db.live_lease_holder()
-    _pinned = (holder, monotonic() + PIN_SECONDS)
+    _pins[id(lease_db)] = (holder, monotonic() + PIN_SECONDS)
     return holder
 
 
 def pinned_holder_sync(lease_db) -> LeaseHolder | None:
     """`pinned_holder` for synchronous code, with a synchronous *lease_db*."""
-    global _pinned
-    if _pinned is not None and monotonic() < _pinned[1]:
-        return _pinned[0]
+    pin = _pins.get(id(lease_db))
+    if pin is not None and monotonic() < pin[1]:
+        return pin[0]
     holder = lease_db.live_lease_holder()
-    _pinned = (holder, monotonic() + PIN_SECONDS)
+    _pins[id(lease_db)] = (holder, monotonic() + PIN_SECONDS)
     return holder
 
 
 def drop_pin(holder: LeaseHolder | None) -> None:
     """Stop naming leases after *holder*, one that couldn't be reached or
     turned out to be another: the next lease asks for a holder again."""
-    global _pinned
-    if _pinned is not None and _pinned[0] == holder:
-        _pinned = None
+    for client, (pinned, _) in list(_pins.items()):
+        if pinned == holder:
+            del _pins[client]
 
 
 def own_holder() -> LeaseHolder | None:
@@ -108,10 +112,17 @@ def own_holder() -> LeaseHolder | None:
 
 def lease_holder_address(params: dict[str, Any]) -> str | None:
     """Where an RPC call with *params* must go: the address of the database
-    manager its ``lease_id`` names, or None for any replica."""
+    manager its ``lease_id`` names, or None for any replica. An address that
+    isn't a plain host and port routes nowhere; the replica that gets the
+    call then refuses it, as the id names another instance."""
     lease_id = params.get("lease_id")
     holder = holder_of(lease_id) if lease_id else None
-    return holder.address if holder is not None else None
+    if holder is None or not _ROUTABLE_ADDRESS.fullmatch(holder.address):
+        return None
+    return holder.address
+
+
+_ROUTABLE_ADDRESS = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[0-9A-Za-z.-]+):[0-9]{1,5}")
 
 
 def named_lease(holder: LeaseHolder | None) -> str:
