@@ -38,13 +38,14 @@ jobs:
           persist-credentials: false
 
       # wrangler.jsonc ships with placeholders until the README's setup fills them in.
+      # BADGE_ROLE_ID comes later in the setup, and the Worker runs without it.
       - name: Check the setup's ids are in the config
         run: |
           if grep -q '"database_id": "00000000-0000-0000-0000-000000000000"' wrangler.jsonc; then
             echo "::error::wrangler.jsonc still has the placeholder database_id. Finish the README's setup first."
             exit 1
           fi
-          for key in DISCORD_APPLICATION_ID BADGE_ROLE_ID GITHUB_APP_CLIENT_ID GITHUB_APP_INSTALLATION_ID; do
+          for key in DISCORD_APPLICATION_ID GITHUB_APP_CLIENT_ID GITHUB_APP_INSTALLATION_ID; do
             if grep -q "\"$key\": \"\"" wrangler.jsonc; then
               echo "::error::wrangler.jsonc has no $key. Finish the README's setup first."
               exit 1

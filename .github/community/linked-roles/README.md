@@ -113,7 +113,7 @@ Done once, in this order.
    - Create an API token with Account → Workers Scripts: Edit and D1: Edit, and Zone (agpt.co) → Workers Routes: Edit for the custom domain.
    - Make sure `roles.agpt.co` has no DNS record yet. The first deploy creates the record and the certificate.
 4. **GitHub environment**: create the `community-linked-roles` environment. Limit its deployment branches to `dev`, and add the secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
-5. **Config**: put the application id, GitHub App client id and installation id in `wrangler.jsonc`, then merge. The deploy workflow applies the migrations, publishes the Worker and attaches `roles.agpt.co`.
+5. **Config**: put the application id, GitHub App client id and installation id in `wrangler.jsonc`, then merge. The deploy workflow applies the migrations, publishes the Worker and attaches `roles.agpt.co`. It refuses to run while any of those, or the database id, is still a placeholder.
 6. **Secrets**, from this folder. Each command prompts for the value:
 
    ```sh
