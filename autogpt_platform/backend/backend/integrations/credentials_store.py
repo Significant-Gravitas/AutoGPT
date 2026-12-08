@@ -517,8 +517,7 @@ class IntegrationCredentialsStore:
                 f"System credential #{updated.id} cannot be updated directly"
             )
         async with await self.locked_user_integrations(user_id):
-            persisted = await self._get_persisted_user_creds_unlocked(user_id)
-            current = next((c for c in persisted if c.id == updated.id), None)
+            persisted, current = await self._persisted_with(user_id, updated.id)
             if not current:
                 raise ValueError(
                     f"Credentials with ID {updated.id} "
@@ -552,6 +551,18 @@ class IntegrationCredentialsStore:
                 )
 
             await self._store_updated_creds(user_id, persisted, updated)
+
+    async def _persisted_with(
+        self, user_id: str, credentials_id: str
+    ) -> tuple[list[Credentials], Credentials | None]:
+        """The persisted list `_store_updated_creds` writes back, read under
+        the caller's lock, and the item *credentials_id* in it.
+        `SharedCredentialsStore` reads only that item, as it writes only that
+        row. The two go together: an override returning less than the whole
+        list must override `_store_updated_creds` too, or the base one writes
+        that partial list back as the whole."""
+        persisted = await self._get_persisted_user_creds_unlocked(user_id)
+        return persisted, next((c for c in persisted if c.id == credentials_id), None)
 
     async def _store_updated_creds(
         self, user_id: str, persisted: list[Credentials], updated: Credentials

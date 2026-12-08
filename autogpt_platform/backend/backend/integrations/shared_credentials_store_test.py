@@ -1,7 +1,7 @@
 """The store and sweep that keep a team's or an organization's sign-ins fresh."""
 
 from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 from prisma.enums import CredentialOwnerType
@@ -63,33 +63,107 @@ async def test_the_shared_sweep_refreshes_each_owners_sign_in_through_its_store(
 
 
 @pytest.mark.asyncio
-async def test_the_shared_store_writes_one_row_and_never_a_whole_list(mocker):
+async def test_a_refresh_reads_and_writes_only_its_one_row(mocker):
+    """Storing a refreshed sign-in checks it against the stored copy, read on
+    its own, and writes only that row back: the owner's list is never read
+    or replaced."""
     store = SharedCredentialsStore().scoped("org-1")
     stored = _sign_in("cred-1")
     mocker.patch.object(store, "locked_user_integrations", _no_lock)
-    mocker.patch.object(
-        store, "_get_persisted_user_creds_unlocked", AsyncMock(return_value=[stored])
-    )
-    write = mocker.patch(
-        "backend.integrations.shared_credentials_store.shared_credentials"
-        ".update_owner_credential",
-        AsyncMock(),
-    )
-    mocker.patch(
-        "backend.integrations.shared_credentials_store.prisma.is_connected",
-        return_value=True,
-    )
+    data = _patch_data(mocker, connected=True, row=stored)
     refreshed = stored.model_copy(update={"access_token": SecretStr("fresh")})
 
     await store.update_creds("team:team-1", refreshed)
 
-    write.assert_awaited_once_with("team:team-1", "org-1", refreshed)
-    key = APIKeyCredentials(provider="openai", api_key=SecretStr("sk-1"))
+    data.get_owner_credential.assert_awaited_once_with("team:team-1", "org-1", "cred-1")
+    data.update_owner_credential.assert_awaited_once_with(
+        "team:team-1", "org-1", refreshed
+    )
+    data.get_owner_credentials.assert_not_awaited()
+
+
+@pytest.mark.parametrize("connected", [True, False], ids=["direct", "rpc"])
+@pytest.mark.asyncio
+async def test_a_lease_reads_one_connection_not_the_owners_list(mocker, connected):
+    stored = _sign_in("cred-1")
+    data = _patch_data(mocker, connected=connected, row=stored)
+    rpc = MagicMock(
+        get_owner_credential=AsyncMock(return_value=stored),
+        get_owner_credentials=AsyncMock(),
+    )
+    mocker.patch(
+        "backend.integrations.shared_credentials_store"
+        ".get_database_manager_async_client",
+        return_value=rpc,
+    )
+
+    found = await (
+        SharedCredentialsStore()
+        .scoped("org-1")
+        .get_creds_by_id("team:team-1", "cred-1")
+    )
+
+    assert found == stored
+    data.get_owner_credentials.assert_not_awaited()
+    rpc.get_owner_credentials.assert_not_awaited()
+    if connected:
+        data.get_owner_credential.assert_awaited_once_with(
+            "team:team-1", "org-1", "cred-1"
+        )
+    else:
+        rpc.get_owner_credential.assert_awaited_once_with(
+            owner_key="team:team-1", organization_id="org-1", credential_id="cred-1"
+        )
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda store: store.add_creds("team:team-1", _key()),
+        lambda store: store.delete_creds_by_id("team:team-1", "cred-1"),
+        lambda store: store.upsert_single_provider_creds("team:team-1", _key()),
+        lambda store: store.add_managed_credential("team:team-1", _key(managed=True)),
+        lambda store: store._set_user_integration_creds("team:team-1", []),
+        lambda store: store.get_user_integrations("team:team-1"),
+        lambda store: store.store_state_token("team:team-1", "github", ["repo"]),
+        lambda store: store.verify_state_token("team:team-1", "token", "github"),
+        lambda store: store.peek_state_token("team:team-1", "token", "github"),
+        lambda store: store.consume_state_token("team:team-1", "token", "github"),
+    ],
+    ids=[
+        "add",
+        "delete",
+        "upsert",
+        "add managed",
+        "replace the list",
+        "integrations record",
+        "store state",
+        "verify state",
+        "peek state",
+        "consume state",
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_shared_store_refuses_what_only_a_person_has(mocker, call):
+    """Adding, removing and replacing a team's or the organization's
+    connections go through `shared_credential_access`, where the caller's
+    role is checked, and an integrations record (sign-in state, managed
+    credentials) is a person's: the store refuses each before reading or
+    writing anything."""
+    store = SharedCredentialsStore().scoped("org-1")
+    mocker.patch.object(store, "locked_user_integrations", _no_lock)
+    db_manager = mocker.patch.object(
+        SharedCredentialsStore, "db_manager", new_callable=PropertyMock
+    )
+    data = _patch_data(mocker, connected=True, row=None)
+
     with pytest.raises(InvalidInputError):
-        await store.add_creds("team:team-1", key)
-    with pytest.raises(InvalidInputError):
-        await store.delete_creds_by_id("team:team-1", "cred-1")
-    assert await store.get_all_creds("team:team-1") == [stored]
+        await call(store)
+
+    db_manager.assert_not_called()
+    data.get_owner_credentials.assert_not_awaited()
+    data.get_owner_credential.assert_not_awaited()
+    data.update_owner_credential.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -107,6 +181,29 @@ async def test_a_shared_store_reads_nothing_outside_an_organization(mocker):
     with pytest.raises(ValueError):
         await SharedCredentialsStore().get_all_creds("team:team-1")
     read.assert_not_awaited()
+
+
+def _patch_data(mocker, *, connected: bool, row: OAuth2Credentials | None) -> MagicMock:
+    """The store's database reads and its one-row write, connected or not."""
+    mocker.patch(
+        "backend.integrations.shared_credentials_store.prisma.is_connected",
+        return_value=connected,
+    )
+    data = MagicMock(
+        get_owner_credential=AsyncMock(return_value=row),
+        get_owner_credentials=AsyncMock(),
+        update_owner_credential=AsyncMock(),
+    )
+    mocker.patch(
+        "backend.integrations.shared_credentials_store.shared_credentials", data
+    )
+    return data
+
+
+def _key(*, managed: bool = False) -> APIKeyCredentials:
+    return APIKeyCredentials(
+        provider="openai", api_key=SecretStr("sk-1"), is_managed=managed
+    )
 
 
 async def _no_lock(_owner_key: str):

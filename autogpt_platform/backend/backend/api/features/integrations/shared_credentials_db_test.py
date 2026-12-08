@@ -35,6 +35,7 @@ from backend.data.account_erasure.shared_agents import (
 from backend.data.model import APIKeyCredentials, OAuth2Credentials
 from backend.data.shared_credentials import (
     get_near_expiry_shared_oauth_credentials,
+    get_owner_credential,
     update_owner_credential,
 )
 from backend.data.user import (
@@ -306,6 +307,38 @@ async def test_connections_stay_within_their_owners_bounds(
     assert (await _add(owner, org.id, None)).owner_type == "ORG"
     with pytest.raises(InvalidInputError):
         await _add(owner, org.id, None)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_one_connection_is_read_alone_and_only_under_its_owner(
+    server: SpinTestServer,
+):
+    """A lease or a refresh reads one connection on its own, under the key and
+    organization that own it. Another team's key, the organization's own,
+    another organization and a removed connection read as absent."""
+    owner, admin = await _user(), await _user()
+    org = await orgs_db.create_org("One-row org", f"one-row-{_hex()}", owner)
+    elsewhere = await orgs_db.create_org("One-row else", f"one-else-{_hex()}", owner)
+    await orgs_db.add_org_member(org.id, admin)
+    team, other_team = await _team(org.id, admin), await _team(org.id, admin)
+    await _make_team_admin(team, admin)
+    added = await _add(admin, org.id, team)
+    store = IntegrationCredentialsManager().shared(org.id).store
+
+    found = await store.get_creds_by_id(f"team:{team}", added.id)
+    assert found is not None
+    assert (found.id, found.title) == (added.id, "Team OpenAI key")
+    for key, organization_id in (
+        (f"team:{other_team}", org.id),
+        (f"org:{org.id}", org.id),
+        (f"team:{team}", elsewhere.id),
+    ):
+        assert await get_owner_credential(key, organization_id, added.id) is None
+
+    await access.remove_shared_credential(
+        added.id, user_id=admin, organization_id=org.id
+    )
+    assert await store.get_creds_by_id(f"team:{team}", added.id) is None
 
 
 @pytest.mark.asyncio(loop_scope="session")

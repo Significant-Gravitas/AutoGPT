@@ -124,6 +124,26 @@ async def get_owner_credentials(
     return [shared.credentials for row in rows if (shared := to_shared_credential(row))]
 
 
+async def get_owner_credential(
+    owner_key: str, organization_id: str, credential_id: str
+) -> Credentials | None:
+    """*owner_key*'s active connection *credential_id*, read and decrypted on
+    its own: the one row a refresh or a lease needs, rather than the owner's
+    whole list."""
+    owner_type, owner_id = parse_shared_owner_key(owner_key)
+    row = await prisma.integrationcredential.find_first(
+        where={
+            "id": credential_id,
+            "organizationId": organization_id,
+            "ownerType": owner_type,
+            "ownerId": owner_id,
+            "status": "active",
+        }
+    )
+    shared = to_shared_credential(row) if row else None
+    return shared.credentials if shared else None
+
+
 async def update_owner_credential(
     owner_key: str, organization_id: str, updated: Credentials
 ) -> None:

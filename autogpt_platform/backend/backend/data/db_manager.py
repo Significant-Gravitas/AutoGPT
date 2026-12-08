@@ -540,6 +540,7 @@ class DatabaseManager(AppService):
     set_user_credentials = _(set_user_credentials)
     # A team's or an organization's connections, for SharedCredentialsStore.
     get_owner_credentials = _(shared_credentials_db.get_owner_credentials)
+    get_owner_credential = _(shared_credentials_db.get_owner_credential)
     update_owner_credential = _(shared_credentials_db.update_owner_credential)
     get_near_expiry_shared_oauth_credentials = _(
         shared_credentials_db.get_near_expiry_shared_oauth_credentials
@@ -1264,6 +1265,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_user_personal_organization_id = d.get_user_personal_organization_id
     set_user_credentials = d.set_user_credentials
     get_owner_credentials = d.get_owner_credentials
+    get_owner_credential = d.get_owner_credential
     update_owner_credential = d.update_owner_credential
     get_near_expiry_shared_oauth_credentials = (
         d.get_near_expiry_shared_oauth_credentials

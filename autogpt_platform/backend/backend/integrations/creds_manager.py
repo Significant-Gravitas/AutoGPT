@@ -104,6 +104,14 @@ async def _invoke_creds_changed_hook(user_id: str, provider: str) -> None:
 
     The hook alone is not enough: it evicts only the writing process's caches,
     and the copilot executor holds its own in a different process.
+
+    A manager made by `IntegrationCredentialsManager.shared` passes a team's
+    or the organization's owner key as *user_id*. Nothing is cached under
+    one, and no person's cache holds such a connection: Otto's token caches
+    read only a person's own store, which lists only their connections, and
+    a run reads its connections afresh at each node. So the notice evicts
+    nothing today. A cache that ever holds a shared connection under a
+    member's id would need it fanned out to the members who may use it.
     """
     if _on_creds_changed is not None:
         try:
@@ -166,7 +174,15 @@ class IntegrationCredentialsManager:
     def shared(self, organization_id: str) -> "IntegrationCredentialsManager":
         """This manager over the connections that *organization_id*, or one
         of its teams, owns. Its ``user_id`` arguments are owner keys
-        (`backend.data.shared_credentials.shared_owner_key`)."""
+        (`backend.data.shared_credentials.shared_owner_key`).
+
+        It reads, leases and refreshes them: `get`, `exists`, `acquire`,
+        `acquire_lease` and `refresh_if_needed`, and a lease's checkpoint
+        writes the one row back. Creating, deleting or upserting one through
+        it, a lease's delete included, is refused (`SharedCredentialsStore`):
+        a person adds, gives and removes a team's or the organization's
+        connections through `backend.data.shared_credential_access`, which
+        checks their role."""
         manager = copy(self)
         manager.store = SharedCredentialsStore().scoped(organization_id)
         return manager
