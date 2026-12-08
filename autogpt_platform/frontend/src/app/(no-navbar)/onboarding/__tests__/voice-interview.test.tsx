@@ -6322,6 +6322,15 @@ describe("onboarding interview by voice: a silent call after one that left a tak
 
     expect(await screen.findByText(SAY_HI)).toBeDefined();
     expect(mints).toBe(2);
+    // The saved words' line stays: it is what Meet your team rests on.
+    expect(
+      screen.getByText(
+        "We didn't hear you on that call. What you said before is still saved.",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Meet your team" }),
+    ).toBeDefined();
   });
 });
 
