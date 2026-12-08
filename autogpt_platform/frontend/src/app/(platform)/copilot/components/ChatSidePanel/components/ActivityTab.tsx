@@ -19,15 +19,19 @@ import {
   useSessionUsage,
 } from "../../WorkspaceFileCards/useSessionActivity";
 import { useWorkspaceFileCards } from "../../WorkspaceFileCards/useWorkspaceFileCards";
+import { ActivityFilesView } from "./ActivityFilesView";
 import { UsageTags } from "./ActivityUsageTags";
 import type { PanelStack } from "./PanelStack/usePanelStack";
 import type { RunRef } from "./RunDetail/helpers";
 import { RunDetailView } from "./RunDetail/RunDetailView";
 
+/** What a row of the Activity tab can open in place. */
+export type ActivityView = { kind: "run"; run: RunRef } | { kind: "files" };
+
 interface Props {
   sessionId: string;
-  /** Held by the panel, which hides its tabs while a run is open. */
-  stack: PanelStack<RunRef>;
+  /** Held by the panel, which hides its tabs while a view is open. */
+  stack: PanelStack<ActivityView>;
 }
 
 /** What this chat did, in one place: what it scheduled, the workflows it
@@ -40,10 +44,16 @@ export function ActivityTab({ sessionId, stack }: Props) {
     <div ref={rootRef}>
       <SlideSwap viewKey={viewKey} direction={direction}>
         <div ref={viewRef} data-view-key={viewKey}>
-          {current ? (
-            <RunDetailView run={current} onBack={pop} />
+          {current?.kind === "run" ? (
+            <RunDetailView run={current.run} onBack={pop} />
+          ) : current?.kind === "files" ? (
+            <ActivityFilesView sessionId={sessionId} onBack={pop} />
           ) : (
-            <ActivityList sessionId={sessionId} onOpenRun={push} />
+            <ActivityList
+              sessionId={sessionId}
+              onOpenRun={(run) => push({ kind: "run", run })}
+              onOpenFiles={() => push({ kind: "files" })}
+            />
           )}
         </div>
       </SlideSwap>
@@ -54,9 +64,10 @@ export function ActivityTab({ sessionId, stack }: Props) {
 interface ListProps {
   sessionId: string;
   onOpenRun: (run: RunRef) => void;
+  onOpenFiles: () => void;
 }
 
-function ActivityList({ sessionId, onOpenRun }: ListProps) {
+function ActivityList({ sessionId, onOpenRun, onOpenFiles }: ListProps) {
   const { runs, schedules } = useSessionActivity(sessionId);
   const { providers, skills } = useSessionUsage(sessionId);
   const {
@@ -139,6 +150,7 @@ function ActivityList({ sessionId, onOpenRun }: ListProps) {
             onRequestDelete={setPendingDelete}
             onDownloadAll={handleDownloadAll}
             onRetry={retry}
+            onShowAll={onOpenFiles}
             showHeader={false}
             rowStyle="detailed"
           />

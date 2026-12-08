@@ -2,7 +2,7 @@
 
 import { RightPanel } from "@/components/layout/RightPanel/RightPanel";
 import { cn } from "@/lib/utils";
-import { PANEL_RESERVED_WIDTH } from "../../store";
+import { PANEL_RESERVED_WIDTH, useCopilotUIStore } from "../../store";
 import { ComputerFace } from "./components/ComputerFace/ComputerFace";
 import { useArtifactFullscreen } from "../ArtifactPanel/useArtifactFullscreen";
 import { WorkspaceFileCards } from "../WorkspaceFileCards/WorkspaceFileCards";
@@ -11,7 +11,7 @@ import { PanelCornerActions } from "./components/PanelCornerActions";
 import { usePanelStack } from "./components/PanelStack/usePanelStack";
 import { ProfileFace } from "./components/ProfileFace/ProfileFace";
 import { FilePreviewFace } from "./components/FilePreviewFace";
-import type { RunRef } from "./components/RunDetail/helpers";
+import type { ActivityView } from "./components/ActivityTab";
 import { SidePanelTabs } from "./components/SidePanelTabs";
 import { useChatSidePanel } from "./useChatSidePanel";
 import { useProfileToggle } from "./useProfileToggle";
@@ -38,6 +38,9 @@ export function ChatSidePanel({ sessionId }: Props) {
     maxWidth,
   } = useChatSidePanel(sessionId);
   const { closeProfile } = useProfileToggle();
+  const previewName = useCopilotUIStore(
+    (s) => s.artifactPanel.activeArtifact?.title,
+  );
   const {
     fullscreenRef,
     isFullscreen,
@@ -46,7 +49,7 @@ export function ChatSidePanel({ sessionId }: Props) {
     exitFullscreen,
   } = useArtifactFullscreen();
   // A run opened from Activity; leaving the tab drops it.
-  const activityStack = usePanelStack<RunRef>();
+  const activityStack = usePanelStack<ActivityView>();
   if (face !== "activity" && activityStack.current) activityStack.reset();
 
   const canExpand =
@@ -84,7 +87,10 @@ export function ChatSidePanel({ sessionId }: Props) {
       {!hidesTabs && (
         <SidePanelTabs
           face={face}
-          previewTab={previewTab}
+          previewName={previewName}
+          onClosePreview={() =>
+            runAfterFullscreenExit(() => selectFace(previewTab))
+          }
           showComputer={showComputerTab}
           onSelect={(value) => runAfterFullscreenExit(() => selectFace(value))}
           onClose={() => runAfterFullscreenExit(close)}
@@ -92,7 +98,7 @@ export function ChatSidePanel({ sessionId }: Props) {
           onToggleFullscreen={canExpand ? toggleFullscreen : undefined}
         />
       )}
-      {face === "preview" && <FilePreviewFace returnTab={previewTab} />}
+      {face === "preview" && <FilePreviewFace />}
       {face === "computer" && (
         <div className="flex min-h-0 flex-1 flex-col">
           <ComputerFace sessionId={sessionId} expert={expert} />

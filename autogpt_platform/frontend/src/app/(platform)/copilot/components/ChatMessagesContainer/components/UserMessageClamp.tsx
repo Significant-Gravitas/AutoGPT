@@ -1,3 +1,4 @@
+import { cn } from "@/lib/utils";
 import { useLayoutEffect, useRef, useState } from "react";
 
 interface Props {
@@ -20,7 +21,13 @@ export function UserMessageClamp({ children, trailing }: Props) {
 
   return (
     <div>
-      <div ref={contentRef} className={expanded ? undefined : "line-clamp-6"}>
+      <div
+        ref={contentRef}
+        className={cn(
+          !expanded && "line-clamp-6",
+          !expanded && isOverflowing && "mask-b-from-50%",
+        )}
+      >
         {children}
       </div>
       {(showToggle || trailing) && (
@@ -28,7 +35,7 @@ export function UserMessageClamp({ children, trailing }: Props) {
           {showToggle && (
             <button
               type="button"
-              className="text-caption font-medium text-foreground-disabled hover:text-foreground-inverse hover:underline"
+              className="text-caption font-medium text-foreground-strong hover:underline"
               onClick={() => setExpanded(!expanded)}
             >
               {expanded ? "Show less" : "Read more"}

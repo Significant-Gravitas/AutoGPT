@@ -25,6 +25,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 interface Props {
   /** The file's name; its extension picks the icon. */
   fileName: string;
+  size?: number;
 }
 
 const ICONS: Record<string, IconSvgElement> = {
@@ -57,7 +58,7 @@ const STROKE_WIDTH = 1.5;
 
 /** The icon for a file's type, from its extension, in the colour of the
  *  thread's expert (`--expert-accent`, set by the transcript). */
-export function FileTypeIcon({ fileName }: Props) {
+export function FileTypeIcon({ fileName, size = 28 }: Props) {
   const dot = fileName.lastIndexOf(".");
   const extension = dot > 0 ? fileName.slice(dot + 1).toLowerCase() : "";
 
@@ -65,7 +66,7 @@ export function FileTypeIcon({ fileName }: Props) {
     <Icon
       aria-hidden
       icon={ICONS[extension] ?? File01Icon}
-      size={28}
+      size={size}
       strokeWidth={STROKE_WIDTH}
       className="shrink-0 text-(--expert-accent)"
     />

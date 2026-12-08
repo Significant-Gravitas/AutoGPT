@@ -151,12 +151,12 @@ export function OverflowText({
         <span
           ref={elementRef}
           data-truncated={isTruncated}
-          className="min-w-0 overflow-hidden data-[truncated=true]:mask-r-from-60%"
+          className="min-w-0 overflow-hidden whitespace-pre data-[truncated=true]:mask-r-from-60%"
         >
           {renderLabel(middle.head)}
         </span>
         {isTruncated && <span className="shrink-0">{renderLabel("…")}</span>}
-        <span ref={tailRef} className="shrink-0">
+        <span ref={tailRef} className="shrink-0 whitespace-pre">
           {renderLabel(middle.tail)}
         </span>
       </span>

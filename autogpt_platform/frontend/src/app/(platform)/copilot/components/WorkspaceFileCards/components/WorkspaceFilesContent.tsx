@@ -21,6 +21,9 @@ export interface WorkspaceFilesContentProps {
   onDownloadAll: () => void;
   /** Reads the list again after it failed to load. */
   onRetry?: () => unknown;
+  /** Opens the whole list somewhere with room for it; without one, Show
+   *  more expands the list in place. */
+  onShowAll?: () => void;
   emptyMessage?: string;
   /** The floating stack hoists the title out of the card (see
    *  ``StackSection``); the popover keeps it inline. */
@@ -39,6 +42,7 @@ export function WorkspaceFilesContent({
   onRequestDelete,
   onDownloadAll,
   onRetry,
+  onShowAll,
   emptyMessage,
   showHeader = true,
   rowStyle = "compact",
@@ -74,6 +78,7 @@ export function WorkspaceFilesContent({
         onDownload={onDownload}
         onRequestDelete={onRequestDelete}
         onRetry={onRetry}
+        onShowAll={onShowAll}
         emptyMessage={emptyMessage}
         rowStyle={rowStyle}
       />
@@ -89,6 +94,7 @@ interface BodyProps {
   onDownload: (file: SessionFile) => void;
   onRequestDelete: (file: SessionFile) => void;
   onRetry?: () => unknown;
+  onShowAll?: () => void;
   emptyMessage?: string;
   rowStyle: "compact" | "detailed";
 }
@@ -103,6 +109,7 @@ function Body({
   onDownload,
   onRequestDelete,
   onRetry,
+  onShowAll,
   emptyMessage,
   rowStyle,
 }: BodyProps) {
@@ -179,7 +186,7 @@ function Body({
       {files.length > COLLAPSED_FILE_COUNT && (
         <button
           type="button"
-          onClick={() => setShowAll(!showAll)}
+          onClick={onShowAll ?? (() => setShowAll(!showAll))}
           className="w-full py-2 text-center text-body-sm leading-inherit text-foreground-tertiary transition-colors hover:text-foreground-emphasis"
         >
           {showAll ? "Show less" : `Show more (${hiddenCount})`}

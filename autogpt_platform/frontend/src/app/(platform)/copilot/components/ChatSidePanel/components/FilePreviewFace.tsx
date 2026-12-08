@@ -1,32 +1,29 @@
 "use client";
 
 import { useState } from "react";
-import { useCopilotUIStore } from "../../../store";
-import { ArtifactPanelHeader } from "../../ArtifactPanel/components/ArtifactPanelHeader";
 import { ArtifactPreview } from "../../ArtifactPanel/components/ArtifactPreview";
 import { useArtifactPanel } from "../../ArtifactPanel/useArtifactPanel";
+import { FileViewerFooter } from "./FileViewer/FileViewerFooter";
+import { FileViewerToolbar } from "./FileViewer/FileViewerToolbar";
+import { type ImageMetrics, stepZoom } from "./FileViewer/helpers";
+import { ImageStage } from "./FileViewer/ImageStage";
 
-interface Props {
-  /** The tab the file was opened from, where Back ends up. */
-  returnTab: "files" | "activity";
-}
-
-/** A file opened from a tab, shown inside the panel: Back returns to the
- *  file before it, or to the tab it was opened from. */
-export function FilePreviewFace({ returnTab }: Props) {
+/** A file opened from a tab, shown inside the panel under its own tab: a
+ *  bar naming it, the file on a stage, and a strip saying what it is. */
+export function FilePreviewFace() {
   const {
     activeArtifact,
     history,
     isSourceView,
     classification,
     setIsSourceView,
-    clearArtifactPreview,
     goBackArtifact,
     canCopy,
     handleCopy,
     handleDownload,
   } = useArtifactPanel();
-  const showContextPanelTab = useCopilotUIStore((s) => s.showContextPanelTab);
+  const [zoom, setZoom] = useState<number | null>(null);
+  const [metrics, setMetrics] = useState<ImageMetrics | null>(null);
 
   // The store drops the file the moment the panel closes; keep the last one
   // on screen while it slides shut.
@@ -40,36 +37,57 @@ export function FilePreviewFace({ returnTab }: Props) {
     (lastShown?.artifact !== live.artifact ||
       lastShown.classification !== live.classification)
   ) {
+    // Another file starts fitted, whatever the last one was zoomed to.
+    if (lastShown?.artifact.id !== live.artifact.id) {
+      setZoom(null);
+      setMetrics(null);
+    }
     setLastShown(live);
   }
   const shown = live ?? lastShown;
   if (!shown) return null;
 
-  function handleBack() {
-    if (history.length > 0) goBackArtifact();
-    else showContextPanelTab(returnTab);
-  }
+  const { artifact } = shown;
+  const isImage = shown.classification.type === "image" && !artifact.expert;
+  const scale = zoom ?? metrics?.fitScale ?? 1;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-surface select-text">
-      <ArtifactPanelHeader
-        artifact={shown.artifact}
-        classification={shown.classification}
-        canGoBack
-        showClose={false}
+      <FileViewerToolbar
+        fileName={artifact.title}
+        onBack={history.length > 0 ? goBackArtifact : undefined}
+        zoomPercent={isImage && metrics ? Math.round(scale * 100) : undefined}
+        onZoomIn={() => setZoom(stepZoom(scale, "in"))}
+        onZoomOut={() => setZoom(stepZoom(scale, "out"))}
         isSourceView={isSourceView}
-        hasSourceToggle={shown.classification.hasSourceToggle}
-        canCopy={canCopy}
-        onBack={handleBack}
-        onClose={clearArtifactPreview}
-        onCopy={handleCopy}
+        onSourceToggle={
+          shown.classification.hasSourceToggle ? setIsSourceView : undefined
+        }
+        onCopy={canCopy ? handleCopy : undefined}
         onDownload={handleDownload}
-        onSourceToggle={setIsSourceView}
       />
-      <ArtifactPreview
-        artifact={shown.artifact}
-        isSourceView={isSourceView}
-        classification={shown.classification}
+      {isImage ? (
+        <ImageStage
+          key={artifact.sourceUrl}
+          src={artifact.sourceUrl}
+          alt={artifact.title}
+          zoom={zoom}
+          onMetrics={setMetrics}
+        />
+      ) : (
+        <ArtifactPreview
+          artifact={artifact}
+          isSourceView={isSourceView}
+          classification={shown.classification}
+        />
+      )}
+      <FileViewerFooter
+        fileName={artifact.title}
+        typeLabel={shown.classification.label}
+        sizeBytes={artifact.sizeBytes}
+        image={isImage ? metrics : null}
+        isFitted={zoom === null}
+        onToggleFit={() => setZoom(zoom === null ? 1 : null)}
       />
     </div>
   );

@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/nextjs";
+import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
 import { ArtifactCard } from "./ArtifactCard";
 import type { ArtifactRef } from "../../store";
 import { useCopilotUIStore } from "../../store";
@@ -23,15 +24,17 @@ const meta: Meta<typeof ArtifactCard> = {
     docs: {
       description: {
         component:
-          "Inline artifact card rendered in chat messages. Openable artifacts show a caret and open the ArtifactPanel on click. Download-only artifacts trigger a file download.",
+          "Inline artifact card rendered in chat messages. Clicking a card previews the file in the side panel, or downloads one that cannot be previewed; its own button always downloads.",
       },
     },
   },
   decorators: [
     (Story) => (
-      <div className="w-96">
-        <Story />
-      </div>
+      <TooltipProvider>
+        <div className="w-96">
+          <Story />
+        </div>
+      </TooltipProvider>
     ),
   ],
 };
