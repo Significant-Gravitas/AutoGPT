@@ -697,10 +697,36 @@ existing `/api/home` dashboard is a separate route and is unchanged.
 - **Reads.** `GET /chat/{session_id}` (the chat's tasks and the tasks it
   handed out, for the pointer card), `GET /{task_id}` (one task and its newest
   50 events), `GET /home` (the feed). An open task's `live_status` shows
-  WORKING while its chat runs or has queued a turn, and CANCELLED when its
-  chat was archived. `chat_running` says whether its chat runs or has queued
-  a turn now, whatever the status, since that is the only time the task is
-  worked on; the chat's card and the pointer card are live only then.
+  WORKING while its chat runs or has queued a turn, or while it carries
+  answers in flight (below), and CANCELLED when its chat was archived.
+  `chat_running` says whether its chat runs or has queued a turn now,
+  whatever the status, since that is the only time the task is worked on;
+  the chat's card and the pointer card are live only then.
+- **Answers in flight.** An answer flips its approval cards (or closes the
+  chat's question) at once, but the task record changes only at the
+  keeper's write after the Expert's next reply. In between, the record still
+  says NEEDS_YOU and "Your OK on 5 actions", and a feed built from it alone
+  asked "I need your OK in the chat." for an OK already given
+  (`answered.answers_in_flight`). So a task stored NEEDS_YOU that waits on
+  approvals, has no card still waiting and no open question in its chat, and
+  has at least one approval link the keeper has not read an answer for whose
+  card was approved or declined for the link's own call, carries those
+  answers; so does one that waits on the chat's question once the question
+  is closed. It reads WORKING, and `TaskView.answered` holds the counts and
+  the line its `standing` shows meanwhile (`card_copy.answered_line`): "3
+  approved. Nadia is on it.", "None approved. Nadia is carrying on without
+  them." ("without it" for one), or "Nadia has your answer." for a question;
+  with no name loaded, the name's sentence is left out. Nothing is written
+  back. It holds while the chat runs a turn, or for `ANSWER_GRACE` (2
+  minutes) after the later of the newest answer and the chat's last status
+  change (`ChatSession.updatedAt`, read as `TaskChat.updated_at`), so a wake
+  that never started (the running cap, a refusal) reads as before once the
+  grace is over. The answered cards come from the same review read as the
+  waiting ones (`view_reads._linked_reviews`); nothing new is read. Home's
+  `summary.carrying_on` counts the open tasks carrying answers, and Home
+  reads the feed every 5 seconds while it is above 0. The review route, the
+  wake, the keeper and Otto's email are unchanged (the email already counts
+  only cards still waiting).
 - **Whether the email can reach the person.** `GET /chat/{session_id}`
   also answers `email_reachable`, which the chat's card reads for its leave
   line (see "Whether the email can reach the person" under Otto's email).
@@ -759,7 +785,10 @@ existing `/api/home` dashboard is a separate route and is unchanged.
 - **The team row** has Otto and each hired expert with one state, the
   first that applies of needs you, new result, working, scheduled (with the
   next run) and ready, counted from the same cards and tasks, so the row and
-  the cards agree. The row puts needs you first, then new result, then
+  the cards agree. A working member's line is their newest working task's
+  standing line; for a task carrying answers in flight it is the answered
+  line, and for one working only because its chat runs (its record still
+  waits on the person or is stuck), the step in progress. The row puts needs you first, then new result, then
   working, as the cards come; scheduled and ready keep the roster's order.
   Each Expert carries the `job_title` the rest of the product shows.
 - **Quiet day.** With no card and no "Needs you" row, the feed carries one

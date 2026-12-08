@@ -32051,6 +32051,12 @@
             "type": "integer",
             "title": "Working",
             "description": "Tasks working now."
+          },
+          "carrying_on": {
+            "type": "integer",
+            "title": "Carrying On",
+            "description": "Of those, tasks carrying an answer the keeper has not read yet.",
+            "default": 0
           }
         },
         "type": "object",
@@ -38137,6 +38143,13 @@
             "title": "Start Text",
             "description": "The message the task started from, shortened, for its quote; null when it did not start from one."
           },
+          "answered": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TaskAnsweredView" },
+              { "type": "null" }
+            ],
+            "description": "Answers given since the keeper last read the task: it reads as WORKING, its standing line says so, until the keeper reads them."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -42074,6 +42087,21 @@
         "required": ["option", "asked_at"],
         "title": "TaskAnswerRequest"
       },
+      "TaskAnsweredView": {
+        "properties": {
+          "approved": { "type": "integer", "title": "Approved", "default": 0 },
+          "declined": { "type": "integer", "title": "Declined", "default": 0 },
+          "line": {
+            "type": "string",
+            "title": "Line",
+            "description": "What the task says meanwhile: \"3 approved. Nadia is on it.\""
+          }
+        },
+        "type": "object",
+        "required": ["line"],
+        "title": "TaskAnsweredView",
+        "description": "The person's answer, which the Expert carries on with and the task\nrecord does not say yet."
+      },
       "TaskDecompositionResponse": {
         "properties": {
           "type": {
@@ -42226,6 +42254,13 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Start Text",
             "description": "The message the task started from, shortened, for its quote; null when it did not start from one."
+          },
+          "answered": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TaskAnsweredView" },
+              { "type": "null" }
+            ],
+            "description": "Answers given since the keeper last read the task: it reads as WORKING, its standing line says so, until the keeper reads them."
           },
           "created_at": {
             "type": "string",
@@ -42481,6 +42516,13 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Start Text",
             "description": "The message the task started from, shortened, for its quote; null when it did not start from one."
+          },
+          "answered": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TaskAnsweredView" },
+              { "type": "null" }
+            ],
+            "description": "Answers given since the keeper last read the task: it reads as WORKING, its standing line says so, until the keeper reads them."
           },
           "created_at": {
             "type": "string",

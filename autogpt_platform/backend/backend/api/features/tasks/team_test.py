@@ -60,14 +60,22 @@ def test_a_working_task_with_no_words_gives_its_member_no_line():
 
 
 @pytest.mark.parametrize(
-    "status, waiting_on",
-    [(S.NEEDS_YOU, QUESTION), (S.NEEDS_YOU, approvals_line(10)), (S.STUCK, None)],
+    "status, waiting_on, line",
+    [
+        (S.NEEDS_YOU, QUESTION, "Max has your answer."),
+        (S.NEEDS_YOU, approvals_line(10), "Schedule it for Thursday"),
+        (S.STUCK, None, "Schedule it for Thursday"),
+    ],
     ids=["question", "approvals", "stuck"],
 )
-def test_a_task_working_only_because_its_chat_runs_says_its_step(status, waiting_on):
+def test_a_task_working_only_because_its_chat_runs_never_says_it_waits(
+    status, waiting_on, line
+):
     """Right after the person answers, the task's chat runs while its record
-    still waits on them: the row says the step in progress, never the
-    keeper's "Waiting on you" line, which no card is behind any more."""
+    still waits on them: the row never says the keeper's "Waiting on you"
+    line, which no card is behind any more. A closed question is the
+    person's answer, which the Expert carries on with; otherwise the step in
+    progress stands in."""
     steps = [
         ExpertTaskStep(name="Wrote the draft", state="done"),
         ExpertTaskStep(name="Schedule it for Thursday", state="todo"),
@@ -79,12 +87,12 @@ def test_a_task_working_only_because_its_chat_runs_says_its_step(status, waiting
 
     assert feed.cards == []
     assert max_row.state == "working"
-    assert max_row.line == "Schedule it for Thursday"
+    assert max_row.line == line
 
 
 def test_a_task_working_only_because_its_chat_runs_with_no_steps_has_no_line():
-    standing = fallback_standing([], S.NEEDS_YOU, QUESTION)
-    task = task_row("q", S.NEEDS_YOU, standing=standing, waiting_on=QUESTION)
+    standing = fallback_standing([], S.STUCK, None)
+    task = task_row("q", S.STUCK, standing=standing)
     feed = compose([task], chats={"chat-q": chat_row("chat-q", "running")})
     [max_row] = [row for row in feed.team if row.expert and row.expert.id == "max"]
 

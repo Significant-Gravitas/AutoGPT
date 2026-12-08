@@ -7,12 +7,13 @@ from uuid import uuid4
 
 import pytest
 from fastapi.routing import APIRoute
-from prisma.enums import ExpertTaskStatus
+from prisma.enums import ExpertTaskStatus, ReviewStatus
 from prisma.models import ChatMessage, ChatSession, ExpertTask, PendingHumanReview
 
 from backend.api.features.home.models import HomeDashboardResponse
 from backend.api.features.home.routes import get_home_dashboard
 from backend.api.rest_api import app
+from backend.copilot.tasks.words import approvals_line
 from backend.data import expert_task_reads, expert_tasks
 from backend.data.expert_task_fixtures import (
     new_chat,
@@ -21,6 +22,7 @@ from backend.data.expert_task_fixtures import (
     task_draft,
 )
 from backend.data.expert_task_models import ExpertTaskLinkDraft
+from backend.data.human_review import process_all_reviews_for_execution
 from backend.util.json import SafeJson
 
 from . import sources, view_reads
@@ -508,3 +510,56 @@ async def test_a_chats_closed_tasks_say_why_in_one_read_each(
         "Book the venue",
     ]
     assert [spy.call_count for spy in spies] == [1, 1]
+
+
+async def test_approvals_answered_before_the_keeper_reads_them_read_as_work(
+    user_id, client_for, tasks_on
+):
+    """The answers flip the review rows; the record still waits on them
+    until the keeper's write after the Expert's next reply. Meanwhile the
+    chat card, the task and Home all say the answer is with the Expert, and
+    Home asks for nothing."""
+    expert = await new_expert(user_id)
+    chat = await new_chat(user_id, expert)
+    task_id = await new_task(
+        task_draft(user_id, chat, expert_id=expert), ExpertTaskStatus.NEEDS_YOU
+    )
+    await ExpertTask.prisma().update(
+        where={"id": task_id}, data={"waitingOn": approvals_line(5)}
+    )
+    reviews = [f"answered-{task_id}-{n}" for n in range(5)]
+    for review_id in reviews:
+        await _park(user_id, chat, task_id, review_id)
+    await process_all_reviews_for_execution(
+        user_id,
+        {
+            review_id: (
+                ReviewStatus.APPROVED if n < 3 else ReviewStatus.REJECTED,
+                None,
+                None,
+            )
+            for n, review_id in enumerate(reviews)
+        },
+    )
+
+    async with client_for(user_id) as client:
+        chat_tasks = (await client.get(f"/api/tasks/chat/{chat}")).json()
+        detail = (await client.get(f"/api/tasks/{task_id}")).json()
+        feed = (await client.get("/api/tasks/home")).json()
+
+    [view] = chat_tasks["tasks"]
+    assert (view["status"], view["live_status"]) == ("NEEDS_YOU", "WORKING")
+    assert view["standing"] == "3 approved. Scout is on it."
+    assert view["answered"] == {
+        "approved": 3,
+        "declined": 2,
+        "line": "3 approved. Scout is on it.",
+    }
+    assert not any(approval["waiting"] for approval in view["approvals"])
+    assert detail["live_status"] == "WORKING"
+    assert [card for card in feed["cards"] if card["task"]["id"] == task_id] == []
+    assert feed["summary"]["carrying_on"] == 1
+    scout = next(row for row in feed["team"] if row["expert"])
+    assert (scout["state"], scout["line"]) == ("working", "3 approved. Scout is on it.")
+    row = await expert_tasks.get_expert_task(task_id, user_id)
+    assert row is not None and row.status == ExpertTaskStatus.NEEDS_YOU

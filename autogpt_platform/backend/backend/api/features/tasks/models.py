@@ -58,6 +58,17 @@ class TaskMovedTo(BaseModel):
     expert_name: str = Field(description="Their name; empty when it did not load.")
 
 
+class TaskAnsweredView(BaseModel):
+    """The person's answer, which the Expert carries on with and the task
+    record does not say yet."""
+
+    approved: int = 0
+    declined: int = 0
+    line: str = Field(
+        description='What the task says meanwhile: "3 approved. Nadia is on it."'
+    )
+
+
 class TaskView(BaseModel):
     id: str
     title: str
@@ -107,6 +118,11 @@ class TaskView(BaseModel):
         default=None,
         description="The message the task started from, shortened, for its "
         "quote; null when it did not start from one.",
+    )
+    answered: TaskAnsweredView | None = Field(
+        default=None,
+        description="Answers given since the keeper last read the task: it "
+        "reads as WORKING, its standing line says so, until the keeper reads them.",
     )
     created_at: datetime
     updated_at: datetime
@@ -214,6 +230,10 @@ class HomeFeedSummary(BaseModel):
     needs_you: int = Field(description="Cards that need the customer.")
     new_results: int = Field(description="Result cards.")
     working: int = Field(description="Tasks working now.")
+    carrying_on: int = Field(
+        default=0,
+        description="Of those, tasks carrying an answer the keeper has not read yet.",
+    )
 
 
 class HomeIdea(BaseModel):

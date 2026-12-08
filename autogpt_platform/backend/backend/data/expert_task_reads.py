@@ -70,12 +70,20 @@ class TaskChat(BaseModel):
     chat_status: str
     """"idle", "queued" or "running"."""
     archived: bool
+    updated_at: datetime | None = None
+    """When the chat last changed: every status change (a turn starting,
+    ending or queued) touches it, as messages do."""
     question: str | None = None
     """The question the chat asked and still waits on, if any."""
     question_asked_at: datetime | None = None
     question_options: list[str] = Field(default_factory=list)
     """The choices that question offered; empty when it offered none."""
     question_allow_multiple: bool = False
+
+    @property
+    def busy(self) -> bool:
+        """It runs a turn, or has one queued."""
+        return self.chat_status in ("running", "queued")
 
 
 async def list_links_for_tasks(
@@ -278,6 +286,7 @@ def _task_chat(row: prisma.models.ChatSession) -> TaskChat:
         title=row.title,
         chat_status=str(row.chatStatus),
         archived=row.archivedAt is not None,
+        updated_at=row.updatedAt,
         question=question.text if question else None,
         question_asked_at=question.asked_at if question else None,
         question_options=question.options if question else [],

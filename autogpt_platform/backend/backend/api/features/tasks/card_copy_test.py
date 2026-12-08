@@ -12,7 +12,8 @@ from backend.copilot.tasks.words import fallback_title, lower_first
 from backend.copilot.turn_pause import TurnPause
 from backend.data.expert_task_models import ExpertTaskStep
 
-from .card_copy import WHY_NOW, approvals_ask, idea_ask
+from .answered import TaskAnswered
+from .card_copy import WHY_NOW, answered_line, approvals_ask, idea_ask
 from .feed_fixtures import NOW, S, compose, task_row
 from .models import ApprovalPart
 
@@ -159,3 +160,26 @@ def test_a_finished_title_is_quoted_with_one_closing_mark(title, ask):
     [card] = compose([], finished=[done]).cards
 
     assert card.ask == ask
+
+
+@pytest.mark.parametrize(
+    "approved, declined, question, name, line",
+    [
+        (3, 2, False, "Nadia", "3 approved. Nadia is on it."),
+        (1, 0, False, "Nadia", "1 approved. Nadia is on it."),
+        (0, 5, False, "Nadia", "None approved. Nadia is carrying on without them."),
+        (0, 1, False, "Nadia", "None approved. Nadia is carrying on without it."),
+        (0, 0, True, "Nadia", "Nadia has your answer."),
+        (3, 2, False, "", "3 approved."),
+        (0, 2, False, "", "None approved."),
+        (0, 0, True, "", "Your answer is in."),
+    ],
+)
+def test_an_answer_in_flight_says_what_was_answered_and_who_carries_on(
+    approved, declined, question, name, line
+):
+    answered = TaskAnswered(
+        approved=approved, declined=declined, question=question, at=NOW
+    )
+
+    assert answered_line(answered, name) == line

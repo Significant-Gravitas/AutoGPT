@@ -7,7 +7,7 @@ they fail, never the view."""
 import asyncio
 import logging
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 
 from prisma.enums import ExpertTaskStatus
 
@@ -23,7 +23,7 @@ from backend.util.settings import Settings
 
 from .cadences import job_cadence, routine_cadences
 from .models import TaskExpert
-from .views import TaskCadence, ViewInputs
+from .views import TaskCadence, ViewInputs, answers_by_task
 
 logger = logging.getLogger(__name__)
 settings = Settings()
@@ -38,9 +38,10 @@ async def load_inputs(
     *,
     home: bool = False,
 ) -> ViewInputs:
-    """Links, chats, why closed ones closed, waiting approval cards, next runs
-    and cadences for *tasks*; for the chat, the messages they started from;
-    for *home*, what each question with choices is about."""
+    """Links, chats, why closed ones closed, waiting approval cards (and the
+    answers no keeper run has read yet), next runs and cadences for *tasks*;
+    for the chat, the messages they started from; for *home*, what each
+    question with choices is about."""
     links, chats, close_events, start_texts = await asyncio.gather(
         expert_task_reads.list_links_for_tasks([task.id for task in tasks], user_id),
         expert_task_reads.get_task_chats(user_id, [task.session_id for task in tasks]),
@@ -58,12 +59,12 @@ async def load_inputs(
         }
     )
     scheduled = [task for task in tasks if task.status == ExpertTaskStatus.SCHEDULED]
-    reviews, (next_runs, cadences), asking_texts = await asyncio.gather(
-        _waiting_reviews(user_id, review_ids),
+    (reviews, answered), (next_runs, cadences), asking_texts = await asyncio.gather(
+        _linked_reviews(user_id, review_ids),
         _schedules(user_id, scheduled, links),
         _asking_texts(user_id, chats) if home else _not_asking(),
     )
-    return ViewInputs(
+    inputs = ViewInputs(
         links=links,
         chats=chats,
         reviews=reviews,
@@ -74,6 +75,8 @@ async def load_inputs(
         start_texts=start_texts,
         asking_texts=asking_texts,
     )
+    in_flight = answers_by_task(tasks, inputs, answered, datetime.now(UTC))
+    return inputs.model_copy(update={"answered": in_flight})
 
 
 async def _schedules(
@@ -158,21 +161,32 @@ def _log(user_id: str) -> str:
     return user_id[:_LOG_ID_CHARS]
 
 
-async def _waiting_reviews(
+_Reviews = dict[str, PendingHumanReviewModel]
+
+
+async def _linked_reviews(
     user_id: str, review_ids: list[str]
-) -> dict[str, PendingHumanReviewModel]:
+) -> tuple[_Reviews, _Reviews]:
+    """The cards of links the keeper has not read an answer for: those still
+    waiting, and those answered since (approved or declined), in one read."""
     if not review_ids:
-        return {}
+        return {}, {}
     try:
         reviews = await review_db.get_reviews_by_node_exec_ids(review_ids, user_id)
     except Exception:
         logger.warning(f"Tasks could not load approval cards for {_log(user_id)}")
-        return {}
-    return {
+        return {}, {}
+    waiting = {
         review_id: review
         for review_id, review in reviews.items()
         if str(review.status) == "WAITING"
     }
+    answered = {
+        review_id: review
+        for review_id, review in reviews.items()
+        if str(review.status) in ("APPROVED", "REJECTED")
+    }
+    return waiting, answered
 
 
 async def _turn_jobs(

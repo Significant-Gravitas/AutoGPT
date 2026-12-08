@@ -12,6 +12,7 @@ from backend.copilot.turn_pause import PauseReason, TurnPause
 from backend.data.expert_task_models import ExpertTask
 from backend.data.expert_task_reads import AskingText
 
+from .answered import TaskAnswered
 from .models import ApprovalPart, HomeCardKind, TaskView
 
 SETUP_ASK = "Can you connect the account I need?"
@@ -129,6 +130,22 @@ def result_why(view: TaskView) -> str:
     if files:
         return f"{files} file{'s' * (files != 1)} saved"
     return ""
+
+
+def answered_line(answered: TaskAnswered, name: str) -> str:
+    """What a task says while the Expert carries on with the person's
+    answer: what was approved and who is on it ("3 approved. Nadia is on
+    it."). Home's toast says the same sentence the moment the answer is
+    given. With no name (the Expert's details did not load) the name's
+    sentence is left out."""
+    if answered.question:
+        return f"{name} has your answer." if name else "Your answer is in."
+    if answered.approved:
+        said, then = f"{answered.approved} approved.", "is on it."
+    else:
+        them = "it" if answered.declined == 1 else "them"
+        said, then = "None approved.", f"is carrying on without {them}."
+    return f"{said} {name} {then}" if name else said
 
 
 def holds_why(kind: HomeCardKind, holds: int) -> str:

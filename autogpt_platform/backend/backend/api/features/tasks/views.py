@@ -1,6 +1,6 @@
 """A task as the chat card and Home show it, from the saved record plus what
 is true right now: whether its chat runs a turn, whether its approvals still
-wait. A record with no words yet (a row from before the keeper wrote them,
+wait, whether the person answered since the keeper last read it. A record with no words yet (a row from before the keeper wrote them,
 or one the small model did not word) reads with the plain ones the keeper
 writes (``copilot/tasks/words.py``). Pure: every input is read beforehand,
 in bulk."""
@@ -28,8 +28,11 @@ from backend.data.expert_task_models import (
 )
 from backend.data.expert_task_reads import AskingText, TaskChat
 
+from . import card_copy
+from .answered import TaskAnswered, answers_in_flight
 from .models import (
     ApprovalLinkView,
+    TaskAnsweredView,
     TaskCancelReason,
     TaskDetail,
     TaskEventView,
@@ -38,7 +41,6 @@ from .models import (
     TaskView,
 )
 
-_BUSY = frozenset({"running", "queued"})
 _CANCEL_REASONS: dict[str, TaskCancelReason] = {
     "untracked": "untracked",
     "reassigned": "reassigned",
@@ -77,22 +79,29 @@ class ViewInputs(BaseModel):
     """What a chat whose question one pick answers wrote when it asked, by
     session id; absent when it wrote nothing; None when it could not be read
     (Home only)."""
+    answered: dict[str, TaskAnswered] = Field(default_factory=dict)
+    """Answers no keeper run has read yet, by task id (``answered.py``)."""
 
 
 def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:
     links = inputs.links.get(task.id, [])
     waiting = {link.id for link in waiting_links(links, inputs.reviews)}
     chat = inputs.chats.get(task.session_id)
-    live = live_status(task, chat)
+    answered = inputs.answered.get(task.id)
+    live = live_status(task, chat, answered)
     reason = cancel_reason(live, chat, inputs.close_events.get(task.id, []))
+    expert = expert_of(task.expert_id, inputs.experts)
+    carrying = (
+        _answered_view(answered, expert) if live == ExpertTaskStatus.WORKING else None
+    )
     return TaskView(
         id=task.id,
         title=task.title,
         status=task.status,
         live_status=live,
-        chat_running=chat is not None and chat.chat_status in _BUSY,
+        chat_running=chat is not None and chat.busy,
         origin=task.origin,
-        expert=expert_of(task.expert_id, inputs.experts),
+        expert=expert,
         session_id=task.session_id,
         from_session_id=task.from_session_id,
         start_message_id=task.start_message_id,
@@ -100,7 +109,7 @@ def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:
         steps=task.steps,
         steps_done=sum(step.state == "done" for step in task.steps),
         steps_total=len(task.steps),
-        standing=shown_standing(task),
+        standing=carrying.line if carrying else shown_standing(task),
         waiting_on=task.waiting_on,
         result=shown_result(task),
         plain_result=_plain_result(task),
@@ -118,9 +127,52 @@ def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:
             else None
         ),
         start_text=start_text(task, inputs.start_texts),
+        answered=carrying,
         created_at=task.created_at,
         updated_at=task.updated_at,
         finished_at=task.finished_at,
+    )
+
+
+def answers_by_task(
+    tasks: Sequence[ExpertTask],
+    inputs: ViewInputs,
+    answered_reviews: dict[str, PendingHumanReviewModel],
+    now: datetime,
+) -> dict[str, TaskAnswered]:
+    """The answers each open task of *tasks* carries that no keeper run has
+    read yet (``answered.answers_in_flight``), by task id: *inputs* hold the
+    waiting cards, *answered_reviews* those answered since."""
+    return {
+        task.id: answered
+        for task in tasks
+        if task.is_open
+        and (answered := _in_flight(task, inputs, answered_reviews, now)) is not None
+    }
+
+
+def _in_flight(
+    task: ExpertTask,
+    inputs: ViewInputs,
+    answered_reviews: dict[str, PendingHumanReviewModel],
+    now: datetime,
+) -> TaskAnswered | None:
+    links = inputs.links.get(task.id, [])
+    waiting = waiting_links(links, inputs.reviews)
+    chat = inputs.chats.get(task.session_id)
+    return answers_in_flight(task, links, waiting, answered_reviews, chat, now)
+
+
+def _answered_view(
+    answered: TaskAnswered | None, expert: TaskExpert | None
+) -> TaskAnsweredView | None:
+    if answered is None:
+        return None
+    name = expert.name if expert is not None else "Otto"
+    return TaskAnsweredView(
+        approved=answered.approved,
+        declined=answered.declined,
+        line=card_copy.answered_line(answered, name),
     )
 
 
@@ -170,14 +222,17 @@ def _plain_result(task: ExpertTask) -> bool:
     return result.summary == fallback_result(task.result)
 
 
-def live_status(task: ExpertTask, chat: TaskChat | None) -> ExpertTaskStatus:
+def live_status(
+    task: ExpertTask, chat: TaskChat | None, answered: TaskAnswered | None = None
+) -> ExpertTaskStatus:
     """The stored status, except: an open task in an archived chat reads as
-    cancelled, and one whose chat runs a turn reads as working."""
+    cancelled, and one whose chat runs a turn, or that carries an answer no
+    keeper run has read yet, reads as working."""
     if task.status not in OPEN_STATUSES:
         return task.status
     if chat is not None and chat.archived:
         return ExpertTaskStatus.CANCELLED
-    if chat is not None and chat.chat_status in _BUSY:
+    if (chat is not None and chat.busy) or answered is not None:
         return ExpertTaskStatus.WORKING
     return task.status
 

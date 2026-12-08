@@ -5,7 +5,8 @@ from datetime import timedelta
 
 import pytest
 
-from backend.data.expert_task_models import ExpertTaskResult
+from backend.copilot.tasks.words import QUESTION, approvals_line
+from backend.data.expert_task_models import ExpertTaskResult, ExpertTaskStep
 from backend.data.expert_task_reads import AskingText
 
 from . import card_copy
@@ -13,6 +14,7 @@ from .feed_fixtures import (
     MAX,
     NOW,
     S,
+    answered_card,
     approval_link,
     chat_row,
     compose,
@@ -268,3 +270,119 @@ def test_an_ask_in_words_offers_no_options():
 
     assert card.kind == "question"
     assert card.options == [] and card.allow_multiple is False
+
+
+_FIVE = [f"r{n}" for n in range(1, 6)]
+_STEPS = [
+    ExpertTaskStep(name="Make the folders", state="doing"),
+    ExpertTaskStep(name="Tell you they are ready", state="todo"),
+]
+
+
+def _answered_five(chat_status: str = "idle", *, ago: timedelta, **chat_fields):
+    """Five folders waiting on the person's OK, three approved and two
+    declined *ago*, with the keeper yet to read the answers: the record
+    still waits on them."""
+    task = task_row(
+        "t", S.NEEDS_YOU, waiting_on=approvals_line(5), steps=_STEPS, standing=None
+    )
+    at = NOW - ago
+    return compose(
+        [task],
+        links={"t": [approval_link("t", review) for review in _FIVE]},
+        reviews=[answered_card(r, approved=n < 3, at=at) for n, r in enumerate(_FIVE)],
+        chats={"chat-t": chat_row("chat-t", chat_status, updated_at=at, **chat_fields)},
+    )
+
+
+def _max_row(feed):
+    return next(row for row in feed.team if row.expert == MAX)
+
+
+def test_a_task_whose_approvals_were_just_answered_asks_nothing_until_the_keeper_reads_them():
+    """The answers flip the review rows at once; the record changes only at
+    the keeper's write after the Expert's next reply. Meanwhile no card asks
+    for an OK that was given: the task reads as working, with the answer."""
+    feed = _answered_five(ago=timedelta(seconds=10))
+
+    assert feed.cards == []
+    assert feed.summary.working == 1
+    assert feed.summary.carrying_on == 1
+    assert _max_row(feed).state == "working"
+    assert _max_row(feed).line == "3 approved. Max is on it."
+    [working] = _max_row(feed).working_tasks
+    assert working.line == "3 approved. Max is on it."
+
+
+def test_a_task_whose_approvals_were_just_answered_while_its_chat_runs_says_the_answer():
+    feed = _answered_five("running", ago=timedelta(minutes=5))
+
+    assert feed.cards == []
+    assert feed.summary.carrying_on == 1
+    assert _max_row(feed).line == "3 approved. Max is on it."
+
+
+def test_a_task_whose_approvals_were_all_declined_carries_on_without_them():
+    task = task_row("t", S.NEEDS_YOU, waiting_on=approvals_line(2))
+    at = NOW - timedelta(seconds=10)
+    feed = compose(
+        [task],
+        links={"t": [approval_link("t", "r1"), approval_link("t", "r2")]},
+        reviews=[answered_card(r, approved=False, at=at) for r in ("r1", "r2")],
+        chats={"chat-t": chat_row("chat-t", updated_at=at)},
+    )
+
+    assert feed.cards == []
+    assert _max_row(feed).line == "None approved. Max is carrying on without them."
+
+
+def test_a_question_answered_in_the_chat_asks_nothing_until_the_keeper_reads_it():
+    """The person answered (the chat's question is closed) and the reply
+    has not been read by the keeper yet: no card asks for the answer."""
+    task = task_row("q", S.NEEDS_YOU, waiting_on=QUESTION, steps=_STEPS)
+    feed = compose(
+        [task],
+        chats={"chat-q": chat_row("chat-q", updated_at=NOW - timedelta(seconds=10))},
+    )
+
+    assert feed.cards == []
+    assert feed.summary.working == 1 and feed.summary.carrying_on == 1
+    assert _max_row(feed).line == "Max has your answer."
+
+
+def test_answers_no_turn_picked_up_in_two_minutes_ask_again():
+    """A wake that never started (the running cap, a refusal) must not read
+    as work for ever: past the grace the task asks as before."""
+    feed = _answered_five(ago=timedelta(minutes=2, seconds=1))
+
+    [card] = feed.cards
+    assert card.kind == "question" and card.ask == "I need your OK in the chat."
+    assert feed.summary.carrying_on == 0 and feed.summary.working == 0
+
+
+def test_one_card_answered_and_another_waiting_still_asks():
+    task = task_row("t", S.NEEDS_YOU, waiting_on=approvals_line(2))
+    at = NOW - timedelta(seconds=10)
+    feed = compose(
+        [task],
+        links={"t": [approval_link("t", "r1"), approval_link("t", "r2")]},
+        reviews=[answered_card("r1", approved=True, at=at), waiting_card("r2")],
+        chats={"chat-t": chat_row("chat-t", updated_at=at)},
+    )
+
+    [card] = feed.cards
+    assert card.kind == "approvals"
+    assert [part.review_id for part in card.approvals] == ["r2"]
+    assert feed.summary.carrying_on == 0
+
+
+def test_an_open_question_still_asks_though_approvals_were_answered():
+    feed = _answered_five(
+        ago=timedelta(seconds=10),
+        question="Which folder first?",
+        question_asked_at=NOW - timedelta(seconds=5),
+    )
+
+    [card] = feed.cards
+    assert card.kind == "question" and card.ask == "Which folder first?"
+    assert feed.summary.carrying_on == 0

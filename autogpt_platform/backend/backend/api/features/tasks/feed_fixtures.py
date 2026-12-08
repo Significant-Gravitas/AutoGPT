@@ -15,7 +15,7 @@ from backend.data.expert_task_reads import AskingText, TaskChat
 
 from .feed import compose_home_feed
 from .models import HomeFeed, HomeIdea, TaskExpert
-from .views import ViewInputs
+from .views import ViewInputs, answers_by_task
 
 S = ExpertTaskStatus
 NOW = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
@@ -92,6 +92,20 @@ def approval_link(
 
 
 def waiting_card(review_id: str, age_hours: int = 2) -> PendingHumanReviewModel:
+    return _card(review_id, "WAITING", NOW - timedelta(hours=age_hours))
+
+
+def answered_card(
+    review_id: str, approved: bool, at: datetime | None
+) -> PendingHumanReviewModel:
+    """An approval card answered at *at* (None: a row with no answer time),
+    which no keeper run has read yet."""
+    created = (at or NOW) - timedelta(hours=2)
+    card = _card(review_id, "APPROVED" if approved else "REJECTED", created)
+    return card.model_copy(update={"reviewed_at": at})
+
+
+def _card(review_id: str, status: str, created_at: datetime) -> PendingHumanReviewModel:
     return PendingHumanReviewModel.model_validate(
         {
             "node_exec_id": review_id,
@@ -107,8 +121,8 @@ def waiting_card(review_id: str, age_hours: int = 2) -> PendingHumanReviewModel:
             },
             "instructions": None,
             "editable": True,
-            "status": "WAITING",
-            "created_at": NOW - timedelta(hours=age_hours),
+            "status": status,
+            "created_at": created_at,
         }
     )
 
@@ -127,15 +141,20 @@ def compose(
 ) -> HomeFeed:
     chats = chats or {}
     every = [*tasks, *finished]
+    # As view_reads reads them: the cards still waiting, and apart from them
+    # those answered since, read against NOW.
+    waiting = {r.node_exec_id: r for r in reviews if str(r.status) == "WAITING"}
+    answered = {r.node_exec_id: r for r in reviews if r.node_exec_id not in waiting}
     inputs = ViewInputs(
         links=links or {},
         chats={
             t.session_id: chats.get(t.session_id, chat_row(t.session_id)) for t in every
         },
-        reviews={review.node_exec_id: review for review in reviews},
+        reviews=waiting,
         experts={"max": MAX, "remy": REMY} if experts is None else experts,
         asking_texts=None if asking_unread else asking_texts or {},
     )
+    inputs.answered = answers_by_task(tasks, inputs, answered, NOW)
     return compose_home_feed(
         open_tasks=list(tasks),
         finished_tasks=list(finished),

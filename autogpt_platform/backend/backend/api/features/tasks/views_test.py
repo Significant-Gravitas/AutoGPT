@@ -7,7 +7,8 @@ import pytest
 from backend.copilot.tasks.keeper_fixtures import steps
 from backend.data.expert_task_models import ExpertTaskFile, ExpertTaskResult
 
-from .feed_fixtures import NOW, S, chat_row, compose, task_row
+from .answered import TaskAnswered
+from .feed_fixtures import MAX, NOW, S, chat_row, compose, task_row
 from .views import ViewInputs, task_view
 
 _TRIP = steps(("Find flights", "done"), ("Book the hotel", "doing"), ("Pack", "todo"))
@@ -95,3 +96,30 @@ def test_a_working_task_is_worked_on_only_while_its_chat_runs(chat_status, runni
     view = task_view(task, ViewInputs(chats={task.session_id: chat}))
 
     assert (view.live_status, view.chat_running) == (S.WORKING, running)
+
+
+def test_an_answered_task_reads_as_working_with_the_answered_line():
+    """Nothing is written back: the record still waits on the person, and
+    the view says the answer is with the Expert until the keeper reads it."""
+    task = task_row("t", S.NEEDS_YOU, steps=_TRIP, waiting_on="Your OK on 5 actions")
+    answered = TaskAnswered(approved=3, declined=2, at=NOW)
+    inputs = ViewInputs(
+        chats={task.session_id: chat_row(task.session_id)},
+        experts={"max": MAX},
+        answered={task.id: answered},
+    )
+
+    view = task_view(task, inputs)
+
+    assert (view.status, view.live_status) == (S.NEEDS_YOU, S.WORKING)
+    assert view.standing == "3 approved. Max is on it."
+    assert view.answered is not None
+    assert (view.answered.approved, view.answered.declined) == (3, 2)
+    assert view.answered.line == view.standing
+    assert view.chat_running is False
+
+
+def test_a_task_with_no_answer_in_flight_has_none():
+    view = _view(status=S.NEEDS_YOU, steps=_TRIP, waiting_on="Your OK on 1 action")
+
+    assert view.answered is None and view.live_status == S.NEEDS_YOU

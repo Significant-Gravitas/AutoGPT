@@ -75,6 +75,7 @@ def summarize(
         needs_you=sum(card.kind != "result" for card in cards),
         new_results=sum(card.kind == "result" for card in cards),
         working=sum(view.live_status == S.WORKING for view in open_views),
+        carrying_on=sum(view.answered is not None for view in open_views),
     )
 
 
@@ -107,10 +108,13 @@ def _count_view(
 
 def _working_line(view: TaskView) -> str | None:
     """What a working task is doing: its standing line while its record says
-    it works. A task that waits on the person, or is stuck, reads as working
-    only while its chat runs (the person just answered): its standing still
+    it works, or while it carries an answer the keeper has not read yet ("3
+    approved. Max is on it."). Any other task that waits on the person, or
+    is stuck, reads as working only while its chat runs: its standing still
     says what it waited on, which no card asks any more, so the step in
     progress stands in for it."""
+    if view.answered is not None:
+        return view.answered.line
     if view.status == S.WORKING:
         return view.standing
     return fallback_standing(view.steps, S.WORKING, None)
