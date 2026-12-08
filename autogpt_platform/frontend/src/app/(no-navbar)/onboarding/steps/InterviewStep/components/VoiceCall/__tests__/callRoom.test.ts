@@ -5,7 +5,11 @@ import {
   type VoiceFakes,
 } from "@/tests/integrations/voice-fakes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type CallRoomEvents, joinCallRoom } from "../callRoom";
+import {
+  type CallRoomEvents,
+  joinCallRoom,
+  OTTO_PLAYOUT_FLOOR_MS,
+} from "../callRoom";
 import { RoomJoinTimeout } from "../helpers";
 
 vi.mock(
@@ -84,6 +88,66 @@ describe("the call's LiveKit room", () => {
 
     expect(otto.attachedTo).toEqual([player]);
     expect(told).toEqual(["otto"]);
+  });
+
+  it("holds 200 ms of Otto's audio before playing it where the receiver takes a jitter buffer target", async () => {
+    const { fake } = await joined();
+    const receiver = { jitterBufferTarget: null as number | null };
+
+    fake.ottoJoins(receiver);
+
+    expect(receiver.jitterBufferTarget).toBe(OTTO_PLAYOUT_FLOOR_MS);
+    expect(OTTO_PLAYOUT_FLOOR_MS).toBe(200);
+  });
+
+  it("holds 0.2 s through the older playout delay hint where that is all the receiver has", async () => {
+    const { fake } = await joined();
+    const receiver = { playoutDelayHint: null as number | null };
+
+    fake.ottoJoins(receiver);
+
+    expect(receiver.playoutDelayHint).toBe(0.2);
+  });
+
+  it("sets the floor again on the new track a reconnect brings", async () => {
+    const { fake } = await joined();
+    const first = { jitterBufferTarget: null as number | null };
+    const second = { jitterBufferTarget: null as number | null };
+
+    fake.ottoJoins(first);
+    fake.ottoJoins(second);
+
+    expect(first.jitterBufferTarget).toBe(200);
+    expect(second.jitterBufferTarget).toBe(200);
+  });
+
+  it("plays Otto on a receiver with neither setting", async () => {
+    const { fake, player, told, room } = await joined();
+
+    const otto = fake.ottoJoins({});
+
+    expect(otto.attachedTo).toEqual([player]);
+    expect(told).toEqual(["otto"]);
+    expect(fake.isLeft).toBe(false);
+    expect(room).toBeDefined();
+  });
+
+  it("plays Otto, still in the room, when the browser refuses the floor", async () => {
+    const { fake, player, told } = await joined();
+    const receiver = {
+      get jitterBufferTarget() {
+        return null;
+      },
+      set jitterBufferTarget(_ms: number | null) {
+        throw new RangeError("Out of range");
+      },
+    };
+
+    const otto = fake.ottoJoins(receiver);
+
+    expect(otto.attachedTo).toEqual([player]);
+    expect(told).toEqual(["otto"]);
+    expect(fake.isLeft).toBe(false);
   });
 
   it("throws what LiveKit refused the join with, having left the room and let the player go", async () => {

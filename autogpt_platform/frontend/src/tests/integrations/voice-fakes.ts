@@ -223,6 +223,9 @@ export class FakeRemoteTrack {
   } as unknown as MediaStreamTrack;
   readonly attachedTo: HTMLMediaElement[] = [];
 
+  // The WebRTC receiver under the track; none unless a test gives one.
+  constructor(readonly receiver?: object) {}
+
   attach(element: HTMLMediaElement) {
     this.attachedTo.push(element);
     return element;
@@ -287,11 +290,12 @@ export class FakeRoom {
 
   // --- LiveKit's side ---
 
-  // The relay joins as Otto, and its speech reaches the page.
-  ottoJoins() {
+  // The relay joins as Otto, and its speech reaches the page, over
+  // *receiver* when one is given.
+  ottoJoins(receiver?: object) {
     const otto = { identity: "otto" };
     this.remoteParticipants.set(otto.identity, otto);
-    const track = new FakeRemoteTrack();
+    const track = new FakeRemoteTrack(receiver);
     this.emit(ROOM_EVENTS.TrackSubscribed, track, {}, otto);
     return track;
   }
