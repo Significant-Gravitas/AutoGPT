@@ -1,6 +1,6 @@
 import { act, render, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, test, vi } from "vitest";
-import type { WebSocketNotification } from "@/lib/autogpt-server-api";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { ApiError, type WebSocketNotification } from "@/lib/autogpt-server-api";
 import OnboardingProvider, { useOnboarding } from "../onboarding-provider";
 
 // Stable across renders, like the real module-level `toast` and the memoised
@@ -89,14 +89,15 @@ async function pushOnboardingNotification() {
   await act(async () => undefined);
 }
 
-describe("OnboardingProvider context identity", () => {
-  beforeEach(() => {
-    contextValues.length = 0;
-    notificationHandlers.length = 0;
-    getOnboardingState.mockClear();
-    onboardingState.completedSteps = ["WELCOME"];
-  });
+beforeEach(() => {
+  contextValues.length = 0;
+  notificationHandlers.length = 0;
+  // Also drops a one-off failure a failed test left unused.
+  getOnboardingState.mockReset();
+  onboardingState.completedSteps = ["WELCOME"];
+});
 
+describe("OnboardingProvider context identity", () => {
   test("keeps the context value across a provider re-render with unchanged state", async () => {
     const view = await mountLoaded();
     const value = contextValues[contextValues.length - 1];
@@ -126,5 +127,50 @@ describe("OnboardingProvider context identity", () => {
     expect(
       contextValues[contextValues.length - 1].state?.completedSteps,
     ).toEqual(["WELCOME", "MARKETPLACE_VISIT"]);
+  });
+});
+
+// Every open page re-reads onboarding on a notification, so a user who leaves
+// the page mid-read cuts it off. The browser's console.warn and console.error
+// both become Sentry events.
+describe("OnboardingProvider refresh after an onboarding notification", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  test.each([
+    ["a dropped connection", new TypeError("Failed to fetch")],
+    ["an abort", new DOMException("The user aborted a request.", "AbortError")],
+  ])(
+    "a read cut off by %s, as when the user leaves the page, logs nothing",
+    async (_, error) => {
+      await mountLoaded();
+      const consoleError = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => {});
+      const consoleWarn = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => {});
+      getOnboardingState.mockRejectedValueOnce(error);
+
+      await pushOnboardingNotification();
+
+      expect(consoleError).not.toHaveBeenCalled();
+      expect(consoleWarn).not.toHaveBeenCalled();
+    },
+  );
+
+  test("still reports a read the server fails", async () => {
+    await mountLoaded();
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    const error = new ApiError("Internal Server Error", 500, {});
+    getOnboardingState.mockRejectedValueOnce(error);
+
+    await pushOnboardingNotification();
+
+    expect(consoleError).toHaveBeenCalledWith(
+      "Failed to refresh onboarding after notification:",
+      error,
+    );
   });
 });

@@ -24,6 +24,7 @@ from backend.copilot.rate_limit import (
     enforce_payment_paywall,
     get_workspace_storage_limit_bytes,
 )
+from backend.copilot.tools.skills import invalidate_skills_index_for_path
 from backend.data.skill_capacity import SkillLimitError
 from backend.data.workspace import (
     WorkspaceFile,
@@ -90,14 +91,19 @@ def _create_streaming_response(
     disposition = _sanitize_filename_for_header(
         file.name, disposition="inline" if inline else "attachment"
     )
+    headers = {
+        "Content-Disposition": disposition,
+        "Content-Security-Policy": "sandbox",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if file.mime_type:
+        # Set Content-Type explicitly so Starlette does not append
+        # `; charset=utf-8` to text/* downloads whose encoding is unknown.
+        headers["Content-Type"] = file.mime_type
     return StreamingResponse(
         content=content,
         media_type=file.mime_type,
-        headers={
-            "Content-Disposition": disposition,
-            "Content-Security-Policy": "sandbox",
-            "X-Content-Type-Options": "nosniff",
-        },
+        headers=headers,
     )
 
 
@@ -323,9 +329,14 @@ async def delete_workspace_file(
         raise fastapi.HTTPException(status_code=404, detail="Workspace not found")
 
     manager = WorkspaceManager(user_id, workspace.id)
-    deleted = await manager.delete_file(file_id)
-    if not deleted:
+    file = await manager.get_file_info(file_id)
+    if file is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
+    try:
+        if not await manager.delete_file(file_id):
+            raise fastapi.HTTPException(status_code=404, detail="File not found")
+    finally:
+        await invalidate_skills_index_for_path(user_id, file.path)
 
     return DeleteFileResponse(deleted=True)
 
@@ -348,6 +359,9 @@ async def rename_workspace_file_route(
     workspace = await get_workspace(user_id)
     if workspace is None:
         raise fastapi.HTTPException(status_code=404, detail="Workspace not found")
+    file = await get_workspace_file(file_id, workspace.id)
+    if file is None:
+        raise fastapi.HTTPException(status_code=404, detail="File not found")
     try:
         renamed = await rename_workspace_file(file_id, workspace.id, payload.name)
     except UniqueViolationError:
@@ -356,6 +370,9 @@ async def rename_workspace_file_route(
         )
     except SkillLimitError as exc:
         raise fastapi.HTTPException(status_code=409, detail=str(exc))
+    finally:
+        # A rename stays in its folder, including after a lost acknowledgement.
+        await invalidate_skills_index_for_path(user_id, file.path)
     if renamed is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
     expert_by_session = await _expert_ids_by_session(user_id, [renamed])

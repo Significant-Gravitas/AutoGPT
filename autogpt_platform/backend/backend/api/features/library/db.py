@@ -9,6 +9,7 @@ import prisma.enums
 import prisma.errors
 import prisma.models
 import prisma.types
+import pydantic
 from starlette.datastructures import Headers
 
 import backend.api.features.store.image_gen as store_image_gen
@@ -24,6 +25,7 @@ from backend.api.features.orgs.db import resolve_member_tenancy
 from backend.api.features.store.store_listing_versions import (
     installable_store_version_where,
 )
+from backend.api.utils.validation_errors import bounded_validation_errors
 from backend.data.db import get_database_schema, query_raw_with_schema, transaction
 from backend.data.execution import get_graph_execution
 from backend.data.expert_attribution import resolve_attributable_expert
@@ -54,7 +56,12 @@ from backend.util.json import dumps as json_dumps
 from backend.util.models import Pagination
 from backend.util.product_analytics import track_listing_added_to_library
 from backend.util.settings import Config
-from backend.util.text_limits import MAX_INSTRUCTIONS_LENGTH, MAX_LONG_NAME_LENGTH
+from backend.util.sql import escape_like
+from backend.util.text_limits import (
+    MAX_INSTRUCTIONS_LENGTH,
+    MAX_LONG_NAME_LENGTH,
+    MAX_NAME_LENGTH,
+)
 from backend.util.url_redaction import mask_credential
 
 from . import model as library_model
@@ -197,22 +204,21 @@ async def list_library_agents(
 
     # Build search filter if applicable
     if search_term:
+        pattern = escape_like(search_term)
         # Match both the snapshotted marketplace name/description (shown on the
         # card for downloaded agents) and the underlying graph's own values, so
         # searching the displayed title always finds the agent.
         where_clause["OR"] = [
-            {"name": {"contains": search_term, "mode": "insensitive"}},
-            {"description": {"contains": search_term, "mode": "insensitive"}},
+            {"name": {"contains": pattern, "mode": "insensitive"}},
+            {"description": {"contains": pattern, "mode": "insensitive"}},
             {
                 "AgentGraph": {
-                    "is": {"name": {"contains": search_term, "mode": "insensitive"}}
+                    "is": {"name": {"contains": pattern, "mode": "insensitive"}}
                 }
             },
             {
                 "AgentGraph": {
-                    "is": {
-                        "description": {"contains": search_term, "mode": "insensitive"}
-                    }
+                    "is": {"description": {"contains": pattern, "mode": "insensitive"}}
                 }
             },
         ]
@@ -1719,6 +1725,13 @@ async def create_folder(
         FolderAlreadyExistsError: If a folder with this name already exists.
         NotFoundError: If the parent folder doesn't exist.
     """
+    _check_folder_write(
+        library_model.FolderCreateRequest,
+        name=name,
+        icon=icon,
+        color=color,
+        parent_id=parent_id,
+    )
     logger.debug(f"Creating folder '{name}' for user #{user_id}")
 
     # Authorization: FK only checks existence, not ownership.
@@ -1760,7 +1773,8 @@ async def create_folder_with_unique_name(
     color: Optional[str] = None,
 ) -> library_model.LibraryFolder:
     """
-    Creates a folder, appending (2), (3), etc. if name exists.
+    Creates a folder, appending (2), (3), etc. if name exists, and shortening
+    the name so the suffix stays within the name limit.
 
     Args:
         user_id: The ID of the user.
@@ -1773,7 +1787,11 @@ async def create_folder_with_unique_name(
         The created LibraryFolder.
     """
     for i in itertools.count():
-        name = base_name if i == 0 else f"{base_name} ({i + 1})"
+        if i == 0:
+            name = base_name
+        else:
+            suffix = f" ({i + 1})"
+            name = base_name[: MAX_NAME_LENGTH - len(suffix)] + suffix
         try:
             return await create_folder(
                 user_id=user_id,
@@ -1812,6 +1830,9 @@ async def update_folder(
         NotFoundError: If the folder doesn't exist.
         DatabaseError: If there's a database error.
     """
+    _check_folder_write(
+        library_model.FolderUpdateRequest, name=name, icon=icon, color=color
+    )
     logger.debug(f"Updating folder #{folder_id} for user #{user_id}")
 
     # Authorization: update uses where={"id": ...} without userId,
@@ -1871,6 +1892,9 @@ async def move_folder(
         NotFoundError: If the folder doesn't exist.
         DatabaseError: If there's a database error.
     """
+    _check_folder_write(
+        library_model.FolderMoveRequest, target_parent_id=target_parent_id
+    )
     logger.debug(f"Moving folder #{folder_id} to parent #{target_parent_id}")
 
     # Authorization: update uses where={"id": ...} without userId,
@@ -1908,6 +1932,22 @@ async def move_folder(
         agent_count=len(folder.LibraryAgents) if folder.LibraryAgents else 0,
         subfolder_count=len(folder.Children) if folder.Children else 0,
     )
+
+
+def _check_folder_write(
+    model: type[pydantic.BaseModel], **supplied: Optional[str]
+) -> None:
+    """Hold a folder write to its own request model's rules, whichever caller
+    makes it, so a field added to that model is checked here too."""
+    try:
+        model(**supplied)
+    except pydantic.ValidationError as e:
+        raise FolderValidationError(
+            "; ".join(
+                f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+                for error in bounded_validation_errors(e)
+            )
+        ) from None
 
 
 async def _is_descendant_of(
@@ -2090,20 +2130,25 @@ async def bulk_move_agents_to_folder(
     agent_ids: list[str],
     folder_id: Optional[str],
     user_id: str,
+    organization_id: Optional[str] = None,
 ) -> list[library_model.LibraryAgent]:
     """
     Moves multiple library agents to a folder.
 
     Args:
-        agent_ids: The IDs of the library agents.
+        agent_ids: The IDs of the library agents. Graph IDs are also accepted
+            and move every library entry of that graph.
         folder_id: The target folder ID (None for root).
         user_id: The ID of the user.
+        organization_id: If set, only entries of this organization, or
+            untagged ones, are found.
 
     Returns:
-        The updated LibraryAgents.
+        The moved LibraryAgents.
 
     Raises:
-        NotFoundError: If any agent or the folder doesn't exist.
+        NotFoundError: If any agent or the folder doesn't exist. Nothing is
+            moved in that case.
         DatabaseError: If there's a database error.
     """
     logger.debug(f"Bulk moving {len(agent_ids)} agents to folder #{folder_id}")
@@ -2113,26 +2158,66 @@ async def bulk_move_agents_to_folder(
     if folder_id:
         await get_folder(folder_id, user_id)
 
-    # Update all agents
-    await prisma.models.LibraryAgent.prisma().update_many(
-        where={
-            "id": {"in": agent_ids},
-            "userId": user_id,
-            "isDeleted": False,
-        },
-        data={"folderId": folder_id},
+    if not agent_ids:
+        return []
+
+    # A graph ID can name the graph's entries in several organizations.
+    in_organization = (
+        [
+            cast(
+                prisma.types.LibraryAgentWhereInput,
+                organization_filter({organization_id, None}),
+            )
+        ]
+        if organization_id is not None
+        else None
     )
 
-    # Fetch and return updated agents
-    agents = await prisma.models.LibraryAgent.prisma().find_many(
-        where={
-            "id": {"in": agent_ids},
-            "userId": user_id,
-        },
-        include=library_agent_include(
-            user_id, include_nodes=False, include_executions=False
-        ),
-    )
+    # Resolve every ID before writing, so an unknown one moves nothing.
+    # Archived agents can be moved; deleted ones can't.
+    where: prisma.types.LibraryAgentWhereInput = {
+        "userId": user_id,
+        "isDeleted": False,
+        "OR": [
+            {"id": {"in": agent_ids}},
+            {"agentGraphId": {"in": agent_ids}},
+        ],
+    }
+    if in_organization:
+        where["AND"] = in_organization
+    matches = await prisma.models.LibraryAgent.prisma().find_many(where=where)
+    found = {a.id for a in matches} | {a.agentGraphId for a in matches}
+    missing = [i for i in dict.fromkeys(agent_ids) if i not in found]
+    if missing:
+        raise NotFoundError(
+            f"Workflows not found in your library: {', '.join(missing)}"
+        )
+
+    to_move = [a for a in matches if a.folderId != folder_id]
+    if not to_move:
+        return []
+
+    # Move and read back in one transaction with the same filter, so the
+    # returned list is exactly what this call moved. The organization is
+    # checked again because an entry can be re-tagged after the lookup.
+    scope: prisma.types.LibraryAgentWhereInput = {
+        "id": {"in": [a.id for a in to_move]},
+        "userId": user_id,
+        "isDeleted": False,
+    }
+    if in_organization:
+        scope["AND"] = in_organization
+    async with transaction() as tx:
+        await prisma.models.LibraryAgent.prisma(tx).update_many(
+            where=scope,
+            data={"folderId": folder_id},
+        )
+        agents = await prisma.models.LibraryAgent.prisma(tx).find_many(
+            where=scope,
+            include=library_agent_include(
+                user_id, include_nodes=False, include_executions=False
+            ),
+        )
 
     schedule_info = await _fetch_schedule_info(user_id)
     return [
@@ -2585,7 +2670,8 @@ async def update_preset(
             update_data["teamId"] = team_id
         if name:
             update_data["name"] = name
-        if description:
+        # "" empties the description; only None leaves it as it was.
+        if description is not None:
             update_data["description"] = description
         if is_active is not None:
             update_data["isActive"] = is_active
@@ -2763,7 +2849,9 @@ async def set_preset_webhook(
             ):
                 raise NotFoundError(f"Webhook #{mask_credential(webhook_id)} not found")
             update_data["organizationId"] = organization_id
-            update_data["teamId"] = team_id
+            update_data["Team"] = (
+                {"connect": {"id": team_id}} if team_id else {"disconnect": True}
+            )
 
     updated = await prisma.models.AgentPreset.prisma().update(
         where={"id": preset_id},

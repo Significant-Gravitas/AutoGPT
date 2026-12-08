@@ -1,6 +1,7 @@
 import { IMPERSONATION_HEADER_NAME } from "@/lib/constants";
 import { handleRefusedAccount } from "@/lib/auth/account-banned";
 import { getWebSocketToken } from "@/lib/auth/actions";
+import { parseExactJSON } from "@/lib/exact-json";
 import { ImpersonationState } from "@/lib/impersonation";
 import { getDatafastAttribution } from "@/services/analytics/datafast-attribution";
 import { getPostHogSessionHeader } from "@/services/analytics/posthog-request-context";
@@ -1011,10 +1012,12 @@ export default class BackendAPI {
   }
 
   /**
-   * All handlers are invoked after the WebSocket reconnects, once the server
-   * has handled the subscriptions the connect handlers sent again. Anything
-   * published while it was down never arrives, so re-read live state here.
-   * The first connection is not a reconnect.
+   * All handlers are invoked whenever live state should be re-read, because
+   * updates may have been missed: after the WebSocket reconnects, once the
+   * server has handled the subscriptions the connect handlers sent again (a
+   * first connection is not a reconnect), and after a subscribe the server
+   * could not complete settles on a retry, on any connection, the first
+   * included. Re-read live state here.
    *
    * @returns a detacher for the passed handler.
    */
@@ -1046,7 +1049,7 @@ export default class BackendAPI {
   }
 
   private _handleWSMessage(event: MessageEvent): void {
-    const message: WebsocketMessage = JSON.parse(event.data);
+    const message = parseExactJSON(event.data) as WebsocketMessage;
 
     if (message.method === "node_execution_event") {
       message.data = parseNodeExecutionResultTimestamps(message.data);

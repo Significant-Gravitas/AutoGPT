@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from backend.util import retry as retry_module
 from backend.util.retry import (
     ALERT_RATE_LIMIT_SECONDS,
     _alert_rate_limiter,
@@ -131,6 +132,22 @@ def test_create_retry_decorator_aborts_on_shutdown():
     assert attempts < 5
 
 
+def test_a_wait_passed_in_replaces_the_backoff(monkeypatch):
+    slept: list[float] = []
+    monkeypatch.setattr(retry_module, "_interruptible_sleep", slept.append)
+
+    @create_retry_decorator(
+        max_attempts=3, wait=lambda retry_state: 10.0 * retry_state.attempt_number
+    )
+    def always_failing_function():
+        raise ValueError("persistent failure")
+
+    with pytest.raises(ValueError, match="persistent failure"):
+        always_failing_function()
+
+    assert slept == [10.0, 20.0]
+
+
 def test_interruptible_sleep_returns_early_on_shutdown():
     stop_retry_loops()
     assert is_shutting_down()
@@ -248,7 +265,7 @@ class TestRetryRateLimiting:
 
         # Mock time to simulate passage of rate limit window
         current_time = time.time()
-        with patch("backend.util.retry.time.time") as mock_time:
+        with patch("backend.util.retry.time") as mock_time:
             # Simulate time passing beyond rate limit window
             mock_time.return_value = current_time + ALERT_RATE_LIMIT_SECONDS + 1
             assert should_send_alert("test_func", exc, "test_context") is True

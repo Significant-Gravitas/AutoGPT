@@ -22,8 +22,9 @@ export const expertKeys = {
   list: ["experts"] as const,
 };
 
-export function listExperts() {
-  return apiRequest<Expert[]>("/api/experts");
+// Takes React Query's context as is, so a dropped query cancels its fetch.
+export function listExperts({ signal }: { signal?: AbortSignal } = {}) {
+  return apiRequest<Expert[]>("/api/experts", { signal });
 }
 
 export interface BundledSkill {
@@ -33,10 +34,34 @@ export interface BundledSkill {
   description: string;
 }
 
-/** A roster expert as the marketplace shows it. */
+/** A step the expert takes in its first days (`ExpertDayOneItem`). */
+export interface DayOneItem {
+  title: string;
+  description: string;
+  timing: string;
+}
+
+/** A workflow that comes with the expert (`ExpertWorkflowRef`). */
+export interface ExpertWorkflow {
+  id: string;
+  name: string | null;
+  description: string | null;
+  schedule_cron: string | null;
+  integration_providers?: string[];
+}
+
+/**
+ * A roster expert as the marketplace shows it. The profile's fields are
+ * optional: a list cached by an older build of the app has none of them.
+ */
 export interface ExpertTemplate extends Expert {
   bio: string | null;
   bundled_skills: BundledSkill[];
+  day_one?: DayOneItem[];
+  workflows?: ExpertWorkflow[];
+  protected_soul_rules?: string[];
+  /** In credits, 100 to the dollar. */
+  weekly_budget?: number | null;
 }
 
 export const templateKeys = {
@@ -48,16 +73,40 @@ export function listTemplates() {
   return apiRequest<ExpertTemplate[]>("/api/experts/templates");
 }
 
+/** A marketplace skill an area's experts start with (`MarketplaceSkill`). */
+export interface StarterSkill {
+  slug: string;
+  title: string;
+  description: string;
+}
+
+export interface AreaStarterSkills {
+  category: string;
+  skills: StarterSkill[];
+}
+
+export const starterSkillKeys = {
+  list: ["expert-starter-skills"] as const,
+};
+
+export function listStarterSkills({ signal }: { signal?: AbortSignal } = {}) {
+  return apiRequest<AreaStarterSkills[]>("/api/experts/starter-skills", { signal });
+}
+
 export interface CreateExpertBody {
   name: string;
   role: string | null;
-  job_title: string | null;
   avatar_url: string | null;
   color: string | null;
+  /** The area: the server adds its skills and writes the job from the name. */
+  category: string;
+  /** The server sends the new expert's hello; no page here does. */
+  kickoff: true;
 }
 
 interface ExpertResult {
   expert: Expert;
+  failed_attachments?: { kind: "skill" | "workflow"; id: string }[];
 }
 
 /** A refused create or hire; a 409 names the limit it hit in `code` and `limit`. */
