@@ -169,6 +169,9 @@ class ResponseType(str, Enum):
     SESSION_LIST = "session_list"
     SESSION_MESSAGE = "session_message"
 
+    # Onboarding interview
+    INTERVIEW_ENDED = "interview_ended"
+
 
 # Set while a tool runs for an External API client, such as an MCP client.
 # Its session is made for that one call, so its id means nothing to the client.
@@ -1597,6 +1600,14 @@ class TodoWriteResponse(ToolResponseBase):
 
     type: ResponseType = ResponseType.TODO_WRITE
     todos: list[TodoItem] = Field(default_factory=list)
+
+
+class InterviewEndedResponse(ToolResponseBase):
+    """Response from ``end_interview``: the onboarding interview is closed,
+    and its team starts on ``first_task``."""
+
+    type: ResponseType = ResponseType.INTERVIEW_ENDED
+    first_task: str
 
 
 class PlatformInfoResponse(ToolResponseBase):
