@@ -388,6 +388,68 @@ describe("useConnectToolsPanel — inbox discovery polling", () => {
     await advance(POLL_MS * 4);
     expect(detected.count).toBe(2);
   });
+
+  it("asks for the recommendations again when discovery finishes between the panel's first two reads", async () => {
+    let recommendedCalls = 0;
+    const recommendationsRead = deferred();
+    server.use(
+      http.get(PROVIDERS_URL, () => HttpResponse.json(REGISTRY)),
+      http.get(CREDENTIALS_URL, () => HttpResponse.json([])),
+      http.get(RECOMMENDED_URL, () => {
+        recommendedCalls += 1;
+        const discoveryLanded = recommendedCalls > 1;
+        recommendationsRead.resolve();
+        return HttpResponse.json({
+          ready: true,
+          providers: discoveryLanded
+            ? [
+                {
+                  provider: "linear",
+                  reason: "Found in your connected inbox",
+                  source: "inbox",
+                },
+              ]
+            : [],
+        });
+      }),
+      // Discovery lands after the recommendations were read and before the
+      // detected tools are, so their first answer already has the tool.
+      http.get(DETECTED_TOOLS_URL, async () => {
+        await recommendationsRead.promise;
+        return HttpResponse.json({
+          ready: true,
+          mail_provider: "google",
+          tools: [LINEAR_TOOL],
+        });
+      }),
+    );
+
+    const { result } = setup();
+    await advance(SETTLE_MS);
+    await advance(SETTLE_MS);
+
+    expect(recommendedCalls).toBe(2);
+    expect(result.current.inboxProviders.map((p) => p.id)).toEqual(["linear"]);
+  });
+
+  it("does not ask for the recommendations again when discovery's first answer has no tools", async () => {
+    let recommendedCalls = 0;
+    serveDetectedTools(() => GMAIL_SCANNED);
+    server.use(
+      http.get(PROVIDERS_URL, () => HttpResponse.json(REGISTRY)),
+      http.get(CREDENTIALS_URL, () => HttpResponse.json([])),
+      http.get(RECOMMENDED_URL, () => {
+        recommendedCalls += 1;
+        return HttpResponse.json({ ready: true, providers: [] });
+      }),
+    );
+
+    setup();
+    await advance(SETTLE_MS);
+    await advance(POLL_MS * 2);
+
+    expect(recommendedCalls).toBe(1);
+  });
 });
 
 describe("useConnectToolsPanel — a mailbox connected in the panel", () => {

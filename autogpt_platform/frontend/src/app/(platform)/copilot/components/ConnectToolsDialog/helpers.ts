@@ -63,7 +63,7 @@ export function detectedToolsPollInterval(
   return attempts > MAX_DETECTED_TOOLS_POLLS ? false : POLL_INTERVAL_MS;
 }
 
-// Null until discovery has answered, so its first answer is not a change.
+// Null until discovery has answered.
 export function detectedToolsKey(
   detected: DetectedToolsResponse | null | undefined,
 ) {

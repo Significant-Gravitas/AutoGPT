@@ -121,18 +121,22 @@ export function useConnectToolsPanel({
   });
 
   // The inbox picks are recommendations read from the detected tools, so
-  // they are asked for again whenever discovery's answer changes.
+  // they are asked for again whenever discovery's answer changes. Both are
+  // first read at once and discovery can finish in between, so a first
+  // answer that already has tools asks again too.
   const detectedKey = detectedToolsKey(detectedToolsQuery.data);
+  const hasDetectedTools = Boolean(
+    detectedToolsQuery.data?.ready && detectedToolsQuery.data.tools?.length,
+  );
   const prevDetectedKeyRef = useRef<string | null>(null);
   const refetchRecommended = recommendedQuery.refetch;
   useEffect(() => {
     if (detectedKey === null) return;
     const prev = prevDetectedKeyRef.current;
     prevDetectedKeyRef.current = detectedKey;
-    if (prev !== null && prev !== detectedKey) {
-      void refetchRecommended();
-    }
-  }, [detectedKey, refetchRecommended]);
+    const isChange = prev === null ? hasDetectedTools : prev !== detectedKey;
+    if (isChange) void refetchRecommended();
+  }, [detectedKey, hasDetectedTools, refetchRecommended]);
 
   // Include native providers and hosted MCP servers (which connect in 1 click
   // via OAuth or bearer token); exclude local MCP servers that require CLI setup.
