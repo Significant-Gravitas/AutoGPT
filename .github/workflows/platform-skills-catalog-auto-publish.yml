@@ -79,8 +79,8 @@ jobs:
           LATEST=""
           while IFS=$'\t' read -r _ RUN HEAD; do
             [[ -n "$RUN" ]] || continue
-            AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?filter=all" \
-              --jq '[.jobs[] | select(.name == "trigger" and .conclusion == "success") | .completed_at] | max // empty')
+            AT=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?filter=all&per_page=100" \
+              --jq '.jobs[] | select(.name == "trigger" and .conclusion == "success") | .completed_at' | sort | tail -n 1)
             if [[ -n "$AT" && "$AT" > "${LATEST%%$'\t'*}" ]]; then
               LATEST="$AT"$'\t'"$HEAD"
             fi
