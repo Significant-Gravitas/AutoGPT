@@ -1713,7 +1713,7 @@ async def test_validate_node_input_credentials_auto_creds_missing(
     # A CRED_ERR_* marker lets the copilot credential-race fallback recognise
     # it as a credentials gate failure, and the text says how to fix it.
     assert is_credential_validation_error_message(message)
-    assert "select the file again with your own account" in message
+    assert "select the file again with an account you can use" in message
 
 
 @pytest.mark.asyncio

@@ -1097,7 +1097,7 @@ async def _execute_node_authorized(
                     organization_id=execution_context.organization_id,
                     credentials_id=credentials_meta.id,
                 )
-                if read_key != user_id:
+                if read_key not in (user_id, resolve_user_id):
                     input_data[field_name] = _untitled(credentials_meta)
                 if not (
                     provider_matches(

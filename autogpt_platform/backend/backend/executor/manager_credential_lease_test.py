@@ -366,6 +366,49 @@ async def test_a_persons_own_connection_needs_no_shared_lookup_and_keeps_its_tit
     assert captured["input_data"]["credentials"]["title"] == "My sign-in"
 
 
+@pytest.mark.parametrize(
+    "lookup_fails", [False, True], ids=["nothing shared matches", "lookup raised"]
+)
+@pytest.mark.asyncio
+async def test_a_field_with_a_default_runs_without_only_when_nothing_shared_matches(
+    lookup_fails: bool,
+):
+    """A field with a default, whose connection the person's own store
+    lacks, runs without one when no team's or organization's connection they
+    may use matches either. When that lookup raised, the node fails instead,
+    as a failed read of their own store does: an outage doesn't quietly run
+    the node without a connection they may have."""
+    manager = MagicMock()
+    manager.acquire_lease = AsyncMock(side_effect=ValueError("not theirs"))
+    captured: dict[str, object] = {}
+    block = _block_with_credentials({"credentials": CodexCredentialsInput}, captured)
+    source = AsyncMock(
+        return_value=None,
+        side_effect=(
+            ConnectionError("the database manager is down") if lookup_fails else None
+        ),
+    )
+    run = execute_node(
+        _node(block),
+        _entry(
+            {"credentials": _credential_metadata("cred-1")},
+            execution_context=ExecutionContext(organization_id="org-1"),
+        ),
+        _processor(manager),
+    )
+
+    with patch("backend.executor.run_credentials.shared_source", new=source):
+        if lookup_fails:
+            with pytest.raises(ConnectionError):
+                [item async for item in run]
+            assert "input_data" not in captured
+        else:
+            assert [item async for item in run] == [("response", "ok")]
+            assert captured["input_data"]["credentials"] is None
+
+    source.assert_awaited_once_with(manager, "user-1", "org-1", "cred-1")
+
+
 @pytest.mark.asyncio
 async def test_a_reference_only_field_reads_a_shared_connection_through_its_owner():
     """A runtime-managed reference to a team's connection is read in the

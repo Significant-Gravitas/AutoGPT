@@ -15,19 +15,17 @@ the owner's store only; fields the person running it fills in themselves
 resolve as in their own run.
 """
 
+import asyncio
 import logging
 from typing import Awaitable, Callable, TypeVar
 
-from backend.data import shared_credential_access
-from backend.data.db import prisma
+from backend.data.db_accessors import shared_credential_access_db
 from backend.data.model import Credentials
-from backend.data.shared_credentials import SharedCredential
 from backend.integrations.credentials_store import (
     CredentialsSnapshot,
     is_system_credential,
 )
 from backend.integrations.creds_manager import IntegrationCredentialsManager
-from backend.util.clients import get_database_manager_async_client
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +35,9 @@ T = TypeVar("T")
 class RunCredentials(CredentialsSnapshot):
     """`CredentialsSnapshot` of a run's starter, loaded by *load_own*, which
     also finds the team's and the organization's connections they may use in
-    *organization_id*, each looked up once however many nodes name it."""
+    *organization_id*. Each is looked up once however many nodes name it, and
+    a lookup that raised is shared the same way, so an outage costs one call
+    per connection."""
 
     def __init__(
         self,
@@ -48,30 +48,38 @@ class RunCredentials(CredentialsSnapshot):
         super().__init__(load_own)
         self._user_id = user_id
         self._organization_id = organization_id
-        self._shared: dict[str, Credentials | None] = {}
-        self._shared_failed = False
+        self._shared: dict[str, asyncio.Task[Credentials | None]] = {}
 
     async def get(self, credentials_id: str) -> Credentials | None:
         own = await super().get(credentials_id)
-        if own is not None or self._organization_id is None:
+        organization_id = self._organization_id
+        if own is not None or organization_id is None:
             return own
-        if credentials_id not in self._shared:
-            try:
-                shared = await usable_shared_credential(
-                    self._user_id, self._organization_id, credentials_id
-                )
-            except Exception:
-                self._shared_failed = True
-                raise
-            self._shared[credentials_id] = shared.credentials if shared else None
-        return self._shared[credentials_id]
+        lookup = self._shared.get(credentials_id)
+        if lookup is None:
+            lookup = asyncio.ensure_future(
+                self._shared_credentials(organization_id, credentials_id)
+            )
+            self._shared[credentials_id] = lookup
+        return await asyncio.shield(lookup)
 
     @property
     def failed(self) -> bool:
         """Also when looking up a team's or the organization's connection
         raised: it, or the call to it, couldn't be read, as when the
         person's own couldn't."""
-        return super().failed or self._shared_failed
+        return super().failed or any(
+            lookup.done() and not lookup.cancelled() and lookup.exception() is not None
+            for lookup in self._shared.values()
+        )
+
+    async def _shared_credentials(
+        self, organization_id: str, credentials_id: str
+    ) -> Credentials | None:
+        shared = await shared_credential_access_db().get_usable_shared_credential(
+            self._user_id, organization_id, credentials_id
+        )
+        return shared.credentials if shared else None
 
 
 async def read_run_credentials(
@@ -117,7 +125,9 @@ async def shared_source(
     *organization_id*; None otherwise."""
     if organization_id is None or is_system_credential(credentials_id):
         return None
-    shared = await usable_shared_credential(user_id, organization_id, credentials_id)
+    shared = await shared_credential_access_db().get_usable_shared_credential(
+        user_id, organization_id, credentials_id
+    )
     if shared is None:
         return None
     logger.debug(
@@ -127,16 +137,3 @@ async def shared_source(
         shared.owner_key,
     )
     return creds_manager.shared(organization_id), shared.owner_key
-
-
-async def usable_shared_credential(
-    user_id: str, organization_id: str, credentials_id: str
-) -> SharedCredential | None:
-    """`get_usable_shared_credential`, from any process."""
-    if prisma.is_connected():
-        return await shared_credential_access.get_usable_shared_credential(
-            user_id, organization_id, credentials_id
-        )
-    return await get_database_manager_async_client().get_usable_shared_credential(
-        user_id, organization_id, credentials_id
-    )

@@ -982,9 +982,9 @@ async def _validate_node_input_credentials(
                         has_missing_credentials = True
                         credential_errors[node.id][field_name] = (
                             f"{CRED_ERR_NOT_AVAILABLE_PREFIX} the selected file "
-                            "was picked with an account you don't have connected "
-                            "(it was removed, or it belongs to someone else). "
-                            "Please select the file again with your own account."
+                            "was picked with an account you can't use (it was "
+                            "removed, or it belongs to someone else). Please "
+                            "select the file again with an account you can use."
                         )
                         continue
                     expected_provider = info.get("config", {}).get("provider")

@@ -106,10 +106,7 @@ async def test_a_shared_connection_that_cannot_be_read_is_a_failed_lookup(
     the team's and the organization's connections failed: a failed lookup
     too, so a scheduled run isn't skipped as if the key were unusable."""
     _patch_store(mocker, AsyncMock(return_value=[]))
-    mocker.patch(
-        "backend.executor.run_credentials.usable_shared_credential",
-        AsyncMock(side_effect=failure),
-    )
+    _patch_shared_lookup(mocker, AsyncMock(side_effect=failure))
 
     raised = await _validation_error(
         mocker, _graph([STORED.id]), organization_id="org-1"
@@ -126,9 +123,8 @@ async def test_a_shared_connection_is_looked_up_once_however_many_nodes_name_it(
     mocker: MockerFixture,
 ):
     _patch_store(mocker, AsyncMock(return_value=[]))
-    lookup = mocker.patch(
-        "backend.executor.run_credentials.usable_shared_credential",
-        AsyncMock(return_value=MagicMock(credentials=STORED)),
+    lookup = _patch_shared_lookup(
+        mocker, AsyncMock(return_value=MagicMock(credentials=STORED))
     )
 
     errors, _ = await _validate_node_input_credentials(
@@ -139,6 +135,30 @@ async def test_a_shared_connection_is_looked_up_once_however_many_nodes_name_it(
 
     assert dict(errors) == {}
     lookup.assert_awaited_once_with("user-a", "org-1", STORED.id)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_shared_lookup_is_not_retried_per_node(mocker: MockerFixture):
+    """A lookup of a team's or the organization's connection that raised is
+    shared by every node naming it, as a failed load of the person's own
+    store is: an outage costs one call, not one per node."""
+    _patch_store(mocker, AsyncMock(return_value=[]))
+    lookup = _patch_shared_lookup(
+        mocker, AsyncMock(side_effect=ConnectionError("database manager down"))
+    )
+    credentials = _run_credentials("user-a", "org-1")
+
+    errors, _ = await _validate_node_input_credentials(
+        _graph([STORED.id] * 5), "user-a", user_credentials=credentials
+    )
+
+    lookup.assert_awaited_once_with("user-a", "org-1", STORED.id)
+    assert credentials.failed
+    assert len(errors) == 5
+    assert all(
+        e["credentials"] == f"{CRED_ERR_NOT_AVAILABLE_PREFIX} database manager down"
+        for e in errors.values()
+    )
 
 
 @pytest.mark.asyncio
@@ -222,6 +242,16 @@ async def _validation_error(
             graph, "user-a", {}, organization_id=organization_id
         )
     return raised.value
+
+
+def _patch_shared_lookup(mocker: MockerFixture, lookup: AsyncMock) -> AsyncMock:
+    """*lookup* answers for the team's and the organization's connections,
+    whichever way the process reaches the database."""
+    mocker.patch(
+        "backend.executor.run_credentials.shared_credential_access_db",
+        return_value=MagicMock(get_usable_shared_credential=lookup),
+    )
+    return lookup
 
 
 def _patch_store(mocker: MockerFixture, get_all_creds: AsyncMock) -> MagicMock:
