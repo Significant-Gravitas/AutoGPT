@@ -121,7 +121,8 @@ SUPPORTED_TOOL_CATALOG: tuple[SupportedToolEntry, ...] = (
     SupportedToolEntry(
         slug="mcp_sentry",
         display_name="Sentry",
-        domains=("sentry.io",),
+        # Sentry's notifications come from md.getsentry.com.
+        domains=("sentry.io", "getsentry.com"),
         category="observability",
         mcp_name="mcp_sentry",
         dedicated_query=True,

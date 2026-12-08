@@ -7,6 +7,37 @@ from backend.integrations.inbox_discovery.classifier import classify_inbox_heade
 from backend.integrations.inbox_discovery.models import InboxMessageHeader
 
 
+def test_a_limit_of_zero_names_no_tools():
+    result = classify_inbox_headers(
+        [
+            InboxMessageHeader(
+                from_name="GitHub",
+                from_email="notifications@github.com",
+                subject="[acme/api] Fix the build (#7)",
+            )
+        ],
+        source="google",
+        user_email="dana@example.com",
+    )
+
+    assert result.tool_display_names(limit=1) == ["GitHub"]
+    assert result.tool_display_names(limit=0) == []
+
+
+def test_a_sentry_alert_from_its_mail_domain_is_detected():
+    header = InboxMessageHeader(
+        from_name="Sentry",
+        from_email="noreply@md.getsentry.com",
+        subject="Alert triggered: error rate above 5% in acme-api",
+    )
+
+    result = classify_inbox_headers(
+        [header], source="google", user_email="dana@example.com"
+    )
+
+    assert [t.slug for t in result.detected_tools] == ["mcp_sentry"]
+
+
 @pytest.mark.parametrize(
     "from_name, from_email, subject",
     [
