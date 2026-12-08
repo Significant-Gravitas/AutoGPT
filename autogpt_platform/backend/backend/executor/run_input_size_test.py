@@ -255,3 +255,31 @@ def test_credentials_copied_into_nodes_get_a_short_title(mocker: MockerFixture):
         copied = cast(dict, node_input["credentials"])
         assert copied["id"] == "cred-1"
         assert copied["title"] == "t" * utils.MAX_CREDENTIALS_TITLE_LENGTH
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "graph_inputs",
+    [
+        {"x": 2**64},  # above u64 max
+        {"x": -(2**63) - 1},  # below i64 min
+        {"unused": 2**64},  # key no block reads
+        {"x": {"nested": [2**64]}},  # nested
+    ],
+)
+async def test_a_whole_number_outside_64_bits_is_refused_as_bad_input(
+    mocker: MockerFixture, construct: AsyncMock, graph_inputs: dict
+):
+    with pytest.raises(InvalidInputError, match="cannot be stored"):
+        await _validate(mocker, _inputs_named_x(1), graph_inputs)
+
+    construct.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_largest_64_bit_whole_number_is_accepted(
+    mocker: MockerFixture, construct: AsyncMock
+):
+    await _validate(mocker, _inputs_named_x(1), {"x": 2**64 - 1})
+
+    construct.assert_awaited_once()

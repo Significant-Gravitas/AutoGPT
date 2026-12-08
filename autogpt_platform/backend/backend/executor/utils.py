@@ -1334,7 +1334,15 @@ def _json_mapping_sizes(
 
 
 def _json_size(value: Any) -> int:
-    return len(json_dumps(value).encode("utf-8"))
+    try:
+        return len(json_dumps(value).encode("utf-8"))
+    except (TypeError, OverflowError) as e:
+        # e.g. a whole number outside the 64-bit range: the caller's
+        # input is at fault, so answer 400, not 500.
+        raise InvalidInputError(
+            f"One of the inputs for this run holds a value that cannot "
+            f"be stored: {e}"
+        ) from e
 
 
 def _merge_nodes_input_masks(
