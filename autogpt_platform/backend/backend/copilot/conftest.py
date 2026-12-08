@@ -1,6 +1,5 @@
 """Fixtures shared by every copilot test."""
 
-from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -44,25 +43,17 @@ class _NoCLIPrelaunch:
 
 @pytest.fixture
 def live_workspace_leases(mocker) -> MagicMock:
-    """A turn ``CoPilotProcessor`` runs holds live leases on its chat's
-    workspace: the dispatch's (``credit_db``) and the stream guard's, taken
-    again for each event (``live_resource_lease``). Both are granted here, for
-    suites that drive the processor to test something else; without this the
-    leases reach the tenancy tables, or a DatabaseManager these tests don't
-    run. Returns the store the dispatch lease is taken from."""
+    """A turn ``CoPilotProcessor`` runs starts under a live lease on its
+    chat's workspace and streams under checks of its access, both through
+    ``credit_db``. Both are granted here, for suites that drive the processor
+    to test something else; without this they reach the tenancy tables, or a
+    DatabaseManager these tests don't run. Returns that store."""
     store = MagicMock()
     store.acquire_live_resource_lease = AsyncMock(return_value="lease-1")
     store.release_live_resource_lease = AsyncMock(return_value=True)
+    store.has_live_resource_access = AsyncMock(return_value=True)
     mocker.patch("backend.copilot.executor.processor.credit_db", return_value=store)
-    mocker.patch(
-        "backend.copilot.executor.processor.live_resource_lease", _granted_lease
-    )
     return store
-
-
-@asynccontextmanager
-async def _granted_lease(*_args, **_kwargs):
-    yield True
 
 
 class OwnHolds:

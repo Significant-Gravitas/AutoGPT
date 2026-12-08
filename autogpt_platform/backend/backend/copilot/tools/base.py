@@ -3,7 +3,6 @@
 import json
 import logging
 from collections import deque
-from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any, Literal, Sequence
 
 import sentry_sdk
@@ -31,7 +30,11 @@ from backend.copilot.tool_image import HeldImage, parse_held_image
 from backend.copilot.trial_reads import trial_reads_fresh
 from backend.copilot.turn_tracing import tool_transaction
 from backend.data.activity_event import ActivityEventDraft
-from backend.data.db_accessors import activity_event_db, live_resource_lease
+from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
+    activity_event_db,
+    credit_db,
+)
 from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_internal import TOOL_OUTPUT_PURPOSE
 from backend.integrations.credential_scope import credential_scope
@@ -606,24 +609,19 @@ class BaseTool:
             return await self._execute_authorized(
                 user_id, session, tool_call_id, **kwargs
             )
-        async with AsyncExitStack() as stack:
-            guards = []
-            for access in (
-                self.resource_access,
-                *self.additional_resource_accesses(**kwargs),
-            ):
-                guard = await stack.enter_async_context(
-                    live_resource_lease(
-                        user_id, session.organization_id, session.team_id, access
-                    )
-                )
-                if not guard:
-                    return self._access_denied(session, tool_call_id)
-                guards.append(guard)
-            action = self._execute_authorized(user_id, session, tool_call_id, **kwargs)
-            for guard in reversed(guards):
-                action = guard.run(action)
-            return await action
+        # Checks, not leases: a tool can run for minutes, and a lease held that
+        # long holds up membership changes and the lease slots. What the tool
+        # writes takes a short lease of its own.
+        scope_db = credit_db()
+        scope = (user_id, session.organization_id, session.team_id)
+        accesses = (self.resource_access, *self.additional_resource_accesses(**kwargs))
+        for access in accesses:
+            if not await scope_db.has_live_resource_access(*scope, access):
+                return self._access_denied(session, tool_call_id)
+        action = self._execute_authorized(user_id, session, tool_call_id, **kwargs)
+        for access in reversed(accesses):
+            action = LiveResourceAccessGuard(scope_db, *scope, access).run(action)
+        return await action
 
     async def _execute_authorized(
         self,

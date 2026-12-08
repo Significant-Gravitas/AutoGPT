@@ -3,21 +3,23 @@
 import asyncio
 import logging
 import re
-from contextlib import nullcontext
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from graphiti_core.edges import EntityEdge
 from graphiti_core.nodes import EpisodeType, EpisodicNode
 from graphiti_core.search.search_config_recipes import EDGE_HYBRID_SEARCH_CROSS_ENCODER
 
+from backend.data.db_accessors import LiveResourceAccessUnconfirmed
+
 from . import context
 from .context import _format_context, fetch_warm_context
 from .context_refresh import refresh_warm_context
 from .memory_model import MemoryEnvelope
 from .scope import MemoryScope
+from .tiers import MemoryTier, TierTarget
 
 _NOW = datetime(2025, 6, 1, tzinfo=timezone.utc)
 
@@ -571,9 +573,8 @@ def _personal_reads(edges: list[EntityEdge]):
 class TestWarmContextFanOut:
     @pytest.fixture(autouse=True)
     def allowed_tenant(self):
-        with patch.object(
-            context, "live_resource_lease", side_effect=lambda *_args: nullcontext(True)
-        ):
+        scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+        with patch.object(context, "credit_db", return_value=scope_db):
             yield
 
     @pytest.mark.asyncio
@@ -791,12 +792,9 @@ class TestWarmContextFanOut:
         """An organization the user may no longer view reads no tier at all,
         its personal one included."""
         search, recent, recheck = _personal_reads([_fact_edge("personal pref")])
+        scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=False))
         with (
-            patch.object(
-                context,
-                "live_resource_lease",
-                side_effect=lambda *_args: nullcontext(False),
-            ),
+            patch.object(context, "credit_db", return_value=scope_db),
             search as search_mock,
             recent,
             recheck,
@@ -810,6 +808,106 @@ class TestWarmContextFanOut:
 
         assert result is None
         search_mock.assert_not_awaited()
+        scope_db.acquire_live_resource_lease.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_read_whose_access_goes_while_it_runs_is_dropped(self) -> None:
+        """Access is checked again before a read's result is returned. A user
+        who left the team, and the organization, while the read ran gets
+        nothing back, not memory they may no longer view."""
+        personal = TierTarget(group_id="user_u1", tier=MemoryTier.personal, label=None)
+        search, recent, recheck = _personal_reads([_fact_edge("personal pref")])
+        checked: list[str | None] = []
+
+        async def has_access(_user_id, _organization_id, team_id, _access):
+            checked.append(team_id)
+            # Only the team read's first check comes before the user left.
+            return len(checked) == 1
+
+        scope_db = MagicMock(has_live_resource_access=AsyncMock(side_effect=has_access))
+        with (
+            patch.object(context, "credit_db", return_value=scope_db),
+            patch.object(
+                context,
+                "resolve_warm_targets",
+                new_callable=AsyncMock,
+                return_value=[personal],
+            ),
+            patch.object(context, "_spawn_ratification_hits"),
+            search as search_mock,
+            recent,
+            recheck,
+        ):
+            result = await context._fetch(
+                MemoryScope.for_user("u1"),
+                "query",
+                organization_id="org-1",
+                team_id="team-1",
+            )
+
+        assert result is None
+        search_mock.assert_awaited()
+        assert checked[:2] == ["team-1", "team-1"]
+        assert checked[2:] == [None]
+
+    @pytest.mark.asyncio
+    async def test_a_check_with_no_answer_reads_nothing(self) -> None:
+        """Only an answer that the user left the team falls back to the
+        organization's memory. A check that gets no answer (the database
+        manager out of reach) says nothing about that, so the read stops
+        there, and the turn goes on without memory."""
+
+        async def has_access(_user_id, _organization_id, team_id, _access):
+            if team_id is not None:
+                raise ConnectionError("database manager out of reach")
+            return True
+
+        scope_db = MagicMock(has_live_resource_access=AsyncMock(side_effect=has_access))
+        with (
+            patch.object(context, "credit_db", return_value=scope_db),
+            patch.object(
+                context, "resolve_warm_targets", new_callable=AsyncMock, return_value=[]
+            ) as targets,
+            pytest.raises(LiveResourceAccessUnconfirmed),
+        ):
+            await context._fetch(
+                MemoryScope.for_user("u1"),
+                "query",
+                organization_id="org-1",
+                team_id="team-1",
+            )
+
+        targets.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_team_the_user_left_falls_back_to_the_organization(
+        self,
+    ) -> None:
+        """A user who may no longer view the session's team, but may still
+        view its organization, reads the organization's memory alone."""
+        search, recent, recheck = _personal_reads([_fact_edge("personal pref")])
+
+        async def has_access(_user_id, _organization_id, team_id, _access):
+            return team_id is None
+
+        scope_db = MagicMock(has_live_resource_access=AsyncMock(side_effect=has_access))
+        with (
+            patch.object(context, "credit_db", return_value=scope_db),
+            patch.object(
+                context, "resolve_warm_targets", new_callable=AsyncMock, return_value=[]
+            ) as targets,
+            search,
+            recent,
+            recheck,
+        ):
+            await context._fetch(
+                MemoryScope.for_user("u1"),
+                "query",
+                organization_id="org-1",
+                team_id="team-1",
+            )
+
+        targets.assert_awaited_once_with("u1", "org-1", None, expert_id=None)
 
 
 # ---------------------------------------------------------------------------

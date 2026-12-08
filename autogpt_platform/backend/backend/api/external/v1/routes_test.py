@@ -2,7 +2,6 @@ import asyncio
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, Awaitable
 from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
@@ -31,11 +30,6 @@ from backend.util.exceptions import InsufficientBalanceError
 app = fastapi.FastAPI()
 app.include_router(v1_router)
 client = fastapi.testclient.TestClient(app)
-
-
-class _PassthroughLeaseGuard:
-    async def run(self, action: Awaitable[Any]) -> Any:
-        return await action
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
@@ -685,11 +679,14 @@ def test_run_agent_tool_honors_key_team_restriction(
     assert captured["session"].team_id == "team-from-key"
 
 
-def test_external_scheduled_run_holds_execute_and_create_leases(
+def test_external_scheduled_run_checks_execute_and_create_access(
     monkeypatch: pytest.MonkeyPatch,
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
 ):
+    """Scheduling a run creates as well as runs, so the call checks both, in
+    the key's organization and team, before the tool acts."""
+
     async def fake_require_auth() -> APIAuthorizationInfo:
         return APIAuthorizationInfo(
             user_id=test_user_id,
@@ -701,24 +698,20 @@ def test_external_scheduled_run_holds_execute_and_create_leases(
         )
 
     app.dependency_overrides[require_auth] = fake_require_auth
-    active: list[str] = []
+    checked: list[tuple[str, str | None, str | None, str]] = []
 
-    @asynccontextmanager
-    async def lease(user_id, organization_id, team_id, access):
-        assert (user_id, organization_id, team_id) == (
-            test_user_id,
-            "org-from-key",
-            "team-from-key",
-        )
-        active.append(access)
-        try:
-            yield _PassthroughLeaseGuard()
-        finally:
-            active.remove(access)
+    async def has_access(user_id, organization_id, team_id, access):
+        checked.append((user_id, organization_id, team_id, access))
+        return True
+
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(side_effect=has_access))
 
     async def fake_execute(user_id, session, **_kwargs):
         assert user_id == test_user_id
-        assert sorted(active) == ["create", "execute"]
+        assert {access for *_, access in checked} == {"create", "execute"}
+        assert {check[:3] for check in checked} == {
+            (test_user_id, "org-from-key", "team-from-key")
+        }
         return ExecutionStartedResponse(
             message="Scheduled",
             session_id=session.session_id,
@@ -728,7 +721,7 @@ def test_external_scheduled_run_holds_execute_and_create_leases(
             status="SCHEDULED",
         )
 
-    monkeypatch.setattr("backend.copilot.tools.base.live_resource_lease", lease)
+    monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
     mocker.patch.object(tools_mod.run_agent_tool, "_execute", fake_execute)
 
     response = client.post(
@@ -742,7 +735,6 @@ def test_external_scheduled_run_holds_execute_and_create_leases(
 
     assert response.status_code == 200
     assert response.json()["execution_id"] == "schedule-1"
-    assert active == []
 
 
 @pytest.mark.asyncio

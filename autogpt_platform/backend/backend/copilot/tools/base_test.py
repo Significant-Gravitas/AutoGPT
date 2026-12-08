@@ -1,10 +1,10 @@
 """Tests for BaseTool large-output persistence in execute()."""
 
+import asyncio
 import json
 import re
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import nullcontext
 from datetime import UTC, datetime
-from typing import Any, Awaitable
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -49,14 +49,13 @@ from backend.copilot.tools.workspace_files import (
 )
 from backend.copilot.trial_reads import shared_trial_read, trial_reads_shared
 from backend.copilot.usage_activation import get_ready_usage_state
+from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
+    LiveResourceAccessRevoked,
+)
 from backend.data.pro_activation import UsageActivationState
 from backend.data.subscription_trial import TrialState
 from backend.data.workspace import WorkspaceFile
-
-
-class _PassthroughLeaseGuard:
-    async def run(self, action: Awaitable[Any]) -> Any:
-        return await action
 
 
 class _HugeOutputTool(BaseTool):
@@ -207,15 +206,8 @@ class TestBaseToolAuthorization:
             organization_id="org-1",
             team_id="team-1",
         )
-
-        @asynccontextmanager
-        async def denied(*args, **kwargs):
-            yield False
-
-        monkeypatch.setattr(
-            "backend.copilot.tools.base.live_resource_lease",
-            denied,
-        )
+        scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=False))
+        monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
 
         result = await tool.execute("user-1", session, "call-1")
 
@@ -233,15 +225,14 @@ class TestBaseToolAuthorization:
         )
         checked = []
 
-        @asynccontextmanager
-        async def allow_create_only(*args, **kwargs):
+        async def allow_create_only(*args):
             checked.append(args[-1])
-            yield _PassthroughLeaseGuard() if args[-1] == "create" else False
+            return args[-1] == "create"
 
-        monkeypatch.setattr(
-            "backend.copilot.tools.base.live_resource_lease",
-            allow_create_only,
+        scope_db = MagicMock(
+            has_live_resource_access=AsyncMock(side_effect=allow_create_only)
         )
+        monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
 
         result = await tool.execute("user-1", session, "call-1")
 
@@ -250,37 +241,47 @@ class TestBaseToolAuthorization:
         tool._execute.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_all_resource_leases_remain_held_during_tool_action(
-        self, monkeypatch
+    @pytest.mark.parametrize("revoked", ["create", "execute"])
+    async def test_a_running_tool_stops_once_either_access_goes(
+        self, monkeypatch, revoked
     ):
+        """A running tool holds no lease, so it doesn't hold up a membership
+        change. Each of its accesses is checked again every second instead,
+        and the first one gone stops the tool."""
         tool = _MultiAccessTool(output_size=100)
         session = MagicMock(
             session_id="session-1",
             organization_id="org-1",
             team_id="team-1",
         )
-        active: set[str] = set()
+        live = {"create", "execute"}
+        running = asyncio.Event()
+        stopped = asyncio.Event()
 
-        @asynccontextmanager
-        async def lease(*args, **kwargs):
-            access = args[-1]
-            active.add(access)
-            try:
-                yield _PassthroughLeaseGuard()
-            finally:
-                active.remove(access)
+        async def has_access(*args):
+            return args[-1] in live
 
         async def execute(*args, **kwargs):
-            assert active == {"create", "execute"}
-            return ToolResponseBase(type=ResponseType.ERROR, message="done")
+            running.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
 
+        scope_db = MagicMock(has_live_resource_access=AsyncMock(side_effect=has_access))
+        monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
+        monkeypatch.setattr(LiveResourceAccessGuard, "check_interval", 0.01)
         tool._execute = AsyncMock(side_effect=execute)
-        monkeypatch.setattr("backend.copilot.tools.base.live_resource_lease", lease)
 
-        await tool.execute("user-1", session, "call-1")
+        call = asyncio.ensure_future(tool.execute("user-1", session, "call-1"))
+        await asyncio.wait_for(running.wait(), 10)
+        live.discard(revoked)
 
-        assert active == set()
+        with pytest.raises(LiveResourceAccessRevoked, match="workspace_access_revoked"):
+            await asyncio.wait_for(call, 10)
+        assert stopped.is_set()
         tool._execute.assert_awaited_once()
+        scope_db.acquire_live_resource_lease.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_large_output_persisted(self):
