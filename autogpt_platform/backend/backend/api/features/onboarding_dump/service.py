@@ -582,7 +582,9 @@ async def finalize_skipped_dump(
     When inbox discovery has already found connectable tools for the user
     and a background runner is available, queue a lightweight role+tools
     plan job so the plan step tailors starter tasks to their stack instead
-    of showing the generic role list.
+    of showing the generic role list. That job's model calls are
+    personalization work, admitted against the personalization budget like
+    any take's; a refusal costs the take its tailored plan, never the skip.
     """
     dump = await db.start_dump(user_id, recording_id, BrainDumpInputMode.skipped)
     if dump.recordingId != recording_id or dump.status in (
@@ -600,22 +602,44 @@ async def finalize_skipped_dump(
                 expected=BrainDumpStatus.recording_uploaded,
                 new=BrainDumpStatus.extracting,
             )
-            if claimed:
+            if not claimed:
+                return FinalizeResponse(
+                    status=BrainDumpStatus.extracting,
+                    input_mode=BrainDumpInputMode.skipped,
+                )
+            if await _admits_tool_plan(user_id):
                 background_tasks.add_task(
                     _run_skipped_tool_plan_jobs,
                     user_id,
                     recording_id,
                     detected_tools,
                 )
-            return FinalizeResponse(
-                status=BrainDumpStatus.extracting,
-                input_mode=BrainDumpInputMode.skipped,
-            )
+                return FinalizeResponse(
+                    status=BrainDumpStatus.extracting,
+                    input_mode=BrainDumpInputMode.skipped,
+                )
 
     await db.update_dump(user_id, recording_id, status=BrainDumpStatus.completed)
     return FinalizeResponse(
         status=BrainDumpStatus.completed, input_mode=BrainDumpInputMode.skipped
     )
+
+
+async def _admits_tool_plan(user_id: str) -> bool:
+    """Whether the personalization budget admits a skipped take's tool plan.
+
+    A refusal, or a budget that cannot be read, leaves the skip to complete
+    with the role plan rather than failing it.
+    """
+    try:
+        await enforce_personalization_budget(user_id)
+    except HTTPException as exc:
+        logger.info(
+            f"Skipped take for user {user_id}: personalization budget refused "
+            f"the tool plan ({exc.status_code}); the role plan stands"
+        )
+        return False
+    return True
 
 
 async def _run_skipped_tool_plan_jobs(

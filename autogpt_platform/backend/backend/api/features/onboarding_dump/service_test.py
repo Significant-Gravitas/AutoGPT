@@ -12,7 +12,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import BackgroundTasks
+from fastapi import BackgroundTasks, HTTPException
 from prisma import Json
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 from prisma.models import OnboardingBrainDump, UserOnboarding
@@ -2053,6 +2053,7 @@ async def test_skipped_dump_with_detected_tools_builds_tool_aware_plan(
     inbox_detected_tools: AsyncMock,
     extraction: dict[str, AsyncMock],
     mocker: MockerFixture,
+    personalization_admission: AsyncMock,
 ):
     from types import SimpleNamespace
 
@@ -2123,6 +2124,7 @@ async def test_skipped_dump_with_detected_tools_builds_tool_aware_plan(
     )
     assert res.status == BrainDumpStatus.extracting
     assert len(bg.tasks) == 1
+    personalization_admission.assert_awaited_once_with(USER_ID)
 
     # While background work is in flight, /plan reports pending with skipped_dump=True.
     pending = await plan_service.get_plan(USER_ID)
@@ -2160,6 +2162,7 @@ async def test_skipped_dump_with_detected_tools_builds_tool_aware_plan(
 async def test_skipped_dump_without_detected_tools_completes_synchronously(
     dumps: DumpStore,
     templates: AsyncMock,
+    personalization_admission: AsyncMock,
 ):
     bg = BackgroundTasks()
     res = await service.finalize_skipped_dump(
@@ -2167,6 +2170,54 @@ async def test_skipped_dump_without_detected_tools_completes_synchronously(
     )
     assert res.status == BrainDumpStatus.completed
     assert bg.tasks == []
+    personalization_admission.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [429, 503])
+async def test_a_skipped_take_the_personalization_budget_refuses_keeps_the_role_plan(
+    dumps: DumpStore,
+    templates: AsyncMock,
+    inbox_detected_tools: AsyncMock,
+    mocker: MockerFixture,
+    personalization_admission: AsyncMock,
+    status_code: int,
+):
+    from types import SimpleNamespace
+
+    from backend.api.features.onboarding_dump import recommend
+    from backend.integrations.inbox_discovery.models import DetectedTool
+
+    mocker.patch.object(recommend, "known_providers", return_value={"linear": "Issues"})
+    inbox_detected_tools.return_value = (
+        SimpleNamespace(scanned_providers=["google"]),
+        [
+            DetectedTool(
+                slug="linear",
+                display_name="Linear",
+                category="pm",
+                confidence="high",
+                native_provider="linear",
+                sources=["google"],
+            )
+        ],
+    )
+    gen_role_tools = mocker.patch.object(
+        intro, "generate_role_tools_prompts", new=AsyncMock(return_value=[])
+    )
+    personalization_admission.side_effect = HTTPException(status_code=status_code)
+
+    bg = BackgroundTasks()
+    res = await service.finalize_skipped_dump(
+        USER_ID, RECORDING_ID, background_tasks=bg
+    )
+
+    assert res.status == BrainDumpStatus.completed
+    assert res.input_mode == BrainDumpInputMode.skipped
+    assert bg.tasks == []
+    gen_role_tools.assert_not_awaited()
+    assert dumps.row is not None
+    assert dumps.row.status == BrainDumpStatus.completed
 
 
 @pytest.mark.asyncio
