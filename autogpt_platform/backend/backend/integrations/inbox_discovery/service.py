@@ -157,6 +157,10 @@ def credential_has_mail_read_scope(provider: str, scopes: Sequence[str]) -> bool
     return False
 
 
+class _CacheUnreadable(Exception):
+    """Redis could not be read, as opposed to holding no entry."""
+
+
 async def get_cached_inbox_discovery(
     user_id: str,
     *,
@@ -167,15 +171,34 @@ async def get_cached_inbox_discovery(
     if not user_id:
         return None
     try:
-        client = redis or await asyncio.wait_for(
-            redis_client.get_redis_async(), timeout=timeout_s
+        return await _read_cached_inbox_discovery(
+            user_id, redis=redis, timeout_s=timeout_s
         )
-        raw = await asyncio.wait_for(client.get(_cache_key(user_id)), timeout=timeout_s)
-    except Exception:
+    except _CacheUnreadable:
         logger.debug(
             "Inbox discovery cache read failed for user %s", user_id, exc_info=True
         )
         return None
+
+
+async def _read_cached_inbox_discovery(
+    user_id: str,
+    *,
+    redis: AsyncKVClient | None = None,
+    timeout_s: float = REDIS_READ_TIMEOUT_S,
+) -> InboxDiscoveryResult | None:
+    """The cached result, or None when there is none or it is corrupt.
+
+    Raises:
+        _CacheUnreadable: when Redis could not be read.
+    """
+    try:
+        client = redis or await asyncio.wait_for(
+            redis_client.get_redis_async(), timeout=timeout_s
+        )
+        raw = await asyncio.wait_for(client.get(_cache_key(user_id)), timeout=timeout_s)
+    except Exception as exc:
+        raise _CacheUnreadable from exc
     if not raw:
         return None
     try:
@@ -414,17 +437,25 @@ async def discover_inbox_tools(
 
     # Onto the entry as it stands now rather than as it stood before the
     # scans: the other provider's scan may have stored its result meanwhile.
-    # A read that fails answers None like a miss, so the entry read before
-    # the scans stands in; nothing deletes an entry, so that one was current.
-    latest = await get_cached_inbox_discovery(user_id, redis=redis) or cached
+    # When it cannot be read, that entry may be newer than the one read
+    # before the scans, so nothing is written over it; this provider is
+    # scanned again on its next connect.
+    try:
+        latest = await _read_cached_inbox_discovery(user_id, redis=redis)
+        is_cached = True
+    except _CacheUnreadable:
+        latest = cached
+        is_cached = False
     merged = scans[0] if latest is None else latest.merge(scans[0])
     for scan_result in scans[1:]:
         merged = merged.merge(scan_result)
-    await _write_cached_inbox_discovery(user_id, merged, redis=redis)
+    if is_cached:
+        await _write_cached_inbox_discovery(user_id, merged, redis=redis)
     _track_discovery(user_id, merged, trigger=trigger)
     logger.info(
-        "Inbox tool discovery cached (user=%s providers=%s trigger=%s "
+        "Inbox tool discovery %s (user=%s providers=%s trigger=%s "
         "supported=%d unsupported=%d messages=%d duration_ms=%d partial=%s)",
+        "cached" if is_cached else "not cached, the cache could not be read",
         user_id,
         ",".join(merged.scanned_providers),
         trigger,

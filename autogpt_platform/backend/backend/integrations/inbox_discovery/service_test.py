@@ -228,54 +228,67 @@ async def test_a_scan_that_finishes_during_another_providers_scan_keeps_both():
         assert {t.slug for t in found.detected_tools} == {"github", "slack"}
 
 
-@pytest.mark.asyncio
-async def test_a_failed_read_after_the_scan_keeps_the_other_providers_tools():
-    redis = _FakeRedis()
-    msft_cred = _make_oauth_cred(
-        ProviderName.MICROSOFT, ["https://graph.microsoft.com/Mail.Read"]
-    )
-    mgr = _make_creds_manager({ProviderName.MICROSOFT: [msft_cred]})
-    google_result = service.classify_inbox_headers(
-        [
-            InboxMessageHeader(
-                from_email="GitHub <notifications@github.com>",
-                subject="Pull request #16759",
-            )
-        ],
+class _ReadsFailAfter(_FakeRedis):
+    def __init__(self, good_reads: int) -> None:
+        super().__init__()
+        self.good_reads = good_reads
+
+    async def get(self, key: str) -> str | None:
+        if self.good_reads <= 0:
+            raise ConnectionError("read timed out")
+        self.good_reads -= 1
+        return await super().get(key)
+
+
+def _google_result(*headers: InboxMessageHeader):
+    return service.classify_inbox_headers(
+        list(headers),
         source="google",
         user_email="nick@agpt.co",
         stats=InboxScanStats(queries_run=35, messages_inspected=1, duration_ms=420),
     )
-    await service._write_cached_inbox_discovery("user-1", google_result, redis=redis)
-    reads = 0
 
-    async def read_then_fail(user_id, *, redis=None, timeout_s=1.0):
-        nonlocal reads
-        reads += 1
-        if reads == 1:
-            return google_result
-        return None
+
+@pytest.mark.asyncio
+async def test_a_failed_re_read_writes_nothing_over_a_newer_entry():
+    redis = _ReadsFailAfter(good_reads=1)
+    msft_cred = _make_oauth_cred(
+        ProviderName.MICROSOFT, ["https://graph.microsoft.com/Mail.Read"]
+    )
+    mgr = _make_creds_manager({ProviderName.MICROSOFT: [msft_cred]})
+    github = InboxMessageHeader(
+        from_email="GitHub <notifications@github.com>",
+        subject="Pull request #16759",
+    )
+    before = _google_result(github)
+    newer = _google_result(
+        github,
+        InboxMessageHeader(
+            from_email="Linear <notifications@linear.app>",
+            subject="Issue assigned to you",
+        ),
+    )
+    await service._write_cached_inbox_discovery("user-1", before, redis=redis)
+
+    async def microsoft_scan_while_google_rescans(token, client=None):
+        await service._write_cached_inbox_discovery("user-1", newer, redis=redis)
+        return (
+            [
+                InboxMessageHeader(
+                    from_name="Slack",
+                    from_email="billing@slack.com",
+                    subject="Your Slack invoice is ready",
+                )
+            ],
+            InboxScanStats(queries_run=30, messages_inspected=1, duration_ms=510),
+        )
 
     with (
         patch.object(service, "is_feature_enabled", AsyncMock(return_value=True)),
-        patch.object(service, "get_cached_inbox_discovery", read_then_fail),
         patch.object(
             service,
             "scan_microsoft_inbox",
-            AsyncMock(
-                return_value=(
-                    [
-                        InboxMessageHeader(
-                            from_name="Slack",
-                            from_email="billing@slack.com",
-                            subject="Your Slack invoice is ready",
-                        )
-                    ],
-                    InboxScanStats(
-                        queries_run=30, messages_inspected=1, duration_ms=510
-                    ),
-                )
-            ),
+            AsyncMock(side_effect=microsoft_scan_while_google_rescans),
         ),
         patch.object(service.product_analytics, "track"),
     ):
@@ -286,6 +299,10 @@ async def test_a_failed_read_after_the_scan_keeps_the_other_providers_tools():
     assert result is not None
     assert set(result.scanned_providers) == {"google", "microsoft"}
     assert {t.slug for t in result.detected_tools} == {"github", "slack"}
+    stored = service.InboxDiscoveryResult.model_validate_json(
+        redis.store[service._cache_key("user-1")]
+    )
+    assert {t.slug for t in stored.detected_tools} == {"github", "linear"}
 
 
 @pytest.mark.asyncio
