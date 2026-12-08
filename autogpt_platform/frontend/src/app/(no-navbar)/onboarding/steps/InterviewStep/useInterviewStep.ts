@@ -83,6 +83,7 @@ export type InterviewMode = "choose" | "talk" | "type";
 export function useInterviewStep() {
   const nextStep = useOnboardingWizardStore((s) => s.nextStep);
   const setStepBusy = useOnboardingWizardStore((s) => s.setStepBusy);
+  const setStepBack = useOnboardingWizardStore((s) => s.setStepBack);
   const queryClient = useQueryClient();
   const userID = useOnboardingWizardStore((s) => s.userID);
   const voiceFlag = useFlagStatus(Flag.ONBOARDING_INTERVIEW_VOICE);
@@ -250,6 +251,27 @@ export function useInterviewStep() {
     setStepBusy(isStepBusy);
     return () => setStepBusy(false);
   }, [isStepBusy, setStepBusy]);
+
+  const canOfferCall =
+    voiceFlag.enabled &&
+    !isVoiceUnavailable &&
+    micRefusal === null &&
+    microphone.state !== "denied";
+
+  // Back from the typed chat puts the choice between a call and typing on
+  // the step again, while a call can still be offered. The typed interview
+  // is kept: typing again opens it with its messages.
+  const canChooseAgain =
+    mode === "type" && canOfferCall && !isTypedOver && !isLeaving;
+  useEffect(() => {
+    if (!canChooseAgain) return;
+    setStepBack(() => {
+      forgetTyping(userID);
+      setStartFailure(null);
+      setSurface("voice");
+    });
+    return () => setStepBack(null);
+  }, [canChooseAgain, setStepBack, userID]);
 
   // Otto's end signal closes the interview inside the turn; the reply cap and
   // the scope guard close it just after. So once a turn ends the stage is read
@@ -758,11 +780,7 @@ export function useInterviewStep() {
         }
       : null,
     typedStartOver: {
-      canCall:
-        voiceFlag.enabled &&
-        !isVoiceUnavailable &&
-        micRefusal === null &&
-        microphone.state !== "denied",
+      canCall: canOfferCall,
       hasKept: hasAnswered(messages),
       isStartingOver,
       failure: startOverFailure,

@@ -143,6 +143,10 @@ interface OnboardingWizardState {
    * persisted. */
   isStepBusy: boolean;
   setStepBusy(busy: boolean): void;
+  /** The current step's own Back, when it has one: the page's Back calls it
+   * in place of going to the previous step. Transient, never persisted. */
+  stepBack: (() => void) | null;
+  setStepBack(back: (() => void) | null): void;
   setSteps(steps: StepLayout): void;
   setRole(role: string): void;
   setOtherRole(otherRole: string): void;
@@ -177,6 +181,10 @@ export const useOnboardingWizardStore = create<OnboardingWizardState>()(
     isStepBusy: false,
     setStepBusy(busy) {
       set({ isStepBusy: busy });
+    },
+    stepBack: null,
+    setStepBack(back) {
+      set({ stepBack: back });
     },
     setSteps(steps) {
       set({ steps });
@@ -242,6 +250,7 @@ export const useOnboardingWizardStore = create<OnboardingWizardState>()(
         completedSteps: [],
         flushProgress: null,
         isStepBusy: false,
+        stepBack: null,
         role: "",
         otherRole: "",
         painPoints: [],

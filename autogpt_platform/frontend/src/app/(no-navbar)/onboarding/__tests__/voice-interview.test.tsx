@@ -5567,3 +5567,185 @@ describe("onboarding interview by voice: showing the person is heard", () => {
     ).toBe(false);
   });
 });
+
+describe("onboarding interview by voice: Back from the typed interview", () => {
+  const TYPING_KEY = `autogpt:onboarding-interview-typing:${USER_ID}`;
+  const TYPED_ANSWER = "I run a bakery with five staff.";
+
+  async function clickButton(name: string) {
+    await userEvent.setup().click(await screen.findByRole("button", { name }));
+  }
+
+  async function typeInsteadFromChoice() {
+    render(<OnboardingPage />);
+    await clickButton("Type instead");
+    await screen.findByText(GREETING);
+  }
+
+  function expectTheChoice() {
+    return waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Talk to Otto" }),
+      ).toBeDefined();
+      expect(
+        screen.getByRole("button", { name: "Type instead" }),
+      ).toBeDefined();
+    });
+  }
+
+  function expectStillOnTheInterview() {
+    const state = useOnboardingWizardStore.getState();
+    expect(state.currentStep).toBe(state.steps.interview);
+    expect(screen.queryByTestId("step-role")).toBeNull();
+  }
+
+  function expectRoleStep() {
+    return waitFor(() => expect(screen.getByTestId("step-role")).toBeDefined());
+  }
+
+  it("shows the choice again, staying on the interview step", async () => {
+    await typeInsteadFromChoice();
+
+    await clickButton("Back");
+
+    await expectTheChoice();
+    expect(screen.queryByText(GREETING)).toBeNull();
+    expectStillOnTheInterview();
+  });
+
+  it("goes to the previous step from the choice itself", async () => {
+    render(<OnboardingPage />);
+    await screen.findByRole("button", { name: "Talk to Otto" });
+
+    await clickButton("Back");
+
+    await expectRoleStep();
+  });
+
+  it("goes to the previous step on a second Back, from the choice it showed", async () => {
+    await typeInsteadFromChoice();
+    await clickButton("Back");
+    await expectTheChoice();
+
+    await clickButton("Back");
+
+    await expectRoleStep();
+  });
+
+  it("opens the same interview, with its messages, on Type instead again", async () => {
+    typedMessages = [KICKOFF_ROW, GREETING_ROW, TYPED_ANSWER_ROW];
+    await typeInsteadFromChoice();
+    expect(screen.getByText(TYPED_ANSWER)).toBeDefined();
+    await clickButton("Back");
+    await expectTheChoice();
+
+    await clickButton("Type instead");
+
+    expect(await screen.findByText(TYPED_ANSWER)).toBeDefined();
+    expect(screen.getByText(GREETING)).toBeDefined();
+    expect(mints).toBe(0);
+  });
+
+  it("clears a start failure, and opens the interview on Type instead again", async () => {
+    refuseTypedStartOnce({ status: 500, body: { detail: "boom" } });
+    render(<OnboardingPage />);
+    await clickButton("Type instead");
+    await screen.findByRole("button", { name: "Try again" });
+
+    await clickButton("Back");
+    await expectTheChoice();
+    await clickButton("Type instead");
+
+    expect(await screen.findByText(GREETING)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("forgets the choice to type, so a reload opens the choice", async () => {
+    await typeInsteadFromChoice();
+    expect(sessionStorage.getItem(TYPING_KEY)).toBe("1");
+
+    await clickButton("Back");
+    await expectTheChoice();
+
+    expect(sessionStorage.getItem(TYPING_KEY)).toBeNull();
+    cleanup();
+    useOnboardingWizardStore.getState().reset();
+    resetCopilotChatRegistry();
+    useCopilotStreamStore.getState().resetAll();
+    render(<OnboardingPage />);
+
+    await expectTheChoice();
+    expect(screen.queryByText(GREETING)).toBeNull();
+  });
+
+  it("goes to the previous step while the voice flag is off", async () => {
+    flags = { [FrontendFlag.ONBOARDING_INTERVIEW]: true };
+    render(<OnboardingPage />);
+    await screen.findByText(GREETING);
+
+    await clickButton("Back");
+
+    await expectRoleStep();
+    expect(useOnboardingWizardStore.getState().stepBack).toBeNull();
+  });
+
+  it("goes to the previous step when the browser has denied the microphone", async () => {
+    fakes.denyMicrophonePermission();
+    render(<OnboardingPage />);
+    await screen.findByText(GREETING);
+
+    await clickButton("Back");
+
+    await expectRoleStep();
+  });
+
+  it("goes to the previous step when the microphone was refused on the call", async () => {
+    fakes.refuseMicrophone("NotAllowedError");
+    render(<OnboardingPage />);
+    await clickButton("Talk to Otto");
+    await screen.findByText(GREETING);
+
+    await clickButton("Back");
+
+    await expectRoleStep();
+  });
+
+  it("goes to the previous step when the server cannot offer a call", async () => {
+    server.use(
+      http.get("/api/proxy/api/onboarding/brain-dump/interview", () =>
+        HttpResponse.json({ ...NO_INTERVIEW, voice_available: false }),
+      ),
+    );
+    render(<OnboardingPage />);
+    await screen.findByText(GREETING);
+
+    await clickButton("Back");
+
+    await expectRoleStep();
+  });
+
+  it("goes to the previous step once the typed interview is over", async () => {
+    server.use(
+      http.get("/api/proxy/api/onboarding/brain-dump/interview", () =>
+        HttpResponse.json({
+          ...NO_INTERVIEW,
+          session_id: SESSION_ID,
+          stage: "handed_off",
+          is_over: true,
+        }),
+      ),
+      getStartOnboardingInterviewMockHandler200(() => ({
+        session_id: SESSION_ID,
+        turn_id: null,
+        stage: "handed_off",
+      })),
+    );
+    typedMessages = [KICKOFF_ROW, GREETING_ROW, TYPED_ANSWER_ROW];
+    render(<OnboardingPage />);
+    await screen.findByText(TYPED_ANSWER);
+
+    await clickButton("Back");
+
+    await expectRoleStep();
+  });
+});

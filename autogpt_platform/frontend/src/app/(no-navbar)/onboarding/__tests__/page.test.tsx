@@ -378,6 +378,20 @@ describe("onboarding before payment", () => {
     expect(await screen.findByTestId("step-braindump")).toBeDefined();
   });
 
+  it("calls the step's own Back, when it has one, in place of going to the previous step", async () => {
+    render(<OnboardingPage />);
+    await completePersonalization();
+    expect(await screen.findByTestId("step-subscription")).toBeDefined();
+    const stepBack = vi.fn();
+    act(() => useOnboardingWizardStore.getState().setStepBack(stepBack));
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(stepBack).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("step-subscription")).toBeDefined();
+    expect(screen.queryByTestId("step-braindump")).toBeNull();
+  });
+
   it("goes from the brain dump straight to the plan and trial, with no hire step", async () => {
     flags = { payment: true };
     render(<OnboardingPage />);
