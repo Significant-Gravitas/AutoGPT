@@ -333,7 +333,9 @@ def track_integration_connected(
     user_id: str,
     provider: str,
     credential_type: str,
-    method: Literal["oauth", "manual", "device_code"],
+    method: Literal["oauth", "manual", "device_code", "sign_in"],
+    surface: Literal["api"] | None = None,
+    mcp_server_host: str | None = None,
 ) -> None:
     track(
         user_id,
@@ -342,6 +344,8 @@ def track_integration_connected(
             "provider": _enum_value(provider),
             "credential_type": _enum_value(credential_type),
             "method": method,
+            "surface": surface,
+            "mcp_server_host": mcp_server_host,
         },
     )
 
