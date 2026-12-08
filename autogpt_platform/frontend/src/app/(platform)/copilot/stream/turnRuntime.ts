@@ -1113,7 +1113,11 @@ export class TurnRuntime {
         rows,
         promptFloor(this.segments, this.segments.length - 1, this.ownedFrom),
       );
-      if (ownRow) {
+      if (
+        ownRow &&
+        typeof ownRow.sequence === "number" &&
+        ownRow.sequence < start
+      ) {
         this.segments[this.segments.length - 1] = withPromptRow(
           tailPrompt,
           ownRow,
