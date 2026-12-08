@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import type { RefetchOptions } from "@tanstack/react-query";
 import { useGetV1ListExecutionSchedulesForAUser } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import { useRecheckWhileSchedulesUnknown } from "./useRecheckWhileSchedulesUnknown";
 import { useSchedulerRetryOptions } from "./useSchedulerQueryOptions";
@@ -13,7 +14,10 @@ import { useSchedulerRetryOptions } from "./useSchedulerQueryOptions";
 // a restart can still meet unknown schedules while the probe keeps
 // answering. While the scheduler is out the probe errors and answers
 // nothing, so no list re-reads and the saving this probe is after holds.
-export function useSchedulerProbe(schedulesUnknown: boolean) {
+export function useSchedulerProbe(
+  schedulesUnknown: boolean,
+  refetch?: (options?: RefetchOptions) => Promise<unknown>,
+) {
   const recheck = useRecheckWhileSchedulesUnknown();
   const retryOptions = useSchedulerRetryOptions();
   const unknownSince = useRef<number | null>(null);
@@ -46,6 +50,15 @@ export function useSchedulerProbe(schedulesUnknown: boolean) {
     dataUpdatedAt >= unknownSince.current
       ? dataUpdatedAt
       : null;
+
+  // The caller re-reads once per probe answer while its schedules stay
+  // unknown. cancelRefetch: false lets an in-flight multi-page reread
+  // finish: a new probe answer while one runs is ignored instead of
+  // restarting it. Each list passes its own refetch, so a Favorites-only
+  // unknown re-reads only the Favorites pages.
+  useEffect(() => {
+    if (recovered && refetch) void refetch({ cancelRefetch: false });
+  }, [recovered, refetch]);
 
   return { recovered };
 }

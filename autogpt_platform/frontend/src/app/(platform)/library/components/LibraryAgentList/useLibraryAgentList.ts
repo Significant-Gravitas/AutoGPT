@@ -267,17 +267,10 @@ export function useLibraryAgentList({
   );
   const schedulesUnknown = hasUnknownSchedules(agents);
 
-  // While the All list's schedules are unknown, a cheap probe — one read
-  // of the user's schedule list — checks whether the scheduler is back,
-  // instead of re-reading every loaded page; once it answers, this list
-  // re-reads once per probe answer while its schedules stay unknown. Favorites has its own probe in useFavoriteAgents, so a
-  // Favorites-only unknown must not re-read the All pages.
-  const { recovered } = useSchedulerProbe(hasUnknownSchedules(allAgentsList));
-  useEffect(() => {
-    // cancelRefetch: false lets an in-flight multi-page reread finish: a
-    // new probe answer while one runs is ignored instead of restarting it.
-    if (recovered) void refetch({ cancelRefetch: false });
-  }, [recovered, refetch]);
+  // The All list re-reads through the probe in useSchedulerProbe; Favorites
+  // has its own probe in useFavoriteAgents, so a Favorites-only unknown
+  // must not re-read the All pages.
+  useSchedulerProbe(hasUnknownSchedules(allAgentsList), refetch);
 
   useEffect(() => {
     if (statusFilter === "all") {

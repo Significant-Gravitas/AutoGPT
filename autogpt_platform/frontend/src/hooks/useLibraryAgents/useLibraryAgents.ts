@@ -44,12 +44,7 @@ export function useLibraryAgents() {
   const schedulesUnknown = hasUnknownSchedules(
     agentsQueryData ? unpaginate(agentsQueryData, "agents") : [],
   );
-  const { recovered } = useSchedulerProbe(schedulesUnknown);
-  useEffect(() => {
-    // cancelRefetch: false lets an in-flight multi-page reread finish: a
-    // new probe answer while one runs is ignored instead of restarting it.
-    if (recovered) void refetch({ cancelRefetch: false });
-  }, [recovered, refetch]);
+  useSchedulerProbe(schedulesUnknown, refetch);
 
   const loadedPages = agentsQueryData?.pages.length ?? 0;
   // A failed page keeps hasNextPage true, so stop on the error instead of
