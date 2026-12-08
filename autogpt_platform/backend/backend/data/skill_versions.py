@@ -34,6 +34,7 @@ from backend.data.skill_revocations import (
 from backend.data.skill_version_files import SkillVersionFile
 from backend.data.skill_version_queries import list_version_summaries
 from backend.data.skill_version_store import (
+    SkillVersionFilesMissingError,
     manifest_json,
     prune_version_history,
     read_version_files,
@@ -382,7 +383,17 @@ async def get_version(user_id: str, version_id: str) -> SkillVersionRecord | Non
     )
     if row is None:
         return None
-    return SkillVersionRecord.from_db(row, await read_version_files(row))
+    try:
+        files = await read_version_files(row)
+    except SkillVersionFilesMissingError:
+        # Retention can take the version between the two reads; files missing
+        # from a version that is still there is a real loss, so it still raises.
+        if await prisma.models.SkillVersion.prisma().count(
+            where={"id": version_id, "userId": user_id}
+        ):
+            raise
+        return None
+    return SkillVersionRecord.from_db(row, files)
 
 
 async def list_versions(

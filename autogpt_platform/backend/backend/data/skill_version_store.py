@@ -133,8 +133,9 @@ async def read_version_files(
 
 async def prune_version_history(user_id: str, head_id: str) -> int:
     """Delete the skill's versions past its newest ``MAX_VERSIONS_PER_SKILL``
-    that nothing still points at, then the files only they listed, and say
-    how many versions went. Never raises: the next save prunes again."""
+    that nothing still points at, nor a revocation nor a history comparison
+    needs, then the files only they listed, and say how many versions went.
+    Never raises: the next save prunes again."""
     try:
         async with transaction() as tx:
             await _lock_user_files(tx, user_id)
@@ -198,7 +199,7 @@ async def move_inline_package_files() -> int:
 
 _PRUNE_VERSIONS = """
 WITH ranked AS (
-    SELECT "id", "state", "baseVersionId", "restoredFromVersionId",
+    SELECT "id", "version", "state", "baseVersionId", "restoredFromVersionId",
            row_number() OVER (ORDER BY "version" DESC) AS rn
       FROM {schema_prefix}"SkillVersion"
      WHERE "userId" = $1 AND "headId" = $2
@@ -208,8 +209,14 @@ WITH ranked AS (
         OR "state" = ANY($4::text[])
         OR "id" = (SELECT "currentVersionId" FROM {schema_prefix}"SkillHead"
                     WHERE "id" = $2 AND "userId" = $1)
+        -- A revocation reaches a version by walking down to the one that cited
+        -- the source, so nothing from the oldest citing version up is dropped.
+        OR "version" >= (SELECT min("version") FROM {schema_prefix}"SkillVersion"
+                          WHERE "userId" = $1 AND "headId" = $2
+                            AND "sources" <> '[]'::jsonb)
 ), pointed AS (
-    SELECT "baseVersionId" AS "id" FROM kept WHERE "state" = ANY($4::text[])
+    -- Every kept version's comparison base: the history detail reads it.
+    SELECT "baseVersionId" AS "id" FROM kept
     UNION
     SELECT "restoredFromVersionId" FROM kept
 )

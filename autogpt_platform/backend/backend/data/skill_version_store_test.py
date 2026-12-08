@@ -9,7 +9,7 @@ import pytest
 from backend.data import skill_version_store as store
 from backend.data import skill_versions as versions
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
-from backend.data.skill_learning_test import _cleanup, _create_user
+from backend.data.skill_learning_test import _cleanup, _create_user, _source
 from backend.data.skill_package import file_sha256
 from backend.data.skill_version_files import SkillVersionFile
 
@@ -181,6 +181,7 @@ async def test_a_cleanup_waits_for_a_version_being_written_with_a_file_it_frees(
     mocker.patch.object(store, "MAX_VERSIONS_PER_SKILL", 1)
     user = str(uuid4())
     await _create_user(user)
+    spawned: list[asyncio.Task] = []
     try:
         await _save(user, [SCRIPT], name="old-skill")
         checked, resume = asyncio.Event(), asyncio.Event()
@@ -195,10 +196,12 @@ async def test_a_cleanup_waits_for_a_version_being_written_with_a_file_it_frees(
 
         mocker.patch.object(store, "query_raw_with_schema", held_check_then_wait)
         write = asyncio.create_task(_save(user, [SCRIPT], name="new-skill"))
+        spawned.append(write)
         await asyncio.wait_for(checked.wait(), timeout=30)
         mocker.patch.object(store, "query_raw_with_schema", real_query)
 
         cleanup = asyncio.create_task(_save(user, [], name="old-skill"))
+        spawned.append(cleanup)
         await _until_blocked_or_done(cleanup)
         resume.set()
         written = await asyncio.wait_for(write, timeout=30)
@@ -208,6 +211,7 @@ async def test_a_cleanup_waits_for_a_version_being_written_with_a_file_it_frees(
         assert stored is not None and stored.files == [SCRIPT]
         assert await _held(user) == {_sha(SCRIPT)}
     finally:
+        await _settle(spawned)
         await _cleanup(user)
 
 
@@ -223,3 +227,108 @@ async def _until_blocked_or_done(task: asyncio.Task) -> None:
             return
         await asyncio.sleep(0.1)
     raise AssertionError("the cleanup neither finished nor waited")
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_retention_keeps_the_ancestry_a_source_revocation_walks(server, mocker):
+    """A version cites a source, later saves do not, and the retention drops
+    the citing one: withdrawing the source must still reach the newest."""
+    mocker.patch.object(store, "MAX_VERSIONS_PER_SKILL", 3)
+    user = str(uuid4())
+    await _create_user(user)
+    try:
+        source = await _source(user)
+        head = await versions.ensure_head(user, None, "sourced-skill")
+        cited = await _edit(user, head, sources=[{"source_id": source.id}])
+        newest = cited
+        for _ in range(5):
+            newest = await _edit(user, head, base_version_id=newest.id)
+
+        assert await versions.get_version(user, cited.id) is not None
+        affected = await versions.invalidate_source_versions(
+            user, source.id, "withdrawn"
+        )
+
+        assert newest.id in {version.id for version in affected}
+        walked = await versions.get_version(user, newest.id)
+        assert walked is not None and walked.state == "invalidated"
+    finally:
+        await _cleanup(user)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_retention_keeps_the_base_of_every_version_the_history_lists(
+    server, mocker
+):
+    """The history detail reads the selected version's base, and the list is
+    the retention's own size, so the oldest version it shows must open."""
+    mocker.patch.object(store, "MAX_VERSIONS_PER_SKILL", 3)
+    user = str(uuid4())
+    await _create_user(user)
+    try:
+        saved = None
+        for _ in range(6):
+            saved = await _save(
+                user, [SCRIPT], base_version_id=saved.id if saved else None
+            )
+
+        listed = await versions.list_versions(user, "personal", "store-check", limit=3)
+
+        assert [version.version for version in listed] == [6, 5, 4]
+        for version in listed:
+            assert version.base_version_id is not None
+            base = await versions.get_version(user, version.base_version_id)
+            assert base is not None, f"v{version.version} cannot open: base pruned"
+    finally:
+        await _cleanup(user)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_version_pruned_mid_read_is_a_miss_and_lost_bytes_still_raise(
+    server, mocker
+):
+    """``get_version`` reads the row, then the files: a save between the two
+    takes the version, while bytes gone from a version still there is a loss."""
+    mocker.patch.object(store, "MAX_VERSIONS_PER_SKILL", 1)
+    user = str(uuid4())
+    await _create_user(user)
+    try:
+        doomed = await _save(user, [_file("only.md", "once")])
+        real_read = versions.read_version_files
+
+        async def prune_then_read(row):
+            await _save(user, [_file("next.md", "other")])
+            return await real_read(row)
+
+        mocker.patch.object(versions, "read_version_files", prune_then_read)
+        assert await versions.get_version(user, doomed.id) is None
+
+        mocker.patch.object(versions, "read_version_files", real_read)
+        kept = await _save(user, [_file("kept.md", "here")])
+        await execute_raw_with_schema(
+            'DELETE FROM {schema_prefix}"SkillFileContent" WHERE "userId" = $1',
+            user,
+        )
+        with pytest.raises(store.SkillVersionFilesMissingError):
+            await versions.get_version(user, kept.id)
+    finally:
+        await _cleanup(user)
+
+
+async def _settle(tasks: list[asyncio.Task]) -> None:
+    """No save still holding the user's lock when the user row goes."""
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _edit(user: str, head, **kwargs):
+    return await versions.create_version(
+        user,
+        head=head,
+        content=f"Procedure {uuid4()}",
+        description="Edit",
+        triggers=[],
+        origin="edited",
+        **kwargs,
+    )
