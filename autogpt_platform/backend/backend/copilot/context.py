@@ -28,6 +28,7 @@ from backend.util.workspace import WorkspaceManager
 if TYPE_CHECKING:
     from e2b import AsyncSandbox
 
+    from backend.copilot.local_pc_access import LocalPCAccess
     from backend.copilot.permissions import CopilotPermissions
     from backend.copilot.tools.local_pc_shim import LocalPCShim
     from backend.copilot.tree import TurnEnvelope
@@ -151,6 +152,11 @@ _current_envelope: "ContextVar[TurnEnvelope | None]" = ContextVar(
 _current_hidden_tools: ContextVar[frozenset[str]] = ContextVar(
     "_current_hidden_tools", default=frozenset()
 )
+# What this turn's connected computer allows; None outside a Local PC chat.
+# A refusal reads it to say why a tool is off there and how it is turned on.
+_current_local_pc_access: ContextVar[LocalPCAccess | None] = ContextVar(
+    "_current_local_pc_access", default=None
+)
 # Set while an approved held call replays with the arguments it was stored with;
 # see ``replaying_bound_args``. Never from the model's arguments.
 _replaying_bound_args: ContextVar[bool] = ContextVar(
@@ -201,6 +207,7 @@ def set_execution_context(
     permissions: "CopilotPermissions | None" = None,
     envelope: "TurnEnvelope | None" = None,
     hidden_tools: frozenset[str] = frozenset(),
+    local_pc_access: LocalPCAccess | None = None,
 ) -> None:
     """Set per-turn context variables used by file-resolution tool handlers."""
     _current_user_id.set(user_id)
@@ -211,6 +218,7 @@ def set_execution_context(
     _current_permissions.set(permissions)
     _current_envelope.set(envelope)
     _current_hidden_tools.set(hidden_tools)
+    _current_local_pc_access.set(local_pc_access)
     reset_consult_budget()
 
 
@@ -241,6 +249,11 @@ def get_current_envelope() -> "TurnEnvelope | None":
 def get_current_hidden_tools() -> frozenset[str]:
     """Short tool names hidden from the model this turn."""
     return _current_hidden_tools.get()
+
+
+def get_current_local_pc_access() -> LocalPCAccess | None:
+    """What this turn's connected computer allows; None outside a Local PC chat."""
+    return _current_local_pc_access.get()
 
 
 def set_turn_unattended(session: ChatSession, *, scheduled: bool) -> None:

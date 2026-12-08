@@ -22,6 +22,7 @@ from backend.copilot.capabilities.dispatch import resolve_tool_dispatch
 from backend.copilot.context import (
     _current_envelope,
     _current_hidden_tools,
+    _current_local_pc_access,
     _current_permissions,
     _current_project_dir,
     _current_sandbox,
@@ -84,6 +85,7 @@ from .tool_display import SDKToolDisplayBridge
 if TYPE_CHECKING:
     from e2b import AsyncSandbox
 
+    from backend.copilot.local_pc_access import LocalPCAccess
     from backend.copilot.permissions import CopilotPermissions
     from backend.copilot.tree import TurnEnvelope
 
@@ -155,6 +157,7 @@ def set_execution_context(
     permissions: "CopilotPermissions | None" = None,
     envelope: "TurnEnvelope | None" = None,
     hidden_tools: frozenset[str] = frozenset(),
+    local_pc_access: "LocalPCAccess | None" = None,
 ) -> None:
     """Set the execution context for tool calls.
 
@@ -170,6 +173,8 @@ def set_execution_context(
         envelope: The turn's tree envelope; spawn tools derive children from it.
         hidden_tools: Short tool names hidden from the model this turn;
             ``run_capability`` refuses to reach them by id.
+        local_pc_access: The turn's view of its connected computer, for a
+            Local PC chat; a refusal says why that computer hides a tool.
     """
     _current_user_id.set(user_id)
     _current_session.set(session)
@@ -179,6 +184,7 @@ def set_execution_context(
     _current_permissions.set(permissions)
     _current_envelope.set(envelope)
     _current_hidden_tools.set(hidden_tools)
+    _current_local_pc_access.set(local_pc_access)
     reset_consult_budget()
     _pending_tool_outputs.set({})
     _stash_event.set(asyncio.Event())

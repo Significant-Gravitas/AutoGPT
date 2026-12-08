@@ -22,7 +22,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from backend.api.features.local_executor.consent import is_computer_use_approved
+from backend.api.features.local_executor.consent import get_computer_use_consent
 from backend.api.features.local_executor.gating import is_computer_use_enabled
 from backend.copilot.context import (
     get_current_sandbox,
@@ -33,6 +33,7 @@ from backend.copilot.gate.mcp_seam import CallRefused, approved_for
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.review import CARD_ARGUMENT_CHARS, card_shows_whole
 from backend.copilot.gate.subject import Subject
+from backend.copilot.local_pc_access import LocalPCAccess, OffReason, off_refusal
 from backend.copilot.sdk.computer_use_approval import (
     UNREADABLE,
     computer_subject,
@@ -61,7 +62,7 @@ Gate = tuple[LocalPCShim, ShimConnectionGuard]
 
 
 async def _h_computer_tools(args: dict[str, Any]) -> dict[str, Any]:
-    gate = await _require_computer_use()
+    gate = await _require_computer_use(LOCAL_PC_COMPUTER_TOOLS_TOOL)
     if isinstance(gate, dict):
         return gate
     shim, guard = gate
@@ -95,7 +96,7 @@ async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:
         not isinstance(timeout, int) or not 1 <= timeout <= _MAX_TIMEOUT_SECONDS
     ):
         return err("INVALID_ARGUMENT", "timeout_seconds must be 1-600")
-    gate = await _require_computer_use()
+    gate = await _require_computer_use(LOCAL_PC_COMPUTER_TOOL)
     if isinstance(gate, dict):
         return gate
     shim, guard = gate
@@ -132,14 +133,19 @@ async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:
 
 async def computer_use_subject(args: dict[str, Any]) -> Subject | None:
     """What a ``local_pc_computer`` call acts on, for the gate: a call that
-    reaches the disk asks on its own card. None where the handler refuses the
-    call anyway, which leaves the tool's own effect."""
+    reaches the disk asks on its own card. None for a call too malformed to
+    name one, which leaves the tool's own effect.
+
+    A call made while computer use is off is refused here, before the gate
+    decides anything: the tool is in the turn's list whether computer use is
+    on or not, and the gate would otherwise ask the user to approve, or pay a
+    supervisor to judge, an action that cannot run."""
     tool, arguments = args.get("tool"), args.get("arguments") or {}
     if not isinstance(tool, str) or not isinstance(arguments, dict):
         return None
-    gate = await _require_computer_use()
+    gate = await _require_computer_use(LOCAL_PC_COMPUTER_TOOL)
     if isinstance(gate, dict):
-        return None
+        raise CallRefused(gate)
     shim, guard = gate
     try:
         catalog = await shim.computer.tools(_guard=guard)
@@ -165,57 +171,80 @@ async def computer_use_subject(args: dict[str, Any]) -> Subject | None:
     return subject
 
 
-async def _require_computer_use() -> Gate | dict[str, Any]:
-    """The shim and its connection guard, or the MCP error to return."""
+async def _require_computer_use(name: str) -> Gate | dict[str, Any]:
+    """The shim and its connection guard, or the MCP error to return to a
+    call of the tool *name*.
+
+    The two tools are registered wherever the feature is rolled out to the
+    account, so this check, run on every call, is all that lets one through:
+    registering them grants nothing. A call it refuses says why screen
+    control is off and what the user does (``local_pc_access.off_sentence``).
+    """
     flag_user, _ = get_execution_context()
-    # A held call replays here on a later turn, maybe after the flag changed.
-    if not flag_user or not await is_computer_use_enabled(flag_user):
-        return err(
-            "COMPUTER_USE_DISABLED",
-            "Computer control isn't turned on for this account. Skip computer use.",
-        )
     sandbox = get_current_sandbox()
     shim = sandbox if is_local_pc_executor(sandbox) else None
+    # A held call replays here on a later turn, maybe after the flag changed.
+    if not flag_user or not await is_computer_use_enabled(flag_user):
+        return _off(name, "COMPUTER_USE_DISABLED", "not_rolled_out", shim)
     if not isinstance(shim, LocalPCShim):
         return err(
-            "NO_LOCAL_PC_EXECUTOR",
-            "No Local PC executor is connected for this session. Computer use "
-            "needs the autogpt-local-executor daemon running on the user's computer.",
+            "NO_CONNECTED_COMPUTER",
+            "This chat is not working on a computer of the user's right now, so "
+            "nothing ran. Computer use needs a chat that works on the user's "
+            "own computer, with AutoGPT running there.",
         )
     guard = shim.capture_connection_guard()
     scope = guard_scope(guard, shim.capability_set)
     if scope is None:
-        return err(
+        return _off(
+            name,
             "CAPABILITY_NOT_GRANTED",
-            "The connected Local PC executor doesn't offer computer use: it wasn't "
-            "turned on there, or cua-driver couldn't start. Skip computer use for "
-            "this turn.",
+            "not_offered",
+            shim,
             {"capabilities": list(shim.capabilities or [])},
         )
     user_id, session = get_execution_context()
-    if (
-        not user_id
-        or session is None
-        or not await is_computer_use_approved(
+    consent = (
+        await get_computer_use_consent(
             session.session_id,
             user_id,
             machine_id=scope.machine_id,
             driver=scope.driver,
             tools=scope.tools,
         )
-    ):
-        return err(
+        if user_id and session is not None
+        else "pending"
+    )
+    if consent != "approved":
+        return _off(
+            name,
             "COMPUTER_USE_CONSENT_REQUIRED",
-            "Computer control is not approved for this chat session. Stop and "
-            "ask the user to approve Local PC computer use in the AutoGPT UI.",
+            "declined" if consent == "denied" else "not_approved",
+            shim,
         )
     if not shim.connection_guard_matches(guard):
         return err(
             "COMPUTER_USE_CONNECTION_CHANGED",
-            "The Local PC executor reconnected while computer access was being "
+            "The computer reconnected while computer access was being "
             "checked. Retry after the user reviews the reconnected computer.",
         )
     return shim, guard
+
+
+def _off(
+    name: str,
+    code: str,
+    reason: OffReason,
+    shim: LocalPCShim | None,
+    details: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The error for a call of the tool *name* refused because computer use
+    is off."""
+    computer = LocalPCAccess(
+        name=shim.display_name if shim is not None else "",
+        platform=shim.platform if shim is not None else "",
+    )
+    return err(code, off_refusal(name, "screen", reason, computer), details)
 
 
 LOCAL_PC_COMPUTER_TOOLS: list[
@@ -226,7 +255,9 @@ LOCAL_PC_COMPUTER_TOOLS: list[
         "Computer use on the user's Local PC, through cua-driver. Returns the "
         "driver's operating guidance (read it before acting: it works window by "
         "window, in the background, by accessibility element), the tools this "
-        "computer offers, and the input schemas of the tools you name in `tools`.",
+        "computer offers, and the input schemas of the tools you name in `tools`. "
+        "Computer use can be off on that computer or not yet allowed for this "
+        "chat: a call then says which, and what the user does.",
         {
             "type": "object",
             "properties": {
@@ -246,7 +277,8 @@ LOCAL_PC_COMPUTER_TOOLS: list[
         f"schema from `{LOCAL_PC_COMPUTER_TOOLS_TOOL}` describes. Returns what the "
         "driver said, screenshots included. An error result is the driver's own "
         "verdict: read it and adjust. Never repeat an action that may have "
-        "happened without reading the window's state first.",
+        "happened without reading the window's state first. If computer use "
+        "is off, the call says why and what the user does.",
         {
             "type": "object",
             "properties": {

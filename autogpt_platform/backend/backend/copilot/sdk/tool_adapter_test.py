@@ -21,10 +21,7 @@ from backend.copilot.google_data_redaction import (
 )
 from backend.copilot.model import ChatSession
 from backend.copilot.response_model import StreamToolOutputAvailable
-from backend.copilot.sdk.computer_use_policy import (
-    computer_use_scope,
-    local_pc_tool_names,
-)
+from backend.copilot.sdk.computer_use_policy import computer_use_scope
 from backend.copilot.tools import DEFERRED_TOOL_NAMES, TOOL_REGISTRY
 from backend.copilot.tools.local_pc_shim import ComputerUseDriver, ShimHello
 from backend.util.truncate import truncate
@@ -69,14 +66,6 @@ def _hello(**overrides) -> ShimHello:
     return ShimHello(**values)
 
 
-def test_local_pc_tools_are_both_or_neither() -> None:
-    """Otto reaches every driver tool through the same two MCP tools."""
-    assert local_pc_tool_names(computer_use_scope(_hello())) == {
-        "local_pc_computer_tools",
-        "local_pc_computer",
-    }
-
-
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -86,10 +75,10 @@ def test_local_pc_tools_are_both_or_neither() -> None:
     ],
     ids=["no-capability", "no-driver", "no-tools"],
 )
-def test_no_computer_use_scope_registers_no_local_pc_tools(overrides: dict) -> None:
-    scope = computer_use_scope(_hello(**overrides))
-    assert scope is None
-    assert local_pc_tool_names(scope) == frozenset()
+def test_a_hello_short_of_computer_use_offers_no_scope(overrides: dict) -> None:
+    """Nothing to approve and nothing a call can run on. The two tools are
+    registered all the same, and a call says what is off (SECRT-3953)."""
+    assert computer_use_scope(_hello(**overrides)) is None
 
 
 def test_the_scope_names_the_driver_release_and_its_tools() -> None:
