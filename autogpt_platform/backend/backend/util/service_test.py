@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import socket
 import sys
 import threading
 import time
@@ -168,6 +169,39 @@ class ServiceTestClient(AppServiceClient):
     subtract_async = endpoint_to_async(ServiceTest.subtract)
     echo_record = endpoint_to_async(ServiceTest.echo_record)
     list_records = endpoint_to_async(ServiceTest.list_records)
+
+
+def _port_nobody_listens_on() -> int:
+    with socket.socket() as sock:
+        sock.bind(("localhost", 0))
+        return sock.getsockname()[1]
+
+
+NOWHERE_PORT = _port_nobody_listens_on()
+
+
+class _ServiceTestNowhere(ServiceTest):
+    """The test service's type at a port nobody listens on, so only a call
+    routed elsewhere is answered."""
+
+    @classmethod
+    def get_port(cls) -> int:
+        return NOWHERE_PORT
+
+
+class _RoutedServiceTestClient(ServiceTestClient):
+    """Sends every call to `routed_to`, as a database manager client sends a
+    call about a lease to the replica its id names."""
+
+    routed_to = f"localhost:{TEST_SERVICE_PORT}"
+
+    @classmethod
+    def get_service_type(cls):
+        return _ServiceTestNowhere
+
+    @classmethod
+    def route(cls, method_name: str, params: dict[str, Any]) -> str | None:
+        return cls.routed_to
 
 
 @pytest.fixture(scope="module")
@@ -544,6 +578,40 @@ def test_cached_property_behavior():
     resource3 = obj.expensive_resource
     assert creation_count == 2  # New creation
     assert resource1 != resource3
+
+
+def test_a_routed_call_goes_to_the_replica_it_names(running_service_test):
+    """A call its client routes (`AppServiceClient.route`) goes to that
+    address rather than the service's, where nobody listens here."""
+    client = get_service_client(_RoutedServiceTestClient, request_retry=False)
+
+    assert client.add(5, 3) == 8
+
+
+@pytest.mark.asyncio
+async def test_an_async_routed_call_goes_to_the_replica_it_names(
+    running_service_test,
+):
+    client = get_service_client(_RoutedServiceTestClient, request_retry=False)
+
+    assert await client.add_async(5, 3) == 8
+
+
+def test_a_routed_call_to_a_replica_that_is_gone_fails_in_a_few_tries(monkeypatch):
+    """A routed call names one replica, and one that can't be reached is gone:
+    the call fails after a few quick tries, never the long retry a call any
+    replica could answer gets, so its caller learns in seconds and goes
+    elsewhere."""
+    monkeypatch.setattr(
+        _RoutedServiceTestClient, "routed_to", f"localhost:{NOWHERE_PORT}"
+    )
+    client = get_service_client(_RoutedServiceTestClient, request_retry=True)
+    started = time.monotonic()
+
+    with pytest.raises(httpx.ConnectError):
+        client.add(5, 3)
+
+    assert time.monotonic() - started < 10
 
 
 def test_service_with_runtime_error_retries(running_service_test):

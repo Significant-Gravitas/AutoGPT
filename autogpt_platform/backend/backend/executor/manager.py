@@ -43,6 +43,7 @@ from backend.data.db_accessors import (
     LiveResourceAccessGuard,
     LiveResourceAccessRevoked,
     LiveResourceLeaseGuard,
+    acquire_named_lease,
     acquire_named_live_resource_lease,
     acquire_named_live_resource_lease_sync,
     experts_db,
@@ -761,8 +762,12 @@ async def execute_node(
         db_client = get_db_async_client()
         try:
             if grant_id is not None:
-                lease_id = await db_client.acquire_agent_graph_attachment_lease(
-                    [data.graph_id]
+                lease_id = await acquire_named_lease(
+                    db_client,
+                    lambda name: db_client.acquire_agent_graph_attachment_lease(
+                        [data.graph_id], lease_id=name
+                    ),
+                    db_client.release_agent_graph_attachment_lease,
                 )
                 attachment_guard = AgentGraphAttachmentLeaseGuard(db_client, lease_id)
             await _revalidate_owner_credentials(

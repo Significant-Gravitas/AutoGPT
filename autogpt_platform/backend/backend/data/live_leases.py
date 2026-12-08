@@ -15,6 +15,9 @@ can't stay held:
   `RELEASED_MEMORY_SECONDS`;
 - a lease that isn't renewed (`LiveLeases.renew`, which `is_active` does)
   within its ``idle_seconds`` ends on its own.
+
+A name can say which database manager holds the lease
+(`backend.data.lease_holder`), and a call about one held elsewhere is refused.
 """
 
 import asyncio
@@ -24,6 +27,7 @@ from time import monotonic
 from typing import Any, Callable, TypeVar
 from uuid import uuid4
 
+from backend.data.lease_holder import require_held_here, require_routable
 from backend.util.exceptions import ConflictError
 
 logger = logging.getLogger(__name__)
@@ -76,9 +80,11 @@ class LiveLeases:
             TimeoutError: *body* wasn't entered within *timeout* seconds.
             Whatever entering *body* raised.
         """
+        require_routable()
         if lease_id is None:
             lease_id = str(uuid4())
         else:
+            require_held_here(lease_id)
             if self._was_released(lease_id):
                 raise LeaseReleased(lease_id)
             if self.is_active(lease_id):
@@ -139,6 +145,7 @@ class LiveLeases:
         such lease is held. A lease still being acquired is ended instead, and
         its acquire raises LeaseReleased. Unless *remember* is False, the name
         is remembered, so a later acquire of it is refused."""
+        require_held_here(lease_id)
         if remember:
             self._remember_released(lease_id)
         if (pending := self._pending.get(lease_id)) is not None:
@@ -159,6 +166,7 @@ class LiveLeases:
 
     def is_active(self, lease_id: str) -> bool:
         """Whether *lease_id* is held; asking renews it."""
+        require_held_here(lease_id)
         lease = self.held.get(lease_id)
         active = lease is not None and not lease[1].done()
         if active:

@@ -683,12 +683,15 @@ async def release_all_live_resource_leases() -> None:
     await _LIVE_RESOURCE_LEASES.release_all()
 
 
-async def acquire_agent_graph_attachment_lease(graph_ids: list[str]) -> str:
+async def acquire_agent_graph_attachment_lease(
+    graph_ids: list[str], *, lease_id: str | None = None
+) -> str:
     lease_id, _ = await _GRAPH_ATTACHMENT_LEASES.acquire(
         lambda: _graph_attachment_lease_barrier(graph_ids),
         timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
         task_name="graph-attachment-lease",
         log_name="Graph attachment lease",
+        lease_id=lease_id,
     )
     return lease_id
 
@@ -714,12 +717,15 @@ async def release_all_agent_graph_attachment_leases() -> None:
     await _GRAPH_ATTACHMENT_LEASES.release_all()
 
 
-async def acquire_alert_condition_delivery_lease(condition_ids: list[str]) -> str:
+async def acquire_alert_condition_delivery_lease(
+    condition_ids: list[str], *, lease_id: str | None = None
+) -> str:
     lease_id, _ = await _ALERT_CONDITION_LEASES.acquire(
         lambda: _alert_condition_lease_barrier(condition_ids),
         timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
         task_name="alert-condition-lease",
         log_name="Alert condition lease",
+        lease_id=lease_id,
     )
     return lease_id
 
@@ -741,12 +747,15 @@ async def is_alert_condition_delivery_lease_active(lease_id: str) -> bool:
     return _ALERT_CONDITION_LEASES.is_active(lease_id)
 
 
-async def acquire_store_listing_version_delivery_lease(version_id: str) -> str:
+async def acquire_store_listing_version_delivery_lease(
+    version_id: str, *, lease_id: str | None = None
+) -> str:
     lease_id, _ = await _STORE_LISTING_VERSION_LEASES.acquire(
         lambda: _store_listing_version_lease_barrier(version_id),
         timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
         task_name="store-listing-version-lease",
         log_name="Store listing version lease",
+        lease_id=lease_id,
     )
     return lease_id
 

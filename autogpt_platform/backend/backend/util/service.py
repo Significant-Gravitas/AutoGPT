@@ -64,6 +64,13 @@ api_comm_max_wait = config.pyro_client_max_wait
 # call written into a connection as the server closes it fails with httpx.ReadError.
 rpc_server_keepalive_seconds = 60
 rpc_client_keepalive_expiry_seconds = rpc_server_keepalive_seconds / 2
+ROUTED_CALL_ATTEMPTS = 3
+ROUTED_CALL_RETRY_WAIT_SECONDS = 0.25
+ROUTED_CALL_CONNECT_TIMEOUT_SECONDS = 2.0
+"""A call routed to one replica (`AppServiceClient.route`) waits this long to
+connect and is tried this many times: a replica that can't be reached is
+gone, so the caller learns that in seconds and goes elsewhere, rather than
+retrying it the way a call any replica can answer is."""
 # How long a call waits, from its first missing-route answer, for a server on the
 # previous release to be replaced mid-rollout; past that the method is likelier misnamed.
 rpc_client_missing_route_wait_seconds = 300
@@ -655,6 +662,12 @@ class AppServiceClient(ABC):
     def get_service_type(cls) -> Type[AppService]:
         pass
 
+    @classmethod
+    def route(cls, method_name: str, params: dict[str, Any]) -> str | None:
+        """The ``host:port`` of the one replica that must answer this call, or
+        None for any replica behind the service."""
+        return None
+
     def health_check(self):
         pass
 
@@ -723,6 +736,14 @@ def _usable_adapter(annotation: Any) -> TypeAdapter | None:
         return None
 
 
+def _client_timeout(call_timeout: int | None, address: str | None) -> httpx.Timeout:
+    """The call's timeout; a client routed to one replica connects within
+    `ROUTED_CALL_CONNECT_TIMEOUT_SECONDS`, so a replica that's gone fails fast."""
+    if address is None:
+        return httpx.Timeout(call_timeout)
+    return httpx.Timeout(call_timeout, connect=ROUTED_CALL_CONNECT_TIMEOUT_SECONDS)
+
+
 def _send_trace_headers(request: httpx.Request) -> None:
     """Carry the caller's trace to the service, whose request transaction then
     continues it. Runs inside the HTTP client span, which becomes the parent."""
@@ -739,6 +760,19 @@ def get_service_client(
     call_timeout: int | None = api_call_timeout,
     request_retry: bool = False,
 ) -> ASC:
+
+    def _routed_retry(fn: Callable[..., R]) -> Callable[..., R]:
+        """A routed call's few quick attempts, for a replica that can't be
+        reached; an answer from it, an error included, is never retried."""
+        return cast(
+            Callable[..., R],
+            create_retry_decorator(
+                max_attempts=ROUTED_CALL_ATTEMPTS,
+                context="Routed service call",
+                retry_if=lambda error: isinstance(error, httpx.TransportError),
+                wait=lambda _state: ROUTED_CALL_RETRY_WAIT_SECONDS,
+            )(fn),
+        )
 
     def _maybe_retry(fn: Callable[..., R]) -> Callable[..., R]:
         """Decorate *fn* with tenacity retry when enabled."""
@@ -781,12 +815,12 @@ def get_service_client(
 
         # trust_env=False: an HTTP_PROXY meant for outbound traffic must never
         # carry these plain-HTTP calls, nor the internal key they hold.
-        def _create_sync_client(self) -> httpx.Client:
+        def _create_sync_client(self, address: str | None = None) -> httpx.Client:
             return httpx.Client(
-                base_url=self.base_url,
+                base_url=f"http://{address}" if address else self.base_url,
                 headers=self._headers,
                 trust_env=False,
-                timeout=call_timeout,
+                timeout=_client_timeout(call_timeout, address),
                 limits=httpx.Limits(
                     max_keepalive_connections=200,  # 10x default for async concurrent calls
                     max_connections=500,  # High limit for burst handling
@@ -795,12 +829,12 @@ def get_service_client(
                 event_hooks={"request": [_send_trace_headers]},
             )
 
-        def _create_async_client(self) -> httpx.AsyncClient:
+        def _create_async_client(self, address: str | None = None) -> httpx.AsyncClient:
             return httpx.AsyncClient(
-                base_url=self.base_url,
+                base_url=f"http://{address}" if address else self.base_url,
                 headers=self._headers,
                 trust_env=False,
-                timeout=call_timeout,
+                timeout=_client_timeout(call_timeout, address),
                 limits=httpx.Limits(
                     max_keepalive_connections=200,  # 10x default for async concurrent calls
                     max_connections=500,  # High limit for burst handling
@@ -836,6 +870,24 @@ def get_service_client(
             if client := self._async_clients.get(loop):
                 return client
             return self._async_clients.setdefault(loop, self._create_async_client())
+
+        def _routed_sync_client(self, address: str) -> httpx.Client:
+            if client := self._sync_clients.get(address):
+                return client
+            return self._sync_clients.setdefault(
+                address, self._create_sync_client(address)
+            )
+
+        def _routed_async_client(self, address: str) -> httpx.AsyncClient:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if client := self._async_clients.get((loop, address)):
+                return client
+            return self._async_clients.setdefault(
+                (loop, address), self._create_async_client(address)
+            )
 
         def _handle_connection_error(self, error: Exception) -> None:
             """Handle connection errors and implement self-healing"""
@@ -952,6 +1004,28 @@ def get_service_client(
                 self._handle_connection_error(e)
                 raise
 
+        @_routed_retry
+        def _call_routed_sync(
+            self, address: str, method_name: str, **kwargs: Any
+        ) -> Any:
+            return self._handle_call_method_response(
+                method_name=method_name,
+                response=self._routed_sync_client(address).post(
+                    method_name, json=to_dict(kwargs)
+                ),
+            )
+
+        @_routed_retry
+        async def _call_routed_async(
+            self, address: str, method_name: str, **kwargs: Any
+        ) -> Any:
+            return self._handle_call_method_response(
+                method_name=method_name,
+                response=await self._routed_async_client(address).post(
+                    method_name, json=to_dict(kwargs)
+                ),
+            )
+
         @_maybe_retry
         async def _call_method_async(self, method_name: str, **kwargs: Any) -> Any:
             try:
@@ -1061,7 +1135,12 @@ def get_service_client(
 
                 async def async_method(*args: P.args, **kwargs: P.kwargs):
                     params = self._get_params(sig, *args, **kwargs)
-                    result = await self._call_method_async(rpc_name, **params)
+                    address = service_client_type.route(rpc_name, params)
+                    result = await (
+                        self._call_method_async(rpc_name, **params)
+                        if address is None
+                        else self._call_routed_async(address, rpc_name, **params)
+                    )
                     return self._get_return(expected_return, result)
 
                 return async_method
@@ -1070,7 +1149,12 @@ def get_service_client(
 
                 def sync_method(*args: P.args, **kwargs: P.kwargs):
                     params = self._get_params(sig, *args, **kwargs)
-                    result = self._call_method_sync(rpc_name, **params)
+                    address = service_client_type.route(rpc_name, params)
+                    result = (
+                        self._call_method_sync(rpc_name, **params)
+                        if address is None
+                        else self._call_routed_sync(address, rpc_name, **params)
+                    )
                     return self._get_return(expected_return, result)
 
                 return sync_method

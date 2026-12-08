@@ -7,11 +7,19 @@ from contextlib import asynccontextmanager
 from contextvars import Context, ContextVar
 from time import monotonic
 from typing import Literal, TypeVar
-from uuid import uuid4
 
+import httpx
 from pydantic import BaseModel, ConfigDict
 
 from backend.data import db
+from backend.data.lease_holder import (
+    LeaseHolder,
+    WrongLeaseHolder,
+    drop_pin,
+    named_lease,
+    pinned_holder,
+    pinned_holder_sync,
+)
 from backend.data.tenancy import ResourceAccess, context_without_live_tenancy_scopes
 
 logger = logging.getLogger(__name__)
@@ -455,24 +463,21 @@ async def acquire_named_live_resource_lease(
     *,
     idle_seconds: float = UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
 ) -> str | None:
-    """`acquire_live_resource_lease` under a name of this caller's. If the
-    acquire fails or is cancelled, the name is released in a task of its own,
-    so a lease the database manager grants anyway doesn't stay held. A holder
-    that renews the lease (a heartbeat, or a guard's checks) passes the short
-    *idle_seconds*, `LIVE_LEASE_IDLE_SECONDS`."""
-    lease_id = str(uuid4())
-    try:
-        return await lease_db.acquire_live_resource_lease(
+    """`acquire_live_resource_lease` under a name of this caller's
+    (`acquire_named_lease`). A holder that renews the lease (a heartbeat, or a
+    guard's checks) passes the short *idle_seconds*, `LIVE_LEASE_IDLE_SECONDS`."""
+    return await acquire_named_lease(
+        lease_db,
+        lambda lease_id: lease_db.acquire_live_resource_lease(
             user_id,
             organization_id,
             team_id,
             access,
             lease_id=lease_id,
             idle_seconds=idle_seconds,
-        )
-    except BaseException:
-        release_live_lease_in_background(lease_db.release_live_resource_lease, lease_id)
-        raise
+        ),
+        lease_db.release_live_resource_lease,
+    )
 
 
 def acquire_named_live_resource_lease_sync(
@@ -483,24 +488,19 @@ def acquire_named_live_resource_lease_sync(
     access: ResourceAccess,
 ) -> str | None:
     """`acquire_named_live_resource_lease` for synchronous code, which can't
-    renew its lease, so it gets the unrenewed idle window. If the acquire
-    fails, the name is released before the error goes on."""
-    lease_id = str(uuid4())
-    try:
-        return lease_db.acquire_live_resource_lease(
+    renew its lease, so it gets the unrenewed idle window."""
+    return acquire_named_lease_sync(
+        lease_db,
+        lambda lease_id: lease_db.acquire_live_resource_lease(
             user_id,
             organization_id,
             team_id,
             access,
             lease_id=lease_id,
             idle_seconds=UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
-        )
-    except BaseException:
-        try:
-            lease_db.release_live_resource_lease(lease_id)
-        except Exception as error:
-            logger.warning("Releasing live lease %s failed: %s", lease_id, error)
-        raise
+        ),
+        lease_db.release_live_resource_lease,
+    )
 
 
 async def acquire_named_live_resource_scopes_lease(
@@ -511,15 +511,82 @@ async def acquire_named_live_resource_scopes_lease(
     *,
     idle_seconds: float = UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
 ) -> tuple[str, list[tuple[str, str | None]]]:
-    """`acquire_live_resource_scopes_lease`, named and released on its own if
-    abandoned, as `acquire_named_live_resource_lease` is."""
-    lease_id = str(uuid4())
-    try:
-        return await lease_db.acquire_live_resource_scopes_lease(
+    """`acquire_live_resource_scopes_lease` under a name of this caller's, as
+    `acquire_named_live_resource_lease` is."""
+    return await acquire_named_lease(
+        lease_db,
+        lambda lease_id: lease_db.acquire_live_resource_scopes_lease(
             user_id, scopes, access, lease_id=lease_id, idle_seconds=idle_seconds
-        )
+        ),
+        lease_db.release_live_resource_lease,
+    )
+
+
+async def acquire_named_lease(
+    lease_db,
+    acquire: Callable[[str], Awaitable[T]],
+    release: Callable[[str], Awaitable[bool]],
+) -> T:
+    """*acquire* under a name of this caller's, which names the database
+    manager that will hold the lease, so every later call about it reaches
+    that process (`backend.data.lease_holder`). If the acquire fails or is
+    cancelled, the name is released in a task of its own, so a lease granted
+    anyway doesn't stay held. A holder that can't be reached, or turns out to
+    be another, is dropped, and the acquire is tried once more with a fresh
+    one."""
+    holder = await pinned_holder(lease_db)
+    try:
+        return await _acquire_under_a_new_name(acquire, release, holder)
+    except (WrongLeaseHolder, httpx.TransportError):
+        drop_pin(holder)
+    return await _acquire_under_a_new_name(
+        acquire, release, await pinned_holder(lease_db)
+    )
+
+
+def acquire_named_lease_sync(
+    lease_db,
+    acquire: Callable[[str], T],
+    release: Callable[[str], bool],
+) -> T:
+    """`acquire_named_lease` for synchronous code. If the acquire fails, the
+    name is released before the error goes on."""
+    holder = pinned_holder_sync(lease_db)
+    try:
+        return _acquire_under_a_new_name_sync(acquire, release, holder)
+    except (WrongLeaseHolder, httpx.TransportError):
+        drop_pin(holder)
+    return _acquire_under_a_new_name_sync(
+        acquire, release, pinned_holder_sync(lease_db)
+    )
+
+
+async def _acquire_under_a_new_name(
+    acquire: Callable[[str], Awaitable[T]],
+    release: Callable[[str], Awaitable[bool]],
+    holder: LeaseHolder | None,
+) -> T:
+    lease_id = named_lease(holder)
+    try:
+        return await acquire(lease_id)
     except BaseException:
-        release_live_lease_in_background(lease_db.release_live_resource_lease, lease_id)
+        release_live_lease_in_background(release, lease_id)
+        raise
+
+
+def _acquire_under_a_new_name_sync(
+    acquire: Callable[[str], T],
+    release: Callable[[str], bool],
+    holder: LeaseHolder | None,
+) -> T:
+    lease_id = named_lease(holder)
+    try:
+        return acquire(lease_id)
+    except BaseException:
+        try:
+            release(lease_id)
+        except Exception as error:
+            logger.warning("Releasing live lease %s failed: %s", lease_id, error)
         raise
 
 
@@ -609,7 +676,13 @@ async def agent_graph_attachment_lease(
     graph_ids: list[str],
 ) -> AsyncIterator[AgentGraphAttachmentLeaseGuard]:
     lease_db = credit_db()
-    lease_id = await lease_db.acquire_agent_graph_attachment_lease(graph_ids)
+    lease_id = await acquire_named_lease(
+        lease_db,
+        lambda name: lease_db.acquire_agent_graph_attachment_lease(
+            graph_ids, lease_id=name
+        ),
+        lease_db.release_agent_graph_attachment_lease,
+    )
     guard = AgentGraphAttachmentLeaseGuard(lease_db, lease_id)
     try:
         yield guard
@@ -624,7 +697,13 @@ async def alert_condition_delivery_lease(
     condition_ids: list[str],
 ) -> AsyncIterator[AlertConditionDeliveryLeaseGuard]:
     lease_db = credit_db()
-    lease_id = await lease_db.acquire_alert_condition_delivery_lease(condition_ids)
+    lease_id = await acquire_named_lease(
+        lease_db,
+        lambda name: lease_db.acquire_alert_condition_delivery_lease(
+            condition_ids, lease_id=name
+        ),
+        lease_db.release_alert_condition_delivery_lease,
+    )
     guard = AlertConditionDeliveryLeaseGuard(lease_db, lease_id)
     try:
         yield guard
@@ -639,7 +718,13 @@ async def store_listing_version_delivery_lease(
     version_id: str,
 ) -> AsyncIterator[StoreListingVersionDeliveryLeaseGuard]:
     lease_db = credit_db()
-    lease_id = await lease_db.acquire_store_listing_version_delivery_lease(version_id)
+    lease_id = await acquire_named_lease(
+        lease_db,
+        lambda name: lease_db.acquire_store_listing_version_delivery_lease(
+            version_id, lease_id=name
+        ),
+        lease_db.release_store_listing_version_delivery_lease,
+    )
     guard = StoreListingVersionDeliveryLeaseGuard(lease_db, lease_id)
     try:
         yield guard

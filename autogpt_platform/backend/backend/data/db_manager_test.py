@@ -1,6 +1,7 @@
 import inspect
 from datetime import datetime, timezone
 
+import pytest
 from prisma.enums import (
     DreamPassPhase,
     DreamPassRoute,
@@ -25,6 +26,7 @@ from backend.copilot.dream.schemas import (
     PhaseUsage,
 )
 from backend.copilot.model import ChatSessionSaveFields
+from backend.data.lease_holder import LeaseHolder, named_lease
 from backend.util.json import to_dict
 from backend.util.service import EXPOSED_FLAG
 
@@ -387,3 +389,34 @@ def test_an_older_database_manager_reads_an_executors_sub_graph_check() -> None:
         "graph_version": 1,
         "is_sub_graph": True,
     }
+
+
+LEASE_CALLS = [
+    "acquire_live_resource_lease",
+    "acquire_live_resource_scopes_lease",
+    "is_live_resource_lease_active",
+    "release_live_resource_lease",
+    "acquire_agent_graph_attachment_lease",
+    "release_agent_graph_attachment_lease",
+    "is_agent_graph_attachment_lease_active",
+    "acquire_platform_link_lease",
+    "release_platform_link_lease",
+    "is_platform_link_lease_active",
+]
+
+
+@pytest.mark.parametrize("client", [DatabaseManagerClient, DatabaseManagerAsyncClient])
+@pytest.mark.parametrize("method_name", LEASE_CALLS)
+def test_every_call_about_a_lease_goes_to_the_replica_holding_it(
+    client, method_name: str
+):
+    """Acquires, renewals and releases alike, an abandoned acquire's release
+    included: each reaches the replica the lease's id names, and a lease
+    named for no replica goes to any."""
+    holder = LeaseHolder(instance="replica-1", address="10.0.0.5:8005")
+
+    assert client.route(method_name, {"lease_id": named_lease(holder)}) == (
+        holder.address
+    )
+    assert client.route(method_name, {"lease_id": named_lease(None)}) is None
+    assert client.route(method_name, {}) is None

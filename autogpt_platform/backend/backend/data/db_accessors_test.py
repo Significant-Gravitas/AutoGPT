@@ -2,17 +2,21 @@
 
 import asyncio
 import logging
+import math
 from collections.abc import Awaitable, Callable
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import anyio
+import httpx
 import pytest
 
 from backend.api.features.orgs import db as orgs_module
 from backend.data import bot_installs as bot_installs_module
 from backend.data import db_accessors
 from backend.data import dream_pass as dream_pass_module
+from backend.data import lease_holder
 from backend.data import shared_credential_access as shared_access_module
+from backend.data.lease_holder import LeaseHolder, WrongLeaseHolder
 
 
 def test_orgs_db_uses_direct_module_when_connected():
@@ -556,3 +560,106 @@ def test_dream_db_falls_back_to_a_non_retrying_database_manager_client():
     ):
         assert db_accessors.dream_db() is client
     get_client.assert_called_once_with(should_retry=False)
+
+
+GONE = LeaseHolder(instance="replica-1", address="10.0.0.5:8005")
+FRESH = LeaseHolder(instance="replica-2", address="10.0.0.6:8005")
+
+
+@pytest.mark.asyncio
+async def test_a_lease_is_named_after_the_database_manager_that_will_hold_it(
+    monkeypatch,
+) -> None:
+    """The lease's id names the replica holding it, so every later call about
+    it (renewals, the release) is sent there."""
+    monkeypatch.setattr(lease_holder, "_pinned", (GONE, math.inf))
+    client = MagicMock()
+    client.acquire_live_resource_lease = AsyncMock(
+        side_effect=lambda *_args, lease_id, **_kwargs: lease_id
+    )
+
+    lease_id = await db_accessors.acquire_named_live_resource_lease(
+        client, "user-1", "org-1", "team-1", "execute"
+    )
+
+    assert lease_holder.holder_of(lease_id) == GONE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "misrouted",
+    [WrongLeaseHolder("replica-1"), httpx.ConnectError("replica gone")],
+    ids=["wrong-replica", "unreachable"],
+)
+async def test_a_holder_that_fails_is_dropped_and_the_acquire_tried_again(
+    monkeypatch, misrouted: Exception
+) -> None:
+    """A replica that can't be reached, or turns out to be another, gets no
+    more leases: the acquire asks which replica to use again and tries once
+    more under a new name, and the first name is released."""
+    monkeypatch.setattr(lease_holder, "_pinned", (GONE, math.inf))
+    names: list[str] = []
+
+    async def acquire(*_args, lease_id: str, **_kwargs) -> str:
+        names.append(lease_id)
+        if len(names) == 1:
+            raise misrouted
+        return lease_id
+
+    client = MagicMock()
+    client.acquire_live_resource_lease = AsyncMock(side_effect=acquire)
+    client.release_live_resource_lease = AsyncMock(return_value=False)
+    client.live_lease_holder = AsyncMock(return_value=FRESH)
+
+    lease_id = await db_accessors.acquire_named_live_resource_lease(
+        client, "user-1", "org-1", "team-1", "execute"
+    )
+    await asyncio.wait_for(asyncio.gather(*db_accessors._releases_in_flight), 5)
+
+    assert [lease_holder.holder_of(name) for name in names] == [GONE, FRESH]
+    assert lease_id == names[1]
+    client.release_live_resource_lease.assert_awaited_once_with(names[0])
+
+
+@pytest.mark.asyncio
+async def test_an_acquire_refused_by_two_holders_fails(monkeypatch) -> None:
+    """Only one more try: a second holder that fails too fails the acquire."""
+    monkeypatch.setattr(lease_holder, "_pinned", (GONE, math.inf))
+    client = MagicMock()
+    client.acquire_live_resource_lease = AsyncMock(
+        side_effect=WrongLeaseHolder("replica")
+    )
+    client.release_live_resource_lease = AsyncMock(return_value=False)
+    client.live_lease_holder = AsyncMock(return_value=FRESH)
+
+    with pytest.raises(WrongLeaseHolder):
+        await db_accessors.acquire_named_live_resource_lease(
+            client, "user-1", "org-1", "team-1", "execute"
+        )
+    await asyncio.wait_for(asyncio.gather(*db_accessors._releases_in_flight), 5)
+
+    assert client.acquire_live_resource_lease.await_count == 2
+
+
+def test_a_synchronous_acquire_tries_a_fresh_holder_once(monkeypatch) -> None:
+    monkeypatch.setattr(lease_holder, "_pinned", (GONE, math.inf))
+    names: list[str] = []
+
+    def acquire(*_args, lease_id: str, **_kwargs) -> str:
+        names.append(lease_id)
+        if len(names) == 1:
+            raise httpx.ConnectError("replica gone")
+        return lease_id
+
+    client = MagicMock()
+    client.acquire_live_resource_lease = MagicMock(side_effect=acquire)
+    client.release_live_resource_lease = MagicMock(return_value=False)
+    client.live_lease_holder = MagicMock(return_value=FRESH)
+
+    lease_id = db_accessors.acquire_named_live_resource_lease_sync(
+        client, "user-1", "org-1", "team-1", "execute"
+    )
+
+    assert [lease_holder.holder_of(name) for name in names] == [GONE, FRESH]
+    assert lease_id == names[1]
+    client.release_live_resource_lease.assert_called_once_with(names[0])

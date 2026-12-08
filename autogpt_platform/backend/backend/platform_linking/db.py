@@ -18,6 +18,7 @@ from prisma.models import PlatformLink, PlatformLinkToken, PlatformUserLink
 from backend.copilot.db import get_chat_session_metadata
 from backend.data.account_deletion import is_account_closed
 from backend.data.db import transaction
+from backend.data.lease_holder import require_held_here, require_routable
 from backend.data.workspace import get_workspace, get_workspace_file
 from backend.data.workspace_scope import (
     WorkspaceAccessDeniedError,
@@ -89,10 +90,18 @@ async def acquire_platform_link_lease(
     platform: str,
     platform_server_id: str | None,
     platform_user_id: str,
+    *,
+    lease_id: str | None = None,
 ) -> str:
+    """A lease on the platform link's scope, under *lease_id* when the caller
+    names it after the database manager holding it
+    (`backend.data.lease_holder`)."""
+    require_routable()
+    if lease_id is None:
+        lease_id = str(uuid4())
+    require_held_here(lease_id)
     release = asyncio.Event()
     ready = asyncio.get_running_loop().create_future()
-    lease_id = str(uuid4())
 
     async def hold() -> None:
         try:
@@ -127,6 +136,7 @@ async def acquire_platform_link_lease(
 
 
 async def release_platform_link_lease(lease_id: str) -> bool:
+    require_held_here(lease_id)
     lease = _platform_link_leases.get(lease_id)
     if lease is None:
         return False
@@ -137,6 +147,7 @@ async def release_platform_link_lease(lease_id: str) -> bool:
 
 
 async def is_platform_link_lease_active(lease_id: str) -> bool:
+    require_held_here(lease_id)
     lease = _platform_link_leases.get(lease_id)
     return lease is not None and not lease[1].done()
 

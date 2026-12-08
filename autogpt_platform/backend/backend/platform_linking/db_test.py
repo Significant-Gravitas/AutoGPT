@@ -7,6 +7,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from backend.data import lease_holder
+from backend.data.lease_holder import (
+    LeaseHolder,
+    LeaseRoutingUnavailable,
+    WrongLeaseHolder,
+    named_lease,
+)
 from backend.data.workspace_scope import WorkspaceAccessDeniedError, WorkspaceScope
 from backend.util.exceptions import (
     LinkAlreadyExistsError,
@@ -18,6 +25,7 @@ from backend.util.exceptions import (
 
 from .db import (
     LINK_TOKEN_RETENTION_HOURS,
+    acquire_platform_link_lease,
     cleanup_expired_platform_link_tokens,
     confirm_server_link,
     confirm_user_link,
@@ -31,8 +39,10 @@ from .db import (
     find_user_link_owner,
     get_link_token_info,
     get_link_token_status,
+    is_platform_link_lease_active,
     mask_email,
     refresh_server_link_name,
+    release_platform_link_lease,
     resolve_server_link,
     resolve_user_link,
 )
@@ -900,3 +910,25 @@ class TestFetchWorkspaceArtifactExpertScope:
             team_id="team-1",
             access="execute",
         )
+
+
+@pytest.mark.asyncio
+async def test_a_platform_link_lease_another_replica_holds_is_refused():
+    elsewhere = named_lease(LeaseHolder(instance="another", address="10.0.0.6:8005"))
+
+    with pytest.raises(WrongLeaseHolder):
+        await acquire_platform_link_lease(
+            "discord", None, "platform-user-1", lease_id=elsewhere
+        )
+    with pytest.raises(WrongLeaseHolder):
+        await release_platform_link_lease(elsewhere)
+    with pytest.raises(WrongLeaseHolder):
+        await is_platform_link_lease_active(elsewhere)
+
+
+@pytest.mark.asyncio
+async def test_an_unroutable_replica_grants_no_platform_link_lease(monkeypatch):
+    monkeypatch.setattr(lease_holder, "_refusing_leases", True)
+
+    with pytest.raises(LeaseRoutingUnavailable):
+        await acquire_platform_link_lease("discord", None, "platform-user-1")

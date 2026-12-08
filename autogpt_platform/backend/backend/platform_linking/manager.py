@@ -2,7 +2,11 @@
 
 import logging
 
-from backend.data.db_accessors import bot_analytics_db, platform_linking_db
+from backend.data.db_accessors import (
+    acquire_named_lease,
+    bot_analytics_db,
+    platform_linking_db,
+)
 from backend.util.service import AppService, AppServiceClient, endpoint_to_async, expose
 from backend.util.settings import Settings
 
@@ -108,10 +112,16 @@ class PlatformLinkingManager(AppService):
         platform_server_id: str | None,
         platform_user_id: str,
     ) -> str:
-        return await platform_linking_db().acquire_platform_link_lease(
-            platform.value,
-            platform_server_id,
-            platform_user_id,
+        db = platform_linking_db()
+        return await acquire_named_lease(
+            db,
+            lambda lease_id: db.acquire_platform_link_lease(
+                platform.value,
+                platform_server_id,
+                platform_user_id,
+                lease_id=lease_id,
+            ),
+            db.release_platform_link_lease,
         )
 
     @expose

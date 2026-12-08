@@ -8,7 +8,13 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from backend.data import live_leases
+from backend.data import lease_holder, live_leases
+from backend.data.lease_holder import (
+    LeaseHolder,
+    LeaseRoutingUnavailable,
+    WrongLeaseHolder,
+    named_lease,
+)
 from backend.data.live_leases import LeaseReleased, LiveLeases
 from backend.util.exceptions import ConflictError
 
@@ -280,3 +286,29 @@ async def _until(condition) -> None:
             return
         await asyncio.sleep(0)
     raise AssertionError("condition never held")
+
+
+@pytest.mark.asyncio
+async def test_a_call_about_a_lease_another_replica_holds_is_refused():
+    """A database manager holds only its own leases: an acquire, renewal or
+    release under a name for another replica is refused as misrouted, not
+    answered as if the lease were gone."""
+    leases = LiveLeases()
+    elsewhere = named_lease(LeaseHolder(instance="another", address="10.0.0.6:8005"))
+
+    with pytest.raises(WrongLeaseHolder):
+        await _acquire(leases, lease_id=elsewhere)
+    with pytest.raises(WrongLeaseHolder):
+        await leases.release(elsewhere)
+    with pytest.raises(WrongLeaseHolder):
+        leases.is_active(elsewhere)
+    assert not live_leases.holders
+
+
+@pytest.mark.asyncio
+async def test_a_replica_that_cant_be_routed_back_to_grants_no_lease(monkeypatch):
+    monkeypatch.setattr(lease_holder, "_refusing_leases", True)
+
+    with pytest.raises(LeaseRoutingUnavailable):
+        await _acquire(LiveLeases())
+    assert not live_leases.holders
