@@ -104,17 +104,21 @@ async def test_a_client_keeps_its_holder_until_it_expires_or_is_dropped(
     clock = [100.0]
     monkeypatch.setattr(lease_holder, "monotonic", lambda: clock[0])
     monkeypatch.setattr(lease_holder, "_pinned", None)
-    lease_db = MagicMock(live_lease_holder=AsyncMock(side_effect=[HERE, ELSEWHERE]))
+    lease_db = MagicMock(
+        live_lease_holder=AsyncMock(side_effect=[HERE, ELSEWHERE, HERE])
+    )
 
     assert await pinned_holder(lease_db) == HERE
     clock[0] += lease_holder.PIN_SECONDS - 1
     assert await pinned_holder(lease_db) == HERE
+    clock[0] += 1
+    assert await pinned_holder(lease_db) == ELSEWHERE
 
-    drop_pin(ELSEWHERE)
-    assert await pinned_holder(lease_db) == HERE
     drop_pin(HERE)
     assert await pinned_holder(lease_db) == ELSEWHERE
-    assert lease_db.live_lease_holder.await_count == 2
+    drop_pin(ELSEWHERE)
+    assert await pinned_holder(lease_db) == HERE
+    assert lease_db.live_lease_holder.await_count == 3
 
 
 def test_a_synchronous_client_asks_again_once_its_holder_expires(
