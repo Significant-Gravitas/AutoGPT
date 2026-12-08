@@ -29,13 +29,6 @@ T = TypeVar("T")
 ANONYMOUS_USER = "anonymous"
 
 
-# Flags that run a PostHog experiment read only here. Only a read of one of these
-# sends the billed `$feature_flag_called` event, which is how an experiment counts
-# exposure. A server-assigned arm (`data/experiments.py`) is not listed: the
-# browser reports its exposure, consent-gated.
-EXPERIMENT_FLAGS: frozenset[str] = frozenset()
-
-
 class Flag(str, Enum):
     """
     Centralized enum for all feature flags.
@@ -174,13 +167,20 @@ class Flag(str, Enum):
     # Shows a connection the user's plan does not include as a locked entry
     # in the connection list, rather than omitting it.  Merchandising, not
     # access: the entitlement still decides what may actually run, and a
-    # locked offer is never routable.  Off by default so the upsell reaches
-    # a cohort before it reaches everyone.
+    # locked offer is never routable.  An experiment: its ``upsell`` arm
+    # sees the entry, and ``control`` keeps today's list.
     CHAT_CONNECTION_UPSELL = "chat-connection-upsell"
 
     # Shows roster experts the catalog ships as `status: draft`, so the team
     # can hire and try one before it launches. Default off; target it at staff.
     EXPERT_DRAFTS = "expert-drafts"
+
+
+# Flags that run a PostHog experiment read only here. Only a read of one of these
+# sends the billed `$feature_flag_called` event, which is how an experiment counts
+# exposure. A server-assigned arm (`data/experiments.py`) is not listed: the
+# browser reports its exposure, consent-gated.
+EXPERIMENT_FLAGS: frozenset[str] = frozenset({Flag.CHAT_CONNECTION_UPSELL.value})
 
 
 def initialize_feature_flags() -> None:

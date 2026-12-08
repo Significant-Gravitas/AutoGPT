@@ -90,7 +90,11 @@ caller that knows the visitor's country (the trial offer) adds `country`, the
 ISO code from the signed country token. These ride on the read only and are
 never stored on the person profile. `country` is our own property, not
 PostHog's `$geoip_country_code`: server-side reads get no GeoIP, so a rule on
-the country must target `country`.
+the country must target `country`. A read of a flag in `EXPERIMENT_FLAGS`
+(`backend/util/feature_flag/__init__.py`) also sends `$feature_flag_called`,
+which is how PostHog counts an experiment's exposure; no other read sends it.
+`chat-connection-upsell` is there, and is read only for someone the ChatGPT
+upsell could reach.
 
 **The `environment` property.** Every PostHog flag read the backend makes, its
 own and the browser's, carries the person property `environment`: the

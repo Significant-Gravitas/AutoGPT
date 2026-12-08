@@ -31,10 +31,14 @@ from backend.copilot.transports import (
 )
 from backend.integrations.codex.access import CODEX_MINIMUM_PLAN_ERROR, has_codex_access
 from backend.util.entitlements import Entitlement, has_entitlement
-from backend.util.feature_flag import Flag, is_feature_enabled
+from backend.util.feature_flag import Flag, get_flag_variant
 from backend.util.settings import BehaveAs
 
 logger = logging.getLogger(__name__)
+
+# The arm of the chat-connection-upsell experiment that sees the locked
+# ChatGPT connection; control, or no enrolment, keeps today's list.
+UPSELL_ARM = "upsell"
 
 
 class ConnectionTier(BaseModel):
@@ -149,7 +153,11 @@ async def _locked_codex_offer(
     if entitled:
         # Entitled but unconnected: the settings page owns that invitation.
         return None
-    if not await is_feature_enabled(Flag.CHAT_CONNECTION_UPSELL, user_id):
+    # Read last: the read is the experiment's exposure, so only someone the
+    # upsell could reach is counted. An override forcing the flag on reads
+    # True, and shows it too.
+    arm = await get_flag_variant(Flag.CHAT_CONNECTION_UPSELL, user_id, None)
+    if arm is not True and arm != UPSELL_ARM:
         return None
 
     return AIConnectionOffer(

@@ -16,6 +16,7 @@ from backend.copilot.offers import (
 )
 from backend.copilot.transports import ChatTransportResponse
 from backend.data.llm_registry import registry
+from backend.util.feature_flag import EXPERIMENT_FLAGS, Flag
 from backend.util.settings import BehaveAs
 from backend.util.testing import Rendezvous
 
@@ -316,14 +317,17 @@ def _upsell(
     mocker: pytest_mock.MockerFixture,
     *,
     entitled: bool = False,
-    flag: bool = True,
-) -> None:
+    arm: str | bool | None = offers.UPSELL_ARM,
+) -> AsyncMock:
+    """Returns the mocked read of the experiment arm."""
     mocker.patch.object(
         offers,
         "has_codex_access",
         new=AsyncMock(return_value=entitled),
     )
-    mocker.patch.object(offers, "is_feature_enabled", new=AsyncMock(return_value=flag))
+    return mocker.patch.object(
+        offers, "get_flag_variant", new=AsyncMock(return_value=arm)
+    )
 
 
 def _locked(offer_list: list) -> list:
@@ -331,11 +335,13 @@ def _locked(offer_list: list) -> list:
 
 
 @pytest.mark.asyncio
+# True is an override forcing the flag on.
+@pytest.mark.parametrize("arm", [offers.UPSELL_ARM, True])
 async def test_a_plan_that_excludes_chatgpt_says_so_instead_of_hiding_it(
-    mocker: pytest_mock.MockerFixture,
+    mocker: pytest_mock.MockerFixture, arm: str | bool
 ) -> None:
     _mock_transports(mocker, [_transport("platform", None)])
-    _upsell(mocker)
+    _upsell(mocker, arm=arm)
 
     locked = _locked(await get_connection_offers("user"))
 
@@ -401,13 +407,37 @@ async def test_entitlement_outage_does_not_show_a_false_upsell(
 
 
 @pytest.mark.asyncio
-async def test_the_upsell_stays_off_until_its_cohort_is_opened(
-    mocker: pytest_mock.MockerFixture,
+# False is the flag of an experiment not yet launched; None, no answer.
+@pytest.mark.parametrize("arm", ["control", False, None])
+async def test_only_the_upsell_arm_sees_the_upsell(
+    mocker: pytest_mock.MockerFixture, arm: str | bool | None
 ) -> None:
     _mock_transports(mocker, [_transport("platform", None)])
-    _upsell(mocker, flag=False)
+    _upsell(mocker, arm=arm)
 
     assert _locked(await get_connection_offers("user")) == []
+
+
+def test_reading_the_arm_counts_as_the_experiments_exposure() -> None:
+    # PostHog counts exposure from `$feature_flag_called`, which only a read
+    # of a flag in EXPERIMENT_FLAGS sends.
+    assert Flag.CHAT_CONNECTION_UPSELL.value in EXPERIMENT_FLAGS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["entitled", "connected", "self-hosted"])
+async def test_only_someone_the_upsell_could_reach_enters_the_experiment(
+    mocker: pytest_mock.MockerFixture, reason: str
+) -> None:
+    if reason == "self-hosted":
+        mocker.patch.object(offers.settings.config, "behave_as", BehaveAs.LOCAL)
+    connected = [_transport("codex", "cred-1")] if reason == "connected" else []
+    _mock_transports(mocker, [_transport("platform", None), *connected])
+    read_arm = _upsell(mocker, entitled=reason == "entitled")
+
+    await get_connection_offers("user")
+
+    read_arm.assert_not_awaited()
 
 
 @pytest.mark.asyncio

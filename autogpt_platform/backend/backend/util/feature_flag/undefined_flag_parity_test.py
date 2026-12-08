@@ -6,23 +6,30 @@ definitions made for them, and each reader must answer the same with the flag
 undefined as with its definition loaded. A default changed at a call site
 fails here until the PostHog definition is changed to match.
 
-``workflow-recording`` is left out on purpose: it is created on for staff,
-which is meant to change their answer.
+``chat-connection-upsell`` is defined by a draft experiment, whose flag stays
+off until the experiment launches; launching it is meant to change its answer.
+``workflow-recording`` (on for staff) is left out on purpose: it is created
+on, which is meant to change its answer.
 """
 
 import os
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from posthog import Posthog
 
+import backend.copilot.offers as offers
 import backend.util.feature_flag as ff
 import backend.util.feature_flag.posthog as ph
 from backend.copilot.config import ChatConfig
+from backend.copilot.model import ChatSession
 from backend.copilot.tools.local_llm_router import (
     _DEFAULT_TIER_PREFERENCES,
     LocalLLMRouter,
 )
-from backend.util.feature_flag import Flag, is_feature_enabled
+from backend.copilot.tools.render_ui import RENDER_UI_TOOL, render_ui_disabled_tools
+from backend.util.feature_flag import Flag
 from backend.util.feature_flag.frontend import (
     FrontendFlag,
     _anonymous_flags,
@@ -32,13 +39,23 @@ from backend.util.feature_flag.frontend import (
 
 ON = {"groups": [{"properties": [], "rollout_percentage": 100}]}
 OFF = {"groups": [{"properties": [], "rollout_percentage": 0}]}
+# The flag a draft experiment makes: the arms it will run, switched off.
+DRAFT_EXPERIMENT = {
+    **ON,
+    "multivariate": {
+        "variants": [
+            {"key": "control", "rollout_percentage": 50},
+            {"key": offers.UPSELL_ARM, "rollout_percentage": 50},
+        ]
+    },
+}
 
 # key -> (active, filters): what each flag is defined as in Prod and Dev.
 DEFINITIONS = {
     Flag.LOCAL_LLM_ROUTING.value: (False, OFF),
     Flag.COPILOT_VISUAL_ANSWERS.value: (False, OFF),
-    Flag.CHAT_CONNECTION_UPSELL.value: (False, OFF),
     Flag.LOCAL_LLM_TIER_PREFERENCES.value: (False, OFF),
+    Flag.CHAT_CONNECTION_UPSELL.value: (False, DRAFT_EXPERIMENT),
     FrontendFlag.ONBOARDING_STEP_ORDER.value: (False, OFF),
     FrontendFlag.COPILOT_STREAM_SHADOW.value: (False, OFF),
 }
@@ -116,23 +133,45 @@ async def _both(posthog_in, read) -> list:
 
 def test_every_definition_is_created_switched_off():
     assert len(DEFINITIONS) == 6
-    assert all(
-        not active and filters["groups"][0]["rollout_percentage"] == 0
-        for active, filters in DEFINITIONS.values()
-    )
+    assert not any(active for active, _ in DEFINITIONS.values())
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "flag",
-    [Flag.LOCAL_LLM_ROUTING, Flag.COPILOT_VISUAL_ANSWERS, Flag.CHAT_CONNECTION_UPSELL],
-)
-async def test_a_default_off_feature_stays_off(posthog_in, flag):
-    """Each call site reads its flag with the default False."""
-    assert await _both(posthog_in, lambda: is_feature_enabled(flag, USER)) == [
-        False,
-        False,
-    ]
+async def test_visual_answers_stay_hidden(posthog_in):
+    session = ChatSession.new(user_id=USER, dry_run=False)
+
+    answers = await _both(posthog_in, lambda: render_ui_disabled_tools(session))
+
+    assert answers == [frozenset({RENDER_UI_TOOL})] * 2
+
+
+@pytest.mark.asyncio
+# The read reports the experiment's exposure.
+@pytest.mark.usefixtures("posthog_events_dropped")
+async def test_the_chatgpt_upsell_stays_hidden_until_launch(posthog_in, mocker):
+    mocker.patch.object(offers, "_is_hosted", return_value=True)
+    mocker.patch.object(offers, "has_codex_access", AsyncMock(return_value=False))
+
+    answers = await _both(posthog_in, lambda: offers._locked_codex_offer(USER, [], {}))
+
+    assert answers == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_local_models_stay_unrouted(posthog_in):
+    router = LocalLLMRouter(ChatConfig(local_llm_policy="always"))
+    executor = SimpleNamespace(
+        capability_set=frozenset({"local_llm"}), local_llm_models=["llama3.2:3b"]
+    )
+
+    answers = await _both(
+        posthog_in,
+        lambda: router.should_route(
+            user_id=USER, mode="fast", tier="fast", executor=executor
+        ),
+    )
+
+    assert answers == [None, None]
 
 
 @pytest.mark.asyncio
