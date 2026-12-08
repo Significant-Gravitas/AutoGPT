@@ -440,6 +440,16 @@ async def lock_live_team_scope(client: Prisma, team_id: str) -> None:
     await _lock_advisory_scope(client, f"tenancy:team:{team_id}")
 
 
+async def lock_live_scope_shared(
+    client: Prisma, user_id: str, organization_id: str, team_id: str | None
+) -> None:
+    """Hold, until *client*'s transaction ends, the shared side of the locks
+    that membership, role, team and organization changes take. A write that
+    checks *user_id*'s live role there, and the team, then commits before any
+    such change, or waits for it and reads its result."""
+    await _lock_live_scope(client, user_id, organization_id, team_id)
+
+
 async def lock_live_org_permission_scope(
     client: Prisma,
     user_id: str,

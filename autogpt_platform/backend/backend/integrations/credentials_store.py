@@ -551,11 +551,19 @@ class IntegrationCredentialsStore:
                     f"to more restrictive set of scopes {updated.scopes}"
                 )
 
-            # Update only persisted credentials — no side-effectful provisioning
-            updated_credentials_list = [
-                updated if c.id == updated.id else c for c in persisted
-            ]
-            await self._set_user_integration_creds(user_id, updated_credentials_list)
+            await self._store_updated_creds(user_id, persisted, updated)
+
+    async def _store_updated_creds(
+        self, user_id: str, persisted: list[Credentials], updated: Credentials
+    ) -> None:
+        """Write *updated*, already checked against the stored copy, back.
+        A person's list is replaced whole; `SharedCredentialsStore` writes the
+        one row."""
+        # Update only persisted credentials — no side-effectful provisioning
+        updated_credentials_list = [
+            updated if c.id == updated.id else c for c in persisted
+        ]
+        await self._set_user_integration_creds(user_id, updated_credentials_list)
 
     async def upsert_single_provider_creds(
         self,

@@ -639,7 +639,7 @@ async def set_user_credentials(
     cryptor = JSONCryptor()
     incoming_ids = {c.id for c in credentials}
     async with transaction() as tx:
-        await _lock_user_credentials(tx, user_id)
+        await lock_user_credentials(tx, user_id)
         org_id = organization_id or await _personal_org_id(tx, user_id)
         existing_rows = await tx.integrationcredential.find_many(
             where={
@@ -683,11 +683,13 @@ async def set_user_credentials(
                 )
 
 
-async def _lock_user_credentials(tx: Prisma, user_id: str) -> None:
+async def lock_user_credentials(tx: Prisma, user_id: str) -> None:
     """Serialize full-list replaces for one user until the transaction ends.
 
     The credential store's Redis lock already does this; this keeps two
     replaces from interleaving row locks, and deadlocking, if that lock lapses.
+    Giving a connection to a team takes it too, so a replace never writes
+    back a row that has just stopped being the user's.
 
     execute_raw, not query_raw: pg_advisory_xact_lock returns void, which
     Prisma cannot deserialize as a result column.

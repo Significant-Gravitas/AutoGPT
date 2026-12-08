@@ -40,6 +40,10 @@ from backend.integrations.oauth.refresh_failure import (
     without_reconnect_required,
 )
 from backend.integrations.providers import ProviderName, provider_key
+from backend.integrations.shared_credentials_store import (
+    SharedCredentialsStore,
+    get_near_expiry_shared_oauth_credentials,
+)
 from backend.util.exceptions import MissingConfigError, SharedCredentialsRefusedError
 from backend.util.settings import Settings
 
@@ -89,6 +93,12 @@ def unregister_creds_changed_hook() -> None:
     _on_creds_changed = None
 
 
+async def notify_credentials_changed(user_id: str, provider: str) -> None:
+    """Tell every process that *user_id*'s *provider* credentials changed
+    outside this manager, as when one is given to a team."""
+    await _invoke_creds_changed_hook(user_id, provider)
+
+
 async def _invoke_creds_changed_hook(user_id: str, provider: str) -> None:
     """Notify this process's hook, then every other process over Redis.
 
@@ -106,6 +116,11 @@ async def _invoke_creds_changed_hook(user_id: str, provider: str) -> None:
                 exc_info=True,
             )
     await publish_creds_changed(user_id, provider)
+
+
+# A refresh grant unused this long after its access token expired is refreshed
+# by the idle sweeps, before a provider retires it.
+IDLE_REFRESH_AFTER_SECONDS = 14 * 24 * 60 * 60
 
 
 class IntegrationCredentialsManager:
@@ -146,6 +161,14 @@ class IntegrationCredentialsManager:
     def scoped(self, organization_id: str | None) -> "IntegrationCredentialsManager":
         manager = copy(self)
         manager.store = self.store.scoped(organization_id)
+        return manager
+
+    def shared(self, organization_id: str) -> "IntegrationCredentialsManager":
+        """This manager over the connections that *organization_id*, or one
+        of its teams, owns. Its ``user_id`` arguments are owner keys
+        (`backend.data.shared_credentials.shared_owner_key`)."""
+        manager = copy(self)
+        manager.store = SharedCredentialsStore().scoped(organization_id)
         return manager
 
     async def locks(self) -> AsyncRedisKeyedMutex:
@@ -306,7 +329,7 @@ class IntegrationCredentialsManager:
 
     async def refresh_idle_credentials(self) -> None:
         """Maintain unused refresh grants after 14 days of access-token expiry."""
-        refresh_before = int(time()) - 14 * 24 * 60 * 60
+        refresh_before = int(time()) - IDLE_REFRESH_AFTER_SECONDS
         candidates = await self.store.db_manager.get_near_expiry_oauth_credentials(
             refresh_before
         )
@@ -320,6 +343,25 @@ class IntegrationCredentialsManager:
                 logger.warning(
                     f"Idle refresh failed for credential #{credentials.id} "
                     f"belonging to user {user_id[:12]} ({type(error).__name__})"
+                )
+
+    async def refresh_idle_shared_credentials(self) -> None:
+        """`refresh_idle_credentials` for the sign-ins teams and organizations
+        own, through each owner's lists and locks."""
+        refresh_before = int(time()) - IDLE_REFRESH_AFTER_SECONDS
+        candidates = await get_near_expiry_shared_oauth_credentials(refresh_before)
+        for owner_key, organization_id, credentials in candidates:
+            try:
+                await self.shared(organization_id).refresh_if_needed(
+                    owner_key, credentials
+                )
+            except Exception as error:
+                # The owner's kind and the first 12 characters of its id, as
+                # the person's sweep above logs a user id.
+                kind, _, owner_id = owner_key.partition(":")
+                logger.warning(
+                    f"Idle refresh failed for credential #{credentials.id} "
+                    f"belonging to {kind} {owner_id[:12]} ({type(error).__name__})"
                 )
 
     async def refresh_if_needed(

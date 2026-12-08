@@ -136,6 +136,9 @@ from .external.v2.mcp_server import (
 )
 from .features.analytics import router as analytics_router
 from .features.integrations.router import router as integrations_router
+from .features.integrations.shared_credentials_routes import (
+    router as shared_credentials_router,
+)
 from .features.integrations.sign_in_connection import sign_in_connection_router
 from .middleware.analytics import AnalyticsContextMiddleware
 from .middleware.body_limit import RequestBodyLimitMiddleware
@@ -456,6 +459,13 @@ app.include_router(
     sign_in_connection_router,
     prefix="/api/auth",
     tags=["integrations"],
+)
+# Before the integrations router, whose `/{provider}/...` routes would
+# otherwise match these paths first.
+app.include_router(
+    shared_credentials_router,
+    prefix="/api/integrations",
+    tags=["v1", "integrations"],
 )
 app.include_router(
     integrations_router,

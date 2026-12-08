@@ -2544,8 +2544,16 @@ def _forget_dream_registration(scope: MemoryScope, job: DreamSystemJob) -> bool:
 
 
 def refresh_near_expiry_credentials() -> None:
-    """Keep max_instances guarding the sweep until every refresh finishes."""
-    run_async(IntegrationCredentialsManager().refresh_idle_credentials(), timeout=None)
+    """Keep max_instances guarding the sweep until every refresh finishes:
+    people's sign-ins, then those teams and organizations own."""
+    manager = IntegrationCredentialsManager()
+    try:
+        run_async(manager.refresh_idle_credentials(), timeout=None)
+    except Exception:
+        # Each sweep logs its own refresh failures; this keeps one that
+        # can't even list its candidates from skipping the other.
+        logger.exception("People's idle credential sweep failed")
+    run_async(manager.refresh_idle_shared_credentials(), timeout=None)
 
 
 def cleanup_oauth_tokens():

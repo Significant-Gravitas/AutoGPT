@@ -37,6 +37,8 @@ class SharedAction(str, Enum):
     EDIT = "edit"  # save or activate a version, change its library entry
     RUN = "run"
     DELETE = "delete"
+    USE_CONNECTION = "use_connection"  # see a connection, pick it, run with it
+    MANAGE_CONNECTIONS = "manage_connections"  # add, give or remove one
 
 
 # The role each action needs: in the org's home, then in a team. On a team's
@@ -46,6 +48,14 @@ _ROLES: dict[SharedAction, tuple[OrgAction, TeamAction]] = {
     SharedAction.EDIT: (OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS),
     SharedAction.RUN: (OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS),
     SharedAction.DELETE: (OrgAction.DELETE_RESOURCES, TeamAction.DELETE_AGENTS),
+    SharedAction.USE_CONNECTION: (
+        OrgAction.EXECUTE_RESOURCES,
+        TeamAction.USE_CREDENTIALS,
+    ),
+    SharedAction.MANAGE_CONNECTIONS: (
+        OrgAction.MANAGE_ORG_CREDENTIALS,
+        TeamAction.MANAGE_CREDENTIALS,
+    ),
 }
 
 NOT_A_MEMBER = "You're not a member of the organization this belongs to."

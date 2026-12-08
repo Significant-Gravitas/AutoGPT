@@ -11532,6 +11532,59 @@
         "security": [{ "HTTPBearerJWT": [] }]
       }
     },
+    "/api/integrations/credentials/{cred_id}/give": {
+      "post": {
+        "tags": ["v1", "integrations"],
+        "summary": "Give Credential To Team",
+        "operationId": "postV1Give credential to team",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "cred_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "The ID of your connection" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/GiveCredentialRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/CredentialGivenResponse" },
+                    {
+                      "$ref": "#/components/schemas/CredentialGiveNeedsConfirmationResponse"
+                    }
+                  ],
+                  "title": "Response Postv1Give Credential To Team"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/integrations/microsoft/check": {
       "post": {
         "tags": ["v1", "integrations"],
@@ -11670,6 +11723,150 @@
                   "type": "array",
                   "title": "Response Getv1Listsystemproviders"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/shared-credentials": {
+      "get": {
+        "tags": ["v1", "integrations"],
+        "summary": "List Shared Credentials",
+        "operationId": "getV1List shared credentials",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 128 },
+                { "type": "null" }
+              ],
+              "description": "The team whose connections to list with the org's",
+              "title": "Team Id"
+            },
+            "description": "The team whose connections to list with the org's"
+          },
+          {
+            "name": "provider",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "description": "Provider name for integrations. Can be any string value, including custom provider names."
+                },
+                { "type": "null" }
+              ],
+              "description": "Only this provider's",
+              "title": "Provider"
+            },
+            "description": "Only this provider's"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SharedCredentialMeta"
+                  },
+                  "title": "Response Getv1List Shared Credentials"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/shared-credentials/{cred_id}": {
+      "delete": {
+        "tags": ["v1", "integrations"],
+        "summary": "Remove Shared Credential",
+        "operationId": "deleteV1Remove shared credential",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "cred_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "The ID of the connection" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialsDeletionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": ["v1", "integrations"],
+        "summary": "Get Shared Credential",
+        "operationId": "getV1Get shared credential",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "cred_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "The ID of the connection" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedCredentialMeta"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
               }
             }
           }
@@ -12214,6 +12411,59 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/LoginResponse" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/{provider}/shared-credentials": {
+      "post": {
+        "tags": ["v1", "integrations"],
+        "summary": "Add Shared Credential",
+        "operationId": "postV1Add shared credential",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "The connection's provider",
+              "description": "Provider name for integrations. Can be any string value, including custom provider names."
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddSharedCredentialRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedCredentialMeta"
+                }
               }
             }
           },
@@ -22809,6 +23059,37 @@
         "required": ["amount", "reference"],
         "title": "AddOrgCreditsRequest"
       },
+      "AddSharedCredentialRequest": {
+        "properties": {
+          "team_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 128 },
+              { "type": "null" }
+            ],
+            "title": "Team Id",
+            "description": "The team the connection is for; null for the organization"
+          },
+          "credentials": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/APIKeyCredentials" },
+              { "$ref": "#/components/schemas/UserPasswordCredentials" },
+              { "$ref": "#/components/schemas/HostScopedCredentials" }
+            ],
+            "title": "Credentials",
+            "discriminator": {
+              "propertyName": "type",
+              "mapping": {
+                "api_key": "#/components/schemas/APIKeyCredentials",
+                "host_scoped": "#/components/schemas/HostScopedCredentials",
+                "user_password": "#/components/schemas/UserPasswordCredentials"
+              }
+            }
+          }
+        },
+        "type": "object",
+        "required": ["credentials"],
+        "title": "AddSharedCredentialRequest"
+      },
       "AddTeamMemberRequest": {
         "properties": {
           "user_id": { "type": "string", "maxLength": 100, "title": "User Id" },
@@ -26541,6 +26822,40 @@
         "type": "object",
         "required": ["creators", "pagination"],
         "title": "CreatorsResponse"
+      },
+      "CredentialGiveNeedsConfirmationResponse": {
+        "properties": {
+          "given": {
+            "type": "boolean",
+            "const": false,
+            "title": "Given",
+            "default": false
+          },
+          "need_confirmation": {
+            "type": "boolean",
+            "const": true,
+            "title": "Need Confirmation",
+            "default": true
+          },
+          "message": { "type": "string", "title": "Message" }
+        },
+        "type": "object",
+        "required": ["message"],
+        "title": "CredentialGiveNeedsConfirmationResponse"
+      },
+      "CredentialGivenResponse": {
+        "properties": {
+          "given": {
+            "type": "boolean",
+            "const": true,
+            "title": "Given",
+            "default": true
+          },
+          "credential": { "$ref": "#/components/schemas/SharedCredentialMeta" }
+        },
+        "type": "object",
+        "required": ["credential"],
+        "title": "CredentialGivenResponse"
       },
       "CredentialPin": {
         "properties": {
@@ -30594,6 +30909,26 @@
         "required": ["success", "message"],
         "title": "GenerateTestDataResponse",
         "description": "Response model for test data generation."
+      },
+      "GiveCredentialRequest": {
+        "properties": {
+          "team_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 128 },
+              { "type": "null" }
+            ],
+            "title": "Team Id",
+            "description": "The team to give it to; null for the organization"
+          },
+          "confirm_sign_in": {
+            "type": "boolean",
+            "title": "Confirm Sign In",
+            "description": "Give a sign-in, which acts as you at its provider",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "GiveCredentialRequest"
       },
       "GlobalSearchResponse": {
         "properties": {
@@ -39637,6 +39972,110 @@
         "type": "object",
         "required": ["session_id"],
         "title": "SharedCopyResponse"
+      },
+      "SharedCredentialMeta": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "provider": { "type": "string", "title": "Provider" },
+          "type": {
+            "type": "string",
+            "enum": [
+              "api_key",
+              "oauth2",
+              "user_password",
+              "host_scoped",
+              "device_code"
+            ],
+            "title": "Type"
+          },
+          "title": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Title"
+          },
+          "scopes": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Scopes"
+          },
+          "username": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Username"
+          },
+          "host": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Host",
+            "description": "Host pattern for host-scoped or MCP server URL for MCP credentials"
+          },
+          "scope": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Scope",
+            "description": "What a user/password login may be used for, e.g. smtp://host[:port]; null for a login saved before scopes existed"
+          },
+          "mcp_auth_scheme": {
+            "anyOf": [
+              { "type": "string", "enum": ["basic", "bearer"] },
+              { "type": "null" }
+            ],
+            "title": "Mcp Auth Scheme",
+            "description": "Manual authorization scheme for MCP credentials"
+          },
+          "is_managed": {
+            "type": "boolean",
+            "title": "Is Managed",
+            "default": false
+          },
+          "is_system": {
+            "type": "boolean",
+            "title": "Is System",
+            "description": "One of the platform's own keys, billed in credits, rather than a credential the user connected",
+            "default": false
+          },
+          "service": { "type": "string", "title": "Service", "default": "" },
+          "service_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Service Name"
+          },
+          "service_icon": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Service Icon"
+          },
+          "mcp_catalog_entry": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Mcp Catalog Entry",
+            "description": "The MCP catalog entry (e.g. mcp_linear) whose server this sign-in connects; null for other credentials and uncatalogued servers"
+          },
+          "microsoft_identity": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/MicrosoftIdentity" },
+              { "type": "null" }
+            ]
+          },
+          "owner_type": {
+            "type": "string",
+            "enum": ["TEAM", "ORG"],
+            "title": "Owner Type",
+            "description": "Who owns the connection: a team, or the whole organization"
+          },
+          "team_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Team Id",
+            "description": "The team that owns it; null for the organization's own"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "provider",
+          "type",
+          "title",
+          "scopes",
+          "username",
+          "owner_type",
+          "team_id"
+        ],
+        "title": "SharedCredentialMeta"
       },
       "SharedExecutionResponse": {
         "properties": {

@@ -80,13 +80,59 @@ Someone outside the org or team gets "not found", as their reads do.
 - **Erasure.** Erasing someone who is the only member of a team org deletes
   that org's team- and org-owned workflows with the org.
 
+## Connections
+
+A connection (an `IntegrationCredential` row) belongs to a person (`ownerType`
+USER), a team (TEAM: `ownerId` and `teamId` are the team) or the organization
+(ORG: `ownerId` is the org, in its home). A team's and the org's are read and
+written one row at a time (`backend/data/shared_credentials.py`,
+`shared_credential_access.py`), never by replacing a person's list.
+
+- **Who may do what.** Team members use the team's connections; the team's
+  admins, and the org's owner and admins without joining the team, add, give
+  and remove them. Every member uses the org's own; its owner and admins
+  manage them (`OrgAction.MANAGE_ORG_CREDENTIALS`). Billing-only roles get
+  neither. Someone who may not use a connection gets 404 for it, as if it
+  didn't exist.
+- **API.** Under `/api/integrations`: `GET /shared-credentials` (the org's,
+  and the request's team's or `team_id`'s), `GET` and `DELETE
+  /shared-credentials/{id}`, `POST /{provider}/shared-credentials` (an API
+  key, a login or host-scoped headers; sign-ins come by giving), and `POST
+  /credentials/{id}/give`. Responses never carry a secret.
+- **Giving.** A member gives one of their own connections to a team or the
+  org. The row keeps its id, so the workflows that name it keep naming it, and
+  its `createdByUserId`. A sign-in (OAuth) acts as its person at the provider,
+  so giving one asks for confirmation first. Giving refuses while triggers use
+  the connection, and for AutoGPT-managed or ChatGPT (Codex) sign-ins, which
+  stay with their account. It never happens in a personal organization.
+- **Lifecycle.** Removing someone from the org and erasing their account
+  delete only USER rows, so a team's and the org's connections stay. Deleting
+  a team deletes its connections. Deleting the org only marks it deleted, so
+  its connections stay stored but unusable: no request reaches a deleted org,
+  and the refresh sweep skips it. Adding, giving and removing take the shared
+  side of the tenancy locks that membership, role, team and org changes take,
+  so none of them lands on a team or org being deleted. Removing still works
+  after the org's collaboration access is switched off, so its admins can
+  clean up.
+- **Refresh.** `IntegrationCredentialsManager.shared(org)` runs the same
+  refresh and locks over an owner's connections, keyed by the owner
+  (`team:<id>`, `org:<id>`). The scheduler's idle sweep refreshes team and org
+  sign-ins as it does people's.
+
 ## Not yet
 
+- Running on team and org connections. A run still resolves only its person's
+  own connections, so a team's connection can be listed and picked but not
+  yet used, and a workflow whose node names a connection its owner gave away
+  can't find it. The team-runs change lets a person's own run use a team's
+  or the organization's connection they may use, checked at each run and
+  node. Until it lands, giving stays out of the UI.
 - Team-owned schedules, triggers and webhooks. Today a member's schedule on a
   team workflow is still theirs, so it stops when they leave.
-- Team and organization connections. `IntegrationCredential` already stores
-  `ownerType` TEAM and ORG, but `scoped_credentials.py` has no caller. A
-  member's run uses the member's own connections.
+- Cleaning up after a deleted team or organization. Deleting a team deletes
+  its connections and deleting the organization keeps them, and neither
+  revokes a sign-in's tokens at its provider, which stay valid until they
+  expire or someone revokes them there.
 - Publishing a team's workflow to the marketplace. Submission looks the
   workflow up by its person.
 - OWNER-mode grants, which have no person's credentials to run on.
