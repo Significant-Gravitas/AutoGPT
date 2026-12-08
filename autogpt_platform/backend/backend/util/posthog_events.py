@@ -31,8 +31,8 @@ class PostHogEvent(StrEnum):
     INTEGRATION_CONNECTED = "integration_connected"
     CREDENTIAL_OAUTH_STARTED = "credential_oauth_started"
     CREDENTIAL_OAUTH_EXCHANGE_FAILED = "credential_oauth_exchange_failed"
-    # backend/integrations/inbox_discovery/service.py: privacy-preserving
-    # aggregate counts and canonical tool slugs from a connected inbox scan.
+    # backend/integrations/inbox_discovery/service.py: how many tools a
+    # connected inbox scan found, as counts only, never their names.
     INBOX_TOOLS_DISCOVERED = "inbox_tools_discovered"
 
     # Experts loop: backend/util/funnel_analytics.py
