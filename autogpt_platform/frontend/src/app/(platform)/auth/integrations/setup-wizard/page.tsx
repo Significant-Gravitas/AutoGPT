@@ -9,6 +9,7 @@ import { AuthCard } from "@/components/auth/AuthCard";
 import { CredentialsInput } from "@/components/contextual/CredentialsInput/CredentialsInput";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { CREDENTIALS_TYPES } from "@/lib/autogpt-server-api";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import type {
   BlockIOCredentialsSubSchema,
   CredentialsMetaInput,
@@ -19,6 +20,13 @@ import { useSearchParams } from "next/navigation";
 import { useMemo, useRef, useState } from "react";
 import { CircleIcon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { LocalAppNotice } from "../../authorize/components/LocalAppNotice";
+import { UnreviewedAppNotice } from "../../authorize/components/UnreviewedAppNotice";
+import {
+  appInfoErrorTitle,
+  isBusyAnswer,
+  staysOnThisDevice,
+} from "../../authorize/helpers";
 
 /**
  * Provider configuration for the setup wizard.
@@ -105,10 +113,18 @@ export default function IntegrationSetupWizardPage() {
     data: appInfo,
     isLoading,
     error,
+    refetch,
   } = useGetOauthGetOauthAppInfo(
     encodeURIComponent(clientID || ""),
     { redirect_uri: redirectURI },
-    { query: { enabled: !!clientID && !!redirectURI, select: okData } },
+    {
+      query: {
+        enabled: !!clientID && !!redirectURI,
+        select: okData,
+        // Each attempt can count against the user's new-client limit.
+        retry: false,
+      },
+    },
   );
 
   // Parse providers from base64-encoded JSON
@@ -212,14 +228,23 @@ export default function IntegrationSetupWizardPage() {
 
   // appInfo loads only once the backend accepts redirectURI for this client
   if (error || !appInfo) {
+    const status = error instanceof ApiError ? error.status : undefined;
+    const busy = isBusyAnswer(status);
     return (
       <div className="flex h-full min-h-[85vh] flex-col items-center justify-center py-10">
-        <AuthCard title="Invalid Request">
+        <AuthCard title={appInfoErrorTitle(status)}>
           <ErrorCard
             context="application"
             responseError={error ? error : { message: "Application not found" }}
-            hint="Please contact the administrator of the app that sent you here."
-            isOurProblem={false}
+            hint={
+              busy
+                ? undefined
+                : "Please contact the administrator of the app that sent you here."
+            }
+            onRetry={busy ? refetch : undefined}
+            // ErrorCard shows its retry only for a problem of ours, and a
+            // 429 or 503 is ours to clear.
+            isOurProblem={busy}
           />
         </AuthCard>
       </div>
@@ -256,6 +281,13 @@ export default function IntegrationSetupWizardPage() {
             <strong>{appInfo.name}</strong> is requesting you to connect the
             following integrations to your AutoGPT account.
           </Text>
+
+          {appInfo.self_registered && !appInfo.verified && (
+            <UnreviewedAppNotice redirectURI={redirectURI!} />
+          )}
+          {appInfo.verified && staysOnThisDevice(redirectURI!) && (
+            <LocalAppNotice appName={appInfo.name} redirectURI={redirectURI!} />
+          )}
 
           {/* Provider credentials list */}
           <div className="space-y-4">

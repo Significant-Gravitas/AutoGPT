@@ -20,7 +20,7 @@ into marketplace rows. The rules that make updates safe:
   ``retirements`` is left alone and reported. Absence is not deletion.
 
 Run by ``publish-skills-catalog`` right after ``prisma migrate deploy`` in
-every environment, so a deploy publishes the catalog's ``main``.
+every environment, so a deploy publishes the catalog at the commit it deploys.
 """
 
 import asyncio

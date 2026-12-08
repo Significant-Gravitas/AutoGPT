@@ -5,7 +5,9 @@ pipeline (engine, tool routing and execution, persistence, streaming and
 resume, cost accounting) while this server plays the model, turn by turn, from
 a script. `CHAT_TEST_MODE`'s canned reply skips all of that.
 
-It is also the journeys stack's Stripe: see [Fake Stripe](#fake-stripe).
+It is also the journeys stack's Stripe, Postmark and MCP server: see
+[Fake Stripe](#fake-stripe), [Fake Postmark](#fake-postmark) and
+[Fake MCP server](#fake-mcp-server).
 
 It only runs where `docker-compose.journeys.yml` is added: CI's journeys leg
 and local test stacks. Self-hosted and hosted deployments never start it.
@@ -108,8 +110,16 @@ script to know what to expect.
   tool's results the request sends back, which are only the last turn's:
   of several calls to the tool in that turn, the last one with a match
   whose first group took part (an optional group can match empty-handed).
-  An earlier turn's result is never read. No match fails the turn, naming
-  the results it saw.
+  An earlier turn's result is never read, unless the capture says
+  `"any_turn": true`: then every turn's results are, newest first, as when a
+  model acts on a review's id once the user has approved it in a later
+  message (`model-scripts/mcp-add-approved.json`). No match fails the turn,
+  naming the results it saw.
+- **An argument read from what the user said:** a model passes on a URL the
+  user gave it. `{"$from_user_text": {"pattern": "(https://\\S+)"}}` in place
+  of the value becomes the first group of the pattern's last match in the
+  user's own words, leaving out the blocks the platform adds (as the marker
+  is). No match fails the turn.
 - **Checks** are logged, and a journey asserts on them through the journal:
   `expect_tool_results` against the tool results the platform sends back,
   `expect_user_text` against what the user said since the last answer.
@@ -290,6 +300,92 @@ them):
 - `GET /__stripe__/objects/<id>`: an object as the API shows it, so a journey
   reads what Stripe holds without a key.
 
+## Fake Postmark
+
+`docker-compose.journeys.yml` points every backend service's Postmark client
+here (`POSTMARK_API_URL=http://scripted_model:4010`, with a placeholder
+`POSTMARK_SERVER_API_TOKEN`), so the email the platform sends stays in the
+stack, where a journey can read it. That is notification email and Better
+Auth's reset and verification emails, which the frontend hands to the
+backend's `/api/auth/email/send`. The client joins its endpoints onto that
+root, and `/email` replaces any path, so the fake answers at the server's root,
+and only requests that carry a Postmark token: nothing else sends one.
+
+| Platform call | What the fake does |
+| --- | --- |
+| `emails.send` (`POST /email`) | keeps the message and answers as Postmark does, with a `MessageID` |
+| The suppression lookup (`GET /message-streams/<stream>/suppressions/dump`) | no address is suppressed |
+
+A request with no Postmark token at all isn't the fake's: it goes on to the
+scripted model, which answers 404 for a path it doesn't serve. Before the fake
+keeps a message, it refuses what Postmark refuses first, in Postmark's error
+shape: a request carrying only `X-Postmark-Account-Token` (401, `ErrorCode`
+10), a body that isn't a JSON object (422, `ErrorCode` 402), and no sender, no
+recipient or no body (422, `ErrorCode` 300). Any other call with a token gets a
+404 that names it, which the platform's client raises as a `ClientError`, and a
+warning in the container log.
+
+**The inbox** (`frontend/src/playwright/journeys/fake-postmark.ts` wraps it):
+
+- `GET /__postmark__/messages?to=<address>`: the messages sent to the address
+  (To, Cc or Bcc, any case), oldest first: `to`, `cc`, `bcc`, `from`,
+  `reply_to`, `subject`, `tag` (the notification type, `auth` or
+  `owner_email`), `stream`, `html_body`, `text_body`, `headers`, tracking,
+  `attachments` (name and type) and `submitted_at`. Without `to`, every
+  message.
+- `DELETE /__postmark__/messages?to=<address>`: forgets the address's
+  messages. It needs the address, so journeys running at the same time keep
+  theirs.
+
+Messages live in memory for the stack's lifetime, the oldest dropped past
+5,000.
+
+## Fake MCP server
+
+A Model Context Protocol server for the platform's MCP client
+(`backend/blocks/mcp/client.py`), which workflows' MCP Tool block and
+AutoPilot use. It speaks both eras the client does, each at an endpoint of its
+own, under a key the journey picks so its calls are its own:
+
+| Endpoint | Era |
+| --- | --- |
+| `POST /mcp/modern/<key>` | `2026-07-28`: stateless. `server/discover`, `tools/list` and `tools/call`; each request carries its version and client capabilities in `params._meta` and repeats its method (and a call's tool) in the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers, and one that doesn't gets the error the revision gives it |
+| `POST /mcp/legacy/<key>` | `2025-03-26`: `initialize` starts a session (`Mcp-Session-Id`), each later request carries it, and `DELETE` ends it. A request outside a session, a modern `server/discover` included, gets a plain-text 400, as the reference SDKs answer, which is how the client tells the eras apart |
+
+Both list the same tools:
+
+| Tool | What a call gets |
+| --- | --- |
+| `add` | the sum of the numbers `a` and `b`, as text (`42`) |
+| `fail` | a tool error (`isError`): "The fake MCP server refused this call on purpose." |
+| `unavailable` | HTTP 503: "The fake MCP server is down for this call." |
+| `hang_up` | nothing: the fake closes the connection |
+
+`GET /__mcp__/calls?key=<key>` lists the requests made to the key's
+endpoints, oldest first: the era, whether it came over TLS, the HTTP and
+JSON-RPC methods, a tool call's tool and arguments, the session and
+protocol-version headers, the status and how the fake answered (`result`,
+`tool error`, `no session`, `unavailable`, `hung up`, `session ended`).
+`frontend/src/playwright/journeys/mcp-client.ts` wraps it. The list lives in
+memory for the stack's lifetime, the oldest dropped past 5,000.
+
+**Reaching it.** The platform refuses a private address unless an operator
+trusts it, so `docker-compose.journeys.yml` gives the backend services
+`TRUST_ENDPOINTS_FOR_REQUESTS=["scripted-model"]` and the fake a network
+alias of that name: the URL check refuses `scripted_model`'s underscore.
+AutoPilot reaches an MCP server only over https, so the fake also serves
+everything on a TLS port (`SCRIPTED_MODEL_TLS_PORT`, 4443 in the stack): at
+startup it makes a throwaway certificate authority and a certificate for
+`SCRIPTED_MODEL_TLS_NAMES` with `openssl`, and writes the authority's
+certificate to `SCRIPTED_MODEL_TLS_CA_DIR` as OpenSSL's hashed directories
+name it, in place of the one its last start wrote there. That directory must
+be its own: the fake refuses one holding any file it didn't write, such as the
+system's authorities, and changes nothing in it. `copilot_executor` mounts
+that directory and adds it to
+`SSL_CERT_DIR`, so it trusts the fake besides the system's authorities. The
+plain port is still the one to use from a workflow (`http://scripted-model:4010/mcp/...`);
+AutoPilot uses `https://scripted-model:4443/mcp/...`.
+
 ## Run it
 
 With the stack, add the override file:
@@ -306,6 +402,10 @@ cd autogpt_platform/scripted_model
 SCRIPTED_MODEL_SCRIPTS_DIR=../frontend/src/playwright/journeys/model-scripts \
   SCRIPTED_MODEL_PORT=4010 python -m scripted_model
 ```
+
+It listens on every address unless `SCRIPTED_MODEL_HOST` names one: its
+services take no sign-in and its calls list shows what it was sent, so give
+it `127.0.0.1` on a machine others can reach, as the backend's tests do.
 
 The fake Stripe sends webhooks only when `FAKE_STRIPE_WEBHOOK_URL` and
 `FAKE_STRIPE_WEBHOOK_SECRET` are set; `FAKE_STRIPE_PUBLIC_URL` (default

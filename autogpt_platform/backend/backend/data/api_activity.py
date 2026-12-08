@@ -3,8 +3,8 @@ the daily report of what accounts without an active plan did.
 
 One sorted set per API surface per day, scored by request count. A request only
 adds to this process's tally; a background task writes the tally to Redis every
-few seconds. So the request path never touches Redis, and a slow or unreachable
-Redis costs counts, never requests.
+few seconds while there is something to write. So the request path never
+touches Redis, and a slow or unreachable Redis costs counts, never requests.
 """
 
 import asyncio
@@ -12,6 +12,7 @@ import logging
 import math
 import threading
 import time
+from asyncio import sleep
 from collections import Counter
 from datetime import UTC, date, datetime
 from typing import Literal
@@ -129,21 +130,26 @@ class _Tally:
         if flusher is None or flusher.done() or flusher.get_loop() is not loop:
             self._flusher = loop.create_task(self._flush_periodically())
 
-    async def flush(self) -> None:
-        """A failed write drops the counts it carried."""
+    async def flush(self) -> bool:
+        """Whether there was anything to write. A failed write drops the counts
+        it carried."""
         with self._lock:
             counts, self._counts = self._counts, Counter()
         if not counts:
-            return
+            return False
         try:
             await asyncio.wait_for(_write(dict(counts)), _FLUSH_TIMEOUT_SECONDS)
         except Exception as e:
             _failures.record(e)
+        return True
 
     async def _flush_periodically(self) -> None:
+        # Ends once idle; `add` starts the next. Looping forever on the shared
+        # `asyncio.sleep`, a test's mock of it froze the whole event loop.
         while True:
-            await asyncio.sleep(_FLUSH_INTERVAL_SECONDS)
-            await self.flush()
+            await sleep(_FLUSH_INTERVAL_SECONDS)
+            if not await self.flush():
+                return
 
 
 class _FailureLog:

@@ -1332,8 +1332,10 @@ describe("ExpertDetailPage", () => {
       expect(createBodies).toEqual([{ expert_id: "expert-maria" }]),
     );
     await waitFor(() => expect(streamBodies.length).toBe(1));
-    expect(streamBodies[0]).toContain("Tell me about the workflow");
-    expect(streamBodies[0]).toContain("Content Calendar");
+    expect(streamBodies[0]).toContain(
+      "Tell me about the workflow with library workflow ID lib-1",
+    );
+    expect(streamBodies[0]).not.toContain("Content Calendar");
     expect(
       await within(panel).findByText("It plans a week of posts."),
     ).toBeDefined();
