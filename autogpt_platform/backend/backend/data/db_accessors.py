@@ -21,6 +21,7 @@ from backend.data.lease_holder import (
     pinned_holder_sync,
 )
 from backend.data.tenancy import ResourceAccess, context_without_live_tenancy_scopes
+from backend.util.exceptions import NotFoundError
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,16 @@ class _LiveGuard(ABC):
         under the guard. A lease's checks renew it in the database manager."""
         self._heartbeat = asyncio.create_task(self._check_until_lost())
 
+    def on_loss(self, callback: Callable[[], object]) -> None:
+        """Call *callback* once the heartbeat (`start_heartbeat`) finds the
+        work may not go on, for a wait no step covers, such as handing a frame
+        to a reader."""
+        if self._heartbeat is None:
+            raise RuntimeError(f"{self._checked} has no heartbeat")
+        self._heartbeat.add_done_callback(
+            lambda heartbeat: None if heartbeat.cancelled() else callback()
+        )
+
     async def stop_heartbeat(self) -> None:
         heartbeat, self._heartbeat = self._heartbeat, None
         if heartbeat is None:
@@ -90,10 +101,21 @@ class _LiveGuard(ABC):
                 "Live %s was lost: %r", self._checked, lost.__cause__ or lost
             )
 
-    async def run(self, action: Awaitable[T], *, context: Context | None = None) -> T:
+    async def run(
+        self,
+        action: Awaitable[T],
+        *,
+        context: Context | None = None,
+        validated: bool = False,
+    ) -> T:
         """*action*, checked before it starts and after it ends, and stopped
-        once a check fails while it runs."""
-        return await self._run(action, context, checked=True)
+        once a check fails while it runs. *validated*: the caller has just
+        made the check before, so the action starts at once.
+
+        Only the checks while it runs ride out failures to answer
+        (`unanswered_grace_seconds`); the one before and the one after are
+        made once."""
+        return await self._run(action, context, before=not validated, after=True)
 
     async def run_step(
         self, action: Awaitable[T], *, context: Context | None = None
@@ -101,10 +123,15 @@ class _LiveGuard(ABC):
         """One step of a stream the heartbeat watches (`start_heartbeat`),
         stopped once a check fails. A step makes no checks of its own, so a
         stream of many steps costs one check per `check_interval`."""
-        return await self._run(action, context, checked=False)
+        return await self._run(action, context, before=False, after=False)
 
     async def _run(
-        self, action: Awaitable[T], context: Context | None, *, checked: bool
+        self,
+        action: Awaitable[T],
+        context: Context | None,
+        *,
+        before: bool,
+        after: bool,
     ) -> T:
         start = asyncio.Event()
         action_started = False
@@ -121,7 +148,7 @@ class _LiveGuard(ABC):
         )
         loss_task = asyncio.create_task(self._wait_for_loss())
         try:
-            if checked:
+            if before:
                 await self.validate()
             elif self._heartbeat is not None and self._heartbeat.done():
                 # Lost between steps: stop before this one starts, not after.
@@ -136,7 +163,7 @@ class _LiveGuard(ABC):
                 await asyncio.gather(action_task, return_exceptions=True)
                 await loss_task
             result = await action_task
-            if checked:
+            if after:
                 await self.validate()
             return result
         finally:
@@ -242,6 +269,41 @@ class LiveResourceAccessGuard(_LiveGuard):
             raise LiveResourceAccessUnconfirmed(self.unanswered_reason) from exc
         if not allowed:
             raise LiveResourceAccessRevoked("workspace_access_revoked")
+
+
+class ChatSessionAccessGuard(LiveResourceAccessGuard):
+    """Access to one chat: the reader's access to its workspace, and the chat
+    still theirs, or one they are in, in that org and team. For a stream or
+    read of a chat, checked without a lease."""
+
+    def __init__(
+        self,
+        scope_db,
+        session_id: str,
+        user_id: str,
+        organization_id: str | None,
+        team_id: str | None,
+        access: ResourceAccess,
+        *,
+        participants: bool,
+    ) -> None:
+        super().__init__(scope_db, user_id, organization_id, team_id, access)
+        self._chat = (session_id, user_id, organization_id, team_id)
+        self._participants = participants
+        self._checked = f"access to chat {session_id}"
+
+    async def validate(self) -> None:
+        await super().validate()
+        try:
+            await require_exact_chat_session_scope(
+                *self._chat, participants=self._participants
+            )
+        except LiveResourceAccessRevoked:
+            raise
+        except NotFoundError as exc:
+            raise LiveResourceAccessRevoked("workspace_access_revoked") from exc
+        except Exception as exc:
+            raise LiveResourceAccessUnconfirmed(self.unanswered_reason) from exc
 
 
 class _ActiveLiveResourceLease(BaseModel):

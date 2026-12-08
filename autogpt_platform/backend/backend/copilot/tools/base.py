@@ -32,6 +32,8 @@ from backend.copilot.turn_tracing import tool_transaction
 from backend.data.activity_event import ActivityEventDraft
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
+    LiveResourceAccessRevoked,
+    LiveResourceAccessUnconfirmed,
     activity_event_db,
     credit_db,
 )
@@ -615,12 +617,19 @@ class BaseTool:
         scope_db = credit_db()
         scope = (user_id, session.organization_id, session.team_id)
         accesses = (self.resource_access, *self.additional_resource_accesses(**kwargs))
-        for access in accesses:
-            if not await scope_db.has_live_resource_access(*scope, access):
-                return self._access_denied(session, tool_call_id)
+        guards = [
+            LiveResourceAccessGuard(scope_db, *scope, access) for access in accesses
+        ]
+        try:
+            for guard in guards:
+                await guard.validate()
+        except LiveResourceAccessUnconfirmed:
+            raise
+        except LiveResourceAccessRevoked:
+            return self._access_denied(session, tool_call_id)
         action = self._execute_authorized(user_id, session, tool_call_id, **kwargs)
-        for access in reversed(accesses):
-            action = LiveResourceAccessGuard(scope_db, *scope, access).run(action)
+        for guard in reversed(guards):
+            action = guard.run(action, validated=True)
         return await action
 
     async def _execute_authorized(

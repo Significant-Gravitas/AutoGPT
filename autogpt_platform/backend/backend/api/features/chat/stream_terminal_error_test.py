@@ -1,5 +1,5 @@
 import asyncio
-from contextlib import asynccontextmanager
+import contextlib
 from unittest.mock import AsyncMock, MagicMock
 
 import orjson
@@ -16,27 +16,30 @@ from backend.copilot.response_model import (
     StreamFinish,
     StreamHeartbeat,
     StreamRecoveredError,
+    StreamTextDelta,
 )
+from backend.data import db_accessors
 
 
 @pytest.fixture(autouse=True)
 def reader_keeps_access(mocker):
-    """The stream re-checks, before it starts and around each frame it sends,
+    """The stream checks, before it starts and once a second while it runs,
     that the reader may still see the chat; that reads the database, and the
     reader's access holds throughout here."""
-
-    @asynccontextmanager
-    async def delivered(*_args, **_kwargs):
-        yield
-
     mocker.patch.object(
-        routes, "_chat_session_scope_is_live", AsyncMock(return_value=True)
+        routes,
+        "credit_db",
+        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
     )
-    mocker.patch.object(routes, "_live_chat_session_delivery", delivered)
+    mocker.patch(
+        "backend.data.db_accessors.require_exact_chat_session_scope", new=AsyncMock()
+    )
 
 
 async def wire(queue, cursor):
-    session = MagicMock(spec=ChatSessionInfo, session_id="s")
+    session = MagicMock(
+        spec=ChatSessionInfo, session_id="s", organization_id="org-1", team_id=None
+    )
     response = _resume_response("s", queue, session, "user-1", cursor=cursor)
     return "".join([part async for part in response.body_iterator])
 
@@ -160,3 +163,91 @@ def test_recovered_error_retains_strict_legacy_error_shape(message):
     assert recovered.model_dump() == ordinary.model_dump()
     assert isinstance(recovered, StreamError)
     assert "id:" not in recovered.to_sse()
+
+
+async def test_a_resumed_stream_stops_once_the_readers_access_goes(mocker):
+    """A resumed stream holds no lease: it checks the reader's access once a
+    second (here far more often) and ends, with no further frame, once it is
+    gone, even while it waits for the next frame."""
+    access = {"allowed": True}
+
+    async def has_access(*_args) -> bool:
+        return access["allowed"]
+
+    mocker.patch.object(
+        routes,
+        "credit_db",
+        return_value=MagicMock(
+            has_live_resource_access=AsyncMock(side_effect=has_access)
+        ),
+    )
+    mocker.patch.object(db_accessors.ChatSessionAccessGuard, "check_interval", 0.01)
+    mocker.patch.object(registry, "unsubscribe_from_session", AsyncMock())
+    queue: asyncio.Queue = asyncio.Queue()
+    queue.put_nowait(("1-0", StreamTextDelta(id="t", delta="first")))
+    session = MagicMock(
+        spec=ChatSessionInfo, session_id="s", organization_id="org-1", team_id=None
+    )
+    frames = _resume_response("s", queue, session, "user-1", cursor=True)
+
+    async with asyncio.timeout(30):
+        iterator = frames.body_iterator
+        assert "first" in await anext(iterator)
+        access["allowed"] = False
+        rest = [part async for part in iterator]
+
+    assert rest == ["data: [DONE]\n\n"]
+
+
+@pytest.mark.parametrize("access_goes", [False, True])
+async def test_a_reader_who_stops_reading_cannot_hold_the_stream_open(
+    mocker, access_goes
+):
+    """While its reader doesn't read, the stream waits in the send, where no
+    guarded step runs. The send is cut off after its timeout, or as soon as
+    the reader's access goes, rather than holding the stream open."""
+    access = {"allowed": True}
+
+    async def has_access(*_args) -> bool:
+        return access["allowed"]
+
+    mocker.patch.object(
+        routes,
+        "credit_db",
+        return_value=MagicMock(
+            has_live_resource_access=AsyncMock(side_effect=has_access)
+        ),
+    )
+    mocker.patch.object(db_accessors.ChatSessionAccessGuard, "check_interval", 0.01)
+    mocker.patch.object(
+        routes, "CHAT_STREAM_SEND_TIMEOUT_SECONDS", 60.0 if access_goes else 0.05
+    )
+    mocker.patch.object(registry, "unsubscribe_from_session", AsyncMock())
+    queue: asyncio.Queue = asyncio.Queue()
+    queue.put_nowait(("1-0", StreamTextDelta(id="t", delta="first")))
+    queue.put_nowait(("2-0", StreamTextDelta(id="t", delta="second")))
+    session = MagicMock(
+        spec=ChatSessionInfo, session_id="s", organization_id="org-1", team_id=None
+    )
+    body = _resume_response("s", queue, session, "user-1", cursor=True).body_iterator
+    sent: list[str] = []
+
+    async def relay() -> None:
+        # As the response sends each frame before reading the next: this
+        # reader takes the first frame, then stops reading.
+        async for frame in body:
+            sent.append(frame)
+            if len(sent) == 2:
+                access["allowed"] = not access_goes
+                await asyncio.Event().wait()
+
+    relaying = asyncio.create_task(relay())
+    async with asyncio.timeout(10):
+        await asyncio.gather(relaying, return_exceptions=True)
+
+    assert relaying.cancelled()
+    assert "second" in sent[1]
+    # The stream's own terminator, sent from its finally, can't go out on a
+    # closed stream.
+    with contextlib.suppress(RuntimeError):
+        await body.aclose()

@@ -665,6 +665,55 @@ def test_a_synchronous_acquire_tries_a_fresh_holder_once(monkeypatch) -> None:
     client.release_live_resource_lease.assert_called_once_with(names[0])
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "workspace, chat, expected",
+    [
+        (True, None, None),
+        (False, None, db_accessors.LiveResourceAccessRevoked),
+        (
+            True,
+            db_accessors.LiveResourceAccessRevoked("workspace_access_revoked"),
+            db_accessors.LiveResourceAccessRevoked,
+        ),
+        (
+            True,
+            db_accessors.NotFoundError("gone"),
+            db_accessors.LiveResourceAccessRevoked,
+        ),
+        (True, ConnectionError("down"), db_accessors.LiveResourceAccessUnconfirmed),
+    ],
+)
+async def test_a_chat_guard_checks_the_workspace_then_the_chat(
+    monkeypatch, workspace, chat, expected
+) -> None:
+    """A chat stays readable while its reader keeps the workspace and the chat
+    is still theirs, or one they're in; a check that can't answer is not a
+    "no"."""
+    scope_check = AsyncMock(side_effect=chat)
+    monkeypatch.setattr(db_accessors, "require_exact_chat_session_scope", scope_check)
+    store = MagicMock(has_live_resource_access=AsyncMock(return_value=workspace))
+    guard = db_accessors.ChatSessionAccessGuard(
+        store, "chat-1", "user-1", "org-1", "team-1", "view", participants=True
+    )
+
+    if expected is None:
+        await guard.validate()
+    else:
+        with pytest.raises(db_accessors.LiveResourceAccessRevoked) as caught:
+            await guard.validate()
+        assert type(caught.value) is expected
+    store.has_live_resource_access.assert_awaited_once_with(
+        "user-1", "org-1", "team-1", "view"
+    )
+    if workspace:
+        scope_check.assert_awaited_once_with(
+            "chat-1", "user-1", "org-1", "team-1", participants=True
+        )
+    else:
+        scope_check.assert_not_awaited()
+
+
 def _pin(monkeypatch, client, holder) -> None:
     """*client*'s leases named after *holder* until a call to it fails."""
     monkeypatch.setattr(lease_holder, "_pins", {id(client): (holder, math.inf)})

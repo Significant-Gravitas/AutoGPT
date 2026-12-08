@@ -52,6 +52,7 @@ from backend.copilot.usage_activation import get_ready_usage_state
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
     LiveResourceAccessRevoked,
+    LiveResourceAccessUnconfirmed,
 )
 from backend.data.pro_activation import UsageActivationState
 from backend.data.subscription_trial import TrialState
@@ -238,6 +239,55 @@ class TestBaseToolAuthorization:
 
         assert result.success is False
         assert checked == ["create", "execute"]
+        tool._execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_tool_checks_each_access_once_before_it_runs_and_once_after(
+        self, monkeypatch
+    ):
+        """The check before a tool is its guards' own first check, not a
+        second one ahead of it."""
+        tool = _MultiAccessTool(output_size=100)
+        session = MagicMock(
+            session_id="session-1",
+            organization_id="org-1",
+            team_id="team-1",
+        )
+        checked = []
+
+        async def has_access(*args):
+            checked.append(args[-1])
+            return True
+
+        scope_db = MagicMock(has_live_resource_access=AsyncMock(side_effect=has_access))
+        monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
+        # Only the checks around the tool: no heartbeat check while it runs.
+        monkeypatch.setattr(LiveResourceAccessGuard, "check_interval", 60.0)
+
+        await tool.execute("user-1", session, "call-1")
+
+        assert sorted(checked) == ["create", "create", "execute", "execute"]
+
+    @pytest.mark.asyncio
+    async def test_a_tool_whose_access_check_gets_no_answer_does_not_run(
+        self, monkeypatch
+    ):
+        """No answer isn't a "no": the tool doesn't run, and its caller hears
+        that access couldn't be confirmed, not the transport error."""
+        tool = _AuthenticatedTool(output_size=100)
+        tool._execute = AsyncMock()
+        session = MagicMock(
+            session_id="session-1",
+            organization_id="org-1",
+            team_id="team-1",
+        )
+        scope_db = MagicMock(
+            has_live_resource_access=AsyncMock(side_effect=ConnectionError("down"))
+        )
+        monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
+
+        with pytest.raises(LiveResourceAccessUnconfirmed):
+            await tool.execute("user-1", session, "call-1")
         tool._execute.assert_not_awaited()
 
     @pytest.mark.asyncio

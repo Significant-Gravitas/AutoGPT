@@ -1,10 +1,10 @@
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from autogpt_libs.auth import RequestContext
+from fastapi import HTTPException
 
 from backend.api.features.chat import routes
 
@@ -24,11 +24,13 @@ def _context(team_id: str | None = "team") -> RequestContext:
 
 
 @pytest.mark.asyncio
-async def test_list_sessions_holds_live_scope_through_redis_and_response(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("denied", [None, ("org", "team-b")])
+async def test_list_sessions_checks_every_workspace_it_lists_from(
+    monkeypatch: pytest.MonkeyPatch, denied: tuple[str, str] | None
 ) -> None:
-    active = False
-    lease_calls = 0
+    """A list holds no lease: it checks, once, that the reader may still view
+    the org and each team it lists chats from, and lists nothing if one is
+    gone."""
     now = datetime.now(UTC)
     session = SimpleNamespace(
         session_id="session",
@@ -43,39 +45,30 @@ async def test_list_sessions_holds_live_scope_through_redis_and_response(
         organization_id="org",
         team_id="team-a",
     )
+    checked: list[tuple[str, str | None]] = []
 
-    @asynccontextmanager
-    async def lease(_user_id, scopes, _access):
-        nonlocal active, lease_calls
-        lease_calls += 1
-        assert scopes == [("org", None), ("org", "team-a"), ("org", "team-b")]
-        active = True
-        try:
-            yield scopes
-        finally:
-            active = False
-
-    async def get_sessions(*_args, **_kwargs):
-        assert active is True
-        return [session], 1
+    async def has_access(_user_id, organization_id, team_id, access) -> bool:
+        assert access == "view"
+        checked.append((organization_id, team_id))
+        return (organization_id, team_id) != denied
 
     class Pipeline:
         def hget(self, *_args) -> None:
-            assert active is True
+            return None
 
         async def execute(self) -> list[str]:
-            assert active is True
             return ["running"]
 
     redis = SimpleNamespace(pipeline=lambda **_kwargs: Pipeline())
-    monkeypatch.setattr(routes, "live_resource_scopes_lease", lease)
+    get_sessions = AsyncMock(return_value=([session], 1))
+    monkeypatch.setattr(routes, "has_live_resource_access", has_access)
     monkeypatch.setattr(
         routes, "get_user_team_ids", AsyncMock(return_value=["team-b", "team-a"])
     )
     monkeypatch.setattr(routes, "get_user_sessions", get_sessions)
     monkeypatch.setattr(routes, "get_redis_async", AsyncMock(return_value=redis))
 
-    response = await routes.list_sessions(
+    listing = routes.list_sessions(
         user_id="user",
         ctx=_context(team_id=None),
         limit=50,
@@ -84,7 +77,15 @@ async def test_list_sessions_holds_live_scope_through_redis_and_response(
         pinned_first=True,
     )
 
-    assert response.total == 1
-    assert response.sessions[0].is_processing is True
-    assert lease_calls == 1
-    assert active is False
+    if denied is not None:
+        with pytest.raises(HTTPException) as refused:
+            await listing
+        assert refused.value.status_code == 404
+        get_sessions.assert_not_awaited()
+    else:
+        response = await listing
+        assert response.total == 1
+        assert response.sessions[0].is_processing is True
+    assert sorted(checked, key=str) == sorted(
+        [("org", None), ("org", "team-a"), ("org", "team-b")], key=str
+    )

@@ -233,11 +233,13 @@ from backend.copilot.transports import (
 from backend.copilot.trial_reads import sharing_trial_reads
 from backend.data.credit import UsageTransactionMetadata, get_user_credit_model
 from backend.data.db_accessors import (
+    ChatSessionAccessGuard,
     LiveResourceAccessRevoked,
+    LiveResourceAccessUnconfirmed,
     LiveResourceLeaseGuard,
     background_task_db,
+    credit_db,
     live_resource_lease,
-    live_resource_scopes_lease,
     require_exact_chat_session_scope,
 )
 from backend.data.entitlement import (
@@ -500,64 +502,71 @@ async def _live_chat_session_action(
         raise HTTPException(status_code=404, detail="Session not found") from exc
 
 
-async def _chat_session_scope_is_live(
+def _chat_session_guard(
     session: ChatSessionInfo,
     user_id: str,
-    access: Literal["view", "create", "execute", "delete"] = "view",
-) -> bool:
-    try:
-        async with live_resource_lease(
-            user_id,
-            session.organization_id,
-            session.team_id,
-            access,
-        ) as allowed:
-            if not allowed:
-                return False
-            await require_exact_chat_session_scope(
-                session.session_id,
-                user_id,
-                session.organization_id,
-                session.team_id,
-                participants=True,
-            )
-            return True
-    except (LiveResourceAccessRevoked, NotFoundError):
-        return False
+    *,
+    participants: bool = True,
+) -> ChatSessionAccessGuard:
+    """Checks, without a lease, that *user_id* may still read the chat. A
+    stream or a read writes nothing a membership change has to wait for, so
+    it holds no lease slot or locks, however long it runs."""
+    return ChatSessionAccessGuard(
+        credit_db(),
+        session.session_id,
+        user_id,
+        session.organization_id,
+        session.team_id,
+        "view",
+        participants=participants,
+    )
 
 
-@asynccontextmanager
-async def _live_chat_session_delivery(
-    session: ChatSessionInfo,
-    user_id: str,
-) -> AsyncIterator[None]:
-    async with _live_chat_session_action(
-        session, user_id, "view", participants=True
-    ) as guard:
-        delivery_task = asyncio.current_task()
-        assert delivery_task is not None
+CHAT_STREAM_SEND_TIMEOUT_SECONDS = 30.0
+"""How long a chat stream waits to hand one frame to its reader. A reader that
+stops reading would otherwise hold the stream, its subscription and its access
+checks open for good."""
 
-        async def cancel_on_lease_loss() -> None:
-            while True:
-                await asyncio.sleep(0.1)
-                try:
-                    await guard.validate()
-                except Exception:
-                    delivery_task.cancel("chat_session_lease_lost")
-                    return
 
-        loss_monitor = asyncio.create_task(cancel_on_lease_loss())
-        timeout = asyncio.get_running_loop().call_later(
-            5.0,
-            delivery_task.cancel,
-            "chat_stream_delivery_timeout",
+class _FrameSend:
+    """Bounds each frame a stream hands its reader (`with send: yield ...`).
+    The stream's task waits in the send, where no guarded step runs, so a send
+    that outlasts `CHAT_STREAM_SEND_TIMEOUT_SECONDS`, or one still waiting when
+    the reader's access goes, cancels the task."""
+
+    def __init__(self, guard: ChatSessionAccessGuard) -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        self._task = task
+        self._timer: asyncio.TimerHandle | None = None
+        guard.on_loss(self._stop_a_waiting_send)
+
+    def __enter__(self) -> None:
+        self._timer = asyncio.get_running_loop().call_later(
+            CHAT_STREAM_SEND_TIMEOUT_SECONDS,
+            self._task.cancel,
+            "chat_stream_send_timeout",
         )
-        try:
-            yield
-        finally:
-            timeout.cancel()
-            loss_monitor.cancel()
-            await asyncio.gather(loss_monitor, return_exceptions=True)
+
+    def __exit__(self, *_exc: object) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def _stop_a_waiting_send(self) -> None:
+        if self._timer is not None:
+            self._task.cancel("chat_access_lost")
+
+
+async def _require_chat_session_read(
+    session: ChatSessionInfo, user_id: str, *, participants: bool = True
+) -> None:
+    try:
+        await _chat_session_guard(
+            session, user_id, participants=participants
+        ).validate()
+    except LiveResourceAccessRevoked as exc:
+        raise HTTPException(status_code=404, detail="Session not found") from exc
 
 
 async def _try_release_orphan_running(
@@ -1221,27 +1230,25 @@ async def list_sessions(
         scopes.extend(
             (ctx.org_id, team_id) for team_id in sorted(set(visible_team_ids or []))
         )
-    async with live_resource_scopes_lease(user_id, scopes, "view") as authorized:
-        if set(authorized) != set(scopes):
-            raise HTTPException(status_code=404, detail="Session not found")
-        sessions, total_count = await get_user_sessions(
-            user_id,
-            limit,
-            offset,
-            organization_id=ctx.org_id,
-            team_id=ctx.team_id,
-            team_ids=visible_team_ids,
-            expert_id=expert_id,
-            pinned_first=pinned_first,
-            autopilot_only=autopilot_only,
-            pinned=pinned,
-        )
+    await _require_live_scopes(user_id, scopes)
+    sessions, total_count = await get_user_sessions(
+        user_id,
+        limit,
+        offset,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+        team_ids=visible_team_ids,
+        expert_id=expert_id,
+        pinned_first=pinned_first,
+        autopilot_only=autopilot_only,
+        pinned=pinned,
+    )
 
-        running = await _running_session_ids(sessions)
-        return ListSessionsResponse(
-            sessions=[_session_summary(session, running) for session in sessions],
-            total=total_count,
-        )
+    running = await _running_session_ids(sessions)
+    return ListSessionsResponse(
+        sessions=[_session_summary(session, running) for session in sessions],
+        total=total_count,
+    )
 
 
 @router.get(
@@ -1294,32 +1301,45 @@ async def list_session_groups(
         scopes.extend(
             (ctx.org_id, team_id) for team_id in sorted(set(visible_team_ids or []))
         )
-    async with live_resource_scopes_lease(user_id, scopes, "view") as authorized:
-        if set(authorized) != set(scopes):
-            raise HTTPException(status_code=404, detail="Session not found")
-        groups, pinned = await get_user_session_groups(
-            user_id,
-            min_per_group,
-            limit,
-            organization_id=ctx.org_id,
-            team_id=ctx.team_id,
-            team_ids=visible_team_ids,
-            pinned_separately=pinned_separately,
+    await _require_live_scopes(user_id, scopes)
+    groups, pinned = await get_user_session_groups(
+        user_id,
+        min_per_group,
+        limit,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+        team_ids=visible_team_ids,
+        pinned_separately=pinned_separately,
+    )
+    running = await _running_session_ids(
+        [*pinned, *(session for group in groups for session in group.sessions)]
+    )
+    return ListSessionGroupsResponse(
+        groups=[
+            SessionGroupResponse(
+                expert_id=group.expert_id,
+                total=group.total,
+                sessions=[_session_summary(s, running) for s in group.sessions],
+            )
+            for group in groups
+        ],
+        pinned=[_session_summary(session, running) for session in pinned],
+    )
+
+
+async def _require_live_scopes(
+    user_id: str, scopes: list[tuple[str, str | None]]
+) -> None:
+    """A list's check, without a lease: the reader may still view every
+    workspace it lists chats from."""
+    allowed = await asyncio.gather(
+        *(
+            has_live_resource_access(user_id, organization_id, team_id, "view")
+            for organization_id, team_id in set(scopes)
         )
-        running = await _running_session_ids(
-            [*pinned, *(session for group in groups for session in group.sessions)]
-        )
-        return ListSessionGroupsResponse(
-            groups=[
-                SessionGroupResponse(
-                    expert_id=group.expert_id,
-                    total=group.total,
-                    sessions=[_session_summary(s, running) for s in group.sessions],
-                )
-                for group in groups
-            ],
-            pinned=[_session_summary(session, running) for session in pinned],
-        )
+    )
+    if not all(allowed):
+        raise HTTPException(status_code=404, detail="Session not found")
 
 
 async def _running_session_ids(sessions: list[ChatSessionInfo]) -> set[str]:
@@ -1937,8 +1957,8 @@ async def disconnect_session_stream(
     # multiplayer chat must not cut the others off; theirs end on a timeout.
     if session.is_multiplayer:
         return Response(status_code=204)
-    async with _live_chat_session_action(session, user_id, "view"):
-        await stream_registry.disconnect_all_listeners(session_id)
+    await _require_chat_session_read(session, user_id, participants=False)
+    await stream_registry.disconnect_all_listeners(session_id)
     return Response(status_code=204)
 
 
@@ -2172,16 +2192,16 @@ async def get_session(
     session = await _validate_and_get_session(
         session_id, user_id, ctx, participants=True
     )
-    async with _live_chat_session_action(session, user_id, "view", participants=True):
-        # Keyed to the chat's creator: this person's own access is checked.
-        page = await get_chat_messages_paginated(
-            session_id,
-            limit,
-            before_sequence,
-            user_id=session.user_id,
-            organization_id=ctx.org_id,
-            team_id=session.team_id,
-        )
+    await _require_chat_session_read(session, user_id)
+    # Keyed to the chat's creator: this person's own access is checked.
+    page = await get_chat_messages_paginated(
+        session_id,
+        limit,
+        before_sequence,
+        user_id=session.user_id,
+        organization_id=ctx.org_id,
+        team_id=session.team_id,
+    )
     if page is None:
         raise NotFoundError(f"Session {session_id} not found.")
     # A reset expert's chats are archived: kept, but no longer opened. Old
@@ -3237,9 +3257,17 @@ async def stream_chat_post(
         first_token_yielded = False
         first_text_yielded = False
         chunks_yielded = 0
+        guard = _chat_session_guard(session, user_id)
         try:
-            if not await _chat_session_scope_is_live(session, user_id):
+            try:
+                await guard.validate()
+            except LiveResourceAccessUnconfirmed:
+                raise
+            except LiveResourceAccessRevoked as refused:
+                logger.info(f"Chat stream for session {session_id} refused: {refused}")
                 return
+            guard.start_heartbeat()
+            send = _FrameSend(guard)
             # Subscribe from the position we captured before enqueuing
             # This avoids replaying old messages while catching all new ones
             subscriber_queue = await stream_registry.subscribe_to_session(
@@ -3249,7 +3277,7 @@ async def stream_chat_post(
             )
 
             if subscriber_queue is None:
-                async with _live_chat_session_delivery(session, user_id):
+                with send:
                     yield StreamFinish().to_sse()
                 return
 
@@ -3260,47 +3288,49 @@ async def stream_chat_post(
             )
             while True:
                 try:
-                    entry = await asyncio.wait_for(subscriber_queue.get(), timeout=10.0)
+                    entry = await guard.run_step(
+                        asyncio.wait_for(subscriber_queue.get(), timeout=10.0)
+                    )
                     _, chunk = entry
-                    async with _live_chat_session_delivery(session, user_id):
-                        chunks_yielded += 1
+                    chunks_yielded += 1
 
-                        if not first_chunk_yielded:
-                            first_chunk_yielded = True
-                            elapsed = time_module.perf_counter() - event_gen_start
-                            logger.info(
-                                f"[TIMING] FIRST CHUNK from queue at {elapsed:.2f}s, "
-                                f"type={type(chunk).__name__}",
-                                extra={
-                                    "json_fields": {
-                                        **log_meta,
-                                        "chunk_type": type(chunk).__name__,
-                                        "elapsed_ms": elapsed * 1000,
-                                    }
-                                },
-                            )
-                            tracing.set_timing(
-                                "copilot.stream.first_chunk_ms",
-                                (time_module.perf_counter() - stream_start_time) * 1000,
-                                span=stream_transaction,
-                            )
-                        if not first_token_yielded and is_model_output(chunk):
-                            first_token_yielded = True
-                            tracing.set_timing(
-                                "copilot.stream.ttft_ms",
-                                (time_module.perf_counter() - stream_start_time) * 1000,
-                                span=stream_transaction,
-                            )
-                        # Reasoning and tool calls count as the first token; the
-                        # answer starts with the first text the model wrote.
-                        if not first_text_yielded and is_answer_text(chunk):
-                            first_text_yielded = True
-                            tracing.set_timing(
-                                "copilot.stream.first_text_ms",
-                                (time_module.perf_counter() - stream_start_time) * 1000,
-                                span=stream_transaction,
-                            )
+                    if not first_chunk_yielded:
+                        first_chunk_yielded = True
+                        elapsed = time_module.perf_counter() - event_gen_start
+                        logger.info(
+                            f"[TIMING] FIRST CHUNK from queue at {elapsed:.2f}s, "
+                            f"type={type(chunk).__name__}",
+                            extra={
+                                "json_fields": {
+                                    **log_meta,
+                                    "chunk_type": type(chunk).__name__,
+                                    "elapsed_ms": elapsed * 1000,
+                                }
+                            },
+                        )
+                        tracing.set_timing(
+                            "copilot.stream.first_chunk_ms",
+                            (time_module.perf_counter() - stream_start_time) * 1000,
+                            span=stream_transaction,
+                        )
+                    if not first_token_yielded and is_model_output(chunk):
+                        first_token_yielded = True
+                        tracing.set_timing(
+                            "copilot.stream.ttft_ms",
+                            (time_module.perf_counter() - stream_start_time) * 1000,
+                            span=stream_transaction,
+                        )
+                    # Reasoning and tool calls count as the first token; the
+                    # answer starts with the first text the model wrote.
+                    if not first_text_yielded and is_answer_text(chunk):
+                        first_text_yielded = True
+                        tracing.set_timing(
+                            "copilot.stream.first_text_ms",
+                            (time_module.perf_counter() - stream_start_time) * 1000,
+                            span=stream_transaction,
+                        )
 
+                    with send:
                         yield stream_registry.sse_frame(entry)
 
                     if isinstance(chunk, StreamFinish):
@@ -3319,9 +3349,27 @@ async def stream_chat_post(
                         break
 
                 except TimeoutError:
-                    async with _live_chat_session_delivery(session, user_id):
+                    with send:
                         yield StreamHeartbeat().to_sse()
 
+        except LiveResourceAccessUnconfirmed as unconfirmed:
+            # No answer isn't a "no": the reader hears the stream failed, as for
+            # any other error, rather than a quiet end that reads as lost access.
+            logger.warning(
+                f"[STREAM] Access unconfirmed after {chunks_yielded} chunks: "
+                f"{unconfirmed}",
+                extra={"json_fields": log_meta},
+            )
+            yield StreamError(
+                errorText="An error occurred. Please try again.",
+                code="stream_error",
+            ).to_sse()
+            yield StreamFinish().to_sse()
+        except LiveResourceAccessRevoked as lost:
+            logger.info(
+                f"[STREAM] Stopped after {chunks_yielded} chunks: {lost}",
+                extra={"json_fields": {**log_meta, "chunks_yielded": chunks_yielded}},
+            )
         except GeneratorExit:
             logger.info(
                 f"[TIMING] GeneratorExit (client disconnected), chunks={chunks_yielded}",
@@ -3348,6 +3396,7 @@ async def stream_chat_post(
             ).to_sse()
             yield StreamFinish().to_sse()
         finally:
+            await guard.stop_heartbeat()
             # Unsubscribe when client disconnects or stream ends
             if subscriber_queue is not None:
                 try:
@@ -3496,8 +3545,8 @@ async def get_pending_messages(
     session = await _validate_and_get_session(
         session_id, user_id, ctx, participants=True
     )
-    async with _live_chat_session_action(session, user_id, "view", participants=True):
-        pending = await peek_pending_messages(session_id)
+    await _require_chat_session_read(session, user_id)
+    pending = await peek_pending_messages(session_id)
     return PeekPendingMessagesResponse(
         messages=[m.content for m in pending],
         count=len(pending),
@@ -3554,35 +3603,33 @@ async def resume_session_stream(
         raise await chat_removed_error(session)
     shared = session.is_multiplayer
     if turn is not None:
-        async with _live_chat_session_action(
-            session, user_id, "view", participants=True
-        ):
-            try:
-                subscriber_queue = await stream_registry.subscribe_to_turn(
-                    session_id, user_id, turn, after, shared=shared
-                )
-            except stream_registry.TurnStreamTrimmed as trimmed:
-                return _resume_refusal(409, "trimmed", trimmed.checkpoint)
-            except stream_registry.TurnStreamGone:
-                return _resume_refusal(410, "expired")
-            return _resume_response(
-                session_id, subscriber_queue, session, user_id, cursor=True
+        await _require_chat_session_read(session, user_id)
+        try:
+            subscriber_queue = await stream_registry.subscribe_to_turn(
+                session_id, user_id, turn, after, shared=shared
             )
+        except stream_registry.TurnStreamTrimmed as trimmed:
+            return _resume_refusal(409, "trimmed", trimmed.checkpoint)
+        except stream_registry.TurnStreamGone:
+            return _resume_refusal(410, "expired")
+        return _resume_response(
+            session_id, subscriber_queue, session, user_id, cursor=True
+        )
 
-    async with _live_chat_session_action(session, user_id, "view", participants=True):
-        active_session, _latest_backend_id = await stream_registry.get_active_session(
-            session_id, user_id, shared=shared
+    await _require_chat_session_read(session, user_id)
+    active_session, _latest_backend_id = await stream_registry.get_active_session(
+        session_id, user_id, shared=shared
+    )
+    subscriber_queue = (
+        await stream_registry.subscribe_to_session(
+            session_id=session_id,
+            user_id=user_id,
+            last_message_id="0-0",
+            shared=shared,
         )
-        subscriber_queue = (
-            await stream_registry.subscribe_to_session(
-                session_id=session_id,
-                user_id=user_id,
-                last_message_id="0-0",
-                shared=shared,
-            )
-            if active_session
-            else None
-        )
+        if active_session
+        else None
+    )
 
     if not active_session or subscriber_queue is None:
         return Response(status_code=204)
@@ -3621,14 +3668,24 @@ def _resume_response(
     async def event_generator() -> AsyncGenerator[str, None]:
         chunk_count = 0
         first_chunk_type: str | None = None
+        guard = _chat_session_guard(session, user_id)
         try:
-            if not await _chat_session_scope_is_live(session, user_id):
+            try:
+                await guard.validate()
+            except LiveResourceAccessUnconfirmed:
+                raise
+            except LiveResourceAccessRevoked as refused:
+                logger.info(f"Chat stream for session {session_id} refused: {refused}")
                 return
+            guard.start_heartbeat()
+            send = _FrameSend(guard)
             while True:
                 try:
-                    entry = await asyncio.wait_for(subscriber_queue.get(), timeout=10.0)
+                    entry = await guard.run_step(
+                        asyncio.wait_for(subscriber_queue.get(), timeout=10.0)
+                    )
                 except TimeoutError:
-                    async with _live_chat_session_delivery(session, user_id):
+                    with send:
                         yield StreamHeartbeat().to_sse()
                     continue
                 frame_id, chunk = entry
@@ -3646,16 +3703,24 @@ def _resume_response(
                 if not first_chunk_type:
                     first_chunk_type = str(chunk.type)
                 chunk_count += 1
-                async with _live_chat_session_delivery(session, user_id):
+                with send:
                     yield stream_registry.sse_frame(entry)
 
                 if isinstance(chunk, StreamFinish):
                     break
         except GeneratorExit:
             pass
+        except LiveResourceAccessUnconfirmed as unconfirmed:
+            logger.warning(
+                f"Resume stream for session {session_id} stopped, access "
+                f"unconfirmed: {unconfirmed}"
+            )
+        except LiveResourceAccessRevoked as lost:
+            logger.info(f"Resume stream for session {session_id} stopped: {lost}")
         except Exception as e:
             logger.error(f"Error in resume stream for session {session_id}: {e}")
         finally:
+            await guard.stop_heartbeat()
             try:
                 await stream_registry.unsubscribe_from_session(
                     session_id, subscriber_queue
@@ -3673,8 +3738,7 @@ def _resume_response(
                     "first_chunk_type": first_chunk_type,
                 },
             )
-            async with _live_chat_session_delivery(session, user_id):
-                yield "data: [DONE]\n\n"
+            yield "data: [DONE]\n\n"
 
     return StreamingResponse(
         event_generator(),
