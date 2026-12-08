@@ -7,7 +7,6 @@ import { capturePostHogEvent } from "@/services/analytics/posthog-capture";
 import { ChatPanelEvent } from "@/services/analytics/posthog-events";
 import {
   MAX_CONTEXT_PANEL_WIDTH,
-  MIN_ARTIFACT_PANEL_WIDTH,
   MIN_CONTEXT_PANEL_WIDTH,
   type ContextPanelTab,
   useCopilotUIStore,
@@ -20,11 +19,7 @@ export type SidePanelFace = ContextPanelTab | "preview" | "computer";
 export function useChatSidePanel(sessionId: string) {
   const artifactPanel = useCopilotUIStore((s) => s.artifactPanel);
   const contextPanelWidth = useCopilotUIStore((s) => s.contextPanelWidth);
-  const artifactPanelWidth = useCopilotUIStore((s) => s.artifactPanelWidth);
   const setContextPanelWidth = useCopilotUIStore((s) => s.setContextPanelWidth);
-  const setArtifactPanelWidth = useCopilotUIStore(
-    (s) => s.setArtifactPanelWidth,
-  );
   const expert = useCopilotUIStore((s) => s.contextPanelExpert);
   const isComputerAvailable = useCopilotUIStore((s) => s.isComputerAvailable);
   const showContextPanelTab = useCopilotUIStore((s) => s.showContextPanelTab);
@@ -87,9 +82,6 @@ export function useChatSidePanel(sessionId: string) {
     if (isOpen) capturePostHogEvent(ChatPanelEvent.FACE_SHOWN, { face });
   }, [isOpen, face]);
 
-  // A file needs room; a list or the computer's card does not.
-  const isWide = face === "preview";
-
   function selectFace(next: ContextPanelTab | "computer") {
     if (next === "computer") openComputer();
     else showContextPanelTab(next);
@@ -108,9 +100,10 @@ export function useChatSidePanel(sessionId: string) {
     previewTab,
     selectFace,
     close,
-    width: isWide ? artifactPanelWidth : contextPanelWidth,
-    onWidthChange: isWide ? setArtifactPanelWidth : setContextPanelWidth,
-    minWidth: isWide ? MIN_ARTIFACT_PANEL_WIDTH : MIN_CONTEXT_PANEL_WIDTH,
-    maxWidth: isWide ? undefined : MAX_CONTEXT_PANEL_WIDTH,
+    // One width for every face: opening a file never moves the panel's edge.
+    width: contextPanelWidth,
+    onWidthChange: setContextPanelWidth,
+    minWidth: MIN_CONTEXT_PANEL_WIDTH,
+    maxWidth: MAX_CONTEXT_PANEL_WIDTH,
   };
 }
