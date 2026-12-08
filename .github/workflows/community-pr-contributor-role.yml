@@ -26,6 +26,8 @@ jobs:
       github.repository == 'Significant-Gravitas/AutoGPT' &&
       (vars.DISCORD_CONTRIBUTOR_COMMENT == 'on' || (github.event_name == 'workflow_dispatch' && inputs.dry_run))
     runs-on: ubuntu-latest
+    # Runs share one queue, so a hung call must not hold it for long.
+    timeout-minutes: 10
     permissions:
       issues: write # create and add the label
       pull-requests: write # comment on the PR
@@ -61,12 +63,17 @@ jobs:
               || (context.eventName === 'workflow_dispatch' && process.env.DRY_RUN_INPUT !== 'false');
 
             // PRs merged inside the window from people outside the team: each author's newest.
+            // Every closed PR updated inside the window is read, since a merge inside it was
+            // updated inside it too. The page limit only stops a runaway, and says so.
+            const pageSize = 50;
+            const maxPages = 20;
             const prByAuthor = new Map();
-            for (let page = 1; page <= 3; page++) {
+            let pastWindow = false;
+            let page = 1;
+            for (; page <= maxPages && !pastWindow; page++) {
               const { data: prs } = await github.rest.pulls.list({
-                owner, repo, state: 'closed', sort: 'updated', direction: 'desc', per_page: 50, page,
+                owner, repo, state: 'closed', sort: 'updated', direction: 'desc', per_page: pageSize, page,
               });
-              let pastWindow = false;
               for (const pr of prs) {
                 if (Date.parse(pr.updated_at) < cutoff) {
                   pastWindow = true;
@@ -77,7 +84,10 @@ jobs:
                 const seen = prByAuthor.get(pr.user.id);
                 if (!seen || Date.parse(pr.merged_at) > Date.parse(seen.merged_at)) prByAuthor.set(pr.user.id, pr);
               }
-              if (pastWindow || prs.length < 50) break;
+              if (prs.length < pageSize) pastWindow = true;
+            }
+            if (!pastWindow) {
+              core.warning(`Read ${maxPages * pageSize} closed PRs without reaching the end of the window; older merges in it were not checked.`);
             }
             const candidates = [...prByAuthor.values()]
               .sort((a, b) => Date.parse(a.merged_at) - Date.parse(b.merged_at));
@@ -134,27 +144,25 @@ jobs:
                   return null;
                 }
                 const answer = JSON.parse(await response.text());
-                if (answer !== null && typeof answer === 'object' && Object.keys(answer).length === 1
-                  && typeof answer.linked === 'boolean') {
-                  return answer.linked;
-                }
+                if (typeof answer?.linked === 'boolean') return answer.linked;
+                core.warning('The roles service gave an answer it does not recognise; using the text for both cases.');
+                return null;
               } catch (error) {
                 core.warning(`The roles service didn't answer (${error.name}); using the text for both cases.`);
                 return null;
               }
-              core.warning('The roles service gave an answer it does not recognise; using the text for both cases.');
-              return null;
             };
 
             const commentFor = (login, merged, linked) => {
               const head = `Congratulations, @${login}! That's ${merged} merged PRs in AutoGPT, which earns you the Contributor role in our Discord.`;
+              const arrives = 'The role will be on your Discord account within about five minutes.';
               const join = 'That gives you the role, and adds you to the server if you aren\'t in it.';
               const privacy = `Linking stores your two account ids and your PR counts. Details and unlinking: ${process.env.PRIVACY_URL}`;
               if (linked === true) {
                 return [
                   head,
                   '',
-                  `Your GitHub and Discord accounts are already linked, so there's nothing to do. The role will be on your Discord account within about five minutes. If it doesn't show up, sign in again at ${process.env.LINK_URL}`,
+                  `Your GitHub and Discord accounts are already linked, so there's nothing to do. ${arrives} If it doesn't show up, sign in again at ${process.env.LINK_URL}`,
                 ].join('\n');
               }
               if (linked === false) {
@@ -163,7 +171,7 @@ jobs:
               return [
                 head,
                 '',
-                '- **Already linked your GitHub and Discord accounts?** The role will be on your Discord account within about five minutes.',
+                `- **Already linked your GitHub and Discord accounts?** ${arrives}`,
                 `- **Not linked yet?** Sign in with Discord and GitHub at ${process.env.LINK_URL}. ${join}`,
                 '',
                 privacy,
