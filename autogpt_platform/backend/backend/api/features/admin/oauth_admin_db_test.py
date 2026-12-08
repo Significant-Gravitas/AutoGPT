@@ -25,7 +25,9 @@ from prisma.models import (
     OAuthRefreshToken,
 )
 
+from backend.api.external.v2 import mcp_host
 from backend.api.external.v2.mcp_scopes import mcp_scopes
+from backend.api.external.v2.mcp_server import protected_resource_metadata
 from backend.api.features import oauth_registration
 from backend.api.rest_api import app as rest_app
 from backend.data import db
@@ -677,3 +679,17 @@ async def test_a_client_that_registered_itself_is_listed_with_no_owner_and_is_no
     assert (off["self_registration"], on["self_registration"]) == (False, True)
     for check in (off, on):
         assert registered.client_id not in [app["client_id"] for app in check["apps"]]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_mcp_check_names_the_servers_own_host_when_it_has_one(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+):
+    config = mcp_host.settings.config
+    monkeypatch.setattr(config, "mcp_base_url", "https://mcp.example.com")
+    own_host = (await api.get("/admin/mcp")).json()
+    monkeypatch.setattr(config, "mcp_base_url", "")
+    platform_host = (await api.get("/admin/mcp")).json()
+
+    assert own_host["server_url"] == "https://mcp.example.com/mcp"
+    assert platform_host["server_url"] == f"{protected_resource_metadata().resource}/"

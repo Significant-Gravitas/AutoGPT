@@ -6,6 +6,7 @@ import os
 import re
 from enum import Enum
 from typing import Any, Dict, Generic, List, Literal, Self, Set, Tuple, Type, TypeVar
+from urllib.parse import urlsplit
 
 from pydantic import (
     AliasChoices,
@@ -708,6 +709,13 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default="",
         description="Must be set so the application knows where it's hosted at. "
         "This is necessary to make sure webhooks find their way.",
+    )
+
+    mcp_base_url: str = Field(
+        default="",
+        description="An origin of the MCP server's own, such as "
+        "https://mcp.agpt.co, where it answers at /mcp and serves nothing else. "
+        "Empty: it answers at {platform_base_url}/api/v2/mcp only.",
     )
 
     claude_code_key_in_sandbox: bool = Field(
@@ -1413,7 +1421,7 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "times out; if False, the execution fails",
     )
 
-    @field_validator("platform_base_url", "frontend_base_url")
+    @field_validator("platform_base_url", "frontend_base_url", "mcp_base_url")
     @classmethod
     def validate_platform_base_url(cls, v: str, info: ValidationInfo) -> str:
         if not v:
@@ -1426,6 +1434,35 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         if v.endswith("/"):
             return v.rstrip("/")  # Remove trailing slash
         return v
+
+    @field_validator("mcp_base_url")
+    @classmethod
+    def validate_mcp_base_url(cls, v: str) -> str:
+        """An origin only: the server's path on it is fixed."""
+        parts = urlsplit(v)
+        if v and (not parts.hostname or parts.path or parts.query or parts.fragment):
+            raise ValueError(
+                "mcp_base_url must be an origin, such as https://mcp.example.com"
+            )
+        return v
+
+    @model_validator(mode="after")
+    def validate_mcp_host_is_its_own(self) -> Self:
+        """The MCP server's host serves nothing else, so the API or the
+        frontend on that host would answer 404 to everything."""
+        if not self.mcp_base_url:
+            return self
+        taken = {
+            urlsplit(url).netloc.lower()
+            for url in (self.platform_base_url, self.frontend_base_url)
+            if url
+        }
+        if urlsplit(self.mcp_base_url).netloc.lower() in taken:
+            raise ValueError(
+                "mcp_base_url must be a host of its own, not the platform's "
+                "or the frontend's"
+            )
+        return self
 
     app_env: AppEnvironment = Field(
         default=AppEnvironment.LOCAL,
