@@ -84,4 +84,55 @@ describe("SidePanel — pre-paywall detected tools", () => {
       remaining_count: 1,
     });
   });
+
+  it("brings a chip back when its dismissal isn't saved, so it can be removed again", async () => {
+    let attempts = 0;
+
+    server.use(
+      http.get(DETECTED_TOOLS_URL, () =>
+        HttpResponse.json({
+          ready: true,
+          mail_provider: "google",
+          tools: [
+            {
+              slug: "linear",
+              display_name: "Linear",
+              provider_id: "linear",
+              confidence: "high",
+              category: "pm",
+            },
+          ],
+        }),
+      ),
+      http.post(DISMISS_TOOL_URL, () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return HttpResponse.json({ detail: "unavailable" }, { status: 503 });
+        }
+        return HttpResponse.json({ dismissed: true, slug: "linear" });
+      }),
+    );
+
+    render(
+      <SidePanel
+        state="live"
+        details={null}
+        readAt={null}
+        isLeaving={false}
+        onConfirm={vi.fn()}
+      />,
+    );
+
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Remove Linear" }),
+    );
+    await waitFor(() => expect(attempts).toBe(1));
+    await user.click(
+      await screen.findByRole("button", { name: "Remove Linear" }),
+    );
+
+    await waitFor(() => expect(attempts).toBe(2));
+    await waitFor(() => expect(screen.queryByText("Linear")).toBeNull());
+  });
 });

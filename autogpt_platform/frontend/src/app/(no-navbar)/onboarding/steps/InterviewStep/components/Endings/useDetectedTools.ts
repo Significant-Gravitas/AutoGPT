@@ -52,6 +52,10 @@ export function useDetectedTools() {
     (tool) => !dismissedSlugs.includes(tool.slug),
   );
 
+  function restore(slug: string) {
+    setDismissedSlugs((current) => current.filter((item) => item !== slug));
+  }
+
   function dismiss(slug: string) {
     if (dismissedSlugs.includes(slug)) return;
     const remainingCount = Math.max(0, tools.length - 1);
@@ -61,7 +65,17 @@ export function useDetectedTools() {
       mail_provider: mailProvider,
       remaining_count: remainingCount,
     });
-    dismissMutation.mutate({ slug });
+    dismissMutation.mutate(
+      { slug },
+      {
+        onSuccess: (response) => {
+          if (response.status !== 200 || !response.data.dismissed) {
+            restore(slug);
+          }
+        },
+        onError: () => restore(slug),
+      },
+    );
   }
 
   return {
