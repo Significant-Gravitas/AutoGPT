@@ -1636,12 +1636,14 @@ async def test_a_call_passes_inbox_detected_tools_into_opening_and_reseed(redis)
     call = await open_call(
         redis, vendor, first_name="Dana", read_detected_tools=read_tools
     )
-    await until(lambda: bool(vendor.sessions[0].opening))
-    assert "Tools detected from their connected inbox" in vendor.openings[0]
-    assert "Linear, Slack, HubSpot" in vendor.openings[0]
-    assert "Linear, Slack, HubSpot" in call.session.reseed_text()
-    call.session.end("user_hangup")
-    await call.ended()
+    try:
+        await until(lambda: bool(vendor.sessions[0].opening))
+        assert "Tools detected from their connected inbox" in vendor.openings[0]
+        assert "Linear, Slack, HubSpot" in vendor.openings[0]
+        assert "Linear, Slack, HubSpot" in call.session.reseed_text()
+    finally:
+        call.session.end("user_hangup")
+        await call.ended()
 
 
 async def test_a_failing_detected_tools_lookup_never_blocks_the_call(redis):
@@ -1653,10 +1655,12 @@ async def test_a_failing_detected_tools_lookup_never_blocks_the_call(redis):
         raise RuntimeError("db unavailable")
 
     call = await open_call(redis, vendor, first_name="Dana", read_detected_tools=boom)
-    await until(lambda: bool(vendor.sessions[0].opening))
-    assert vendor.openings == [
-        "(The user just opened the voice onboarding call. The call is in "
-        "English. Their first name is Dana.)"
-    ]
-    call.session.end("user_hangup")
-    await call.ended()
+    try:
+        await until(lambda: bool(vendor.sessions[0].opening))
+        assert vendor.openings == [
+            "(The user just opened the voice onboarding call. The call is in "
+            "English. Their first name is Dana.)"
+        ]
+    finally:
+        call.session.end("user_hangup")
+        await call.ended()
