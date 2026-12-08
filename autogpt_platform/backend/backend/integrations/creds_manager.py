@@ -179,9 +179,10 @@ class IntegrationCredentialsManager:
         It reads, leases and refreshes them: `get`, `exists`, `acquire`,
         `acquire_lease` and `refresh_if_needed`, and a lease's checkpoint
         writes the one row back. Creating, deleting or upserting one through
-        it is refused (`SharedCredentialsStore`): a person adds, gives and
-        removes a team's or the organization's connections through
-        `backend.data.shared_credential_access`, which checks their role."""
+        it, a lease's delete included, is refused (`SharedCredentialsStore`):
+        a person adds, gives and removes a team's or the organization's
+        connections through `backend.data.shared_credential_access`, which
+        checks their role."""
         manager = copy(self)
         manager.store = SharedCredentialsStore().scoped(organization_id)
         return manager

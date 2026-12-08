@@ -131,7 +131,7 @@ class SharedCredentialsStore(IntegrationCredentialsStore):
         # state tokens included.
         raise InvalidInputError(
             "A team or an organization has no integrations record of its own: "
-            "sign-ins start, and managed credentials are kept, in a person's"
+            "sign-ins and managed credentials belong to a person's account"
         )
 
 

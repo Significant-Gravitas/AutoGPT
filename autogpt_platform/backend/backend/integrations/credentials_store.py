@@ -558,7 +558,9 @@ class IntegrationCredentialsStore:
         """The persisted list `_store_updated_creds` writes back, read under
         the caller's lock, and the item *credentials_id* in it.
         `SharedCredentialsStore` reads only that item, as it writes only that
-        row."""
+        row. The two go together: an override returning less than the whole
+        list must override `_store_updated_creds` too, or the base one writes
+        that partial list back as the whole."""
         persisted = await self._get_persisted_user_creds_unlocked(user_id)
         return persisted, next((c for c in persisted if c.id == credentials_id), None)
 
