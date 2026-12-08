@@ -8,6 +8,7 @@ import pytest
 
 from backend.data import live_leases
 from backend.data.live_leases import LeaseReleased, LiveLeases
+from backend.util.exceptions import ConflictError
 
 
 @pytest.mark.asyncio
@@ -101,21 +102,55 @@ async def test_a_release_before_the_acquire_refuses_it():
 @pytest.mark.asyncio
 async def test_a_release_ends_an_acquire_still_waiting():
     """The caller gave up while its acquire was still waiting: the release ends
-    the acquisition, which isn't granted, and nothing stays held."""
+    the acquisition, and a retry joined to it, with LeaseReleased rather than
+    a cancel, and nothing stays held."""
     leases = LiveLeases()
     gate = asyncio.Event()
 
     acquiring = asyncio.create_task(_acquire(leases, lease_id="named", gate=gate))
     await _until(lambda: "named" in leases._pending)
+    retry = asyncio.create_task(_acquire(leases, lease_id="named", gate=gate))
+    await asyncio.sleep(0)
 
     assert await leases.release("named") is False
     gate.set()
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(acquiring, 5)
+    for waiting in (acquiring, retry):
+        with pytest.raises(LeaseReleased):
+            await asyncio.wait_for(waiting, 5)
     await _until(lambda: not live_leases.holders)
 
     assert not leases.held
     assert not leases.is_active("named")
+
+
+def test_a_lease_its_caller_gave_up_on_is_a_conflict_not_a_failure():
+    """The database manager answers a ConflictError with a 409 and a warning,
+    and callers don't retry it: giving up on a lease logs no error."""
+    assert issubclass(LeaseReleased, ConflictError)
+
+
+@pytest.mark.asyncio
+async def test_released_names_are_forgotten_once_their_memory_runs_out(mocker):
+    """Each release forgets the names whose memory ran out, so a kind of lease
+    nobody acquires by name doesn't keep every name it ever released. A name
+    released again is remembered from its last release."""
+    clock = [100.0]
+    mocker.patch.object(live_leases, "monotonic", lambda: clock[0])
+    leases = LiveLeases()
+
+    await leases.release("first")
+    clock[0] += 10
+    await leases.release("second")
+    clock[0] += 10
+    await leases.release("first")
+    clock[0] += live_leases.RELEASED_MEMORY_SECONDS - 5
+    await leases.release("third")
+
+    assert list(leases._released) == ["first", "third"]
+    with pytest.raises(LeaseReleased):
+        await _acquire(leases, lease_id="first")
+    lease_id, _ = await _acquire(leases, lease_id="second")
+    assert await leases.release(lease_id) is True
 
 
 @pytest.mark.asyncio

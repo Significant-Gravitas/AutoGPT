@@ -4,6 +4,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import Context, ContextVar
+from time import monotonic
 from typing import Literal, TypeVar
 from uuid import uuid4
 
@@ -22,9 +23,19 @@ UNRENEWED_LIVE_LEASE_IDLE_SECONDS = 60.0
 """The same for a holder that can't renew, such as synchronous code: a resource
 lease's own limit (`backend.data.tenancy.LIVE_RESOURCE_LEASE_TIMEOUT_SECONDS`)."""
 
+HEARTBEAT_FAILURE_GRACE_SECONDS = LIVE_LEASE_IDLE_SECONDS / 2
+"""How long after its last good check a lease's guard keeps going through
+checks that fail rather than answer: well inside the idle window, so the
+database manager still holds the lease, and its locks, all that time."""
+
 
 class LiveResourceAccessRevoked(RuntimeError):
     pass
+
+
+class LiveResourceLeaseUnconfirmed(LiveResourceAccessRevoked):
+    """A lease's check got no answer, as when the database manager is out of
+    reach: no sign yet that the lease is gone."""
 
 
 T = TypeVar("T")
@@ -47,7 +58,7 @@ class LiveResourceLeaseGuard:
         try:
             active = await self._lease_db.is_live_resource_lease_active(self.lease_id)
         except Exception as exc:
-            raise LiveResourceAccessRevoked("workspace_lease_lost") from exc
+            raise LiveResourceLeaseUnconfirmed("workspace_lease_lost") from exc
         if not active:
             raise LiveResourceAccessRevoked("workspace_lease_lost")
 
@@ -59,14 +70,34 @@ class LiveResourceLeaseGuard:
 
     async def stop_heartbeat(self) -> None:
         heartbeat, self._heartbeat = self._heartbeat, None
-        if heartbeat is not None:
-            heartbeat.cancel()
-            await asyncio.gather(heartbeat, return_exceptions=True)
+        if heartbeat is None:
+            return
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
+        if not heartbeat.cancelled() and (lost := heartbeat.exception()):
+            logger.warning(
+                "Live lease %s was lost: %r", self.lease_id, lost.__cause__ or lost
+            )
 
     async def _check_until_lost(self) -> None:
+        """Ends when a check fails. A lease's check that got no answer is
+        retried while the last good one is recent enough that the database
+        manager still holds the lease and its locks."""
+        renewed = monotonic()
         while True:
             await asyncio.sleep(self.check_interval)
-            await self.validate()
+            try:
+                await self.validate()
+            except LiveResourceLeaseUnconfirmed as unconfirmed:
+                if monotonic() - renewed >= HEARTBEAT_FAILURE_GRACE_SECONDS:
+                    raise
+                logger.warning(
+                    "Live lease %s check failed: %r",
+                    self.lease_id,
+                    unconfirmed.__cause__,
+                )
+                continue
+            renewed = monotonic()
 
     async def _wait_for_loss(self) -> None:
         if self._heartbeat is None:

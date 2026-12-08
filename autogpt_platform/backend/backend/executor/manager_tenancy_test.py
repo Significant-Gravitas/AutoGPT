@@ -215,9 +215,10 @@ def _queued_node_execution() -> NodeExecutionEntry:
     )
 
 
-def _run_dispatch(processor, db_client, graph_exec):
-    completed = MagicMock()
-    completed.result.return_value = None
+def _run_dispatch(processor, db_client, graph_exec, completed=None):
+    if completed is None:
+        completed = MagicMock()
+        completed.result.return_value = None
     processor._cleanup_graph_execution = MagicMock()
 
     def complete_coroutine(coroutine, _loop):
@@ -287,14 +288,19 @@ def test_preflight_billing_lease_is_transferred_to_node_execution():
         return None
 
     processor.on_node_execution.side_effect = node_execution
+    node_run = MagicMock()
+    node_run.result.return_value = None
 
     with patch(
         "backend.executor.manager.billing.charge_usage",
         return_value=(5, 95, 5),
     ) as charge:
-        status = _run_dispatch(processor, db_client, _graph_execution())
+        status = _run_dispatch(processor, db_client, _graph_execution(), node_run)
 
     assert status == ExecutionStatus.COMPLETED
     charge.assert_called_once()
-    assert processor.on_node_execution.call_args.kwargs["live_lease_id"] == "lease-1"
+    handed = processor.on_node_execution.call_args.kwargs["dispatch_lease"]
+    # A node stopped before its run began leaves the lease to its future's end.
+    node_run.add_done_callback.assert_called_once_with(handed.release_unclaimed)
+    assert handed.claim() == "lease-1"
     db_client.release_live_resource_lease.assert_not_called()

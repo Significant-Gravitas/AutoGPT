@@ -473,6 +473,28 @@ async def test_a_refused_resource_lease_holds_nothing(mocker):
 
 
 @pytest.mark.asyncio
+async def test_a_refused_named_lease_may_be_asked_for_again(mocker):
+    """A refused lease was never granted, so its name isn't remembered as
+    released: a retry of the acquire asks again and is refused again, rather
+    than being told its caller gave the lease up."""
+
+    @asynccontextmanager
+    async def refused(*_args, **_kwargs):
+        yield False
+
+    mocker.patch.object(tenancy, "live_resource_access_barrier", refused)
+
+    for _ in range(2):
+        lease_id = await tenancy.acquire_live_resource_lease(
+            "user-1", "org-1", None, "execute", lease_id="named", idle_seconds=10
+        )
+        assert lease_id is None
+
+    assert not tenancy._live_resource_leases
+    assert not tenancy._live_transaction_lease_holders
+
+
+@pytest.mark.asyncio
 async def test_a_store_listing_version_lease_holds_its_row_until_released(mocker):
     tx = _store_listing_transaction(mocker, rows=[{"id": "version-1"}])
 

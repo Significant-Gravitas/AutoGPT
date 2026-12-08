@@ -81,6 +81,7 @@ from backend.executor.cost_tracking import (
     drain_pending_cost_logs,
     log_system_credential_cost,
 )
+from backend.executor.dispatch_lease import DispatchLease
 from backend.executor.run_credentials import read_run_credentials
 from backend.integrations.codex.access import enforce_codex_access
 from backend.integrations.credential_lease import (
@@ -1619,7 +1620,7 @@ class ExecutionProcessor:
         nodes_input_masks: Optional[NodesInputMasks],
         graph_stats_pair: tuple[GraphExecutionStats, threading.Lock],
         nodes_to_skip: Optional[set[str]] = None,
-        live_lease_id: str | None = None,
+        dispatch_lease: DispatchLease | None = None,
     ) -> NodeExecutionStats:
         """Run one node and account for it, as one Sentry ``executor.node``
         transaction named after its block."""
@@ -1637,7 +1638,7 @@ class ExecutionProcessor:
                     graph_stats_pair,
                     nodes_to_skip,
                     span,
-                    live_lease_id,
+                    dispatch_lease,
                 )
             )
             node_exec_progress.track_unwinding(node_exec.node_exec_id, node_run)
@@ -1652,8 +1653,11 @@ class ExecutionProcessor:
         graph_stats_pair: tuple[GraphExecutionStats, threading.Lock],
         nodes_to_skip: Optional[set[str]],
         span: Span,
-        live_lease_id: str | None = None,
+        dispatch_lease: DispatchLease | None = None,
     ) -> NodeExecutionStats:
+        # Claimed before anything here can be cancelled: this run releases it
+        # from now on. A run stopped before it began leaves it to the dispatch.
+        live_lease_id = dispatch_lease.claim() if dispatch_lease is not None else None
         log_metadata = LogMetadata(
             logger=_logger,
             user_id=node_exec.user_id,
@@ -2422,6 +2426,11 @@ class ExecutionProcessor:
                     ):
                         queued_node_exec.inputs.update(node_input_mask)
 
+                    dispatch_lease = (
+                        DispatchLease(dispatch_lease_id, self.node_execution_loop)
+                        if dispatch_lease_id is not None
+                        else None
+                    )
                     node_execution_task = asyncio.run_coroutine_threadsafe(
                         self.on_node_execution(
                             node_exec=queued_node_exec,
@@ -2432,15 +2441,19 @@ class ExecutionProcessor:
                                 execution_stats_lock,
                             ),
                             nodes_to_skip=graph_exec.nodes_to_skip,
-                            live_lease_id=dispatch_lease_id,
+                            dispatch_lease=dispatch_lease,
                         ),
                         self.node_execution_loop,
                     )
+                    dispatch_lease_id = None
+                    if dispatch_lease is not None:
+                        node_execution_task.add_done_callback(
+                            dispatch_lease.release_unclaimed
+                        )
                     running_node_execution[node_id].add_task(
                         node_exec_id=queued_node_exec.node_exec_id,
                         task=node_execution_task,
                     )
-                    dispatch_lease_id = None
                 except InsufficientBalanceError as balance_error:
                     error = balance_error
                     node_exec_id = queued_node_exec.node_exec_id

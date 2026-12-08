@@ -52,15 +52,15 @@ async def authorized_notification_scopes(
                     db_client, user_id, remote_scopes, "execute"
                 )
             )
-            authorized.extend(
-                NotificationScope(organization_id=organization_id, team_id=team_id)
-                for organization_id, team_id in remote_authorized
-            )
             guard = LiveResourceLeaseGuard(db_client, lease_id)
             # The guard is used for as long as the caller holds the scopes,
             # so it renews the lease all that time.
             guard.start_heartbeat()
             guards = (guard,)
+            authorized.extend(
+                NotificationScope(organization_id=organization_id, team_id=team_id)
+                for organization_id, team_id in remote_authorized
+            )
             authorized_remote_keys: set[tuple[str, str | None]] = {
                 (scope.organization_id, scope.team_id)
                 for scope in authorized

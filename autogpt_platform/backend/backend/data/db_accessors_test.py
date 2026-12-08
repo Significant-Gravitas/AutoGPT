@@ -1,6 +1,7 @@
 """Tests for the connected-or-RPC database accessor helpers."""
 
 import asyncio
+import logging
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import anyio
@@ -220,6 +221,56 @@ async def test_a_held_lease_is_renewed_until_it_is_released(mocker) -> None:
         await asyncio.sleep(0.05)
 
     assert renewals.await_count == renewed
+
+
+@pytest.mark.asyncio
+async def test_a_guard_rides_out_failed_checks_only_within_the_grace(
+    mocker, caplog
+) -> None:
+    """Checks that fail rather than answer (the database manager briefly out of
+    reach) don't stop work under the guard while the last good check is recent,
+    since the database manager still holds the lease. Once that check is older
+    than the grace, the work is stopped as for a lost lease, and why is logged."""
+    caplog.set_level(logging.WARNING, logger=db_accessors.__name__)
+    clock = [100.0]
+    mocker.patch.object(db_accessors, "monotonic", lambda: clock[0])
+    mocker.patch.object(db_accessors.LiveResourceLeaseGuard, "check_interval", 0.01)
+    reachable = True
+
+    async def is_active(_lease_id: str) -> bool:
+        if not reachable:
+            raise ConnectionError("database manager out of reach")
+        return True
+
+    client = MagicMock()
+    client.is_live_resource_lease_active = AsyncMock(side_effect=is_active)
+    checks = client.is_live_resource_lease_active
+    guard = db_accessors.LiveResourceLeaseGuard(client, "lease-1")
+    guard.start_heartbeat()
+    working = asyncio.Event()
+
+    async def work() -> None:
+        working.set()
+        await asyncio.Event().wait()
+
+    run = asyncio.ensure_future(guard.run(work()))
+    await asyncio.wait_for(working.wait(), 5)
+    reachable = False
+    failed_from = checks.await_count
+    for _ in range(500):
+        if checks.await_count >= failed_from + 3:
+            break
+        await asyncio.sleep(0.01)
+
+    assert checks.await_count >= failed_from + 3
+    assert not run.done()
+
+    clock[0] += db_accessors.HEARTBEAT_FAILURE_GRACE_SECONDS
+    with pytest.raises(db_accessors.LiveResourceAccessRevoked):
+        await asyncio.wait_for(run, 5)
+    await guard.stop_heartbeat()
+
+    assert "Live lease lease-1 was lost: ConnectionError" in caplog.text
 
 
 @pytest.mark.asyncio

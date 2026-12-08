@@ -24,6 +24,8 @@ from time import monotonic
 from typing import Any, Callable, TypeVar
 from uuid import uuid4
 
+from backend.util.exceptions import ConflictError
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -35,9 +37,11 @@ holders: dict[asyncio.Task[None], asyncio.Event] = {}
 and the event that releases it: what shutting down ends."""
 
 
-class LeaseReleased(Exception):
+class LeaseReleased(ConflictError):
     """The named lease was released before it was granted: its caller gave
-    up on it, so it isn't held."""
+    up on it, so it isn't held. A conflict, not a failure: the database
+    manager answers it with a 409 and logs no error, and callers don't retry
+    it."""
 
 
 class LiveLeases:
@@ -67,7 +71,8 @@ class LiveLeases:
         yields.
 
         Raises:
-            LeaseReleased: *lease_id* was released before this acquire.
+            LeaseReleased: *lease_id* was released before this acquire, or
+                while it waited.
             TimeoutError: *body* wasn't entered within *timeout* seconds.
             Whatever entering *body* raised.
         """
@@ -125,16 +130,18 @@ class LiveLeases:
 
     async def release(self, lease_id: str, *, remember: bool = True) -> bool:
         """Release *lease_id* and wait for its body to close; False when no
-        such lease is held. A lease still being acquired is ended instead.
-        Unless *remember* is False, the name is remembered, so a later acquire
-        of it is refused."""
+        such lease is held. A lease still being acquired is ended instead, and
+        its acquire raises LeaseReleased. Unless *remember* is False, the name
+        is remembered, so a later acquire of it is refused."""
         if remember:
-            self._released[lease_id] = monotonic() + RELEASED_MEMORY_SECONDS
+            self._remember_released(lease_id)
         if (pending := self._pending.get(lease_id)) is not None:
             release, ready = pending
             release.set()
             if not ready.done():
-                ready.cancel()
+                # An error, not a cancel: a cancel raised out of the database
+                # manager's endpoint is logged as an error by the server.
+                ready.set_exception(LeaseReleased(lease_id))
             return False
         lease = self.held.get(lease_id)
         if lease is None:
@@ -180,8 +187,22 @@ class LiveLeases:
             with suppress(TimeoutError):
                 await asyncio.wait_for(release.wait(), timeout=remaining)
 
+    def _remember_released(self, lease_id: str) -> None:
+        # Every release prunes, since kinds of lease nobody acquires by name
+        # never call `_was_released`.
+        now = monotonic()
+        self._forget_released(now)
+        # Moved to the end, so names stay in the order they expire.
+        self._released.pop(lease_id, None)
+        self._released[lease_id] = now + RELEASED_MEMORY_SECONDS
+
     def _was_released(self, lease_id: str) -> bool:
         now = monotonic()
+        self._forget_released(now)
+        until = self._released.get(lease_id)
+        return until is not None and until > now
+
+    def _forget_released(self, now: float) -> None:
         # Names are remembered in the order they expire, so pruning stops at
         # the first one still remembered.
         while self._released:
@@ -189,8 +210,6 @@ class LiveLeases:
             if until > now:
                 break
             del self._released[name]
-        until = self._released.get(lease_id)
-        return until is not None and until > now
 
     def _forget(self, lease_id: str) -> None:
         self.held.pop(lease_id, None)

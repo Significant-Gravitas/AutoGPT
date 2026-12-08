@@ -14,6 +14,7 @@ from backend.blocks.agent import AgentExecutorBlock
 from backend.data import tenancy
 from backend.data.db import prisma
 from backend.data.graph import Graph, create_graph
+from backend.data.live_leases import LeaseReleased
 from backend.data.tenancy import (
     LIVE_TRANSACTION_LEASE_CLASS_LIMIT,
     acquire_live_resource_lease,
@@ -284,7 +285,7 @@ async def test_a_lease_given_up_while_it_is_granted_frees_its_slot_and_locks(
         await asyncio.wait_for(reading.wait(), 10)
         assert await release_live_resource_lease(name) is False
         resume.set()
-        with pytest.raises(asyncio.CancelledError):
+        with pytest.raises(LeaseReleased):
             await asyncio.wait_for(acquiring, 10)
         mocker.stop(pause)
 
