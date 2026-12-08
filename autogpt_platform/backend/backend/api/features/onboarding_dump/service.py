@@ -603,10 +603,7 @@ async def finalize_skipped_dump(
                 new=BrainDumpStatus.extracting,
             )
             if not claimed:
-                return FinalizeResponse(
-                    status=BrainDumpStatus.extracting,
-                    input_mode=BrainDumpInputMode.skipped,
-                )
+                return await _skip_as_it_stands(user_id)
             if await _admits_tool_plan(user_id):
                 background_tasks.add_task(
                     _run_skipped_tool_plan_jobs,
@@ -618,11 +615,37 @@ async def finalize_skipped_dump(
                     status=BrainDumpStatus.extracting,
                     input_mode=BrainDumpInputMode.skipped,
                 )
+            # This request holds the take, so it completes it with the role plan.
+            await db.update_dump(
+                user_id, recording_id, status=BrainDumpStatus.completed
+            )
+            return FinalizeResponse(
+                status=BrainDumpStatus.completed,
+                input_mode=BrainDumpInputMode.skipped,
+            )
 
-    await db.update_dump(user_id, recording_id, status=BrainDumpStatus.completed)
+    # Only from where ``start_dump`` left it: a request for the same skip that
+    # queued the tool plan meanwhile keeps its take running.
+    if not await db.claim_transition(
+        user_id,
+        recording_id,
+        expected=BrainDumpStatus.recording_uploaded,
+        new=BrainDumpStatus.completed,
+    ):
+        return await _skip_as_it_stands(user_id)
     return FinalizeResponse(
         status=BrainDumpStatus.completed, input_mode=BrainDumpInputMode.skipped
     )
+
+
+async def _skip_as_it_stands(user_id: str) -> FinalizeResponse:
+    """The row as another request for the same skip left it."""
+    dump = await db.get_dump(user_id)
+    if dump is None:
+        return FinalizeResponse(
+            status=BrainDumpStatus.completed, input_mode=BrainDumpInputMode.skipped
+        )
+    return FinalizeResponse(status=dump.status, input_mode=dump.inputMode)
 
 
 async def _admits_tool_plan(user_id: str) -> bool:

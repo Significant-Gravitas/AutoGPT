@@ -108,7 +108,7 @@ class DumpStore:
         # the pipeline is returned untouched, so a replayed part 0 or a
         # repeated finalize cannot reset it, and a take that is no uploaded
         # recording (typed, skipped, or a call's) cannot displace one still
-        # being processed.
+        # being processed, unless that one is a skipped take.
         processing = (
             BrainDumpStatus.recording_uploaded,
             BrainDumpStatus.transcribing,
@@ -123,6 +123,7 @@ class DumpStore:
             or (
                 (input_mode != BrainDumpInputMode.voice or call_take)
                 and self.row.status in processing
+                and self.row.inputMode != BrainDumpInputMode.skipped
                 and not db.call_take_displaces(
                     recording_id, self.row.recordingId, call_take=call_take
                 )
@@ -2171,6 +2172,60 @@ async def test_skipped_dump_without_detected_tools_completes_synchronously(
     assert res.status == BrainDumpStatus.completed
     assert bg.tasks == []
     personalization_admission.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_typed_take_displaces_a_skip_whose_tool_plan_is_still_running(
+    dumps: DumpStore, extraction: dict[str, AsyncMock]
+):
+    await dumps.start_dump(USER_ID, "rec-skip", BrainDumpInputMode.skipped)
+    assert await dumps.claim_transition(
+        USER_ID,
+        "rec-skip",
+        expected=BrainDumpStatus.recording_uploaded,
+        new=BrainDumpStatus.extracting,
+    )
+    tasks = BackgroundTasks()
+
+    response = await service.finalize_typed_dump(
+        USER_ID, "rec-typed", "I run a bakery.", tasks
+    )
+
+    assert response.error_code is None
+    assert len(tasks.tasks) == 1
+    assert dumps.row is not None
+    assert (dumps.row.recordingId, dumps.row.inputMode) == (
+        "rec-typed",
+        BrainDumpInputMode.typed,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_skip_without_tools_leaves_a_concurrent_tool_plan_running(
+    dumps: DumpStore, templates: AsyncMock, mocker: MockerFixture
+):
+    async def the_other_request_queues_the_plan_first(user_id: str) -> list[str]:
+        assert await dumps.claim_transition(
+            user_id,
+            RECORDING_ID,
+            expected=BrainDumpStatus.recording_uploaded,
+            new=BrainDumpStatus.extracting,
+        )
+        return []
+
+    mocker.patch.object(
+        service,
+        "_detected_plan_tools",
+        new=AsyncMock(side_effect=the_other_request_queues_the_plan_first),
+    )
+
+    response = await service.finalize_skipped_dump(
+        USER_ID, RECORDING_ID, background_tasks=BackgroundTasks()
+    )
+
+    assert response.status == BrainDumpStatus.extracting
+    assert dumps.row is not None
+    assert dumps.row.status == BrainDumpStatus.extracting
 
 
 @pytest.mark.asyncio
