@@ -88,6 +88,22 @@ def _is_port(port: str | None) -> bool:
     return port is None or 0 < int(port) <= 65535
 
 
+_DEFAULT_PORTS = {"http": ":80", "https": ":443"}
+
+
+def host_authority(host: str, scheme: str) -> str:
+    """A host and port as a request's Host header names them: lowercase, and
+    without the scheme's default port, which a client may send or leave out."""
+    return host.lower().removesuffix(_DEFAULT_PORTS.get(scheme.lower(), ""))
+
+
+def url_authority(url: str) -> str:
+    """The host and port a request to `url` names, as `host_authority` puts
+    them."""
+    parts = urlsplit(url)
+    return host_authority(parts.netloc.rpartition("@")[2], parts.scheme)
+
+
 def get_service_name():
     return _SERVICE_NAME
 
@@ -1440,7 +1456,13 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     def validate_mcp_base_url(cls, v: str) -> str:
         """An origin only: the server's path on it is fixed."""
         parts = urlsplit(v)
-        if v and (not parts.hostname or parts.path or parts.query or parts.fragment):
+        if v and (
+            not parts.hostname
+            or "@" in parts.netloc
+            or parts.path
+            or parts.query
+            or parts.fragment
+        ):
             raise ValueError(
                 "mcp_base_url must be an origin, such as https://mcp.example.com"
             )
@@ -1449,15 +1471,17 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     @model_validator(mode="after")
     def validate_mcp_host_is_its_own(self) -> Self:
         """The MCP server's host serves nothing else, so the API or the
-        frontend on that host would answer 404 to everything."""
+        frontend on that host would answer 404 to everything. Hosts are
+        compared as `MCPHostMiddleware` compares them, so a default port
+        written out doesn't make the same host another."""
         if not self.mcp_base_url:
             return self
         taken = {
-            urlsplit(url).netloc.lower()
+            url_authority(url)
             for url in (self.platform_base_url, self.frontend_base_url)
             if url
         }
-        if urlsplit(self.mcp_base_url).netloc.lower() in taken:
+        if url_authority(self.mcp_base_url) in taken:
             raise ValueError(
                 "mcp_base_url must be a host of its own, not the platform's "
                 "or the frontend's"

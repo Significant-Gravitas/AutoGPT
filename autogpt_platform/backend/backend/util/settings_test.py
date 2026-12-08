@@ -40,6 +40,7 @@ def test_the_mcp_host_is_an_origin(value: str, kept: str) -> None:
         "https://mcp.example.com/mcp",
         "https://mcp.example.com?mcp=1",
         "https://mcp.example.com#mcp",
+        "https://user@mcp.example.com",
     ],
 )
 def test_more_or_less_than_an_origin_is_refused(value: str) -> None:
@@ -52,3 +53,26 @@ def test_the_mcp_host_cannot_be_the_platforms_or_the_frontends(taken: str) -> No
     """It serves nothing but the MCP server, so it would 404 the rest."""
     with pytest.raises(ValidationError, match="host of its own"):
         _config("https://MCP.example.com", **{taken: "https://mcp.example.com"})
+
+
+@pytest.mark.parametrize(
+    "mcp, platform",
+    [
+        ("https://api.example.com:443", "https://api.example.com"),
+        ("https://API.example.com", "https://api.example.com:443"),
+        ("http://api.example.com:80", "https://api.example.com"),
+    ],
+)
+def test_a_default_port_written_out_is_still_the_platforms_host(
+    mcp: str, platform: str
+) -> None:
+    """Requests to either name carry the same Host header."""
+    with pytest.raises(ValidationError, match="host of its own"):
+        _config(mcp, platform=platform)
+
+
+def test_another_port_on_the_platforms_host_is_a_host_of_its_own() -> None:
+    """A request names its port in the Host header, so the two never mix."""
+    config = _config("http://localhost:8007", platform="http://localhost:8006")
+
+    assert config.mcp_base_url == "http://localhost:8007"

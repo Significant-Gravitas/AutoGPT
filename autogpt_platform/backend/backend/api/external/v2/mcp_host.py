@@ -12,6 +12,7 @@ request's Host header.
 """
 
 import re
+from urllib.parse import urlsplit
 
 from starlette import status
 from starlette.datastructures import Headers
@@ -24,7 +25,7 @@ from backend.api.external.v2.mcp_server import (
     WELL_KNOWN_PROTECTED_RESOURCE_PATH,
     mcp_resource_url,
 )
-from backend.util.settings import Settings
+from backend.util.settings import Settings, host_authority, url_authority
 
 settings = Settings()
 
@@ -42,7 +43,6 @@ _PATHS = {
     WELL_KNOWN_PROTECTED_RESOURCE: WELL_KNOWN_PROTECTED_RESOURCE_PATH,
 }
 _RESOURCE_METADATA = re.compile(rb'resource_metadata="[^"]*"')
-_DEFAULT_PORTS = {"http": ":80", "https": ":443"}
 
 
 def mcp_host_url() -> str | None:
@@ -58,18 +58,13 @@ def resource_url(scope: Scope) -> str:
 
 
 def on_mcp_host(scope: Scope) -> bool:
-    """Whether the request is for the MCP server's own host."""
+    """Whether the request is for the MCP server's own host, compared as the
+    settings compare it with the platform's and the frontend's."""
     base = settings.config.mcp_base_url
     if not base or scope["type"] not in ("http", "websocket"):
         return False
-    scheme, _, netloc = base.partition("://")
     host = Headers(scope=scope).get("host", "")
-    return _authority(host, scheme) == _authority(netloc, scheme)
-
-
-def _authority(netloc: str, scheme: str) -> str:
-    """A host and port as compared: lowercase, without the default port."""
-    return netloc.lower().removesuffix(_DEFAULT_PORTS.get(scheme, ""))
+    return host_authority(host, urlsplit(base).scheme) == url_authority(base)
 
 
 class MCPHostMiddleware:

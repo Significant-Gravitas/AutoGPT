@@ -98,6 +98,26 @@ def test_the_mcp_host_refuses_a_websocket() -> None:
 
 
 @pytest.mark.usefixtures("mcp_host_set")
+@pytest.mark.parametrize(
+    "host, on_mcp_host",
+    [
+        ("mcp.example.com:443", True),
+        ("MCP.Example.com", True),
+        ("mcp.example.com:8443", False),
+        ("mcp.example.com.evil", False),
+    ],
+)
+def test_the_host_is_compared_as_the_settings_compare_it(
+    host: str, on_mcp_host: bool
+) -> None:
+    """A client may write out the default port or change the case; the
+    settings refuse an MCP host that is the platform's under either."""
+    response = _send(_platform(), "POST", f"{OTHER_HOST}/mcp", headers={"host": host})
+
+    assert response.status_code == (200 if on_mcp_host else 404)
+
+
+@pytest.mark.usefixtures("mcp_host_set")
 def test_another_host_is_left_alone() -> None:
     assert _send(_platform(), "POST", f"{OTHER_HOST}/mcp").status_code == 404
     response = _send(app, "GET", f"{OTHER_HOST}{WELL_KNOWN_PROTECTED_RESOURCE_PATH}")
@@ -208,12 +228,18 @@ async def _says_its_path(scope: Scope, receive: Receive, send: Send) -> None:
 
 
 def _send(
-    asgi_app: ASGIApp, method: str, url: str, body: bytes = b""
+    asgi_app: ASGIApp,
+    method: str,
+    url: str,
+    body: bytes = b"",
+    headers: dict[str, str] | None = None,
 ) -> httpx.Response:
     """As Claude does: following no redirect. Not entered as a context, so the
     platform app's lifespan doesn't start; the host's paths need none of it."""
     client = TestClient(asgi_app)
     try:
-        return client.request(method, url, content=body, follow_redirects=False)
+        return client.request(
+            method, url, content=body, headers=headers, follow_redirects=False
+        )
     finally:
         client.close()
