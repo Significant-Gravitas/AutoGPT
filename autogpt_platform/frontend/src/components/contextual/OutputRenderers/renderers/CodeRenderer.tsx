@@ -83,7 +83,8 @@ function canRenderCode(value: unknown, metadata?: OutputMetadata): boolean {
     /^import\s+/m,
     /^from\s+\w+\s+import/m,
     /^\s*<[^>]+>/,
-    /[{}[\]();]/,
+    // A line ending in `;`, `{` or `}`; a bracket anywhere is just as common in prose.
+    /[;{}]\s*$/m,
   ];
 
   return codeIndicators.some((pattern) => pattern.test(value));
