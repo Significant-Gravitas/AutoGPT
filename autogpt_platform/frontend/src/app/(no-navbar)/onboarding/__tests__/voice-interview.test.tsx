@@ -5190,6 +5190,30 @@ describe("onboarding interview by voice: the microphone check after a call that 
     expect(screen.getByText(INVITATION)).toBeDefined();
   });
 
+  it("drops the ending's message while the check shows on the ending, and brings it back on Cancel", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await callHeardNothing();
+
+    await clickButton("Call again");
+
+    expect(await screen.findByText(SAY_HI)).toBeDefined();
+    expect(screen.queryByText(DIDNT_HEAR_YOU)).toBeNull();
+
+    await passTime(10_000);
+
+    expect(await unheardHeading()).toBeDefined();
+    expect(screen.getByText(MIC_HELP)).toBeDefined();
+    expect(screen.queryByText(DIDNT_HEAR_YOU)).toBeNull();
+
+    await clickButton("Try again");
+    await screen.findByText(SAY_HI);
+    await clickButton("Cancel");
+
+    expect(await screen.findByText(DIDNT_HEAR_YOU)).toBeDefined();
+    expect(screen.getByRole("button", { name: "Call again" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Type instead" })).toBeDefined();
+  });
+
   it("calls at once from Talk to Otto when the browser's storage is unavailable", async () => {
     localStorage.setItem(UNHEARD_KEY, USER_ID);
     const getItem = window.localStorage.getItem.bind(window.localStorage);

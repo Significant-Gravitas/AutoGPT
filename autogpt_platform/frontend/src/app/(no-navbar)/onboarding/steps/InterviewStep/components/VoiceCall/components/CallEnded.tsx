@@ -133,33 +133,39 @@ export function CallEnded({
             {endedCopy(endReason, { handOffFailed })}
           </Text>
         )}
-        {ending.kind === "lost" && (
-          <Text variant="body" align="center">
-            What you said so far is saved.
-          </Text>
-        )}
-        {ending.kind === "saved_before" && (
-          <Text variant="body" align="center">
-            {savedBeforeCopy(ending.latest)}
-          </Text>
-        )}
-        {ending.kind === "retry" && (
-          <Text variant="body" align="center">
-            What you said is kept, but we couldn&apos;t finish setting up from
-            it yet.
-          </Text>
-        )}
-        {ending.kind === "no_words" && (
-          <Text variant="body" align="center">
-            We didn&apos;t hear you on that call. You can call again or type
-            instead.
-          </Text>
-        )}
-        {ending.kind === "unsaved" && (
-          <Text variant="body" align="center">
-            Something went wrong saving that call. You can call again or type
-            instead.
-          </Text>
+        {/* While the microphone check shows, it speaks for the ending: the
+            ending's message would repeat it, or name ways on it replaced. */}
+        {!check && (
+          <>
+            {ending.kind === "lost" && (
+              <Text variant="body" align="center">
+                What you said so far is saved.
+              </Text>
+            )}
+            {ending.kind === "saved_before" && (
+              <Text variant="body" align="center">
+                {savedBeforeCopy(ending.latest)}
+              </Text>
+            )}
+            {ending.kind === "retry" && (
+              <Text variant="body" align="center">
+                What you said is kept, but we couldn&apos;t finish setting up
+                from it yet.
+              </Text>
+            )}
+            {ending.kind === "no_words" && (
+              <Text variant="body" align="center">
+                We didn&apos;t hear you on that call. You can call again or type
+                instead.
+              </Text>
+            )}
+            {ending.kind === "unsaved" && (
+              <Text variant="body" align="center">
+                Something went wrong saving that call. You can call again or
+                type instead.
+              </Text>
+            )}
+          </>
         )}
       </div>
 
