@@ -521,6 +521,42 @@ def _chat_session_guard(
     )
 
 
+CHAT_STREAM_SEND_TIMEOUT_SECONDS = 30.0
+"""How long a chat stream waits to hand one frame to its reader. A reader that
+stops reading would otherwise hold the stream, its subscription and its access
+checks open for good."""
+
+
+class _FrameSend:
+    """Bounds each frame a stream hands its reader (`with send: yield ...`).
+    The stream's task waits in the send, where no guarded step runs, so a send
+    that outlasts `CHAT_STREAM_SEND_TIMEOUT_SECONDS`, or one still waiting when
+    the reader's access goes, cancels the task."""
+
+    def __init__(self, guard: ChatSessionAccessGuard) -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        self._task = task
+        self._timer: asyncio.TimerHandle | None = None
+        guard.on_loss(self._stop_a_waiting_send)
+
+    def __enter__(self) -> None:
+        self._timer = asyncio.get_running_loop().call_later(
+            CHAT_STREAM_SEND_TIMEOUT_SECONDS,
+            self._task.cancel,
+            "chat_stream_send_timeout",
+        )
+
+    def __exit__(self, *_exc: object) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def _stop_a_waiting_send(self) -> None:
+        if self._timer is not None:
+            self._task.cancel("chat_access_lost")
+
+
 async def _require_chat_session_read(
     session: ChatSessionInfo, user_id: str, *, participants: bool = True
 ) -> None:
@@ -3227,6 +3263,7 @@ async def stream_chat_post(
             except LiveResourceAccessRevoked:
                 return
             guard.start_heartbeat()
+            send = _FrameSend(guard)
             # Subscribe from the position we captured before enqueuing
             # This avoids replaying old messages while catching all new ones
             subscriber_queue = await stream_registry.subscribe_to_session(
@@ -3236,7 +3273,8 @@ async def stream_chat_post(
             )
 
             if subscriber_queue is None:
-                yield StreamFinish().to_sse()
+                with send:
+                    yield StreamFinish().to_sse()
                 return
 
             # Read from the subscriber queue and yield to SSE
@@ -3288,7 +3326,8 @@ async def stream_chat_post(
                             span=stream_transaction,
                         )
 
-                    yield stream_registry.sse_frame(entry)
+                    with send:
+                        yield stream_registry.sse_frame(entry)
 
                     if isinstance(chunk, StreamFinish):
                         total_time = time_module.perf_counter() - event_gen_start
@@ -3306,7 +3345,8 @@ async def stream_chat_post(
                         break
 
                 except TimeoutError:
-                    yield StreamHeartbeat().to_sse()
+                    with send:
+                        yield StreamHeartbeat().to_sse()
 
         except LiveResourceAccessRevoked as lost:
             logger.info(
@@ -3618,13 +3658,15 @@ def _resume_response(
             except LiveResourceAccessRevoked:
                 return
             guard.start_heartbeat()
+            send = _FrameSend(guard)
             while True:
                 try:
                     entry = await guard.run_step(
                         asyncio.wait_for(subscriber_queue.get(), timeout=10.0)
                     )
                 except TimeoutError:
-                    yield StreamHeartbeat().to_sse()
+                    with send:
+                        yield StreamHeartbeat().to_sse()
                     continue
                 frame_id, chunk = entry
                 if (
@@ -3641,7 +3683,8 @@ def _resume_response(
                 if not first_chunk_type:
                     first_chunk_type = str(chunk.type)
                 chunk_count += 1
-                yield stream_registry.sse_frame(entry)
+                with send:
+                    yield stream_registry.sse_frame(entry)
 
                 if isinstance(chunk, StreamFinish):
                     break

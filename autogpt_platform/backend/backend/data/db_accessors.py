@@ -80,6 +80,16 @@ class _LiveGuard(ABC):
         under the guard. A lease's checks renew it in the database manager."""
         self._heartbeat = asyncio.create_task(self._check_until_lost())
 
+    def on_loss(self, callback: Callable[[], object]) -> None:
+        """Call *callback* once the heartbeat (`start_heartbeat`) finds the
+        work may not go on, for a wait no step covers, such as handing a frame
+        to a reader."""
+        if self._heartbeat is None:
+            raise RuntimeError(f"{self._checked} has no heartbeat")
+        self._heartbeat.add_done_callback(
+            lambda heartbeat: None if heartbeat.cancelled() else callback()
+        )
+
     async def stop_heartbeat(self) -> None:
         heartbeat, self._heartbeat = self._heartbeat, None
         if heartbeat is None:
