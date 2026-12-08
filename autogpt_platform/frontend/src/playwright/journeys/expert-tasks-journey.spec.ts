@@ -131,6 +131,8 @@ const RESUMED_AFTER_FINISH: ExpectedResponse = {
 // within 10 seconds, and the result within a read of the task finishing.
 const ANSWERED_READS_WITHIN = 10_000;
 const RESULT_AFTER_DONE = 7_000;
+// With nothing working, Home reads its feed every minute.
+const FEED_MINUTE_READ = 65_000;
 const TASKS_ON = {
   accountFlags: ["expert-tasks"],
   flagOverrides: { "expert-tasks": true },
@@ -1554,6 +1556,131 @@ test.describe("tasks with approvals, flag on", () => {
       await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce]);
     });
   });
+
+  test("J15. an approval that arrives while Home shows a result takes the front", async ({
+    page,
+    context,
+    journeyUser,
+    heldReplies,
+  }) => {
+    // The focus read below falls back to Home's minute read if the browser
+    // does not read the feed on the event.
+    test.setTimeout(JOURNEY_TIMEOUT + FEED_MINUTE_READ);
+    const chat = await startReportTask(page, "J15");
+    const held = scriptedRun("task-todo-held");
+    const folder = `Journey ${Date.now()}`;
+    const run = scriptedRun("task-approval-one");
+    let resultAsk = "";
+
+    // The person is away from the chat and from Home when the task
+    // finishes, so its result is still new when Home opens: the chat's card,
+    // or Home's own read, would mark it seen.
+    await test.step("J15.2b the expert works on while the person is away, and the task is done", async () => {
+      heldReplies.hold(held.nonce);
+      await sendMessage(page, `Go on and finish it. ${held.marker}`);
+      await expect(
+        page.getByText(/^Nearly there/),
+        "the held reply should have started",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await page.goto("/library");
+      await heldReplies.release(held.nonce);
+      await expectChatSettled(page, chat.sessionID);
+      await waitForTask(
+        page,
+        chat.sessionID,
+        (t) => t.status === "DONE",
+        "the task should be done",
+        KEEPER_TIMEOUT,
+      );
+    });
+
+    await test.step("J15.3 Home shows the result card in front", async () => {
+      let resultCard: HomeCard | undefined;
+      await expect
+        .poll(
+          async () => {
+            resultCard = (await homeFeed(page)).cards.find(
+              (card) => card.task.id === chat.taskID,
+            );
+            return resultCard?.kind ?? null;
+          },
+          {
+            message: "Home's feed should hold the result",
+            timeout: KEEPER_TIMEOUT,
+          },
+        )
+        .toBe("result");
+      resultAsk = resultCard!.ask;
+      const region = await openTasksHome(page);
+      await expect(
+        region.getByRole("article", { name: resultAsk }),
+        "the result should be the card in front",
+      ).toBeVisible();
+      await expect(
+        region.getByRole("button", { name: "Open report.md" }),
+      ).toBeVisible();
+    });
+
+    await test.step("J15.4 in a second tab, the same expert asks for an OK", async () => {
+      const second = await context.newPage();
+      const approval = await askForApproval(
+        second,
+        chat.expert,
+        `Make a folder named "${folder}" for this. ${run.marker}`,
+        approvalOne,
+        1,
+      );
+      expect(approval.taskID, "a task of its own").not.toBe(chat.taskID);
+    });
+
+    await test.step("J15.5 back on Home, the ask takes the front from the result", async () => {
+      await page.bringToFront();
+      const read = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/api/proxy/api/tasks/home" &&
+          response.request().method() === "GET" &&
+          response.ok(),
+        { timeout: FEED_MINUTE_READ },
+      );
+      // React Query reads its focus from the window's visibilitychange.
+      await page.evaluate(() =>
+        window.dispatchEvent(new Event("visibilitychange")),
+      );
+      await read;
+      const region = yourTasks(page);
+      await expect(
+        region.getByRole("article", {
+          name: `OK to create library folder “${folder}”?`,
+        }),
+        "the new ask should be the card in front",
+      ).toBeVisible();
+      await expect(
+        region.getByRole("article", { name: resultAsk }),
+        "the result should wait as a step",
+      ).toHaveCount(0);
+      await expect(
+        region
+          .getByRole("group", { name: "Cards" })
+          .locator('[aria-current="step"]'),
+        "the step marked current should be the ask, first of two",
+      ).toHaveAttribute("aria-label", /, card 1 of 2$/);
+      await expect(
+        region.getByRole("heading", { level: 2, name: "1 thing needs you" }),
+        "the heading should count the ask in front",
+      ).toBeVisible();
+    });
+
+    await test.step("J15.6 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(chat.nonce), todoStart);
+      expectEachTurnOnce(await readJournal(held.nonce), todoHeld);
+      expectEachTurnOnce(await readJournal(run.nonce), approvalOne);
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [chat.nonce, held.nonce, run.nonce],
+        { followUps: [held.nonce] },
+      );
+    });
+  });
 });
 
 // ── Steps several journeys share ──────────────────────────────────────
@@ -1632,9 +1759,7 @@ async function startApprovalTask(
   cards: number,
 ) {
   let expert = {} as Expert;
-  let sessionID = "";
-  let taskID = "";
-  let title = "";
+  let asked = { sessionID: "", taskID: "", title: "" };
   await test.step(`${journey}.1 tasks and approvals are on and an expert is hired`, async () => {
     await expectTasksOn(page);
     const flags = await servedFlags(page);
@@ -1642,34 +1767,47 @@ async function startApprovalTask(
     expert = await hireExpert(page);
   });
   await test.step(`${journey}.2 the expert asks for an OK in the chat and the task waits on the person`, async () => {
-    sessionID = await createChat(page, {
-      expertID: expert.id,
-      autopilotMode: "ask_first",
-    });
-    await openChat(page, sessionID);
-    await sendMessage(page, message);
-    await expect(
-      page.getByText(script.turns[1].text!, { exact: true }),
-      "the expert should ask for the OK",
-    ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
-    await expectChatSettled(page, sessionID);
-    const task = await waitForTask(
-      page,
-      sessionID,
-      (t) => t.status === "NEEDS_YOU" && t.approvals.length === cards,
-      `the task should wait on ${cards} approval(s)`,
-      KEEPER_TIMEOUT,
-    );
-    expect(task.expert?.id).toBe(expert.id);
-    taskID = task.id;
-    title = task.title;
-    const reviews = await chatReviews(sessionID);
-    expect(
-      reviews.map((review) => review.status),
-      "the cards wait for the person",
-    ).toEqual(Array(cards).fill("WAITING"));
+    asked = await askForApproval(page, expert, message, script, cards);
   });
-  return { expert, sessionID, taskID, title };
+  return { expert, ...asked };
+}
+
+/**
+ * In a new chat with `expert` in Ask first, `message` makes the expert's
+ * turn park `cards` approval cards, and the task waits on the person.
+ */
+async function askForApproval(
+  page: Page,
+  expert: Expert,
+  message: string,
+  script: ModelScript,
+  cards: number,
+) {
+  const sessionID = await createChat(page, {
+    expertID: expert.id,
+    autopilotMode: "ask_first",
+  });
+  await openChat(page, sessionID);
+  await sendMessage(page, message);
+  await expect(
+    page.getByText(script.turns[1].text!, { exact: true }),
+    "the expert should ask for the OK",
+  ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+  await expectChatSettled(page, sessionID);
+  const task = await waitForTask(
+    page,
+    sessionID,
+    (t) => t.status === "NEEDS_YOU" && t.approvals.length === cards,
+    `the task should wait on ${cards} approval(s)`,
+    KEEPER_TIMEOUT,
+  );
+  expect(task.expert?.id).toBe(expert.id);
+  const reviews = await chatReviews(sessionID);
+  expect(
+    reviews.map((review) => review.status),
+    "the cards wait for the person",
+  ).toEqual(Array(cards).fill("WAITING"));
+  return { sessionID, taskID: task.id, title: task.title };
 }
 
 async function createFolder(page: Page, name: string) {

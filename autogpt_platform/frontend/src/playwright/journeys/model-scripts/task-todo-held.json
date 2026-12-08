@@ -1,5 +1,5 @@
 {
-  "description": "Told to go on, the expert ticks the first step, then holds its next reply open after three words until the journey releases it (it leaves for Home meanwhile), then ticks the rest and sums up. No next step. expert-tasks-journey.spec.ts follows it (journey 7).",
+  "description": "Told to go on, the expert ticks the first step, then holds its next reply open after three words until the journey releases it (it leaves for Home meanwhile), then ticks the rest and sums up. No next step. expert-tasks-journey.spec.ts follows it (journeys 7 and 15).",
   "title": "The weekly report",
   "turns": [
     {

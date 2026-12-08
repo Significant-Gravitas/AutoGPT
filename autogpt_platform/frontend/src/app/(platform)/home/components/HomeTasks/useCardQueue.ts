@@ -32,11 +32,14 @@ export function useCardQueue(
   const { confirmation, show } = useConfirmation();
   const answers = useCardAnswers();
   const open = getOpenCards(cards, answered, skipped);
+  const isSkipped = (card: HomeTaskCardView) =>
+    Boolean(card.skipped) || skipped.includes(card.id);
   const { current, setFront, focusFor } = useFrontCard(
     cards,
     open,
     answered,
     show,
+    { isSkipped, isBusy: (id) => answers.busyKeyOf(id) !== null },
   );
 
   // The front moves on only when the answered card is the one in front: an
@@ -181,7 +184,6 @@ export function useCardQueue(
           : { id, focus: focusCard ? { id, mode: "always" } : null },
       );
     },
-    isSkipped: (card: HomeTaskCardView) =>
-      Boolean(card.skipped) || skipped.includes(card.id),
+    isSkipped,
   };
 }

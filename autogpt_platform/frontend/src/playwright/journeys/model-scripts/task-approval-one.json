@@ -1,5 +1,5 @@
 {
-  "description": "In a chat in Ask first, the expert plans two steps and asks to make a library folder named in the message: making a folder is a platform change, so the call parks an approval card and the task waits on the person. The person's next message carries its own script (task-approval-aside.json), which answers it and the wake after the approval. expert-tasks-journey.spec.ts follows it (journey 4).",
+  "description": "In a chat in Ask first, the expert plans two steps and asks to make a library folder named in the message: making a folder is a platform change, so the call parks an approval card and the task waits on the person. The person's next message carries its own script (task-approval-aside.json), which answers it and the wake after the approval. expert-tasks-journey.spec.ts follows it (journeys 4 and 15).",
   "title": "A folder for the journey",
   "turns": [
     {

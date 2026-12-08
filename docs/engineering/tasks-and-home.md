@@ -1040,6 +1040,18 @@ and asks for no tasks.
   keep the cards on screen, so ticks and the card in front are not lost. A
   tab hidden for long is drawn from its last read until the focus read
   lands; swapping it for the loading shape would lose the queue's state.
+- **The card in front.** Home shows one card at a time and keeps the one
+  the person is on: a feed read that ranks another card first never swaps it
+  under them (`useFrontCard`). One exception: a card that needs an answer and
+  was not open at the last render takes the front from a result, or when no
+  card is in front, so the heading ("1 thing needs you") sits over the card
+  it counts. Focus that was inside the result goes to the new card's
+  heading; focus held anywhere else stays. Behind an ask the person is on,
+  the new ask waits as a step, so their ticks are never lost; it also waits
+  while an answer from the card in front (a result's next step) is on its
+  way, and if that answer fails the result stays with its error. The first
+  read of a visit counts nothing as arrived, and a skipped card never
+  arrives, so a reload or an unskip moves nothing. No toast.
 - **A result seen once stays seen.** Home marks a result seen when its card
   comes to the front and when it is opened from Home: "Open in chat" on the
   card, its row under "New" in a teammate's sheet, or its file. A result
