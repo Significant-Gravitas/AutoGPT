@@ -296,13 +296,20 @@ class TestWhatTheCodeDeclares(TempTree):
             '"access_flag": quoted-key\nidentity: |-\n  access_flag: prose\n',
         )
         write(self.root, f"{experts}/b.yml", "preload:\n  access_flag: nested\n")
+        # A root mapping indented as a whole is still the root.
+        write(
+            self.root,
+            f"{experts}/c.yml",
+            "---\n  name: C\n  access_flag: indented-root\n"
+            "  identity: |-\n    access_flag: prose\n",
+        )
 
         code = ffc.declared_flags(self.root)
 
         self.assertEqual(code.errors, [])
         self.assertEqual(
             [(f.key, f.line) for f in code.flags if f.name == "a roster access_flag"],
-            [("quoted-key", 1)],
+            [("quoted-key", 1), ("indented-root", 3)],
         )
 
     def test_a_literal_key_read_outside_tests_is_an_error(self):

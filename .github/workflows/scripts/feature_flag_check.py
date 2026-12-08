@@ -50,9 +50,9 @@ FLAG_ENUM = (f"{BACKEND}/util/feature_flag/__init__.py", "Flag")
 FRONTEND_FLAG_ENUM = (f"{BACKEND}/util/feature_flag/frontend.py", "FrontendFlag")
 EXPERIMENT_ENUM = (f"{BACKEND}/data/experiments.py", "Experiment")
 CATALOG_EXPERTS = "autogpt_platform/catalog/experts"
-# A top-level key, quoted or not: the catalog reads access_flag from a
-# template's top level only, and text inside a block scalar is indented.
-ACCESS_FLAG = re.compile(r"""^(["']?)access_flag\1\s*:\s*(.*?)\s*$""")
+# A key of the template's root mapping, quoted or not: the catalog reads
+# access_flag there only. Nested keys and block-scalar text sit deeper.
+ACCESS_FLAG = re.compile(r"""^( *)(["']?)access_flag\2\s*:\s*(.*?)\s*$""")
 
 # Readers that take a flag key; a string literal there skips the enums.
 FLAG_READERS = frozenset(
@@ -214,11 +214,12 @@ def _catalog_access_flags(root: Path, code: Code) -> None:
     for file in sorted(folder.glob("*.yml")):
         path = f"{CATALOG_EXPERTS}/{file.name}"
         lines = file.read_text(encoding="utf-8").splitlines()
+        root_indent = _root_indent(lines)
         for number, line in enumerate(lines, 1):
             match = ACCESS_FLAG.match(line)
-            if not match:
+            if not match or len(match.group(1)) != root_indent:
                 continue
-            raw = match.group(2)
+            raw = match.group(3)
             raw = "" if raw.startswith("#") else raw.split(" #", 1)[0].strip()
             if raw in BLOCK_SCALARS or (not raw and _value_continues(lines, number)):
                 code.errors.append(
@@ -235,6 +236,15 @@ def _catalog_access_flags(root: Path, code: Code) -> None:
                 )
                 continue
             code.flags.append(Declared(value, path, number, "a roster access_flag"))
+
+
+def _root_indent(lines: list[str]) -> int:
+    """How far the root mapping's keys are indented: its first line with content."""
+    for line in lines:
+        content = line.strip()
+        if content and not content.startswith(("#", "---", "%")):
+            return len(line) - len(line.lstrip(" "))
+    return 0
 
 
 def _value_continues(lines: list[str], number: int) -> bool:
