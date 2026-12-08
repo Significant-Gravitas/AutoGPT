@@ -1,7 +1,9 @@
 """Tests for the connected-or-RPC database accessor helpers."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+import asyncio
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
+import anyio
 import pytest
 
 from backend.api.features.orgs import db as orgs_module
@@ -121,9 +123,103 @@ async def test_live_resource_lease_reuses_exact_active_guard() -> None:
                 assert nested is outer
 
     client.acquire_live_resource_lease.assert_awaited_once_with(
-        "user-1", "org-1", "team-1", "execute"
+        "user-1",
+        "org-1",
+        "team-1",
+        "execute",
+        lease_id=ANY,
+        idle_seconds=db_accessors.LIVE_LEASE_IDLE_SECONDS,
     )
     client.release_live_resource_lease.assert_awaited_once_with("lease-1")
+
+
+@pytest.mark.asyncio
+async def test_an_abandoned_acquire_releases_its_lease_in_the_background() -> None:
+    """A caller cancelled while its lease is being acquired (a Stop, a skipped
+    lookup) releases the lease's name on its own, so a lease the database
+    manager grants anyway doesn't stay held."""
+    client = MagicMock()
+    acquiring = asyncio.Event()
+
+    async def slow_acquire(*_args, **_kwargs):
+        acquiring.set()
+        await asyncio.Event().wait()
+
+    client.acquire_live_resource_lease = AsyncMock(side_effect=slow_acquire)
+    client.release_live_resource_lease = AsyncMock(return_value=False)
+
+    async def hold() -> None:
+        async with db_accessors.live_resource_lease(
+            "user-1", "org-1", "team-1", "execute"
+        ):
+            pass
+
+    with patch("backend.data.db_accessors.credit_db", return_value=client):
+        task = asyncio.create_task(hold())
+        await asyncio.wait_for(acquiring.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.wait_for(asyncio.gather(*db_accessors._releases_in_flight), 5)
+
+    named = client.acquire_live_resource_lease.await_args.kwargs["lease_id"]
+    client.release_live_resource_lease.assert_awaited_once_with(named)
+
+
+@pytest.mark.asyncio
+async def test_a_lease_left_under_a_cancelled_anyio_scope_is_still_released() -> None:
+    """An MCP tool runs inside an anyio cancel scope: once the scope is
+    cancelled, every await in it is cut short, the release's included. The
+    release runs in a task of its own, so it still reaches the database
+    manager."""
+    client = MagicMock()
+    client.acquire_live_resource_lease = AsyncMock(return_value="lease-1")
+    client.is_live_resource_lease_active = AsyncMock(return_value=True)
+    released = asyncio.Event()
+
+    async def release(_lease_id: str) -> bool:
+        await asyncio.sleep(0)
+        released.set()
+        return True
+
+    client.release_live_resource_lease = AsyncMock(side_effect=release)
+
+    with patch("backend.data.db_accessors.credit_db", return_value=client):
+        with anyio.CancelScope() as scope:
+            async with db_accessors.live_resource_lease(
+                "user-1", "org-1", "team-1", "execute"
+            ):
+                scope.cancel()
+                await anyio.sleep(5)
+        await asyncio.wait_for(released.wait(), 5)
+
+    client.release_live_resource_lease.assert_awaited_once_with("lease-1")
+
+
+@pytest.mark.asyncio
+async def test_a_held_lease_is_renewed_until_it_is_released(mocker) -> None:
+    """The lease's context renews it for as long as it is held, whether or not
+    anything runs under its guard, and stops once it is released."""
+    mocker.patch.object(db_accessors.LiveResourceLeaseGuard, "check_interval", 0.01)
+    client = MagicMock()
+    client.acquire_live_resource_lease = AsyncMock(return_value="lease-1")
+    client.is_live_resource_lease_active = AsyncMock(return_value=True)
+    client.release_live_resource_lease = AsyncMock(return_value=True)
+    renewals = client.is_live_resource_lease_active
+
+    with patch("backend.data.db_accessors.credit_db", return_value=client):
+        async with db_accessors.live_resource_lease(
+            "user-1", "org-1", "team-1", "execute"
+        ):
+            for _ in range(500):
+                if renewals.await_count >= 3:
+                    break
+                await asyncio.sleep(0.01)
+            assert renewals.await_count >= 3
+        renewed = renewals.await_count
+        await asyncio.sleep(0.05)
+
+    assert renewals.await_count == renewed
 
 
 @pytest.mark.asyncio
@@ -149,7 +245,11 @@ async def test_multi_scope_lease_reuses_one_guard_for_nested_scope_access() -> N
                 assert nested.lease_id == "lease-1"
 
     client.acquire_live_resource_scopes_lease.assert_awaited_once_with(
-        "user-1", scopes, "view"
+        "user-1",
+        scopes,
+        "view",
+        lease_id=ANY,
+        idle_seconds=db_accessors.LIVE_LEASE_IDLE_SECONDS,
     )
     client.acquire_live_resource_lease.assert_not_awaited()
     client.release_live_resource_lease.assert_awaited_once_with("lease-1")

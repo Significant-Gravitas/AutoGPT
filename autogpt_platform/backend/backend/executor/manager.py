@@ -38,11 +38,14 @@ from backend.blocks.mcp.block import MCPToolBlock
 from backend.data import redis_client as redis
 from backend.data.block import BlockInput, BlockOutput, BlockOutputEntry
 from backend.data.db_accessors import (
+    UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
     AgentGraphAttachmentLeaseGuard,
     LiveResourceAccessGuard,
     LiveResourceAccessRevoked,
     LiveResourceLeaseGuard,
+    acquire_named_live_resource_lease,
     experts_db,
+    release_live_lease,
 )
 from backend.data.dynamic_fields import parse_execution_output, sanitize_pin_name
 from backend.data.entitlement_limits import platform_spend_refusal
@@ -299,6 +302,8 @@ def _handle_completion_communications(
         graph_exec.execution_context.organization_id,
         graph_exec.execution_context.team_id,
         "execute",
+        lease_id=str(uuid.uuid4()),
+        idle_seconds=UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
     )
     if lease_id is None:
         return False
@@ -1712,7 +1717,9 @@ class ExecutionProcessor:
         try:
             await access_guard.validate()
             if live_lease_id is not None:
-                released = await db_client.release_live_resource_lease(live_lease_id)
+                released = await release_live_lease(
+                    db_client.release_live_resource_lease, live_lease_id
+                )
                 live_lease_id = None
                 if not released:
                     raise LiveResourceAccessRevoked("execution_lease_lost")
@@ -1720,7 +1727,9 @@ class ExecutionProcessor:
             return await access_guard.run(execute_and_settle(node))
         finally:
             if live_lease_id is not None:
-                released = await db_client.release_live_resource_lease(live_lease_id)
+                released = await release_live_lease(
+                    db_client.release_live_resource_lease, live_lease_id
+                )
                 if not released:
                     raise LiveResourceAccessRevoked("execution_lease_lost")
 
@@ -1839,7 +1848,8 @@ class ExecutionProcessor:
         outputs = 0
 
         async def persist_output(output_name: str, output_data: Any) -> None:
-            lease = await db_client.acquire_live_resource_lease(
+            lease = await acquire_named_live_resource_lease(
+                db_client,
                 node_exec.user_id,
                 node_exec.execution_context.organization_id,
                 node_exec.execution_context.team_id,
@@ -1852,7 +1862,9 @@ class ExecutionProcessor:
                     persist_authorized_output(output_name, output_data)
                 )
             finally:
-                if not await db_client.release_live_resource_lease(lease):
+                if not await release_live_lease(
+                    db_client.release_live_resource_lease, lease
+                ):
                     raise LiveResourceAccessRevoked("execution_lease_lost")
 
         async def persist_authorized_output(output_name: str, output_data: Any) -> None:
@@ -2335,6 +2347,8 @@ class ExecutionProcessor:
                             organization_id,
                             queued_node_exec.execution_context.team_id,
                             "execute",
+                            lease_id=str(uuid.uuid4()),
+                            idle_seconds=UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
                         )
                         if dispatch_lease_id is None:
                             log_metadata.warning(

@@ -1,9 +1,12 @@
 import threading
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.data.db_accessors import LiveResourceAccessRevoked
+from backend.data.db_accessors import (
+    UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
+    LiveResourceAccessRevoked,
+)
 from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,
@@ -258,7 +261,12 @@ def test_denied_node_dispatch_lease_never_debits_org():
     assert status == ExecutionStatus.TERMINATED
     charge.assert_not_called()
     db_client.acquire_live_resource_lease.assert_called_once_with(
-        "user-1", "org-1", "team-1", "execute"
+        "user-1",
+        "org-1",
+        "team-1",
+        "execute",
+        lease_id=ANY,
+        idle_seconds=UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
     )
     db_client.release_live_resource_lease.assert_not_called()
 

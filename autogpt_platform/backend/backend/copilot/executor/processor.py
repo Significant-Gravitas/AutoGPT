@@ -93,9 +93,12 @@ from backend.copilot.turn_tracing import (
     turn_transaction,
 )
 from backend.data.db_accessors import (
+    UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
+    acquire_named_live_resource_lease,
     context_without_live_leases,
     credit_db,
     live_resource_lease,
+    release_live_lease,
 )
 from backend.data.user import account_refusal
 from backend.executor.cluster_lock import ClusterLock
@@ -914,11 +917,13 @@ class CoPilotProcessor:
                 session.team_id,
             ):
                 raise RuntimeError("copilot_session_tenancy_mismatch")
-            dispatch_lease_id = await credit_db().acquire_live_resource_lease(
+            dispatch_lease_id = await acquire_named_live_resource_lease(
+                credit_db(),
                 session.user_id,
                 session.organization_id,
                 session.team_id,
                 "execute",
+                idle_seconds=UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
             )
             if dispatch_lease_id is None:
                 raise RuntimeError("workspace_access_revoked")
@@ -1195,7 +1200,9 @@ class CoPilotProcessor:
                 turn_id=entry.turn_id,
                 stream=heartbeat_stream,
             )
-            await credit_db().release_live_resource_lease(dispatch_lease_id)
+            await release_live_lease(
+                credit_db().release_live_resource_lease, dispatch_lease_id
+            )
             dispatch_lease_id = None
             # Explicit aclose() on early exit: ``async for … break`` does
             # not close the generator, so GeneratorExit would never reach
@@ -1268,7 +1275,9 @@ class CoPilotProcessor:
             try:
                 if dispatch_lease_id is not None:
                     try:
-                        await credit_db().release_live_resource_lease(dispatch_lease_id)
+                        await release_live_lease(
+                            credit_db().release_live_resource_lease, dispatch_lease_id
+                        )
                     except Exception as release_err:
                         log.error(
                             f"Failed to release Copilot dispatch lease: {release_err}"
