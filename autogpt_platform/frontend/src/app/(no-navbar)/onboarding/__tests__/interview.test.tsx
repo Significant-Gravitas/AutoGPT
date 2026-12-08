@@ -2336,6 +2336,10 @@ describe("onboarding interview: the panel beside the chat on a wide screen", () 
     );
     const work = screen.getByRole("textbox", { name: "Your work" });
     expect(work.className).toContain("text-body-lg");
+    // Only the editor's gap sits between the field and its buttons.
+    const field = work.closest('[data-slot="input-field"]') as HTMLElement;
+    expect(field.className).not.toContain("mb-6");
+    expect(field.className).toContain("mb-0");
     const save = screen.getByRole("button", { name: "Save" });
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDefined();
     expect(precedes(work, save)).toBe(true);

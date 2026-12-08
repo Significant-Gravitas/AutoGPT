@@ -51,6 +51,9 @@ export function RowEditor({
         hideLabel
         size="small"
         textSize="body-lg"
+        // The field's own bottom margin keeps room for an error line this
+        // editor never shows: only the editor's gap sits above the buttons.
+        wrapperClassName="mb-0"
         value={value}
         autoFocus
         onChange={(event) => onChange(event.target.value)}
