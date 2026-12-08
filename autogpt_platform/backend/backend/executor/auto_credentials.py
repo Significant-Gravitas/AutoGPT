@@ -11,7 +11,7 @@ from typing import Any, Mapping
 
 from backend.blocks._base import BlockSchema
 from backend.data.db_accessors import experts_db
-from backend.executor.run_credentials import credentials_source
+from backend.executor.run_credentials import read_run_credentials
 from backend.integrations.credential_lease import CredentialLease
 from backend.integrations.credentials_store import (
     is_system_credential,
@@ -45,8 +45,9 @@ async def acquire_auto_credentials(
 
     ``expert_id`` holds the picker credentials to that expert's grants, the same
     allow-list the explicit credential fields go through. With the run's
-    ``organization_id``, a picked sign-in that a team or the organization owns
-    resolves there when the user may use it (`credentials_source`).
+    ``organization_id``, a picked sign-in that isn't the user's own resolves
+    to a team's or the organization's when they may use it
+    (`read_run_credentials`).
 
     Returns:
         (extra_exec_kwargs, locks): kwargs to inject into block execution,
@@ -121,15 +122,15 @@ async def acquire_auto_credentials(
                                 f"not been granted to this expert. Grant them "
                                 f"on the expert's Integrations page."
                             )
-                    source_manager, source_key = (
-                        await credentials_source(
-                            creds_manager, user_id, organization_id, cred_id
-                        )
-                        if resolve_user_id == user_id
-                        else (creds_manager, resolve_user_id)
-                    )
                     try:
-                        lease = await source_manager.acquire_lease(source_key, cred_id)
+                        lease, _ = await read_run_credentials(
+                            lambda manager, key: manager.acquire_lease(key, cred_id),
+                            creds_manager,
+                            user_id=user_id,
+                            resolve_user_id=resolve_user_id,
+                            organization_id=organization_id,
+                            credentials_id=cred_id,
+                        )
                     except ValueError:
                         if resolve_user_id != user_id:
                             # OWNER mode: the graph owner's referenced file
