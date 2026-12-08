@@ -20,7 +20,8 @@ cache-mode: none
 jobs:
   # A push that also changes code outside the catalog starts the dev deploy,
   # which publishes after its migrations. Publishing here as well could run
-  # ahead of them. If the comparison fails, dev is published here.
+  # ahead of them. A comparison that fails fails this check, so nothing
+  # publishes dev here.
   check-dev-deploy:
     name: Check whether this push deploys dev
     if: github.ref == 'refs/heads/dev'
@@ -36,11 +37,12 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           DEPLOYS=false
-          # The first 300 files, as the deploy's path filter reads them.
-          if [[ "$EVENT" == push ]] &&
-            gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename' |
-            grep '^autogpt_platform/' | grep -qv '^autogpt_platform/catalog/'; then
-            DEPLOYS=true
+          if [[ "$EVENT" == push ]]; then
+            # The first 300 files, as the deploy's path filter reads them.
+            FILES=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename')
+            if grep '^autogpt_platform/' <<< "$FILES" | grep -qv '^autogpt_platform/catalog/'; then
+              DEPLOYS=true
+            fi
           fi
           echo "deploys=$DEPLOYS" >> "$GITHUB_OUTPUT"
 
@@ -55,30 +57,30 @@ jobs:
       production_sha: ${{ steps.deploy.outputs.sha }}
     steps:
       # The production deploy that dispatched a rollout last: a platform
-      # release, or a deploy run by hand from master or dev. Its trigger job's
-      # finish time decides, across attempts, so an older deploy run again to
-      # roll back counts from when it ran again. Its commit must be on master
-      # or dev.
+      # release, or a deploy run by hand from master or dev. Of the ten such
+      # runs updated last, the one whose trigger job finished last decides,
+      # across attempts, so an older deploy run again to roll back counts from
+      # when it ran again. Its commit must be on master or dev.
       - name: Find the last production deploy
         id: deploy
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           LATEST=""
-          while IFS=$'\t' read -r RUN EVENT BRANCH HEAD; do
-            case "$EVENT:$BRANCH" in
-              release:autogpt-platform-* | workflow_dispatch:master | workflow_dispatch:dev) ;;
-              *) continue ;;
-            esac
+          while IFS=$'\t' read -r RUN HEAD; do
             AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?filter=all" \
               --jq '[.jobs[] | select(.name == "trigger" and .conclusion == "success") | .completed_at] | max // empty')
             if [[ -n "$AT" && "$AT" > "${LATEST%%$'\t'*}" ]]; then
               LATEST="$AT"$'\t'"$HEAD"
             fi
-          done < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-autogpt-deploy-prod.yml/runs?per_page=30" \
-            --jq '.workflow_runs[] | [.id, .event, .head_branch, .head_sha] | @tsv')
+          done < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-autogpt-deploy-prod.yml/runs?per_page=100" \
+            --jq '.workflow_runs
+              | map(select((.event == "release" and ((.head_branch // "") | startswith("autogpt-platform-")))
+                  or (.event == "workflow_dispatch" and (.head_branch == "master" or .head_branch == "dev"))))
+              | sort_by(.updated_at) | reverse | .[:10][]
+              | [.id, .head_sha] | @tsv')
           SHA=${LATEST#*$'\t'}
-          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No production deploy of a release, master or dev in the last 30 deploy runs" >&2; exit 1; }
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No platform release or branch deploy among the last 100 production deploy runs" >&2; exit 1; }
           for BASE in master dev; do
             STATUS=$(gh api "repos/$GITHUB_REPOSITORY/compare/$SHA...$BASE" --jq '.status')
             if [[ "$STATUS" == ahead || "$STATUS" == identical ]]; then
