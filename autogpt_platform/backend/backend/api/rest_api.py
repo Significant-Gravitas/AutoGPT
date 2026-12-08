@@ -118,6 +118,7 @@ from backend.util.workspace_storage import shutdown_workspace_storage
 from .external.fastapi_app import external_api
 from .external.v1.app import v1_app
 from .external.v2.app import v2_app
+from .external.v2.mcp_host import MCPHostMiddleware, resource_url
 from .external.v2.mcp_server import (
     WELL_KNOWN_PROTECTED_RESOURCE_PATH,
     mcp_mount,
@@ -344,7 +345,10 @@ app = fastapi.FastAPI(
 for authenticated_app in (app, external_api, v1_app, v2_app):
     authenticated_app.state.jwt_payload_validator = require_active_auth_session
 
-# First, so it sits inside the others and its 413 carries their headers. It
+# Innermost, so its 404 carries the others' headers and the body limit holds
+# the scope whose path it changes. Serves the MCP server's own host.
+app.add_middleware(MCPHostMiddleware)
+# Next, so it sits inside the others and its 413 carries their headers. It
 # covers the mounted apps too.
 app.add_middleware(RequestBodyLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
@@ -712,11 +716,13 @@ app.mount("/api/v2", v2_app)
     # Absent members are left out: Claude Code rejects a null URL.
     response_model_exclude_none=True,
 )
-async def mcp_protected_resource_metadata() -> ProtectedResourceMetadata:
+async def mcp_protected_resource_metadata(
+    request: fastapi.Request,
+) -> ProtectedResourceMetadata:
     """RFC 9728 discovery for the MCP server, which must answer at the origin
     root — FastMCP serves its copy inside the `/mcp` mount, where no client
-    looks."""
-    return protected_resource_metadata()
+    looks. On the server's own host it names that host's URL."""
+    return protected_resource_metadata(resource_url(request.scope))
 
 
 @app.get(

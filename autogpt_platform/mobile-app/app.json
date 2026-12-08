@@ -3,7 +3,7 @@
     "name": "AutoGPT",
     "slug": "autogpt-mobile",
     "owner": "autogpt",
-    "version": "0.3.0",
+    "version": "0.3.1",
     "runtimeVersion": {
       "policy": "appVersion"
     },
@@ -55,7 +55,7 @@
         "expo-image-picker",
         {
           "photosPermission": "Attach photos to your chats.",
-          "cameraPermission": false,
+          "cameraPermission": "Take photos to attach to your chats.",
           "microphonePermission": "Dictate your messages."
         }
       ],

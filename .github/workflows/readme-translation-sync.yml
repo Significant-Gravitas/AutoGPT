@@ -1,0 +1,276 @@
+name: Repo - Sync README translations
+
+# When README.md changes on dev, Claude updates the parts of each translation
+# (README.zh.md) whose English changed, and the batch-bot App opens one pull
+# request to dev with them, with auto-merge on. It also runs from the Actions
+# tab, on dev.
+#
+# Before the pull request opens, readme_translation_sync.py checks each
+# translation in code: README.md's links, images, code, headings, tables, HTML
+# tags and comments; "open source" only where README.md says it of Classic; no
+# English sentence left untranslated; and the approved wording in
+# .github/readme-translations wherever README.md has the English. Claude then
+# translates it back into English without seeing README.md and compares the
+# meaning with README.md. A failed check, a difference in meaning or an API
+# error fails the run and opens nothing, and the translation stays as it was.
+#
+# The pull request still needs a `/review` comment from a person (a bot's is
+# ignored); the PR reviewer bot's approval then lets it merge. Nothing here
+# bypasses dev's rules. A README.md change before it merges updates the same
+# pull request. If README.md goes back to what the translation on dev already
+# matches, or a later run fails, the run closes it instead.
+#
+# Claude is reached through Anthropic workload identity federation: the
+# translate job's GitHub OIDC token is exchanged for a short-lived Claude API
+# token, so no key is stored. The federation rule accepts only this
+# repository's dev branch, so that job must never run for a pull request, or
+# in an environment, which changes the OIDC token's subject. The IDs it sends
+# aren't secrets.
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - README.md
+      # A glossary change can mean the translation's wording has to change.
+      - .github/readme-translations/**
+  workflow_dispatch:
+
+permissions: {}
+
+# One run at a time, so README.md changes reach the pull request in order;
+# GitHub keeps only the newest waiting run.
+concurrency:
+  group: readme-translation-sync
+  cancel-in-progress: false
+
+jobs:
+  translate:
+    name: Translate
+    if: github.repository == 'Significant-Gravitas/AutoGPT' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # exchanged for a short-lived Claude API token
+    outputs:
+      stale: ${{ steps.status.outputs.stale }}
+      changed: ${{ steps.translate.outputs.changed }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          # The root files (README.md and its translations) and what the sync
+          # reads. A sparse checkout fetches no other file contents, so git
+          # fetches the README.md a translation was made from by its blob ID.
+          sparse-checkout: |
+            .github/workflows/scripts
+            .github/readme-translations
+
+      - name: Check whether a translation is behind README.md
+        id: status
+        run: python3 .github/workflows/scripts/readme_translation_sync.py status
+
+      # Both tokens are masked before anything else is done with them. The
+      # OIDC token stays in this step, and the Claude API token goes only to
+      # the next one. The exchange is made once: Anthropic accepts each OIDC
+      # token only once.
+      - name: Exchange the job's OIDC token for a Claude API token
+        if: steps.status.outputs.stale == 'true'
+        id: claude-token
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          FEDERATION_RULE_ID: fdrl_014famLu1qoTkKJpANHXJP5u
+          ORGANIZATION_ID: 4b23652a-56ed-4674-8a1c-6b2f66c8a71c
+          SERVICE_ACCOUNT_ID: svac_01QRf1wteE8GqNbFGvPh6TDx
+          WORKSPACE_ID: wrkspc_01F6D9RJjEoct8Vf6iBsKTJb
+        with:
+          script: |
+            const assertion = await core.getIDToken('https://api.anthropic.com');
+            core.setSecret(assertion);
+            const response = await fetch('https://api.anthropic.com/v1/oauth/token', {
+              method: 'POST',
+              redirect: 'error',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+                assertion,
+                federation_rule_id: process.env.FEDERATION_RULE_ID,
+                organization_id: process.env.ORGANIZATION_ID,
+                service_account_id: process.env.SERVICE_ACCOUNT_ID,
+                workspace_id: process.env.WORKSPACE_ID,
+              }),
+            });
+            const answer = await response.json().catch(() => ({}));
+            const token = answer.access_token;
+            if (!response.ok || typeof token !== 'string' || !token) {
+              const detail = answer.error ? ` ${answer.error.type}: ${answer.error.message}` : '';
+              const hint = response.status === 401
+                ? " The federation rule accepts only runs on this repository's dev branch;"
+                  + " the Claude Console's workload identity authentication history says which check failed."
+                : '';
+              core.setFailed(
+                `Anthropic didn't exchange the OIDC token for a Claude API token: HTTP ${response.status}${detail}.${hint}`,
+              );
+              return;
+            }
+            core.setSecret(token);
+            core.setOutput('token', token);
+
+      # Claude gets text and gives text back: no tools and no shell. Only the
+      # translations reach the output folder, and only after the checks pass.
+      - name: Translate and check
+        if: steps.status.outputs.stale == 'true'
+        id: translate
+        env:
+          ANTHROPIC_AUTH_TOKEN: ${{ steps.claude-token.outputs.token }}
+        run: python3 .github/workflows/scripts/readme_translation_sync.py translate --out "$RUNNER_TEMP/readme-translations"
+
+      - name: Keep the translations for the pull request job
+        if: steps.translate.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: readme-translations
+          path: ${{ runner.temp }}/readme-translations/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Opens or updates the sync PR when the translate job changed a translation.
+  pull-request:
+    name: Open or update the pull request
+    needs: translate
+    if: needs.translate.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Fetch the translations the translate job made
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: readme-translations
+          path: ${{ runner.temp }}/readme-translations
+
+      # Checked again in this job, which never holds the Claude API token, and
+      # before the App token exists. Only the translations' own files are
+      # copied in.
+      - name: Check the translations again and put them in place
+        id: apply
+        run: python3 .github/workflows/scripts/readme_translation_sync.py apply --from "$RUNNER_TEMP/readme-translations"
+
+      # Minted after the files are checked, and handed only to the PR steps.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        if: steps.apply.outputs.changed == 'true'
+        id: app-token
+        with:
+          app-id: ${{ vars.BATCH_BOT_APP_ID }}
+          private-key: ${{ secrets.BATCH_BOT_PRIVATE_KEY }}
+          permission-contents: write # push the sync branch, enable auto-merge
+          permission-pull-requests: write # open or update the sync PR
+
+      - name: Open or update the sync PR
+        if: steps.apply.outputs.changed == 'true'
+        id: pr
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          # Commits made through the API as the App, so they are signed and
+          # attributed to it.
+          sign-commits: true
+          base: dev
+          branch: automation/readme-translation-sync
+          delete-branch: true
+          add-paths: ${{ steps.apply.outputs.paths }}
+          title: "docs: update ${{ steps.apply.outputs.files }} from README.md"
+          commit-message: |
+            docs: update ${{ steps.apply.outputs.files }} from README.md
+
+            Co-authored-by: Claude Fable 5.2 (Claude API) <noreply@anthropic.com>
+          body: |
+            ### Why / What / How
+
+            Brings ${{ steps.apply.outputs.files }} up to date with README.md as of ${{ github.sha }}. Opened by `.github/workflows/readme-translation-sync.yml` in [this run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}), whose summary has the checks and Claude's token use.
+
+            Claude (Fable 5.2, through the Claude API, with no tools) was asked to change only the parts whose English changed or that a check flagged. Before this pull request opened, the translation passed code checks against README.md: the same links, images, code, headings, tables, HTML tags and comments; "open source" only where README.md says it of Classic; no English sentence left untranslated; and the approved wording in `.github/readme-translations`. Claude then translated it back into English without seeing README.md, and that back-translation means the same as README.md.
+
+            The workflow turns on auto-merge. It needs a `/review` comment from a person or an agent (a bot account's is ignored); it merges once the PR reviewer bot approves it and CI passes. If auto-merge isn't on, the run couldn't turn it on, so merge it after review instead. A README.md change before then updates this pull request, and a sync run that fails closes it.
+
+            ### Changes 🏗️
+
+            - ${{ steps.apply.outputs.files }}: the updated translation, and the hidden comment that names the README.md it was translated from.
+
+            ### Agents and large language models used
+
+            Claude Fable 5.2 (`claude-fable-5-2`) through the Claude API, called by the README translation workflow.
+
+            ### Checklist 📋
+
+            - [x] Only the translations changed
+            - [x] Checked against README.md in code, and for meaning through a back-translation
+
+      # The pull request is already open and up to date here. If auto-merge
+      # can't be turned on, it stays open to be merged by hand after review:
+      # failing this job would make close-outdated close it.
+      - name: Turn on auto-merge
+        if: steps.pr.outputs.pull-request-number != '' && steps.pr.outputs.pull-request-operation != 'closed'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUMBER: ${{ steps.pr.outputs.pull-request-number }}
+        run: gh pr merge "$PR_NUMBER" --auto --squash --repo "$GITHUB_REPOSITORY"
+
+  # Closes a sync PR that is still open when it may translate what README.md
+  # no longer says, so that can't merge: when every translation already
+  # matches README.md, for example after README.md is reverted, and when a job
+  # above fails or times out (a job that times out ends cancelled), as the
+  # open PR may be for an earlier README.md or glossary. The next successful
+  # run opens a new one. A run someone cancels does nothing here.
+  close-outdated:
+    name: Close an outdated pull request
+    needs: [translate, pull-request]
+    if: >-
+      !cancelled() && (
+      needs.translate.outputs.stale == 'false' ||
+      contains(needs.*.result, 'failure') ||
+      contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pull-requests: read # find an open sync PR
+    steps:
+      - name: Find an open sync PR
+        id: outdated
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          number=$(gh pr list --repo "$GITHUB_REPOSITORY" --base dev \
+            --head automation/readme-translation-sync --state open \
+            --json number --jq '.[0].number // empty')
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        if: steps.outdated.outputs.number != ''
+        id: app-token
+        with:
+          app-id: ${{ vars.BATCH_BOT_APP_ID }}
+          private-key: ${{ secrets.BATCH_BOT_PRIVATE_KEY }}
+          permission-contents: write # delete the sync branch
+          permission-pull-requests: write # close the sync PR
+
+      - name: Close the sync PR that README.md no longer matches
+        if: steps.outdated.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUMBER: ${{ steps.outdated.outputs.number }}
+          RUN_FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          if [ "$RUN_FAILED" = true ]; then
+            comment="A later sync run failed ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID), so this update may not match README.md and the glossary on dev any more. The next successful run opens a new pull request."
+          else
+            comment="README.md now matches the translation on dev, so this update is no longer needed."
+          fi
+          gh pr close "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --delete-branch --comment "$comment"
