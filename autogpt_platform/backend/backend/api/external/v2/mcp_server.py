@@ -176,9 +176,10 @@ UNSCOPED_EXTERNAL_TOOLS: dict[str, str] = {
 # ---------------------------------------------------------------------------
 
 
-# The path `/mcp` ends up on, counting from the origin: v2 is mounted at
-# /api/v2, the MCP app inside it.
-MCP_RESOURCE_PATH = "/api/v2/mcp"
+# Where the v2 app mounts the MCP app, and the path that ends up on, counting
+# from the origin: v2 is mounted at /api/v2.
+MCP_PATH = "/mcp"
+MCP_RESOURCE_PATH = f"/api/v2{MCP_PATH}"
 
 # RFC 9728 §3.1: the well-known segment is inserted between host and resource
 # path, so this is the URL a client derives — and it is on the origin root.

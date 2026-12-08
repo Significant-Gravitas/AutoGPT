@@ -239,7 +239,7 @@ The tools a key can't use don't appear in its tool list at all. If an assistant 
 Each tool is listed with a title and four hints about what it does, which clients such as Claude and ChatGPT use to decide when to ask you before a call:
 
 * `readOnlyHint`: the tool changes nothing.
-* `destructiveHint`: it can change or delete something that already exists. `run_agent` counts, because a run does whatever the agent's blocks do.
+* `destructiveHint`: it can change or delete something that already exists. `run_agent` counts, because a run does whatever the agent's blocks do, and so does `setup_agent_webhook_trigger`, because the trigger starts a run on every event.
 * `idempotentHint`: repeating the same call changes nothing further.
 * `openWorldHint`: it reaches the public web or a service outside your AutoGPT account, such as a webhook trigger's service or whatever a run calls.
 
@@ -247,7 +247,7 @@ Each tool is listed with a title and four hints about what it does, which client
 
 ## Call the tools from code
 
-An assistant learns each tool's arguments from the server, so you only need this section to call the tools from your own code. A tool returns one JSON object, sent as text in the first content part of its result. The object's `type` says what kind of answer it is and its `message` describes it in words. Results also carry a `session_id`, which changes on every call; you never send it back.
+An assistant learns each tool's arguments from the server, so you only need this section to call the tools from your own code. A tool returns one JSON object, sent as text in the first content part of its result. The object's `type` says what kind of answer it is and its `message` describes it in words.
 
 Running an agent takes three calls:
 

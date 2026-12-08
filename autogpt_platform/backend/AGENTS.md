@@ -153,28 +153,20 @@ The expert style eval (`backend/copilot/eval/style/`) reads the roster from that
 
 ### Adding a new block
 
-Follow the comprehensive [Block SDK Guide](@../../docs/platform/block-sdk-guide.md) which covers:
-
-- Provider configuration with `ProviderBuilder`
-- Block schema definition
-- Authentication (API keys, OAuth, webhooks)
-- Testing and validation
-- File organization
+Read [Build your own Blocks](../../docs/platform/new_blocks.md) first. It names the tested block to copy for each kind of integration, and the rules every block has to follow. The [Block SDK Guide](../../docs/platform/block-sdk-guide.md) covers `ProviderBuilder` in more detail.
 
 Quick steps:
 
-1. Create new file in `backend/blocks/`
-2. Configure provider using `ProviderBuilder` in `_config.py`
-3. Inherit from `Block` base class
-4. Define input/output schemas using `BlockSchema`
-5. Implement async `run` method
-6. Generate unique block ID using `uuid.uuid4()`
-7. Test with `poetry run pytest backend/blocks/test/test_block.py`
+1. Copy the closest example block from the guide's table into `backend/blocks/`
+2. If the block uses a provider, configure it with `ProviderBuilder` in `_config.py`
+3. Inherit from `Block` and define the input/output schemas with `BlockSchemaInput`, `BlockSchemaOutput` and `SchemaField`
+4. Implement the async `run` method
+5. Give the block a fixed ID: generate a version 4 UUID once (`python -c "import uuid; print(uuid.uuid4())"`) and paste it in as a string literal. Never compute it in code; a new ID on every start breaks every saved workflow that uses the block
+6. Declare what running the block does with `effect=BlockEffect.…`; `test_block_declares_an_effect` fails a block without one
+7. Test with `poetry run pytest backend/blocks/test/test_block.py -k <YourBlock>`
 
 Note: when making many new blocks analyze the interfaces for each of these blocks and picture if they would go well together in a graph-based editor or would they struggle to connect productively?
 ex: do the inputs and outputs tie well together?
-
-If you get any pushback or hit complex block conditions check the new_blocks guide in the docs.
 
 #### Handling files in blocks with `store_media_file()`
 

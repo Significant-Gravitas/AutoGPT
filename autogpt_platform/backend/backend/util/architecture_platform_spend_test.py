@@ -33,6 +33,9 @@ _VOICE_INTERVIEW_BOUNDS = (
 )
 
 _PLATFORM_KEY_MODEL_CALLS = {
+    "api/features/experts/raise_profile.py draft_profile": (
+        "one bounded call after a successful create, subject to the lifetime create cap"
+    ),
     "api/features/onboarding_dump/interview_details.py _read": (
         "the typed interview's details for its ending screen: the model is "
         "asked at most twice per turn of the person's (a Redis counter per "

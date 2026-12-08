@@ -9,7 +9,7 @@ RFC 6749 clients do, and then calls the MCP server with the token it got.
 import secrets
 import uuid
 from collections.abc import AsyncGenerator
-from typing import Optional
+from typing import Any, Optional
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlparse
 
@@ -100,6 +100,29 @@ async def test_an_mcp_client_signs_in_with_a_pre_registered_app(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_an_mcp_client_signs_in_at_the_url_without_its_trailing_slash(
+    oauth_app: OAuthClientInformationFull, monkeypatch: pytest.MonkeyPatch
+):
+    """Claude's connector sends the server URL without its trailing slash and
+    follows no redirect. The URL the resource document names is that one."""
+    storage = _Storage(
+        oauth_app.model_copy(
+            update={"token_endpoint_auth_method": "client_secret_post"}
+        )
+    )
+
+    await _sign_in(
+        storage,
+        OAuthClientMetadata(redirect_uris=[REDIRECT_URI]),
+        monkeypatch,
+        trailing_slash="",
+    )
+
+    assert storage.tokens is not None
+    assert not str(protected_resource_metadata().resource).endswith("/")
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     "redirect_uri",
     [REDIRECT_URI, "https://agents.example/oauth/callback"],
@@ -139,10 +162,29 @@ async def test_an_mcp_client_registers_itself_and_signs_in(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "auth_members",
+    [
+        {},
+        # ChatGPT's: it prefers private_key_jwt, which this server doesn't
+        # advertise, so it signs in with none, and it adds a grant type.
+        {
+            "token_endpoint_auth_method": "private_key_jwt",
+            "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+            "grant_types": [
+                "authorization_code",
+                "refresh_token",
+                "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            ],
+        },
+    ],
+    ids=["a public client's document", "ChatGPT's document"],
+)
 async def test_an_mcp_client_signs_in_with_a_metadata_document(
     mcp_user: str,
     monkeypatch: pytest.MonkeyPatch,
     fresh_metadata_document_limits: None,
+    auth_members: dict[str, Any],
 ):
     """Given a metadata URL, the SDK's client uses it as its client ID once the
     server advertises support, with registration off. The server fetches the
@@ -160,6 +202,7 @@ async def test_an_mcp_client_signs_in_with_a_metadata_document(
         client_id=client_id,
         client_name="MCP test client",
         redirect_uris=["http://localhost/callback"],
+        **auth_members,
     )
     fetch = AsyncMock(return_value=(document, 300))
     monkeypatch.setattr(oauth_client_metadata, "_fetch", fetch)
@@ -190,8 +233,10 @@ async def _sign_in(
     client_metadata: OAuthClientMetadata,
     monkeypatch: pytest.MonkeyPatch,
     client_metadata_url: Optional[str] = None,
+    trailing_slash: str = "/",
 ) -> "_ConsentPage":
-    """Call the MCP server as a signed-out client; it must sign in to get a 200."""
+    """Call the MCP server as a signed-out client; it must sign in to get a 200.
+    Like Claude, the client follows no redirect."""
     server_url = str(protected_resource_metadata().resource)
     consent = _ConsentPage()
     provider = OAuthClientProvider(
@@ -212,7 +257,7 @@ async def _sign_in(
         transport=transport, auth=provider
     ) as client:
         response = await client.post(
-            f"{server_url}/",
+            f"{server_url}{trailing_slash}",
             json=INITIALIZE,
             headers={"Accept": "application/json, text/event-stream"},
         )
