@@ -101,9 +101,14 @@ function ReadyBody({ check, onRegister }: BodyProps) {
       ) : null}
       {check.self_registration ? (
         <Text variant="body" tone="body">
-          Clients that run on a person&apos;s own computer can register
-          themselves to sign in, so they need no client ID
-          (OAUTH_DYNAMIC_CLIENT_REGISTRATION is on).
+          MCP clients can register themselves to sign in, so they need no client
+          ID (OAUTH_DYNAMIC_CLIENT_REGISTRATION is on).
+        </Text>
+      ) : null}
+      {check.metadata_documents ? (
+        <Text variant="body" tone="body">
+          Claude, ChatGPT and Claude Code sign in with a metadata document, so
+          they need no client ID (OAUTH_CLIENT_ID_METADATA_DOCUMENTS is on).
         </Text>
       ) : null}
       {apps.length === 0 ? (

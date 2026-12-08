@@ -23,8 +23,9 @@ SCOPES = [
 ]
 NO_APP = (
     "no registered app that is turned on may ask for every permission the "
-    "MCP server's tools need, and clients may not register themselves "
-    "(OAUTH_DYNAMIC_CLIENT_REGISTRATION is off)"
+    "MCP server's tools need, clients may not register themselves "
+    "(OAUTH_DYNAMIC_CLIENT_REGISTRATION is off), and they may not sign in "
+    "with a metadata document (OAUTH_CLIENT_ID_METADATA_DOCUMENTS is off)"
 )
 
 
@@ -55,6 +56,7 @@ def _check(**changes) -> MCPSignInCheck:
         "server_url": SERVER_URL,
         "base_url_is_set": True,
         "self_registration": False,
+        "metadata_documents": False,
         "scopes": SCOPES,
         "usable": [],
         "near": [],
@@ -67,6 +69,7 @@ def test_a_usable_app_is_all_a_client_needs():
         server_url=SERVER_URL,
         scopes=SCOPES,
         self_registration=False,
+        metadata_documents=False,
         apps=[MCPSignInApp(id="app-1", name="Claude Code", client_id="claude-code")],
     )
 
@@ -151,6 +154,16 @@ def test_clients_that_may_register_themselves_need_no_app():
     assert check.apps == []
     # Still named: a client that can't register itself needs an app.
     assert check.notes == ["Claude Code (claude-code) may not ask for WRITE_LIBRARY"]
+
+
+def test_clients_that_sign_in_with_a_metadata_document_need_no_app():
+    """Claude, ChatGPT and Claude Code sign in this way, with registration
+    off."""
+    check = _check(metadata_documents=True)
+
+    assert check.metadata_documents
+    assert check.problems == []
+    assert check.apps == []
 
 
 def test_registering_themselves_does_not_make_up_for_an_unset_base_url():

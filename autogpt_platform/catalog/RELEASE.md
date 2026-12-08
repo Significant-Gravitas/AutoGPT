@@ -1,10 +1,10 @@
 # Catalogue release contract
 
 `release.json` binds the complete catalogue and the whole expert roster to one
-release. It is not a record that an environment has applied it. Every deploy of
-the AutoGPT backend runs `publish-skills-catalog` right after database migrations,
-which publishes this folder as of the deployed commit. Validation in this folder
-neither connects to a database nor publishes a release.
+release. It is not a record that an environment has applied it. Merging a change
+to this folder on `dev` publishes it to dev and production (see the README's
+Publishing section). Validation in this folder neither connects to a database nor
+publishes a release.
 
 ## Schema version 2
 
@@ -90,7 +90,10 @@ except the optional ones, and no others:
 | `access_flag` | optional; a PostHog flag key (letters, digits, `-` and `_`) or null; only users that flag is on for see the expert |
 
 `python tools/check.py` enforces this schema; `python tools/release.py check`
-binds each file's bytes and `skills` into the manifest.
+binds each file's bytes and `skills` into the manifest. The check also refuses
+roster text that tells an expert to wait for its owner's yes or approval before
+acting: the platform holds outward steps for approval itself, so the roster says
+what the expert does and who decides, never when to ask.
 
 ## Editing and checking
 
@@ -101,7 +104,7 @@ git add catalog.yml skills/ experts/
 python tools/release.py refresh
 python tools/check.py
 python tools/release.py check
-python -m unittest discover -s tools -p test_release.py
+python -m unittest discover -s tools -p "test_*.py"
 ```
 
 `refresh` regenerates `schema_version`, `catalog_sha256`, `packages` and `experts`
@@ -114,8 +117,8 @@ an applied key must never be repurposed for different content.
 
 ## Publishing
 
-`publish-skills-catalog` runs on every backend deploy, right after database
-migrations, and publishes this folder as of the deployed commit:
+`publish-skills-catalog` publishes this folder whenever it changes on `dev`, and
+again on every deploy:
 
 - New or changed packages become immutable, content-addressed marketplace
   versions.

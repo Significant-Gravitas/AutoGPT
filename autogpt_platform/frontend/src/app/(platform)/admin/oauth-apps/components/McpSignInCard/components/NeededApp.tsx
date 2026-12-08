@@ -5,6 +5,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
 import { CheckList } from "../../CheckList";
+import { neededAppLead } from "../helpers";
 
 interface Props {
   check: MCPSignInCheck;
@@ -25,9 +26,7 @@ export function NeededApp({ check, onRegister }: Props) {
       ) : null}
       <div className="flex flex-col items-start gap-2">
         <Text variant="body" weight="medium" tone="body">
-          {check.self_registration
-            ? "A client that sends people back to a website can't register itself. It needs an app that is allowed all of these permissions:"
-            : "An app for MCP clients has to be allowed all of these permissions:"}
+          {neededAppLead(check)}
         </Text>
         <ul
           aria-label="Permissions MCP clients ask for"

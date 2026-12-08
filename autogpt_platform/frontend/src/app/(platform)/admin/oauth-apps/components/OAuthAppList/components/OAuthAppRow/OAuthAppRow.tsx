@@ -8,6 +8,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
 import { TurnOffOAuthAppDialog } from "../../../TurnOffOAuthAppDialog/TurnOffOAuthAppDialog";
+import { ownerlessOwner } from "./helpers";
 import { useOAuthAppRow } from "./useOAuthAppRow";
 
 interface Props {
@@ -89,8 +90,8 @@ function AppDetails({ app }: { app: AdminOAuthApp }) {
         {app.client_id}
       </Text>
       <Text variant="small" tone="secondary">
-        Owner: {app.owner_email ?? "none, the client registered itself"} ·
-        Registered {format(app.created_at, "d MMM yyyy")}
+        Owner: {app.owner_email ?? ownerlessOwner(app.client_id)} · Registered{" "}
+        {format(app.created_at, "d MMM yyyy")}
       </Text>
       <ul aria-label="Scopes" className="flex flex-wrap gap-1">
         {app.scopes.map((scope) => (

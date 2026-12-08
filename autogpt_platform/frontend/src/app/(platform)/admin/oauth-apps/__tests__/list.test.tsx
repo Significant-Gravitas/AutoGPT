@@ -70,6 +70,30 @@ describe("OAuth apps list", () => {
     ).toBeDefined();
   });
 
+  test("says an app with no owner and a URL for a client ID is identified by its metadata document", async () => {
+    serve({
+      apps: [
+        makeApp({
+          id: "app-3",
+          name: "Claude",
+          client_id: "https://claude.ai/oauth/mcp-oauth-client-metadata",
+          is_public: true,
+          owner_id: null,
+          owner_email: null,
+        }),
+      ],
+    });
+
+    render(await OAuthAppsPage());
+
+    const claude = await screen.findByRole("listitem", { name: "Claude" });
+    expect(
+      within(claude).getByText(
+        "Owner: none, the client is identified by its metadata document · Registered 4 Mar 2026",
+      ),
+    ).toBeDefined();
+  });
+
   test("says when no app is registered", async () => {
     serve({ apps: [] });
 

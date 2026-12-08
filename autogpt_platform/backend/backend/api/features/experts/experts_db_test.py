@@ -40,13 +40,17 @@ from backend.api.features.experts.models import (
     VoiceSample,
     encode_voice_preferences,
 )
+from backend.api.features.experts.raise_profile import DraftedProfile
 from backend.api.features.experts.roster import RosterError, load_roster
 from backend.api.features.graph_executions.review.model import ReviewItem
 from backend.api.features.graph_executions.review.service import process_reviews
 from backend.api.features.library import db as library_db
 from backend.api.features.library import model as library_model
 from backend.api.features.store.categories import StoreCategory
-from backend.api.features.store.skill_catalog_checkout import catalog_checkout
+from backend.api.features.store.skill_catalog_checkout import (
+    catalog_checkout,
+    catalog_overridden,
+)
 from backend.api.features.store.skill_catalog_release import CatalogError, load_catalog
 from backend.api.model import CreateGraph
 from backend.blocks.io import AgentInputBlock
@@ -60,6 +64,7 @@ from backend.copilot.tools.skills import (
     _NAME_RE,
     list_user_skills,
     read_user_skill_with_body,
+    store_user_skill,
 )
 from backend.copilot.tools.skills_test import _FakeWorkspaceManager, _patch_skills_path
 from backend.data.db import prisma as db_client
@@ -258,13 +263,15 @@ def _load_catalog_roster() -> tuple[Path, tuple[seed.RosterEntry, ...]] | str:
     """The shipped roster from the skills catalog, loaded once.
 
     Returns the catalog root and its entries, or why it could not be read, so
-    a run pointed at a catalog it cannot read skips the roster tests rather
-    than erroring.
+    a run pointed at another catalog it cannot read skips the roster tests.
+    The bundled catalog failing to load raises.
     """
     try:
         root = catalog_checkout().root
         return root, tuple(load_roster(root))
     except (RosterError, CatalogError, OSError, httpx.HTTPError) as exc:
+        if not catalog_overridden():
+            raise
         return f"skills catalog roster unavailable: {exc}"
 
 
@@ -1577,6 +1584,212 @@ async def test_raise_expert_installs_a_marketplace_skill(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_raise_expert_in_an_area_starts_with_its_skills_and_a_profile_from_its_name(
+    server: SpinTestServer, hub_listing, explicit: bool
+):
+    """The whole of an area-first create: a name and an area go in, and the
+    expert that comes out has the area's skill installed and the job its name
+    suggests."""
+    owner = await _create_seed_user()
+    # The area's starter skills are its most installed, and this database
+    # holds other tests' listings too.
+    await prisma.models.SkillListing.prisma().update(
+        where={"id": hub_listing.id}, data={"installCount": 1_000_000}
+    )
+    drafted = DraftedProfile(
+        job_title="Copy Editor",
+        tagline="Edits your drafts until they read cleanly.",
+        identity="You are Red Pen, an AI Expert for copy editing.",
+    )
+
+    with (
+        _patch_skills_path(_FakeWorkspaceManager()),
+        patch.object(
+            experts_db.raise_profile,
+            "draft_profile",
+            new_callable=AsyncMock,
+            return_value=drafted,
+        ) as draft,
+    ):
+        raised = await experts_db.create_raised_expert(
+            owner.id,
+            name="Red Pen",
+            role="Writer",
+            voice_preferences=None,
+            category="content",
+            attachments=_marketplace_skill(hub_listing.slug) if explicit else None,
+        )
+        installed = await read_user_skill_with_body(
+            owner.id, hub_listing.slug, expert_id=raised.expert.id
+        )
+
+    assert raised.expert.skills[0] == hub_listing.slug
+    assert raised.expert.skills.count(hub_listing.slug) == 1
+    assert installed is not None
+    listing = await prisma.models.SkillListing.prisma().find_unique_or_raise(
+        where={"id": hub_listing.id}
+    )
+    assert listing.installCount == 1_000_000 + int(explicit)
+    assert raised.expert.categories == ["content"]
+    assert raised.expert.job_title == "Copy Editor"
+    assert raised.expert.tagline == "Edits your drafts until they read cleanly."
+    assert raised.expert.identity == "You are Red Pen, an AI Expert for copy editing."
+    name, category, starters = draft.await_args.args
+    assert (name, category) == ("Red Pen", "content")
+    assert starters[0].slug == hub_listing.slug
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_raise_expert_in_an_area_keeps_the_about_it_was_given(
+    server: SpinTestServer,
+):
+    owner = await _create_seed_user()
+
+    with (
+        _patch_skills_path(_FakeWorkspaceManager()),
+        patch.object(
+            experts_db.raise_profile, "draft_profile", new_callable=AsyncMock
+        ) as draft,
+    ):
+        raised = await experts_db.create_raised_expert(
+            owner.id,
+            name="Red Pen",
+            role=None,
+            voice_preferences=None,
+            about="Edits my newsletter every Friday.",
+            category="general",
+        )
+
+    draft.assert_not_awaited()
+    assert raised.expert.identity == "Edits my newsletter every Friday."
+    assert raised.expert.categories == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_raise_expert_in_an_area_keeps_the_default_identity_when_no_profile_comes(
+    server: SpinTestServer,
+):
+    owner = await _create_seed_user()
+
+    with (
+        _patch_skills_path(_FakeWorkspaceManager()),
+        patch.object(
+            experts_db.raise_profile,
+            "draft_profile",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+    ):
+        raised = await experts_db.create_raised_expert(
+            owner.id,
+            name="Nova",
+            role=None,
+            voice_preferences=None,
+            category="general",
+        )
+
+    assert raised.expert.identity == experts_db._raised_identity("Nova")
+    assert raised.expert.job_title is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_raise_expert_keeps_its_skills_if_the_profile_write_fails(
+    server: SpinTestServer,
+    hub_listing,
+):
+    owner = await _create_seed_user()
+    await prisma.models.SkillListing.prisma().update(
+        where={"id": hub_listing.id}, data={"installCount": 1_000_000}
+    )
+    drafted = DraftedProfile(
+        job_title="Copy Editor", tagline="Edits drafts.", identity="Edit drafts."
+    )
+
+    with (
+        _patch_skills_path(_FakeWorkspaceManager()),
+        patch.object(experts_db.raise_profile, "draft_profile", return_value=drafted),
+        patch(
+            "prisma.actions.ExpertActions.update_many",
+            side_effect=prisma.errors.PrismaError("Profile write failed"),
+        ),
+    ):
+        raised = await experts_db.create_raised_expert(
+            owner.id, "Red Pen", None, None, category="content"
+        )
+        installed = await read_user_skill_with_body(
+            owner.id, hub_listing.slug, expert_id=raised.expert.id
+        )
+
+    assert raised.expert.identity == experts_db._raised_identity("Red Pen")
+    assert hub_listing.slug in raised.expert.skills
+    assert installed is not None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_raise_expert_keeps_instructions_edited_during_the_profile_draft(
+    server: SpinTestServer,
+):
+    owner = await _create_seed_user()
+    instructions = "Edit only my newsletter."
+
+    async def draft_profile(*args) -> DraftedProfile:
+        await prisma.models.Expert.prisma().update_many(
+            where={"ownerUserId": owner.id}, data={"identity": instructions}
+        )
+        return DraftedProfile(
+            job_title="Copy Editor",
+            tagline="Edits your drafts.",
+            identity="You are Red Pen, an AI Expert for copy editing.",
+        )
+
+    with (
+        _patch_skills_path(_FakeWorkspaceManager()),
+        patch.object(experts_db.raise_profile, "draft_profile", draft_profile),
+    ):
+        raised = await experts_db.create_raised_expert(
+            owner.id, "Red Pen", None, None, category="content"
+        )
+
+    assert raised.expert.identity == instructions
+    stored = await experts_db.get_expert(owner.id, raised.expert.id)
+    assert stored is not None
+    assert stored.identity == instructions
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_raise_expert_succeeds_if_a_starter_skill_is_delisted(
+    server: SpinTestServer,
+    hub_listing,
+):
+    owner = await _create_seed_user()
+    await prisma.models.SkillListing.prisma().update(
+        where={"id": hub_listing.id}, data={"installCount": 1_000_000}
+    )
+    starters = await experts_db.starter_skills.starter_skills("content")
+    assert starters[0].slug == hub_listing.slug
+    await prisma.models.SkillListingVersion.prisma().update_many(
+        where={"skillListingId": hub_listing.id}, data={"isAvailable": False}
+    )
+
+    with (
+        _patch_skills_path(_FakeWorkspaceManager()),
+        patch.object(
+            experts_db.starter_skills, "starter_skills", return_value=starters
+        ),
+    ):
+        raised = await experts_db.create_raised_expert(
+            owner.id, "Red Pen", None, None, category="content", about="Edit drafts."
+        )
+
+    assert hub_listing.slug not in raised.expert.skills
+    assert any(
+        failure.id == hub_listing.slug and failure.reason == "unavailable"
+        for failure in raised.failed_attachments
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_raise_expert_rejects_a_marketplace_skill_that_is_not_listed(
     server: SpinTestServer,
 ):
@@ -1628,19 +1841,13 @@ async def test_a_failed_hub_install_keeps_the_library_skill_of_the_same_slug(
         "install_marketplace_skill",
         AsyncMock(side_effect=RuntimeError("storage down")),
     )
-    with (
-        patch.object(
-            experts_db.raise_attachments,
-            "get_default_skill_with_body",
-            return_value=None,
-        ),
-        patch.object(
-            experts_db.raise_attachments,
-            "read_user_skill_with_body",
-            new_callable=AsyncMock,
-            return_value=SimpleNamespace(name="My Own Playbook"),
-        ),
-    ):
+    with _patch_skills_path(_FakeWorkspaceManager()):
+        await store_user_skill(
+            owner.id,
+            name=hub_listing.slug,
+            description="My own playbook",
+            body="Review each draft for spelling.",
+        )
         raised = await experts_db.create_raised_expert(
             owner.id,
             name="Nova",
@@ -1649,8 +1856,13 @@ async def test_a_failed_hub_install_keeps_the_library_skill_of_the_same_slug(
             attachments=_marketplace_skill(hub_listing.slug)
             + _library_skill(hub_listing.slug),
         )
+        installed = await read_user_skill_with_body(
+            owner.id, hub_listing.slug, expert_id=raised.expert.id
+        )
 
-    assert raised.expert.skills == ["My Own Playbook"]
+    assert raised.expert.skills == [hub_listing.slug]
+    assert installed is not None
+    assert installed.description == "My own playbook"
     assert [(f.source, f.reason) for f in raised.failed_attachments] == [
         ("marketplace", "installation_failed")
     ]
@@ -2834,7 +3046,8 @@ async def test_seed_roster_exposes_two_voice_samples_per_template(
     await _load_roster_store_assets()
     await seed.seed_roster(list(fixture_roster.values()))
     ids = await _seeded_template_ids_of(fixture_roster)
-    seeded = {t.name: t for t in await experts_db.list_templates() if t.id in ids}
+    # The seed writes drafts too, and list_templates hides them.
+    seeded = {t.name: t for t in await experts_db.list_all_templates() if t.id in ids}
     for entry in fixture_roster.values():
         template = seeded[entry["name"]]
         assert len(template.voice_samples) == 2
@@ -3768,7 +3981,8 @@ async def test_seed_roster_round_trip(
     first_ids = await _seeded_template_ids_of(fixture_roster)
     assert len(first_ids) == len(fixture_roster)
 
-    templates = await experts_db.list_templates()
+    # The seed writes drafts too, and list_templates hides them.
+    templates = await experts_db.list_all_templates()
     seeded = {t.name: t for t in templates if t.id in first_ids}
     assert {e["name"] for e in fixture_roster.values()} == set(seeded)
     for entry in fixture_roster.values():
@@ -3784,7 +3998,7 @@ async def test_seed_roster_round_trip(
     second_ids = await _seeded_template_ids_of(fixture_roster)
     assert first_ids == second_ids
 
-    templates_after = await experts_db.list_templates()
+    templates_after = await experts_db.list_all_templates()
     seeded_after = [t for t in templates_after if t.id in second_ids]
     assert len(seeded_after) == len(fixture_roster)
 
@@ -3817,7 +4031,8 @@ async def test_seed_roster_archives_a_retired_template(
     for archived in (retired, legacy):
         row = await prisma.models.Expert.prisma().find_unique(where={"id": archived.id})
         assert row is not None and row.isArchived
-    listed = {t.id for t in await experts_db.list_templates()}
+    # The seed writes drafts too, and list_templates hides them.
+    listed = {t.id for t in await experts_db.list_all_templates()}
     assert retired.id not in listed
     assert legacy.id not in listed
     assert set(ids) <= listed
@@ -4118,9 +4333,10 @@ async def test_roster_preloads_resolve_and_hire_installs_cleanly(
         assert await seed._resolve_active_version_id(slug) == version_id, slug
 
     await seed.seed_roster(list(fixture_roster.values()))
+    # The seed writes drafts too, and list_templates hides them.
     template_ids = await _seeded_template_ids_of(fixture_roster)
     templates = {
-        t.name: t for t in await experts_db.list_templates() if t.id in template_ids
+        t.name: t for t in await experts_db.list_all_templates() if t.id in template_ids
     }
     for entry in fixture_roster.values():
         expected_versions = {expected[p["slug"]] for p in entry["preloads"]}
@@ -4132,9 +4348,11 @@ async def test_roster_preloads_resolve_and_hire_installs_cleanly(
 
     # Fresh users keep every hire below the active-expert cap. Reusing fixture
     # users would also make hire_expert return old copies and skip preloads.
-    results = await _hire_roster_and_assert_preloads(
-        fixture_roster, templates, expected
-    )
+    # Drafts are hired the way staff hire them, with every flag on.
+    with patch.object(visibility, "is_flag_key_enabled", AsyncMock(return_value=True)):
+        results = await _hire_roster_and_assert_preloads(
+            fixture_roster, templates, expected
+        )
 
     # Each hire schedules exactly the cadences its template declares.
     for persona, entry in fixture_roster.items():
@@ -6530,7 +6748,8 @@ async def test_seed_roster_files_every_template_under_a_canonical_category(
     await _load_roster_store_assets()
     await seed.seed_roster(list(fixture_roster.values()))
     ids = await _seeded_template_ids_of(fixture_roster)
-    seeded = {t.name: t for t in await experts_db.list_templates() if t.id in ids}
+    # The seed writes drafts too, and list_templates hides them.
+    seeded = {t.name: t for t in await experts_db.list_all_templates() if t.id in ids}
 
     for entry in fixture_roster.values():
         assert seeded[entry["name"]].categories == entry["categories"]

@@ -11,12 +11,16 @@ from prisma.errors import UniqueViolationError
 from prisma.models import OAuthApplication
 
 from .oauth_app import (
+    APP_DESCRIPTION,
+    APP_NAME,
+    CALLBACK_PORTS,
     GRANT_TYPES,
     REDIRECT_URIS,
     SCOPES,
     RegistrationCheck,
     compare_registration,
     ensure_local_executor_oauth_app,
+    is_local_pc_app,
 )
 
 CLIENT_ID = "autogpt-local-executor"
@@ -28,7 +32,7 @@ def _row(**changes) -> OAuthApplication:
         "createdAt": datetime(2026, 12, 1, tzinfo=UTC),
         "updatedAt": datetime(2026, 12, 1, tzinfo=UTC),
         "lastUsedAt": datetime(2026, 12, 1, tzinfo=UTC),
-        "name": "AutoGPT Local Executor",
+        "name": APP_NAME,
         "description": None,
         "logoUrl": None,
         "clientId": CLIENT_ID,
@@ -103,9 +107,10 @@ def test_a_callback_on_another_machine_is_a_note_not_a_problem():
             "it lacks the grant type refresh_token",
         ),
         (
-            {"redirectUris": REDIRECT_URIS[:-2]},
-            "it does not accept the executor's callback on port 41909, 41910 "
-            "(http://localhost:<port>/callback)",
+            # 127.0.0.1 is another host to the server, so no port is covered.
+            {"redirectUris": ["http://127.0.0.1:41899/callback"]},
+            "it does not accept the executor's callback on port "
+            f"{', '.join(map(str, CALLBACK_PORTS))} (http://localhost:<port>/callback)",
         ),
     ],
 )
@@ -117,12 +122,23 @@ def test_each_problem_that_stops_sign_in_is_named(changes: dict, problem: str):
 
 
 @pytest.mark.parametrize(
+    "registered", [["http://localhost/callback"], ["http://localhost:41899/callback"]]
+)
+def test_one_callback_on_this_computer_takes_every_port(registered: list[str]):
+    """The server takes a loopback callback on any port of one the app lists,
+    as a native app listens wherever it can (RFC 8252)."""
+    check = compare_registration(CLIENT_ID, _row(redirectUris=registered))
+
+    assert check.problems == []
+
+
+@pytest.mark.parametrize(
     "changes, must_reregister",
     [
         # What the admin routes can change.
         ({"isActive": False}, False),
         ({"scopes": [APIKeyPermission.READ_GRAPH]}, False),
-        ({"redirectUris": REDIRECT_URIS[:-2]}, False),
+        ({"redirectUris": ["http://127.0.0.1:41899/callback"]}, False),
         # What is fixed when the app is registered.
         ({"isPublic": False}, True),
         ({"grantTypes": ["authorization_code"]}, True),
@@ -147,6 +163,32 @@ def test_an_extra_scope_is_a_note_not_a_problem():
     assert check.notes == [
         "it may also request EXECUTE_GRAPH, which the executor never asks for"
     ]
+
+
+def test_a_row_registered_under_an_earlier_name_is_a_note_not_a_problem():
+    """A row keeps the name it was registered with, and people are shown it:
+    in the list of apps that can use their account."""
+    check = compare_registration(CLIENT_ID, _row(name="AutoGPT Local Executor"))
+
+    assert check.problems == []
+    assert check.notes == [
+        'it is named "AutoGPT Local Executor", and the app is now called '
+        '"AutoGPT Local PC Connection"'
+    ]
+
+
+@pytest.mark.parametrize("text", [APP_NAME, APP_DESCRIPTION])
+def test_what_a_person_is_shown_for_the_app_is_in_the_products_words(text: str):
+    assert not any(
+        word in text.lower() for word in ("executor", "shim", "companion", "daemon")
+    )
+
+
+def test_the_app_for_connecting_a_computer_is_known_by_its_client_id():
+    assert is_local_pc_app(CLIENT_ID)
+    assert not is_local_pc_app("another-app")
+    assert not is_local_pc_app(CLIENT_ID.upper())
+    assert not is_local_pc_app("")
 
 
 def _table(mocker: pytest_mock.MockerFixture, existing: OAuthApplication | None):

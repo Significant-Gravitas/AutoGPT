@@ -183,14 +183,24 @@ Any other client that supports Streamable HTTP works the same way: point it at t
 
 ## Sign in with OAuth
 
-A client that supports MCP's OAuth sign-in can connect without an API key, given the client ID and secret of a [registered OAuth application](oauth-guide.md#prerequisites). The client finds AutoGPT's consent page and token endpoint from the server itself, opens the consent page in your browser, and keeps the tokens it gets.
+A client that supports MCP's OAuth sign-in can connect without an API key. It finds AutoGPT's consent page and token endpoint from the server itself, opens the consent page in your browser, and keeps the tokens it gets. Claude, ChatGPT and Claude Code identify themselves with a Client ID Metadata Document, and other clients can register themselves, so they need only the server's URL. With Claude Code:
 
-Register the application with:
+```bash
+claude mcp add --transport http --scope user autogpt "$AUTOGPT_API_URL/mcp/"
+```
+
+Then run `/mcp` in Claude Code and pick the server to sign in.
+
+A client that identifies itself with a Client ID Metadata Document uses an https URL as its client ID, and AutoGPT reads the client's name and redirect URIs from the document there, accepting no other redirect. The consent page shows the URL's host, marked Verified for the hosts in `OAUTH_VERIFIED_CLIENT_HOSTS` (claude.ai and chatgpt.com unless you change it). Such a client is public, must use PKCE and gets only the permissions the [tools](#tools) need, like one that registered itself. A self-hosted instance can turn this off with `OAUTH_CLIENT_ID_METADATA_DOCUMENTS=false`; such clients then can't sign in.
+
+A client that registers itself has no secret and must use PKCE. It can send the user back to an `https` site other than the instance's own, to `http` on `localhost`, `127.0.0.1` or `[::1]` on any port, or to a desktop app's own link, such as Cursor's `cursor://`. It can ask only for the permissions the [tools](#tools) need, and gets all of them if it names none. A name is only a claim, so the consent page tells the user AutoGPT hasn't reviewed the app and where it will send them. A name that claims Claude, Anthropic, ChatGPT, OpenAI, AutoGPT or Otto, even spelled with lookalike letters from other alphabets, is refused if it sends users to a website that isn't that name's own; for AutoGPT and Otto, that's any website. To cut off an abusive client, list its host, or its desktop app's link scheme, in `OAUTH_BLOCKED_CLIENT_HOSTS`. A self-hosted instance can turn self-registration off with `OAUTH_DYNAMIC_CLIENT_REGISTRATION=false` for the backend; clients that registered themselves then can't sign in.
+
+A client that does neither needs the client ID and secret of a [registered OAuth application](oauth-guide.md#prerequisites). Register the application with:
 
 * the redirect URI the client listens on. Claude Code uses `http://localhost:<port>/callback`, with the port you give it as `--callback-port`.
 * every permission the server's tools need: Read Credits, Read Files, Read Library, Read Run, Read Schedule, Run Agent, Use Tools, Write Files, Write Graph, Write Library and Write Schedule. A client asks for all of them, and the consent page refuses an application that isn't allowed one.
 
-With Claude Code:
+To use one with Claude Code:
 
 ```bash
 claude mcp add --transport http --scope user autogpt "$AUTOGPT_API_URL/mcp/" \
@@ -198,8 +208,6 @@ claude mcp add --transport http --scope user autogpt "$AUTOGPT_API_URL/mcp/" \
 ```
 
 It asks for the client secret. Then run `/mcp` in Claude Code and pick the server to sign in.
-
-A self-hosted instance can also let clients register themselves, so they sign in with no client ID at all: set `OAUTH_DYNAMIC_CLIENT_REGISTRATION=true` for the backend. A client registered that way has no secret and must use PKCE, and its redirect URIs must be `http` on `localhost`, `127.0.0.1` or `[::1]`, on any port. It can ask only for the permissions the [tools](#tools) need, and gets all of them if it names none. The consent page tells the user AutoGPT hasn't reviewed it. AutoGPT Cloud doesn't allow this yet.
 
 ## Tools
 
@@ -231,7 +239,7 @@ The tools a key can't use don't appear in its tool list at all. If an assistant 
 Each tool is listed with a title and four hints about what it does, which clients such as Claude and ChatGPT use to decide when to ask you before a call:
 
 * `readOnlyHint`: the tool changes nothing.
-* `destructiveHint`: it can change or delete something that already exists. `run_agent` counts, because a run does whatever the agent's blocks do.
+* `destructiveHint`: it can change or delete something that already exists. `run_agent` counts, because a run does whatever the agent's blocks do, and so does `setup_agent_webhook_trigger`, because the trigger starts a run on every event.
 * `idempotentHint`: repeating the same call changes nothing further.
 * `openWorldHint`: it reaches the public web or a service outside your AutoGPT account, such as a webhook trigger's service or whatever a run calls.
 
@@ -239,7 +247,7 @@ Each tool is listed with a title and four hints about what it does, which client
 
 ## Call the tools from code
 
-An assistant learns each tool's arguments from the server, so you only need this section to call the tools from your own code. A tool returns one JSON object, sent as text in the first content part of its result. The object's `type` says what kind of answer it is and its `message` describes it in words. Results also carry a `session_id`, which changes on every call; you never send it back.
+An assistant learns each tool's arguments from the server, so you only need this section to call the tools from your own code. A tool returns one JSON object, sent as text in the first content part of its result. The object's `type` says what kind of answer it is and its `message` describes it in words.
 
 Running an agent takes three calls:
 
@@ -341,4 +349,5 @@ It prints `COMPLETED {'greeting': ['Hello, Ada!']}`. Change the name and inputs 
 * Runs started over MCP are ordinary runs: they show up in the app and in `GET /runs`, and they cost the same.
 * Where PostHog is configured, as on AutoGPT Cloud, the server records each `initialize`, tool list and tool call for your account: which tool, whether it worked, how long it took and which client called it. It never records a call's arguments, its result or an error message.
 * On a self-hosted instance, `search_docs` returns results only after the instance has indexed its documentation, and `web_search` needs OpenRouter credentials configured on the instance.
+* A self-hosted instance can also serve the server at a host of its own. Set `MCP_BASE_URL` for the backend to that host's origin, such as `https://mcp.example.com`, and send the host's traffic to the backend, keeping the request's own `Host` header, since that header is how the backend tells the host apart. The server then also answers at `https://mcp.example.com/mcp`, and that host serves nothing else.
 * Unless the instance lets clients register themselves, a client can only [sign in with OAuth](#sign-in-with-oauth) when you give it a registered application's client ID. Otherwise, configure the API key header.
