@@ -1184,6 +1184,36 @@ describe("the end-of-turn reconcile", () => {
     await advance(0);
     expect(turnSegment().lastReplySequence).toBe(3);
   });
+
+  it("does not pair a prompt with another prompt's saved row when persistedId differs", async () => {
+    runtime.observe({
+      user_id: "user-1",
+      messages: [],
+      has_more_messages: false,
+      active_stream: null,
+    });
+    await sendAndPublish(toolTurn.sse.length - 1);
+    backend.publish();
+    const otherTabRows = toolTurn.rows.map((row, sequence) => ({
+      ...row,
+      sequence,
+      ...(sequence === 0 ? { id: "other-tab-row-id" } : {}),
+    }));
+    vi.spyOn(backend, "view").mockImplementation(() => ({
+      user_id: "user-1",
+      messages: otherTabRows,
+      has_more_messages: false,
+      active_stream: null,
+    }));
+    await advance(1_000);
+
+    const userSeg = snapshot().segments.find((s) => s.kind === "user");
+    expect(userSeg?.kind).toBe("user");
+    if (userSeg?.kind === "user") {
+      expect(userSeg.persistedId).toBeTruthy();
+      expect(userSeg.sequence).toBeNull();
+    }
+  });
 });
 
 describe("recovered terminal errors", () => {
