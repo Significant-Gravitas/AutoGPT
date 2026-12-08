@@ -33,4 +33,12 @@ describe("which renderer a plain string output gets", () => {
   ])("code with %s is still shown as code", (_case, value) => {
     expect(globalRegistry.getRenderer(value)?.name).toBe("CodeRenderer");
   });
+
+  // A FROM searched for without a bound backtracks quadratically: seconds here.
+  test("a long output of SELECT lines with no FROM is classified quickly", () => {
+    const value = "SELECT a\n".repeat(50_000);
+    const started = performance.now();
+    globalRegistry.getRenderer(value);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
 });

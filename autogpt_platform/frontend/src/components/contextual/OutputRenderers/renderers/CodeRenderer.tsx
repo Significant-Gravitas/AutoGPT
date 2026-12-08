@@ -85,9 +85,10 @@ function canRenderCode(value: unknown, metadata?: OutputMetadata): boolean {
     /^\s*<[^>]+>/,
     // A line ending in `;`, `{` or `}`; a bracket anywhere is just as common in prose.
     /[;{}]\s*$/m,
-    /^\s*[A-Za-z_$][\w$.]*\(.*\)\s*$/m, // a line that is one call: print(x)
-    /^\s*[a-z_$][\w$]*\s*=\s*[\w$"'[{(]/m, // a line that starts with an assignment
-    /^(?:SELECT|WITH)\s[\s\S]*\bFROM\s|^(?:INSERT INTO|DELETE FROM|UPDATE \w+ SET)\s/m,
+    /^[ \t]*[A-Za-z_$][\w$.]*\(.*\)\s*$/m, // a line that is one call: print(x)
+    /^[ \t]*[a-z_$][\w$]*\s*=\s*[\w$"'[{(]/m, // a line that starts with an assignment
+    // FROM within ten lines: an unbounded search backtracks quadratically when none follows.
+    /^(?:SELECT|WITH)\s(?:.*\n){0,10}?.*\bFROM\s|^(?:INSERT INTO|DELETE FROM|UPDATE \w+ SET)\s/m,
     /\$\([a-z]/, // shell command substitution
   ];
 
