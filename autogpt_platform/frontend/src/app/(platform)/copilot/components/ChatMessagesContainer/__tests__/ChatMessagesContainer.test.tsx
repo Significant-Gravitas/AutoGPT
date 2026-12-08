@@ -2,6 +2,7 @@ import { useContext, type ComponentProps } from "react";
 import { AnsweredQuestionsContext } from "../../QuestionDock/AnsweredQuestionsContext";
 import { PendingQuestionsContext } from "../../QuestionDock/PendingQuestionsContext";
 import { PendingOnboardingContext } from "../../ExpertOnboardingCard/PendingOnboardingContext";
+import { AssistantNameContext } from "../AssistantNameContext";
 import { act } from "@testing-library/react";
 import type { UIDataTypes, UIMessage, UITools } from "ai";
 import {
@@ -101,6 +102,7 @@ vi.mock("../components/ChainMessageParts", () => ({
     const answered = useContext(AnsweredQuestionsContext);
     const pending = useContext(PendingQuestionsContext);
     const onboarding = useContext(PendingOnboardingContext);
+    const assistant = useContext(AssistantNameContext);
     return (
       <div
         data-testid="chain-message-parts"
@@ -111,6 +113,7 @@ vi.mock("../components/ChainMessageParts", () => ({
         )}
         data-pending={String(pending !== null)}
         data-onboarding={onboarding ?? ""}
+        data-assistant={assistant}
       />
     );
   },
@@ -1864,7 +1867,6 @@ describe("ChatMessagesContainer — held call rows", () => {
     },
   );
 
-  // In an Expert's chat the answer goes to that Expert, not to Otto.
   it.each([
     [{ outcome: "approved" }, 'Read "a.example.com". Result sent to James.'],
     [
@@ -1893,6 +1895,28 @@ describe("ChatMessagesContainer — held call rows", () => {
 
     expect(screen.getByText(`Approval answered: ${label}`)).toBeDefined();
   });
+
+  it.each([
+    [true, "James"],
+    [false, "Otto"],
+  ])(
+    "tells the call rows whose chat it is (an Expert's: %s)",
+    (inExpertChat, name) => {
+      render(
+        <ChatMessagesContainer
+          {...baseProps}
+          expertIdentity={inExpertChat ? JAMES : null}
+          messages={answeredCards([{ id: "a", outcome: "rejected" }])}
+        />,
+      );
+
+      expect(
+        screen
+          .getByTestId("chain-message-parts")
+          .getAttribute("data-assistant"),
+      ).toBe(name);
+    },
+  );
 
   // Each cause the backend closes a call for, with the body it writes; only
   // a read can close after an identical re-read already delivered it.

@@ -1,5 +1,4 @@
 import { Button } from "@/components/atoms/Button/Button";
-import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 
 interface Props {
   rejectAll: {
@@ -12,16 +11,17 @@ interface Props {
   // Shown once something is answered and something still waits.
   onContinue: (() => void) | null;
   busy: boolean;
+  assistant: string;
 }
 
-export function QueueFooter({ rejectAll, onContinue, busy }: Props) {
+export function QueueFooter({ rejectAll, onContinue, busy, assistant }: Props) {
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-separator bg-surface-muted/60 px-4 py-2 text-body">
       {rejectAll?.confirming ? (
         <>
           <span role="alert" className="text-foreground-body">
-            Reject all {rejectAll.count}? {AUTOPILOT_NAME} will be told none of
-            them ran.
+            Reject all {rejectAll.count}? {assistant} will be told none of them
+            ran.
           </span>
           <Button
             size="xs"

@@ -3,6 +3,7 @@
 import type { HomeExpert } from "@/app/api/__generated__/models/homeExpert";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { HeldReviewDialog } from "@/app/(platform)/home/components/NeedsYou/components/HeldReviewDialog";
+import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { cn } from "@/lib/utils";
 import { ApprovalCard } from "./components/ApprovalCard/ApprovalCard";
 import { CompactApprovalLine } from "./components/CompactApprovalLine";
@@ -168,6 +169,7 @@ export function ApprovalQueue({
           }
           onContinue={queue.canContinue ? queue.continueNow : null}
           busy={anyBusy || queue.isContinuing}
+          assistant={expertName ?? AUTOPILOT_NAME}
         />
       )}
       {dialog}

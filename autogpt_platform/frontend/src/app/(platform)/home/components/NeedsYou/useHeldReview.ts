@@ -11,6 +11,7 @@ import { toApprovalItem } from "@/app/(platform)/copilot/components/ApprovalQueu
 import { useProcessReviews } from "@/hooks/useProcessReviews";
 import { trackFunnel } from "@/services/experts/experts-analytics";
 import { headlineButtonId, isHeldCall, receiptText } from "./helpers";
+import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 
 export interface HeldReceipt {
   outcome: "approved" | "rejected" | "elsewhere";
@@ -137,7 +138,11 @@ export function useHeldReview({ items }: Args) {
         id: item.id,
         receipt: {
           outcome: approved ? "approved" : "rejected",
-          text: receiptText(toApprovalItem(item.review!), approved),
+          text: receiptText(
+            toApprovalItem(item.review!),
+            approved,
+            item.expert?.name ?? AUTOPILOT_NAME,
+          ),
         } satisfies HeldReceipt,
       }));
       setReceipts((prev) => ({

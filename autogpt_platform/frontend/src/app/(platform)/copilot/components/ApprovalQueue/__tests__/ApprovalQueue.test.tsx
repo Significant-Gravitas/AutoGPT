@@ -41,10 +41,13 @@ function serve(reviews: PendingHumanReviewModel[], status = 200) {
   );
 }
 
-function renderQueue() {
+function renderQueue(expertName: string | null = null) {
   return render(
     <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
-      <CopilotPendingReviews chatSessionId={CHAT_SESSION} />
+      <CopilotPendingReviews
+        chatSessionId={CHAT_SESSION}
+        expertName={expertName}
+      />
     </CopilotChatActionsProvider>,
   );
 }
@@ -140,6 +143,24 @@ test("approve-all is offered for two cards on the same subject", async () => {
     await screen.findByRole("button", { name: "Approve both" }),
   ).toBeDefined();
 });
+
+test.each([
+  ["James", "James"],
+  [null, "Otto"],
+])(
+  "Reject all says who will be told, in a chat of %s",
+  async (expertName, name) => {
+    serve([folder("a", "Q3 reports"), folder("b", "Invoices")]);
+    renderQueue(expertName);
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Reject all 2…" }),
+    );
+    expect(
+      screen.getByText(`Reject all 2? ${name} will be told none of them ran.`),
+    ).toBeDefined();
+  },
+);
 
 test.each([
   ["a mixed pair", () => [folder("a", "Q3 reports"), shell()]],

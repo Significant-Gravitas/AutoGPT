@@ -5,6 +5,7 @@ import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
+import { useExpertMap } from "@/app/(platform)/copilot/useExpertMap";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { ArrowExpandIcon, NoteEditIcon } from "@hugeicons/core-free-icons";
@@ -121,6 +122,10 @@ function ChatPanelBody({ target, identity, chat }: BodyProps) {
     isCreating,
     pendingSend,
   } = chat;
+  const { expertsById } = useExpertMap();
+  const expertIdentity = target.expertId
+    ? (expertsById.get(target.expertId) ?? null)
+    : null;
 
   const isStreaming = status === "streaming" || status === "submitted";
 
@@ -146,6 +151,7 @@ function ChatPanelBody({ target, identity, chat }: BodyProps) {
               isTurnSettling={chat.isTurnSettling}
               variant="compact"
               showThreadHeader={false}
+              expertIdentity={expertIdentity}
             />
           </div>
         ) : (

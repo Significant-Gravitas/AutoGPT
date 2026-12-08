@@ -7,6 +7,7 @@ import {
   getGetExpertMockHandler,
   getInstallExpertWorkflowMockHandler,
   getListExpertRunsMockHandler,
+  getListExpertIdentitiesMockHandler,
   getListExpertsMockHandler,
   getRemoveExpertWorkflowMockHandler204,
   getResumeExpertSchedulesMockHandler,
@@ -222,6 +223,16 @@ beforeEach(() => {
     getGetHomeDashboardMockHandler(
       getGetHomeDashboardResponseMock200({ attention: [] }),
     ),
+    // Ahead of getGetExpertMockHandler, whose :expertId also matches /identities.
+    getListExpertIdentitiesMockHandler([
+      {
+        id: maria.id,
+        name: maria.name,
+        role: maria.role,
+        avatar_url: maria.avatar_url,
+        is_archived: false,
+      },
+    ]),
     getGetExpertMockHandler(maria),
     getListMyExpertMemoryFactsMockHandler200({
       expert_id: maria.id,
