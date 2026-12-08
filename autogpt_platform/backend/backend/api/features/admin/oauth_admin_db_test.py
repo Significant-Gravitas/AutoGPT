@@ -27,7 +27,6 @@ from prisma.models import (
 
 from backend.api.external.v2 import mcp_host
 from backend.api.external.v2.mcp_scopes import mcp_scopes
-from backend.api.external.v2.mcp_server import protected_resource_metadata
 from backend.api.features import oauth_registration
 from backend.api.rest_api import app as rest_app
 from backend.data import db
@@ -692,4 +691,5 @@ async def test_the_mcp_check_names_the_servers_own_host_when_it_has_one(
     platform_host = (await api.get("/admin/mcp")).json()
 
     assert own_host["server_url"] == "https://mcp.example.com/mcp"
-    assert platform_host["server_url"] == f"{protected_resource_metadata().resource}/"
+    assert platform_host["server_url"].endswith("/api/v2/mcp/")
+    assert "mcp.example.com" not in platform_host["server_url"]

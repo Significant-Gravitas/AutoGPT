@@ -89,14 +89,22 @@ def _is_port(port: str | None) -> bool:
 
 
 _DEFAULT_PORTS = {"http": ":80", "https": ":443"}
-_ANY_DEFAULT_PORT = re.compile(r":(?:80|443)$")
+_HOST_AND_PORT = re.compile(r"(?P<name>.*?)(?P<port>:\d*)?")
 
 
 def host_authority(host: str) -> str:
-    """A Host header's host and port as compared: lowercase, and without port
-    80 or 443. A client may send a default port or leave it out, and behind a
-    proxy the header doesn't say which scheme it came in on."""
-    return _ANY_DEFAULT_PORT.sub("", host.lower())
+    """A Host header's host and port as compared: lowercase, without a
+    trailing dot on the name, and without port 80 or 443. A client may send
+    a default port or leave it out, and behind a proxy the header doesn't
+    say which scheme it came in on."""
+    host = host.lower()
+    match = _HOST_AND_PORT.fullmatch(host)
+    if match is None:
+        return host
+    port = match["port"] or ""
+    return match["name"].rstrip(".") + (
+        "" if port in ("", ":", ":80", ":443") else port
+    )
 
 
 def url_authority(url: str) -> str:
@@ -1457,12 +1465,14 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     def validate_mcp_base_url(cls, v: str) -> str:
         """An origin only, since the server's path on it is fixed. It's kept as
         clients name it, lowercase and without its scheme's default port, and
-        its host must be in ASCII, as a Host header carries it."""
+        its host must be in ASCII with no trailing dot, as a Host header
+        carries it."""
         if not v:
             return v
         parts = urlsplit(v)
+        host = parts.hostname or ""
         if (
-            not parts.hostname
+            not host
             or "@" in parts.netloc
             or parts.path
             or parts.query
@@ -1471,10 +1481,10 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
             raise ValueError(
                 "mcp_base_url must be an origin, such as https://mcp.example.com"
             )
-        if not v.isascii():
+        if not v.isascii() or host.endswith("."):
             raise ValueError(
-                "mcp_base_url must name its host in ASCII, as xn--… for an "
-                "internationalised name"
+                "mcp_base_url must name its host in ASCII (xn--… for an "
+                "internationalised name) and without a trailing dot"
             )
         scheme = parts.scheme.lower()
         netloc = parts.netloc.lower().removesuffix(_DEFAULT_PORTS[scheme])

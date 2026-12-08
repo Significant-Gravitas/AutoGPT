@@ -55,6 +55,7 @@ def test_the_mcp_host_is_kept_as_an_origin_as_clients_name_it(
         "https://mcp.example.com#mcp",
         "https://user@mcp.example.com",
         "https://mcp.bücher.example",
+        "https://mcp.example.com.",
     ],
 )
 def test_more_or_less_than_an_ascii_origin_is_refused(value: str) -> None:
@@ -76,13 +77,15 @@ def test_the_mcp_host_cannot_be_the_platforms_or_the_frontends(taken: str) -> No
         ("https://API.example.com", "https://api.example.com:443"),
         ("http://api.example.com:80", "https://api.example.com"),
         ("http://api.example.com:443", "https://api.example.com"),
+        ("https://api.example.com", "https://api.example.com."),
     ],
 )
-def test_a_default_port_written_out_is_still_the_platforms_host(
+def test_another_spelling_of_the_platforms_host_is_still_its_host(
     mcp: str, platform: str
 ) -> None:
     """Behind a proxy the Host header doesn't say the scheme, so a request to
-    the platform could name either default port."""
+    the platform could name either default port, and a trailing dot names
+    the same host."""
     with pytest.raises(ValidationError, match="host of its own"):
         _config(mcp, platform=platform)
 

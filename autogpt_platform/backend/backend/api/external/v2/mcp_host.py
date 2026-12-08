@@ -50,6 +50,15 @@ def mcp_host_url() -> str | None:
     return f"{base}{MCP_HOST_PATH}" if base else None
 
 
+def mcp_host_document_url() -> str:
+    """Where the MCP host's protected resource document is. Only meaningful
+    with MCP_BASE_URL set."""
+    return (
+        f"{settings.config.mcp_base_url}{WELL_KNOWN_PROTECTED_RESOURCE}"
+        f"{MCP_HOST_PATH}"
+    )
+
+
 def resource_url(scope: Scope) -> str:
     """The MCP server's URL as the request reached it."""
     host_url = mcp_host_url()
@@ -96,11 +105,7 @@ class MCPHostMiddleware:
 def _naming_this_host(send: Send) -> Send:
     """Points a 401's or 403's `resource_metadata` at this host's document:
     FastMCP fixes the platform host's when it builds the server."""
-    document = (
-        f"{settings.config.mcp_base_url}{WELL_KNOWN_PROTECTED_RESOURCE}"
-        f"{MCP_HOST_PATH}"
-    ).encode()
-    parameter = b'resource_metadata="' + document + b'"'
+    parameter = b'resource_metadata="' + mcp_host_document_url().encode() + b'"'
 
     async def send_naming_this_host(message: Message) -> None:
         if message["type"] == "http.response.start":

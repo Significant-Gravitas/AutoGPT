@@ -18,7 +18,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from backend.api.external.v2 import mcp_host
 from backend.api.external.v2.app import MCPPathWithoutSlash
 from backend.api.external.v2.body_limit import BodySizeLimitMiddleware
-from backend.api.external.v2.mcp_host import MCPHostMiddleware
+from backend.api.external.v2.mcp_host import MCPHostMiddleware, mcp_host_document_url
 from backend.api.external.v2.mcp_oauth_test_helpers import INITIALIZE, own_address
 from backend.api.external.v2.mcp_server import (
     MCP_PATH,
@@ -103,6 +103,8 @@ def test_the_mcp_host_refuses_a_websocket() -> None:
     [
         ("mcp.example.com:443", True),
         ("mcp.example.com:80", True),
+        ("mcp.example.com.", True),
+        ("mcp.example.com.:443", True),
         ("MCP.Example.com", True),
         ("mcp.example.com:8443", False),
         ("mcp.example.com.evil", False),
@@ -117,6 +119,43 @@ def test_the_host_is_compared_as_the_settings_compare_it(
     response = _send(_platform(), "POST", f"{OTHER_HOST}/mcp", headers={"host": host})
 
     assert response.status_code == (200 if on_mcp_host else 404)
+
+
+@pytest.mark.usefixtures("mcp_host_set")
+@pytest.mark.parametrize("status_code", [401, 403])
+def test_a_challenge_on_the_mcp_host_names_its_document(status_code: int) -> None:
+    """FastMCP names the platform host's document in its 401 and 403."""
+    challenge = (
+        'Bearer error="insufficient_scope", resource_metadata='
+        f'"{OTHER_HOST}{WELL_KNOWN_PROTECTED_RESOURCE_PATH}"'
+    )
+
+    async def challenges(scope: Scope, receive: Receive, send: Send) -> None:
+        response = PlainTextResponse(
+            "", status_code=status_code, headers={"WWW-Authenticate": challenge}
+        )
+        await response(scope, receive, send)
+
+    response = _send(_platform(mcp=challenges), "POST", f"{MCP_BASE_URL}/mcp")
+
+    assert response.status_code == status_code
+    assert response.headers["www-authenticate"] == (
+        'Bearer error="insufficient_scope", '
+        f'resource_metadata="{mcp_host_document_url()}"'
+    )
+
+
+@pytest.mark.usefixtures("mcp_host_set")
+def test_the_mcp_host_keeps_the_apps_root_path() -> None:
+    """Served under a path prefix, the app's paths keep it."""
+    client = TestClient(_platform(), root_path="/x")
+    try:
+        response = client.post(f"{MCP_BASE_URL}/x/mcp", follow_redirects=False)
+    finally:
+        client.close()
+
+    assert response.status_code == 200
+    assert response.text == f"/x{MCP_RESOURCE_PATH}/"
 
 
 @pytest.mark.usefixtures("mcp_host_set")
@@ -183,7 +222,7 @@ async def test_each_url_names_itself_where_a_strict_client_checks(
     (RFC 9728 §3.3); the Python SDK would fall back and hide a mismatch."""
     url = f"{MCP_BASE_URL}/mcp" if on_mcp_host else mcp_resource_url()
     document_url = (
-        f"{MCP_BASE_URL}/.well-known/oauth-protected-resource/mcp"
+        mcp_host_document_url()
         if on_mcp_host
         else mcp_resource_url().removesuffix(MCP_RESOURCE_PATH)
         + WELL_KNOWN_PROTECTED_RESOURCE_PATH
@@ -206,11 +245,12 @@ async def test_each_url_names_itself_where_a_strict_client_checks(
     assert document.json()["resource"] == url
 
 
-def _platform() -> fastapi.FastAPI:
+def _platform(mcp: ASGIApp | None = None) -> fastapi.FastAPI:
     """The platform app's shape: v2 at /api/v2 with the MCP server inside it,
-    the document at the root, and a websocket. Each says the path it got."""
+    the document at the root, and a websocket. Each says the path it got,
+    unless `mcp` stands in for the MCP server."""
     v2 = fastapi.FastAPI()
-    v2.mount(MCP_PATH, _says_its_path)
+    v2.mount(MCP_PATH, mcp or _says_its_path)
     v2.add_middleware(MCPPathWithoutSlash)
     platform = fastapi.FastAPI()
     platform.mount("/api/v2", v2)
