@@ -353,8 +353,7 @@ async def discover_inbox_tools(
         target_providers = missing
 
     manager = creds_manager or _creds_manager
-    merged = cached
-    scanned_any = False
+    scans: list[InboxDiscoveryResult] = []
 
     for mail_provider in target_providers:
         if not await _try_acquire_scan_lock(user_id, mail_provider, redis=redis):
@@ -392,14 +391,14 @@ async def discover_inbox_tools(
             user_email = (
                 cred.username if cred.username and "@" in cred.username else None
             )
-            scan_result = classify_inbox_headers(
-                headers,
-                source=mail_provider,
-                user_email=user_email,
-                stats=stats,
+            scans.append(
+                classify_inbox_headers(
+                    headers,
+                    source=mail_provider,
+                    user_email=user_email,
+                    stats=stats,
+                )
             )
-            merged = scan_result if merged is None else merged.merge(scan_result)
-            scanned_any = True
         except Exception:
             logger.warning(
                 "Inbox tool discovery failed for user=%s provider=%s",
@@ -410,22 +409,29 @@ async def discover_inbox_tools(
         finally:
             await _release_scan_lock(user_id, mail_provider, redis=redis)
 
-    if scanned_any and merged is not None:
-        await _write_cached_inbox_discovery(user_id, merged, redis=redis)
-        _track_discovery(user_id, merged, trigger=trigger)
-        logger.info(
-            "Inbox tool discovery cached (user=%s providers=%s trigger=%s "
-            "supported=%d unsupported=%d messages=%d duration_ms=%d partial=%s)",
-            user_id,
-            ",".join(merged.scanned_providers),
-            trigger,
-            len(merged.detected_tools),
-            len(merged.unsupported_tools),
-            merged.stats.messages_inspected,
-            merged.stats.duration_ms,
-            merged.stats.partial,
-        )
+    if not scans:
+        return cached
 
+    # Onto the entry as it stands now rather than as it stood before the
+    # scans: the other provider's scan may have stored its result meanwhile.
+    latest = await get_cached_inbox_discovery(user_id, redis=redis)
+    merged = scans[0] if latest is None else latest.merge(scans[0])
+    for scan_result in scans[1:]:
+        merged = merged.merge(scan_result)
+    await _write_cached_inbox_discovery(user_id, merged, redis=redis)
+    _track_discovery(user_id, merged, trigger=trigger)
+    logger.info(
+        "Inbox tool discovery cached (user=%s providers=%s trigger=%s "
+        "supported=%d unsupported=%d messages=%d duration_ms=%d partial=%s)",
+        user_id,
+        ",".join(merged.scanned_providers),
+        trigger,
+        len(merged.detected_tools),
+        len(merged.unsupported_tools),
+        merged.stats.messages_inspected,
+        merged.stats.duration_ms,
+        merged.stats.partial,
+    )
     return merged
 
 

@@ -175,6 +175,60 @@ async def test_discover_merges_google_then_microsoft_and_tracks_pii_free_posthog
 
 
 @pytest.mark.asyncio
+async def test_a_scan_that_finishes_during_another_providers_scan_keeps_both():
+    redis = _FakeRedis()
+    google_cred = _make_oauth_cred(
+        ProviderName.GOOGLE, ["https://www.googleapis.com/auth/gmail.readonly"]
+    )
+    mgr = _make_creds_manager({ProviderName.GOOGLE: [google_cred]})
+    microsoft_result = service.classify_inbox_headers(
+        [
+            InboxMessageHeader(
+                from_name="Slack",
+                from_email="billing@slack.com",
+                subject="Your Slack invoice is ready",
+            )
+        ],
+        source="microsoft",
+        user_email="nick@agpt.co",
+        stats=InboxScanStats(queries_run=30, messages_inspected=1, duration_ms=510),
+    )
+
+    async def gmail_scan_while_microsoft_lands(token, client=None):
+        await service._write_cached_inbox_discovery(
+            "user-1", microsoft_result, redis=redis
+        )
+        return (
+            [
+                InboxMessageHeader(
+                    from_email="GitHub <notifications@github.com>",
+                    subject="Pull request #16759",
+                )
+            ],
+            InboxScanStats(queries_run=35, messages_inspected=1, duration_ms=420),
+        )
+
+    with (
+        patch.object(service, "is_feature_enabled", AsyncMock(return_value=True)),
+        patch.object(
+            service,
+            "scan_gmail_inbox",
+            AsyncMock(side_effect=gmail_scan_while_microsoft_lands),
+        ),
+        patch.object(service.product_analytics, "track"),
+    ):
+        result = await service.discover_inbox_tools(
+            "user-1", provider="google", creds_manager=mgr, redis=redis
+        )
+
+    stored = await service.get_cached_inbox_discovery("user-1", redis=redis)
+    for found in (result, stored):
+        assert found is not None
+        assert set(found.scanned_providers) == {"google", "microsoft"}
+        assert {t.slug for t in found.detected_tools} == {"github", "slack"}
+
+
+@pytest.mark.asyncio
 async def test_discover_respects_feature_flag_off():
     redis = _FakeRedis()
     mgr = _make_creds_manager({})
