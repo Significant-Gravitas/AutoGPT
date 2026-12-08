@@ -8,6 +8,23 @@ from backend.integrations.inbox_discovery.models import InboxMessageHeader
 
 
 @pytest.mark.parametrize(
+    "subject",
+    ["New Event: Jane Doe - Intro call", "Confirmed: Weekly triage with Dana"],
+)
+def test_a_subject_phrase_ending_in_a_colon_is_workspace_proof(subject: str):
+    header = InboxMessageHeader(
+        from_name="Linear", from_email="notifications@linear.app", subject=subject
+    )
+
+    result = classify_inbox_headers(
+        [header], source="google", user_email="dana@example.com"
+    )
+
+    assert [t.slug for t in result.detected_tools] == ["linear"]
+    assert "workspace" in result.detected_tools[0].evidence
+
+
+@pytest.mark.parametrize(
     "domain, is_noise",
     [
         ("messaging.microsoft.com", True),

@@ -123,7 +123,8 @@ _WORKSPACE_PROOF_RE = re.compile(
     r"weekly\s+(?:digest|summary|report)|daily\s+(?:digest|summary)|"
     r"webhook|api\s+limit|rate\s+limit|domain\s+verified|certificate|scheduled\s+meeting|"
     r"new\s+event:|meeting\s+(?:notes|summary|recap)|booked\s+with\s+you|confirmed:"
-    r")\b)",
+    # A word ends at a boundary; a phrase ending in a colon already has.
+    r")(?:\b|(?<=:)))",
     re.IGNORECASE,
 )
 
