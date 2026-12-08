@@ -123,11 +123,12 @@ MCP_TOOL_HINTS: dict[str, ToolAnnotations] = {
         idempotent=True,
         open_world=False,
     ),
-    # Registers a webhook with the service the trigger listens to
+    # Registers a webhook with the service the trigger listens to, and then
+    # starts a run on every event; a run does whatever its blocks do.
     "setup_agent_webhook_trigger": _hints(
         "Set up a webhook trigger",
         read_only=False,
-        destructive=False,
+        destructive=True,
         idempotent=False,
         open_world=True,
     ),
