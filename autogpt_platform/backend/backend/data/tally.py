@@ -6,8 +6,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional
 
-import pydantic
 from openai.types.chat import ChatCompletionUserMessageParam
+from pydantic import ValidationError
 
 from backend.data.redis_client import get_redis_async
 from backend.data.redis_helpers import as_str
@@ -476,7 +476,7 @@ def _with_valid_fields(fields: dict[str, object]) -> BusinessUnderstandingInput:
     name and error type only: the values are the user's own words."""
     try:
         return BusinessUnderstandingInput.model_validate(fields)
-    except pydantic.ValidationError as e:
+    except ValidationError as e:
         dropped = {str(err["loc"][0]): err["type"] for err in e.errors() if err["loc"]}
     summary = ", ".join(f"{name} ({kind})" for name, kind in dropped.items())
     logger.warning(f"Business understanding extraction dropped fields: {summary}")
