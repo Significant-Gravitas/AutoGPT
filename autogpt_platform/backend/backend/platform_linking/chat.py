@@ -37,7 +37,12 @@ from backend.copilot.service import EmptyUserMessage, normalise_user_message
 from backend.copilot.transports import resolve_default_chat_route
 from backend.copilot.tree import root_envelope
 from backend.copilot.turn_queue import count_inflight_turns
-from backend.data.db_accessors import orgs_db, platform_linking_db, workspace_db
+from backend.data.db_accessors import (
+    acquire_named_lease,
+    orgs_db,
+    platform_linking_db,
+    workspace_db,
+)
 from backend.data.entitlement import is_user_paywalled
 from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
 from backend.data.tenancy import has_live_resource_access, live_resource_access_barrier
@@ -326,10 +331,12 @@ async def _live_platform_link(
     expected_owner_user_id: str,
 ) -> AsyncIterator[PlatformLinkLeaseGuard]:
     db = platform_linking_db()
-    lease_id = await db.acquire_platform_link_lease(
-        platform,
-        platform_server_id,
-        platform_user_id,
+    lease_id = await acquire_named_lease(
+        db,
+        lambda name: db.acquire_platform_link_lease(
+            platform, platform_server_id, platform_user_id, lease_id=name
+        ),
+        db.release_platform_link_lease,
     )
     try:
         current_owner = await resolve_owner(

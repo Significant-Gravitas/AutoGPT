@@ -2,7 +2,7 @@ import logging
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Concatenate, ParamSpec, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Concatenate, ParamSpec, TypeVar, cast
 
 from prisma.enums import ContentType
 
@@ -215,6 +215,11 @@ from backend.data.human_review import (
     reopen_review,
     update_review_processed_status,
 )
+from backend.data.lease_holder import (
+    lease_holder_address,
+    live_lease_holder,
+    refuse_unroutable_leases,
+)
 from backend.data.onboarding import increment_onboarding_runs
 from backend.data.org_credit import get_org_credits as _get_org_credits_raw
 from backend.data.org_credit import get_personal_org_owner
@@ -323,6 +328,29 @@ logger = logging.getLogger(__name__)
 P = ParamSpec("P")
 R = TypeVar("R")
 
+LEASE_HOLDER_CALLS = frozenset(
+    {
+        "acquire_live_resource_lease",
+        "acquire_live_resource_scopes_lease",
+        "is_live_resource_lease_active",
+        "release_live_resource_lease",
+        "acquire_agent_graph_attachment_lease",
+        "release_agent_graph_attachment_lease",
+        "is_agent_graph_attachment_lease_active",
+        "acquire_alert_condition_delivery_lease",
+        "release_alert_condition_delivery_lease",
+        "is_alert_condition_delivery_lease_active",
+        "acquire_store_listing_version_delivery_lease",
+        "release_store_listing_version_delivery_lease",
+        "is_store_listing_version_delivery_lease_active",
+        "acquire_platform_link_lease",
+        "release_platform_link_lease",
+        "is_platform_link_lease_active",
+    }
+)
+"""The calls about a live lease, each sent to the replica holding the lease
+its ``lease_id`` names (`backend.data.lease_holder`). No other call routes."""
+
 
 async def _spend_credits(
     user_id: str,
@@ -408,6 +436,7 @@ class DatabaseManager(AppService):
             lease_database_owned = False
             try:
                 lease_database_owned = await connect_live_transaction_lease_database()
+                refuse_unroutable_leases()
 
                 # Load the block registry before serving. The first RPC that needs a
                 # block loads it otherwise, on this event loop, and every RPC waits.
@@ -745,6 +774,7 @@ class DatabaseManager(AppService):
     resolve_default_tenancy = _(resolve_default_tenancy)
     has_live_tenancy = _(has_live_tenancy)
     has_live_resource_access = _(has_live_resource_access)
+    live_lease_holder = _(live_lease_holder)
     acquire_live_resource_lease = _(acquire_live_resource_lease)
     acquire_live_resource_scopes_lease = _(acquire_live_resource_scopes_lease)
     release_live_resource_lease = _(release_live_resource_lease)
@@ -1082,6 +1112,12 @@ class DatabaseManagerClient(AppServiceClient):
     def get_service_type(cls):
         return DatabaseManager
 
+    @classmethod
+    def route(cls, method_name: str, params: dict[str, Any]) -> str | None:
+        if method_name not in LEASE_HOLDER_CALLS:
+            return None
+        return lease_holder_address(params)
+
     # Executions
     get_graph_executions = _(d.get_graph_executions)
     get_graph_executions_count = _(d.get_graph_executions_count)
@@ -1107,6 +1143,7 @@ class DatabaseManagerClient(AppServiceClient):
 
     # Orgs
     has_live_resource_access = _(d.has_live_resource_access)
+    live_lease_holder = _(d.live_lease_holder)
     acquire_live_resource_lease = _(d.acquire_live_resource_lease)
     acquire_live_resource_scopes_lease = _(d.acquire_live_resource_scopes_lease)
     release_live_resource_lease = _(d.release_live_resource_lease)
@@ -1211,6 +1248,12 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     @classmethod
     def get_service_type(cls):
         return DatabaseManager
+
+    @classmethod
+    def route(cls, method_name: str, params: dict[str, Any]) -> str | None:
+        if method_name not in LEASE_HOLDER_CALLS:
+            return None
+        return lease_holder_address(params)
 
     # ============ Graph Executions ============ #
     create_graph_execution = d.create_graph_execution
@@ -1481,6 +1524,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     resolve_default_tenancy = d.resolve_default_tenancy
     has_live_tenancy = d.has_live_tenancy
     has_live_resource_access = d.has_live_resource_access
+    live_lease_holder = d.live_lease_holder
     acquire_live_resource_lease = d.acquire_live_resource_lease
     acquire_live_resource_scopes_lease = d.acquire_live_resource_scopes_lease
     release_live_resource_lease = d.release_live_resource_lease

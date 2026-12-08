@@ -1,13 +1,23 @@
 """Unit tests for platform_linking DB operations."""
 
+import asyncio
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from backend.data import lease_holder
+from backend.data.lease_holder import (
+    LeaseHolder,
+    LeaseRoutingUnavailable,
+    WrongLeaseHolder,
+    named_lease,
+)
 from backend.data.workspace_scope import WorkspaceAccessDeniedError, WorkspaceScope
+from backend.platform_linking import db as platform_link_db
 from backend.util.exceptions import (
     LinkAlreadyExistsError,
     LinkFlowMismatchError,
@@ -18,6 +28,7 @@ from backend.util.exceptions import (
 
 from .db import (
     LINK_TOKEN_RETENTION_HOURS,
+    acquire_platform_link_lease,
     cleanup_expired_platform_link_tokens,
     confirm_server_link,
     confirm_user_link,
@@ -31,8 +42,10 @@ from .db import (
     find_user_link_owner,
     get_link_token_info,
     get_link_token_status,
+    is_platform_link_lease_active,
     mask_email,
     refresh_server_link_name,
+    release_platform_link_lease,
     resolve_server_link,
     resolve_user_link,
 )
@@ -900,3 +913,104 @@ class TestFetchWorkspaceArtifactExpertScope:
             team_id="team-1",
             access="execute",
         )
+
+
+@pytest.mark.asyncio
+async def test_a_platform_link_lease_another_replica_holds_is_refused():
+    elsewhere = named_lease(LeaseHolder(instance="another", address="10.0.0.6:8005"))
+
+    with pytest.raises(WrongLeaseHolder):
+        await acquire_platform_link_lease(
+            "discord", None, "platform-user-1", lease_id=elsewhere
+        )
+    with pytest.raises(WrongLeaseHolder):
+        await release_platform_link_lease(elsewhere)
+    with pytest.raises(WrongLeaseHolder):
+        await is_platform_link_lease_active(elsewhere)
+
+
+@pytest.mark.asyncio
+async def test_an_unroutable_replica_grants_no_platform_link_lease(monkeypatch):
+    monkeypatch.setattr(lease_holder, "_refusing_leases", True)
+
+    with pytest.raises(LeaseRoutingUnavailable):
+        await acquire_platform_link_lease("discord", None, "platform-user-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("while_waiting", [False, True])
+async def test_a_platform_link_acquire_repeated_under_its_name_joins_the_first(
+    while_waiting,
+):
+    """A retry of an acquire whose answer was lost carries the same name, and
+    may arrive while the first still waits for its lock: it joins that lease,
+    so a single release ends the only lock."""
+    opened = 0
+    granted = asyncio.Event()
+
+    @asynccontextmanager
+    async def counting_transaction(**_kwargs):
+        nonlocal opened
+        opened += 1
+        yield MagicMock()
+
+    async def lock(*_args, **_kwargs):
+        await granted.wait()
+
+    with (
+        patch("backend.platform_linking.db.transaction", counting_transaction),
+        patch("backend.platform_linking.db._lock_platform_link_scope", lock),
+    ):
+        acquire = partial(
+            acquire_platform_link_lease, "discord", None, "platform-user-1"
+        )
+        first = asyncio.ensure_future(acquire(lease_id="lease-1"))
+        if not while_waiting:
+            granted.set()
+            assert await first == "lease-1"
+        async with asyncio.timeout(10):
+            while "lease-1" not in platform_link_db._platform_link_leases:
+                await asyncio.sleep(0)
+        again = asyncio.ensure_future(acquire(lease_id="lease-1"))
+        granted.set()
+
+        assert await asyncio.wait_for(again, 10) == "lease-1"
+        assert await first == "lease-1"
+        assert opened == 1
+        assert await release_platform_link_lease("lease-1") is True
+        assert not await is_platform_link_lease_active("lease-1")
+        assert "lease-1" not in platform_link_db._platform_link_leases
+
+
+@pytest.mark.asyncio
+async def test_a_release_ends_a_platform_link_acquire_still_waiting_for_its_lock():
+    """A caller that gave up on an acquire releases its name; the acquire,
+    still waiting for its lock, ends as soon as it gets it."""
+    granted = asyncio.Event()
+
+    @asynccontextmanager
+    async def any_transaction(**_kwargs):
+        yield MagicMock()
+
+    async def lock(*_args, **_kwargs):
+        await granted.wait()
+
+    with (
+        patch("backend.platform_linking.db.transaction", any_transaction),
+        patch("backend.platform_linking.db._lock_platform_link_scope", lock),
+    ):
+        acquiring = asyncio.ensure_future(
+            acquire_platform_link_lease(
+                "discord", None, "platform-user-1", lease_id="lease-2"
+            )
+        )
+        async with asyncio.timeout(10):
+            while "lease-2" not in platform_link_db._platform_link_leases:
+                await asyncio.sleep(0)
+        releasing = asyncio.ensure_future(release_platform_link_lease("lease-2"))
+        granted.set()
+
+        assert await asyncio.wait_for(releasing, 10) is True
+        await acquiring
+        assert not await is_platform_link_lease_active("lease-2")
+        assert "lease-2" not in platform_link_db._platform_link_leases

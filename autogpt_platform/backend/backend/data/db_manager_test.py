@@ -1,6 +1,7 @@
 import inspect
 from datetime import datetime, timezone
 
+import pytest
 from prisma.enums import (
     DreamPassPhase,
     DreamPassRoute,
@@ -25,10 +26,12 @@ from backend.copilot.dream.schemas import (
     PhaseUsage,
 )
 from backend.copilot.model import ChatSessionSaveFields
+from backend.data.lease_holder import LeaseHolder, named_lease
 from backend.util.json import to_dict
 from backend.util.service import EXPOSED_FLAG
 
 from .db_manager import (
+    LEASE_HOLDER_CALLS,
     DatabaseManager,
     DatabaseManagerAsyncClient,
     DatabaseManagerClient,
@@ -387,3 +390,42 @@ def test_an_older_database_manager_reads_an_executors_sub_graph_check() -> None:
         "graph_version": 1,
         "is_sub_graph": True,
     }
+
+
+LEASE_CALLS = sorted(LEASE_HOLDER_CALLS)
+
+
+@pytest.mark.parametrize("client", [DatabaseManagerClient, DatabaseManagerAsyncClient])
+@pytest.mark.parametrize("method_name", LEASE_CALLS)
+def test_every_call_about_a_lease_goes_to_the_replica_holding_it(
+    client, method_name: str
+):
+    """Acquires, renewals and releases alike, an abandoned acquire's release
+    included: each reaches the replica the lease's id names, and a lease
+    named for no replica goes to any."""
+    holder = LeaseHolder(instance="replica-1", address="10.0.0.5:8005")
+
+    assert client.route(method_name, {"lease_id": named_lease(holder)}) == (
+        holder.address
+    )
+    assert client.route(method_name, {"lease_id": named_lease(None)}) is None
+    assert client.route(method_name, {}) is None
+
+
+@pytest.mark.parametrize("client", [DatabaseManagerClient, DatabaseManagerAsyncClient])
+def test_only_the_calls_about_a_lease_are_routed(client) -> None:
+    """The routed calls are exactly the client's lease calls, and each names
+    its lease in a ``lease_id`` parameter, so a new lease call, or one whose
+    parameter is renamed, can't quietly go to any replica; no other call
+    routes, whatever it is passed."""
+    lease_calls = {
+        name
+        for name in dir(client)
+        if name.endswith(("_lease", "_lease_active")) and not name.startswith("_")
+    }
+
+    assert lease_calls == LEASE_HOLDER_CALLS
+    for name in lease_calls:
+        assert "lease_id" in inspect.signature(getattr(client, name)).parameters, name
+    held = named_lease(LeaseHolder(instance="replica-1", address="10.0.0.5:8005"))
+    assert client.route("get_graph", {"lease_id": held}) is None

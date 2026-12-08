@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import socket
 import sys
 import threading
 import time
@@ -168,6 +169,36 @@ class ServiceTestClient(AppServiceClient):
     subtract_async = endpoint_to_async(ServiceTest.subtract)
     echo_record = endpoint_to_async(ServiceTest.echo_record)
     list_records = endpoint_to_async(ServiceTest.list_records)
+
+
+def _port_nobody_listens_on() -> int:
+    with socket.socket() as sock:
+        sock.bind(("localhost", 0))
+        return sock.getsockname()[1]
+
+
+class _ServiceTestNowhere(ServiceTest):
+    """The test service's type at a port nobody listens on, so only a call
+    routed elsewhere is answered."""
+
+    @classmethod
+    def get_port(cls) -> int:
+        return _port_nobody_listens_on()
+
+
+class _RoutedServiceTestClient(ServiceTestClient):
+    """Sends every call to `routed_to`, as a database manager client sends a
+    call about a lease to the replica its id names."""
+
+    routed_to = f"localhost:{TEST_SERVICE_PORT}"
+
+    @classmethod
+    def get_service_type(cls):
+        return _ServiceTestNowhere
+
+    @classmethod
+    def route(cls, method_name: str, params: dict[str, Any]) -> str | None:
+        return cls.routed_to
 
 
 @pytest.fixture(scope="module")
@@ -544,6 +575,112 @@ def test_cached_property_behavior():
     resource3 = obj.expensive_resource
     assert creation_count == 2  # New creation
     assert resource1 != resource3
+
+
+def test_a_routed_call_goes_to_the_replica_it_names(running_service_test):
+    """A call its client routes (`AppServiceClient.route`) goes to that
+    address rather than the service's, where nobody listens here."""
+    client = get_service_client(_RoutedServiceTestClient, request_retry=False)
+
+    try:
+        assert client.add(5, 3) == 8
+    finally:
+        client.close()
+
+
+@pytest.mark.asyncio
+async def test_an_async_routed_call_goes_to_the_replica_it_names(
+    running_service_test,
+):
+    client = get_service_client(_RoutedServiceTestClient, request_retry=False)
+
+    try:
+        assert await client.add_async(5, 3) == 8
+    finally:
+        await client.aclose()
+
+
+def test_a_routed_call_to_a_replica_that_is_gone_fails_in_a_few_tries(monkeypatch):
+    """A routed call names one replica, and one that can't be reached is gone:
+    the call fails after a few quick tries, never the long retry a call any
+    replica could answer gets, so its caller learns in seconds and goes
+    elsewhere."""
+    monkeypatch.setattr(
+        _RoutedServiceTestClient,
+        "routed_to",
+        f"localhost:{_port_nobody_listens_on()}",
+    )
+    client = get_service_client(_RoutedServiceTestClient, request_retry=True)
+    started = time.monotonic()
+
+    try:
+        with pytest.raises(httpx.ConnectError):
+            client.add(5, 3)
+    finally:
+        client.close()
+
+    assert time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize(
+    "hangs_up, raised",
+    [
+        # Hanging up on unread request bytes resets the connection, so the
+        # client hears either.
+        (True, (httpx.RemoteProtocolError, httpx.ReadError)),
+        (False, httpx.ReadTimeout),
+    ],
+    ids=["hangs-up", "never-answers"],
+)
+def test_a_routed_call_that_may_have_reached_its_replica_is_not_sent_again(
+    monkeypatch, hangs_up, raised
+):
+    """A lease call isn't always safe to repeat, so a routed call whose request
+    went out is never sent again, whether the replica reads it and hangs up or
+    never answers. One that never answers fails at the routed call's own read
+    timeout (shortened here), not the usual call timeout."""
+    monkeypatch.setattr(service_module, "ROUTED_CALL_READ_TIMEOUT_SECONDS", 1.0)
+    accepted: list[socket.socket] = []
+    done = threading.Event()
+    with socket.socket() as listener:
+        listener.bind(("localhost", 0))
+        listener.listen()
+        # A blocked accept() doesn't wake when the socket closes, so it polls.
+        listener.settimeout(0.1)
+
+        def answer_nothing() -> None:
+            while not done.is_set():
+                try:
+                    connection, _ = listener.accept()
+                except TimeoutError:
+                    continue
+                accepted.append(connection)
+                connection.recv(65536)
+                if hangs_up:
+                    connection.close()
+
+        replica = threading.Thread(target=answer_nothing, daemon=True)
+        replica.start()
+        monkeypatch.setattr(
+            _RoutedServiceTestClient,
+            "routed_to",
+            f"localhost:{listener.getsockname()[1]}",
+        )
+        client = get_service_client(_RoutedServiceTestClient, request_retry=True)
+        started = time.monotonic()
+        try:
+            with pytest.raises(raised):
+                client.add(5, 3)
+            elapsed = time.monotonic() - started
+        finally:
+            client.close()
+            done.set()
+            replica.join(10)
+            for connection in accepted:
+                connection.close()
+
+    assert len(accepted) == 1
+    assert elapsed < 10
 
 
 def test_service_with_runtime_error_retries(running_service_test):

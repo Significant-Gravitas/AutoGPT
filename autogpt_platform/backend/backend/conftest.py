@@ -1,5 +1,6 @@
 import inspect
 import logging
+import math
 import os
 import sys
 from collections.abc import Iterator
@@ -19,7 +20,7 @@ from dotenv import load_dotenv
 from sentry_sdk.envelope import Envelope
 from sentry_sdk.transport import Transport
 
-from backend.data import redis_client, versioned_cache
+from backend.data import lease_holder, redis_client, versioned_cache
 from backend.data.subscription_lookup_cache import ACTIVE_SUBSCRIPTIONS
 from backend.data.subscription_lookup_unconfirmed import UnconfirmedInvalidations
 from backend.data.subscription_pending_cache import PENDING_CHANGES
@@ -288,6 +289,23 @@ def no_force_all_flags(monkeypatch: pytest.MonkeyPatch):
     flag-off test. Tests that want the switch on set it themselves."""
     monkeypatch.delenv("FORCE_ALL_FLAGS", raising=False)
     monkeypatch.delenv("NEXT_PUBLIC_FORCE_ALL_FLAGS", raising=False)
+
+
+class _NoHolderPins(dict):
+    """Every lease client pinned to no holder, until a test pins its own."""
+
+    def get(self, key, default=None):
+        return super().get(key, (None, math.inf))
+
+
+@pytest.fixture(autouse=True)
+def leases_name_no_holder(monkeypatch: pytest.MonkeyPatch):
+    """A lease is named after the database manager that will hold it, asked
+    of the lease client first (`backend.data.lease_holder`). The stub clients
+    tests give stand in for a single replica, so leases name none, as where
+    the database manager advertises no address. Tests of the routing pin a
+    holder themselves."""
+    monkeypatch.setattr(lease_holder, "_pins", _NoHolderPins())
 
 
 @pytest.fixture(autouse=True)
