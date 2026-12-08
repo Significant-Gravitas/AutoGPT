@@ -8,6 +8,30 @@ from backend.integrations.inbox_discovery.models import InboxMessageHeader
 
 
 @pytest.mark.parametrize(
+    "from_name, from_email, subject",
+    [
+        ("Slack", "billing@slack.com", "Black Friday: 40% off your Slack subscription"),
+        ("GitHub", "noreply@github.com", "Introducing a new login experience"),
+    ],
+)
+def test_a_marketing_subject_is_no_proof_whatever_billing_or_security_words_it_has(
+    from_name: str, from_email: str, subject: str
+):
+    header = InboxMessageHeader(
+        from_name=from_name,
+        from_email=from_email,
+        subject=subject,
+        has_list_unsubscribe=True,
+    )
+
+    result = classify_inbox_headers(
+        [header], source="google", user_email="dana@example.com"
+    )
+
+    assert result.detected_tools == []
+
+
+@pytest.mark.parametrize(
     "subject",
     ["New Event: Jane Doe - Intro call", "Confirmed: Weekly triage with Dana"],
 )

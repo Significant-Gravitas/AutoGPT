@@ -233,6 +233,11 @@ def _classify_message(
     ):
         return None, None, None
 
+    # A marketing subject is a blast whatever billing or security words it
+    # carries ("40% off your subscription"), so it is never proof.
+    if is_marketing_subject:
+        return None, None, None
+
     # Strong billing or security proof overrides named-sender and
     # List-Unsubscribe marketing signals (e.g. "Ben from PostHog" billing alert).
     if has_billing:
@@ -240,9 +245,7 @@ def _classify_message(
     if has_security:
         return supported, unsupported, "security"
 
-    # Reject marketing blasts and named-sender outreach lacking strong proof.
-    if is_marketing_subject:
-        return None, None, None
+    # Reject named-sender outreach lacking strong proof.
     if is_named_sender and not has_workspace:
         return None, None, None
 
