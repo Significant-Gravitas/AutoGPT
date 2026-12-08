@@ -28,6 +28,8 @@ vi.mock("next/script", () => ({
 
 beforeEach(() => {
   configureCookiebot();
+  // These read the command list, which a Google Ads ID in the shell adds to.
+  vi.stubEnv("NEXT_PUBLIC_GOOGLE_ADS_ID", "");
   scripts.clear();
 });
 
