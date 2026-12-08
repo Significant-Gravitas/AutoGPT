@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import anyio
@@ -223,30 +224,69 @@ async def test_a_held_lease_is_renewed_until_it_is_released(mocker) -> None:
     assert renewals.await_count == renewed
 
 
+def _guard(
+    kind: str, check: Callable[..., Awaitable[bool]], *, window: float | None = None
+) -> db_accessors.LiveResourceLeaseGuard:
+    """A guard of *kind* whose every check is *check*, made every 10 ms. A
+    lease's guard renews it from the start, as `live_resource_lease` does."""
+    client = MagicMock()
+    client.is_live_resource_lease_active = AsyncMock(side_effect=check)
+    client.has_live_resource_access = AsyncMock(side_effect=check)
+    if kind == "access":
+        guard = db_accessors.LiveResourceAccessGuard(
+            client, "user-1", "org-1", "team-1", "execute"
+        )
+    else:
+        guard = db_accessors.LiveResourceLeaseGuard(client, "lease-1")
+    guard.check_interval = 0.01
+    if window is not None:
+        guard.unanswered_grace_seconds = window
+    if kind == "lease":
+        guard.start_heartbeat()
+    return guard
+
+
 @pytest.mark.asyncio
-async def test_a_guard_rides_out_failed_checks_only_within_the_grace(
-    mocker, caplog
+@pytest.mark.parametrize(
+    ("kind", "window", "logged"),
+    [
+        (
+            "lease",
+            db_accessors.HEARTBEAT_FAILURE_GRACE_SECONDS,
+            [
+                "Live check of lease lease-1 failed: ConnectionError",
+                "Live lease lease-1 was lost",
+            ],
+        ),
+        (
+            "access",
+            db_accessors.ACCESS_CONFIRMATION_WINDOW_SECONDS,
+            ["Live check of access to org-1/team-1 failed: ConnectionError"],
+        ),
+    ],
+)
+async def test_a_guard_rides_out_failed_checks_only_within_its_window(
+    mocker, caplog, kind: str, window: float, logged: list[str]
 ) -> None:
     """Checks that fail rather than answer (the database manager briefly out of
-    reach) don't stop work under the guard while the last good check is recent,
-    since the database manager still holds the lease. Once that check is older
-    than the grace, the work is stopped as for a lost lease, and why is logged."""
+    reach) don't stop work under a guard while its last good check is recent:
+    a lease's database manager still holds the lease all that time, and work
+    under an access guard goes on unconfirmed for at most 10 s. Once the last
+    good check is older than that, the work is stopped, and why is logged."""
     caplog.set_level(logging.WARNING, logger=db_accessors.__name__)
     clock = [100.0]
     mocker.patch.object(db_accessors, "monotonic", lambda: clock[0])
-    mocker.patch.object(db_accessors.LiveResourceLeaseGuard, "check_interval", 0.01)
     reachable = True
+    checks = 0
 
-    async def is_active(_lease_id: str) -> bool:
+    async def check(*_args) -> bool:
+        nonlocal checks
+        checks += 1
         if not reachable:
             raise ConnectionError("database manager out of reach")
         return True
 
-    client = MagicMock()
-    client.is_live_resource_lease_active = AsyncMock(side_effect=is_active)
-    checks = client.is_live_resource_lease_active
-    guard = db_accessors.LiveResourceLeaseGuard(client, "lease-1")
-    guard.start_heartbeat()
+    guard = _guard(kind, check)
     working = asyncio.Event()
 
     async def work() -> None:
@@ -256,22 +296,25 @@ async def test_a_guard_rides_out_failed_checks_only_within_the_grace(
     run = asyncio.ensure_future(guard.run(work()))
     await asyncio.wait_for(working.wait(), 5)
     reachable = False
-    failed_from = checks.await_count
+    clock[0] += window - 1
+    failed_from = checks
     for _ in range(500):
-        if checks.await_count >= failed_from + 3:
+        if checks >= failed_from + 3:
             break
         await asyncio.sleep(0.01)
 
-    assert checks.await_count >= failed_from + 3
+    assert checks >= failed_from + 3
     assert not run.done()
 
-    clock[0] += db_accessors.HEARTBEAT_FAILURE_GRACE_SECONDS
-    with pytest.raises(db_accessors.LiveResourceAccessRevoked):
+    clock[0] += 1
+    with pytest.raises(
+        db_accessors.LiveResourceAccessUnconfirmed, match=guard.unanswered_reason
+    ):
         await asyncio.wait_for(run, 5)
     await guard.stop_heartbeat()
 
-    assert "Live lease lease-1 check failed: ConnectionError" in caplog.text
-    assert "Live lease lease-1 was lost" in caplog.text
+    for line in logged:
+        assert line in caplog.text
 
 
 @pytest.mark.asyncio
@@ -301,25 +344,22 @@ async def test_a_lease_check_cancelled_as_it_answers_stays_cancelled() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_guard_stops_work_whose_lease_check_hangs_past_the_grace(
-    mocker,
+@pytest.mark.parametrize("kind", ["lease", "access"])
+async def test_a_guard_stops_work_whose_check_hangs_past_its_window(
+    kind: str,
 ) -> None:
-    """A check that neither answers nor fails (a database manager that hangs)
-    is given up on when the grace runs out, before the database manager could
-    let the lease go, so the work is stopped rather than left unguarded."""
-    mocker.patch.object(db_accessors, "HEARTBEAT_FAILURE_GRACE_SECONDS", 0.2)
-    mocker.patch.object(db_accessors.LiveResourceLeaseGuard, "check_interval", 0.01)
+    """A check that neither answers nor fails (a database manager that hangs,
+    or a client retrying for minutes) is given up on when the guard's window
+    runs out, so the work is stopped rather than left unguarded: for a lease,
+    before the database manager could let it go."""
     hanging = asyncio.Event()
 
-    async def is_active(_lease_id: str) -> bool:
+    async def check(*_args) -> bool:
         if hanging.is_set():
             await asyncio.Event().wait()
         return True
 
-    client = MagicMock()
-    client.is_live_resource_lease_active = AsyncMock(side_effect=is_active)
-    guard = db_accessors.LiveResourceLeaseGuard(client, "lease-1")
-    guard.start_heartbeat()
+    guard = _guard(kind, check, window=0.2)
     working = asyncio.Event()
 
     async def work() -> None:
@@ -330,7 +370,7 @@ async def test_a_guard_stops_work_whose_lease_check_hangs_past_the_grace(
     await asyncio.wait_for(working.wait(), 10)
     hanging.set()
 
-    with pytest.raises(db_accessors.LiveResourceAccessRevoked):
+    with pytest.raises(db_accessors.LiveResourceAccessUnconfirmed):
         await asyncio.wait_for(run, 10)
     await guard.stop_heartbeat()
 

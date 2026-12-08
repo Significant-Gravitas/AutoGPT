@@ -94,10 +94,10 @@ from backend.copilot.turn_tracing import (
 )
 from backend.data.db_accessors import (
     UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
+    LiveResourceAccessGuard,
     acquire_named_live_resource_lease,
     context_without_live_leases,
     credit_db,
-    live_resource_lease,
     release_live_lease,
 )
 from backend.data.user import account_refusal
@@ -168,35 +168,33 @@ EXPERT_SETUP_WAIT_SECONDS = 60.0
 EXPERT_SETUP_POLL_SECONDS = 1.0
 
 
-async def _guard_stream_with_live_resource_lease(
+async def _guard_stream_with_live_access(
     stream: AsyncGenerator[StreamBaseResponse, None],
     user_id: str,
     organization_id: str | None,
     team_id: str | None,
 ) -> AsyncGenerator[StreamBaseResponse, None]:
+    """*stream*'s events while the user may still run things in the session's
+    workspace: checked before the first, then once a second, and stopped at
+    the first check that says no. Checks, not a lease: a turn can wait on the
+    model and its tools for minutes, and a lease held that long holds up
+    membership changes and the lease slots. The stream runs without the
+    caller's leases, so a lease it takes is a real one."""
+    guard = LiveResourceAccessGuard(
+        credit_db(), user_id, organization_id, team_id, "execute"
+    )
     provider_context = context_without_live_leases()
     try:
+        await guard.validate()
+        guard.start_heartbeat()
         while True:
-            async with live_resource_lease(
-                user_id,
-                organization_id,
-                team_id,
-                "execute",
-            ) as allowed:
-                if not allowed:
-                    raise RuntimeError("workspace_access_revoked")
-                try:
-                    if hasattr(allowed, "run"):
-                        event = await allowed.run(
-                            anext(stream),
-                            context=provider_context,
-                        )
-                    else:
-                        event = await anext(stream)
-                except StopAsyncIteration:
-                    break
+            try:
+                event = await guard.run_step(anext(stream), context=provider_context)
+            except StopAsyncIteration:
+                break
             yield event
     finally:
+        await guard.stop_heartbeat()
         with contextlib.suppress(Exception):
             await stream.aclose()
 
@@ -1186,7 +1184,7 @@ class CoPilotProcessor:
             # FE shows escalating ``StreamStatus`` messages during long
             # silent gaps (deep thinking, slow tool execution, inter-tool
             # gaps) instead of looping the generic "Thinking…" phrases.
-            guarded_stream = _guard_stream_with_live_resource_lease(
+            guarded_stream = _guard_stream_with_live_access(
                 raw_stream,
                 session.user_id,
                 session.organization_id,

@@ -45,17 +45,17 @@ def workspace(monkeypatch, png_bytes):
     monkeypatch.setattr(
         workspace_files, "get_workspace_manager", AsyncMock(return_value=manager)
     )
-    # Each tool call holds a live lease on the chat's workspace, which the
-    # database manager grants; none runs in these tests.
-    monkeypatch.setattr(
-        db_accessors,
-        "credit_db",
-        lambda: SimpleNamespace(
-            acquire_live_resource_lease=AsyncMock(return_value="lease-1"),
-            release_live_resource_lease=AsyncMock(return_value=True),
-            is_live_resource_lease_active=AsyncMock(return_value=True),
-        ),
+    # Each tool call checks its user's access to the chat's workspace, and its
+    # writes take live leases; the database manager answers both, and none
+    # runs in these tests.
+    granted = SimpleNamespace(
+        acquire_live_resource_lease=AsyncMock(return_value="lease-1"),
+        release_live_resource_lease=AsyncMock(return_value=True),
+        is_live_resource_lease_active=AsyncMock(return_value=True),
+        has_live_resource_access=AsyncMock(return_value=True),
     )
+    monkeypatch.setattr(db_accessors, "credit_db", lambda: granted)
+    monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: granted)
     monkeypatch.setattr(BaseTool, "_gate", AsyncMock(return_value=(None, None)))
     monkeypatch.setattr(BaseTool, "_released_read", AsyncMock(return_value=None))
     monkeypatch.setattr(

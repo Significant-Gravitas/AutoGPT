@@ -69,12 +69,14 @@ async def _engine_failing_with(code: str):
 
 
 def _workspace_leases() -> MagicMock:
-    """The database manager's workspace leases, granted: the turn holds one
-    while it runs, and its user has no organization to refuse it."""
+    """The database manager's workspace leases and access checks, granted: the
+    turn starts under a lease and streams under checks of its access, and its
+    user has no organization to refuse either."""
     store = MagicMock()
     store.acquire_live_resource_lease = AsyncMock(return_value="lease-1")
     store.release_live_resource_lease = AsyncMock(return_value=True)
     store.is_live_resource_lease_active = AsyncMock(return_value=True)
+    store.has_live_resource_access = AsyncMock(return_value=True)
     return store
 
 

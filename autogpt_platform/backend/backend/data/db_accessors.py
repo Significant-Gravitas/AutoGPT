@@ -1,6 +1,7 @@
 import asyncio
 import inspect
 import logging
+from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import Context, ContextVar
@@ -28,14 +29,19 @@ HEARTBEAT_FAILURE_GRACE_SECONDS = LIVE_LEASE_IDLE_SECONDS / 2
 checks that fail rather than answer: well inside the idle window, so the
 database manager still holds the lease, and its locks, all that time."""
 
+ACCESS_CONFIRMATION_WINDOW_SECONDS = 10.0
+"""How long work under an access guard, which holds no lease, goes on through
+checks that fail rather than answer: access confirmed within this long, or the
+work stops. An answer that access is gone stops it at once."""
+
 
 class LiveResourceAccessRevoked(RuntimeError):
     pass
 
 
-class LiveResourceLeaseUnconfirmed(LiveResourceAccessRevoked):
-    """A lease's check got no answer, as when the database manager is out of
-    reach: no sign yet that the lease is gone."""
+class LiveResourceAccessUnconfirmed(LiveResourceAccessRevoked):
+    """A guard's check got no answer, as when the database manager is out of
+    reach: no sign yet that the lease, or the access, is gone."""
 
 
 T = TypeVar("T")
@@ -43,29 +49,26 @@ T = TypeVar("T")
 _releases_in_flight: set[asyncio.Task[bool]] = set()
 
 
-class LiveResourceLeaseGuard:
-    check_interval = 0.5
+class _LiveGuard(ABC):
+    """Runs work while checks, one every `check_interval`, say it may go on.
+    A check that says otherwise stops the work, and so does none answering
+    for `unanswered_grace_seconds`."""
+
+    check_interval: float
+    unanswered_grace_seconds: float
+    unanswered_reason: str
+    _checked: str
     _heartbeat: asyncio.Task[None] | None = None
 
-    def __init__(self, lease_db, lease_id: str) -> None:
-        self._lease_db = lease_db
-        self.lease_id = lease_id
-
-    def __bool__(self) -> Literal[True]:
-        return True
-
+    @abstractmethod
     async def validate(self) -> None:
-        try:
-            active = await self._lease_db.is_live_resource_lease_active(self.lease_id)
-        except Exception as exc:
-            raise LiveResourceLeaseUnconfirmed("workspace_lease_lost") from exc
-        if not active:
-            raise LiveResourceAccessRevoked("workspace_lease_lost")
+        """Raise unless the work may go on: `LiveResourceAccessUnconfirmed`
+        when the check gets no answer, `LiveResourceAccessRevoked` when the
+        answer is no."""
 
     def start_heartbeat(self) -> None:
-        """Renew the lease, and watch for its loss, from now until
-        `stop_heartbeat`, whether or not anything runs under `run`: each
-        check renews it in the database manager."""
+        """Check from now until `stop_heartbeat`, whether or not anything runs
+        under the guard. A lease's checks renew it in the database manager."""
         self._heartbeat = asyncio.create_task(self._check_until_lost())
 
     async def stop_heartbeat(self) -> None:
@@ -76,50 +79,25 @@ class LiveResourceLeaseGuard:
         await asyncio.gather(heartbeat, return_exceptions=True)
         if not heartbeat.cancelled() and (lost := heartbeat.exception()):
             logger.warning(
-                "Live lease %s was lost: %r", self.lease_id, lost.__cause__ or lost
+                "Live %s was lost: %r", self._checked, lost.__cause__ or lost
             )
 
-    async def _check_until_lost(self) -> None:
-        """Ends when a check fails. A lease's check that gets no answer, or
-        hangs, is tried again while the last good one was sent recently enough
-        that the database manager still holds the lease and its locks."""
-        renewed = monotonic()
-        while True:
-            await asyncio.sleep(self.check_interval)
-            sent = monotonic()
-            try:
-                await self._check(renewed + HEARTBEAT_FAILURE_GRACE_SECONDS - sent)
-            except LiveResourceLeaseUnconfirmed as unconfirmed:
-                if monotonic() - renewed >= HEARTBEAT_FAILURE_GRACE_SECONDS:
-                    raise
-                logger.warning(
-                    "Live lease %s check failed: %r",
-                    self.lease_id,
-                    unconfirmed.__cause__,
-                )
-                continue
-            # From when it was sent: the database manager renewed the lease
-            # after that, however long the answer took to come back.
-            renewed = sent
-
-    async def _check(self, within: float) -> None:
-        """One check of the lease, given up on as unanswered after *within*
-        seconds, so a hung one can't outlast the grace. Not asyncio.wait_for:
-        on Python 3.11 it drops a cancel that lands as the check answers, and a
-        heartbeat that outlives its cancel leaves stopping it waiting forever."""
-        try:
-            async with asyncio.timeout(max(within, 0.0)):
-                await self.validate()
-        except TimeoutError as exc:
-            raise LiveResourceLeaseUnconfirmed("workspace_lease_lost") from exc
-
-    async def _wait_for_loss(self) -> None:
-        if self._heartbeat is None:
-            await self._check_until_lost()
-        else:
-            await asyncio.shield(self._heartbeat)
-
     async def run(self, action: Awaitable[T], *, context: Context | None = None) -> T:
+        """*action*, checked before it starts and after it ends, and stopped
+        once a check fails while it runs."""
+        return await self._run(action, context, checked=True)
+
+    async def run_step(
+        self, action: Awaitable[T], *, context: Context | None = None
+    ) -> T:
+        """One step of a stream the heartbeat watches (`start_heartbeat`),
+        stopped once a check fails. A step makes no checks of its own, so a
+        stream of many steps costs one check per `check_interval`."""
+        return await self._run(action, context, checked=False)
+
+    async def _run(
+        self, action: Awaitable[T], context: Context | None, *, checked: bool
+    ) -> T:
         start = asyncio.Event()
         action_started = False
 
@@ -135,7 +113,11 @@ class LiveResourceLeaseGuard:
         )
         loss_task = asyncio.create_task(self._wait_for_loss())
         try:
-            await self.validate()
+            if checked:
+                await self.validate()
+            elif self._heartbeat is not None and self._heartbeat.done():
+                # Lost between steps: stop before this one starts, not after.
+                await self._heartbeat
             start.set()
             done, _ = await asyncio.wait(
                 (action_task, loss_task),
@@ -146,7 +128,8 @@ class LiveResourceLeaseGuard:
                 await asyncio.gather(action_task, return_exceptions=True)
                 await loss_task
             result = await action_task
-            await self.validate()
+            if checked:
+                await self.validate()
             return result
         finally:
             if not action_task.done():
@@ -157,14 +140,80 @@ class LiveResourceLeaseGuard:
             if not action_started and inspect.iscoroutine(action):
                 action.close()
 
+    async def _wait_for_loss(self) -> None:
+        if self._heartbeat is None:
+            await self._check_until_lost()
+        else:
+            await asyncio.shield(self._heartbeat)
 
-class LiveResourceAccessGuard(LiveResourceLeaseGuard):
+    async def _check_until_lost(self) -> None:
+        """Ends when a check fails. A check that gets no answer, or hangs, is
+        tried again while the last good one was sent within
+        `unanswered_grace_seconds`: for a lease, recently enough that the
+        database manager still holds it and its locks."""
+        confirmed = monotonic()
+        while True:
+            await asyncio.sleep(self.check_interval)
+            sent = monotonic()
+            try:
+                await self._check(confirmed + self.unanswered_grace_seconds - sent)
+            except LiveResourceAccessUnconfirmed as unconfirmed:
+                if monotonic() - confirmed >= self.unanswered_grace_seconds:
+                    raise
+                logger.warning(
+                    "Live check of %s failed: %r", self._checked, unconfirmed.__cause__
+                )
+                continue
+            # From when it was sent: the answer was true at some point after
+            # that, however long it took to come back.
+            confirmed = sent
+
+    async def _check(self, within: float) -> None:
+        """One check, given up on as unanswered after *within* seconds, so a
+        hung one can't outlast the grace. Not asyncio.wait_for:
+        on Python 3.11 it drops a cancel that lands as the check answers, and a
+        heartbeat that outlives its cancel leaves stopping it waiting forever."""
+        try:
+            async with asyncio.timeout(max(within, 0.0)):
+                await self.validate()
+        except TimeoutError as exc:
+            raise LiveResourceAccessUnconfirmed(self.unanswered_reason) from exc
+
+
+class LiveResourceLeaseGuard(_LiveGuard):
+    check_interval = 0.5
+    unanswered_grace_seconds = HEARTBEAT_FAILURE_GRACE_SECONDS
+    unanswered_reason = "workspace_lease_lost"
+
+    def __init__(self, lease_db, lease_id: str) -> None:
+        self._lease_db = lease_db
+        self.lease_id = lease_id
+        self._checked = f"lease {lease_id}"
+
+    def __bool__(self) -> Literal[True]:
+        return True
+
+    async def validate(self) -> None:
+        try:
+            active = await self._lease_db.is_live_resource_lease_active(self.lease_id)
+        except Exception as exc:
+            raise LiveResourceAccessUnconfirmed(self.unanswered_reason) from exc
+        if not active:
+            raise LiveResourceAccessRevoked("workspace_lease_lost")
+
+
+class LiveResourceAccessGuard(_LiveGuard):
     """Recheck long-running work without reserving a database transaction.
 
     Mutations inside the work still acquire their own short resource leases.
+    It isn't a `LiveResourceLeaseGuard`, so it is never registered for a
+    nested lease to reuse: one taken inside its work is a real lease, with
+    its own locks.
     """
 
     check_interval = 1.0
+    unanswered_grace_seconds = ACCESS_CONFIRMATION_WINDOW_SECONDS
+    unanswered_reason = "workspace_access_unavailable"
 
     def __init__(
         self,
@@ -176,19 +225,15 @@ class LiveResourceAccessGuard(LiveResourceLeaseGuard):
     ) -> None:
         self._scope_db = scope_db
         self._scope = (user_id, organization_id, team_id, access)
+        self._checked = f"access to {organization_id}/{team_id}"
 
     async def validate(self) -> None:
         try:
             allowed = await self._scope_db.has_live_resource_access(*self._scope)
         except Exception as exc:
-            raise LiveResourceAccessRevoked("workspace_access_unavailable") from exc
+            raise LiveResourceAccessUnconfirmed(self.unanswered_reason) from exc
         if not allowed:
             raise LiveResourceAccessRevoked("workspace_access_revoked")
-
-    async def _check(self, within: float) -> None:
-        # No lease here for a hung check to outlast, and no grace: each check
-        # waits for its answer, and one that fails stops the work.
-        await self.validate()
 
 
 class _ActiveLiveResourceLease(BaseModel):

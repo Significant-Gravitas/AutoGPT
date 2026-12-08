@@ -7,9 +7,6 @@ the routes stubbed. Every kind of route is covered: one reached only through
 The Postgres-backed journey is in `membership_db_test.py`.
 """
 
-from collections.abc import Awaitable
-from contextlib import asynccontextmanager
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -101,21 +98,12 @@ def writes(mocker):
     }
 
 
-class _PassthroughLeaseGuard:
-    async def run(self, action: Awaitable[Any]) -> Any:
-        return await action
-
-
 @pytest.fixture
-def tool_leases_granted(mocker):
-    """A tool runs under its scope's live resource lease, which reads the
-    membership tables these tests stub elsewhere."""
-
-    @asynccontextmanager
-    async def granted(*_args, **_kwargs):
-        yield _PassthroughLeaseGuard()
-
-    mocker.patch("backend.copilot.tools.base.live_resource_lease", granted)
+def tool_access_granted(mocker):
+    """A tool checks its scope's live access, a read of the membership tables
+    these tests stub elsewhere."""
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    mocker.patch("backend.copilot.tools.base.credit_db", return_value=scope_db)
 
 
 @pytest.mark.parametrize("method, path, body", ROUTES, ids=[r[1] for r in ROUTES])
@@ -162,7 +150,7 @@ async def test_a_former_members_key_is_counted_and_refused_before_the_route_runs
     ],
     ids=["team-key", "org-key", "key-without-org"],
 )
-@pytest.mark.usefixtures("tool_leases_granted")
+@pytest.mark.usefixtures("tool_access_granted")
 async def test_a_members_key_creates_where_it_was_issued(
     mocker,
     v1_client,

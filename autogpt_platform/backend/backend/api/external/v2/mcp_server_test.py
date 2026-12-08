@@ -2,9 +2,8 @@
 
 import json
 import logging
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from typing import Any, Awaitable
+from typing import Any
 from unittest import mock
 from urllib.parse import urlparse
 
@@ -72,21 +71,14 @@ async def _call(tool_name: str, arguments: dict[str, Any]):
     return result.root
 
 
-class _PassthroughLeaseGuard:
-    async def run(self, action: Awaitable[Any]) -> Any:
-        return await action
-
-
 @pytest.fixture(autouse=True)
-def granted_tool_leases(mocker: pytest_mock.MockerFixture) -> None:
-    """A tool runs under its organization's live resource lease, which reads
-    the membership tables; every call here is in a scope it may act in."""
-
-    @asynccontextmanager
-    async def granted(*_args, **_kwargs):
-        yield _PassthroughLeaseGuard()
-
-    mocker.patch("backend.copilot.tools.base.live_resource_lease", granted)
+def granted_tool_access(mocker: pytest_mock.MockerFixture) -> None:
+    """A tool checks its organization's live access, a read of the membership
+    tables; every call here is in a scope it may act in."""
+    scope_db = mock.MagicMock(
+        has_live_resource_access=mock.AsyncMock(return_value=True)
+    )
+    mocker.patch("backend.copilot.tools.base.credit_db", return_value=scope_db)
 
 
 @pytest.fixture

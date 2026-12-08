@@ -34,7 +34,12 @@ from graphiti_core.nodes import EpisodicNode
 from graphiti_core.search.search_config import SearchConfig
 from graphiti_core.search.search_config_recipes import EDGE_HYBRID_SEARCH_CROSS_ENCODER
 
-from backend.data.db_accessors import live_resource_lease
+from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
+    LiveResourceAccessRevoked,
+    LiveResourceAccessUnconfirmed,
+    credit_db,
+)
 
 from .client import get_graphiti_client
 from .config import graphiti_config
@@ -133,41 +138,32 @@ async def _fetch(
     recipe: SearchConfig = EDGE_HYBRID_SEARCH_CROSS_ENCODER,
     ratify: bool = True,
 ) -> str | None:
-    """The read, under the live workspace lease of the session's organization
-    and team. A team the user may no longer view falls back to the
-    organization alone; an organization they may no longer view reads
-    nothing, its personal tier included."""
+    """The read, while the user may view the session's organization and team:
+    checked before it starts and again before its result is returned, which
+    is dropped if access went meanwhile. A team the user may no longer view
+    falls back to the organization alone; an organization they may no longer
+    view reads nothing, its personal tier included. Checks, not a lease: a
+    read changes nothing a membership change has to wait for."""
     user_id = scope.owner_user_id
     if organization_id is None:
         return await _fetch_authorized(
             scope, message, None, None, recipe=recipe, ratify=ratify
         )
 
-    async with live_resource_lease(
-        user_id, organization_id, team_id, "view"
-    ) as allowed:
-        if allowed:
-            action = _fetch_authorized(
-                scope, message, organization_id, team_id, recipe=recipe, ratify=ratify
-            )
-            return (
-                await allowed.run(action) if hasattr(allowed, "run") else await action
-            )
-
-    if team_id is not None:
-        async with live_resource_lease(
-            user_id, organization_id, None, "view"
-        ) as org_allowed:
-            if org_allowed:
-                action = _fetch_authorized(
-                    scope, message, organization_id, None, recipe=recipe, ratify=ratify
-                )
-                return (
-                    await org_allowed.run(action)
-                    if hasattr(org_allowed, "run")
-                    else await action
-                )
-
+    scope_db = credit_db()
+    for read_team_id in (team_id, None) if team_id is not None else (None,):
+        guard = LiveResourceAccessGuard(
+            scope_db, user_id, organization_id, read_team_id, "view"
+        )
+        action = _fetch_authorized(
+            scope, message, organization_id, read_team_id, recipe=recipe, ratify=ratify
+        )
+        try:
+            return await guard.run(action)
+        except LiveResourceAccessUnconfirmed:
+            raise
+        except LiveResourceAccessRevoked:
+            continue
     return None
 
 

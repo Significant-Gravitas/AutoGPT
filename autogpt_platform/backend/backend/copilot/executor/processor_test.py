@@ -37,7 +37,7 @@ from backend.copilot.executor.processor import (
     _CODEX_CREDENTIAL_ACQUIRE_TIMEOUT_SECONDS,
     CoPilotProcessor,
     _closing_at_model_output,
-    _guard_stream_with_live_resource_lease,
+    _guard_stream_with_live_access,
     _normalize_private_expert_session_tenancy,
     _wait_for_expert_setup,
     sync_fail_close_session,
@@ -110,20 +110,14 @@ def no_trial_attribution(mocker):
 
 @pytest.fixture(autouse=True)
 def live_workspace_leases(mocker):
-    """Every turn runs under a live lease on its session's workspace: the
-    dispatch's (``credit_db``) and the stream guard's (``live_resource_lease``).
-    Both are granted here, so a test of something else never reaches the
+    """Every turn starts under a live lease on its session's workspace and
+    streams under checks of its access, both through ``credit_db``. Both are
+    granted here, so a test of something else never reaches the
     DatabaseManager these tests don't run; the lease tests patch their own."""
     mocker.patch(
         "backend.copilot.executor.processor.credit_db",
         return_value=_make_credit_store(),
     )
-
-    @asynccontextmanager
-    async def granted(*_args, **_kwargs):
-        yield True
-
-    mocker.patch("backend.copilot.executor.processor.live_resource_lease", granted)
 
 
 @pytest.fixture(autouse=True)
@@ -328,6 +322,7 @@ def _make_credit_store() -> MagicMock:
     store = MagicMock()
     store.acquire_live_resource_lease = AsyncMock(return_value="lease-1")
     store.release_live_resource_lease = AsyncMock(return_value=True)
+    store.has_live_resource_access = AsyncMock(return_value=True)
     return store
 
 
@@ -1224,16 +1219,25 @@ class TestExecuteAsyncAclose:
 
 
 @pytest.mark.asyncio
-async def test_guarded_driver_stream_rechecks_before_advancing_provider() -> None:
-    lease_attempts = 0
+async def test_guarded_driver_stream_stops_before_advancing_once_access_goes(
+    monkeypatch, mocker
+) -> None:
+    """A turn holds no lease while it waits on the model and its tools; its
+    access is checked once a second instead. Once a check finds it gone, the
+    stream stops without asking the provider for another event."""
+    live = True
+    checks = 0
     provider_advanced_after_first_yield = False
     provider_closed = False
 
-    @asynccontextmanager
-    async def lease(*_args, **_kwargs):
-        nonlocal lease_attempts
-        lease_attempts += 1
-        yield lease_attempts == 1
+    async def has_access(*_args):
+        nonlocal checks
+        checks += 1
+        return live
+
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(side_effect=has_access))
+    mocker.patch("backend.copilot.executor.processor.credit_db", return_value=scope_db)
+    monkeypatch.setattr(db_accessors.LiveResourceAccessGuard, "check_interval", 0.01)
 
     async def provider_stream():
         nonlocal provider_advanced_after_first_yield, provider_closed
@@ -1244,24 +1248,59 @@ async def test_guarded_driver_stream_rechecks_before_advancing_provider() -> Non
         finally:
             provider_closed = True
 
-    guarded = _guard_stream_with_live_resource_lease(
+    guarded = _guard_stream_with_live_access(
         provider_stream(),
         "user-1",
         "org-1",
         "team-1",
     )
 
-    with patch(
-        "backend.copilot.executor.processor.live_resource_lease",
-        lease,
+    await anext(guarded)
+    live = False
+    checked_before = checks
+    for _ in range(500):
+        if checks > checked_before:
+            break
+        await asyncio.sleep(0.01)
+    with pytest.raises(
+        db_accessors.LiveResourceAccessRevoked, match="workspace_access_revoked"
     ):
         await anext(guarded)
-        with pytest.raises(RuntimeError, match="workspace_access_revoked"):
-            await anext(guarded)
 
-    assert lease_attempts == 2
+    assert checks > checked_before
     assert provider_advanced_after_first_yield is False
     assert provider_closed is True
+    scope_db.acquire_live_resource_lease.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_guarded_driver_stream_never_asks_the_provider_once_access_is_gone(
+    mocker,
+) -> None:
+    """A turn whose user may no longer run things in its workspace stops
+    before its first event: the provider is never asked for one."""
+    provider_started = False
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=False))
+    mocker.patch("backend.copilot.executor.processor.credit_db", return_value=scope_db)
+
+    async def provider_stream():
+        nonlocal provider_started
+        provider_started = True
+        yield MagicMock()
+
+    guarded = _guard_stream_with_live_access(
+        provider_stream(),
+        "user-1",
+        "org-1",
+        "team-1",
+    )
+
+    with pytest.raises(
+        db_accessors.LiveResourceAccessRevoked, match="workspace_access_revoked"
+    ):
+        await anext(guarded)
+
+    assert provider_started is False
 
 
 @pytest.mark.asyncio
@@ -1269,24 +1308,19 @@ async def test_guarded_driver_stream_rechecks_before_advancing_provider() -> Non
     ("organization_id", "team_id"),
     [(None, None), ("org-1", None), ("org-1", "team-1")],
 )
-async def test_guarded_driver_stream_does_not_leak_event_lease_into_provider_tasks(
+async def test_guarded_driver_stream_does_not_leak_callers_leases_into_provider_tasks(
+    mocker,
     organization_id: str | None,
     team_id: str | None,
 ) -> None:
-    client = MagicMock()
-    client.is_live_resource_lease_active = AsyncMock(return_value=True)
-    guard = db_accessors.LiveResourceLeaseGuard(client, "event-lease")
+    """The provider runs without its caller's leases, so a lease it takes is
+    a real one rather than one reused from outside the turn, and what it sets
+    in its own context lasts from one event to the next."""
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    mocker.patch("backend.copilot.executor.processor.credit_db", return_value=scope_db)
     inherited_contexts = []
     provider_state = ContextVar("provider_state", default="unset")
     observed_provider_state = []
-
-    @asynccontextmanager
-    async def lease(*_args, **_kwargs):
-        token = db_accessors._active_live_resource_leases.set(("event-lease",))
-        try:
-            yield guard
-        finally:
-            db_accessors._active_live_resource_leases.reset(token)
 
     async def provider_stream():
         inherited_contexts.append(db_accessors._active_live_resource_leases.get())
@@ -1297,17 +1331,19 @@ async def test_guarded_driver_stream_does_not_leak_event_lease_into_provider_tas
         observed_provider_state.append(provider_state.get())
         yield MagicMock()
 
-    guarded = _guard_stream_with_live_resource_lease(
-        provider_stream(),
-        "user-1",
-        organization_id,
-        team_id,
-    )
-
-    with patch("backend.copilot.executor.processor.live_resource_lease", lease):
+    token = db_accessors._active_live_resource_leases.set(("callers-lease",))
+    try:
+        guarded = _guard_stream_with_live_access(
+            provider_stream(),
+            "user-1",
+            organization_id,
+            team_id,
+        )
         await anext(guarded)
         await anext(guarded)
         await guarded.aclose()
+    finally:
+        db_accessors._active_live_resource_leases.reset(token)
 
     assert inherited_contexts == [(), ()]
     assert observed_provider_state == ["unset", "preserved"]
