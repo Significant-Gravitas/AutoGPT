@@ -4908,7 +4908,14 @@ describe("onboarding interview by voice: the call's progress", () => {
 describe("onboarding interview by voice: the microphone check after a call that heard nothing", () => {
   const UNHEARD_KEY = "autogpt:onboarding-voice-unheard";
   const SAY_HI = "Say hi so we know we can hear you.";
-  const STILL_NOT = "We still can't hear you.";
+  const COULDNT_HEAR = "We couldn't hear you";
+  const MIC_HELP =
+    "Check that your microphone isn't muted and that your browser is using the right one. Then try again, or type instead.";
+  const INVITATION = /Talk it through with Otto/;
+
+  function unheardHeading() {
+    return screen.findByRole("heading", { name: COULDNT_HEAR });
+  }
 
   // A call that ends with nothing heard from the person.
   async function callHeardNothing() {
@@ -4996,7 +5003,10 @@ describe("onboarding interview by voice: the microphone check after a call that 
 
     await passTime(10_000);
 
-    expect(await screen.findByText(STILL_NOT)).toBeDefined();
+    const heading = await unheardHeading();
+    const status = heading.closest('[role="status"]') as HTMLElement;
+    expect(within(status).getByText(MIC_HELP)).toBeDefined();
+    expect(screen.queryByText("We still can't hear you.")).toBeNull();
     expect((await microphone(1)).stop).toHaveBeenCalled();
     expect(fakes.contexts().at(-1)!.close).toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Type instead" })).toBeDefined();
@@ -5006,7 +5016,7 @@ describe("onboarding interview by voice: the microphone check after a call that 
       expect(await screen.findByText(SAY_HI)).toBeDefined();
       expect(fakes.getUserMedia).toHaveBeenCalledTimes(attempt + 1);
       await passTime(10_000);
-      expect(await screen.findByText(STILL_NOT)).toBeDefined();
+      expect(await unheardHeading()).toBeDefined();
     }
 
     await clickButton("Try again");
@@ -5037,7 +5047,7 @@ describe("onboarding interview by voice: the microphone check after a call that 
     await clickButton("Call again");
     await screen.findByText(SAY_HI);
     await passTime(10_000);
-    await screen.findByText(STILL_NOT);
+    await unheardHeading();
 
     await clickButton("Type instead");
 
@@ -5103,6 +5113,34 @@ describe("onboarding interview by voice: the microphone check after a call that 
     act(() => socket.relay({ type: "user_text", text: "Hello?" }));
 
     expect(localStorage.getItem(UNHEARD_KEY)).toBeNull();
+  });
+
+  it("drops the choice's invitation while the check shows on the choice, and brings it back on Cancel", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    localStorage.setItem(UNHEARD_KEY, USER_ID);
+    render(<OnboardingPage />);
+    await screen.findByRole("button", { name: "Talk to Otto" });
+    expect(screen.getByText(INVITATION)).toBeDefined();
+
+    await talkToOtto();
+
+    expect(await screen.findByText(SAY_HI)).toBeDefined();
+    expect(screen.queryByText(INVITATION)).toBeNull();
+
+    await passTime(10_000);
+
+    expect(await unheardHeading()).toBeDefined();
+    expect(screen.getByText(MIC_HELP)).toBeDefined();
+    expect(screen.queryByText(INVITATION)).toBeNull();
+
+    await clickButton("Try again");
+    await screen.findByText(SAY_HI);
+    await clickButton("Cancel");
+
+    expect(
+      await screen.findByRole("button", { name: "Talk to Otto" }),
+    ).toBeDefined();
+    expect(screen.getByText(INVITATION)).toBeDefined();
   });
 
   it("calls at once from Talk to Otto when the browser's storage is unavailable", async () => {

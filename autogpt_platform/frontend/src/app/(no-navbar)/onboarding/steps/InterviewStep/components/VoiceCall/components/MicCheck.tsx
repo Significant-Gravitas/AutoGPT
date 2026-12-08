@@ -28,9 +28,18 @@ export function MicCheck({
   if (status === "unheard") {
     return (
       <div className="flex w-full max-w-md flex-col items-center gap-4">
-        <Text variant="body" align="center" role="status">
-          We still can&apos;t hear you.
-        </Text>
+        <div
+          role="status"
+          className="flex flex-col items-center gap-2 text-center"
+        >
+          <Text variant="h5" as="h4">
+            We couldn&apos;t hear you
+          </Text>
+          <Text variant="body" tone="muted">
+            Check that your microphone isn&apos;t muted and that your browser is
+            using the right one. Then try again, or type instead.
+          </Text>
+        </div>
         <div className="flex flex-wrap items-center justify-center gap-3">
           <Button variant="primary" size="large" onClick={onTryAgain}>
             Try again
