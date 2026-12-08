@@ -1,5 +1,8 @@
 import type { DetectedToolView } from "@/app/api/__generated__/models/detectedToolView";
-import type { getBrainDumpPlanResponse } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
+import type {
+  getBrainDumpPlanResponse,
+  getOnboardingDetectedToolsResponse,
+} from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
 import type { PlanProgress } from "@/app/api/__generated__/models/planProgress";
 import type { PlanResponse } from "@/app/api/__generated__/models/planResponse";
 import type { RecommendedExpert } from "@/app/api/__generated__/models/recommendedExpert";
@@ -14,6 +17,10 @@ export const PLAN_POLL_MS = 1_000;
 export const PLAN_MAX_WAIT_MS = 30_000;
 export const PLAN_STEP_TASKS = 3;
 export const MAX_TASK_TOOL_BADGES = 3;
+const DETECTED_TOOLS_POLL_MS = 2_500;
+// Inbox discovery still running when the plan lands is checked on for this
+// long; past it the badges are left out rather than asked for indefinitely.
+const DETECTED_TOOLS_MAX_WAIT_MS = 20_000;
 
 // The labels RoleStep shows, and what to call someone in that role.
 const ROLE_COPY: Record<string, { label: string; noun: string }> = {
@@ -109,6 +116,16 @@ function mentionsTerm(haystack: string, term: string) {
     `(?<![a-z0-9])${escapeRegExp(clean)}(?![a-z0-9])`,
     "i",
   ).test(haystack);
+}
+
+export function detectedToolsPollInterval(
+  response: getOnboardingDetectedToolsResponse | undefined,
+  waitedMs: number,
+): number | false {
+  if (response && (response.status !== 200 || response.data.ready)) {
+    return false;
+  }
+  return waitedMs < DETECTED_TOOLS_MAX_WAIT_MS ? DETECTED_TOOLS_POLL_MS : false;
 }
 
 // Only badge connectable tools that this task actually references. Never pad

@@ -1,4 +1,3 @@
-import { useGetOnboardingDetectedTools } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
 import type { PlanProgress } from "@/app/api/__generated__/models/planProgress";
 import type { PlanResponse } from "@/app/api/__generated__/models/planResponse";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
@@ -18,6 +17,7 @@ import {
 import { PlanConsentLine } from "./PlanConsentLine";
 import { PlanProgressCard } from "./PlanProgressCard";
 import { PlanTaskCard } from "./PlanTaskCard";
+import { useDetectedPlanTools } from "./useDetectedPlanTools";
 
 export const PLAN_HEADING_ID = "plan-heading";
 
@@ -94,16 +94,8 @@ function PlanBody({
   standalone: boolean;
 }) {
   const role = useOnboardingWizardStore((s) => s.role);
-  const detectedToolsQuery = useGetOnboardingDetectedTools({
-    query: {
-      staleTime: 60_000,
-      retry: false,
-      select: (response) =>
-        response.status === 200 ? response.data.tools : [],
-    },
-  });
+  const detectedTools = useDetectedPlanTools();
   const tasks = getStepTasks(plan);
-  const detectedTools = detectedToolsQuery.data ?? [];
   const taskTools = tasks.map((task) => selectTaskTools(task, detectedTools));
   const firstBadgedIndex = taskTools.findIndex((tools) => tools.length > 0);
   const team = plan.team ?? [];

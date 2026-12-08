@@ -1,11 +1,13 @@
 import { getGetOnboardingDetectedToolsMockHandler200 } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump.msw";
+import type { DetectedToolsResponse } from "@/app/api/__generated__/models/detectedToolsResponse";
+import type { DetectedToolView } from "@/app/api/__generated__/models/detectedToolView";
 import type { PlanResponse } from "@/app/api/__generated__/models/planResponse";
 import type { RecommendedExpert } from "@/app/api/__generated__/models/recommendedExpert";
 import type { SuggestedTask } from "@/app/api/__generated__/models/suggestedTask";
 import { server } from "@/mocks/mock-server";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import { act, render, screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { useOnboardingWizardStore } from "../../../../../store";
 import { PlanPanel } from "../PlanPanel";
 
@@ -446,6 +448,102 @@ describe("PlanPanel task cards", () => {
         "Founder / CEO. You skipped the brain dump, so this plan is built from your role and the tools you already use. Tell me about your business once you're in and I'll sharpen it.",
       ),
     ).toBeDefined();
+  });
+});
+
+describe("PlanPanel badges for tools inbox discovery finds later", () => {
+  const POLL_MS = 2_500;
+  // Long enough for the requests in flight to answer, short of the next poll.
+  const SETTLE_MS = 100;
+  // How long the plan keeps checking on a discovery that has not answered.
+  const MAX_WAIT_MS = 20_000;
+  const LINEAR: DetectedToolView = {
+    slug: "linear",
+    display_name: "Linear",
+    provider_id: "linear",
+    confidence: "high",
+    category: "pm",
+  };
+  const SCANNING: DetectedToolsResponse = {
+    ready: false,
+    mail_provider: null,
+    tools: [],
+  };
+  const TRIAGE: SuggestedTask = {
+    id: "t1",
+    title: "Triage new Linear bugs",
+    prompt: "Check Linear for untriaged issues.",
+    why: null,
+    expert_template_id: "tpl-mina",
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  // Answers from `answer` at the time of each request; counts the requests.
+  function serveDiscovery(answer: () => DetectedToolsResponse) {
+    const requests = { count: 0 };
+    server.use(
+      getGetOnboardingDetectedToolsMockHandler200(() => {
+        requests.count += 1;
+        return answer();
+      }),
+    );
+    return requests;
+  }
+
+  async function advance(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  test("checks again while discovery is running and badges what it finds", async () => {
+    const scan = { landed: false };
+    const requests = serveDiscovery(() =>
+      scan.landed
+        ? { ready: true, mail_provider: "google", tools: [LINEAR] }
+        : SCANNING,
+    );
+
+    render(<PlanPanel plan={makePlan({ tasks: [TRIAGE] })} moment="trial" />);
+    await advance(SETTLE_MS);
+
+    expect(requests.count).toBe(1);
+    expect(within(getTaskCards()[0]).queryByText("Linear")).toBeNull();
+
+    await advance(POLL_MS + SETTLE_MS);
+    expect(requests.count).toBe(2);
+    expect(within(getTaskCards()[0]).queryByText("Linear")).toBeNull();
+
+    scan.landed = true;
+    await advance(POLL_MS + SETTLE_MS);
+
+    expect(requests.count).toBe(3);
+    expect(within(getTaskCards()[0]).getByText("Linear")).toBeDefined();
+
+    // Discovery has answered, so nothing is asked again.
+    await advance(POLL_MS * 4);
+    expect(requests.count).toBe(3);
+  });
+
+  test("stops checking on a discovery that does not answer in time", async () => {
+    const requests = serveDiscovery(() => SCANNING);
+
+    render(<PlanPanel plan={makePlan({ tasks: [TRIAGE] })} moment="trial" />);
+    await advance(MAX_WAIT_MS + POLL_MS);
+    const checks = requests.count;
+
+    expect(checks).toBeGreaterThan(1);
+    expect(checks).toBeLessThanOrEqual(2 + MAX_WAIT_MS / POLL_MS);
+    await advance(POLL_MS * 4);
+    expect(requests.count).toBe(checks);
   });
 });
 

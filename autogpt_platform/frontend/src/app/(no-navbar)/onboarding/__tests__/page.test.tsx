@@ -74,14 +74,19 @@ vi.mock("../steps/ConnectToolsStep/ConnectToolsStep", () => ({
   ),
 }));
 // Stands in for the plan step: Continue moves on only when there is no
-// paywall, as the real step does; with one, Stripe moves the wizard.
+// paywall, as the real step does; with one, Stripe moves the wizard, unless
+// `planConfirmsInPlace`: the plan is then confirmed without a checkout, and
+// the step moves on once the subscription status reports it.
+let planConfirmsInPlace = false;
 vi.mock("../steps/SubscriptionStep/PlanTrialStep", () => ({
   PlanTrialStep: ({ hasPaywall }: { hasPaywall: boolean }) => (
     <button
       data-testid="step-subscription"
       data-paywall={String(hasPaywall)}
       onClick={() => {
-        if (!hasPaywall) useOnboardingWizardStore.getState().nextStep();
+        if (hasPaywall && !planConfirmsInPlace) return;
+        if (hasPaywall) tier = "PRO";
+        useOnboardingWizardStore.getState().nextStep();
       }}
     >
       Continue
@@ -231,6 +236,7 @@ beforeEach(() => {
   serverDraft = null;
   trial = { ready: true, active: false, error: undefined, retry: vi.fn() };
   realPreparing = false;
+  planConfirmsInPlace = false;
   localStorage.clear();
   sessionStorage.clear();
   useOnboardingWizardStore.getState().reset();
@@ -491,6 +497,16 @@ describe("onboarding before payment", () => {
       expect(clearSkippedRecordings).toHaveBeenCalledWith("u1");
     },
   );
+
+  it("shows connectTools after a plan confirmed without a checkout", async () => {
+    atPaywall();
+    planConfirmsInPlace = true;
+    render(<OnboardingPage />);
+    fireEvent.click(await screen.findByTestId("step-subscription"));
+    expect(await screen.findByTestId("step-connect-tools")).toBeDefined();
+    expect(screen.queryByTestId("step-preparing")).toBeNull();
+    expect(completeStep).not.toHaveBeenCalled();
+  });
 
   it("never exposes connectTools before the paywall, even when requested by URL or draft", async () => {
     serverDraft = makeProgress({

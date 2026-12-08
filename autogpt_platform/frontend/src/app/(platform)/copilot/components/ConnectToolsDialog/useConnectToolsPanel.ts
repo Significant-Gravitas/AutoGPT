@@ -9,6 +9,7 @@ import {
   useGetV1ListProviders,
 } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
+import type { ApiKeyConnectFormValues } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/components/DetailView/schema";
 import { useApiKeyConnectForm } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/components/DetailView/useApiKeyConnectForm";
 import { useOAuthConnect } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/components/DetailView/useOAuthConnect";
 import {
@@ -33,24 +34,28 @@ import {
   type ConnectToolsSurface,
 } from "./connectToolsTracking";
 import {
+  detectedToolsKey,
+  detectedToolsPollInterval,
   fallbackProviders,
   findConnectableProvider,
   firstMentionOfEachProvider,
   isProviderConnected,
+  mailboxOf,
   mailProviderLabel,
+  POLL_INTERVAL_MS,
   shouldPreferMcp,
+  type MailboxScan,
 } from "./helpers";
 
-const POLL_INTERVAL_MS = 2_500;
 // ~1 minute of polling; a job the backend never finished (process restart
 // mid-run) must not keep this dialog requesting forever.
 const MAX_POLLS = 24;
-// ~20 seconds of polling for inbox discovery right after AccessStep connects
-// Gmail or Outlook.
-const MAX_DETECTED_TOOLS_POLLS = 8;
 
-interface SessionConnection {
+// Taken when a connection starts, so one that finishes after the user has
+// moved on to another provider is still credited to where it began.
+interface ConnectionAttempt {
   providerId: string;
+  serviceId: string;
   origin: ConnectToolsOrigin;
 }
 
@@ -66,9 +71,12 @@ export function useConnectToolsPanel({
   const [direction, setDirection] = useState<1 | -1>(1);
   const [selectedMethod, setSelectedMethod] = useState<AuthMethod | null>(null);
   const [connectedInSessionCount, setConnectedInSessionCount] = useState(0);
+  const [mailboxScan, setMailboxScan] = useState<MailboxScan | null>(null);
 
   const selectedOriginRef = useRef<ConnectToolsOrigin>("search");
-  const sessionConnectionsRef = useRef<SessionConnection[]>([]);
+  const oauthAttemptRef = useRef<ConnectionAttempt | null>(null);
+  const apiKeyAttemptRef = useRef<ConnectionAttempt | null>(null);
+  const sessionConnectionsRef = useRef<ConnectionAttempt[]>([]);
   const hasFiredShownRef = useRef(false);
   const hasFiredCompletedRef = useRef(false);
 
@@ -106,28 +114,25 @@ export function useConnectToolsPanel({
     query: {
       staleTime: 60_000,
       retry: false,
-      refetchInterval: (q) => {
-        const response = q.state.data;
-        if (response && (response.status !== 200 || response.data.ready)) {
-          return false;
-        }
-        const attempts = q.state.dataUpdateCount + q.state.errorUpdateCount;
-        return attempts > MAX_DETECTED_TOOLS_POLLS ? false : POLL_INTERVAL_MS;
-      },
+      refetchInterval: (q) =>
+        detectedToolsPollInterval(q.state, mailboxScan, Date.now()),
       select: (response) => (response.status === 200 ? response.data : null),
     },
   });
 
-  const detectedReady = Boolean(detectedToolsQuery.data?.ready);
-  const prevDetectedReadyRef = useRef<boolean | null>(null);
+  // The inbox picks are recommendations read from the detected tools, so
+  // they are asked for again whenever discovery's answer changes.
+  const detectedKey = detectedToolsKey(detectedToolsQuery.data);
+  const prevDetectedKeyRef = useRef<string | null>(null);
   const refetchRecommended = recommendedQuery.refetch;
   useEffect(() => {
-    const prev = prevDetectedReadyRef.current;
-    prevDetectedReadyRef.current = detectedReady;
-    if (prev === false && detectedReady) {
+    if (detectedKey === null) return;
+    const prev = prevDetectedKeyRef.current;
+    prevDetectedKeyRef.current = detectedKey;
+    if (prev !== null && prev !== detectedKey) {
       void refetchRecommended();
     }
-  }, [detectedReady, refetchRecommended]);
+  }, [detectedKey, refetchRecommended]);
 
   // Include native providers and hosted MCP servers (which connect in 1 click
   // via OAuth or bearer token); exclude local MCP servers that require CLI setup.
@@ -206,10 +211,16 @@ export function useConnectToolsPanel({
         : [];
   const mailProvider = detectedToolsQuery.data?.mail_provider ?? null;
   const inboxSourceLabel = mailProviderLabel(mailProvider);
+  // The shown event reports the connected count and the mailbox, so it waits
+  // for those reads to answer or fail.
+  const isShownDataLoading =
+    providersQuery.isLoading ||
+    credentialsQuery.isLoading ||
+    detectedToolsQuery.isLoading;
 
   useEffect(() => {
     if (hasFiredShownRef.current) return;
-    if (providersQuery.isLoading || !isJobDone) return;
+    if (isShownDataLoading || !isJobDone) return;
     hasFiredShownRef.current = true;
     trackConnectToolsShown({
       surface,
@@ -219,7 +230,7 @@ export function useConnectToolsPanel({
       mailProvider,
     });
   }, [
-    providersQuery.isLoading,
+    isShownDataLoading,
     isJobDone,
     surface,
     conversationProviders.length,
@@ -265,27 +276,36 @@ export function useConnectToolsPanel({
     setSelectedMethod(null);
   }
 
+  function selectedAttempt(): ConnectionAttempt | null {
+    if (!selectedProvider) return null;
+    return {
+      providerId: selectedProvider.id,
+      serviceId: selectedProvider.serviceId,
+      origin: selectedOriginRef.current,
+    };
+  }
+
   function recordConnection(
+    attempt: ConnectionAttempt | null,
     authMethod: ConnectToolsAuthMethod,
     isMcp: boolean,
   ) {
-    if (!selectedProvider) return;
-    const origin = selectedOriginRef.current;
-    const nextConnections = [
-      ...sessionConnectionsRef.current,
-      { providerId: selectedProvider.id, origin },
-    ];
+    if (!attempt) return;
+    const nextConnections = [...sessionConnectionsRef.current, attempt];
     sessionConnectionsRef.current = nextConnections;
     setConnectedInSessionCount(nextConnections.length);
     trackConnectToolsConnected({
       surface,
-      providerId: selectedProvider.id,
-      serviceId: selectedProvider.serviceId,
-      origin,
+      providerId: attempt.providerId,
+      serviceId: attempt.serviceId,
+      origin: attempt.origin,
       authMethod,
       isMcp,
       connectedCountInSession: nextConnections.length,
     });
+    // A mailbox connected here is scanned in the background.
+    const mailbox = mailboxOf(attempt.providerId);
+    if (mailbox) setMailboxScan({ mailbox, startedAt: Date.now() });
   }
 
   function handleInlineConnectSuccess(credential?: CredentialsMetaResponse) {
@@ -295,7 +315,7 @@ export function useConnectToolsPanel({
       selectedMethod,
       mcpAuthMethods: selectedProvider?.mcpServer?.auth_methods,
     });
-    recordConnection(authMethod, isShowingMcpPanel);
+    recordConnection(selectedAttempt(), authMethod, isShowingMcpPanel);
     handleBackToList();
   }
 
@@ -339,7 +359,7 @@ export function useConnectToolsPanel({
       selectedProvider?.id ??
       "",
     onSuccess: () => {
-      recordConnection("oauth2", false);
+      recordConnection(oauthAttemptRef.current, "oauth2", false);
       handleBackToList();
     },
   });
@@ -349,18 +369,28 @@ export function useConnectToolsPanel({
       selectedProvider?.id ??
       "",
     onSuccess: () => {
-      recordConnection("api_key", false);
+      recordConnection(apiKeyAttemptRef.current, "api_key", false);
       handleBackToList();
     },
   });
 
+  // Each flow runs one connection at a time, so the attempt it holds is the
+  // one that lands.
+  function handleApiKeySubmit(values: ApiKeyConnectFormValues) {
+    if (apiKey.isPending) return;
+    apiKeyAttemptRef.current = selectedAttempt();
+    return apiKey.handleSubmit(values);
+  }
+
   function handleContinue() {
     if (selectedMethod === AuthType.oauth2) {
+      if (oauth.isPending) return;
+      oauthAttemptRef.current = selectedAttempt();
       oauth.connect();
       return;
     }
     if (selectedMethod === AuthType.api_key) {
-      apiKey.form.handleSubmit(apiKey.handleSubmit)();
+      apiKey.form.handleSubmit(handleApiKeySubmit)();
     }
   }
 
@@ -383,7 +413,7 @@ export function useConnectToolsPanel({
     selectedMethod,
     setSelectedMethod,
     apiKeyForm: apiKey.form,
-    handleApiKeySubmit: apiKey.handleSubmit,
+    handleApiKeySubmit,
     mcpSignIn: selectedProvider?.mcpServer
       ? {
           showNative,
