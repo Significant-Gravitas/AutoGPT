@@ -67,18 +67,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Every page is read before anything is chosen: a page that fails
+          # fails the step.
+          RUNS=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/platform-autogpt-deploy-prod.yml/runs?per_page=100" \
+            --jq '.workflow_runs[]
+              | select((.event == "release" and ((.head_branch // "") | startswith("autogpt-platform-")))
+                  or (.event == "workflow_dispatch" and (.head_branch == "master" or .head_branch == "dev")))
+              | [.updated_at, .id, .head_sha] | @tsv')
           LATEST=""
           while IFS=$'\t' read -r _ RUN HEAD; do
+            [[ -n "$RUN" ]] || continue
             AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?filter=all" \
               --jq '[.jobs[] | select(.name == "trigger" and .conclusion == "success") | .completed_at] | max // empty')
             if [[ -n "$AT" && "$AT" > "${LATEST%%$'\t'*}" ]]; then
               LATEST="$AT"$'\t'"$HEAD"
             fi
-          done < <(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/platform-autogpt-deploy-prod.yml/runs?per_page=100" \
-            --jq '.workflow_runs[]
-              | select((.event == "release" and ((.head_branch // "") | startswith("autogpt-platform-")))
-                  or (.event == "workflow_dispatch" and (.head_branch == "master" or .head_branch == "dev")))
-              | [.updated_at, .id, .head_sha] | @tsv' | sort -r | head -n 10)
+          done < <(sort -r <<< "$RUNS" | head -n 10)
           SHA=${LATEST#*$'\t'}
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No platform release or branch deploy among production's deploy runs" >&2; exit 1; }
           for BASE in master dev; do
