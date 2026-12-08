@@ -47,7 +47,7 @@ class TestContextAfterCompaction:
             parts = await self._parts(blocks)
 
         assert parts == [AFTER_COMPACTION_LEAD + render_context_blocks(blocks)]
-        (record,) = caplog.records
+        (record,) = [r for r in caplog.records if r.name == first_turn_context.__name__]
         assert record.levelno == logging.INFO
         assert re.search(r"rebuild_ms=\d+", record.getMessage())
 

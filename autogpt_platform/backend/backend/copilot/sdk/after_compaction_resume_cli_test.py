@@ -106,9 +106,7 @@ async def _compact_then_resume(
         ("stripped", stripped, stripped_file),
     ):
         text = file.read_text(encoding="utf-8")
-        run = await _run(
-            cli, work, config, _MARK_2, ["And then?"], resume=session_file.stem
-        )
+        run = await _run(cli, work, config, _MARK_2, ["And then?"], resume=file.stem)
         resumes[mode] = _Resume(session_file=text, run=run)
     return first, resumes
 
