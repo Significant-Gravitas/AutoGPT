@@ -52,6 +52,7 @@ import re
 from collections.abc import Iterable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlparse
 
 from backend.data.experiments import list_assignments
 from backend.data.onboarding_role import OnboardingRole
@@ -335,7 +336,7 @@ def track_integration_connected(
     credential_type: str,
     method: Literal["oauth", "manual", "device_code", "sign_in"],
     surface: Literal["api"] | None = None,
-    mcp_server_host: str | None = None,
+    mcp_server_url: str | None = None,
 ) -> None:
     track(
         user_id,
@@ -345,9 +346,20 @@ def track_integration_connected(
             "credential_type": _enum_value(credential_type),
             "method": method,
             "surface": surface,
-            "mcp_server_host": mcp_server_host,
+            "mcp_server_host": _host_name(mcp_server_url),
         },
     )
+
+
+def _host_name(url: str | None) -> str | None:
+    """The URL's host name alone, or None. Never the URL itself, which can
+    carry credentials."""
+    if not url:
+        return None
+    try:
+        return urlparse(url).hostname
+    except ValueError:
+        return None
 
 
 CheckoutKind = Literal["subscription", "top_up", "trial"]

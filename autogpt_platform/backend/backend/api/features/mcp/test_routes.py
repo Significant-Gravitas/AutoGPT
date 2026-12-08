@@ -1321,6 +1321,30 @@ class TestStoreToken:
         assert connected["mcp_server_host"] == "mcp.example.com"
 
     @pytest.mark.asyncio(loop_scope="session")
+    async def test_store_token_reports_no_host_when_the_url_has_none(
+        self, client, capture
+    ):
+        with (
+            _accepting_server(),
+            patch("backend.api.features.mcp.routes.creds_manager") as mock_cm,
+        ):
+            mock_cm.store.get_creds_by_provider = AsyncMock(return_value=[])
+            mock_cm.create = AsyncMock()
+
+            response = await client.post(
+                "/token",
+                json={
+                    "server_url": "//user:pw@93.184.215.14/x?token=y",
+                    "token": "my-api-key-123",
+                },
+            )
+
+        assert response.status_code == 200
+        (connected,) = _connections(capture)
+        assert "mcp_server_host" not in connected
+        assert "token=y" not in str(connected)
+
+    @pytest.mark.asyncio(loop_scope="session")
     async def test_stored_manual_token_is_reused_by_discovery(self, client):
         """A manual token must survive the real auto-lookup path on retry."""
         with (

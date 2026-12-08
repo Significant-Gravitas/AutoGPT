@@ -685,7 +685,7 @@ async def mcp_oauth_callback(
         provider=ProviderName.MCP.value,
         credential_type=credentials.type,
         method="oauth",
-        mcp_server_host=hostname,
+        mcp_server_url=meta["server_url"],
     )
 
     return to_meta_response(credentials)
@@ -860,7 +860,7 @@ async def mcp_store_token(
         provider=ProviderName.MCP.value,
         credential_type=credentials.type,
         method="manual",
-        mcp_server_host=hostname,
+        mcp_server_url=server_url,
     )
 
     # Deleted only after the new credential is stored, and through
