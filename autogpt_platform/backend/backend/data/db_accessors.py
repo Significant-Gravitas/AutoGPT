@@ -1,25 +1,51 @@
 import asyncio
 import inspect
-from collections.abc import AsyncIterator, Awaitable
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import Context, ContextVar
+from time import monotonic
 from typing import Literal, TypeVar
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
 
 from backend.data import db
 from backend.data.tenancy import ResourceAccess, context_without_live_tenancy_scopes
 
+logger = logging.getLogger(__name__)
+
+LIVE_LEASE_IDLE_SECONDS = 10.0
+"""How long the database manager keeps a named lease its holder stopped
+renewing (`backend.data.live_leases`)."""
+
+UNRENEWED_LIVE_LEASE_IDLE_SECONDS = 60.0
+"""The same for a holder that can't renew, such as synchronous code: a resource
+lease's own limit (`backend.data.tenancy.LIVE_RESOURCE_LEASE_TIMEOUT_SECONDS`)."""
+
+HEARTBEAT_FAILURE_GRACE_SECONDS = LIVE_LEASE_IDLE_SECONDS / 2
+"""How long after its last good check a lease's guard keeps going through
+checks that fail rather than answer: well inside the idle window, so the
+database manager still holds the lease, and its locks, all that time."""
+
 
 class LiveResourceAccessRevoked(RuntimeError):
     pass
 
 
+class LiveResourceLeaseUnconfirmed(LiveResourceAccessRevoked):
+    """A lease's check got no answer, as when the database manager is out of
+    reach: no sign yet that the lease is gone."""
+
+
 T = TypeVar("T")
+
+_releases_in_flight: set[asyncio.Task[bool]] = set()
 
 
 class LiveResourceLeaseGuard:
-    check_interval = 0.1
+    check_interval = 0.5
+    _heartbeat: asyncio.Task[None] | None = None
 
     def __init__(self, lease_db, lease_id: str) -> None:
         self._lease_db = lease_db
@@ -32,14 +58,66 @@ class LiveResourceLeaseGuard:
         try:
             active = await self._lease_db.is_live_resource_lease_active(self.lease_id)
         except Exception as exc:
-            raise LiveResourceAccessRevoked("workspace_lease_lost") from exc
+            raise LiveResourceLeaseUnconfirmed("workspace_lease_lost") from exc
         if not active:
             raise LiveResourceAccessRevoked("workspace_lease_lost")
 
-    async def _wait_for_loss(self) -> None:
+    def start_heartbeat(self) -> None:
+        """Renew the lease, and watch for its loss, from now until
+        `stop_heartbeat`, whether or not anything runs under `run`: each
+        check renews it in the database manager."""
+        self._heartbeat = asyncio.create_task(self._check_until_lost())
+
+    async def stop_heartbeat(self) -> None:
+        heartbeat, self._heartbeat = self._heartbeat, None
+        if heartbeat is None:
+            return
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
+        if not heartbeat.cancelled() and (lost := heartbeat.exception()):
+            logger.warning(
+                "Live lease %s was lost: %r", self.lease_id, lost.__cause__ or lost
+            )
+
+    async def _check_until_lost(self) -> None:
+        """Ends when a check fails. A lease's check that gets no answer, or
+        hangs, is tried again while the last good one was sent recently enough
+        that the database manager still holds the lease and its locks."""
+        renewed = monotonic()
         while True:
             await asyncio.sleep(self.check_interval)
-            await self.validate()
+            sent = monotonic()
+            try:
+                await self._check(renewed + HEARTBEAT_FAILURE_GRACE_SECONDS - sent)
+            except LiveResourceLeaseUnconfirmed as unconfirmed:
+                if monotonic() - renewed >= HEARTBEAT_FAILURE_GRACE_SECONDS:
+                    raise
+                logger.warning(
+                    "Live lease %s check failed: %r",
+                    self.lease_id,
+                    unconfirmed.__cause__,
+                )
+                continue
+            # From when it was sent: the database manager renewed the lease
+            # after that, however long the answer took to come back.
+            renewed = sent
+
+    async def _check(self, within: float) -> None:
+        """One check of the lease, given up on as unanswered after *within*
+        seconds, so a hung one can't outlast the grace. Not asyncio.wait_for:
+        on Python 3.11 it drops a cancel that lands as the check answers, and a
+        heartbeat that outlives its cancel leaves stopping it waiting forever."""
+        try:
+            async with asyncio.timeout(max(within, 0.0)):
+                await self.validate()
+        except TimeoutError as exc:
+            raise LiveResourceLeaseUnconfirmed("workspace_lease_lost") from exc
+
+    async def _wait_for_loss(self) -> None:
+        if self._heartbeat is None:
+            await self._check_until_lost()
+        else:
+            await asyncio.shield(self._heartbeat)
 
     async def run(self, action: Awaitable[T], *, context: Context | None = None) -> T:
         start = asyncio.Event()
@@ -106,6 +184,11 @@ class LiveResourceAccessGuard(LiveResourceLeaseGuard):
             raise LiveResourceAccessRevoked("workspace_access_unavailable") from exc
         if not allowed:
             raise LiveResourceAccessRevoked("workspace_access_revoked")
+
+    async def _check(self, within: float) -> None:
+        # No lease here for a hung check to outlast, and no grace: each check
+        # waits for its answer, and one that fails stops the work.
+        await self.validate()
 
 
 class _ActiveLiveResourceLease(BaseModel):
@@ -285,8 +368,13 @@ async def live_resource_lease(
             return
 
     lease_db = credit_db()
-    lease_id = await lease_db.acquire_live_resource_lease(
-        user_id, organization_id, team_id, access
+    lease_id = await acquire_named_live_resource_lease(
+        lease_db,
+        user_id,
+        organization_id,
+        team_id,
+        access,
+        idle_seconds=LIVE_LEASE_IDLE_SECONDS,
     )
     if lease_id is None:
         yield False
@@ -302,15 +390,133 @@ async def live_resource_lease(
     token = _active_live_resource_leases.set(
         (*_active_live_resource_leases.get(), active)
     )
+    guard.start_heartbeat()
     try:
         yield guard
     finally:
         try:
-            released = await lease_db.release_live_resource_lease(lease_id)
-            if not released:
+            if not await end_live_lease(guard, lease_db.release_live_resource_lease):
                 raise LiveResourceAccessRevoked("workspace_lease_lost")
         finally:
             _active_live_resource_leases.reset(token)
+
+
+async def acquire_named_live_resource_lease(
+    lease_db,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    access: ResourceAccess,
+    *,
+    idle_seconds: float = UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
+) -> str | None:
+    """`acquire_live_resource_lease` under a name of this caller's. If the
+    acquire fails or is cancelled, the name is released in a task of its own,
+    so a lease the database manager grants anyway doesn't stay held. A holder
+    that renews the lease (a heartbeat, or a guard's checks) passes the short
+    *idle_seconds*, `LIVE_LEASE_IDLE_SECONDS`."""
+    lease_id = str(uuid4())
+    try:
+        return await lease_db.acquire_live_resource_lease(
+            user_id,
+            organization_id,
+            team_id,
+            access,
+            lease_id=lease_id,
+            idle_seconds=idle_seconds,
+        )
+    except BaseException:
+        release_live_lease_in_background(lease_db.release_live_resource_lease, lease_id)
+        raise
+
+
+def acquire_named_live_resource_lease_sync(
+    lease_db,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    access: ResourceAccess,
+) -> str | None:
+    """`acquire_named_live_resource_lease` for synchronous code, which can't
+    renew its lease, so it gets the unrenewed idle window. If the acquire
+    fails, the name is released before the error goes on."""
+    lease_id = str(uuid4())
+    try:
+        return lease_db.acquire_live_resource_lease(
+            user_id,
+            organization_id,
+            team_id,
+            access,
+            lease_id=lease_id,
+            idle_seconds=UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
+        )
+    except BaseException:
+        try:
+            lease_db.release_live_resource_lease(lease_id)
+        except Exception as error:
+            logger.warning("Releasing live lease %s failed: %s", lease_id, error)
+        raise
+
+
+async def acquire_named_live_resource_scopes_lease(
+    lease_db,
+    user_id: str,
+    scopes: list[tuple[str, str | None]],
+    access: ResourceAccess,
+    *,
+    idle_seconds: float = UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
+) -> tuple[str, list[tuple[str, str | None]]]:
+    """`acquire_live_resource_scopes_lease`, named and released on its own if
+    abandoned, as `acquire_named_live_resource_lease` is."""
+    lease_id = str(uuid4())
+    try:
+        return await lease_db.acquire_live_resource_scopes_lease(
+            user_id, scopes, access, lease_id=lease_id, idle_seconds=idle_seconds
+        )
+    except BaseException:
+        release_live_lease_in_background(lease_db.release_live_resource_lease, lease_id)
+        raise
+
+
+async def release_live_lease(
+    release: Callable[[str], Awaitable[bool]], lease_id: str
+) -> bool:
+    """*release* of *lease_id*, which a cancel of the caller doesn't stop:
+    the caller stops waiting, and the release still runs to its end."""
+    return await asyncio.shield(release_live_lease_in_background(release, lease_id))
+
+
+def release_live_lease_in_background(
+    release: Callable[[str], Awaitable[bool]], lease_id: str
+) -> asyncio.Task[bool]:
+    """Release *lease_id* in a task of its own, kept until it ends: a cancel
+    of the caller, asyncio's or an anyio scope's, doesn't stop it."""
+    task = asyncio.create_task(_release_live_lease(release, lease_id))
+    _releases_in_flight.add(task)
+    task.add_done_callback(_release_settled)
+    return task
+
+
+async def _release_live_lease(
+    release: Callable[[str], Awaitable[bool]], lease_id: str
+) -> bool:
+    return await release(lease_id)
+
+
+def _release_settled(task: asyncio.Task[bool]) -> None:
+    _releases_in_flight.discard(task)
+    if not task.cancelled() and (error := task.exception()) is not None:
+        logger.warning("Releasing live lease failed: %s", error)
+
+
+async def end_live_lease(
+    guard: LiveResourceLeaseGuard, release: Callable[[str], Awaitable[bool]]
+) -> bool:
+    """Release *guard*'s lease and stop renewing it. The release starts first,
+    in a task of its own, so a cancel here can't stop it."""
+    releasing = release_live_lease_in_background(release, guard.lease_id)
+    await guard.stop_heartbeat()
+    return await asyncio.shield(releasing)
 
 
 @asynccontextmanager
@@ -325,8 +531,8 @@ async def live_resource_scopes_lease(
         return
 
     lease_db = credit_db()
-    lease_id, authorized = await lease_db.acquire_live_resource_scopes_lease(
-        user_id, normalized, access
+    lease_id, authorized = await acquire_named_live_resource_scopes_lease(
+        lease_db, user_id, normalized, access, idle_seconds=LIVE_LEASE_IDLE_SECONDS
     )
     guard = LiveResourceLeaseGuard(lease_db, lease_id)
     active = tuple(
@@ -342,12 +548,12 @@ async def live_resource_scopes_lease(
     token = _active_live_resource_leases.set(
         (*_active_live_resource_leases.get(), *active)
     )
+    guard.start_heartbeat()
     try:
         yield authorized
     finally:
         try:
-            released = await lease_db.release_live_resource_lease(lease_id)
-            if not released:
+            if not await end_live_lease(guard, lease_db.release_live_resource_lease):
                 raise LiveResourceAccessRevoked("workspace_lease_lost")
         finally:
             _active_live_resource_leases.reset(token)

@@ -600,16 +600,25 @@ async def acquire_live_resource_lease(
     organization_id: str | None,
     team_id: str | None,
     access: ResourceAccess,
+    *,
+    lease_id: str | None = None,
+    idle_seconds: float | None = None,
 ) -> str | None:
-    lease_id, allowed = await _LIVE_RESOURCE_LEASES.acquire(
+    """A lease on *user_id*'s live access, or None when they don't have it.
+    A caller that names the lease (*lease_id*) and gives an *idle_seconds*
+    can't leave it held: see `backend.data.live_leases`."""
+    granted_id, allowed = await _LIVE_RESOURCE_LEASES.acquire(
         lambda: _live_resource_lease_barrier(user_id, organization_id, team_id, access),
         timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
         task_name="live-resource-lease",
         log_name="Live resource lease",
+        lease_id=lease_id,
+        idle_seconds=idle_seconds,
     )
     if allowed:
-        return lease_id
-    await _LIVE_RESOURCE_LEASES.release(lease_id)
+        return granted_id
+    # Nothing was granted, so a retry of this acquire may ask again.
+    await _LIVE_RESOURCE_LEASES.release(granted_id, remember=False)
     return None
 
 
@@ -617,6 +626,9 @@ async def acquire_live_resource_scopes_lease(
     user_id: str,
     scopes: list[tuple[str, str | None]],
     access: ResourceAccess,
+    *,
+    lease_id: str | None = None,
+    idle_seconds: float | None = None,
 ) -> tuple[str, list[tuple[str, str | None]]]:
     normalized = sorted(set(scopes), key=lambda scope: (scope[0], scope[1] or ""))
     return await _LIVE_RESOURCE_LEASES.acquire(
@@ -624,6 +636,8 @@ async def acquire_live_resource_scopes_lease(
         timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
         task_name="live-resource-scopes-lease",
         log_name="Multi-scope live resource lease",
+        lease_id=lease_id,
+        idle_seconds=idle_seconds,
     )
 
 

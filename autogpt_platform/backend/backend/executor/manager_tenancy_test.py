@@ -1,9 +1,12 @@
 import threading
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.data.db_accessors import LiveResourceAccessRevoked
+from backend.data.db_accessors import (
+    UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
+    LiveResourceAccessRevoked,
+)
 from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,
@@ -195,6 +198,52 @@ def test_denied_completion_lease_never_reads_outputs_or_queues_notification():
     analytics.assert_not_called()
 
 
+def test_a_completion_lease_whose_acquire_fails_releases_its_name():
+    """The acquire's request can fail after the database manager granted the
+    lease; the name is released, so that lease doesn't stay held."""
+    db_client = MagicMock()
+    db_client.acquire_live_resource_lease.side_effect = TimeoutError("no answer")
+
+    with (
+        patch("backend.executor.manager.expert_posts.handle_expert_run_post") as post,
+        pytest.raises(TimeoutError),
+    ):
+        _handle_completion_communications(
+            db_client,
+            _graph_execution(),
+            ExecutionStatus.COMPLETED,
+            GraphExecutionStats(),
+            MagicMock(),
+        )
+
+    named = db_client.acquire_live_resource_lease.call_args.kwargs["lease_id"]
+    db_client.release_live_resource_lease.assert_called_once_with(named)
+    post.assert_not_called()
+
+
+def test_a_dispatch_lease_whose_acquire_fails_releases_its_name():
+    db_client = MagicMock()
+    queued = MagicMock()
+    queued.to_node_execution_entry.return_value = _queued_node_execution()
+    db_client.get_node_executions.return_value = [queued]
+    db_client.acquire_live_resource_lease.side_effect = TimeoutError("no answer")
+    processor = ExecutionProcessor()
+    processor.node_evaluation_loop = MagicMock()
+    processor.node_execution_loop = MagicMock()
+
+    with (
+        patch("backend.executor.manager.billing.charge_usage") as charge,
+        patch("backend.executor.manager.send_rate_limited_discord_alert"),
+    ):
+        # The run's timing wrapper returns the error it ended with.
+        ended_with = _run_dispatch(processor, db_client, _graph_execution())
+
+    assert isinstance(ended_with, TimeoutError)
+    named = db_client.acquire_live_resource_lease.call_args.kwargs["lease_id"]
+    db_client.release_live_resource_lease.assert_called_once_with(named)
+    charge.assert_not_called()
+
+
 def _queued_node_execution() -> NodeExecutionEntry:
     return NodeExecutionEntry(
         user_id="user-1",
@@ -212,9 +261,10 @@ def _queued_node_execution() -> NodeExecutionEntry:
     )
 
 
-def _run_dispatch(processor, db_client, graph_exec):
-    completed = MagicMock()
-    completed.result.return_value = None
+def _run_dispatch(processor, db_client, graph_exec, completed=None):
+    if completed is None:
+        completed = MagicMock()
+        completed.result.return_value = None
     processor._cleanup_graph_execution = MagicMock()
 
     def complete_coroutine(coroutine, _loop):
@@ -258,7 +308,12 @@ def test_denied_node_dispatch_lease_never_debits_org():
     assert status == ExecutionStatus.TERMINATED
     charge.assert_not_called()
     db_client.acquire_live_resource_lease.assert_called_once_with(
-        "user-1", "org-1", "team-1", "execute"
+        "user-1",
+        "org-1",
+        "team-1",
+        "execute",
+        lease_id=ANY,
+        idle_seconds=UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
     )
     db_client.release_live_resource_lease.assert_not_called()
 
@@ -279,14 +334,19 @@ def test_preflight_billing_lease_is_transferred_to_node_execution():
         return None
 
     processor.on_node_execution.side_effect = node_execution
+    node_run = MagicMock()
+    node_run.result.return_value = None
 
     with patch(
         "backend.executor.manager.billing.charge_usage",
         return_value=(5, 95, 5),
     ) as charge:
-        status = _run_dispatch(processor, db_client, _graph_execution())
+        status = _run_dispatch(processor, db_client, _graph_execution(), node_run)
 
     assert status == ExecutionStatus.COMPLETED
     charge.assert_called_once()
-    assert processor.on_node_execution.call_args.kwargs["live_lease_id"] == "lease-1"
+    handed = processor.on_node_execution.call_args.kwargs["dispatch_lease"]
+    # A node stopped before its run began leaves the lease to its future's end.
+    node_run.add_done_callback.assert_called_once_with(handed.release_unclaimed)
+    assert handed.claim() == "lease-1"
     db_client.release_live_resource_lease.assert_not_called()

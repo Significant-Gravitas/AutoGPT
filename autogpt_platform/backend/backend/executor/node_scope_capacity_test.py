@@ -6,10 +6,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from backend.data import tenancy
+from backend.data import db_accessors, tenancy
 from backend.data.db_accessors import LiveResourceAccessGuard, LiveResourceAccessRevoked
 from backend.data.execution import ExecutionContext, ExecutionStatus, NodeExecutionEntry
 from backend.data.model import GraphExecutionStats, NodeExecutionStats
+from backend.executor.dispatch_lease import DispatchLease
 from backend.executor.manager import ExecutionProcessor
 
 
@@ -65,7 +66,7 @@ async def test_running_nodes_release_dispatch_capacity_for_other_accounts(mocker
                         (GraphExecutionStats(), threading.Lock()),
                         None,
                         MagicMock(),
-                        lease,
+                        DispatchLease(lease, asyncio.get_running_loop()),
                     )
                 )
             )
@@ -113,3 +114,35 @@ async def test_scope_guard_cancels_running_work_when_membership_changes():
         await asyncio.wait_for(guard.run(action()), 10)
     assert cancelled.is_set()
     client.acquire_live_resource_lease.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_scope_guard_stops_work_at_the_first_check_without_an_answer(mocker):
+    """A scope guard holds no lease, so nothing keeps the member's access from
+    changing while its check can't get an answer: it stops the work at once,
+    without the grace a lease's guard has. The clock stands still here, so a
+    grace would never run out."""
+    mocker.patch.object(db_accessors, "monotonic", lambda: 100.0)
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+    client = MagicMock()
+
+    async def current_access(*_args):
+        if started.is_set():
+            raise ConnectionError("database manager out of reach")
+        return True
+
+    client.has_live_resource_access = AsyncMock(side_effect=current_access)
+    guard = LiveResourceAccessGuard(client, "owner", "org", "team", "execute")
+    guard.check_interval = 0.01
+
+    async def action():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    with pytest.raises(LiveResourceAccessRevoked, match="workspace_access_unavailable"):
+        await asyncio.wait_for(guard.run(action()), 10)
+    assert cancelled.is_set()

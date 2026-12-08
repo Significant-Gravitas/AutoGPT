@@ -3,7 +3,13 @@ from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from typing import TypeVar
 
-from backend.data.db_accessors import LiveResourceAccessRevoked, LiveResourceLeaseGuard
+from backend.data.db_accessors import (
+    LIVE_LEASE_IDLE_SECONDS,
+    LiveResourceAccessRevoked,
+    LiveResourceLeaseGuard,
+    acquire_named_live_resource_scopes_lease,
+    end_live_lease,
+)
 from backend.data.notifications import NotificationScope
 from backend.util.clients import get_database_manager_async_client
 
@@ -38,24 +44,28 @@ async def authorized_notification_scopes(
         for scope in normalized
         if scope.organization_id is not None
     ]
-    lease_id: str | None = None
     guards: tuple[LiveResourceLeaseGuard, ...] = ()
 
     try:
         if remote_scopes:
-            (
-                lease_id,
-                remote_authorized,
-            ) = await db_client.acquire_live_resource_scopes_lease(
-                user_id,
-                remote_scopes,
-                "execute",
+            lease_id, remote_authorized = (
+                await acquire_named_live_resource_scopes_lease(
+                    db_client,
+                    user_id,
+                    remote_scopes,
+                    "execute",
+                    idle_seconds=LIVE_LEASE_IDLE_SECONDS,
+                )
             )
+            guard = LiveResourceLeaseGuard(db_client, lease_id)
+            # The guard is used for as long as the caller holds the scopes,
+            # so it renews the lease all that time.
+            guard.start_heartbeat()
+            guards = (guard,)
             authorized.extend(
                 NotificationScope(organization_id=organization_id, team_id=team_id)
                 for organization_id, team_id in remote_authorized
             )
-            guards = (LiveResourceLeaseGuard(db_client, lease_id),)
             authorized_remote_keys: set[tuple[str, str | None]] = {
                 (scope.organization_id, scope.team_id)
                 for scope in authorized
@@ -71,8 +81,8 @@ async def authorized_notification_scopes(
 
         yield normalize_scopes(authorized), guards
     finally:
-        if lease_id is not None and not await db_client.release_live_resource_lease(
-            lease_id
+        if guards and not await end_live_lease(
+            guards[0], db_client.release_live_resource_lease
         ):
             raise LiveResourceAccessRevoked("notification_lease_lost")
 

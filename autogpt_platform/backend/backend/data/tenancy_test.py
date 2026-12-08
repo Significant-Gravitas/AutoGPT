@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
+from uuid import uuid4
 
 import pytest
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
@@ -466,7 +467,126 @@ async def test_a_refused_resource_lease_holds_nothing(mocker):
     assert exited is True
     assert not tenancy._live_resource_leases
     assert not tenancy._live_transaction_lease_holders
-    assert tenancy._get_live_transaction_lease_slots("resource")._value == 3
+    assert (
+        tenancy._get_live_transaction_lease_slots("resource")._value
+        == tenancy.LIVE_TRANSACTION_LEASE_CLASS_LIMIT
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_refused_named_lease_may_be_asked_for_again(mocker):
+    """A refused lease was never granted, so its name isn't remembered as
+    released: a retry of the acquire asks again and is refused again, rather
+    than being told its caller gave the lease up."""
+
+    @asynccontextmanager
+    async def refused(*_args, **_kwargs):
+        yield False
+
+    mocker.patch.object(tenancy, "live_resource_access_barrier", refused)
+
+    for _ in range(2):
+        lease_id = await tenancy.acquire_live_resource_lease(
+            "user-1", "org-1", None, "execute", lease_id="named", idle_seconds=10
+        )
+        assert lease_id is None
+
+    assert not tenancy._live_resource_leases
+    assert not tenancy._live_transaction_lease_holders
+
+
+@pytest.mark.asyncio
+async def test_a_named_scopes_lease_is_held_under_its_name_until_released(mocker):
+    """The multi-scope lease takes a caller's name too: granted under it, with
+    the scopes the barrier allowed, deduplicated and sorted, and held until
+    released."""
+    asked: list[list[tuple[str, str | None]]] = []
+
+    @asynccontextmanager
+    async def barrier(_user_id, normalized, _access):
+        asked.append(normalized)
+        yield [normalized[0]]
+
+    mocker.patch.object(tenancy, "_live_resource_scopes_lease_barrier", barrier)
+    # A fresh name: a released one stays remembered in the module's table.
+    name = f"scopes-lease-{uuid4()}"
+
+    lease_id, authorized = await tenancy.acquire_live_resource_scopes_lease(
+        "user-1",
+        [("org-1", "team-1"), ("org-1", None), ("org-1", None)],
+        "view",
+        lease_id=name,
+        idle_seconds=10,
+    )
+
+    assert (lease_id, authorized) == (name, [("org-1", None)])
+    assert asked == [[("org-1", None), ("org-1", "team-1")]]
+    assert await tenancy.is_live_resource_lease_active(name)
+    assert await tenancy.release_live_resource_lease(name)
+    assert not tenancy._live_resource_leases
+
+
+@pytest.mark.asyncio
+async def test_a_store_listing_version_lease_holds_its_row_until_released(mocker):
+    tx = _store_listing_transaction(mocker, rows=[{"id": "version-1"}])
+
+    lease_id = await tenancy.acquire_store_listing_version_delivery_lease("version-1")
+
+    assert await tenancy.is_store_listing_version_delivery_lease_active(lease_id)
+    tx.query_raw.assert_awaited_once()
+    assert "FOR SHARE" in tx.query_raw.await_args.args[0]
+    assert await tenancy.release_store_listing_version_delivery_lease(lease_id)
+    assert not await tenancy.is_store_listing_version_delivery_lease_active(lease_id)
+    assert not tenancy._live_transaction_lease_holders
+
+
+@pytest.mark.asyncio
+async def test_a_gone_store_listing_version_gets_no_lease(mocker):
+    _store_listing_transaction(mocker, rows=[])
+
+    with pytest.raises(ValueError, match="no longer exists"):
+        await tenancy.acquire_store_listing_version_delivery_lease("version-1")
+
+    assert not tenancy._live_transaction_lease_holders
+
+
+@pytest.mark.asyncio
+async def test_releasing_all_notification_source_leases_ends_every_kind(mocker):
+    _store_listing_transaction(mocker, rows=[{"id": "version-1"}])
+
+    @asynccontextmanager
+    async def condition_barrier(_condition_ids, *, client=None):
+        yield
+
+    mocker.patch.object(tenancy, "alert_condition_delivery_barriers", condition_barrier)
+    alert = await tenancy.acquire_alert_condition_delivery_lease(["condition-1"])
+    version = await tenancy.acquire_store_listing_version_delivery_lease("version-1")
+
+    await tenancy.release_all_notification_source_leases()
+
+    assert not await tenancy.is_alert_condition_delivery_lease_active(alert)
+    assert not await tenancy.is_store_listing_version_delivery_lease_active(version)
+    assert not tenancy._live_transaction_lease_holders
+
+
+def _store_listing_transaction(mocker, *, rows: list[dict]) -> MagicMock:
+    """A lease slot whose transaction's ``FOR SHARE`` read returns *rows*."""
+    tx = MagicMock()
+    tx.query_raw = AsyncMock(return_value=rows)
+    client = MagicMock()
+
+    @asynccontextmanager
+    async def transaction(*_args, **_kwargs):
+        yield tx
+
+    client.tx = transaction
+
+    @asynccontextmanager
+    async def slot(_lease_class):
+        yield client
+
+    mocker.patch.object(tenancy, "_live_transaction_lease_slot", slot)
+    return tx
 
 
 @pytest.mark.asyncio

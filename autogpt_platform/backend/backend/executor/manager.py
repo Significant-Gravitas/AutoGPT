@@ -38,11 +38,15 @@ from backend.blocks.mcp.block import MCPToolBlock
 from backend.data import redis_client as redis
 from backend.data.block import BlockInput, BlockOutput, BlockOutputEntry
 from backend.data.db_accessors import (
+    LIVE_LEASE_IDLE_SECONDS,
     AgentGraphAttachmentLeaseGuard,
     LiveResourceAccessGuard,
     LiveResourceAccessRevoked,
     LiveResourceLeaseGuard,
+    acquire_named_live_resource_lease,
+    acquire_named_live_resource_lease_sync,
     experts_db,
+    release_live_lease,
 )
 from backend.data.dynamic_fields import parse_execution_output, sanitize_pin_name
 from backend.data.entitlement_limits import platform_spend_refusal
@@ -78,6 +82,7 @@ from backend.executor.cost_tracking import (
     drain_pending_cost_logs,
     log_system_credential_cost,
 )
+from backend.executor.dispatch_lease import DispatchLease
 from backend.executor.run_credentials import read_run_credentials
 from backend.integrations.codex.access import enforce_codex_access
 from backend.integrations.credential_lease import (
@@ -294,7 +299,8 @@ def _handle_completion_communications(
     execution_stats: GraphExecutionStats,
     execution_meta: GraphExecutionMeta,
 ) -> bool:
-    lease_id = db_client.acquire_live_resource_lease(
+    lease_id = acquire_named_live_resource_lease_sync(
+        db_client,
         graph_exec.user_id,
         graph_exec.execution_context.organization_id,
         graph_exec.execution_context.team_id,
@@ -1614,7 +1620,7 @@ class ExecutionProcessor:
         nodes_input_masks: Optional[NodesInputMasks],
         graph_stats_pair: tuple[GraphExecutionStats, threading.Lock],
         nodes_to_skip: Optional[set[str]] = None,
-        live_lease_id: str | None = None,
+        dispatch_lease: DispatchLease | None = None,
     ) -> NodeExecutionStats:
         """Run one node and account for it, as one Sentry ``executor.node``
         transaction named after its block."""
@@ -1632,7 +1638,7 @@ class ExecutionProcessor:
                     graph_stats_pair,
                     nodes_to_skip,
                     span,
-                    live_lease_id,
+                    dispatch_lease,
                 )
             )
             node_exec_progress.track_unwinding(node_exec.node_exec_id, node_run)
@@ -1647,8 +1653,11 @@ class ExecutionProcessor:
         graph_stats_pair: tuple[GraphExecutionStats, threading.Lock],
         nodes_to_skip: Optional[set[str]],
         span: Span,
-        live_lease_id: str | None = None,
+        dispatch_lease: DispatchLease | None = None,
     ) -> NodeExecutionStats:
+        # Claimed before anything here can be cancelled: this run releases it
+        # from now on. A run stopped before it began leaves it to the dispatch.
+        live_lease_id = dispatch_lease.claim() if dispatch_lease is not None else None
         log_metadata = LogMetadata(
             logger=_logger,
             user_id=node_exec.user_id,
@@ -1712,7 +1721,9 @@ class ExecutionProcessor:
         try:
             await access_guard.validate()
             if live_lease_id is not None:
-                released = await db_client.release_live_resource_lease(live_lease_id)
+                released = await release_live_lease(
+                    db_client.release_live_resource_lease, live_lease_id
+                )
                 live_lease_id = None
                 if not released:
                     raise LiveResourceAccessRevoked("execution_lease_lost")
@@ -1720,7 +1731,9 @@ class ExecutionProcessor:
             return await access_guard.run(execute_and_settle(node))
         finally:
             if live_lease_id is not None:
-                released = await db_client.release_live_resource_lease(live_lease_id)
+                released = await release_live_lease(
+                    db_client.release_live_resource_lease, live_lease_id
+                )
                 if not released:
                     raise LiveResourceAccessRevoked("execution_lease_lost")
 
@@ -1839,11 +1852,14 @@ class ExecutionProcessor:
         outputs = 0
 
         async def persist_output(output_name: str, output_data: Any) -> None:
-            lease = await db_client.acquire_live_resource_lease(
+            # The guard below renews it while the output is written.
+            lease = await acquire_named_live_resource_lease(
+                db_client,
                 node_exec.user_id,
                 node_exec.execution_context.organization_id,
                 node_exec.execution_context.team_id,
                 "execute",
+                idle_seconds=LIVE_LEASE_IDLE_SECONDS,
             )
             if lease is None:
                 raise LiveResourceAccessRevoked("execution_access_revoked")
@@ -1852,7 +1868,9 @@ class ExecutionProcessor:
                     persist_authorized_output(output_name, output_data)
                 )
             finally:
-                if not await db_client.release_live_resource_lease(lease):
+                if not await release_live_lease(
+                    db_client.release_live_resource_lease, lease
+                ):
                     raise LiveResourceAccessRevoked("execution_lease_lost")
 
         async def persist_authorized_output(output_name: str, output_data: Any) -> None:
@@ -2330,7 +2348,8 @@ class ExecutionProcessor:
                 try:
                     organization_id = queued_node_exec.execution_context.organization_id
                     if organization_id:
-                        dispatch_lease_id = db_client.acquire_live_resource_lease(
+                        dispatch_lease_id = acquire_named_live_resource_lease_sync(
+                            db_client,
                             queued_node_exec.user_id,
                             organization_id,
                             queued_node_exec.execution_context.team_id,
@@ -2408,6 +2427,11 @@ class ExecutionProcessor:
                     ):
                         queued_node_exec.inputs.update(node_input_mask)
 
+                    dispatch_lease = (
+                        DispatchLease(dispatch_lease_id, self.node_execution_loop)
+                        if dispatch_lease_id is not None
+                        else None
+                    )
                     node_execution_task = asyncio.run_coroutine_threadsafe(
                         self.on_node_execution(
                             node_exec=queued_node_exec,
@@ -2418,15 +2442,19 @@ class ExecutionProcessor:
                                 execution_stats_lock,
                             ),
                             nodes_to_skip=graph_exec.nodes_to_skip,
-                            live_lease_id=dispatch_lease_id,
+                            dispatch_lease=dispatch_lease,
                         ),
                         self.node_execution_loop,
                     )
+                    dispatch_lease_id = None
+                    if dispatch_lease is not None:
+                        node_execution_task.add_done_callback(
+                            dispatch_lease.release_unclaimed
+                        )
                     running_node_execution[node_id].add_task(
                         node_exec_id=queued_node_exec.node_exec_id,
                         task=node_execution_task,
                     )
-                    dispatch_lease_id = None
                 except InsufficientBalanceError as balance_error:
                     error = balance_error
                     node_exec_id = queued_node_exec.node_exec_id

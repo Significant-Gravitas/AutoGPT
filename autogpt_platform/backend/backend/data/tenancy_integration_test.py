@@ -11,8 +11,10 @@ from backend.api.features.library import db as library_db
 from backend.api.features.orgs.db import create_org
 from backend.api.features.transfers.db import _count_incoming_graph_references
 from backend.blocks.agent import AgentExecutorBlock
+from backend.data import tenancy
 from backend.data.db import prisma
 from backend.data.graph import Graph, create_graph
+from backend.data.live_leases import LeaseReleased
 from backend.data.tenancy import (
     LIVE_TRANSACTION_LEASE_CLASS_LIMIT,
     acquire_live_resource_lease,
@@ -218,6 +220,96 @@ async def test_dedicated_resource_lease_pool_preserves_queries_and_revocation_lo
     finally:
         if not lease_client_was_connected:
             await disconnect_live_transaction_lease_database()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_lease_given_up_while_it_is_granted_frees_its_slot_and_locks(
+    server, mocker
+):
+    """A caller gave up on its lease while the database manager was still
+    granting it (a Stop, a skipped memory lookup, a cancelled tool) and
+    released its name. The acquisition ends there: the next lease gets its
+    slot, and a membership change isn't held up by its locks, rather than
+    both waiting out the lease's time limit."""
+    owner_id = f"lease-orphan-owner-{uuid4()}"
+    member_id = f"lease-orphan-member-{uuid4()}"
+    for user_id in (owner_id, member_id):
+        await prisma.user.create(
+            data={"id": user_id, "email": f"{user_id}@example.com"}
+        )
+    org = await create_org("Lease orphan", f"lease-orphan-{uuid4()}", owner_id)
+    team = await prisma.team.find_first(where={"orgId": org.id, "isDefault": True})
+    assert team is not None
+    await prisma.orgmember.create(
+        data={"orgId": org.id, "userId": member_id, "status": "ACTIVE"}
+    )
+    await prisma.teammember.create(
+        data={"teamId": team.id, "userId": member_id, "status": "ACTIVE"}
+    )
+
+    lease_client_was_connected = is_live_transaction_lease_database_connected()
+    await connect_live_transaction_lease_database()
+    held: list[str | None] = []
+    try:
+        held = list(
+            await asyncio.gather(
+                *(
+                    acquire_live_resource_lease(member_id, org.id, team.id, "execute")
+                    for _ in range(LIVE_TRANSACTION_LEASE_CLASS_LIMIT - 1)
+                )
+            )
+        )
+        reading = asyncio.Event()
+        resume = asyncio.Event()
+        read_live_context = tenancy._get_live_context
+
+        async def paused_read(*args, **kwargs):
+            reading.set()
+            await resume.wait()
+            return await read_live_context(*args, **kwargs)
+
+        pause = mocker.patch.object(tenancy, "_get_live_context", paused_read)
+        name = f"given-up-{uuid4()}"
+        acquiring = asyncio.create_task(
+            acquire_live_resource_lease(
+                member_id,
+                org.id,
+                team.id,
+                "execute",
+                lease_id=name,
+                idle_seconds=30,
+            )
+        )
+        # Its slot, transaction and locks are taken; the caller gives up now.
+        await asyncio.wait_for(reading.wait(), 10)
+        assert await release_live_resource_lease(name) is False
+        resume.set()
+        with pytest.raises(LeaseReleased):
+            await asyncio.wait_for(acquiring, 10)
+        mocker.stop(pause)
+
+        held.append(
+            await asyncio.wait_for(
+                acquire_live_resource_lease(member_id, org.id, team.id, "execute"),
+                10,
+            )
+        )
+        assert all(lease_id is not None for lease_id in held)
+    finally:
+        await asyncio.gather(
+            *(release_live_resource_lease(lease_id) for lease_id in held if lease_id)
+        )
+        if not lease_client_was_connected:
+            await disconnect_live_transaction_lease_database()
+
+    await asyncio.wait_for(
+        prisma.teammember.update(
+            where={"teamId_userId": {"teamId": team.id, "userId": member_id}},
+            data={"status": "SUSPENDED"},
+        ),
+        timeout=5,
+    )
 
 
 @pytest.mark.integration
