@@ -46,18 +46,29 @@ export function InterviewStep() {
       isDetailsPending={interview.isDetailsPending}
       endsBeside={endsInPanel(panel?.state ?? null)}
       startOver={
-        <StartOver
-          canCall={interview.typedStartOver.canCall}
-          hasKept={interview.typedStartOver.hasKept}
-          isDisabled={
-            interview.isLeaving || interview.typedStartOver.isStartingOver
-          }
-          failure={interview.typedStartOver.failure}
-          note={interview.typedStartOver.note}
-          onOpen={interview.typedStartOver.onOpen}
-          onCallAgain={interview.typedStartOver.onCallAgain}
-          onTypeInstead={interview.typedStartOver.onTypeInstead}
-        />
+        interview.keepGoing ? (
+          <Button
+            variant="link"
+            size="small"
+            disabled={interview.isLeaving}
+            onClick={interview.keepGoing}
+          >
+            Keep going
+          </Button>
+        ) : (
+          <StartOver
+            canCall={interview.typedStartOver.canCall}
+            hasKept={interview.typedStartOver.hasKept}
+            isDisabled={
+              interview.isLeaving || interview.typedStartOver.isStartingOver
+            }
+            failure={interview.typedStartOver.failure}
+            note={interview.typedStartOver.note}
+            onOpen={interview.typedStartOver.onOpen}
+            onCallAgain={interview.typedStartOver.onCallAgain}
+            onTypeInstead={interview.typedStartOver.onTypeInstead}
+          />
+        )
       }
       onSend={interview.onSend}
       onStop={interview.stop}
