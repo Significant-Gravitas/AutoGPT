@@ -6204,3 +6204,54 @@ describe("onboarding interview by voice: what the step reports", () => {
     });
   });
 });
+
+describe("onboarding interview by voice: a silent call after one that left a take", () => {
+  const UNHEARD_KEY = "autogpt:onboarding-voice-unheard";
+  const SAY_HI = "Say hi so we know we can hear you.";
+
+  async function clickButton(name: string) {
+    await userEvent.setup().click(await screen.findByRole("button", { name }));
+  }
+
+  // The call's ending after a hang-up that kept the person's words.
+  async function hungUpCall() {
+    callStates[CALL_ID] = [callRecord({ end_reason: "user_hangup" })];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+    endCall(socket, "user_hangup");
+    await screen.findByRole("button", { name: "Call again" });
+  }
+  it("checks the microphone before the next call, whichever ending shows", async () => {
+    await hungUpCall();
+    const first = fakes.socket()!;
+    mintAnswer = { ...STARTED, call_id: OTHER_CALL_ID };
+    callStates[OTHER_CALL_ID] = [
+      callRecord({
+        call_id: OTHER_CALL_ID,
+        status: "failed",
+        end_reason: "user_hangup",
+        hand_off: {
+          status: "failed",
+          input_mode: "typed",
+          error_code: "no_usable_speech",
+        },
+      }),
+    ];
+    latestCall = callRecord({ end_reason: "user_hangup" });
+    await clickButton("Call again");
+    const second = await relaySocketAfter(first);
+    act(() => second.accept());
+    ready(second);
+    await screen.findByText("You're on the call with Otto");
+    endCall(second, "user_hangup");
+    await screen.findByText(
+      "We didn't hear you on that call. What you said before is still saved.",
+    );
+    expect(localStorage.getItem(UNHEARD_KEY)).toBe(USER_ID);
+
+    await clickButton("Call again");
+
+    expect(await screen.findByText(SAY_HI)).toBeDefined();
+    expect(mints).toBe(2);
+  });
+});

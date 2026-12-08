@@ -1022,6 +1022,11 @@ export function useVoiceCall(args: Args) {
     poll: number,
   ) {
     const conn = connRef.current;
+    // Remembered from the call's own answer: an earlier take may stand in
+    // for its ending, and the next call still checks the microphone first.
+    if (answer.kind === "no_words") {
+      rememberUnheardCall(argsRef.current.userId);
+    }
     let earlier: VoiceCallStatusResponse | null = null;
     if (leavesNoTake(answer)) {
       const latest = await readLatestCall();
