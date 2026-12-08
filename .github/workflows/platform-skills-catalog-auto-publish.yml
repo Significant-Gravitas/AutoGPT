@@ -38,12 +38,10 @@ jobs:
         run: |
           DEPLOYS=false
           if [[ "$EVENT" == push ]]; then
-            # The comparison lists at most 300 files. A push that reaches the
-            # limit may change code the list leaves out, so it counts as one
-            # that deploys.
+            # The first 300 files, as the deploy's path filter reads them: a
+            # push the deploy's filter skips is published here.
             FILES=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename')
-            if (( $(grep -c . <<< "$FILES" || true) >= 300 )) ||
-              grep '^autogpt_platform/' <<< "$FILES" | grep -qv '^autogpt_platform/catalog/'; then
+            if grep '^autogpt_platform/' <<< "$FILES" | grep -qv '^autogpt_platform/catalog/'; then
               DEPLOYS=true
             fi
           fi
