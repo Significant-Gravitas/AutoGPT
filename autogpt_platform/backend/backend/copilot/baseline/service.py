@@ -347,16 +347,26 @@ def _budget_exhausted_notice_text(
 
 
 def _natural_finish_empty_notice_text(
-    terminal_round_text: str, *, presented_cards: bool = False
+    terminal_round_text: str,
+    *,
+    presented_cards: bool = False,
+    interview: bool = False,
+    earlier_text: str = "",
 ) -> str | None:
     """Return the fallback notice when a naturally-finishing turn produced
     no visible text, or ``None`` when the model already summarised itself.
 
     Cards ``render_ui`` showed this turn are an answer: its description asks
     the model not to repeat them in text, so a silent last round is expected.
+
+    An onboarding interview never gets the copilot's notice. What Otto said
+    in the turn's earlier rounds (``earlier_text``) stands as its reply, and
+    a turn in which it said nothing gets one short line in its voice.
     """
     if presented_cards or terminal_round_text.strip():
         return None
+    if interview:
+        return None if earlier_text.strip() else INTERVIEW_LOST_PLACE_REPLY
     return EMPTY_COMPLETION_NOTICE
 
 
@@ -376,7 +386,11 @@ def _build_budget_exhausted_fallback_events(
 
 
 def _build_natural_finish_empty_fallback_events(
-    terminal_round_text: str, *, presented_cards: bool = False
+    terminal_round_text: str,
+    *,
+    presented_cards: bool = False,
+    interview: bool = False,
+    earlier_text: str = "",
 ) -> tuple[list[StreamBaseResponse], str]:
     """Build the fallback stream events surfaced when a naturally-finishing
     turn left the terminal round with no visible text.
@@ -386,7 +400,10 @@ def _build_natural_finish_empty_fallback_events(
     """
     return _silent_finish_fallback_events(
         _natural_finish_empty_notice_text(
-            terminal_round_text, presented_cards=presented_cards
+            terminal_round_text,
+            presented_cards=presented_cards,
+            interview=interview,
+            earlier_text=earlier_text,
         )
     )
 
@@ -3361,7 +3378,10 @@ async def stream_chat_completion_baseline(
             terminal_round_text = state.assistant_text[text_len_before_final_round[0] :]
             fallback_events, fallback_text = (
                 _build_natural_finish_empty_fallback_events(
-                    terminal_round_text, presented_cards=state.presented_cards
+                    terminal_round_text,
+                    presented_cards=state.presented_cards,
+                    interview=interview,
+                    earlier_text=state.assistant_text[: text_len_before_final_round[0]],
                 )
             )
             if fallback_events:

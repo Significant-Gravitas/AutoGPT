@@ -722,6 +722,49 @@ async def test_a_reply_that_uses_up_its_model_calls_silently_says_it_lost_its_pl
 
 
 @pytest.mark.asyncio
+async def test_a_silent_round_after_a_lookup_leaves_what_otto_said_as_the_reply(
+    monkeypatch: pytest.MonkeyPatch, baseline_io: list[ChatSession]
+) -> None:
+    """The person reads Otto's words from before the lookup, and never the
+    copilot's notice that the model returned nothing."""
+    session = _session(ONBOARDING_INTERVIEW_KIND)
+
+    turn = await _run_rounds(
+        monkeypatch,
+        session,
+        _round(text="Let me check that.", call=("bash_exec", {"command": "ls"})),
+        _round(),
+    )
+
+    assert turn.provider.await_count == 2
+    assert turn.said == "Let me check that."
+    saved = baseline_io[-1].messages
+    for notice in _NOTICES:
+        assert all(notice not in (row.content or "") for row in saved)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_in_which_otto_said_nothing_says_it_lost_its_place(
+    monkeypatch: pytest.MonkeyPatch, baseline_io: list[ChatSession]
+) -> None:
+    """Well short of its model calls, a turn that ends with no words at all
+    asks once more in Otto's voice."""
+    session = _session(ONBOARDING_INTERVIEW_KIND)
+
+    turn = await _run_rounds(
+        monkeypatch,
+        session,
+        _round(call=("bash_exec", {"command": "ls"})),
+        _round(),
+    )
+
+    assert turn.provider.await_count == 2
+    assert turn.said == onboarding_interview.INTERVIEW_LOST_PLACE_REPLY
+    for notice in _NOTICES:
+        assert notice not in turn.said
+
+
+@pytest.mark.asyncio
 async def test_a_refused_end_signal_leaves_the_turn_running(
     monkeypatch: pytest.MonkeyPatch, baseline_io: list[ChatSession]
 ) -> None:
