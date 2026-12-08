@@ -30,6 +30,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from collections.abc import Iterable
 from typing import Literal
 
@@ -185,9 +186,20 @@ _ROWS_TAG_RE = re.compile(ROWS_TAG, re.IGNORECASE)
 
 
 def _unforgeable(text: str) -> str:
-    """*text* unable to open or close the rows' block."""
-    text = text.replace("<", "‹").replace(">", "›")
-    return _ROWS_TAG_RE.sub("", text)
+    """*text* unable to open or close the rows' block: no angle bracket and
+    no block name left in it."""
+    return _without_rows_tag(text.replace("<", "‹").replace(">", "›"))
+
+
+def _without_rows_tag(text: str) -> str:
+    """*text* with the rows' block name removed, repeating the removal until
+    none is left, since removing one can join the text around it into
+    another."""
+    while True:
+        removed = _ROWS_TAG_RE.sub("", text)
+        if removed == text:
+            return text
+        text = removed
 
 
 def prompt_of(lines: list[tuple[str, str]], rows: ProfileRows | None = None) -> str:
@@ -200,11 +212,11 @@ def prompt_of(lines: list[tuple[str, str]], rows: ProfileRows | None = None) -> 
 
 def conversation_text(lines: list[tuple[str, str]]) -> str:
     """The conversation as the prompt reads it, one ``OTTO:``/``USER:`` line
-    per turn, its latest part when it is long. No line can name the rows'
-    block."""
+    per turn, its latest part when it is long. Each line is treated like the
+    rows: no angle bracket and no block name left in it."""
     text = "\n".join(
         f"{'USER' if who == 'user' else 'OTTO'}: "
-        f"{_ROWS_TAG_RE.sub('', ' '.join(said.split()))}"
+        f"{_unforgeable(' '.join(said.split()))}"
         for who, said in lines
         if said.strip()
     )
@@ -230,9 +242,11 @@ def _clean_list(items: object) -> list[str]:
 
 
 def _normalised(text: str) -> str:
-    """*text* as the check compares it: casefolded, every character that is
-    not a letter or digit a space, one space between words."""
-    spaced = "".join(c if c.isalnum() else " " for c in text.casefold())
+    """*text* as the check compares it: in NFKC form (so full-width letters
+    read as their plain forms), casefolded, every character that is not a
+    letter or digit a space, one space between words."""
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    spaced = "".join(c if c.isalnum() else " " for c in folded)
     return " ".join(spaced.split())
 
 
@@ -245,19 +259,42 @@ def _found(words: str, text: str) -> bool:
 # A quote of this many words or more also verifies by any run of this many
 # consecutive words, for a quote the model trimmed or lightly rewrote.
 QUOTE_RUN_WORDS = 4
-# A quote of this many characters or more also verifies wherever it runs
-# through what the person said, word boundaries aside: a script written
-# without spaces gives a trimmed quote no boundary to end on.
+# A quote of this many characters or more, its spaces aside, also verifies
+# where the person split or joined its words ("QuickBooks" said as "quick
+# books"), still beginning and ending on a word boundary.
 QUOTE_RUN_CHARS = 4
+
+# Scripts written without spaces between words (Han, Hiragana, Katakana,
+# Thai, Lao, Khmer, Myanmar): a quote in one has no word boundary to end on.
+_UNSPACED = (
+    "\u0e00-\u0eff"  # Thai, Lao
+    "\u1000-\u109f\ua9e0-\ua9ff\uaa60-\uaa7f"  # Myanmar
+    "\u1780-\u17ff\u19e0-\u19ff"  # Khmer
+    "\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f"  # Hiragana, Katakana
+    "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"  # Han
+    "\U00020000-\U0003134f"  # Han, supplementary planes
+)
+_UNSPACED_RE = re.compile(f"[{_UNSPACED}]")
+_START = f"(?:^|(?<= )|(?<=[{_UNSPACED}]))"
+_END = f"(?=$| |[{_UNSPACED}])"
 
 
 def _spoken(words: str, user_text: str) -> bool:
     """Whether the normalised *words* are in the normalised *user_text*: on
-    word boundaries, or anywhere in it once they are long enough to tell."""
+    word boundaries; anywhere, spaces aside, for a quote in a script written
+    without spaces; or, for a quote long enough to tell, with the person's
+    spaces between its letters falling anywhere, on word boundaries."""
     if _found(words, user_text):
         return True
     run = words.replace(" ", "")
-    return len(run) >= QUOTE_RUN_CHARS and run in user_text.replace(" ", "")
+    if not run:
+        return False
+    if _UNSPACED_RE.search(run):
+        return run in user_text.replace(" ", "")
+    if len(run) < QUOTE_RUN_CHARS:
+        return False
+    spaced = " ?".join(re.escape(c) for c in run)
+    return re.search(f"{_START}{spaced}{_END}", user_text) is not None
 
 
 def _said_by_user(said: str, user_text: str) -> bool:
@@ -294,13 +331,14 @@ def _grounded_row(
 ) -> str | None:
     """The row *field* when it rests on the person's own words in the
     normalised *user_text* or stands in the *row* the read started from,
-    cleaned; None otherwise."""
+    cleaned. Otherwise the *row* as it stands, cleaned, so a filled row is
+    never emptied; None when the row was empty."""
     item, rests = _rests(entry, user_text, _normalised(row or ""))
     if rests:
         return _clean(item)
     if _clean(item):
         logger.info(f"Interview details dropped a {field} the person did not say")
-    return None
+    return _clean(row)
 
 
 def _grounded_list(

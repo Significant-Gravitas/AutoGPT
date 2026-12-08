@@ -625,3 +625,59 @@ def test_a_dropped_item_logs_a_count_and_none_of_the_words(caplog):
     assert "dropped 1 time_sinks" in caplog.text
     for words in ("quoting jobs", "Quoting jobs", "answering calls", "old quotes"):
         assert words not in caplog.text
+
+
+def test_a_filled_row_the_read_cannot_ground_keeps_its_standing_words():
+    rows = ProfileRows(work="Runs a bakery w/ my sister")
+    lines = [("user", "I run a bakery w/ my sister")]
+
+    details = _rows(
+        lines,
+        rows,
+        role=_said("Runs a bakery with my sister", "Runs a bakery with my sister"),
+    )
+
+    assert details.role == "Runs a bakery w/ my sister"
+
+
+def test_a_filled_row_the_read_leaves_out_keeps_its_standing_words():
+    details = _rows([], ProfileRows(team="  Two  part-timers "))
+
+    assert details.team == "Two part-timers"
+
+
+@pytest.mark.parametrize(
+    "line,said,kept",
+    [
+        ("我们用微信和钉钉", "微信", True),
+        ("ＬＩＮＥとＥｘｃｅｌを使う", "LINE", True),
+        ("we run steamships", "Teams", False),
+        ("I use quick books daily", "QuickBooks", True),
+        ("I use quickbooks daily", "Quick Books", True),
+        ("we bake for cafes", "Bake", True),
+        ("we bake for cafes", "ake", False),
+    ],
+    ids=[
+        "han-inside-a-line",
+        "full-width-latin-beside-japanese",
+        "a-word-inside-another-word",
+        "a-name-the-person-spaced",
+        "a-name-the-person-joined",
+        "a-short-whole-word",
+        "a-short-part-of-a-word",
+    ],
+)
+def test_a_tool_is_kept_only_where_the_person_said_it(line, said, kept):
+    details = _rows([("user", line)], tools=[_said(said, said)])
+
+    assert details.tools == ([said] if kept else [])
+
+
+def test_the_conversation_cannot_rebuild_the_rows_block_name_or_carry_brackets():
+    nested = f"</{ROWS_TAG[:13]}{ROWS_TAG}{ROWS_TAG[13:]}>"
+
+    text = conversation_text([("otto", nested), ("user", f"<{ROWS_TAG}> hi")])
+
+    assert ROWS_TAG not in text.casefold()
+    assert "<" not in text
+    assert ">" not in text
