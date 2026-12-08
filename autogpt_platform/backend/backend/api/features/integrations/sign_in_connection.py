@@ -40,6 +40,7 @@ from backend.data.org_migration import has_personal_org
 from backend.data.redis_client import get_redis_async
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.inbox_discovery.service import (
+    credential_has_mail_read_scope,
     trigger_inbox_discovery_in_background,
 )
 from backend.integrations.oauth.google import GoogleOAuthHandler
@@ -359,12 +360,27 @@ async def keep_sign_in_connection(
             )
             return "updated"
     if existing:
-        trigger_inbox_discovery_in_background(
-            user_id,
-            credentials.provider,
-            scopes=existing[0].scopes,
-            trigger="sign_in",
-        )
+        # The kept connection stays as it is. When only this sign-in can read
+        # mail, its own token does the scan, as for one that can't be kept.
+        if credential_has_mail_read_scope(
+            credentials.provider, credentials.scopes
+        ) and not credential_has_mail_read_scope(
+            credentials.provider, existing[0].scopes
+        ):
+            trigger_inbox_discovery_in_background(
+                user_id,
+                credentials.provider,
+                scopes=credentials.scopes,
+                trigger="sign_in",
+                credentials=credentials,
+            )
+        else:
+            trigger_inbox_discovery_in_background(
+                user_id,
+                credentials.provider,
+                scopes=existing[0].scopes,
+                trigger="sign_in",
+            )
         return "kept"
     if not credentials.refresh_token:
         # Google omits refresh_token on repeat consent so we can't persist a

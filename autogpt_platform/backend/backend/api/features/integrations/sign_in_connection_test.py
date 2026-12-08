@@ -683,6 +683,26 @@ def test_microsoft_sign_in_triggers_inbox_discovery_on_kept(
     )
 
 
+def test_a_kept_connection_without_mail_access_is_scanned_with_the_sign_in_token(
+    store, google, trigger_inbox_discovery
+):
+    kept = [CALENDAR, "https://www.googleapis.com/auth/drive.file"]
+    store.saved.append(_google_connection("pat@gmail.com", kept))
+
+    res = client.post("/api/auth/sign-in-connection", json=GOOGLE_BODY)
+
+    assert res.json() == {"result": "kept"}
+    store.upgrade.assert_not_called()
+    trigger_inbox_discovery.assert_called_once()
+    args, kwargs = trigger_inbox_discovery.call_args
+    assert args == ("user-1", "google")
+    assert set(kwargs["scopes"]) == {"openid", GMAIL, CALENDAR}
+    assert kwargs["trigger"] == "sign_in"
+    assert kwargs["credentials"].access_token.get_secret_value() == (
+        "ya29.sign-in-access"
+    )
+
+
 def test_google_sign_in_without_refresh_token_still_triggers_inbox_discovery(
     store, google, trigger_inbox_discovery
 ):
