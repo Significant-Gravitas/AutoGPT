@@ -261,6 +261,8 @@ class TestBaseToolAuthorization:
 
         scope_db = MagicMock(has_live_resource_access=AsyncMock(side_effect=has_access))
         monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
+        # Only the checks around the tool: no heartbeat check while it runs.
+        monkeypatch.setattr(LiveResourceAccessGuard, "check_interval", 60.0)
 
         await tool.execute("user-1", session, "call-1")
 

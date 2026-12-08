@@ -235,6 +235,7 @@ from backend.data.credit import UsageTransactionMetadata, get_user_credit_model
 from backend.data.db_accessors import (
     ChatSessionAccessGuard,
     LiveResourceAccessRevoked,
+    LiveResourceAccessUnconfirmed,
     LiveResourceLeaseGuard,
     background_task_db,
     credit_db,
@@ -3260,7 +3261,10 @@ async def stream_chat_post(
         try:
             try:
                 await guard.validate()
-            except LiveResourceAccessRevoked:
+            except LiveResourceAccessUnconfirmed:
+                raise
+            except LiveResourceAccessRevoked as refused:
+                logger.info(f"Chat stream for session {session_id} refused: {refused}")
                 return
             guard.start_heartbeat()
             send = _FrameSend(guard)
@@ -3348,6 +3352,19 @@ async def stream_chat_post(
                     with send:
                         yield StreamHeartbeat().to_sse()
 
+        except LiveResourceAccessUnconfirmed as unconfirmed:
+            # No answer isn't a "no": the reader hears the stream failed, as for
+            # any other error, rather than a quiet end that reads as lost access.
+            logger.warning(
+                f"[STREAM] Access unconfirmed after {chunks_yielded} chunks: "
+                f"{unconfirmed}",
+                extra={"json_fields": log_meta},
+            )
+            yield StreamError(
+                errorText="An error occurred. Please try again.",
+                code="stream_error",
+            ).to_sse()
+            yield StreamFinish().to_sse()
         except LiveResourceAccessRevoked as lost:
             logger.info(
                 f"[STREAM] Stopped after {chunks_yielded} chunks: {lost}",
@@ -3655,7 +3672,10 @@ def _resume_response(
         try:
             try:
                 await guard.validate()
-            except LiveResourceAccessRevoked:
+            except LiveResourceAccessUnconfirmed:
+                raise
+            except LiveResourceAccessRevoked as refused:
+                logger.info(f"Chat stream for session {session_id} refused: {refused}")
                 return
             guard.start_heartbeat()
             send = _FrameSend(guard)
@@ -3690,6 +3710,11 @@ def _resume_response(
                     break
         except GeneratorExit:
             pass
+        except LiveResourceAccessUnconfirmed as unconfirmed:
+            logger.warning(
+                f"Resume stream for session {session_id} stopped, access "
+                f"unconfirmed: {unconfirmed}"
+            )
         except LiveResourceAccessRevoked as lost:
             logger.info(f"Resume stream for session {session_id} stopped: {lost}")
         except Exception as e:

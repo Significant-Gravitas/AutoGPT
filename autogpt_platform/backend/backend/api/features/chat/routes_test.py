@@ -7681,11 +7681,16 @@ def test_a_turn_stream_stops_once_the_readers_access_goes(
     )
 
     # The test client reads the whole body, so access goes as the first frame
-    # is sent rather than when the client reads it.
+    # is sent rather than when the client reads it. The turn's finish follows
+    # later, so a stream that went on would end with it rather than hang.
     sse_frame = chat_routes.stream_registry.sse_frame
 
     def send_then_lose_access(entry):
-        access["allowed"] = False
+        if access["allowed"]:
+            access["allowed"] = False
+            asyncio.get_running_loop().call_later(
+                5.0, relayed.put_nowait, (None, StreamFinish())
+            )
         return sse_frame(entry)
 
     mocker.patch.object(
@@ -7742,3 +7747,47 @@ def test_a_read_refuses_a_reader_who_has_lost_the_chat(
 
     assert response.status_code == 404
     reader.assert_not_awaited()
+
+
+def test_a_turn_stream_whose_access_cannot_be_confirmed_ends_with_an_error(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """No answer to the stream's access check isn't a "no": the reader hears
+    the stream failed, as for any other error, not a quiet end that reads as
+    lost access."""
+    _mock_stream_internals(mocker)
+    mocker.patch.object(
+        chat_routes,
+        "credit_db",
+        return_value=MagicMock(
+            has_live_resource_access=AsyncMock(side_effect=ConnectionError("down"))
+        ),
+    )
+    relayed: asyncio.Queue = asyncio.Queue()
+    relayed.put_nowait((None, StreamTextDelta(id="t", delta="never sent")))
+    mocker.patch.object(
+        chat_routes.stream_registry,
+        "subscribe_to_session",
+        new_callable=AsyncMock,
+        return_value=relayed,
+    )
+    mocker.patch.object(
+        chat_routes.stream_registry, "unsubscribe_from_session", new_callable=AsyncMock
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.get_global_rate_limits",
+        new_callable=AsyncMock,
+        return_value=(0, 0, SubscriptionTier.BASIC),
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.check_rate_limit", new_callable=AsyncMock
+    )
+
+    response = fastapi.testclient.TestClient(app).post(
+        "/sessions/sess-1/stream", json={"message": "hello"}
+    )
+
+    assert response.status_code == 200
+    assert '"type":"error"' in response.text
+    assert '"type":"finish"' in response.text
+    assert "never sent" not in response.text
