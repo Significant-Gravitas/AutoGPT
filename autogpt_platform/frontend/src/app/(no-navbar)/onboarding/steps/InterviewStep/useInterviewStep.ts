@@ -107,6 +107,7 @@ export function useInterviewStep() {
   const [startedStage, setStartedStage] = useState<string | null>(null);
   const [readStage, setReadStage] = useState<string | null>(null);
   const [hasAskedToFinish, setHasAskedToFinish] = useState(false);
+  const [hasTriedToFinish, setHasTriedToFinish] = useState(false);
   const [isLeaving, setIsLeaving] = useState(false);
   const [finishFailure, setFinishFailure] = useState<StartFailure | null>(null);
   // The last finish carried the profile card's edits, so a failure of it can
@@ -224,12 +225,14 @@ export function useInterviewStep() {
   // A typed turn refused because a call holds the interview: shown as that
   // call, never as an error on the chat.
   const turnRefusal = turnRefusalOf(error);
-  const isTypedOver =
-    hasAskedToFinish ||
+  // The server holds the typed interview closed, which "I'm done" alone
+  // never does.
+  const isTypedClosed =
     isEndedStage(startedStage) ||
     isEndedStage(session?.metadata?.onboarding_interview_stage) ||
     isEndedStage(readStage) ||
     (isInterviewClosedError(error) && !turnRefusal);
+  const isTypedOver = hasAskedToFinish || isTypedClosed;
   // Either mode's interview is over: the typed one closed, or a call took
   // it.
   const isOver = shown === "voice" ? voice.isOver : isTypedOver;
@@ -502,6 +505,7 @@ export function useInterviewStep() {
     setStartedStage(null);
     setReadStage(null);
     setHasAskedToFinish(false);
+    setHasTriedToFinish(false);
     setFinishFailure(null);
   }
 
@@ -563,6 +567,15 @@ export function useInterviewStep() {
     setHasAskedToFinish(true);
   }
 
+  // Back into the interview "I'm done" ended here. The server still holds
+  // it open, so the conversation goes on where it stopped.
+  function keepGoing() {
+    if (isLeavingRef.current) return;
+    trackTypedEndingAction("keep_going");
+    endedByPersonRef.current = false;
+    setHasAskedToFinish(false);
+  }
+
   // The person goes on from the interview's ending, with the profile card's
   // edits when there are any; the server closes the interview, if it is
   // still open, and hands it off. A correction the server cannot take yet
@@ -576,6 +589,7 @@ export function useInterviewStep() {
     isLeavingRef.current = true;
     setIsLeaving(true);
     setHasAskedToFinish(true);
+    setHasTriedToFinish(true);
     setHasEdits(!!edits);
     setFinishFailure(null);
     let path: "A" | "B" | null = null;
@@ -896,6 +910,12 @@ export function useInterviewStep() {
     isLeaving,
     finishFailure,
     askToFinish,
+    // Offered in place of a start-over while nothing has been sent to close
+    // the interview: a start-over would open this same one again.
+    keepGoing:
+      hasAskedToFinish && !isTypedClosed && !hasTriedToFinish
+        ? keepGoing
+        : null,
     finish,
     canLeaveWithoutChanges: hasEdits && finishFailure !== null,
     leaveWithoutChanges,

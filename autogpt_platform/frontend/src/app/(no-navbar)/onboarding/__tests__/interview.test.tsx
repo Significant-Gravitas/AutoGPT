@@ -777,9 +777,12 @@ describe("onboarding interview", () => {
     const meet = await within(chat).findByRole("button", {
       name: "Meet your team",
     });
+    // The interview is still open on the server, so the way back into it
+    // shows where a closed one offers a start-over.
     expect(
-      within(chat).getByRole("button", { name: "Start over" }),
+      within(chat).getByRole("button", { name: "Keep going" }),
     ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
     expect(screen.queryByPlaceholderText("Type your answer…")).toBeNull();
     expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
     expect(screen.queryByRole("button", { name: "I'm done" })).toBeNull();
@@ -792,6 +795,40 @@ describe("onboarding interview", () => {
     // Nothing says the profile was confirmed: only "That's me" does.
     expect(finishBodies).toEqual([""]);
     expect(sessionStorage.getItem(INTRO_PATH_KEY)).toBe("A");
+  });
+
+  it("goes back into the same conversation on Keep going after I'm done, with nothing sent", async () => {
+    serverInterview.messages = [KICKOFF_ROW, GREETING_ROW, ANSWER_ROW];
+    startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
+    server.use(...interviewHandlers());
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await user.click(await screen.findByRole("button", { name: "I'm done" }));
+    const chat = screen.getByRole("region", { name: "Interview with Otto" });
+    await within(chat).findByRole("button", { name: "Meet your team" });
+    await user.click(within(chat).getByRole("button", { name: "Keep going" }));
+
+    expect(
+      await screen.findByPlaceholderText("Type your answer…"),
+    ).toBeDefined();
+    expect(
+      within(chat).getByText("I run a bakery with five staff."),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "I'm done" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Keep going" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Meet your team" })).toBeNull();
+    expect(finishCalls).toBe(0);
+    expect(streamBodies).toEqual([]);
+
+    // Asking again ends it here again, and going on finishes it once.
+    await user.click(screen.getByRole("button", { name: "I'm done" }));
+    await user.click(
+      await within(chat).findByRole("button", { name: "Meet your team" }),
+    );
+
+    await expectPlanStep();
+    expect(finishCalls).toBe(1);
   });
 
   it("does not offer I'm done before the person has answered", async () => {
@@ -2235,8 +2272,9 @@ describe("onboarding interview: the panel beside the chat on a wide screen", () 
     expect(screen.queryByPlaceholderText("Type your answer…")).toBeNull();
     expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
     expect(
-      within(chat).getByRole("button", { name: "Start over" }),
+      within(chat).getByRole("button", { name: "Keep going" }),
     ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
     expect(finishCalls).toBe(0);
 
     await user.click(
@@ -2818,8 +2856,9 @@ describe("onboarding interview: the ending on a phone", () => {
     expect(screen.queryByPlaceholderText("Type your answer…")).toBeNull();
     expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
     expect(
-      within(chat).getByRole("button", { name: "Start over" }),
+      within(chat).getByRole("button", { name: "Keep going" }),
     ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
     expect(finishCalls).toBe(0);
 
     await user.click(screen.getByRole("button", { name: "That's me" }));
@@ -2844,6 +2883,10 @@ describe("onboarding interview: the ending on a phone", () => {
     ).toBeDefined();
     const confirm = screen.getByRole("button", { name: "That's me" });
     expect(confirm).toHaveProperty("disabled", false);
+    // A finish was sent, so the server may hold the interview closed: the
+    // way back into it is gone and the start-over is offered.
+    expect(screen.queryByRole("button", { name: "Keep going" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Start over" })).toBeDefined();
 
     await user.click(confirm);
 
@@ -3489,6 +3532,26 @@ describe("onboarding interview: what the typed interview reports", () => {
     ]);
     expect(sent("ending_shown")).toEqual([{ mode: "text", ending: "team" }]);
     expect(sent("interview_finish_failed")).toEqual([]);
+  });
+
+  it("reports Keep going from the ending I'm done opened, and the end once", async () => {
+    serverInterview.messages = [KICKOFF_ROW, GREETING_ROW, ANSWER_ROW];
+    startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
+    server.use(...interviewHandlers());
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await user.click(await screen.findByRole("button", { name: "I'm done" }));
+    await user.click(await screen.findByRole("button", { name: "Keep going" }));
+    await user.click(await screen.findByRole("button", { name: "I'm done" }));
+    await screen.findByRole("button", { name: "Keep going" });
+
+    expect(sent("ending_action")).toEqual([
+      { mode: "text", ending: "team", action: "keep_going" },
+    ]);
+    expect(sent("interview_ended")).toEqual([
+      { mode: "text", reason: "user_done", turns: 1 },
+    ]);
   });
 
   it("reports a finish from the ending I'm done opened that gave up", async () => {
