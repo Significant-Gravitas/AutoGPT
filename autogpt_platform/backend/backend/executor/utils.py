@@ -966,9 +966,10 @@ async def _validate_node_input_credentials(
                             else user_credentials
                         ).get(cred_id)
                     except Exception as e:
-                        if field_is_optional:
-                            _mark_optional_skip()
-                            continue
+                        # The store, or the call to it, couldn't be read: a
+                        # failed lookup, not a missing file, so even an
+                        # optional field keeps its node, and the run is
+                        # refused for a retry, as a credentials field is.
                         has_missing_credentials = True
                         credential_errors[node.id][
                             field_name
