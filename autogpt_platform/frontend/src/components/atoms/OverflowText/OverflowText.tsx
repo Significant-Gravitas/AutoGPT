@@ -68,9 +68,9 @@ export function OverflowText({
     // Widths are rounded to whole pixels, so text that fits a fractional
     // width exactly can read as one pixel over. The fade and the middle cut
     // are drawn from this state, so they wait for a real overflow; a plain
-    // ellipsis is drawn by the browser on any overflow, and its tooltip has
-    // to follow it.
-    const tolerance = overflow === "ellipsis" ? 0 : 1;
+    // ellipsis, which a name too short to split also gets, is drawn by the
+    // browser on any overflow, and its tooltip has to follow it.
+    const tolerance = overflow === "fade" || tail ? 1 : 0;
     setIsTruncated(needed - available > tolerance);
   }
 
@@ -150,17 +150,19 @@ export function OverflowText({
       {/* The name in one piece for screen readers and text queries; the
           pieces drawn beside it are only how it looks. */}
       <span className="sr-only">{value}</span>
-      {/* Clips the kept end too when the row is narrower than it. */}
+      {/* Clips the kept end too when the row is narrower than it. Each piece
+          is its own line, which would drop a space at the cut ("report
+          (1).pdf"), so the pieces keep their spaces. */}
       <span aria-hidden className="flex min-w-0 overflow-hidden">
         <span
           ref={elementRef}
           data-truncated={isTruncated}
-          className="min-w-0 overflow-hidden data-[truncated=true]:mask-r-from-60%"
+          className="min-w-0 overflow-hidden whitespace-pre data-[truncated=true]:mask-r-from-60%"
         >
           {renderLabel(middle.head)}
         </span>
         {isTruncated && <span className="shrink-0">{renderLabel("…")}</span>}
-        <span ref={tailRef} className="shrink-0">
+        <span ref={tailRef} className="shrink-0 whitespace-pre">
           {renderLabel(middle.tail)}
         </span>
       </span>

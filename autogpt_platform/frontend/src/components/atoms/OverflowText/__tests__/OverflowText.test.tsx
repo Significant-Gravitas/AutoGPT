@@ -43,6 +43,23 @@ describe("OverflowText overflow='middle'", () => {
     expect(screen.getByText("a.png")).toBeDefined();
   });
 
+  it("keeps a space that falls at the cut", () => {
+    const { container } = render(
+      <OverflowText value="report (1).pdf" overflow="middle" />,
+    );
+
+    const pieces = Array.from(
+      container.querySelectorAll('[data-slot="overflow-text-label"]'),
+    );
+    expect(pieces.map((piece) => piece.textContent)).toEqual([
+      "report ",
+      "(1).pdf",
+    ]);
+    for (const piece of pieces) {
+      expect(piece.parentElement?.className).toContain("whitespace-pre");
+    }
+  });
+
   it("keeps the whole name readable as one piece", () => {
     render(
       <OverflowText value="quarterly-report-final.png" overflow="middle" />,

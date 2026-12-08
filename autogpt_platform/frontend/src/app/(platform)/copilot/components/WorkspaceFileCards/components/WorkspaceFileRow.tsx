@@ -47,6 +47,7 @@ export function WorkspaceFileRow({
             variant="body"
             weight="medium"
             overflow="middle"
+            tooltip={false}
           />
           <Text
             tone="muted"

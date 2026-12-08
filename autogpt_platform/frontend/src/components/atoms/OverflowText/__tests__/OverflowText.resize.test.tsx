@@ -86,6 +86,19 @@ it("does not read a one-pixel rounding difference as a cut", () => {
   expect(screen.queryByText("…")).toBeNull();
 });
 
+it("reads a one-pixel overflow as a cut for a name too short to split", () => {
+  rowWidth = HEAD_WIDTH - 1;
+  const { container } = render(
+    <OverflowText value="a.png" overflow="middle" />,
+  );
+
+  expect(
+    container
+      .querySelector('[data-slot="overflow-text"]')
+      ?.getAttribute("data-truncated"),
+  ).toBe("true");
+});
+
 it("hides the drawn pieces from screen readers once the name is cut", () => {
   rowWidth = 100;
   const { container } = render(

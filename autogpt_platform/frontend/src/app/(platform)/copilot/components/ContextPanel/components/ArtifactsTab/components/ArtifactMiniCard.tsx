@@ -35,6 +35,7 @@ export function ArtifactMiniCard({ file, onOpen, onDownload }: Props) {
             leading="5"
             tone="emphasis"
             overflow="middle"
+            tooltip={false}
           />
           <Text
             variant="small"
