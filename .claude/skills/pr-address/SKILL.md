@@ -199,7 +199,7 @@ When in doubt: if a code change is needed, make it. A deferred issue means the t
 
 ## Codecov coverage
 
-Codecov patch target is **80%** on changed lines. Checks are **informational** (not blocking) but should be green.
+Codecov patch targets in `codecov.yml` are **80%** for `platform-backend` (and informational `autogpt-libs` / `classic`) and **70%** for `platform-frontend`. `platform-backend` and `platform-frontend` patch checks are **not** marked `informational: true` (unlike `autogpt-libs`, `classic`, and `project.platform-frontend`) and should be green.
 
 ### Running coverage locally
 
