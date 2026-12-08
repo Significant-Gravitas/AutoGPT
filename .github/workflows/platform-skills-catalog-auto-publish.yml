@@ -100,12 +100,9 @@ jobs:
       code_ref: ${{ github.sha }}
       catalog_ref: dev
 
-  # After dev's publish, and not when it failed: a catalog that breaks on
-  # publish doesn't reach production first.
   publish-production:
     name: Publish to production
-    needs: [resolve, publish-dev]
-    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.publish-dev.result != 'failure' }}
+    needs: resolve
     uses: $/.github/workflows/platform-skills-catalog-publish.yml
     with:
       environment: production

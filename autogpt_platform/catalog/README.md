@@ -87,7 +87,7 @@ Merging a change to this folder on `dev` publishes it to dev and production with
 minutes, without a deploy or a release (`.github/workflows/platform-skills-catalog-auto-publish.yml`).
 Each environment's own code runs the publish: dev's code on dev, and on production
 the commit of its newest deploy, a release or a deploy run from master or dev.
-Production publishes after dev's, and not when dev's failed. Every publish reads `dev`'s newest catalog
+Every publish reads `dev`'s newest catalog
 when it starts, so one that runs late never puts an older catalog back. Deploys
 publish too, after their migrations: a merge that also changes code reaches dev
 through the deploy it starts, a production release publishes `dev`'s catalog so
