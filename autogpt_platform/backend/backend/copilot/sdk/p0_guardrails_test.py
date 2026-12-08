@@ -481,7 +481,7 @@ _OPENAI_RATE_LIMITED = (
 )
 
 
-# The bundled CLI's (2.1.284) wording for API errors it gives up on.
+# CLI 2.1.284's wording for API errors it gives up on.
 _CLI_529 = (
     "API Error: 529 Overloaded. This is a server-side issue, usually temporary "
     "— try again in a moment."

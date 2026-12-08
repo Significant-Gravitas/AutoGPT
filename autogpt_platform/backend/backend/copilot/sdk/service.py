@@ -2805,9 +2805,9 @@ def _build_system_prompt_value(
     prompt cache.  Our custom *system_prompt* is appended after the preset.
 
     Requires CLI ≥ 2.1.98 (older CLIs crash when ``excludeDynamicSections``
-    is combined with ``--resume``).  The SDK bundles CLI 2.1.248 at
-    ``claude-agent-sdk >= 0.2.146``, so the pin in ``pyproject.toml`` is
-    the single source of truth — no external install needed.
+    is combined with ``--resume``).  Every SDK the pin in ``pyproject.toml``
+    allows bundles a new enough CLI (since CLI 2.1.248, in
+    ``claude-agent-sdk`` 0.2.146), so no external install is needed.
 
     When *cross_user_cache* is disabled, the raw *system_prompt* string is
     returned.  This intentionally replaces the CLI's built-in prompt via
@@ -6123,9 +6123,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # ones — so all turns share the same static prefix.
         #
         # Requires CLI ≥ 2.1.98 (older CLIs crash when excludeDynamicSections
-        # is combined with --resume).  claude-agent-sdk >= 0.2.146 bundles
-        # CLI 2.1.248, so the pin in pyproject.toml is sufficient — no
-        # external install or env-var override needed.
+        # is combined with --resume).  Every SDK the pin in pyproject.toml
+        # allows bundles a new enough CLI (since CLI 2.1.248, in
+        # claude-agent-sdk 0.2.146), so no external install or env-var
+        # override is needed.
         system_prompt_value = _build_system_prompt_value(
             system_prompt,
             cross_user_cache=config.claude_agent_cross_user_prompt_cache,

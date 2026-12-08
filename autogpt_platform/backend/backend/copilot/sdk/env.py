@@ -19,6 +19,7 @@ from backend.copilot.config import ChatConfig
 from backend.copilot.host_fs import cli_tmpdir
 from backend.copilot.llm_attribution import openrouter_attribution
 from backend.copilot.moonshot import is_moonshot_model, moonshot_context_window
+from backend.copilot.sdk.cli_flags import hardened_cli_flags
 from backend.copilot.sdk.subscription import host_login_env, validate_subscription
 
 # ChatConfig is stateless (reads env vars) — a separate instance is fine.
@@ -283,12 +284,6 @@ def build_sdk_env(
     if sdk_cwd:
         env["CLAUDE_CODE_TMPDIR"] = cli_tmpdir(sdk_cwd)
 
-    # Harden multi-tenant deployment: prevent loading untrusted workspace
-    # .claude.md files, writing auto-memory, and sending non-essential
-    # telemetry traffic.
-    env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
-    env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
-    env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     # Run sub-agents in the foreground.  Since Claude Code 2.1.198 the
     # Agent/Task tool launches them in the background by default and returns
     # ``async_launched`` at once; their report only arrives as a new CLI turn
@@ -313,6 +308,11 @@ def build_sdk_env(
         and stand_in_model_url is None
         and config.transport.name in {"subscription", "direct_anthropic"}
     )
+    # Harden the multi-tenant deployment (cli_flags.py). Every other mode
+    # strips the experimental betas, context-management-2025-06-27 included:
+    # OpenRouter refuses them, and Anthropic direct mode doesn't turn them on
+    # by default, so it loses nothing.
+    env.update(hardened_cli_flags(experimental_betas=computer_use_via_cli))
     if computer_use_via_cli:
         existing_betas = (env.get("ANTHROPIC_BETAS") or "").strip()
         if "computer-use-2025-11-24" not in existing_betas:
@@ -321,13 +321,6 @@ def build_sdk_env(
                 if existing_betas
                 else "computer-use-2025-11-24"
             )
-    else:
-        # Strip Anthropic-specific beta headers that OpenRouter rejects.
-        # NOTE: this disables ALL experimental betas including
-        # context-management-2025-06-27.  This is intentional: OpenRouter
-        # compatibility takes priority, and Anthropic direct mode ignores this
-        # flag harmlessly (those betas are not enabled there either by default).
-        env["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] = "1"
 
     # Pin the CLI's perceived context window explicitly.  This env var is the
     # highest-precedence input to the CLI's window resolution, so it preempts
