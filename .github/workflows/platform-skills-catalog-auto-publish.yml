@@ -66,6 +66,9 @@ jobs:
       # dev.
       - name: Find the last production deploy
         id: deploy
+        # bash itself, unlike the default shell, runs with pipefail, so a
+        # failed request inside a pipeline fails the step.
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
