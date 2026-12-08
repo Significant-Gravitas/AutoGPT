@@ -9,10 +9,19 @@ PLATFORM = "https://api.example.com"
 FRONTEND = "https://app.example.com"
 
 
+@pytest.fixture(autouse=True)
+def no_configured_urls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The environment outranks a Config's arguments, so a configured URL
+    would replace the test's own."""
+    for name in ("MCP_BASE_URL", "PLATFORM_BASE_URL", "FRONTEND_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def _config(
     mcp_base_url: str, platform: str = PLATFORM, frontend: str = FRONTEND
 ) -> Config:
     return Config(
+        _env_file=None,
         mcp_base_url=mcp_base_url,
         platform_base_url=platform,
         frontend_base_url=frontend,
@@ -25,10 +34,14 @@ def _config(
         ("", ""),
         ("https://mcp.example.com", "https://mcp.example.com"),
         ("https://mcp.example.com/", "https://mcp.example.com"),
+        ("https://MCP.Example.com:443", "https://mcp.example.com"),
+        ("http://mcp.example.com:443", "http://mcp.example.com:443"),
         ("http://localhost:8007", "http://localhost:8007"),
     ],
 )
-def test_the_mcp_host_is_an_origin(value: str, kept: str) -> None:
+def test_the_mcp_host_is_kept_as_an_origin_as_clients_name_it(
+    value: str, kept: str
+) -> None:
     assert _config(value).mcp_base_url == kept
 
 
@@ -41,9 +54,10 @@ def test_the_mcp_host_is_an_origin(value: str, kept: str) -> None:
         "https://mcp.example.com?mcp=1",
         "https://mcp.example.com#mcp",
         "https://user@mcp.example.com",
+        "https://mcp.bücher.example",
     ],
 )
-def test_more_or_less_than_an_origin_is_refused(value: str) -> None:
+def test_more_or_less_than_an_ascii_origin_is_refused(value: str) -> None:
     with pytest.raises(ValidationError, match="mcp_base_url"):
         _config(value)
 
@@ -61,18 +75,20 @@ def test_the_mcp_host_cannot_be_the_platforms_or_the_frontends(taken: str) -> No
         ("https://api.example.com:443", "https://api.example.com"),
         ("https://API.example.com", "https://api.example.com:443"),
         ("http://api.example.com:80", "https://api.example.com"),
+        ("http://api.example.com:443", "https://api.example.com"),
     ],
 )
 def test_a_default_port_written_out_is_still_the_platforms_host(
     mcp: str, platform: str
 ) -> None:
-    """Requests to either name carry the same Host header."""
+    """Behind a proxy the Host header doesn't say the scheme, so a request to
+    the platform could name either default port."""
     with pytest.raises(ValidationError, match="host of its own"):
         _config(mcp, platform=platform)
 
 
 def test_another_port_on_the_platforms_host_is_a_host_of_its_own() -> None:
-    """A request names its port in the Host header, so the two never mix."""
+    """A request names any other port in the Host header, so the two never mix."""
     config = _config("http://localhost:8007", platform="http://localhost:8006")
 
     assert config.mcp_base_url == "http://localhost:8007"

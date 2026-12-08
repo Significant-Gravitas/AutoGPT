@@ -89,19 +89,20 @@ def _is_port(port: str | None) -> bool:
 
 
 _DEFAULT_PORTS = {"http": ":80", "https": ":443"}
+_ANY_DEFAULT_PORT = re.compile(r":(?:80|443)$")
 
 
-def host_authority(host: str, scheme: str) -> str:
-    """A host and port as a request's Host header names them: lowercase, and
-    without the scheme's default port, which a client may send or leave out."""
-    return host.lower().removesuffix(_DEFAULT_PORTS.get(scheme.lower(), ""))
+def host_authority(host: str) -> str:
+    """A Host header's host and port as compared: lowercase, and without port
+    80 or 443. A client may send a default port or leave it out, and behind a
+    proxy the header doesn't say which scheme it came in on."""
+    return _ANY_DEFAULT_PORT.sub("", host.lower())
 
 
 def url_authority(url: str) -> str:
     """The host and port a request to `url` names, as `host_authority` puts
     them."""
-    parts = urlsplit(url)
-    return host_authority(parts.netloc.rpartition("@")[2], parts.scheme)
+    return host_authority(urlsplit(url).netloc.rpartition("@")[2])
 
 
 def get_service_name():
@@ -1454,9 +1455,13 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     @field_validator("mcp_base_url")
     @classmethod
     def validate_mcp_base_url(cls, v: str) -> str:
-        """An origin only: the server's path on it is fixed."""
+        """An origin only, since the server's path on it is fixed. It's kept as
+        clients name it, lowercase and without its scheme's default port, and
+        its host must be in ASCII, as a Host header carries it."""
+        if not v:
+            return v
         parts = urlsplit(v)
-        if v and (
+        if (
             not parts.hostname
             or "@" in parts.netloc
             or parts.path
@@ -1466,7 +1471,14 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
             raise ValueError(
                 "mcp_base_url must be an origin, such as https://mcp.example.com"
             )
-        return v
+        if not v.isascii():
+            raise ValueError(
+                "mcp_base_url must name its host in ASCII, as xn--… for an "
+                "internationalised name"
+            )
+        scheme = parts.scheme.lower()
+        netloc = parts.netloc.lower().removesuffix(_DEFAULT_PORTS[scheme])
+        return f"{scheme}://{netloc}"
 
     @model_validator(mode="after")
     def validate_mcp_host_is_its_own(self) -> Self:

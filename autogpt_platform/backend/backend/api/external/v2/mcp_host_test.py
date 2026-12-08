@@ -102,6 +102,7 @@ def test_the_mcp_host_refuses_a_websocket() -> None:
     "host, on_mcp_host",
     [
         ("mcp.example.com:443", True),
+        ("mcp.example.com:80", True),
         ("MCP.Example.com", True),
         ("mcp.example.com:8443", False),
         ("mcp.example.com.evil", False),
@@ -110,8 +111,9 @@ def test_the_mcp_host_refuses_a_websocket() -> None:
 def test_the_host_is_compared_as_the_settings_compare_it(
     host: str, on_mcp_host: bool
 ) -> None:
-    """A client may write out the default port or change the case; the
-    settings refuse an MCP host that is the platform's under either."""
+    """A client may write out either default port, as the Host header behind a
+    proxy doesn't say the scheme, or change the case. The settings refuse an
+    MCP host that is the platform's under any of these."""
     response = _send(_platform(), "POST", f"{OTHER_HOST}/mcp", headers={"host": host})
 
     assert response.status_code == (200 if on_mcp_host else 404)
@@ -125,7 +127,11 @@ def test_another_host_is_left_alone() -> None:
     assert response.json()["resource"] == mcp_resource_url()
 
 
-def test_without_a_setting_no_host_is_the_mcp_host() -> None:
+def test_without_a_setting_no_host_is_the_mcp_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_host.settings.config, "mcp_base_url", "")
+
     assert _send(_platform(), "POST", f"{MCP_BASE_URL}/mcp").status_code == 404
 
 

@@ -12,7 +12,6 @@ request's Host header.
 """
 
 import re
-from urllib.parse import urlsplit
 
 from starlette import status
 from starlette.datastructures import Headers
@@ -63,8 +62,7 @@ def on_mcp_host(scope: Scope) -> bool:
     base = settings.config.mcp_base_url
     if not base or scope["type"] not in ("http", "websocket"):
         return False
-    host = Headers(scope=scope).get("host", "")
-    return host_authority(host, urlsplit(base).scheme) == url_authority(base)
+    return host_authority(Headers(scope=scope).get("host", "")) == url_authority(base)
 
 
 class MCPHostMiddleware:
