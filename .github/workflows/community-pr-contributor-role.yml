@@ -181,7 +181,8 @@ jobs:
             let told = 0;
             let labelReady = false;
             for (const pr of candidates) {
-              if (told >= maxComments) {
+              // A dry run lists everyone, so a preview shows the whole backlog.
+              if (!dryRun && told >= maxComments) {
                 core.info(`Reached ${maxComments} comments; the rest wait for the next run.`);
                 break;
               }
