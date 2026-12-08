@@ -92,6 +92,11 @@ class TestFitOverBudget:
         assert utf16_len(emoji_block.text) > 11_000
         assert all(utf16_len(p) <= _CLI_HOOK_CAP for p in fitted.parts)
 
+    def test_a_lone_surrogate_counts_one_unit_like_the_cli(self):
+        # JavaScript counts it as one; encoding it strictly would raise and
+        # cost the whole re-send.
+        assert utf16_len("a\ud800") == 2
+
     def test_drops_lowest_priority_blocks_when_parts_run_out(self):
         blocks = {
             "standing_work": _block("standing_work", 9_000),

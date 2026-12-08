@@ -10,6 +10,7 @@ parts, one per callback.
 
 import asyncio
 import logging
+import re
 
 import pytest
 
@@ -257,9 +258,10 @@ async def test_a_failed_rebuild_does_not_fail_the_hooks():
 
 
 @pytest.mark.asyncio
-async def test_a_rebuild_nobody_waits_for_any_more_is_stopped():
-    """A stopped turn cancels its hook callbacks; the rebuild they shared
-    stops with them rather than running on with the closed turn's state."""
+async def test_a_rebuild_nobody_waits_for_any_more_is_stopped(caplog):
+    """A stopped turn, or the CLI's hook timeout, cancels the callbacks; the
+    rebuild they shared stops with them rather than running on with the
+    closed turn's state, and the log says so."""
     started = asyncio.Event()
     cancelled = asyncio.Event()
 
@@ -276,15 +278,18 @@ async def test_a_rebuild_nobody_waits_for_any_more_is_stopped():
     callbacks = [
         asyncio.create_task(handout.part(i)) for i in range(AFTER_COMPACTION_MAX_PARTS)
     ]
-    try:
-        await asyncio.wait_for(started.wait(), _HANG_SECONDS)
-    finally:
-        # The stopped turn: every callback goes, even if the wait failed.
-        for callback in callbacks:
-            callback.cancel()
-        await asyncio.gather(*callbacks, return_exceptions=True)
+    with caplog.at_level(logging.WARNING, logger=after_compaction_handout.__name__):
+        try:
+            await asyncio.wait_for(started.wait(), _HANG_SECONDS)
+        finally:
+            # The stopped turn: every callback goes, even if the wait failed.
+            for callback in callbacks:
+                callback.cancel()
+            await asyncio.gather(*callbacks, return_exceptions=True)
 
     await asyncio.wait_for(cancelled.wait(), _HANG_SECONDS)
+    (warning,) = [r for r in caplog.records if "rebuild abandoned" in r.getMessage()]
+    assert re.search(r"rebuild abandoned after \d+\.\ds", warning.getMessage())
 
 
 @pytest.mark.asyncio

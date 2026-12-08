@@ -11,6 +11,7 @@ this against the pinned CLI.
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from time import monotonic
 from typing import cast
 
 from claude_agent_sdk.types import (
@@ -121,8 +122,9 @@ class AfterCompactionHandout:
     the rebuild and the rest share it; a callback that arrives again belongs
     to the next compaction and starts a new one.  Part ``n`` answers only
     after part ``n - 1`` has, which keeps the parts in order for the model.
-    A rebuild no callback waits on any more (the turn was stopped) is
-    cancelled rather than left running.
+    A rebuild no callback waits on any more (the turn was stopped, or the
+    CLI's hook timeout cancelled the callbacks) is cancelled rather than left
+    running.
     """
 
     def __init__(
@@ -157,6 +159,14 @@ class AfterCompactionHandout:
                 # task only reports cancelled once it has run again, so drop
                 # the round now; a callback that comes later starts afresh.
                 current.parts.cancel()
+                # A hook timeout (the CLI cancels the callbacks) or a stopped
+                # turn shows up only here.
+                logger.warning(
+                    "[SDK] Re-sent context: rebuild abandoned after %.1fs, with"
+                    " no callback of its compaction left waiting (the CLI's"
+                    " hook timeout, or a stopped turn)",
+                    monotonic() - current.started,
+                )
                 if self._round is current:
                     self._round = None
             # Set right before returning: the SDK takes its write lock for
@@ -199,3 +209,4 @@ class _Round:
         self.joined: set[int] = set()
         # Callbacks still waiting on ``parts``.
         self.waiting = 0
+        self.started = monotonic()

@@ -161,8 +161,9 @@ def fit_after_compaction(
 
 
 def utf16_len(text: str) -> int:
-    """Length as the CLI counts it: JavaScript string length."""
-    return len(text.encode("utf-16-le")) // 2
+    """Length as the CLI counts it: JavaScript string length. A lone
+    surrogate counts as one unit, as in JavaScript, instead of raising."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
 def shorten_block(
