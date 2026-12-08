@@ -165,6 +165,29 @@ describe("what That's me sends for a profile already confirmed", () => {
     });
   });
 
+  it("sends a row set back to what Otto heard, away from the confirmed one", () => {
+    const heardPartners = profileSlotsOf({ team: "two partners" });
+    const shownPartners = confirmedSlotsOf(
+      { team: "two partners" },
+      { team: "three partners" },
+    );
+    const edited = shownPartners.map((slot) =>
+      slot.key === "team" ? { ...slot, value: "two partners" } : slot,
+    );
+
+    const edits = profileEditsOf({
+      heard: heardPartners,
+      shown: shownPartners,
+      edited,
+    });
+
+    expect(edits).not.toBeNull();
+    expect(edits?.profile.team).toBe("two partners");
+    expect(edits?.corrections).toBe(
+      "Not right: Who you work with: three partners\nAlso: Who you work with: two partners",
+    );
+  });
+
   it("matches rows by slot, whatever order or subset is edited", () => {
     const edited = [
       { key: "team" as const, label: "Who you work with", value: "four" },

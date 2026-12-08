@@ -193,7 +193,9 @@ export function profileOf(rows: ProfileRow[]): ConfirmedProfile {
 
 // What "That's me" sends for rows `edited` from the `shown` ones: nothing
 // when no row changed, else every difference from what Otto `heard` and
-// the rows themselves.
+// the rows themselves. Rows set back to what Otto heard, away from an
+// earlier correction, differ from nothing he heard: the corrections are
+// then the differences from the rows shown.
 export function profileEditsOf({
   heard,
   shown,
@@ -209,7 +211,8 @@ export function profileEditsOf({
       (shown.find((slot) => slot.key === row.key)?.value ?? "").trim(),
   );
   if (isUnchanged) return null;
-  const corrections = profileCorrections(heard, edited);
+  const corrections =
+    profileCorrections(heard, edited) ?? profileCorrections(shown, edited);
   return corrections ? { corrections, profile: profileOf(edited) } : null;
 }
 
