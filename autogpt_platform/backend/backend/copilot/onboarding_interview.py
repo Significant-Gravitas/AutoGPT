@@ -402,8 +402,9 @@ def _clean_detected_tools(detected_tools: Sequence[str]) -> list[str]:
 async def get_interview_detected_tools(user_id: str | None) -> list[str]:
     """Read cached inbox-discovered tool display names for an onboarding interview.
 
-    Best-effort and bounded: returns ``[]`` on timeout, disabled flag, missing
-    cache, or any failure so an interview turn is never delayed or blocked.
+    Best-effort and bounded: returns ``[]`` on timeout, a missing cache, or any
+    failure so an interview turn is never delayed or blocked. It checks no flag
+    itself: the interview's flag already gates both the scan and the interview.
     """
     if not user_id:
         return []
