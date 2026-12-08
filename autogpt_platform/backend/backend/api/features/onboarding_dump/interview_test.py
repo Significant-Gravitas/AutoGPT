@@ -20,7 +20,13 @@ from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 from prisma.errors import PrismaError
 from pytest_mock import MockerFixture
 
-from backend.api.features.onboarding_dump import interview, quality, service
+from backend.api.features.onboarding_dump import (
+    interview,
+    quality,
+    routes,
+    service,
+    voice,
+)
 from backend.api.features.onboarding_dump.interview_endings import InterviewEnding
 from backend.api.features.onboarding_dump.models import (
     MAX_PROFILE_ROW_CHARS,
@@ -1194,6 +1200,96 @@ async def test_a_message_is_refused_for_a_person_on_the_brain_dump_arm(
 
     assert refused.value.status_code == 404
     allowance.assert_not_awaited()
+
+
+async def _every_gate_admits(session: ChatSession, mocker: MockerFixture) -> None:
+    """The turn admission, the interview read and the details read (both
+    behind the routes' gate), and the voice availability check, each
+    admit."""
+    mocker.patch.object(voice, "voice_configured", return_value=True)
+    mocker.patch.object(voice.settings.secrets, "gemini_api_key", "g" * 39)
+    mocker.patch.object(
+        voice, "evaluate_feature_flag", new=AsyncMock(return_value=(True, True))
+    )
+    await interview.admit_onboarding_interview_turn(session, USER_ID)
+    await routes._interview_enabled(USER_ID)
+    assert await voice.voice_available(USER_ID)
+
+
+@pytest.mark.asyncio
+async def test_an_interview_under_way_survives_a_later_control_arm(
+    stored: StoredInterview,
+    allowance: AsyncMock,
+    voice_calls: VoiceCalls,
+    onboarding_interview_arm: AsyncMock,
+    mocker: MockerFixture,
+):
+    onboarding_interview_arm.return_value = None
+    assert await interview.interview_enabled(USER_ID)
+    voice_calls.typed = stored.session
+
+    onboarding_interview_arm.return_value = _arm("control")
+
+    await _every_gate_admits(stored.session, mocker)
+
+
+@pytest.mark.asyncio
+async def test_a_call_under_way_survives_a_later_control_arm(
+    stored: StoredInterview,
+    allowance: AsyncMock,
+    voice_calls: VoiceCalls,
+    onboarding_interview_arm: AsyncMock,
+    mocker: MockerFixture,
+):
+    voice_calls.latest = "call-a"
+    onboarding_interview_arm.return_value = _arm("control")
+
+    await _every_gate_admits(stored.session, mocker)
+
+
+@pytest.mark.asyncio
+async def test_a_control_arm_without_an_interview_is_refused_every_gate(
+    onboarding_interview_arm: AsyncMock,
+):
+    onboarding_interview_arm.return_value = _arm("control")
+
+    assert await interview.interview_enabled(USER_ID) is False
+    with pytest.raises(HTTPException) as refused:
+        await routes._interview_enabled(USER_ID)
+    assert refused.value.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arm", [None, _arm("control")])
+async def test_the_flag_off_refuses_someone_who_already_has_an_interview(
+    stored: StoredInterview,
+    voice_calls: VoiceCalls,
+    onboarding_interview_flag: AsyncMock,
+    onboarding_interview_arm: AsyncMock,
+    arm: ExperimentAssignment | None,
+):
+    voice_calls.typed = stored.session
+    voice_calls.latest = "call-a"
+    onboarding_interview_flag.return_value = (False, True)
+    onboarding_interview_arm.return_value = arm
+
+    assert await interview.interview_enabled(USER_ID) is False
+
+
+@pytest.mark.asyncio
+async def test_a_control_arm_is_refused_while_its_interview_cannot_be_read(
+    voice_calls: VoiceCalls,
+    onboarding_interview_arm: AsyncMock,
+    mocker: MockerFixture,
+):
+    onboarding_interview_arm.return_value = _arm("control")
+    mocker.patch.object(
+        interview,
+        "find_onboarding_interview_session",
+        new=AsyncMock(side_effect=PrismaError("connection lost")),
+    )
+
+    assert await interview.interview_enabled(USER_ID) is False
 
 
 @pytest.mark.asyncio

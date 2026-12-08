@@ -680,7 +680,12 @@ async def interview_enabled(user_id: str) -> bool:
     (:func:`interview_arm_admits`), and off while either cannot be read. The
     arm is read only once the flag says on, so nobody the flag leaves out is
     enrolled. Off, nothing starts or extends an interview or a call;
-    finishing, ending and reading what is under way stay open."""
+    finishing, ending and reading what is under way stay open.
+
+    The arm decides only who starts an interview. A person whose arm does
+    not admit them but who already has one, typed or as a call
+    (:func:`_has_an_interview`), keeps it: someone let in with no arm can be
+    given another arm on a later read, partway through their interview."""
     try:
         enabled, _ = await evaluate_feature_flag(
             Flag.ONBOARDING_INTERVIEW, user_id, default=False
@@ -695,7 +700,25 @@ async def interview_enabled(user_id: str) -> bool:
     except Exception:
         logger.warning("Onboarding interview arm could not be read", exc_info=True)
         return False
-    return interview_arm_admits(assignment)
+    if interview_arm_admits(assignment):
+        return True
+    return await _has_an_interview(user_id)
+
+
+async def _has_an_interview(user_id: str) -> bool:
+    """Whether the person already has an onboarding interview: a typed one,
+    or a voice call on their onboarding row. False while neither can be
+    read."""
+    try:
+        if await find_onboarding_interview_session(user_id) is not None:
+            return True
+        return await get_onboarding_voice_call_id(user_id) is not None
+    except Exception:
+        logger.warning(
+            "Onboarding interview: whether the person has one could not be read",
+            exc_info=True,
+        )
+        return False
 
 
 def interview_arm_admits(assignment: ExperimentAssignment | None) -> bool:
