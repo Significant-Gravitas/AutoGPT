@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from typing import TypeVar
 
 from backend.data.db_accessors import (
+    LIVE_LEASE_IDLE_SECONDS,
     LiveResourceAccessRevoked,
     LiveResourceLeaseGuard,
     acquire_named_live_resource_scopes_lease,
@@ -49,7 +50,11 @@ async def authorized_notification_scopes(
         if remote_scopes:
             lease_id, remote_authorized = (
                 await acquire_named_live_resource_scopes_lease(
-                    db_client, user_id, remote_scopes, "execute"
+                    db_client,
+                    user_id,
+                    remote_scopes,
+                    "execute",
+                    idle_seconds=LIVE_LEASE_IDLE_SECONDS,
                 )
             )
             guard = LiveResourceLeaseGuard(db_client, lease_id)

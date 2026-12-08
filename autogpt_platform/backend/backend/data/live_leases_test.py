@@ -3,6 +3,7 @@
 
 import asyncio
 import gc
+import weakref
 from contextlib import asynccontextmanager
 
 import pytest
@@ -159,17 +160,22 @@ async def test_an_acquire_that_times_out_alone_leaves_no_unread_error():
     loop.set_exception_handler(
         lambda _loop, context: reports.append(context["message"])
     )
+    leases = LiveLeases()
     try:
+        acquiring = asyncio.ensure_future(
+            _acquire(leases, lease_id="named", gate=asyncio.Event(), timeout=0.2)
+        )
+        await _until(lambda: "named" in leases._pending)
+        ready = weakref.ref(leases._pending["named"][1])
         # Not pytest.raises: its record of the error would keep the acquire's
         # frames, and the future in them, alive past the collection below.
         try:
-            await _acquire(
-                LiveLeases(), lease_id="named", gate=asyncio.Event(), timeout=0.2
-            )
+            await acquiring
         except TimeoutError:
             pass
         else:
             pytest.fail("a lease nobody let in was granted")
+        del acquiring
         # Callbacks still queued on the loop hold the acquisition's future
         # until they run; only then can it be collected, and reported.
         for _ in range(3):
@@ -178,6 +184,7 @@ async def test_an_acquire_that_times_out_alone_leaves_no_unread_error():
     finally:
         loop.set_exception_handler(previous)
 
+    assert ready() is None, "the future was never collected, so never reported"
     assert "Future exception was never retrieved" not in reports
 
 

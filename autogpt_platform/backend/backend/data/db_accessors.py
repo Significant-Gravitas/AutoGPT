@@ -104,9 +104,12 @@ class LiveResourceLeaseGuard:
 
     async def _check(self, within: float) -> None:
         """One check of the lease, given up on as unanswered after *within*
-        seconds, so a hung one can't outlast the grace."""
+        seconds, so a hung one can't outlast the grace. Not asyncio.wait_for:
+        on Python 3.11 it drops a cancel that lands as the check answers, and a
+        heartbeat that outlives its cancel leaves stopping it waiting forever."""
         try:
-            await asyncio.wait_for(self.validate(), timeout=max(within, 0.0))
+            async with asyncio.timeout(max(within, 0.0)):
+                await self.validate()
         except TimeoutError as exc:
             raise LiveResourceLeaseUnconfirmed("workspace_lease_lost") from exc
 
@@ -366,13 +369,17 @@ async def live_resource_lease(
 
     lease_db = credit_db()
     lease_id = await acquire_named_live_resource_lease(
-        lease_db, user_id, organization_id, team_id, access
+        lease_db,
+        user_id,
+        organization_id,
+        team_id,
+        access,
+        idle_seconds=LIVE_LEASE_IDLE_SECONDS,
     )
     if lease_id is None:
         yield False
         return
     guard = LiveResourceLeaseGuard(lease_db, lease_id)
-    guard.start_heartbeat()
     active = _ActiveLiveResourceLease(
         user_id=user_id,
         organization_id=organization_id,
@@ -383,6 +390,7 @@ async def live_resource_lease(
     token = _active_live_resource_leases.set(
         (*_active_live_resource_leases.get(), active)
     )
+    guard.start_heartbeat()
     try:
         yield guard
     finally:
@@ -400,11 +408,13 @@ async def acquire_named_live_resource_lease(
     team_id: str | None,
     access: ResourceAccess,
     *,
-    idle_seconds: float = LIVE_LEASE_IDLE_SECONDS,
+    idle_seconds: float = UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
 ) -> str | None:
     """`acquire_live_resource_lease` under a name of this caller's. If the
     acquire fails or is cancelled, the name is released in a task of its own,
-    so a lease the database manager grants anyway doesn't stay held."""
+    so a lease the database manager grants anyway doesn't stay held. A holder
+    that renews the lease (a heartbeat, or a guard's checks) passes the short
+    *idle_seconds*, `LIVE_LEASE_IDLE_SECONDS`."""
     lease_id = str(uuid4())
     try:
         return await lease_db.acquire_live_resource_lease(
@@ -454,7 +464,7 @@ async def acquire_named_live_resource_scopes_lease(
     scopes: list[tuple[str, str | None]],
     access: ResourceAccess,
     *,
-    idle_seconds: float = LIVE_LEASE_IDLE_SECONDS,
+    idle_seconds: float = UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
 ) -> tuple[str, list[tuple[str, str | None]]]:
     """`acquire_live_resource_scopes_lease`, named and released on its own if
     abandoned, as `acquire_named_live_resource_lease` is."""
@@ -522,10 +532,9 @@ async def live_resource_scopes_lease(
 
     lease_db = credit_db()
     lease_id, authorized = await acquire_named_live_resource_scopes_lease(
-        lease_db, user_id, normalized, access
+        lease_db, user_id, normalized, access, idle_seconds=LIVE_LEASE_IDLE_SECONDS
     )
     guard = LiveResourceLeaseGuard(lease_db, lease_id)
-    guard.start_heartbeat()
     active = tuple(
         _ActiveLiveResourceLease(
             user_id=user_id,
@@ -539,6 +548,7 @@ async def live_resource_scopes_lease(
     token = _active_live_resource_leases.set(
         (*_active_live_resource_leases.get(), *active)
     )
+    guard.start_heartbeat()
     try:
         yield authorized
     finally:

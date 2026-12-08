@@ -38,6 +38,7 @@ from backend.blocks.mcp.block import MCPToolBlock
 from backend.data import redis_client as redis
 from backend.data.block import BlockInput, BlockOutput, BlockOutputEntry
 from backend.data.db_accessors import (
+    LIVE_LEASE_IDLE_SECONDS,
     AgentGraphAttachmentLeaseGuard,
     LiveResourceAccessGuard,
     LiveResourceAccessRevoked,
@@ -1851,12 +1852,14 @@ class ExecutionProcessor:
         outputs = 0
 
         async def persist_output(output_name: str, output_data: Any) -> None:
+            # The guard below renews it while the output is written.
             lease = await acquire_named_live_resource_lease(
                 db_client,
                 node_exec.user_id,
                 node_exec.execution_context.organization_id,
                 node_exec.execution_context.team_id,
                 "execute",
+                idle_seconds=LIVE_LEASE_IDLE_SECONDS,
             )
             if lease is None:
                 raise LiveResourceAccessRevoked("execution_access_revoked")

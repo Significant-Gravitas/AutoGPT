@@ -275,6 +275,32 @@ async def test_a_guard_rides_out_failed_checks_only_within_the_grace(
 
 
 @pytest.mark.asyncio
+async def test_a_lease_check_cancelled_as_it_answers_stays_cancelled() -> None:
+    """Stopping a heartbeat cancels its check. A check cancelled just as its
+    answer arrives must stay cancelled: one that returned instead would keep
+    the heartbeat running, and stopping it would wait forever. On Python 3.11
+    asyncio.wait_for drops such a cancel, which this catches there."""
+    client = MagicMock()
+    client.is_live_resource_lease_active = AsyncMock(return_value=True)
+    guard = db_accessors.LiveResourceLeaseGuard(client, "lease-1")
+    kept_running = 0
+
+    for attempt in range(60):
+        check = asyncio.ensure_future(guard._check(5))
+        for _ in range(attempt % 4):
+            await asyncio.sleep(0)
+        if not check.cancel():
+            continue
+        try:
+            await check
+        except asyncio.CancelledError:
+            continue
+        kept_running += 1
+
+    assert kept_running == 0
+
+
+@pytest.mark.asyncio
 async def test_a_guard_stops_work_whose_lease_check_hangs_past_the_grace(
     mocker,
 ) -> None:

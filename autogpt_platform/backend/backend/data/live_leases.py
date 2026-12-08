@@ -190,8 +190,10 @@ class LiveLeases:
                     "Live lease %s ended: not renewed for %ss", lease_id, idle_seconds
                 )
                 return
+            # Not asyncio.wait_for, which on Python 3.11 can drop a cancel.
             with suppress(TimeoutError):
-                await asyncio.wait_for(release.wait(), timeout=remaining)
+                async with asyncio.timeout(remaining):
+                    await release.wait()
 
     def _remember_released(self, lease_id: str) -> None:
         # Every release prunes, since kinds of lease nobody acquires by name

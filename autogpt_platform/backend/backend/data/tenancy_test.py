@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
+from uuid import uuid4
 
 import pytest
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
@@ -507,19 +508,21 @@ async def test_a_named_scopes_lease_is_held_under_its_name_until_released(mocker
         yield [normalized[0]]
 
     mocker.patch.object(tenancy, "_live_resource_scopes_lease_barrier", barrier)
+    # A fresh name: a released one stays remembered in the module's table.
+    name = f"scopes-lease-{uuid4()}"
 
     lease_id, authorized = await tenancy.acquire_live_resource_scopes_lease(
         "user-1",
         [("org-1", "team-1"), ("org-1", None), ("org-1", None)],
         "view",
-        lease_id="scopes-lease",
+        lease_id=name,
         idle_seconds=10,
     )
 
-    assert (lease_id, authorized) == ("scopes-lease", [("org-1", None)])
+    assert (lease_id, authorized) == (name, [("org-1", None)])
     assert asked == [[("org-1", None), ("org-1", "team-1")]]
-    assert await tenancy.is_live_resource_lease_active("scopes-lease")
-    assert await tenancy.release_live_resource_lease("scopes-lease")
+    assert await tenancy.is_live_resource_lease_active(name)
+    assert await tenancy.release_live_resource_lease(name)
     assert not tenancy._live_resource_leases
 
 
