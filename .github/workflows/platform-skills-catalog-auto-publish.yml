@@ -54,35 +54,41 @@ jobs:
     outputs:
       production_sha: ${{ steps.deploy.outputs.sha }}
     steps:
-      # The newest production deploy that dispatched a rollout: a platform
-      # release, or a deploy run by hand from master or dev. Its commit must be
-      # on master or dev.
+      # The production deploy that dispatched a rollout last: a platform
+      # release, or a deploy run by hand from master or dev. Its trigger job's
+      # finish time decides, across attempts, so an older deploy run again to
+      # roll back counts from when it ran again. Its commit must be on master
+      # or dev.
       - name: Find the last production deploy
         id: deploy
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          SHA=""
+          LATEST=""
           while IFS=$'\t' read -r RUN EVENT BRANCH HEAD; do
             case "$EVENT:$BRANCH" in
               release:autogpt-platform-* | workflow_dispatch:master | workflow_dispatch:dev) ;;
               *) continue ;;
             esac
-            DISPATCHED=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs" \
-              --jq '[.jobs[] | select(.name == "trigger" and .conclusion == "success")] | length')
-            [[ "$DISPATCHED" == 1 ]] || continue
-            for BASE in master dev; do
-              STATUS=$(gh api "repos/$GITHUB_REPOSITORY/compare/$HEAD...$BASE" --jq '.status')
-              if [[ "$STATUS" == ahead || "$STATUS" == identical ]]; then
-                SHA=$HEAD
-                break 2
-              fi
-            done
+            AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?filter=all" \
+              --jq '[.jobs[] | select(.name == "trigger" and .conclusion == "success") | .completed_at] | max // empty')
+            if [[ -n "$AT" && "$AT" > "${LATEST%%$'\t'*}" ]]; then
+              LATEST="$AT"$'\t'"$HEAD"
+            fi
           done < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-autogpt-deploy-prod.yml/runs?per_page=30" \
             --jq '.workflow_runs[] | [.id, .event, .head_branch, .head_sha] | @tsv')
+          SHA=${LATEST#*$'\t'}
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No production deploy of a release, master or dev in the last 30 deploy runs" >&2; exit 1; }
-          echo "Production runs $SHA"
-          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          for BASE in master dev; do
+            STATUS=$(gh api "repos/$GITHUB_REPOSITORY/compare/$SHA...$BASE" --jq '.status')
+            if [[ "$STATUS" == ahead || "$STATUS" == identical ]]; then
+              echo "Production runs $SHA"
+              echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "::error::Production's last deploy is of $SHA, which is on neither master nor dev" >&2
+          exit 1
 
   publish-dev:
     name: Publish to dev
