@@ -107,7 +107,7 @@ function PlanBody({
       ? "Based on your role & tools"
       : "Based on your role";
   const connectCaption = standalone
-    ? "Connects on the next step"
+    ? "Connects later in setup"
     : "Connects after trial starts";
   return (
     <>

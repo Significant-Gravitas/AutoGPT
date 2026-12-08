@@ -433,6 +433,44 @@ describe("PlanPanel task cards", () => {
     expect(screen.queryAllByRole("link")).toHaveLength(0);
   });
 
+  test("says a plan shown on its own connects its tools later in setup, whatever step comes next", async () => {
+    server.use(
+      getGetOnboardingDetectedToolsMockHandler200({
+        ready: true,
+        mail_provider: "google",
+        tools: [
+          {
+            slug: "slack",
+            display_name: "Slack",
+            provider_id: "slack",
+            confidence: "high",
+            category: "chat",
+          },
+        ],
+      }),
+    );
+    const slackTask: SuggestedTask = {
+      id: "t1",
+      title: "Summarize Slack updates",
+      prompt: "Pull key Slack threads into a summary.",
+      why: null,
+      expert_template_id: "tpl-max",
+    };
+
+    render(
+      <PlanPanel
+        plan={makePlan({ tasks: [slackTask] })}
+        moment="continue"
+        standalone
+      />,
+    );
+
+    const [card] = getTaskCards();
+    expect(await within(card).findByText("Slack")).toBeDefined();
+    expect(within(card).getByText("· Connects later in setup")).toBeDefined();
+    expect(within(card).queryByText(/next step|after trial/)).toBeNull();
+  });
+
   test("labels a skipped tool-aware plan as based on role and tools", () => {
     useOnboardingWizardStore.setState({ role: "Founder/CEO" });
     render(
