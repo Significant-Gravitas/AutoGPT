@@ -34,7 +34,10 @@ from backend.data.onboarding_wizard import (
 from backend.data.subscription_trial import get_subscription_trial
 from backend.data.user import get_user_by_id
 from backend.util.json import SafeJson
-from backend.util.product_analytics import track_onboarding_completed
+from backend.util.product_analytics import (
+    set_onboarding_reply_step,
+    track_onboarding_completed,
+)
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
 # Mapping from user reason id to categories to search for when choosing agent to show
@@ -403,10 +406,14 @@ async def _record_reply_step_shown(user_id: str, shown: str) -> None:
     """Record which reply step the wizard showed the user, unless one is
     recorded already: the first save naming either step wins. Made once the
     save it rides on went through, bounded, and never raised, so it cannot
-    fail or hold up that save."""
+    fail or hold up that save.
+
+    The write that sets it also sets the person property
+    ``onboarding_reply_step`` in PostHog, the same way: browser events wait
+    on consent, so the server's marker is the one the comparison can use."""
     try:
         async with asyncio.timeout(REPLY_STEP_WRITE_TIMEOUT_S):
-            await UserOnboarding.prisma().update_many(
+            recorded = await UserOnboarding.prisma().update_many(
                 where={"userId": user_id, "replyStepShown": None},
                 data={
                     "replyStepShown": shown,
@@ -416,6 +423,16 @@ async def _record_reply_step_shown(user_id: str, shown: str) -> None:
     except Exception as exc:
         logger.warning(
             f"Onboarding reply step not recorded for user {user_id}: "
+            f"{type(exc).__name__}"
+        )
+        return
+    if not recorded:
+        return
+    try:
+        set_onboarding_reply_step(user_id=user_id, step=shown)
+    except Exception as exc:
+        logger.warning(
+            f"Onboarding reply step not sent for user {user_id}: "
             f"{type(exc).__name__}"
         )
 

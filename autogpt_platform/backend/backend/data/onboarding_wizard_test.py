@@ -378,6 +378,15 @@ def _first_save_on(mocker, *, shown: str | None):
     return prisma.return_value
 
 
+@pytest.fixture(autouse=True)
+def reply_step_property(mocker) -> MagicMock:
+    """The person property naming the reply step shown, never sent from a
+    test."""
+    return mocker.patch(
+        "backend.data.onboarding.set_onboarding_reply_step", new=MagicMock()
+    )
+
+
 async def _save_on(step: str) -> None:
     await update_user_onboarding(
         "user-one",
@@ -472,3 +481,69 @@ async def test_a_reply_step_that_cannot_be_recorded_never_fails_the_save(
     assert result is saved
     assert "Onboarding reply step not recorded" in caplog.text
     assert "ConnectionError" in caplog.text
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    "step, shown",
+    [("interview", "interview"), ("painPoints", "brain_dump")],
+    ids=["interview", "brain_dump"],
+)
+async def test_the_first_save_on_a_reply_step_sets_the_person_property_once(
+    mocker, draft_transaction, reply_step_property, step, shown
+):
+    _first_save_on(mocker, shown=None)
+
+    await _save_on(step)
+
+    reply_step_property.assert_called_once_with(user_id="user-one", step=shown)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_later_save_on_a_reply_step_sends_no_person_property(
+    mocker, draft_transaction, reply_step_property
+):
+    _first_save_on(mocker, shown="interview")
+
+    await _save_on("painPoints")
+
+    reply_step_property.assert_not_called()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_reply_step_another_save_recorded_first_sends_no_person_property(
+    mocker, draft_transaction, reply_step_property
+):
+    table = _first_save_on(mocker, shown=None)
+    table.update_many = AsyncMock(return_value=0)
+
+    await _save_on("interview")
+
+    reply_step_property.assert_not_called()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_reply_step_property_that_cannot_be_sent_never_fails_the_save(
+    mocker, draft_transaction, reply_step_property, caplog
+):
+    _first_save_on(mocker, shown=None)
+    reply_step_property.side_effect = RuntimeError("analytics down")
+    saved = Mock(name="saved")
+    draft_transaction.useronboarding.find_unique_or_raise = AsyncMock(
+        return_value=saved
+    )
+
+    with caplog.at_level(logging.WARNING):
+        result = await update_user_onboarding(
+            "user-one",
+            UserOnboardingUpdate.model_validate(
+                {
+                    "wizardProgress": wizard_progress(currentStep="interview"),
+                    "wizardRevision": 3,
+                    "wizardUserId": "user-one",
+                }
+            ),
+        )
+
+    assert result is saved
+    assert "Onboarding reply step not sent" in caplog.text

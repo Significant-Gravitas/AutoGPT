@@ -375,6 +375,18 @@ def set_onboarding_role(
     )
 
 
+def set_onboarding_reply_step(*, user_id: str, step: str) -> bool:
+    """Which reply step the onboarding wizard showed the person, ``interview``
+    or ``brain_dump``, as a person property, so the two can be compared from
+    the server where consent-gated browser events do not reach. False when it
+    wasn't queued."""
+    return posthog_client.capture(
+        user_id,
+        PostHogEvent.SET_PERSON_PROPERTIES,
+        {"$set": {"onboarding_reply_step": step}},
+    )
+
+
 async def track_checkout_started(
     *,
     user_id: str,

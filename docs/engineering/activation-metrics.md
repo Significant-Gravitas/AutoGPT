@@ -200,12 +200,17 @@ the interview on the `interview` arm or when not enrolled, and the brain dump
 on any other arm. The wizard reads the arm with
 `useExperiment(experiment, { enabled })`, held until the flag answers, and
 every interview and call route checks it through
-`onboarding_dump.interview.interview_enabled`. Two places record what each
+`onboarding_dump.interview.interview_enabled`. The arm decides only who
+starts an interview: someone who already has one, typed or as a call, keeps
+it while the flag is on, whatever arm a later read gives them. Two places record what each
 person actually got and did:
 
 - `UserOnboarding.replyStepShown` (`interview` or `brain_dump`) and
   `replyStepShownAt`: the reply step the wizard showed when the person first
-  reached it, set once from the wizard's own progress save.
+  reached it, set once from the wizard's own progress save. The write that
+  sets it also sets the PostHog person property `onboarding_reply_step` to
+  the same value (`product_analytics.set_onboarding_reply_step`), best-effort,
+  so PostHog can split by it where consent-gated browser events miss people.
 - `OnboardingInterviewTake`: one row per take, a typed interview or a voice
   call that went live, with when it started and ended, why it ended
   (`otto`, `turn_cap`, `clock`, `spend_cap`, `user_done`, `hangup`, `scope`,
