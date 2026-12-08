@@ -87,23 +87,34 @@ describe("SidePanel — pre-paywall detected tools", () => {
 
   it("brings a chip back when its dismissal isn't saved, so it can be removed again", async () => {
     let attempts = 0;
+    let reads = 0;
+    const linear = {
+      slug: "linear",
+      display_name: "Linear",
+      provider_id: "linear",
+      confidence: "high",
+      category: "pm",
+    };
+    const notion = {
+      slug: "notion",
+      display_name: "Notion",
+      provider_id: "mcp_notion",
+      confidence: "high",
+      category: "docs",
+    };
 
     server.use(
-      http.get(DETECTED_TOOLS_URL, () =>
-        HttpResponse.json({
+      // Only a saved dismissal reads the list again. That read still names
+      // Linear, so the panel's own dismissal is all that keeps its chip
+      // hidden, and it adds Notion, which shows the read has landed.
+      http.get(DETECTED_TOOLS_URL, () => {
+        reads += 1;
+        return HttpResponse.json({
           ready: true,
           mail_provider: "google",
-          tools: [
-            {
-              slug: "linear",
-              display_name: "Linear",
-              provider_id: "linear",
-              confidence: "high",
-              category: "pm",
-            },
-          ],
-        }),
-      ),
+          tools: reads === 1 ? [linear] : [linear, notion],
+        });
+      }),
       http.post(DISMISS_TOOL_URL, () => {
         attempts += 1;
         if (attempts === 1) {
@@ -133,6 +144,7 @@ describe("SidePanel — pre-paywall detected tools", () => {
     );
 
     await waitFor(() => expect(attempts).toBe(2));
-    await waitFor(() => expect(screen.queryByText("Linear")).toBeNull());
+    expect(await screen.findByText("Notion")).toBeDefined();
+    expect(screen.queryByText("Linear")).toBeNull();
   });
 });

@@ -348,6 +348,44 @@ async def test_get_detected_tools_view_excludes_scanned_mail_provider_and_maps_m
 
 
 @pytest.mark.asyncio
+async def test_a_dismissed_tool_is_dropped_from_the_saved_inbox_picks(
+    mocker: MockerFixture,
+):
+    """Inbox picks saved with the take outlive a later dismissal, so the read
+    filters them; a hosted-MCP pick is matched to the dismissed tool's slug."""
+    stored = [
+        {
+            "provider": "mcp_sentry",
+            "reason": service.INBOX_DETECTED_PROVIDER_REASON,
+            "source": "inbox",
+        },
+        {
+            "provider": "github",
+            "reason": service.INBOX_DETECTED_PROVIDER_REASON,
+            "source": "inbox",
+        },
+    ]
+    mocker.patch.object(
+        service.db,
+        "get_dump",
+        AsyncMock(return_value=_dump(recommendedProviders=stored)),
+    )
+    mocker.patch.object(
+        service, "get_dismissed_tool_slugs", AsyncMock(return_value={"sentry"})
+    )
+    mocker.patch.object(
+        service,
+        "get_detected_tools",
+        AsyncMock(return_value=(SimpleNamespace(scanned_providers=["google"]), [])),
+    )
+
+    response = await service.get_recommended_providers(USER_ID)
+
+    assert response.ready is True
+    assert [(p.provider, p.source) for p in response.providers] == [("github", "inbox")]
+
+
+@pytest.mark.asyncio
 async def test_inbox_lookup_failure_never_breaks_recommended_providers(
     mocker: MockerFixture,
 ):

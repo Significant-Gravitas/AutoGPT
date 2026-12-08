@@ -589,9 +589,50 @@ async def test_dismiss_detected_tool_excludes_it_from_all_lookups():
     assert [t.slug for t in remaining] == ["github"]
 
 
+class _BothCallersMeetRedis(_FakeRedis):
+    """Holds each of the first two callers at its first call until the other
+    has made one too. A read takes its value before the wait and a write
+    lands after it, so two read-modify-writes would both read the empty set
+    and one of their writes would be lost. Later callers pass straight
+    through."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._both_arrived = asyncio.Barrier(2)
+        self._arrived: set[asyncio.Task[object]] = set()
+
+    async def _meet(self) -> None:
+        task = asyncio.current_task()
+        if task is None or task in self._arrived or len(self._arrived) == 2:
+            return
+        self._arrived.add(task)
+        async with asyncio.timeout(5):
+            await self._both_arrived.wait()
+
+    async def get(self, key: str) -> str | None:
+        value = await super().get(key)
+        await self._meet()
+        return value
+
+    async def smembers(self, key: str) -> frozenset[str]:
+        members = await super().smembers(key)
+        await self._meet()
+        return members
+
+    async def set(
+        self, key: str, value: str, *, ex: int | None = None, nx: bool = False
+    ) -> bool:
+        await self._meet()
+        return await super().set(key, value, ex=ex, nx=nx)
+
+    async def sadd(self, key: str, *values: str) -> int:
+        await self._meet()
+        return await super().sadd(key, *values)
+
+
 @pytest.mark.asyncio
 async def test_two_dismissals_at_once_both_land():
-    redis = _FakeRedis()
+    redis = _BothCallersMeetRedis()
 
     results = await asyncio.gather(
         service.dismiss_detected_tool("user-1", "linear", redis=redis),
