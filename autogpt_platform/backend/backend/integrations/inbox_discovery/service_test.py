@@ -1,5 +1,6 @@
 """Tests for inbox discovery orchestration, Redis caching, and PostHog analytics."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -18,8 +19,12 @@ from backend.util.posthog_events import PostHogEvent
 class _FakeRedis:
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
+        self.sets: dict[str, set[str]] = {}
+        self.expiries: dict[str, int] = {}
 
     async def get(self, key: str) -> str | None:
+        # A real read is a round trip, so concurrent callers interleave here.
+        await asyncio.sleep(0)
         return self.store.get(key)
 
     async def set(
@@ -31,7 +36,22 @@ class _FakeRedis:
         return True
 
     async def delete(self, key: str) -> int:
-        return 1 if self.store.pop(key, None) is not None else 0
+        removed = self.store.pop(key, None) is not None
+        removed = self.sets.pop(key, None) is not None or removed
+        return 1 if removed else 0
+
+    async def sadd(self, key: str, *values: str) -> int:
+        members = self.sets.setdefault(key, set())
+        before = len(members)
+        members.update(values)
+        return len(members) - before
+
+    async def smembers(self, key: str) -> frozenset[str]:
+        return frozenset(self.sets.get(key, ()))
+
+    async def expire(self, key: str, time: int) -> bool:
+        self.expiries[key] = time
+        return key in self.sets or key in self.store
 
 
 def _make_oauth_cred(
@@ -485,3 +505,34 @@ async def test_dismiss_detected_tool_excludes_it_from_all_lookups():
     assert [t.slug for t in native] == ["github"]
     _, remaining = await service.get_detected_tools("user-dismiss", redis=redis)
     assert [t.slug for t in remaining] == ["github"]
+
+
+@pytest.mark.asyncio
+async def test_two_dismissals_at_once_both_land():
+    redis = _FakeRedis()
+
+    results = await asyncio.gather(
+        service.dismiss_detected_tool("user-1", "linear", redis=redis),
+        service.dismiss_detected_tool("user-1", "github", redis=redis),
+    )
+
+    assert results == [True, True]
+    assert await service.get_dismissed_tool_slugs("user-1", redis=redis) == {
+        "linear",
+        "github",
+    }
+    assert redis.expiries[service._dismissed_key("user-1")] == (
+        service.CACHE_TTL_SECONDS
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_slug_the_catalog_cannot_detect_is_not_stored():
+    redis = _FakeRedis()
+
+    assert not await service.dismiss_detected_tool(
+        "user-1", "not-a-catalog-tool", redis=redis
+    )
+
+    assert await service.get_dismissed_tool_slugs("user-1", redis=redis) == set()
+    assert redis.sets == {}

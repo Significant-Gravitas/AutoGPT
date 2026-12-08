@@ -1,7 +1,6 @@
 """Orchestration, Redis caching, and PII-free PostHog analytics for inbox discovery."""
 
 import asyncio
-import json
 import logging
 from collections.abc import Sequence
 from typing import Any, Protocol
@@ -11,6 +10,7 @@ import httpx
 from backend.data import redis_client
 from backend.data.model import OAuth2Credentials
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.inbox_discovery.catalog import SUPPORTED_TOOL_CATALOG
 from backend.integrations.inbox_discovery.classifier import classify_inbox_headers
 from backend.integrations.inbox_discovery.gmail_scanner import (
     has_gmail_search_scope,
@@ -43,14 +43,25 @@ class AsyncKVClient(Protocol):
 
     async def delete(self, *names: str) -> Any: ...
 
+    async def sadd(self, name: str, *values: str) -> Any: ...
+
+    async def smembers(self, name: str) -> Any: ...
+
+    async def expire(self, name: str, time: int) -> Any: ...
+
 
 CACHE_KEY_PREFIX = "inbox-tool-discovery:"
 LOCK_KEY_PREFIX = "inbox-tool-discovery:lock:"
-DISMISSED_KEY_PREFIX = "inbox-tool-discovery:dismissed:"
+# A Redis set of slugs: each dismissal adds one member, so two at once both
+# land.
+DISMISSED_KEY_PREFIX = "inbox-tool-discovery:dismissed-set:"
 CACHE_TTL_SECONDS = 60 * 60 * 24 * 7  # 7 days
 LOCK_TTL_SECONDS = 60
 REDIS_READ_TIMEOUT_S = 1.0
 _ALL_MAIL_PROVIDERS: tuple[MailProvider, ...] = ("google", "microsoft")
+# Only a tool the catalog can detect can be dismissed, which also bounds the
+# set a person can grow.
+_DISMISSABLE_SLUGS = frozenset(entry.slug for entry in SUPPORTED_TOOL_CATALOG)
 
 _creds_manager = IntegrationCredentialsManager()
 # Held so background scans are never garbage-collected mid-flight.
@@ -82,8 +93,8 @@ async def get_dismissed_tool_slugs(
         client = redis or await asyncio.wait_for(
             redis_client.get_redis_async(), timeout=timeout_s
         )
-        raw = await asyncio.wait_for(
-            client.get(_dismissed_key(user_id)), timeout=timeout_s
+        members = await asyncio.wait_for(
+            client.smembers(_dismissed_key(user_id)), timeout=timeout_s
         )
     except Exception:
         logger.debug(
@@ -92,22 +103,12 @@ async def get_dismissed_tool_slugs(
             exc_info=True,
         )
         return set()
-    if not raw:
-        return set()
-    try:
-        text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
-        parsed = json.loads(text)
-        if isinstance(parsed, list):
-            return {
-                item.strip().lower()
-                for item in parsed
-                if isinstance(item, str) and item.strip()
-            }
-    except Exception:
-        logger.warning(
-            "Corrupt inbox discovery dismissed slugs entry for user %s", user_id
-        )
-    return set()
+    slugs: set[str] = set()
+    for member in members or ():
+        text = member.decode("utf-8") if isinstance(member, bytes) else str(member)
+        if text.strip():
+            slugs.add(text.strip().lower())
+    return slugs
 
 
 async def dismiss_detected_tool(
@@ -117,26 +118,20 @@ async def dismiss_detected_tool(
     redis: AsyncKVClient | None = None,
     timeout_s: float = REDIS_READ_TIMEOUT_S,
 ) -> bool:
-    """Persist dismissal of a detected tool slug for this user. Never raises."""
+    """Persist dismissal of a detected tool slug for this user. Never raises.
+
+    False, storing nothing, for a slug the catalog cannot detect.
+    """
     normalized = slug.strip().lower()
-    if not user_id or not normalized:
+    if not user_id or normalized not in _DISMISSABLE_SLUGS:
         return False
     try:
         client = redis or await asyncio.wait_for(
             redis_client.get_redis_async(), timeout=timeout_s
         )
-        dismissed = await get_dismissed_tool_slugs(
-            user_id, redis=client, timeout_s=timeout_s
-        )
-        dismissed.add(normalized)
-        await asyncio.wait_for(
-            client.set(
-                _dismissed_key(user_id),
-                json.dumps(sorted(dismissed)),
-                ex=CACHE_TTL_SECONDS,
-            ),
-            timeout=timeout_s,
-        )
+        key = _dismissed_key(user_id)
+        await asyncio.wait_for(client.sadd(key, normalized), timeout=timeout_s)
+        await asyncio.wait_for(client.expire(key, CACHE_TTL_SECONDS), timeout=timeout_s)
         return True
     except Exception:
         logger.warning(
