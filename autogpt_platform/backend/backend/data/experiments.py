@@ -31,6 +31,10 @@ class Experiment(str, Enum):
     SUBSCRIPTION_PRICING = "subscription-pricing-page-initial-state"
     # Backend-decided: the arm sets the trial's Stripe Checkout text.
     TRIAL_CHECKOUT_NO_CHARGE_COPY = "trial-checkout-no-charge-copy"
+    # Read by both: the onboarding interview (arm ``interview``) or the brain
+    # dump (``control``), for people the ``onboarding-interview`` flag lets
+    # have the interview.
+    ONBOARDING_INTERVIEW = "onboarding-interview-experiment"
 
     @classmethod
     def __get_pydantic_json_schema__(

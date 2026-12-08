@@ -20,10 +20,11 @@ from backend.copilot import turn_queue
 from backend.copilot.gate import held
 from backend.copilot.model import ChatMessage as PydanticChatMessage
 from backend.copilot.model import ChatSessionInfo
-from backend.copilot.permissions import CopilotPermissions
+from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
 from backend.copilot.service import EmptyUserMessage
 from backend.copilot.tree import TreeRefusal, TurnEnvelope
 from backend.copilot.trial_cost_context import TrialCostContext
+from backend.util import posthog_client
 
 _COST_CONTEXT = TrialCostContext(user_id="u1", trial_id=None)
 
@@ -724,6 +725,7 @@ async def test_promoted_turn_tracking_preserves_session_attribution(
             expert_id=expert_id,
             origin=origin,
             source_platform=source_platform,
+            surface=None,
         )
     else:
         tracked_message.assert_not_called()
@@ -1100,6 +1102,56 @@ async def test_unparseable_stored_permissions_read_the_sessions_current_ones() -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "today, tools_left, web_requests_allowed",
+    [
+        (CopilotPermissions(tools=["web_search"], tools_exclude=False), set(), True),
+        (CopilotPermissions(blocks=["SendWebRequestBlock"]), {"web_fetch"}, False),
+    ],
+    ids=["no-shared-tool", "todays-block-filter"],
+)
+async def test_a_promoted_turn_runs_under_its_stored_and_current_filters(
+    today: CopilotPermissions,
+    tools_left: set[str],
+    web_requests_allowed: bool,
+) -> None:
+    """Both hold in the permissions the queue entry carries."""
+    head = _queued_row()
+    head.metadata.llm_auth_provider = "codex"
+    stored = {"tools": ["web_fetch"], "tools_exclude": False}
+    db = MagicMock()
+    db.update_chat_session_status = AsyncMock(return_value=True)
+    db.get_latest_user_message_in_session = AsyncMock(
+        return_value=_pyd_message(metadata={"permissions": stored})
+    )
+    dispatched = AsyncMock()
+
+    with (
+        _patch_queued_list([head]),
+        patch.object(turn_queue, "chat_db", return_value=db),
+        patch.object(turn_queue, "has_codex_access", new=AsyncMock(return_value=True)),
+        patch.object(
+            turn_queue, "claim_queued_session", new=AsyncMock(return_value="admitted")
+        ),
+        patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
+        patch.object(turn_queue, "resolve_session_permissions", return_value=today),
+        patch("backend.copilot.executor.utils.dispatch_turn", new=dispatched),
+    ):
+        assert await turn_queue.dispatch_next_for_user("u1") is True
+
+    sent = CopilotPermissions.model_validate_json(
+        dispatched.await_args.kwargs["permissions"].model_dump_json()
+    )
+    assert sent.effective_allowed_tools(ALL_TOOL_NAMES) == tools_left
+    assert (
+        sent.is_block_allowed(
+            "6595ae1f-b924-42cb-9a41-551a0611c4b4", "SendWebRequestBlock"
+        )
+        is web_requests_allowed
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_typed_message_behind_sub_work_that_does_not_fit_still_starts() -> None:
     """Four running: an older approval wake in a delegated session waits for the
     reserve, while a newer message the user typed into another one fits."""
@@ -1244,10 +1296,11 @@ async def test_dispatch_leaves_queued_when_user_paywalled() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["platform", "codex", "microsoft_365_copilot"])
 async def test_a_banned_owner_is_refused_on_every_route(route) -> None:
-    """The scheduler and the queue both ask here, and a ban outranks the
-    route: a ChatGPT or Microsoft 365 turn costs us nothing but still runs."""
+    """The scheduler and the queue both ask here, and a ban (or a closed
+    account) outranks the route: a ChatGPT or Microsoft 365 turn costs us
+    nothing but still runs."""
     with (
-        patch.object(turn_queue, "is_user_banned", new=AsyncMock(return_value=True)),
+        patch.object(turn_queue, "is_user_refused", new=AsyncMock(return_value=True)),
         patch.object(turn_queue, "has_codex_access", new=AsyncMock(return_value=True)),
         patch.object(
             turn_queue, "is_user_paywalled", new=AsyncMock(return_value=False)
@@ -1255,7 +1308,9 @@ async def test_a_banned_owner_is_refused_on_every_route(route) -> None:
     ):
         refusal = await turn_queue.turn_refusal("u1", route)
 
-    assert refusal == turn_queue.TurnRefusal(reason="is banned", kind="banned")
+    assert refusal == turn_queue.TurnRefusal(
+        reason="is banned or closed", kind="banned"
+    )
 
 
 @pytest.mark.asyncio
@@ -1676,15 +1731,20 @@ async def test_codex_dispatch_leaves_queued_when_user_lacks_access() -> None:
 
 
 @pytest.mark.asyncio
-async def test_dispatch_leaves_queued_on_rate_limit_exceeded() -> None:
+async def test_dispatch_leaves_queued_on_rate_limit_exceeded(
+    chat_blocked_events,
+) -> None:
     """Mid-queue rate-limit lapse: leave the head queued, the next tick
-    re-validates."""
+    re-validates. PostHog hears of it once for the pass, not once per row."""
     from backend.copilot.rate_limit import RateLimitExceeded
 
     db = MagicMock()
     db.update_chat_session_status = AsyncMock()
+    rows = [_queued_row("s1"), _queued_row("s2")]
+    for row in rows:
+        row.metadata.origin = "interactive"
     with (
-        _patch_queued_list([_queued_row()]),
+        _patch_queued_list(rows),
         patch.object(turn_queue, "chat_db", return_value=db),
         patch(
             "backend.copilot.turn_queue.is_user_paywalled",
@@ -1706,6 +1766,111 @@ async def test_dispatch_leaves_queued_on_rate_limit_exceeded() -> None:
         promoted = await turn_queue.dispatch_next_for_user("u1")
     assert promoted is False
     db.update_chat_session_status.assert_not_awaited()
+    assert [
+        (e["distinct_id"], e["limit"], e["outcome"], e["surface"])
+        for e in chat_blocked_events
+    ] == [("u1", "daily", "queued", "chat")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "queued_by_admin, ending_turn_by_admin",
+    [(True, False), (False, True), (False, False), (True, True)],
+)
+async def test_a_held_queued_turn_is_marked_as_it_was_queued(
+    monkeypatch, queued_by_admin: bool, ending_turn_by_admin: bool
+) -> None:
+    """The pass runs in the context of the turn that just ended; the event
+    for the turn it holds back says who queued that turn, and the ending
+    turn's own mark is back in place afterwards."""
+    from backend.copilot.rate_limit import RateLimitExceeded
+
+    marked: list[bool] = []
+
+    def capture(distinct_id, event, properties=None, **_kwargs) -> bool:
+        if event == "chat_blocked":
+            marked.append(posthog_client.is_impersonated())
+        return True
+
+    monkeypatch.setattr(posthog_client, "capture", capture)
+    stored: dict = {"impersonated": True} if queued_by_admin else {}
+    db = MagicMock()
+    db.update_chat_session_status = AsyncMock()
+    db.get_latest_user_message_in_session = AsyncMock(
+        return_value=_pyd_message(metadata=stored)
+    )
+    token = posthog_client.set_impersonated(ending_turn_by_admin)
+    try:
+        with (
+            _patch_queued_list([_queued_row("s1")]),
+            patch.object(turn_queue, "chat_db", return_value=db),
+            patch(
+                "backend.copilot.turn_queue.is_user_paywalled",
+                new=AsyncMock(return_value=False),
+            ),
+            patch(
+                "backend.copilot.turn_queue.get_global_rate_limits",
+                new=AsyncMock(return_value=(100, 1000, None)),
+            ),
+            patch(
+                "backend.copilot.turn_queue.check_rate_limit",
+                new=AsyncMock(
+                    side_effect=RateLimitExceeded(
+                        "daily", resets_at=datetime.now(timezone.utc)
+                    )
+                ),
+            ),
+        ):
+            promoted = await turn_queue.dispatch_next_for_user("u1")
+        assert posthog_client.is_impersonated() is ending_turn_by_admin
+    finally:
+        posthog_client.reset_impersonated(token)
+
+    assert promoted is False
+    assert marked == [queued_by_admin]
+    db.get_latest_user_message_in_session.assert_awaited_once_with("s1")
+
+
+@pytest.mark.asyncio
+async def test_a_held_queued_turn_whose_row_cant_be_read_still_waits(
+    chat_blocked_events,
+) -> None:
+    """Reading who queued the turn is for analytics only: when it fails, the
+    turn stays queued exactly as before, and the event goes out as the user's."""
+    from backend.copilot.rate_limit import RateLimitExceeded
+
+    db = MagicMock()
+    db.update_chat_session_status = AsyncMock()
+    db.get_latest_user_message_in_session = AsyncMock(
+        side_effect=RuntimeError("db down")
+    )
+    with (
+        _patch_queued_list([_queued_row("s1")]),
+        patch.object(turn_queue, "chat_db", return_value=db),
+        patch(
+            "backend.copilot.turn_queue.is_user_paywalled",
+            new=AsyncMock(return_value=False),
+        ),
+        patch(
+            "backend.copilot.turn_queue.get_global_rate_limits",
+            new=AsyncMock(return_value=(100, 1000, None)),
+        ),
+        patch(
+            "backend.copilot.turn_queue.check_rate_limit",
+            new=AsyncMock(
+                side_effect=RateLimitExceeded(
+                    "daily", resets_at=datetime.now(timezone.utc)
+                )
+            ),
+        ),
+    ):
+        promoted = await turn_queue.dispatch_next_for_user("u1")
+
+    assert promoted is False
+    db.update_chat_session_status.assert_not_awaited()
+    assert [(e["limit"], e["outcome"]) for e in chat_blocked_events] == [
+        ("daily", "queued")
+    ]
 
 
 @pytest.mark.asyncio

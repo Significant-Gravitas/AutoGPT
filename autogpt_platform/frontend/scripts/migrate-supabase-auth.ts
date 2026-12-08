@@ -20,16 +20,30 @@
  * of the bridge window so pre-migration sessions keep working.
  *
  * Usage:
- *   DATABASE_URL=postgresql://... npx tsx scripts/migrate-supabase-auth.ts
+ *   DATABASE_URL=postgresql://... \
+ *   SUPABASE_AUTH_CUTOVER_AT='<actual-cutover-timestamp-with-zone>' \
+ *     npx tsx scripts/migrate-supabase-auth.ts
  *
- * Idempotent: every insert is guarded (ON CONFLICT DO NOTHING / NOT EXISTS),
- * so the script is safe to re-run. Each batch of users runs in its own
- * transaction; the script exits non-zero on the first failed batch.
- * NOTE: a password CHANGED via GoTrue after the user was copied is not
- * re-copied (the existing credential account wins) — those users reset
- * their password through the normal flow.
+ * SUPABASE_AUTH_CUTOVER_AT is when the frontend switched to Better Auth, as
+ * an ISO timestamp with a zone. GoTrue changes after it are not trusted, so
+ * passwords are only copied from GoTrue rows last changed at or before it,
+ * and a password reset in GoTrue before the cutover also reaches Better Auth.
+ * Confirmed late password changes require a Better Auth reset. Ambiguous
+ * cases stay in place for operator review. A missing or invalid cutover
+ * timestamp skips password reconciliation. Identity and OAuth copy still runs.
+ * Password reconciliation assumes the bulk migration ran in a UTC Postgres
+ * session, since its credential timestamps are stored without a time zone.
+ *
+ * Idempotent: every insert is guarded (ON CONFLICT DO NOTHING / NOT EXISTS)
+ * and a synced password matches GoTrue on the next run, so the script is
+ * safe to re-run. Each batch of users runs in its own transaction; the
+ * script exits non-zero on the first failed batch.
  */
 import { Pool } from "pg";
+import {
+  parseCutoverAt,
+  syncChangedPasswords,
+} from "./migrate-supabase-auth.helpers";
 
 const BATCH_SIZE = 1000;
 
@@ -61,6 +75,19 @@ async function main() {
     process.exit(1);
   }
 
+  const cutover = parseCutoverAt(process.env.SUPABASE_AUTH_CUTOVER_AT);
+  if (cutover) {
+    console.log(
+      `syncing GoTrue password resets made before ${cutover.toISOString()}`,
+    );
+  } else {
+    console.warn(
+      "SUPABASE_AUTH_CUTOVER_AT is unset, not an ISO timestamp with a zone, " +
+        "or in the future: skipping password copy and sync. New GoTrue " +
+        "passwords and GoTrue password resets will NOT reach Better Auth.",
+    );
+  }
+
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 
   try {
@@ -70,6 +97,8 @@ async function main() {
     }
 
     const hasIdentities = await tableExists(pool, "auth.identities");
+    const hasAuditLog =
+      cutover !== null && (await tableExists(pool, "auth.audit_log_entries"));
     // GoTrue added identities.provider_id (the provider's user id) in newer
     // versions; older schemas only carry it inside identity_data->>'sub'.
     const providerAccountIdExpr =
@@ -88,6 +117,11 @@ async function main() {
     let usersInserted = 0;
     let credentialAccounts = 0;
     let oauthAccounts = 0;
+    let credentialsSynced = 0;
+    let credentialsRemoved = 0;
+    let credentialsNeedingReview = 0;
+    let keptBetterAuthCredentials = 0;
+    let sessionsRevoked = 0;
 
     for (;;) {
       const { rows: batch } = await pool.query<{ id: string }>(
@@ -102,6 +136,7 @@ async function main() {
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
+        await client.query("SET LOCAL TIME ZONE 'UTC'");
 
         // 1) auth.users -> platform."UserAuthIdentity". Skip deleted users and rows
         //    without an email. The NOT EXISTS email guard skips users whose
@@ -140,9 +175,13 @@ async function main() {
           [ids],
         );
 
-        // 2) Email/password credentials -> platform."UserAuthAccount".
-        const credRes = await client.query(
-          `INSERT INTO platform."UserAuthAccount"
+        // 2) Email/password credentials -> platform."UserAuthAccount", only
+        //    from GoTrue rows last changed at or before the cutover. This
+        //    also keeps a credential deleted in 2b from coming back.
+        let credRes = { rowCount: 0 as number | null };
+        if (cutover) {
+          credRes = await client.query(
+            `INSERT INTO platform."UserAuthAccount"
              (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
            SELECT
              gen_random_uuid()::text,
@@ -150,8 +189,8 @@ async function main() {
              'credential',
              u.id::text,
              u.encrypted_password,
-             COALESCE(u.created_at, now()),
-             COALESCE(u.updated_at, now())
+             COALESCE(u.created_at, now()) AT TIME ZONE 'UTC',
+             u.updated_at AT TIME ZONE 'UTC'
            FROM auth.users u
            WHERE u.id = ANY($1::uuid[])
              AND u.encrypted_password IS NOT NULL
@@ -159,13 +198,25 @@ async function main() {
              AND EXISTS (
                SELECT 1 FROM platform."UserAuthIdentity" pu WHERE pu.id = u.id::text
              )
+             AND u.updated_at <= $2::timestamptz
              AND NOT EXISTS (
                SELECT 1 FROM platform."UserAuthAccount" a
                WHERE a."userId" = u.id::text AND a."providerId" = 'credential'
              )`,
-          [ids],
-        );
+            [ids, cutover.toISOString()],
+          );
+        }
 
+        // 2b) Credentials copied earlier whose GoTrue password has changed.
+        const syncRes = cutover
+          ? await syncChangedPasswords(client, ids, cutover, hasAuditLog)
+          : {
+              credentialsSynced: 0,
+              credentialsRemoved: 0,
+              credentialsNeedingReview: 0,
+              keptBetterAuthCredentials: 0,
+              sessionsRevoked: 0,
+            };
         // 3) OAuth identities -> platform."UserAuthAccount". provider 'email' is the
         //    GoTrue-internal credential identity and is skipped (handled
         //    above); only providers Better Auth is configured for migrate.
@@ -201,11 +252,20 @@ async function main() {
         usersInserted += userRes.rowCount ?? 0;
         credentialAccounts += credRes.rowCount ?? 0;
         oauthAccounts += oauthRes.rowCount ?? 0;
+        credentialsSynced += syncRes.credentialsSynced;
+        credentialsRemoved += syncRes.credentialsRemoved;
+        credentialsNeedingReview += syncRes.credentialsNeedingReview;
+        keptBetterAuthCredentials += syncRes.keptBetterAuthCredentials;
+        sessionsRevoked += syncRes.sessionsRevoked;
         console.log(
           `processed ${processed} users ` +
             `(+${userRes.rowCount ?? 0} users, ` +
             `+${credRes.rowCount ?? 0} credential accounts, ` +
-            `+${oauthRes.rowCount ?? 0} oauth accounts)`,
+            `+${oauthRes.rowCount ?? 0} oauth accounts, ` +
+            `${syncRes.credentialsSynced} passwords synced from GoTrue, ` +
+            `${syncRes.credentialsRemoved} credentials removed, ` +
+            `${syncRes.keptBetterAuthCredentials} kept as changed in Better Auth, ` +
+            `${syncRes.sessionsRevoked} sessions revoked)`,
         );
       } catch (error) {
         await client.query("ROLLBACK").catch(() => {});
@@ -219,8 +279,18 @@ async function main() {
       `done: ${processed} auth.users processed, ` +
         `${usersInserted} users migrated, ` +
         `${credentialAccounts} credential accounts, ` +
-        `${oauthAccounts} oauth accounts`,
+        `${oauthAccounts} oauth accounts, ` +
+        `${credentialsSynced} passwords synced from GoTrue, ` +
+        `${credentialsRemoved} credentials removed for a password reset, ` +
+        `${sessionsRevoked} sessions revoked, ` +
+        `${keptBetterAuthCredentials} passwords kept as changed in Better Auth`,
     );
+    if (credentialsNeedingReview > 0) {
+      console.warn(
+        `${credentialsNeedingReview} credentials need review. Check the GoTrue auth audit logs privately before resetting them in Better Auth.`,
+      );
+      process.exitCode = 1;
+    }
   } finally {
     await pool.end();
   }

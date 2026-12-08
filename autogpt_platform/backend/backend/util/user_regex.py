@@ -1,9 +1,12 @@
 """Compile a regular expression a user wrote, refusing one too large to compile."""
 
 import importlib
+import logging
 from typing import Any
 
 import regex
+
+logger = logging.getLogger(__name__)
 
 MAX_PATTERN_LENGTH = 10_000
 MAX_COMPILED_ITEMS = 10_000
@@ -13,22 +16,37 @@ _regex_core: Any = importlib.import_module("regex._regex_core")
 
 
 def compile_user_regex(pattern: str, flags: int = 0) -> "regex.Pattern[str]":
-    """Compile ``pattern``, or raise ``ValueError`` if it is too large to compile.
+    """Compile ``pattern``, or raise ``ValueError`` if it is too large or deeply nested.
 
-    An invalid pattern raises ``regex.error``. The compiled pattern is not kept in
-    the module's cache, so a large one does not outlive its caller.
+    An invalid pattern raises ``regex.error``. Unexpected parser or compiler
+    failures are logged and chained as ``regex.error``. MemoryError propagates.
+    The compiled pattern is not kept in the module's cache, so a large one
+    does not outlive its caller.
     """
     if len(pattern) > MAX_PATTERN_LENGTH:
         raise ValueError(
             f"Regex pattern is too large to evaluate safely "
             f"({len(pattern)} characters; maximum {MAX_PATTERN_LENGTH})."
         )
-    if _count_compiled_items(_parse(pattern, flags)) > MAX_COMPILED_ITEMS:
+    try:
+        if _count_compiled_items(_parse(pattern, flags)) <= MAX_COMPILED_ITEMS:
+            return regex.compile(pattern, flags, cache_pattern=False)
+    except regex.error:
+        raise
+    except RecursionError as error:
         raise ValueError(
-            "Regex pattern repeats too much to evaluate safely "
-            f"(over {MAX_COMPILED_ITEMS} items once its repeats are expanded)."
-        )
-    return regex.compile(pattern, flags, cache_pattern=False)
+            "Regex pattern is nested too deeply to evaluate safely."
+        ) from error
+    except MemoryError:
+        raise
+    except Exception as error:
+        logger.exception("Unexpected failure while compiling a user regex")
+        raise regex.error(str(error)) from error
+
+    raise ValueError(
+        "Regex pattern repeats too much to evaluate safely "
+        f"(over {MAX_COMPILED_ITEMS} items once its repeats are expanded)."
+    )
 
 
 def _parse(pattern: str, flags: int) -> list[Any]:

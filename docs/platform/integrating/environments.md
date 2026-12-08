@@ -59,13 +59,13 @@ The endpoints, requests and responses are the same. What differs is the account 
 | AI model blocks | Platform-provided model access is available. | Blocks that call model providers need provider keys configured on the instance, or credentials each user adds. See [AutoPilot on a self-hosted LLM](../copilot-local-llm.md) and [Advanced Setup](../advanced_setup.md). |
 | Marketplace | The public AutoGPT marketplace. | The instance's own marketplace, separate from AutoGPT Cloud's. |
 | Search (`GET /search`) | Indexed. | Uses the instance's own search index. A new instance may return few or no results until it's indexed. |
-| OAuth apps | Registered by the AutoGPT team. | Register your own with `poetry run oauth-tool generate-app` in the backend. See [OAuth & SSO](oauth-guide.md). |
+| OAuth apps | Registered by the AutoGPT team. | Register your own as an administrator, under **Admin › OAuth Apps**. See [OAuth & SSO](oauth-guide.md). |
 | Share links | `https://platform.agpt.co/share/...` | Built from the instance's public URL (`FRONTEND_BASE_URL` with Docker Compose, `AUTOGPT_PUBLIC_URL` in the single container), so set it to an address your readers can open. |
 | Rate limits | As documented. | The same limits. |
 
 ### Behind a reverse proxy
 
-Authenticated requests are rate-limited per user, so a proxy doesn't affect them. Unauthenticated requests are limited to 5 per minute **per client IP**, and behind a proxy every client can appear to come from the proxy's address and share that one allowance. If you rely on unauthenticated traffic, set `TRUSTED_PROXY_COUNT` in the backend's environment to the number of proxies in front of it, so the API reads the client address from `X-Forwarded-For`.
+Authenticated requests are rate-limited per user, so a proxy doesn't affect them. Unauthenticated requests are limited to 5 per minute **per client IP**, and behind a proxy every client can appear to come from the proxy's address and share that one allowance. If you rely on unauthenticated traffic, set `TRUSTED_PROXIES` in the backend's environment to the proxies in front of it, as comma-separated IP addresses or CIDR ranges, so the API reads the client address from `X-Forwarded-For` past them; [Client IP Addresses](../client-ip.md#limits-on-the-external-api) explains the setting and the deprecated `TRUSTED_PROXY_COUNT` it replaces.
 
 Serve the API over HTTPS whenever it is reachable from another machine. API keys travel in a request header and are as sensitive as a password.
 

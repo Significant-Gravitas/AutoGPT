@@ -16,21 +16,14 @@ from .tool_adapter import (
     get_sdk_disallowed_tools,
 )
 
+_NO_SANDBOX = pytest.param((False, None, False, False), id="no-sandbox")
+_E2B_ACTIVE = pytest.param((True, "test-e2b-key", False, True), id="e2b-active")
 
-@pytest.fixture(
-    params=[
-        pytest.param((False, None, False, False), id="no-sandbox"),
-        pytest.param((False, None, True, True), id="full-sandbox"),
-        pytest.param((True, "test-e2b-key", False, True), id="e2b-active"),
-        pytest.param((False, "test-e2b-key", False, False), id="e2b-disabled"),
-        pytest.param((True, None, False, False), id="e2b-missing-key"),
-        pytest.param((True, "", False, False), id="e2b-empty-key"),
-        pytest.param((True, None, True, True), id="e2b-missing-key-local"),
-        pytest.param((False, "test-e2b-key", True, True), id="e2b-disabled-local"),
-    ]
-)
-def bash_available(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
-    e2b_enabled, e2b_key, local_sandbox, available = request.param
+
+def _apply_sandbox_case(
+    case: tuple[bool, str | None, bool, bool], monkeypatch: pytest.MonkeyPatch
+) -> bool:
+    e2b_enabled, e2b_key, local_sandbox, available = case
     monkeypatch.setattr(config, "use_e2b_sandbox", e2b_enabled)
     monkeypatch.setattr(config, "e2b_api_key", e2b_key)
     monkeypatch.setattr(
@@ -39,11 +32,37 @@ def bash_available(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
     return available
 
 
+@pytest.fixture(
+    params=[
+        _NO_SANDBOX,
+        pytest.param((False, None, True, True), id="full-sandbox"),
+        _E2B_ACTIVE,
+        pytest.param((False, "test-e2b-key", False, False), id="e2b-disabled"),
+        pytest.param((True, None, False, False), id="e2b-missing-key"),
+        pytest.param((True, "", False, False), id="e2b-empty-key"),
+        pytest.param((True, None, True, True), id="e2b-missing-key-local"),
+        pytest.param((False, "test-e2b-key", True, True), id="e2b-disabled-local"),
+    ]
+)
+def bash_available(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    return _apply_sandbox_case(request.param, monkeypatch)
+
+
+# Each case launches the real CLI (about 5 s). The MCP test below checks all
+# eight sandbox settings; the CLI sees one without bash and e2b-active, which
+# offers the most tools of any case (bash and the E2B desktop tools).
+@pytest.fixture(params=[_NO_SANDBOX, _E2B_ACTIVE])
+def cli_bash_available(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> bool:
+    return _apply_sandbox_case(request.param, monkeypatch)
+
+
 @pytest.mark.parametrize("use_e2b", [False, True])
 @pytest.mark.asyncio
 async def test_cli_offers_only_allowed_tools(
     use_e2b: bool,
-    bash_available: bool,
+    cli_bash_available: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -65,7 +84,7 @@ async def test_cli_offers_only_allowed_tools(
         timeout=60,
     )
     assert {"Task", "TodoWrite"} <= set(offered), offered
-    assert ("mcp__copilot__bash_exec" in offered) is bash_available, offered
+    assert ("mcp__copilot__bash_exec" in offered) is cli_bash_available, offered
     unclassified = sorted(set(offered) - set(allowed))
     assert not unclassified, (
         f"The bundled Claude CLI offers {unclassified}, which security_hooks "

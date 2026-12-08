@@ -1,3 +1,10 @@
+---
+description: Post content to Reddit through the Ayrshare social media management API.
+layout:
+  description:
+    visible: false
+---
+
 # Ayrshare Post To Reddit
 <!-- MANUAL: file_description -->
 Blocks for posting content to Reddit using the Ayrshare social media management API.

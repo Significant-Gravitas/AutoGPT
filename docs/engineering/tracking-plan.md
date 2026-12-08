@@ -55,7 +55,8 @@ rename therefore has to search for the old string, not just edit the modules:
   Telegram, webhooks), cannot be blocked by an ad blocker, and is what the
   `analytics.*` SQL views count.
 - **Interactions are sent by the browser**: views, clicks, dismissals and
-  client-side timings that the backend never sees.
+  client-side timings that the backend never sees. The mobile app sends its
+  own, with the same names, once the user allows it.
 - One action has **one** event. Where two emitters describe the same action,
   the backend event survives and the other stops being sent (see
   [Removed](#removed)).
@@ -67,23 +68,33 @@ Every event must carry:
 | Property | Value |
 | --- | --- |
 | `environment` | `settings.config.app_env` on the backend (`local`, `dev`, `prod`), the matching app environment in the browser. |
-| `source` | Which emitter sent it: `chat_copilot` (the events `copilot/tracking.py` captures itself; `chat_message_sent` goes through `product_analytics` and is `platform`), `platform` (every other backend emitter), `web` (the browser), `website` (the marketing site, see [Marketing site](#marketing-site)). |
-| `revision` | The deployed build's git sha, which Sentry reports as its release: `SENTRY_RELEASE` on the backend, the build's commit in the browser (`SENTRY_RELEASE`, else Vercel's `VERCEL_GIT_COMMIT_SHA`). Left out of a build that has none, such as a local one, and from `$ai_generation` (below). |
+| `source` | Which emitter sent it: `chat_copilot` (the events `copilot/tracking.py` captures itself; `chat_message_sent` goes through `product_analytics` and is `platform`), `mcp_server` (the MCP server's events, see [MCP server](#mcp-server)), `platform` (every other backend emitter), `web` (the browser), `mobile` (the mobile app), `website` (the marketing site, see [Marketing site](#marketing-site)). |
+| `revision` | The deployed build's git sha, which Sentry reports as its release: `SENTRY_RELEASE` on the backend, the build's commit in the browser (`SENTRY_RELEASE`, else Vercel's `VERCEL_GIT_COMMIT_SHA`). Left out of a build that has none, such as a local one, and from `$ai_generation` (below). The mobile app sends none; it sends `app_version` instead (below). |
 
-Every backend event goes through `capture()` in
-`backend/util/posthog_client.py`, which applies `environment` and `source`
+Every backend event goes through `capture()` or `capture_anonymous()` in
+`backend/util/posthog_client.py`, which apply `environment` and `source`
 last, so a caller cannot overwrite them. `revision` is a super property of
 every backend PostHog client instead (`revision_properties()`), so the flag
 client's `$feature_flag_called` carries it too. AutoPilot's `$ai_generation`
 is the exception: OpenRouter builds it from the request rather than through
 our client, so it carries no `revision`; the build arrives as
 `metadata_revision` from `trace.revision` instead. AutoPilot's `$ai_trace` and
-`$ai_span` go through `capture()`, so they carry `revision`. The
+`$ai_span` go through `capture()`, so they carry `revision`. The MCP server's
+`$mcp_*` events don't go through `capture()` either: PostHog's MCP Analytics
+SDK sends them on a client of the server's own, which sets all three base
+properties itself (see [MCP server](#mcp-server)). The
 browser registers all three once as PostHog super properties
 (`src/services/analytics/posthog-base-properties.ts`), again after `reset()`
 at logout; a Vercel preview reports `environment: preview`, while the dev
 deployment, which is Vercel's `staging` custom environment rather than a
 preview, reports `environment: dev`.
+
+The mobile app (`autogpt_platform/mobile-app`, `src/lib/analytics/`) registers
+`environment` (`prod`, `dev` or `local`, from the build's
+`EXPO_PUBLIC_SENTRY_ENVIRONMENT`), `source: mobile` and `app_version` (the
+app's version, as in the stores) the same way, again after `reset()` at
+sign-out. It sends no `revision`: an over-the-air update changes the code
+without a new version, and `app_version` is what the release is known by.
 
 `source` is reserved for the emitter. The events that used it for
 something else now use `hire_started.surface`,
@@ -95,7 +106,8 @@ something else now use `hire_started.surface`,
 
 - **`distinct_id` is the platform user id** for every backend event, the same
   id the browser passes to `posthog.identify(user.id)`, so both halves land
-  on one person.
+  on one person. The anonymous [Account deletion](#account-deletion) events
+  are the only exception (see **No synthetic ids** below).
 - **Before login the browser uses the first-party anonymous id**
   (`src/services/analytics/anonymous-id.ts`), passed to `posthog.init` as the
   bootstrap `distinctID`. `identify` merges it into the user at login, and
@@ -105,9 +117,22 @@ something else now use `hire_started.surface`,
   without consent, browser events are dropped, `identify` is not called and
   the anonymous id lasts only for the page load. Backend events do not
   depend on it.
+- **The mobile app asks for consent in the app.** Home asks once after
+  sign-in ("Share usage data" or "Not now"), and Settings changes the answer.
+  Until the user allows it the app makes no PostHog client and sends nothing,
+  `identify` included; after "Not now" it sends nothing either. The answer
+  belongs to the phone, so it outlasts a sign-out. Both saved copies must
+  allow sharing before launch tracking starts. Either copy can record a
+  decline. The app sends only
+  interactions (`$screen` with the route, never an id in it, and the
+  [Engagement](#engagement) events marked as sent by the app): no lifecycle
+  events, autocapture, session replay or error tracking.
 - **No synthetic ids.** A backend event with no user is dropped
   (`posthog_client.capture` does it for every emitter), since a made-up id
-  creates a person nobody can merge.
+  creates a person nobody can merge. The one exception is an event that must
+  not be linked to anyone ([Account deletion](#account-deletion)):
+  `posthog_client.capture_anonymous` sends it with a fresh random id and
+  `$process_person_profile: false`, so PostHog creates no person for it.
 - **No email or name in event properties.** Identify ids only. The email and
   display name are person properties set by `identify` and nowhere else.
   (`expert_hired.name` is the expert's display name, not a person's.)
@@ -135,8 +160,9 @@ them out (SECRT-2728):
   to them (`src/services/analytics/posthog-request-context.ts`).
 - **An admin acting as a user never changes the user's person.** The backend
   drops `$set_person_properties` while impersonated (the onboarding role, the
-  checkout properties). The lifecycle sync still runs, since it mirrors the
-  stored trial and Stripe state rather than the admin's action.
+  checkout properties, the tier a sign-in sets). The lifecycle sync still
+  runs, since it mirrors the stored trial, tier and Stripe state rather than
+  the admin's action.
 - **Session.** With analytics consent, and not while impersonating, the
   browser sends its PostHog session id as `X-PostHog-Session-Id` on API
   requests (`customMutator` through the proxy, and the chat's direct
@@ -332,22 +358,39 @@ merges the website pageviews into the new user:
 
 | Event | Sender | Status | Required properties | Fires when |
 | --- | --- | --- | --- | --- |
-| `onboarding_step_viewed` | browser | live | `step` (`team`, `autopilot`, `role`, `pain_points`, `subscription`, `connect`, `preparing`) | A wizard step is shown (once per tab). `subscription` is the plan step (Otto's plan beside the trial), with or without a paywall; with one it also sends `paywall_viewed`. |
+| `onboarding_step_viewed` | browser | live | `step` (`access`, `team`, `autopilot`, `role`, `pain_points`, `interview`, `subscription`, `connect`, `preparing`) | A wizard step is shown (once per tab). `interview` is Otto's interview, which takes `pain_points`' place for accounts in the `onboarding-interview` flag that are not on the brain dump arm (`control`) of the `onboarding-interview-experiment` experiment, so a funnel over that step counts both. `access` offers an account that signed up with Microsoft its Microsoft 365 connection; other accounts never see it. `subscription` is the plan step (Otto's plan beside the trial), with or without a paywall; with one it also sends `paywall_viewed`. The order varies: `access` comes first by default, straight after `subscription` when payments are on, and wherever the `onboarding-step-order` flag puts it. The flag can move the other steps too, and only `preparing` is always last, so a funnel over `step` must not assume one order. |
 | `onboarding_completed` | backend | live | — | `ONBOARDING_COMPLETE` is first recorded for the user (`complete_onboarding_step`). |
 | `brain_dump_started` | browser | live | `prompt_set` (the role's "Otto might ask" set) | Recording starts. |
-| `brain_dump_completed` | browser | live | `input_mode`, `duration_secs` and `finalize_latency_ms` (voice) or `chars` (typed), `prompt_set`, `prompts_seen` (distinct live prompts shown) | A dump was accepted and the wizard advances. `finalize_latency_ms` is the `finalizeBrainDump()` round trip, timed after the upload flush. |
+| `brain_dump_completed` | browser | live | `input_mode`, `duration_secs` and `finalize_latency_ms` (voice) or `chars` (typed), `prompt_set`, `prompts_seen` (distinct live prompts shown), `follow_up` (only `true`, after the not-enough screen) | A dump was accepted and the wizard advances. `finalize_latency_ms` is the `finalizeBrainDump()` round trip, timed after the upload flush. |
 | `brain_dump_canceled` | browser | live | — | Recording is cancelled. |
-| `brain_dump_skipped` | browser | live | `prompt_set`, `prompts_seen` | The step is skipped. |
+| `brain_dump_skipped` | browser | live | `prompt_set`, `prompts_seen`, `from` (only `insufficient`) | The step is skipped. `from: "insufficient"` when it was skipped on the not-enough screen. |
 | `brain_dump_recovery_shown` | browser | live | `parts` | A saved partial recording is offered back. |
 | `brain_dump_recovery_used` | browser | live | — | The saved recording is used. |
 | `brain_dump_retry` | browser | live | `attempt` | A failed finalize is retried. |
-| `brain_dump_restarted` | browser | live | — | Recording starts over. |
+| `brain_dump_restarted` | browser | live | `from` (only `insufficient`) | Recording starts over. `from: "insufficient"` for Talk on the not-enough screen; no properties otherwise. |
 | `brain_dump_download` | browser | live | — | The recording is downloaded after a failure. |
 | `brain_dump_permission_denied` | browser | live | — | Microphone permission is refused, on the first ask and again on each refused retry. |
 | `brain_dump_mic_failed` | browser | live | `error_name` | The microphone fails to open, for any reason, a refused permission included. Sent again on each failed retry, so count people, not events. |
-| `brain_dump_typed_fallback` | browser | live | `reason` (`chose_to_type`, `permission_denied`), `prompt_set` | The user types instead of speaking. `permission_denied` is sent once per visit, however many retries are refused. |
+| `brain_dump_typed_fallback` | browser | live | `reason` (`chose_to_type`, `permission_denied`), `prompt_set`, `from` (only `insufficient`) | The user types instead of speaking. `permission_denied` is sent once per visit, however many retries are refused. `from: "insufficient"` for Write on the not-enough screen. |
+| `brain_dump_insufficient_shown` | browser | live | `mode` (`voice`, `typed`), `error_code` (`insufficient_content`, `no_usable_speech`), `heard` (whether "You" showed any text), `reply_kind` (the kind of take Jev picked for what was said, such as `mic_check` or `wants_to_skip`, which shows that kind's line; `other` when none fit and `null` when there was no pick (no words, no key, a timeout, an error or an unsure pick), both of which show the default line), `prompt_set` | The not-enough screen ("Otto replies") shows after the quality gate rejects a take, voice or typed. Voice rejects also send `transcription_failed` as before. |
 | `brain_dump_prompt_advanced` | browser | live | `via` (`auto`, `click`), `screen` (`rest`, `typing`, `recording`), `prompt_index`, `prompt_set` | The "Otto might ask" question moves on, by its timer (12 s at rest on narrow screens, 20 s typing, 15 s recording; not while the ideas are paused) or "Another question". Not sent for the first question. |
 | `brain_dump_permission_retried` | browser | live | `result` (`granted`, `denied`, `unavailable`), `via` (`retry_link`, `record_instead`, `permission_change`), `permission_state` (`prompt`, `granted`, `denied`, `unknown`) | After a refused microphone, the user asks for it again, or allows the site in its settings (`permission_change`). Sent before `brain_dump_started`. `result` is the browser's answer, not the take: `granted` with no `brain_dump_started` after it means the user had already sent their text, or left the step, while the prompt was open. |
+| `interview_started` | browser | live | `mode` (`voice`, `text`); for a call: `mint_s`, `room_s`, `ready_s` (seconds from the microphone being granted to the call's start answering, the browser in the call's LiveKit room, and the relay's `ready`; the call starts on the click, so `mint_s` is 0 when its start had answered by the grant, and `room_s` is null when the relay was ready before the browser's join of the room settled); `echo_cancellation`, `noise_suppression`, `auto_gain_control` (what the browser applied to the microphone's track, null where it does not say) | A call on the onboarding interview step goes live (the relay's `ready`). The time from the person's click to Otto's first sound goes to Sentry, as the `voice.call.start` span, with `granted_s` for the microphone prompt. `text`: a typed start answered with an interview that is open, with `mode` alone; once per interview in a tab. |
+| `interview_ended` | browser | live | `mode` (`voice`, `text`), `reason` (for a call, the relay's end reason: `finished`, `wall_clock`, `turn_cap`, `spend_cap`, `scope`, `user_hangup`, `idle`, `superseded`, `client_gone`, `vendor_error`, `room_error`, `server_restart`, `crashed`; or `type_instead`), `elapsed_s`, `turns` (Otto's turns heard, those before a rejoin included), and how Otto's speech fared in the call's LiveKit room on this page, from WebRTC's stats for his track read every 5 s: `concealed_share` (the share of his audio samples the browser made up for packets that never came while he spoke: concealed samples less those that filled silence, over samples received), `silent_concealed_share` (the share it filled while he was silent, which the browser also counts as concealment), `packets_lost`, `jitter_ms_max` and `rtt_ms_max` (the worst jitter and round trip read), each null when no stats were read | The relay ends the call (`ended`). A call the page lost is reported once the call's record says how it ended, with `elapsed_s` counted by the page up to the drop; if the person types instead before its words have an answer, it is reported then, with the end reason the record last gave (null when no read gave one). `type_instead`: the person chose to type during the call, which the page ends through the REST API. `text`: the typed interview that was open in the tab is first seen over, once per interview; `reason` is `user_done` when the person pressed "I'm done", else `closed`, and `turns` is how many times the person answered. None of a call's stats ride along. |
+| `voice_interview_reconnected` | browser | live | `gap_s` | LiveKit gets a call's audio back after the network changed (the room's `Reconnected`). |
+| `voice_interview_resumed` | browser | live | `gap_s` | A dropped call's control socket re-attaches with its ticket, or a call is rejoined after a reload (the relay's `resumed`). |
+| `voice_interview_echo` | browser | live | `by` (`probe`: speech heard in the microphone while Otto's first turn played; `captions`: speech heard over Otto later in the call was his own words, judged when his next turn began) | The relay found Otto's voice coming back through the person's microphone (the relay's `duplex`), and stops listening while he is audible for the rest of the call. The server counts the same calls as `voice_interview_echo_total{by}`, and logs the probe's share on every call. The call screen says so for the rest of the call: "Otto can hear himself through your speakers, so he'll finish speaking before he listens. Headphones fix that." |
+| `voice_interview_mic_denied` | browser | live | — | The browser refuses the microphone when the person starts or rejoins a call. The step then opens the typed interview. |
+| `voice_interview_mic_failed` | browser | live | `error_name` (the browser error's `name`: `NotAllowedError`, `NotFoundError`, `NotReadableError`, …) | The microphone fails to open for a call, a rejoin, the microphone check, or a retry after a refusal, a denial included. Sent on every failure, so count people, not events. `voice_interview_mic_denied` is still sent for a denial. |
+| `voice_interview_mic_check` | browser | live | `outcome` (`heard`: the person was heard and the call starts; `unheard`: nothing was heard in the check's 10 s; `cancelled`: the person left the check while it listened, by Cancel or Type instead; `refused`: the browser refused the microphone) | The microphone check before a call after one that heard nothing ends. A check that already said it heard nothing sends nothing more when the person leaves it. |
+| `voice_interview_start_failed` | browser | live | `stage` (`room`: the browser could not join the call's LiveKit room, `why` `timeout` past 10 s, `refused` by LiveKit, or `failed` otherwise; `relay`: the relay ended the call before `ready`, `why` its end reason; `browser`: the browser cannot make a call, `why` `unsupported` when it cannot join a room, or `sdk` when the room's SDK did not load; `server`: the server refused to start the call, `why` `busy` (a limit), `spent` (the account's voice budget is used up), `unavailable` or `failed`, or `off` when voice is off for the person and the step opens typing without a word; `socket`: the call's control socket closed before `ready`, after the retries the relay asks for, `why` the close code, or `closed` when it names none) | A call that never went live. The step shows the choice again with a line saying so; for `room`, the page also ends the call through the REST API, which counts it on the server as `voice_interview_abandoned_starts_total`. That counter also counts a person who chooses to type while the call's room is still joining, which sends no `voice_interview_start_failed`. A start refused because a call holds the interview shows that call and sends nothing. |
+| `ending_shown` | browser | live | `mode` (`voice`, `text`), `ending` (for a call: `team`: the call's words are the interview's, after a call that ran to its close (Otto's goodbye, a cap or the scope rule) or one the person finished; `lost`: the person hung up or the call was cut off, with its words kept and Meet your team, Call again and Type instead offered; `saved_before`: the latest call left no words to hand off (nothing heard, or nothing saved) while an earlier call's words still wait, with Meet your team (a finish of that earlier call), Call again and Type instead offered; `no_words`, `insufficient`, `retry`, `unsaved`, `missing`; always `team` for the typed interview) | An interview's ending shows. A call's, once its words have an answer, once per call and ending in a tab, so a reload does not send it again; every call's ending shows, `team` included, and waits for the person. The typed interview's, once the read of what it heard has answered, for an interview that was open in the tab, once per interview; not for one the step opened already over, nor after "I'm done", which goes straight on to the plan unless its finish fails. `interview_ended`'s `reason` tells a hang-up (`user_hangup`) from a call cut off. |
+| `ending_action` | browser | live | `mode` (`voice`, `text`), `ending` (a call's ending, as in `ending_shown`; always `team` for the typed interview), `action` (`confirm`, `try_again`, `call_again`, `type_instead`, `skip`, `start_over`: the Start over choices opened, followed by a second event, `call_again` or `type_instead`, for the one picked; `without_changes`: the profile card's edits could not be saved and the person went on without them; `keep_going`: the person went back into the typed interview they ended with "I'm done") | The person takes a way on from an interview's ending. The typed interview sends only `start_over`, `call_again`, `type_instead`, `without_changes` and `keep_going`. After `keep_going` the same interview goes on, and its `interview_ended` and `ending_shown` are not sent a second time. Every ending waits for the person; nothing leads on by itself. Both typed layouts end on the profile card; while the interview runs, a screen narrower than 1024 px shows the coverage meter and a wider one the profile panel beside the chat. Each typed start names that layout, and the session's `onboarding_interview_ending` names the one on screen at the last start; nothing is assigned and no exposure is sent. `skip` is also sent as `interview_skipped`. `team_screen_reached` follows a way on that leads to the team. |
+| `team_screen_reached` | browser | live | `mode` (`text`, `voice`), `path` (`A`, `B`) | The person leaves the interview for their team, on the path the hand-off's answer decided. Skip for now is not one of these. |
+| `interview_mode_chosen` | browser | live | `mode` (`voice`, `text`) | The person picks how to do the interview: `voice` when Talk to Otto is pressed on the choice, at the press, before any microphone check or call start; `text` from Type instead on the choice or on the microphone check. Not sent when typing opens for any other reason: a choice to type remembered in the tab, a refused microphone, or a call the server cannot offer. |
+| `interview_skipped` | browser | live | `mode` (`voice`, `text`: what was on the step), `from` (`choice`, `typed`, `ending`: a call's ending), `answered` (whether the person had answered Otto at least once: a typed answer, words a call in the tab heard, or a call's ending that says its words said too little) | Skip on the interview step. A skip from a call's ending also sends `ending_action` with `action: skip`, so count skips with this event alone. |
+| `interview_start_failed` | browser | live | `mode` (`text`), `kind` (`busy`, `unavailable`, `failed`: what the step's message is chosen by) | A typed start fails, opening the interview or starting it over. Not sent when the start is refused because a call holds the interview; that call shows instead. |
+| `interview_finish_failed` | browser | live | `mode` (`text`, `voice`), `kind` (`busy`, `failed`) | A finish of the interview gives up, typed or after a call, and the ending shows why. A finish refused because a call holds the interview shows that call and sends nothing. |
 | `transcription_failed` | browser | live | `error_code`, `finalize_latency_ms` | Finalize returns a failure. |
 | `welcome_dialog_closed` | browser | live | — | The first-landing intro ends (since SECRT-3149, the first-run walkthrough, finished or skipped). |
 | `first_run_tour_shown` | browser | live | `opened_from` (`auto` after onboarding, `menu` from "Show me around") | The guided first run over the real sidebar opens. |
@@ -378,13 +421,14 @@ merges the website pageviews into the new user:
 | Event | Sender | Status | Required properties | Fires when |
 | --- | --- | --- | --- | --- |
 | `agent_run_started` | backend | live | `graph_id`, `graph_exec_id`, `via` (`manual`, `api`, `copilot`), `via_ref`, `preset_id`; an expert's workflow run adds `expert_id` and `kind: workflow_run` | A person starts an agent run. |
-| `chat_message_sent` | backend | live | `chat_session_id`, `origin` (`web`, or the bot platform the chat was opened from: `slack`, `discord`, ...), `kind: chat_turn`, `message_length`; `expert_id` in an expert chat | A person sends a message in an Autopilot or expert chat. |
+| `chat_message_sent` | backend | live | `chat_session_id`, `origin` (`web`, or the bot platform the chat was opened from: `slack`, `discord`, ...), `kind: chat_turn`, `message_length`; `expert_id` in an expert chat; `surface: onboarding_interview` on a turn of the typed onboarding interview (absent for every other chat) | A person sends a message in an Autopilot or expert chat, or in the typed onboarding interview, which runs as a chat. |
 | `agent_run_finished` | backend | live | `status` (`completed`, `failed`), `graph_id`, `graph_exec_id`, `via`, `expert_id`, `cost_cents`, `duration_seconds`, `is_subgraph_run`; `failure_reason` when failed | A run reaches COMPLETED or FAILED (sub-graph and automated runs included). A top-level expert run is `expert_id` set and `is_subgraph_run` false. Deduplicated on `graph_exec_id`, so a requeue or resume that finishes the same run again sends no second event. |
 | `schedule_created` | backend | live | `schedule_id`, `target` (`agent`, `autopilot`, `expert`), `expert_id`, `cron`, `is_recurring`, `run_at`, `graph_id`, `chat_session_id` | Any schedule is registered, from any surface. |
 | `chat_tool_called` | backend | live | `chat_session_id`, `tool_name`, `tool_call_id` | The copilot calls a tool. |
 | `chat_outcome` | backend | live | `outcome_type` (`agent_run_success`, `schedule_created`), `chat_session_id`; `agent_run_success`: `graph_id`, `execution_id`, `library_agent_id`; `schedule_created`: `target` (`agent`: `graph_id`, `schedule_id`, `cron`, `library_agent_id`; `followup`: `schedule_id`, `target_chat_session_id`, `is_recurring`) | A moment of value in a chat: the copilot started a (non-dry) run or created a schedule for the user. `agent_run_started` / `schedule_created` still count the run or schedule itself. |
 | `chat_library_check_outcome` | backend | live | `chat_session_id`, `outcome`, `matches_count`, `top_score` | The create-agent library check ends. |
 | `chat_read_screen_shadow_decision` | backend | live | `tool_name`, `tool_call_id`, `source_kind` (`web`, `file`, `shell`, `mcp`, `block`, `workflow`, `chat`, `skill`, …), `chat_session_id`, `trace_id` (the reply's trace, the `$ai_trace_id` of its generations and spans, shared by the subtasks it spawns; the tool call's `$ai_span` with the same `tool_call_id` names the turn), `expert_id`, `verdict` (`allow`, `hold`, `judge_error`), `reason_code`, `judge` (`jev`, `content`; null when the shadow itself failed), `llm_model`, `jev_model`, `rubric_version`, `latency_ms`, `impersonated`, `judgement_id`, `sample_rate` | With `copilot-read-screen` serving `shadow`, the prompt-injection check judges an outside read in a sampled interactive chat (`backend/copilot/gate/shadow.py`). Nothing is held. No content, URL or judge wording is sent. |
+| `chat_blocked` | backend | live | `reason` (`usage_limit` for `daily`, `weekly`, `trial`, `task`; `rate_limit` for `rate`, `concurrency`), `limit` (`daily`, `weekly`, `trial`, `task` (a single task's budget), `rate` (the per-minute cap on queued messages; the message is still kept), `concurrency` (the running or in-flight turn cap)), `outcome` (`refused`: never started; `paused`: stopped mid-turn; `queued`: held back, waiting for a free slot or, at queue promotion and for a "Send/Resume at reset", for the window to refill), `surface` (`chat`, `schedule`, `chat_bot`, `block` (a workflow's AutoPilot block or a block run on the platform's key), `voice`, `api` (external API/MCP), `background` (subtasks, approval wakes, unattended work, the nightly memory pass)), `tier` (the plan tier, when the check read it; null for the turn caps: break down by the person property `subscription_tier` to split every refusal by plan), `used` and `cap` (dollars for the cost limits, counts for `rate` and `concurrency`; null when the check did not read them, as for a turn that pauses mid-turn; a plan with no allowance, or an ended trial, is `cap` 0 under `weekly` or `trial`), `resets_at` (when the window refills; null for a trial, a window that allows nothing, and the turn caps) | A usage limit refuses, pauses or queues work, from any surface (`backend/copilot/limit_tracking.py`, sent where each refusal is answered: the chat and continuation routes, the queued-message endpoint, chat bots, voice, the external API, the scheduler and its "Send/Resume at reset" turns, queue promotion, the executor's pre-turn gate and streamed pauses, sub-sessions and the AutoPilot block, approval wakes, per-call platform spend, the nightly memory pass). A step check-in is not a limit and sends nothing; nor does an outage that leaves the limits unreadable. Each refusal check sends its own event, but each backend process sends at most one per user, `limit`, `outcome` and `surface` a minute, so a client retrying a refused request in a loop sends one event a minute, not one per retry; one turn whose tool calls are refused again and again, or a nightly pass that checks several times, can still send several: count users, not events, for "how many hit a limit". A queued turn a usage window holds back at promotion is checked on every pass over the queue (passes run when a turn ends), and sends within the same one-a-minute limit. No message content. |
 | `voice_mode_started` | browser | live | `entry` | Voice mode is switched on. |
 | `voice_mode_stopped` | browser | live | `turns`, `state` | Switched off by the user. |
 | `voice_mode_timed_out` | browser | live | `turns`, `state` | Closed by the silence timeout. |
@@ -395,18 +439,21 @@ merges the website pageviews into the new user:
 | `voice_recording_downloaded` | browser | live | `turn_index` | The audio is downloaded instead. |
 | `voice_mode_permission_denied` | browser | live | `stage` | Microphone permission is refused. |
 | `voice_mode_error` | browser | live | `stage` | The VAD, synthesis or send failed. |
+| `dictation_rejected` | browser | live | — | The transcription API cannot read a recording from the chat composer's mic, and the composer offers Record again in place of Retry. |
+| `dictation_rerecorded` | browser | live | — | A new composer recording starts while that rejection is on screen. |
+| `visual_option_clicked` | browser | live | none | An option card in one of Otto's visual answers is clicked, which sends its title as the user's reply. |
 | `experts_section_viewed` | browser | live | — | The marketplace experts shelf renders with results. |
-| `expert_profile_opened` | browser | live | `template_id` | An expert profile page opens. |
-| `hire_started` | browser | live | `template_id`, `surface` (`expert_page`; `onboarding` was the hire step's, gone with SECRT-3201) | A hire button is clicked. The onboarding plan's hires have no click: they are `plan_experts_hired` and `expert_hired` with `via: plan`. |
+| `expert_profile_opened` | browser, mobile app | live | `template_id` | An expert profile page opens. In the mobile app, each time its expert page comes to the front. |
+| `hire_started` | browser, mobile app | live | `template_id`, `surface` (`expert_page`; `marketplace_list`, the + on a row of the mobile app's marketplace; `onboarding` was the hire step's, now gone) | A hire button is clicked. The onboarding plan's hires have no click: they are `plan_experts_hired` and `expert_hired` with `via: plan`. |
 | `hire_flow_abandoned` | browser | live | `template_id`, `stage` | The hire dialog is closed before hiring. |
 | `expert_hired` | backend | live | `expert_id`, `template_id`, `name`, `failed_preloads_count`, `surface` (`onboarding`, `expert_page`, `copilot`; unset for other API callers), `via` (`plan` for the onboarding plan's team; unset otherwise) | An expert is hired or an archived one revived, from any surface (`experts_db.hire_expert`). Sent once the hire's background setup settles (`_run_hire_setup`), so `failed_preloads_count` is known; a revival with nothing to set up sends it at once. An idempotent re-hire of an active expert does not fire. |
 | `hire_failed` | backend | live | `template_id`, `failed_preloads_count` | Hiring raised. |
-| `expert_thread_created` | browser | live | `expert_id`, `thread_source` (`suggested_task` when a suggested task started it; unset otherwise) | A new expert chat is created. |
+| `expert_thread_created` | browser, mobile app | live | `expert_id`, `thread_source` (`suggested_task` when a suggested task started it; unset otherwise) | A new expert chat is created. The mobile app sends it when a chat with an expert starts from Home. |
 | `writing_style_added` | backend | live | `expert_id` | A writing style is saved on an expert. |
 | `workflow_installed_on_expert` | backend | live | `expert_id`, `workflow_source` (`library`, `marketplace`), `library_agent_id` or `store_listing_version_id` | A workflow is attached to an expert. |
-| `home_viewed` | browser | live | — | The home dashboard renders with data. |
+| `home_viewed` | browser, mobile app | live | — | The home dashboard renders with data. Mobile sends this when Home mounts with data and consent is already on. It can send again after signing out and back in. |
 | `home_attention_actioned` | browser | live | `kind`, `action` | A "needs you" item is approved or declined. |
-| `home_team_member_clicked` | browser | live | `expert_id` | A team member row is clicked. |
+| `home_team_member_clicked` | browser, mobile app | live | `expert_id` | A team member row is clicked. In the mobile app, an expert is picked in Home's recipient menu. |
 | `home_suggestion_clicked` | browser | live | `position` (0-based among the rows shown), `surface` (`intro`, `home`), `remaining` (open rows after this one), `owner` (`expert`, `otto`: who it was sent to), `expert_template_id` (the planned owner, or null), `rank` (0-based in the stored, ranked order) | A suggested first task is clicked, on the greeting or under the Home composer. |
 | `home_suggestion_dismissed` | browser | live | `position`, `surface`, `remaining`, `scope` (`one`; `all` was "Hide all", gone with SECRT-3201) | A suggested first task is removed with its x. An Undo sends nothing. |
 | `home_suggestions_collapsed` | browser | live | `open` (open rows) | Hide folds the suggested tasks away. Nothing is written to the tasks. |
@@ -433,11 +480,12 @@ merges the website pageviews into the new user:
 | `trial_last_call` | backend | live | as above | About a day before a trial set to cancel at its end runs out, the "access ends tomorrow" email is queued. Not sent when the cancellation was made in the last day. |
 | `trial_canceled` | backend | live | as above | The trial is set to cancel at its end: the cancellation is scheduled, trial access continues until the end date, and the card is not charged. |
 | `trial_resumed` | backend | live | as above | A trial set to cancel is resumed before its end date, so it converts to paid at its end as first agreed. |
-| `payment_failed` | backend | live | as above | The conversion charge fails. |
+| `payment_failed` | backend | live | as above, plus why Stripe could not collect, each only when Stripe reports it: `failure_reason` (the bank's decline code, else Stripe's error code, else `authentication_required` when the bank asked for 3-D Secure, else `unknown` when Stripe gave an error without a code; break failures down by this), `failure_code`, `decline_code`, `advice_code` (`try_again_later`, `do_not_try_again`, `confirm_card_data`), `outcome_type` (`issuer_declined`, `blocked` by Stripe Radar, `invalid`), `payment_method_type`, `card_brand`, `card_funding` (`credit`, `debit`, `prepaid`), `card_country` | The conversion charge fails, once per trial. A paid plan's failed renewal sends `renewal_failed` instead. |
 | `trial_converted` | backend | live | as above | The trial converts to paid. |
 | `trial_ended` | backend | live | as above | The trial ends without converting. Not sent when the trial subscription ends because another plan was bought while the trial was set to cancel; that plan's `checkout_started` and `payment_succeeded` cover it. |
 | `subscription_changed` | backend | live | `change_type: upgrade`, `previous_subscription_tier`, `subscription_tier`, `billing_cycle` | A paid tier upgrade takes effect. Downgrades and cancellations are not sent here yet. |
 | `payment_succeeded` | backend | live | `subscription_tier`, `billing_cycle`, `amount_cents` (the invoice's `amount_paid`), `currency` | A subscription invoice is paid. Deduplicated on the invoice id: Stripe delivers both `invoice.payment_succeeded` and `invoice_payment.paid` for one invoice, and redelivers either, so revenue is counted once. |
+| `renewal_failed` | backend | live | `subscription_tier` and `billing_cycle` (from the price it renews at), `amount_cents` (the invoice's `amount_due`), `currency`, `billing_reason` (Stripe's; `subscription_cycle` for a renewal), plus the same reasons as `payment_failed`, each only when Stripe reports it: `failure_reason` (break failures down by this), `failure_code`, `decline_code`, `advice_code`, `outcome_type`, `payment_method_type`, `card_brand`, `card_funding`, `card_country` | A paid plan's renewal charge fails, once per invoice, on its first attempt: with the heads-up email, or with the final notice when Stripe will not retry. Stripe's automatic retries send nothing, and neither does a renewal the wallet balance pays. Timestamped when Stripe first tried to collect and deduplicated on the invoice id, so copies sent on different days merge. A trial's conversion charge sends `payment_failed` instead. |
 | `topup_completed` | backend | live | `amount_credits`, `top_up_type`, `amount_cents` (the Checkout total or the auto top-up charge), `currency` | Credits are bought. |
 | `subscription_cancellation_scheduled` | backend | live | `subscription_tier` | A paid plan is set to cancel at period end. |
 | `subscription_ended` | backend | live | `subscription_tier`, `billing_cycle`, `reason` (Stripe `cancellation_details.reason`: `cancellation_requested`, `payment_failed`, `payment_disputed`; `payment_failed` too when our own payment-failure handler cancelled the subscription because the balance could not cover a failed renewal, which Stripe would stamp `cancellation_requested`) | A paid subscription ends (Stripe `customer.subscription.deleted`), once per subscription, alongside the ended email. A trial that ends unconverted is `trial_ended` instead; a trial ended by buying another plan sends neither. |
@@ -471,6 +519,7 @@ sent or dropped this way, not while it is held.
 | `briefing_opened` | browser | live | — | The briefing renders on home. Not the plan's `briefing_opened_in_chat`, which is opening it in the chat thread. |
 | `briefing_outcome_clicked` | browser | live | `status` | An outcome row in the briefing is clicked. |
 | `expert_fired` | backend | live | `expert_id` | An expert is fired. |
+| `expert_reset` | backend | live | `expert_id`, `template_id` (`created` for a created expert), `memory_nodes_erased`, `computer_erased`, `soul_reset`, `routines_reset`, `chats_archived`, `approvals_cleared` | An expert is reset: its memory and computer are erased and its chats removed. A strong sign the expert got something wrong. |
 
 Return visits are `$pageview`; account-level retention is computed in
 `retention_task_weekly` and `user_lifecycle`, not sent as events.
@@ -518,6 +567,55 @@ changelog) is not covered.
   never tracked, since its links carry sign-in tokens. Postmark only calls the
   webhook for the record types ticked on the stream's webhook.
 
+## Account deletion
+
+Self-serve account deletion (SECRT-2877), open to every user. These events
+are anonymous: the backend sends each one with `capture_anonymous()`, under a
+fresh random `distinct_id` and with `$process_person_profile: false`,
+so PostHog creates no person and nothing links the event to an account. The
+backend never adds the user id, email or name to them, so they cannot be
+joined to the person's other events.
+
+They are the exception to [Who sends it](#who-sends-it): the clicks are sent
+by the backend too (`POST /api/account/deletion/feedback`), because posthog-js
+attaches the signed-in user's id to every event and browser events wait for
+analytics consent. The dialog carries `ph-no-capture`, so posthog-js
+autocapture and session replay record nothing inside it: the chosen reason and
+the panel buttons never reach PostHog under the person's id.
+
+| Event | Sender | Status | Required properties | Fires when |
+| --- | --- | --- | --- | --- |
+| `account_deletion_started` | backend | live | `plan_state`, `tenure_bucket` (as below), `surface` (`settings`, `paywall`: where the flow was opened) | The Delete account dialog opens: once per open, and reopening counts again. Sent when the button is clicked, so a dialog closed with the X still counts. |
+| `account_deletion_feedback` | backend | live | `plan_state` (`max`, `pro`, `trial`, `none`, `managed` for BASIC, BUSINESS and ENTERPRISE), `tenure_bucket` (account age: `<7d`, `7-30d`, `30-90d`, `90d+`). Optional: `reason` (`privacy`, `cost`, `not_using`, `missing_capability`, `limits`, `other`, `skipped`; absent when only text was typed), `text` (what was typed in the optional field, trimmed, at most 1000 characters; absent when nothing was typed) | Skip or Continue is clicked on the "Why are you leaving?" step, once per pass through it. Skip sends `reason: skipped`, so the skip rate is the share of `skipped`. |
+| `account_deletion_alternative_clicked` | backend | live | `alternative` (`manage_apps`, `disconnect_all`, `billing`, `keep_account`), `plan_state`, `tenure_bucket`. Optional: `reason` (the one the alternative was shown for) | The button of the alternative shown for a reason is clicked: "Manage connected apps", "Disconnect all apps", "Go to Billing" or "Keep my account". |
+| `account_deletion_completed` | backend | live | `plan_state` (as above: the plan the account had), `surface` (`settings`, `paywall`: where the flow was opened) | The account is closed: `POST /api/account/deletion` closes it, and its data is erased 14 days later unless its owner keeps it. A repeat call on an account already closed sends nothing; an account kept and deleted again counts again. |
+| `account_deletion_kept` | backend | live | `tenure_bucket` (as above), `days_left` (whole days that were left before the erasure, 0 to 13) | The owner of a closed account signs in and chooses "Keep my account" (`POST /api/account/deletion/restore` reopens it). Once per kept closure. |
+
+`plan_state` and `tenure_bucket` are read from the account on the server; the
+browser cannot set them. An optional property the person left empty is left
+out, never sent as null. The feedback route accepts 20 calls per account per
+hour and answers 429 after that, so a script cannot flood these counts.
+
+`text` is free text sent as typed, so it can hold anything the person wrote;
+that is one more reason the events are anonymous, and the backend never logs
+it. The deletion source is `surface`, not `source`, which is the
+[base property](#base-properties) (`platform`).
+
+Reading the funnel (someone who reopens the flow counts again, and with no id
+the repeats cannot be removed):
+
+- starts: `account_deletion_started`; read the numbers after the first 30.
+- skip rate: `account_deletion_feedback` with `reason: skipped` over all
+  `account_deletion_feedback`, which counts the passes that reached the
+  confirmation card.
+- save rate: `account_deletion_alternative_clicked` with `alternative` of
+  `keep_account`, `billing` or `manage_apps`, over `account_deletion_started`.
+- completion: `account_deletion_completed` (the accounts that were closed)
+  over `account_deletion_started`.
+- kept: `account_deletion_kept` over `account_deletion_completed`, the closed
+  accounts whose owners changed their mind within the 14 days. Closed minus
+  kept is the accounts erased (give the last 14 days time to run out).
+
 ## LLM analytics
 
 AutoPilot's LLM calls, tool calls and the ratings of its replies, in
@@ -533,8 +631,8 @@ they can hold Gmail or Drive content (Google Limited Use).
 | Event | Sender | Status | Required properties | Fires when |
 | --- | --- | --- | --- | --- |
 | `$ai_generation` | OpenRouter Broadcast | live | set by OpenRouter from the request (`backend/copilot/llm_attribution.py`): `distinct_id` = the request's `user` (the platform user id), `$ai_session_id` = its `session_id` (the chat session id), `$ai_span_name` = `trace.generation_name` (`copilot-title`, `copilot-sdk`, `copilot-baseline`), `$ai_trace_id` = `trace.trace_id` (the reply's trace: the id of the executor turn that made the call, or for a subtask the trace of the turn that spawned it, so all calls behind one reply share it; absent for a call made outside a turn), `metadata_environment` (`local`, `dev`, `prod`), `metadata_impersonated`, `metadata_turn_origin` (what started the turn that made the call: `chat`, `scheduled`, `spawned`, `automation` (a workflow's AutoPilot block) or `system`; a reply's own calls match its `$ai_trace` `turn_origin`, a subtask's calls carry the subtask's, as on its `$ai_span`; absent for a call made outside a turn); `metadata_revision` (the deployed build's git sha, `config.sentry_release`) when it is set; model, tokens, cost and latency from OpenRouter | An AutoPilot LLM call goes through OpenRouter: a session title, an SDK turn (main agent, sub-agents and the CLI's compaction, via `CLAUDE_CODE_EXTRA_BODY`) or a baseline turn. |
-| `$ai_metric` | backend | live | `$ai_metric_name` (`user-feedback`, `copy`), `$ai_metric_value` (`1` thumbs up or copy, `0` thumbs down), `$ai_session_id` and `chat_session_id` (the chat session id), `message_id` (the reply's row id), `message_sequence`, `feedback_id` (the stored rating), `impersonated`; `$ai_trace_id` when the reply row records its trace (`ChatMessage.traceId`, replies written since SECRT-2979); `$ai_feedback_text` when a thumbs-down has a comment | A reply is rated (`POST /api/chat/sessions/{id}/feedback`, `copilot/feedback.py`). Rating a reply again sends another event; the latest per `feedback_id` stands. |
-| `$ai_trace` | backend | live | `$ai_trace_id` (the turn id), `$ai_span_name` = `copilot-turn`, `$ai_session_id` and `chat_session_id`, `$ai_latency` (seconds), `$ai_is_error`, `$ai_error` (the error code, when failed), `turn_id`, `outcome` (`completed`, `cancelled`, `failed`), `engine` (`sdk`, `baseline`, ...), `turn_origin` (`chat`, `scheduled`, `automation` for a turn a workflow's AutoPilot block started, `system`; `spawned` on a subtask's span), `tool_call_count`, `impersonated` | A reply's turn ends, if it reached its engine (`copilot/turn_tracing.py`, `copilot/ai_spans.py`). A redelivered turn sends it again under the same event uuid (dedup key = the turn id), so PostHog keeps one; likewise a subtask's span. |
+| `$ai_metric` | backend | live | `$ai_metric_name` (`user-feedback`, `copy`, `work_check`, `otto_mistake`), `$ai_metric_value` (`1` thumbs up or copy, `0` thumbs down; a work check is `0` bad, `1` okay, `2` great; a mistake is `0`), `$ai_session_id` and `chat_session_id` (the chat session id), `message_id` (the reply's row id), `message_sequence`, `feedback_id` (the stored rating), `impersonated`; `$ai_trace_id` when the reply row records its trace (`ChatMessage.traceId`, replies written since SECRT-2979); `$ai_feedback_text` when a thumbs-down has a comment; `reason` when a work check or mistake card has a picked option | A reply is rated (`POST /api/chat/sessions/{id}/feedback`, `copilot/feedback.py`). Rating a reply again sends another event; the latest per `feedback_id` stands. |
+| `$ai_trace` | backend | live | `$ai_trace_id` (the turn id), `$ai_span_name` = `copilot-turn`, `$ai_session_id` and `chat_session_id`, `$ai_latency` (seconds), `$ai_is_error`, `$ai_error` (the error code, when failed), `turn_id`, `outcome` (`completed`, `cancelled`, `failed`), `engine` (`sdk`, `baseline`, ...), `turn_origin` (`chat`, `scheduled`, `automation` for a turn a workflow's AutoPilot block started, `system`; `spawned` on a subtask's span), `tool_call_count`, `impersonated`, `surface: onboarding_interview` on a turn of the typed onboarding interview (absent for every other chat) | A reply's turn ends, if it reached its engine (`copilot/turn_tracing.py`, `copilot/ai_spans.py`). A redelivered turn sends it again under the same event uuid (dedup key = the turn id), so PostHog keeps one; likewise a subtask's span. |
 | `$ai_span` | backend | live | `$ai_trace_id`, `$ai_span_id`, `$ai_parent_id`, `$ai_span_name`, `$ai_session_id` and `chat_session_id`, `$ai_latency` (seconds), `$ai_is_error`, `impersonated`. A **tool call**: `$ai_span_name` = the tool's name, `tool_call_id`, `cancelled` (platform tools) or `builtin` (the SDK CLI's own tools, sub-agents' calls included; the high-volume lookups `TodoWrite`, `Read`, `Glob`, `Grep`, `LS` and `NotebookRead` get no span, and no built-in gets one with `CHAT_POSTHOG_BUILTIN_TOOL_SPANS=false`), `$ai_is_error` true when it raised, a gate refused it or it answered with an error, but not when it stopped for an approval card or a sign-in, `$ai_error` = the exception's type name when a platform tool raised (never its message); its parent is the turn (the trace root, or the subtask's span) or the tool that called it. A built-in tool's span is parented to the turn, not to the `Task` span of the sub-agent that called it. A **subtask**: `$ai_span_name` = `copilot-subtask`, `$ai_span_id` = its turn id, parent = the spawning tool's span, which its envelope keeps, so a child that waited in the turn queue or a subtask woken by an approval stays in the trace and under the span its spawner gave it (the trace root for one queued or held before this was recorded), `depth`, plus the `$ai_trace` turn properties, with `turn_origin` = `spawned` (or `scheduled` when the subtask's own turn runs unattended) | A platform tool call ends (`BaseTool.execute`, both engines), an SDK built-in tool call ends (Pre/PostToolUse hooks), or a spawned turn ends. |
 
 What joins them:
@@ -568,8 +666,59 @@ Calls that skip OpenRouter never reach Broadcast and have no
 `$ai_generation`: direct Anthropic and Claude Code subscription deployments,
 a user's connected Codex account and the local transport. Auxiliary calls
 that are not attributed yet (the baseline path's context compaction, the
-action gate's classifiers, web search, Graphiti memory) arrive without the
-user or chat when their client goes through OpenRouter.
+action gate's classifiers, web search, Graphiti memory) send no user or
+chat, and none had reached PostHog by 18 Nov 2026: every `$ai_generation`
+in the production project from the past 60 days had both (the check is in
+[`privacy-objections.md`](privacy-objections.md), step 5).
+
+## MCP server
+
+How AI clients (Claude, ChatGPT, Cursor, Claude Code and others) use the
+platform's MCP server (`/api/v2/mcp/`), in PostHog's MCP Analytics
+(SECRT-3867). PostHog's SDK (`posthog.mcp`, wired in
+`backend/api/external/v2/mcp_analytics.py`) sends them, server-side for every
+user, like every backend event. The event names are PostHog's own.
+
+- **Client.** A client of the server's own, not the shared one, because the
+  7.x SDK labels everything its client sends as MCP's, feature flag requests
+  included. It carries `revision` like every backend client, and the server
+  adds `environment` and `source: mcp_server`.
+- **Person.** `distinct_id` is the platform user id of the credential (API
+  key or OAuth access token) that made the request, read from that request,
+  not from the SDK's per-session identity. A request with no user sends
+  nothing.
+- **Content.** An event is sent with the properties in the table below, the
+  base properties and the client's own markers (`$lib`, `$lib_version`), and
+  nothing else (`SENT_PROPERTIES`, `CLIENT_PROPERTIES`). The list is applied
+  when the SDK hands the event over and again as the client queues it, after
+  the client has merged in anything of its own, such as a PostHog context
+  tag. Everything else is removed before sending, including a tool's arguments
+  (`$mcp_parameters`), its result (`$mcp_response`), error text
+  (`$mcp_error_message`), agent intent (`$mcp_intent`), exception frames
+  (`$exception_list`) and any property a later SDK adds until it is listed.
+  The SDK's exception events are off. Its `context`, `llm_model` and
+  `conversation_id` tool parameters are off, so clients see the server's
+  tools and results unchanged.
+- **Session.** The server is stateless, so the SDK mints a session at
+  `initialize` and returns it in the `Mcp-Session-Id` header, and a client
+  that sends it back keeps one `$session_id` across requests.
+
+| Event | Sender | Status | Required properties | Fires when |
+| --- | --- | --- | --- | --- |
+| `$mcp_initialize` | backend (MCP Analytics SDK) | live | `$mcp_client_name`, `$mcp_client_version`, `$mcp_client_user_agent`, `$mcp_protocol_version`, `$mcp_server_name`, `$mcp_duration_ms`, `$session_id`, `$mcp_server_build` (the deployed build's git sha) when set | A client sends `initialize`. A tool call in a session the SDK saw no `initialize` for sends one first. |
+| `$mcp_tools_list` | backend (MCP Analytics SDK) | live | `$mcp_listed_tool_names` (the tools the credential's permissions allow), `$mcp_is_error`, `$mcp_duration_ms`, client and session as above | A client lists the tools. |
+| `$mcp_tool_call` | backend (MCP Analytics SDK) | live | `$mcp_tool_name`, `$mcp_is_error` (also true for a call the server refused, such as a missing permission), `$mcp_error_type` (the exception's class, never its message) when it failed, `$mcp_input_keys` (the names of the arguments sent, not their values), `$mcp_duration_ms`, client and session as above | A tool call ends. |
+
+## Feedback prompts
+
+Sent server-side for every user, whatever their cookie consent. An admin
+acting as a user sends none.
+
+| Event | Sender | Status | Required properties | Fires when |
+| --- | --- | --- | --- | --- |
+| `feedback_prompt_shown` | backend | live | `prompt_id`, `kind` | A prompt's limit allows it and the app or Otto claims it (`POST /api/feedback-prompts/claim`, `copilot/tools/feedback_prompts.py`). |
+| `feedback_prompt_answered` | backend | live | `prompt_id`, `kind`, `reason`, `note`, `score` | A tap on a page-level prompt is saved (`PATCH /api/feedback-prompts/{id}`). Each tap sends another event; the latest per `prompt_id` stands. Work checks and mistake cards send `$ai_metric` instead. |
+| `otto_mistake_flagged` | backend | live | `$ai_session_id` and `chat_session_id`, `prompt_id`; `$ai_trace_id` when the turn has one; `reason` when the user's message already said what went wrong (then no card asks); no conversation content | Otto calls `flag_mistake`, at most once per chat, on every surface including chat platforms. |
 
 ## Experiments
 
@@ -585,11 +734,15 @@ so an experiment can be read in PostHog and Looker alike.
 
 The backend keeps these on the person (distinct id = platform user id) with
 a `$set` event (`PostHogEvent.SET_PERSON_PROPERTIES`), sent from
-`backend/data/posthog_lifecycle_sync.py` after signup, tier changes and every
-Stripe subscription sync, and by a daily sweep at 04:15 UTC. The lifecycle
-events above mark the moment something happens; these properties hold the
-person's current state, so a cohort or breakdown can filter on them without
-replaying events.
+`backend/data/posthog_lifecycle_sync.py` after signup, every Stripe
+subscription sync (except a cancel made by an account deletion, whose person
+the erasure deletes) and every tier write outside one
+(`credit.set_subscription_tier`, the admin's `rate_limit.set_user_tier`), and
+by a daily sweep at 04:15 UTC. The 6-hourly tier sweep sends nothing itself:
+its users all have a Stripe customer, so the daily sweep brings their persons
+up to date. The lifecycle events above mark the moment
+something happens; these properties hold the person's current state, so a
+cohort or breakdown can filter on them without replaying events.
 
 | Property | Value |
 | --- | --- |
@@ -599,10 +752,21 @@ replaying events.
 | `subscription_started_at` | When the person first became a paying subscriber: the earliest start of any paid subscription, kept across a resubscribe after a gap. For a converted trial, the conversion (its first successful charge), not the trial start. |
 | `subscription_canceled_at` | When the current or last paid subscription was canceled, while `subscription_canceled` or `subscription_ended`. |
 | `subscription_ended_at` | When it ended, while `subscription_ended`. |
+| `subscription_tier` | The plan tier as stored (`User.subscriptionTier`): `NO_TIER`, `TRIAL`, `PRO`, `MAX`, `BUSINESS` (Team), `ENTERPRISE`, or the legacy `BASIC`, the same values as the events' `subscription_tier` and `chat_blocked.tier`. It is the plan the account is on, not proof of payment (an admin grant is a tier too; `subscription_status` says who pays); the usage limits treat a `TRIAL` whose trial has ended as `NO_TIER` until Stripe's trial-end update moves the stored tier. Break any event down by it, `chat_blocked` included, to split it by plan (SECRT-3411). The event property of the same name on `plan_selected`, `checkout_started`, `trial_offer_viewed` and `trial_started` is the plan picked or offered, not the person's plan: pick the person property in a breakdown. |
 
 Dates are ISO-8601 UTC strings of the lifecycle moment, not of the sync. A
 date that doesn't apply to the current status is `$unset`, never sent as
 null.
+
+`subscription_tier` is also set at every sign-in of an existing account
+(`POST /api/auth/user`), from the stored row. That reaches accounts the daily
+sweep doesn't cover (no Stripe customer and no trial, such as an admin grant
+or a signup on `NO_TIER`) before their tier next changes, and repairs a sync
+PostHog never got. A tier change that lands during a sign-in can be
+overwritten by the sign-in's older read until the next sign-in or sync. `poetry run python
+scripts/backfill_posthog_lifecycle.py --send --all-users` sets it on everyone
+at once. A person property is the value now, not at the time of the event:
+a breakdown of last month's events by it shows each person's current plan.
 
 `subscription_status` counts only **paying** subscribers as `subscribed`
 (SECRT-2795). First match wins:
@@ -632,9 +796,10 @@ null.
   now has a live free subscription (another one, or the same one given a
   coupon after it first charged) is `signed` (not `payment_failed` or
   `subscription_ended`), keeping their first paid start.
-- **The plan tier is not read.** An admin-granted plan (ENTERPRISE, BUSINESS
-  or any other) with no paid Stripe subscription is `signed`; one who pays
-  through Stripe is `subscribed` by the usual rule.
+- **The status does not read the plan tier.** An admin-granted plan
+  (ENTERPRISE, BUSINESS or any other) with no paid Stripe subscription is
+  `signed`; one who pays through Stripe is `subscribed` by the usual rule.
+  The tier is `subscription_tier`, beside it.
 - **The user canceled** a trial when it was set to cancel, or canceled on
   request without a comment of ours (a comment the customer typed in the
   billing portal still counts as theirs). Our own cancels (after a failed
@@ -792,11 +957,15 @@ line:
 - **`subscription_changed` covers upgrades only.** The plan also counts
   cancellations and downgrades there; `subscription_cancellation_scheduled`
   and `subscription_ended` stay separate events.
+- **`chat_blocked` covers every surface, not only the chat.** The plan's
+  `reason` (`usage_limit`, `rate_limit`) is kept, and `limit`, `outcome` and
+  `surface` say which limit stopped what, and where: a schedule, a chat bot
+  or a block refused by the same limit is the same event.
 - **`chat_outcome` has two outcome types.** Only `agent_run_success` and
   `schedule_created` have an emitter. `agent_created`, `trigger_setup`,
   `artifact_created`, `file_produced` and `answer_only` do not.
 - **Plan events we do not send yet** (`signup_started`, `chat_session_started`,
-  `chat_response_completed`, `chat_blocked`, `screen_viewed`,
+  `chat_response_completed`, `screen_viewed`,
   `screen_engaged`, `milestone_reached`, the builder and library families,
   `email_sent`, ...) come with the plan's phases, not with this list.
 - **`email_delivered` instead of the plan's `email_sent`.** Postmark's
@@ -817,4 +986,7 @@ so nobody adds a duplicate:
 - `$pageleave`, `$autocapture`, `$identify` and `$feature_flag_called`:
   posthog-js (`capture_pageleave` and `autocapture` are on).
 - `$ai_generation`: OpenRouter Broadcast, for every AutoPilot LLM call that
-  goes through OpenRouter (see [LLM analytics](#llm-analytics)).
+  goes through OpenRouter with the user attached (see
+  [LLM analytics](#llm-analytics)).
+- `$mcp_initialize`, `$mcp_tools_list` and `$mcp_tool_call`: PostHog's MCP
+  Analytics SDK, for the MCP server (see [MCP server](#mcp-server)).
