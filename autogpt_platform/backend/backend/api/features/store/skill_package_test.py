@@ -23,6 +23,7 @@ from backend.copilot.tools.skills import (
     SkillFile,
     list_user_skill_files,
     parse_skill_markdown,
+    read_user_skill_files,
     store_user_skill,
 )
 from backend.copilot.tools.workspace_files import (
@@ -187,6 +188,26 @@ async def test_a_published_package_survives_install_into_an_expert(
     with open(materialised, "rb") as handle:
         assert handle.read() == source.read_bytes()
     assert os.stat(materialised).st_mode & 0o111
+
+
+async def test_a_binary_sibling_installs_byte_for_byte(
+    creator: str, expert: str, setup_admin_user: str
+):
+    """Every other fixture here is UTF-8 text, so a copy that decoded the bytes
+    as text on the way through would pass them all."""
+    logo = SkillFile(
+        relative_path="assets/logo.png",
+        content=b"\x89PNG\r\n\x1a\n" + bytes(range(256)),
+    )
+    await _store_library_package(creator, [logo])
+    await _publish(creator, setup_admin_user)
+    await skill_db.install_marketplace_skill(creator, SLUG, expert_id=expert)
+
+    installed = await read_user_skill_files(creator, SLUG, expert_id=expert)
+
+    assert [(f.relative_path, f.content) for f in installed] == [
+        (logo.relative_path, logo.content)
+    ]
 
 
 async def test_the_version_keeps_its_own_bytes_when_the_library_copy_changes(

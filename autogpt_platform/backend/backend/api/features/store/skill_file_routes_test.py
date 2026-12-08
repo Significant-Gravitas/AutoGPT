@@ -75,6 +75,26 @@ async def test_a_file_whose_type_has_no_name_is_decided_on_its_bytes(
     assert text == "all:\n\techo hi\n"
 
 
+async def test_a_file_with_no_named_type_that_is_not_text_is_refused_on_its_bytes(
+    creator: str, setup_admin_user: str
+):
+    """The other half of the decode above: with no type to refuse it by, the
+    bytes are the only thing standing between the viewer and a binary file."""
+    await _publish(
+        creator,
+        [SkillFile(relative_path="Makefile", content=b"\x89PNG\r\n\x1a\n\xff\xfe")],
+        approved_by=setup_admin_user,
+    )
+
+    with pytest.raises(fastapi.HTTPException) as refused:
+        await skill_routes.read_marketplace_skill_file(
+            slug=SLUG, path="Makefile", version_id=None, user_id=None
+        )
+
+    assert refused.value.status_code == 415
+    assert "not valid UTF-8" in refused.value.detail
+
+
 async def test_a_file_over_the_cap_is_refused_without_reading_its_bytes(
     creator: str, setup_admin_user: str, mocker: pytest_mock.MockerFixture
 ):
