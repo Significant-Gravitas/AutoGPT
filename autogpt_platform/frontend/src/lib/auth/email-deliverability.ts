@@ -17,10 +17,14 @@ const DISPOSABLE_DOMAINS = new Set(list.domains);
 // Temporary-inbox services that rotate domains faster than the list: any
 // domain whose mail lands on one of these hosts is disposable too.
 export const DISPOSABLE_MX_HOSTS = new Set([
+  "email-fake.com",
   "email.chatgpt.org.uk",
+  "emailfake.com",
   "generator.email",
   "in.mail.tm",
+  "mx.add5000.com",
   "mx.smtp.is",
+  "tempm.com",
 ]);
 
 const DNS_TIMEOUT_MS = 2500;

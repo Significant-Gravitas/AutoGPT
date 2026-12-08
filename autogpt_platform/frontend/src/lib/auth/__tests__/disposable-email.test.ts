@@ -44,10 +44,14 @@ describe("assertNotDisposableEmail", () => {
   );
 
   test.each([
+    "email-fake.com.",
     "email.chatgpt.org.uk.",
+    "emailfake.com.",
     "generator.email.",
     "in.mail.tm.",
+    "mx.add5000.com.",
     "mx.smtp.is.",
+    "tempm.com.",
   ])(
     "refuses an unlisted domain whose mail goes to the temporary-inbox host %s",
     async (exchange) => {
