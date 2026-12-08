@@ -24,8 +24,8 @@ import {
   isYouTubeUrl,
 } from "@/components/molecules/YouTubeEmbed/helpers";
 
-// No `g` flag: `.test()` on a global regex starts where its last match ended,
-// so a pattern would miss text the previous output had already matched.
+// No `g` flag: `.test()` on a global regex resumes from its last match, so the
+// next output would be searched from where the previous output's match ended.
 const markdownPatterns = [
   /```[\s\S]*?```/u, // Fenced code blocks (check first)
   /^#{1,6}\s+\S+/mu, // ATX headers (require content)
