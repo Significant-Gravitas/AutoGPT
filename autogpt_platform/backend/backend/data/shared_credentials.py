@@ -107,14 +107,14 @@ async def get_shared_credential(
 
 
 async def get_owner_credentials(
-    owner_key: str, organization_id: str | None
+    owner_key: str, organization_id: str
 ) -> list[Credentials]:
     """One team's or the organization's active connections, oldest first:
     the list the credentials store reads for *owner_key*."""
     owner_type, owner_id = parse_shared_owner_key(owner_key)
     rows = await prisma.integrationcredential.find_many(
         where={
-            "organizationId": organization_id or "",
+            "organizationId": organization_id,
             "ownerType": owner_type,
             "ownerId": owner_id,
             "status": "active",
@@ -125,7 +125,7 @@ async def get_owner_credentials(
 
 
 async def update_owner_credential(
-    owner_key: str, organization_id: str | None, updated: Credentials
+    owner_key: str, organization_id: str, updated: Credentials
 ) -> None:
     """Store a refreshed or re-marked copy of one of *owner_key*'s active
     connections, leaving every other row alone.
@@ -137,7 +137,7 @@ async def update_owner_credential(
     count = await prisma.integrationcredential.update_many(
         where={
             "id": updated.id,
-            "organizationId": organization_id or "",
+            "organizationId": organization_id,
             "ownerType": owner_type,
             "ownerId": owner_id,
             "status": "active",

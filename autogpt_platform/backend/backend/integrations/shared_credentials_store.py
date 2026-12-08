@@ -37,16 +37,24 @@ class SharedCredentialsStore(IntegrationCredentialsStore):
     """`IntegrationCredentialsStore` over one owner's connections, keyed by
     the owner's key where the base class takes a user id."""
 
+    @property
+    def _owner_organization_id(self) -> str:
+        """The organization this store reads and writes in; a team's or an
+        organization's connections are never read outside one."""
+        if self.organization_id is None:
+            raise ValueError("A shared credentials store needs an organization")
+        return self.organization_id
+
     async def _get_persisted_user_creds_unlocked(
         self, user_id: str
     ) -> list[Credentials]:
         if prisma.is_connected():
             return await shared_credentials.get_owner_credentials(
-                user_id, self.organization_id
+                user_id, self._owner_organization_id
             )
         return list(
             await get_database_manager_async_client().get_owner_credentials(
-                owner_key=user_id, organization_id=self.organization_id
+                owner_key=user_id, organization_id=self._owner_organization_id
             )
         )
 
@@ -60,11 +68,13 @@ class SharedCredentialsStore(IntegrationCredentialsStore):
     ) -> None:
         if prisma.is_connected():
             await shared_credentials.update_owner_credential(
-                user_id, self.organization_id, updated
+                user_id, self._owner_organization_id, updated
             )
             return
         await get_database_manager_async_client().update_owner_credential(
-            owner_key=user_id, organization_id=self.organization_id, updated=updated
+            owner_key=user_id,
+            organization_id=self._owner_organization_id,
+            updated=updated,
         )
 
     async def _set_user_integration_creds(

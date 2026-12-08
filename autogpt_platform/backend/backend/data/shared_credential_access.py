@@ -30,6 +30,8 @@ from backend.data.shared_credentials import (
 )
 from backend.data.tenancy import lock_live_scope_shared
 from backend.data.user import lock_user_credentials
+from backend.integrations.credentials_store import provider_matches
+from backend.integrations.providers import ProviderName
 from backend.util.encryption import JSONCryptor
 from backend.util.exceptions import (
     ConflictError,
@@ -207,6 +209,7 @@ async def give_credential(
                 "teamId": team_id,
             },
         )
+        # Kept for a delete that takes neither of this transaction's locks.
         if given is None:
             raise NotFoundError(NOT_FOUND)
         action = "CREDENTIAL_GIVEN_TO_TEAM" if team_id else "CREDENTIAL_GIVEN_TO_ORG"
@@ -238,6 +241,8 @@ async def remove_shared_credential(
         removed = to_shared_credential(row) if row else None
         if row is None or removed is None:
             raise NotFoundError(NOT_FOUND)
+        # The route checked this before taking the lease; it's checked again
+        # here, in the transaction that writes.
         refusal = await ownership.shared_role_refusal(
             user_id, organization_id, row.teamId, SharedAction.MANAGE_CONNECTIONS, tx
         )
@@ -293,7 +298,8 @@ def _check_giveable(credentials: Credentials) -> None:
         credentials.type == "oauth2"
         and (
             credentials.refresh_strategy == "provider_runtime"
-            or credentials.provider == "codex"
+            # An older row spells it "ProviderName.CODEX".
+            or provider_matches(credentials.provider, ProviderName.CODEX.value)
         )
     ):
         raise NotAuthorizedError(STAYS_WITH_ACCOUNT)

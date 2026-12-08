@@ -247,12 +247,31 @@ async def test_connections_stay_within_their_owners_bounds(
     )
     assert added.id != personal.id
     assert (await _owner_of(personal.id))[0] == CredentialOwnerType.USER
-    assert (
-        await routes.list_shared_credentials(
-            _ctx(team_admin, org.id, team), None, ProviderName.GITHUB
+    for provider, listed in ((ProviderName.GITHUB, []), (ProviderName.OPENAI, [added])):
+        assert [
+            credential.id
+            for credential in await routes.list_shared_credentials(
+                _ctx(team_admin, org.id, team), None, provider
+            )
+        ] == [credential.id for credential in listed]
+
+    # Removal reaches only this organization's shared connections: not a
+    # member's own, nor another organization's, even for the owner of both.
+    theirs = _api_key()
+    await set_user_credentials(team_admin, [theirs], org.id)
+    other_orgs = await _add(owner, elsewhere.id, None)
+    for foreign in (theirs.id, other_orgs.id):
+        with pytest.raises(NotFoundError):
+            await routes.remove_shared_credential(_ctx(owner, org.id, None), foreign)
+        with pytest.raises(NotFoundError):
+            await access.remove_shared_credential(
+                foreign, user_id=owner, organization_id=org.id
+            )
+        row = await prisma.models.IntegrationCredential.prisma().find_unique_or_raise(
+            where={"id": foreign}
         )
-        == []
-    )
+        assert row.status == "active"
+    assert (await _owner_of(theirs.id))[0] == CredentialOwnerType.USER
 
     # One that triggers use stays until they're removed.
     await _webhook(team_admin, org.id, added.id)
@@ -469,12 +488,16 @@ async def test_giving_a_connection_keeps_its_id_for_the_workflows_that_name_it(
             routes.GiveCredentialRequest(team_id=personal_team),
         )
 
-    # AutoGPT-managed keys and sign-ins tied to their account stay with it.
+    # AutoGPT-managed keys and sign-ins tied to their account stay with it,
+    # however an older row spells the provider.
     managed = _api_key().model_copy(update={"is_managed": True})
     chatgpt = _sign_in().model_copy(update={"provider": "codex"})
+    older_chatgpt = _sign_in().model_copy(update={"provider": "ProviderName.CODEX"})
     runtime = _sign_in().model_copy(update={"refresh_strategy": "provider_runtime"})
-    await set_user_credentials(team_admin, [hooked, managed, chatgpt, runtime], org.id)
-    for kept in (managed, chatgpt, runtime):
+    await set_user_credentials(
+        team_admin, [hooked, managed, chatgpt, older_chatgpt, runtime], org.id
+    )
+    for kept in (managed, chatgpt, older_chatgpt, runtime):
         with pytest.raises(NotAuthorizedError):
             await routes.give_credential(
                 admin_ctx,

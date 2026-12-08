@@ -92,6 +92,23 @@ async def test_the_shared_store_writes_one_row_and_never_a_whole_list(mocker):
     assert await store.get_all_creds("team:team-1") == [stored]
 
 
+@pytest.mark.asyncio
+async def test_a_shared_store_reads_nothing_outside_an_organization(mocker):
+    read = mocker.patch(
+        "backend.integrations.shared_credentials_store.shared_credentials"
+        ".get_owner_credentials",
+        AsyncMock(),
+    )
+    mocker.patch(
+        "backend.integrations.shared_credentials_store.prisma.is_connected",
+        return_value=True,
+    )
+
+    with pytest.raises(ValueError):
+        await SharedCredentialsStore().get_all_creds("team:team-1")
+    read.assert_not_awaited()
+
+
 async def _no_lock(_owner_key: str):
     @asynccontextmanager
     async def held():
