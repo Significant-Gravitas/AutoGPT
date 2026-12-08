@@ -85,6 +85,7 @@ from backend.executor.input_depth import (
     validate_starting_node_input_depth,
 )
 from backend.executor.nesting import nested_context, resumed_chain
+from backend.executor.run_credentials import RunCredentials
 from backend.integrations.credentials_store import (
     CredentialsSnapshot,
     is_system_credential,
@@ -1187,9 +1188,12 @@ async def _construct_starting_node_execution_input(
     dry_run: bool = False,
     credentials_owner_id: Optional[str] = None,
     trigger_setup: bool = False,
+    organization_id: Optional[str] = None,
 ) -> tuple[list[tuple[str, BlockInput]], set[str]]:
     """
     Validates and prepares the input data for executing a graph.
+    *organization_id* is the run's: the team's and organization's connections
+    the user may use there validate as theirs do.
     This function checks the graph for starting nodes, validates the input data
     against the schema, and resolves dynamic input pins into a single list,
     dictionary, or object.
@@ -1211,7 +1215,11 @@ async def _construct_starting_node_execution_input(
         ]
     """
     # Use new validation function that includes credentials
-    user_credentials = _credentials_snapshot(user_id)
+    user_credentials = RunCredentials(
+        lambda: get_integration_credentials_store().get_all_creds(user_id),
+        user_id,
+        organization_id,
+    )
     validation_errors, nodes_to_skip = await validate_graph_with_credentials(
         graph,
         user_id,
@@ -1402,6 +1410,7 @@ async def validate_and_construct_node_execution_input(
         dry_run=dry_run,
         credentials_owner_id=credentials_owner_id,
         trigger_setup=trigger_setup,
+        organization_id=organization_id,
     )
     validate_starting_node_input_depth(starting_nodes_input)
     # Also enforced by create_graph_execution; here a schedule or a request is

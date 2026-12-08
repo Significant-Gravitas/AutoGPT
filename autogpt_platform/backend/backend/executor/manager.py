@@ -78,6 +78,7 @@ from backend.executor.cost_tracking import (
     drain_pending_cost_logs,
     log_system_credential_cost,
 )
+from backend.executor.run_credentials import credentials_source
 from backend.integrations.codex.access import enforce_codex_access
 from backend.integrations.credential_lease import (
     CredentialLease,
@@ -1071,8 +1072,21 @@ async def _execute_node_authorized(
                         f"'{field_name}' have not been granted to this expert. "
                         f"Grant them on the expert's Integrations page."
                     )
-            if resolve_user_id != user_id:
-                # Do not copy the owner's credential title into the consumer's
+            # A person's run may also read a team's or the organization's
+            # connection they may use there; an OWNER-mode reference stays the
+            # owner's.
+            source_manager, source_key = (
+                await credentials_source(
+                    creds_manager,
+                    user_id,
+                    execution_context.organization_id,
+                    credentials_meta.id,
+                )
+                if resolve_user_id == user_id
+                else (creds_manager, resolve_user_id)
+            )
+            if source_key != user_id:
+                # Do not copy another owner's credential title into this run's
                 # execution record. Secrets are never written to input_data.
                 credentials_meta = credentials_meta.model_copy(update={"title": None})
             # Write normalized values back so JSON schema validation also passes
@@ -1084,8 +1098,8 @@ async def _execute_node_authorized(
                     f"credential references (field '{field_name}')"
                 )
             if field_info.credential_reference_only:
-                credentials = await creds_manager.get(
-                    resolve_user_id,
+                credentials = await source_manager.get(
+                    source_key,
                     credentials_meta.id,
                 )
                 if not (
@@ -1105,7 +1119,7 @@ async def _execute_node_authorized(
                 continue
             try:
                 credentials, lease = await _get_node_credentials(
-                    creds_manager, resolve_user_id, credentials_meta
+                    source_manager, source_key, credentials_meta
                 )
             except ValueError:
                 # Credential was deleted or doesn't exist.
@@ -1170,6 +1184,7 @@ async def _execute_node_authorized(
             credentials_owner_id=credentials_owner_id,
             owner_field_values=owner_field_values,
             expert_id=execution_context.expert_id,
+            organization_id=execution_context.organization_id,
         )
         extra_exec_kwargs.update(auto_extra_kwargs)
     except BaseException:

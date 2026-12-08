@@ -11,6 +11,7 @@ from typing import Any, Mapping
 
 from backend.blocks._base import BlockSchema
 from backend.data.db_accessors import experts_db
+from backend.executor.run_credentials import credentials_source
 from backend.integrations.credential_lease import CredentialLease
 from backend.integrations.credentials_store import (
     is_system_credential,
@@ -38,11 +39,14 @@ async def acquire_auto_credentials(
     credentials_owner_id: str | None = None,
     owner_field_values: Mapping[str, Mapping[str, Any]] | None = None,
     expert_id: str | None = None,
+    organization_id: str | None = None,
 ) -> tuple[dict[str, Any], list[CredentialLease]]:
     """Resolve ``auto_credentials`` from ``GoogleDriveFileField``-style inputs.
 
     ``expert_id`` holds the picker credentials to that expert's grants, the same
-    allow-list the explicit credential fields go through.
+    allow-list the explicit credential fields go through. With the run's
+    ``organization_id``, a picked sign-in that a team or the organization owns
+    resolves there when the user may use it (`credentials_source`).
 
     Returns:
         (extra_exec_kwargs, locks): kwargs to inject into block execution,
@@ -117,10 +121,15 @@ async def acquire_auto_credentials(
                                 f"not been granted to this expert. Grant them "
                                 f"on the expert's Integrations page."
                             )
-                    try:
-                        lease = await creds_manager.acquire_lease(
-                            resolve_user_id, cred_id
+                    source_manager, source_key = (
+                        await credentials_source(
+                            creds_manager, user_id, organization_id, cred_id
                         )
+                        if resolve_user_id == user_id
+                        else (creds_manager, resolve_user_id)
+                    )
+                    try:
+                        lease = await source_manager.acquire_lease(source_key, cred_id)
                     except ValueError:
                         if resolve_user_id != user_id:
                             # OWNER mode: the graph owner's referenced file
