@@ -166,8 +166,13 @@ what it read, so a flag deleted in PostHog turns `dev` red.
 personal API key whose only scope is reading feature flags, limited to
 projects 281733 and 117338. It is a secret of the `feature-flag-check`
 environment, which only `dev` and `master` can use. Without it the snapshot
-job writes nothing and passes. To rotate it, make a new key with the same scope
-and projects, replace the secret, and then delete the old key.
+job writes nothing and passes. Before a new key becomes the secret, run the
+script once by hand with it in `POSTHOG_FLAG_CHECK_READ_KEY`:
+`FLAG_CHECK_MODE=snapshot`, then `FLAG_CHECK_MODE=check`, on the same
+`FLAG_SNAPSHOT_PATH`. A declared flag the backend can't evaluate in memory
+fails `check`, and a local run names it before the first snapshot fails every
+pull request. To rotate it, make a new key with the same scope and projects,
+replace the secret, and then delete the old key.
 
 **Removing a flag.** Remove the code first. Delete the PostHog definition once
 the release without that code is live, so a rolling deploy never reads a flag

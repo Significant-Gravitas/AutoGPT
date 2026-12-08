@@ -287,6 +287,24 @@ class TestWhatTheCodeDeclares(TempTree):
             [(f"{experts}/a.yml", 1, message), (f"{experts}/b.yml", 1, message)],
         )
 
+    def test_only_a_top_level_access_flag_key_is_read(self):
+        small_tree(self.root)
+        experts = "autogpt_platform/catalog/experts"
+        write(
+            self.root,
+            f"{experts}/a.yml",
+            '"access_flag": quoted-key\nidentity: |-\n  access_flag: prose\n',
+        )
+        write(self.root, f"{experts}/b.yml", "preload:\n  access_flag: nested\n")
+
+        code = ffc.declared_flags(self.root)
+
+        self.assertEqual(code.errors, [])
+        self.assertEqual(
+            [(f.key, f.line) for f in code.flags if f.name == "a roster access_flag"],
+            [("quoted-key", 1)],
+        )
+
     def test_a_literal_key_read_outside_tests_is_an_error(self):
         small_tree(self.root)
         backend = "autogpt_platform/backend/backend"

@@ -50,7 +50,9 @@ FLAG_ENUM = (f"{BACKEND}/util/feature_flag/__init__.py", "Flag")
 FRONTEND_FLAG_ENUM = (f"{BACKEND}/util/feature_flag/frontend.py", "FrontendFlag")
 EXPERIMENT_ENUM = (f"{BACKEND}/data/experiments.py", "Experiment")
 CATALOG_EXPERTS = "autogpt_platform/catalog/experts"
-ACCESS_FLAG = re.compile(r"^\s*access_flag\s*:\s*(.*?)\s*$")
+# A top-level key, quoted or not: the catalog reads access_flag from a
+# template's top level only, and text inside a block scalar is indented.
+ACCESS_FLAG = re.compile(r"""^(["']?)access_flag\1\s*:\s*(.*?)\s*$""")
 
 # Readers that take a flag key; a string literal there skips the enums.
 FLAG_READERS = frozenset(
@@ -216,7 +218,7 @@ def _catalog_access_flags(root: Path, code: Code) -> None:
             match = ACCESS_FLAG.match(line)
             if not match:
                 continue
-            raw = match.group(1)
+            raw = match.group(2)
             raw = "" if raw.startswith("#") else raw.split(" #", 1)[0].strip()
             if raw in BLOCK_SCALARS or (not raw and _value_continues(lines, number)):
                 code.errors.append(
@@ -294,7 +296,12 @@ def _literal_key_reader(node: ast.AST) -> str | None:
     if not isinstance(node, ast.Call):
         return None
     func = node.func
-    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+    if isinstance(func, ast.Name):
+        name = func.id
+    elif isinstance(func, ast.Attribute):
+        name = func.attr
+    else:
+        return None
     if name not in FLAG_READERS | EXPERIMENT_READERS:
         return None
     candidates = list(node.args[:1]) + [
