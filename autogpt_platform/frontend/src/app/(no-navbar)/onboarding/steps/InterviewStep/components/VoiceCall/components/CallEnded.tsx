@@ -18,6 +18,8 @@ interface Props {
   check?: ReactNode;
   ending: CallEnding;
   endReason: string | null;
+  // Another call may be offered: the person's voice time is not used up.
+  canCall: boolean;
   isLeaving: boolean;
   finishFailure: StartFailure | null;
   endingData: EndingData;
@@ -43,6 +45,7 @@ export function CallEnded({
   check = null,
   ending,
   endReason,
+  canCall,
   isLeaving,
   finishFailure,
   endingData,
@@ -59,6 +62,7 @@ export function CallEnded({
   if (ending.kind === "insufficient") {
     return (
       <CallInsufficient
+        canCall={canCall}
         onCallAgain={onCallAgain}
         onTypeInstead={onTypeInstead}
         onSkip={onSkip}
@@ -83,14 +87,16 @@ export function CallEnded({
     ending.kind === "saved_before";
   const otherWays = check ?? (
     <>
-      <Button
-        variant={leadsWithCall ? "primary" : "secondary"}
-        size="large"
-        disabled={isLeaving}
-        onClick={onCallAgain}
-      >
-        Call again
-      </Button>
+      {canCall && (
+        <Button
+          variant={leadsWithCall ? "primary" : "secondary"}
+          size="large"
+          disabled={isLeaving}
+          onClick={onCallAgain}
+        >
+          Call again
+        </Button>
+      )}
       <Button
         variant="ghost"
         size="large"

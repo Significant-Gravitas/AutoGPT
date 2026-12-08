@@ -20,6 +20,7 @@ import { SidePanel } from "../Endings/components/SidePanel";
 import { StartOver } from "../Endings/components/StartOver";
 import type { CallProgress } from "./helpers";
 import {
+  CALLS_SPENT_COPY,
   callStatusCopy,
   finishingOf,
   isReturnedEnding,
@@ -152,6 +153,7 @@ export function VoiceCall({ call, progress }: Props) {
             check={check}
             ending={call.ending}
             endReason={call.endReason}
+            canCall={!call.isVoiceSpent}
             isLeaving={call.isLeaving}
             finishFailure={call.finishFailure}
             endingData={{
@@ -178,6 +180,12 @@ export function VoiceCall({ call, progress }: Props) {
           />
         )}
 
+        {call.phase === "ended" && call.ending && call.isVoiceSpent && (
+          <Text variant="small" tone="secondary" role="status" align="center">
+            {CALLS_SPENT_COPY}
+          </Text>
+        )}
+
         {finishing && call.phase === "ended" && (
           <CallFinishing headline={null} stage={finishing.stage} />
         )}
@@ -191,7 +199,7 @@ export function VoiceCall({ call, progress }: Props) {
         {/* The way to do the interview over, under a call that took it. */}
         {call.phase === "ended" && call.ending?.kind === "team" && (
           <StartOver
-            canCall
+            canCall={!call.isVoiceSpent}
             hasKept
             isDisabled={call.isLeaving}
             failure={call.startOverFailure}

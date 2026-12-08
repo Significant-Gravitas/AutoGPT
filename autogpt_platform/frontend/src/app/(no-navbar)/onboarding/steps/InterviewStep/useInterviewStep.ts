@@ -26,6 +26,7 @@ import { recordSkippedTake } from "../BrainDumpStep/useBrainDumpStep";
 import { useMicrophonePermission } from "../BrainDumpStep/useMicrophonePermission";
 import { forgetShownPlan } from "../SubscriptionStep/components/PlanPanel/helpers";
 import {
+  CALLS_SPENT_COPY,
   callProgressOf,
   errorNameOf,
   type MicrophoneRefusal,
@@ -272,6 +273,7 @@ export function useInterviewStep() {
   const canOfferCall =
     voiceFlag.enabled &&
     !isVoiceUnavailable &&
+    !voice.isVoiceSpent &&
     micRefusal === null &&
     microphone.state !== "denied";
 
@@ -491,7 +493,7 @@ export function useInterviewStep() {
 
   // A call asked for from the typed interview's ending was refused: that
   // ending shows again, as it was.
-  function refuseStartOverByCall(message: string) {
+  function refuseStartOverByCall(message: string | null) {
     setSurface("type");
     setStartOverFailure(message);
   }
@@ -863,6 +865,7 @@ export function useInterviewStep() {
       hasKept: hasAnswered(messages),
       isStartingOver,
       failure: startOverFailure,
+      note: voice.isVoiceSpent ? CALLS_SPENT_COPY : null,
       onOpen: () => trackTypedEndingAction("start_over"),
       onCallAgain: startOverByCall,
       onTypeInstead: startOverByTyping,

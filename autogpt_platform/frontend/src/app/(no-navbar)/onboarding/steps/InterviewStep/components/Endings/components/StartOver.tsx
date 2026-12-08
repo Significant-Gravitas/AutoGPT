@@ -12,6 +12,9 @@ interface Props {
   isDisabled: boolean;
   // Why the server refused the last start-over; the ending above stays.
   failure?: string | null;
+  // A word about the ways on that are not offered, such as calls once the
+  // person's voice time is used up.
+  note?: string | null;
   onOpen: () => void;
   onCallAgain: () => void;
   onTypeInstead: () => void;
@@ -23,6 +26,7 @@ export function StartOver({
   hasKept,
   isDisabled,
   failure = null,
+  note = null,
   onOpen,
   onCallAgain,
   onTypeInstead,
@@ -37,6 +41,12 @@ export function StartOver({
   const refused = failure ? (
     <Text variant="small" tone="error" role="alert" align="center">
       {failure}
+    </Text>
+  ) : null;
+
+  const notice = note ? (
+    <Text variant="small" tone="secondary" role="status" align="center">
+      {note}
     </Text>
   ) : null;
 
@@ -58,6 +68,7 @@ export function StartOver({
       className="flex flex-col items-center gap-2"
     >
       {refused}
+      {notice}
       {hasKept && (
         <Text variant="small" tone="muted" align="center">
           Your plan is rebuilt from the new conversation.
@@ -98,6 +109,7 @@ export function StartOver({
     return (
       <div className="flex flex-col items-center gap-2">
         {refused}
+        {notice}
         {link}
       </div>
     );

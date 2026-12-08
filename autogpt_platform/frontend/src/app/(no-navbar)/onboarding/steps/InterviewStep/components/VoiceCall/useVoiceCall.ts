@@ -133,8 +133,9 @@ interface Args {
     isStartOver?: boolean;
   }) => void;
   // A call asked to start the typed interview over was refused: the typed
-  // ending shows again, with why.
-  onStartOverRefused: (message: string) => void;
+  // ending shows again, with why; null when the person's voice time is
+  // spent, which the ending says on its own.
+  onStartOverRefused: (message: string | null) => void;
   onLeave: (path: "A" | "B") => Promise<void>;
   onSkip: () => Promise<void>;
   onCallStarted: () => void;
@@ -144,6 +145,9 @@ interface Args {
 }
 
 const SETTLED_PHASES = new Set<CallPhase>(["idle", "ended"]);
+
+// One object, so the choice's wait is not set again on every render.
+const VOICE_SPENT: CallStartFailure = { kind: "spent" };
 
 export function useVoiceCall(args: Args) {
   const argsRef = useRef(args);
@@ -238,6 +242,12 @@ export function useVoiceCall(args: Args) {
   const startOverRef = useRef<StartOverFrom | null>(null);
   // A start-over refused by the server, shown under the ending it left.
   const [startOverFailure, setStartOverFailure] = useState<string | null>(null);
+  // The server said the person's voice time is used up, for the rest of
+  // this page session: no ending offers another call.
+  const [isVoiceSpent, setIsVoiceSpent] = useState(false);
+  // The call's ending on screen when the person asked for another call,
+  // put back if the server says their voice time is spent.
+  const keptEndingRef = useRef<KeptEnding | null>(null);
   const [finishFailure, setFinishFailure] = useState<StartFailure | null>(null);
   const [held, setHeld] = useState<HeldCall | null>(null);
   const [isLeaving, setIsLeaving] = useState(false);
@@ -342,6 +352,7 @@ export function useVoiceCall(args: Args) {
   // Talk to Otto on the choice.
   function chooseTalk() {
     trackInterview("interview_mode_chosen", { mode: "voice" });
+    keptEndingRef.current = null;
     talk();
   }
 
@@ -491,6 +502,8 @@ export function useVoiceCall(args: Args) {
     const conn = connRef.current;
     const startOver = startOverRef.current;
     startOverRef.current = null;
+    const kept = keptEndingRef.current;
+    keptEndingRef.current = null;
     try {
       const response = await startOnboardingVoiceCall(
         withLanguage(callStartBody(startOver?.id ?? null), browserLanguage()),
@@ -507,7 +520,7 @@ export function useVoiceCall(args: Args) {
       }
       return { started: named, room };
     } catch (error) {
-      if (attempt === conn.attempt) refuseStart(error, startOver);
+      if (attempt === conn.attempt) refuseStart(error, startOver, kept);
       return null;
     }
   }
@@ -590,7 +603,7 @@ export function useVoiceCall(args: Args) {
 
   // A refused start-over leaves the interview as it was: its ending shows
   // again, with why, and never the choice and its Skip.
-  function refuseStartOver(startOver: StartOverFrom, message: string) {
+  function refuseStartOver(startOver: StartOverFrom, message: string | null) {
     if (startOver.from === "call" && startOver.id) {
       showTakenBy(startOver.id);
       setStartOverFailure(message);
@@ -600,7 +613,12 @@ export function useVoiceCall(args: Args) {
     argsRef.current.onStartOverRefused(message);
   }
 
-  function refuseStart(error: unknown, startOver: StartOverFrom | null) {
+  // *kept* is the call's ending the person asked for this call from.
+  function refuseStart(
+    error: unknown,
+    startOver: StartOverFrom | null,
+    kept: KeptEnding | null,
+  ) {
     const refusal = refusalOf(error);
     const heldBy = refusal.heldBy;
     if (heldBy?.kind === "call_in_progress") {
@@ -629,12 +647,59 @@ export function useVoiceCall(args: Args) {
       stage: "server",
       why: failure.kind,
     });
+    // Spent for good: the ending the person called from stays theirs, with
+    // its ways on that need no call, rather than the choice, whose Skip and
+    // typing would replace what the call kept.
+    if (failure.kind === "spent") {
+      setIsVoiceSpent(true);
+      if (kept) {
+        putBackEnding(kept);
+        return;
+      }
+    }
     if (startOver) {
-      refuseStartOver(startOver, callStartFailureCopy(failure));
+      refuseStartOver(
+        startOver,
+        failure.kind === "spent" ? null : callStartFailureCopy(failure),
+      );
       return;
     }
     setStartFailure(failure);
     setPhase("idle");
+  }
+
+  // The ending as it was when the person asked for another call. The
+  // microphone that call asked for is let go when it comes.
+  function putBackEnding(kept: KeptEnding) {
+    const conn = connRef.current;
+    conn.attempt += 1;
+    setCaptions(kept.captions);
+    setEnding(kept.ending);
+    setEndReason(kept.endReason);
+    setCallStatus(kept.callStatus);
+    setDetails(kept.details);
+    setDetailsReadAt(kept.detailsReadAt);
+    setConfirmedProfile(kept.confirmedProfile);
+    setCorrectionsLeft(kept.correctionsLeft);
+    setIsFreshEnding(kept.isFreshEnding);
+    setPhase("ended");
+  }
+
+  // The call's ending on screen, to put back should the next call be
+  // refused for spent voice time; null when none shows.
+  function keepEnding(): KeptEnding | null {
+    if (phase !== "ended" || !ending) return null;
+    return {
+      ending,
+      endReason,
+      callStatus,
+      details,
+      detailsReadAt,
+      confirmedProfile,
+      correctionsLeft,
+      isFreshEnding,
+      captions,
+    };
   }
 
   function reportMicrophoneFailed(error: unknown) {
@@ -1137,6 +1202,7 @@ export function useVoiceCall(args: Args) {
   }: { isStartOver?: boolean } = {}) {
     const conn = connRef.current;
     micCheck.cancel();
+    keptEndingRef.current = null;
     if (phase === "ended") trackEndingAction("type_instead");
     const attempt = ++conn.attempt;
     conn.poll += 1;
@@ -1176,6 +1242,7 @@ export function useVoiceCall(args: Args) {
   // After a call that heard nothing, the microphone is checked first.
   function callAgain() {
     trackEndingAction("call_again");
+    keptEndingRef.current = keepEnding();
     if (ending?.kind === "no_words") {
       micCheck.open();
       return;
@@ -1196,6 +1263,7 @@ export function useVoiceCall(args: Args) {
       typedSessionId === undefined
         ? { from: "call", id: conn.shownCallId }
         : { from: "typed", id: typedSessionId };
+    keptEndingRef.current = typedSessionId === undefined ? keepEnding() : null;
     setStartOverFailure(null);
     conn.hasChecked = true;
     trackEndingAction("call_again");
@@ -1570,6 +1638,7 @@ export function useVoiceCall(args: Args) {
     if (userId && readCallTicket(userId, current.callId)) forgetTicket();
     setHeld(null);
     if (current.then === "call" && context && player) {
+      keptEndingRef.current = null;
       // Timed from here: ending the held call is no part of this one's start.
       void startCall(context, player, Date.now());
       return;
@@ -1686,7 +1755,9 @@ export function useVoiceCall(args: Args) {
     // The person is heard on a live call: their microphone carries sound
     // while Otto is quiet.
     isHearing: phase === "live" && isHearing,
-    startFailure,
+    startFailure: startFailure ?? (isVoiceSpent ? VOICE_SPENT : null),
+    // The person's voice time is used up: no way on offers another call.
+    isVoiceSpent,
     // A call in this page heard the person, or the ending on screen says the
     // call's words reached the server.
     hasAnswered: wasHeard || ending?.kind === "insufficient",
@@ -1745,6 +1816,18 @@ export type VoiceCallState = ReturnType<typeof useVoiceCall>;
 interface StartOverFrom {
   from: "call" | "typed";
   id: string | null;
+}
+
+interface KeptEnding {
+  ending: CallEnding;
+  endReason: string | null;
+  callStatus: VoiceCallStatusResponseStatus | null;
+  details: InterviewDetails | null;
+  detailsReadAt: number | null;
+  confirmedProfile: ConfirmedProfile | null;
+  correctionsLeft: number;
+  isFreshEnding: boolean;
+  captions: CaptionLine[];
 }
 
 // The relay socket the server names for a live call, when it is one.

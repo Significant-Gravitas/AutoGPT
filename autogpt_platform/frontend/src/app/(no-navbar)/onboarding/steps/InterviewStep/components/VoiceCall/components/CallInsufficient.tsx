@@ -4,6 +4,8 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
+  // Another call may be offered: the person's voice time is not used up.
+  canCall: boolean;
   onCallAgain: () => void;
   onTypeInstead: () => void;
   onSkip: () => void;
@@ -13,6 +15,7 @@ interface Props {
 // from. Calm and specific on purpose: nothing broke, nothing was lost, and
 // all three ways forward stay open, a fresh call first.
 export function CallInsufficient({
+  canCall,
   onCallAgain,
   onTypeInstead,
   onSkip,
@@ -25,9 +28,11 @@ export function CallInsufficient({
           "in any language — is all it takes."}
       </Text>
       <div className="flex flex-wrap items-center justify-center gap-3">
-        <Button variant="primary" size="large" onClick={onCallAgain}>
-          Call again
-        </Button>
+        {canCall && (
+          <Button variant="primary" size="large" onClick={onCallAgain}>
+            Call again
+          </Button>
+        )}
         <Button variant="secondary" size="large" onClick={onTypeInstead}>
           Type instead
         </Button>

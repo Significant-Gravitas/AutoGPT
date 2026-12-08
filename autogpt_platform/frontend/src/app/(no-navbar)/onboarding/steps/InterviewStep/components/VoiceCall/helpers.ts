@@ -650,7 +650,7 @@ export function callStartFailureCopy(failure: CallStartFailure) {
   return "We couldn't start the call. Try again, or type instead.";
 }
 
-const CALLS_SPENT_COPY =
+export const CALLS_SPENT_COPY =
   "You've used your voice time with Otto. Typing works right now.";
 
 // The person's calls are spent for now: when they come back, and that

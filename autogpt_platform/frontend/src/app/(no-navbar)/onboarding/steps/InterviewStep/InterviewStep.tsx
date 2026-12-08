@@ -53,6 +53,7 @@ export function InterviewStep() {
             interview.isLeaving || interview.typedStartOver.isStartingOver
           }
           failure={interview.typedStartOver.failure}
+          note={interview.typedStartOver.note}
           onOpen={interview.typedStartOver.onOpen}
           onCallAgain={interview.typedStartOver.onCallAgain}
           onTypeInstead={interview.typedStartOver.onTypeInstead}

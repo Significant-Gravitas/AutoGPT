@@ -2129,7 +2129,7 @@ describe("onboarding interview by voice: how a call ends", () => {
     expect(finishes).toEqual([]);
   });
 
-  it("after a call that ended, Call again with the voice budget spent says so and offers typing alone", async () => {
+  it("after a call that ended, Call again with the voice budget spent keeps the ending, says so and offers no call", async () => {
     callStates[CALL_ID] = [callRecord({ end_reason: "user_hangup" })];
     render(<OnboardingPage />);
     const socket = await liveCall();
@@ -2140,13 +2140,48 @@ describe("onboarding interview by voice: how a call ends", () => {
       .setup()
       .click(await screen.findByRole("button", { name: "Call again" }));
 
-    expect(await screen.findByText(VOICE_TIME_USED)).toBeDefined();
+    const spent = await screen.findByText(VOICE_TIME_USED);
+    expect(spent.getAttribute("role")).toBe("status");
+    expect(screen.getByText("What you said so far is saved.")).toBeDefined();
     expect(
-      screen.getByRole("button", { name: "Type instead" }).className,
-    ).toContain("bg-action");
+      screen.getByRole("button", { name: "Meet your team" }),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Type instead" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Call again" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Talk to Otto" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Call in/ })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(mints).toBe(2);
+    expect(tracked("voice_interview_start_failed")).toEqual([
+      { stage: "server", why: "spent" },
+    ]);
+
+    // Meet your team still finishes the call's words.
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Meet your team" }));
+    await expectPlanStep();
+    expect(finishes).toEqual([CALL_ID]);
+  });
+
+  it("after a call that ended, Call again refused for any other reason shows the choice as before", async () => {
+    callStates[CALL_ID] = [callRecord({ end_reason: "user_hangup" })];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+    endCall(socket, "user_hangup");
+    refuseCallStartOnce({ status: 503, body: { detail: "Unavailable" } });
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Call again" }));
+
+    expect(
+      await screen.findByText(
+        "Otto can't take calls right now. You can type instead, or try again in a moment.",
+      ),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Talk to Otto" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Meet your team" })).toBeNull();
+    expect(screen.queryByText(VOICE_TIME_USED)).toBeNull();
   });
 
   it.each([
@@ -6253,5 +6288,96 @@ describe("onboarding interview by voice: a silent call after one that left a tak
 
     expect(await screen.findByText(SAY_HI)).toBeDefined();
     expect(mints).toBe(2);
+  });
+});
+
+describe("onboarding interview by voice: a spent voice budget from an ending's Call again", () => {
+  async function clickButton(name: string) {
+    await userEvent.setup().click(await screen.findByRole("button", { name }));
+  }
+
+  // The call's ending after a hang-up that kept the person's words.
+  async function hungUpCall() {
+    callStates[CALL_ID] = [callRecord({ end_reason: "user_hangup" })];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+    endCall(socket, "user_hangup");
+    await screen.findByRole("button", { name: "Call again" });
+  }
+
+  // The typed interview, over, with a call offered from its ending.
+  function typedInterviewOver() {
+    server.use(
+      http.get("/api/proxy/api/onboarding/brain-dump/interview", () =>
+        HttpResponse.json({
+          ...NO_INTERVIEW,
+          session_id: SESSION_ID,
+          stage: "handed_off",
+          is_over: true,
+        }),
+      ),
+      getStartOnboardingInterviewMockHandler200(() => ({
+        session_id: SESSION_ID,
+        turn_id: null,
+        stage: "handed_off",
+      })),
+    );
+    typedMessages = [KICKOFF_ROW, GREETING_ROW, TYPED_ANSWER_ROW];
+  }
+
+  async function openStartOver() {
+    await clickButton("Start over");
+    return screen.getByRole("group", { name: "Start over" });
+  }
+  it("keeps the typed ending, says so, and offers no call from then on", async () => {
+    typedInterviewOver();
+    refuseCallStartOnce({ status: 429, body: VOICE_BUDGET_SPENT });
+    render(<OnboardingPage />);
+    await screen.findByRole("button", { name: "Meet your team" });
+    await openStartOver();
+
+    await clickButton("Call again");
+
+    const spent = await screen.findByText(VOICE_TIME_USED);
+    expect(spent.getAttribute("role")).toBe("status");
+    expect(
+      screen.getByRole("button", { name: "Meet your team" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+    const ways = await openStartOver();
+    expect(within(ways).queryByRole("button", { name: "Call again" })).toBe(
+      null,
+    );
+    expect(
+      within(ways).getByRole("button", { name: "Type instead" }),
+    ).toBeDefined();
+    expect(mints).toBe(1);
+  });
+
+  it("keeps a call's ending and its Start over without Call again after a spent start-over", async () => {
+    await hungUpCall();
+    const first = fakes.socket()!;
+    callStates[CALL_ID] = [callRecord()];
+    mintAnswer = { ...STARTED, call_id: OTHER_CALL_ID };
+    callStates[OTHER_CALL_ID] = [callRecord({ call_id: OTHER_CALL_ID })];
+    await clickButton("Call again");
+    const second = await relaySocketAfter(first);
+    act(() => second.accept());
+    ready(second);
+    await screen.findByText("You're on the call with Otto");
+    endCall(second, "finished");
+    await screen.findByRole("button", { name: "Start over" });
+    refuseCallStartOnce({ status: 429, body: VOICE_BUDGET_SPENT });
+
+    await openStartOver();
+    await clickButton("Call again");
+
+    expect(await screen.findByText(VOICE_TIME_USED)).toBeDefined();
+    const ways = await openStartOver();
+    expect(within(ways).queryByRole("button", { name: "Call again" })).toBe(
+      null,
+    );
+    expect(screen.queryByRole("button", { name: "Talk to Otto" })).toBeNull();
+    expect(mints).toBe(3);
   });
 });
