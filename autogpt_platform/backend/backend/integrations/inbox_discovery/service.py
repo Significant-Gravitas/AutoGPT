@@ -414,7 +414,9 @@ async def discover_inbox_tools(
 
     # Onto the entry as it stands now rather than as it stood before the
     # scans: the other provider's scan may have stored its result meanwhile.
-    latest = await get_cached_inbox_discovery(user_id, redis=redis)
+    # A read that fails answers None like a miss, so the entry read before
+    # the scans stands in; nothing deletes an entry, so that one was current.
+    latest = await get_cached_inbox_discovery(user_id, redis=redis) or cached
     merged = scans[0] if latest is None else latest.merge(scans[0])
     for scan_result in scans[1:]:
         merged = merged.merge(scan_result)

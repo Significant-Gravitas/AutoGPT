@@ -229,6 +229,66 @@ async def test_a_scan_that_finishes_during_another_providers_scan_keeps_both():
 
 
 @pytest.mark.asyncio
+async def test_a_failed_read_after_the_scan_keeps_the_other_providers_tools():
+    redis = _FakeRedis()
+    msft_cred = _make_oauth_cred(
+        ProviderName.MICROSOFT, ["https://graph.microsoft.com/Mail.Read"]
+    )
+    mgr = _make_creds_manager({ProviderName.MICROSOFT: [msft_cred]})
+    google_result = service.classify_inbox_headers(
+        [
+            InboxMessageHeader(
+                from_email="GitHub <notifications@github.com>",
+                subject="Pull request #16759",
+            )
+        ],
+        source="google",
+        user_email="nick@agpt.co",
+        stats=InboxScanStats(queries_run=35, messages_inspected=1, duration_ms=420),
+    )
+    await service._write_cached_inbox_discovery("user-1", google_result, redis=redis)
+    reads = 0
+
+    async def read_then_fail(user_id, *, redis=None, timeout_s=1.0):
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            return google_result
+        return None
+
+    with (
+        patch.object(service, "is_feature_enabled", AsyncMock(return_value=True)),
+        patch.object(service, "get_cached_inbox_discovery", read_then_fail),
+        patch.object(
+            service,
+            "scan_microsoft_inbox",
+            AsyncMock(
+                return_value=(
+                    [
+                        InboxMessageHeader(
+                            from_name="Slack",
+                            from_email="billing@slack.com",
+                            subject="Your Slack invoice is ready",
+                        )
+                    ],
+                    InboxScanStats(
+                        queries_run=30, messages_inspected=1, duration_ms=510
+                    ),
+                )
+            ),
+        ),
+        patch.object(service.product_analytics, "track"),
+    ):
+        result = await service.discover_inbox_tools(
+            "user-1", provider="microsoft", creds_manager=mgr, redis=redis
+        )
+
+    assert result is not None
+    assert set(result.scanned_providers) == {"google", "microsoft"}
+    assert {t.slug for t in result.detected_tools} == {"github", "slack"}
+
+
+@pytest.mark.asyncio
 async def test_discover_respects_feature_flag_off():
     redis = _FakeRedis()
     mgr = _make_creds_manager({})
