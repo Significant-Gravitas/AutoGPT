@@ -159,6 +159,7 @@ export function useInterviewStep() {
     onMicrophoneRefused: refuseMicrophone,
     onNoCall: openWithoutCall,
     onStartOverRefused: refuseStartOverByCall,
+    onVoiceOff: () => setIsVoiceUnavailable(true),
   });
 
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {

@@ -142,6 +142,8 @@ interface Args {
   onMicrophoneRefused: (refusal: MicrophoneRefusal) => void;
   // The person has no call to pick up: the step decides what opens.
   onNoCall: () => Promise<void>;
+  // The server answered a call's start saying voice is off for the person.
+  onVoiceOff: () => void;
 }
 
 const SETTLED_PHASES = new Set<CallPhase>(["idle", "ended"]);
@@ -637,6 +639,7 @@ export function useVoiceCall(args: Args) {
           stage: "server",
           why: "off",
         });
+        argsRef.current.onVoiceOff();
       }
       setPhase("idle");
       argsRef.current.onTypeInstead({ remember: true });

@@ -6381,3 +6381,24 @@ describe("onboarding interview by voice: a spent voice budget from an ending's C
     expect(mints).toBe(3);
   });
 });
+
+describe("onboarding interview by voice: a call's start that says voice is off", () => {
+  it("goes to the previous step on Back from the typing it opens", async () => {
+    refuseCallStartOnce({
+      status: 404,
+      body: { detail: "Feature not available" },
+    });
+    render(<OnboardingPage />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Talk to Otto" }));
+    await screen.findByText(GREETING);
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Back" }));
+
+    await waitFor(() => expect(screen.getByTestId("step-role")).toBeDefined());
+    expect(mints).toBe(1);
+  });
+});
