@@ -1334,6 +1334,15 @@ TERMINAL_GRAPH_EXECUTION_STATUSES = (
     ExecutionStatus.TERMINATED,
 )
 
+# A run in any of these hasn't finished, so a stop has something to stop: it's
+# waiting in the queue or for input, running, or paused for a review.
+UNFINISHED_GRAPH_EXECUTION_STATUSES = [
+    ExecutionStatus.QUEUED,
+    ExecutionStatus.INCOMPLETE,
+    ExecutionStatus.RUNNING,
+    ExecutionStatus.REVIEW,
+]
+
 
 async def update_graph_execution_stats(
     graph_exec_id: str,
