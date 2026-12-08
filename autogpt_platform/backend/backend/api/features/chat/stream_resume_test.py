@@ -8,7 +8,7 @@ import json
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
 import pytest
@@ -68,9 +68,13 @@ def reader_keeps_access(mocker):
     )
     mocker.patch.object(chat_routes, "_live_chat_session_action", held)
     mocker.patch.object(
-        chat_routes, "_chat_session_scope_is_live", AsyncMock(return_value=True)
+        chat_routes,
+        "credit_db",
+        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
     )
-    mocker.patch.object(chat_routes, "_live_chat_session_delivery", held)
+    mocker.patch(
+        "backend.data.db_accessors.require_exact_chat_session_scope", new=AsyncMock()
+    )
 
 
 @pytest.fixture(autouse=True)
