@@ -6,6 +6,7 @@ import os
 import re
 from enum import Enum
 from typing import Any, Dict, Generic, List, Literal, Self, Set, Tuple, Type, TypeVar
+from urllib.parse import urlsplit
 
 from pydantic import (
     AliasChoices,
@@ -85,6 +86,31 @@ def _may_use_plain_http(host: str) -> bool:
 
 def _is_port(port: str | None) -> bool:
     return port is None or 0 < int(port) <= 65535
+
+
+_DEFAULT_PORTS = {"http": ":80", "https": ":443"}
+_HOST_AND_PORT = re.compile(r"(?P<name>.*?)(?P<port>:\d*)?")
+
+
+def host_authority(host: str) -> str:
+    """A Host header's host and port as compared: lowercase, without a
+    trailing dot on the name, and without port 80 or 443. A client may send
+    a default port or leave it out, and behind a proxy the header doesn't
+    say which scheme it came in on."""
+    host = host.lower()
+    match = _HOST_AND_PORT.fullmatch(host)
+    if match is None:
+        return host
+    port = match["port"] or ""
+    return match["name"].rstrip(".") + (
+        "" if port in ("", ":", ":80", ":443") else port
+    )
+
+
+def url_authority(url: str) -> str:
+    """The host and port a request to `url` names, as `host_authority` puts
+    them."""
+    return host_authority(urlsplit(url).netloc.rpartition("@")[2])
 
 
 def get_service_name():
@@ -827,6 +853,13 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "This is necessary to make sure webhooks find their way.",
     )
 
+    mcp_base_url: str = Field(
+        default="",
+        description="An origin of the MCP server's own, such as "
+        "https://mcp.agpt.co, where it answers at /mcp and serves nothing else. "
+        "Empty: it answers at {platform_base_url}/api/v2/mcp only.",
+    )
+
     claude_code_key_in_sandbox: bool = Field(
         default=False,
         description="Give the Claude Code block's E2B sandbox the user's Anthropic "
@@ -1530,7 +1563,7 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "times out; if False, the execution fails",
     )
 
-    @field_validator("platform_base_url", "frontend_base_url")
+    @field_validator("platform_base_url", "frontend_base_url", "mcp_base_url")
     @classmethod
     def validate_platform_base_url(cls, v: str, info: ValidationInfo) -> str:
         if not v:
@@ -1543,6 +1576,56 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         if v.endswith("/"):
             return v.rstrip("/")  # Remove trailing slash
         return v
+
+    @field_validator("mcp_base_url")
+    @classmethod
+    def validate_mcp_base_url(cls, v: str) -> str:
+        """An origin only, since the server's path on it is fixed. It's kept as
+        clients name it, lowercase and without its scheme's default port, and
+        its host must be in ASCII with no trailing dot, as a Host header
+        carries it."""
+        if not v:
+            return v
+        parts = urlsplit(v)
+        host = parts.hostname or ""
+        if (
+            not host
+            or "@" in parts.netloc
+            or parts.path
+            or parts.query
+            or parts.fragment
+        ):
+            raise ValueError(
+                "mcp_base_url must be an origin, such as https://mcp.example.com"
+            )
+        if not v.isascii() or host.endswith("."):
+            raise ValueError(
+                "mcp_base_url must name its host in ASCII (xn--… for an "
+                "internationalised name) and without a trailing dot"
+            )
+        scheme = parts.scheme.lower()
+        netloc = parts.netloc.lower().removesuffix(_DEFAULT_PORTS[scheme])
+        return f"{scheme}://{netloc}"
+
+    @model_validator(mode="after")
+    def validate_mcp_host_is_its_own(self) -> Self:
+        """The MCP server's host serves nothing else, so the API or the
+        frontend on that host would answer 404 to everything. Hosts are
+        compared as `MCPHostMiddleware` compares them, so a default port
+        written out doesn't make the same host another."""
+        if not self.mcp_base_url:
+            return self
+        taken = {
+            url_authority(url)
+            for url in (self.platform_base_url, self.frontend_base_url)
+            if url
+        }
+        if url_authority(self.mcp_base_url) in taken:
+            raise ValueError(
+                "mcp_base_url must be a host of its own, not the platform's "
+                "or the frontend's"
+            )
+        return self
 
     app_env: AppEnvironment = Field(
         default=AppEnvironment.LOCAL,
