@@ -2,7 +2,7 @@
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
-import type { KeyboardEvent, MouseEvent } from "react";
+import type { FocusEvent, KeyboardEvent, MouseEvent } from "react";
 
 interface Props {
   id: string;
@@ -12,19 +12,22 @@ interface Props {
   onKeyDown: (
     event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
   ) => void;
+  // Focus left the editor: the field and its buttons.
   onBlur: () => void;
   onSave: () => void;
   onCancel: () => void;
 }
 
-// Keeps the field focused through a press of Save or Cancel, so its blur
-// never ends the edit before the press lands.
+// Keeps the field focused through a press of Save or Cancel: Safari focuses
+// no button on a click, so the field's blur would go nowhere and end the edit
+// before the press lands.
 function keepFieldFocused(event: MouseEvent<HTMLButtonElement>) {
   event.preventDefault();
 }
 
 // A profile row being put right: the field, at a size iPhones do not zoom
-// in on, with Save and Cancel under it.
+// in on, with Save and Cancel under it. Tab moves within it to Save and
+// Cancel; the edit ends once focus leaves all three.
 export function RowEditor({
   id,
   label,
@@ -35,8 +38,13 @@ export function RowEditor({
   onSave,
   onCancel,
 }: Props) {
+  function handleBlur(event: FocusEvent<HTMLDivElement>) {
+    if (event.currentTarget.contains(event.relatedTarget)) return;
+    onBlur();
+  }
+
   return (
-    <div className="flex w-full flex-col gap-2">
+    <div className="flex w-full flex-col gap-2" onBlur={handleBlur}>
       <Input
         id={id}
         label={label}
@@ -47,12 +55,11 @@ export function RowEditor({
         autoFocus
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={onKeyDown}
-        onBlur={onBlur}
       />
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1">
         <Button
           variant="primary"
-          size="small"
+          size="row"
           onMouseDown={keepFieldFocused}
           onClick={onSave}
         >
@@ -60,7 +67,7 @@ export function RowEditor({
         </Button>
         <Button
           variant="ghost"
-          size="small"
+          size="row"
           onMouseDown={keepFieldFocused}
           onClick={onCancel}
         >

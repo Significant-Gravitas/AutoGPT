@@ -2916,6 +2916,92 @@ describe("onboarding interview: the panel's ending", () => {
       screen.getByRole("button", { name: "Edit your work" }),
     );
   });
+
+  it("tabs from the field to Save and then Cancel with the row still being edited", async () => {
+    closesWith(CLOSING_DETAILS);
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+    await user.click(
+      await screen.findByRole("button", { name: "Add your tools" }),
+    );
+    await user.type(
+      screen.getByRole("textbox", { name: "Your tools" }),
+      "QuickBooks",
+    );
+
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Save" }),
+    );
+    expect(screen.getByRole("textbox", { name: "Your tools" })).toBeDefined();
+
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Cancel" }),
+    );
+    expect(screen.getByRole("textbox", { name: "Your tools" })).toBeDefined();
+  });
+
+  it("keeps the change on Save by keyboard, puts the row back on Cancel by keyboard, and hands focus back to the row's button", async () => {
+    closesWith(CLOSING_DETAILS);
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+    await user.click(
+      await screen.findByRole("button", { name: "Add your tools" }),
+    );
+    await user.type(
+      screen.getByRole("textbox", { name: "Your tools" }),
+      "QuickBooks",
+    );
+    await user.tab();
+    await user.keyboard("{Enter}");
+
+    expect(screen.queryByRole("textbox", { name: "Your tools" })).toBeNull();
+    expect(screen.getByText("QuickBooks")).toBeDefined();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Edit your tools" }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Edit your tools" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Your tools" }),
+      ", Square",
+    );
+    await user.tab();
+    await user.tab();
+    await user.keyboard(" ");
+
+    expect(screen.queryByRole("textbox", { name: "Your tools" })).toBeNull();
+    expect(screen.getByText("QuickBooks")).toBeDefined();
+    expect(screen.queryByText("QuickBooks, Square")).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Edit your tools" }),
+    );
+  });
+
+  it("ends the edit, keeping what was typed, once focus leaves the field and its buttons", async () => {
+    closesWith(CLOSING_DETAILS);
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+    await user.click(
+      await screen.findByRole("button", { name: "Add your tools" }),
+    );
+    await user.type(
+      screen.getByRole("textbox", { name: "Your tools" }),
+      "QuickBooks",
+    );
+
+    await user.click(screen.getByText("Is this you?"));
+
+    expect(screen.queryByRole("textbox", { name: "Your tools" })).toBeNull();
+    expect(screen.getByText("QuickBooks")).toBeDefined();
+  });
 });
 
 describe("onboarding interview: a start sent again for the screen", () => {
