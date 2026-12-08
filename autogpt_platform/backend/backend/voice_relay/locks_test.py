@@ -566,6 +566,24 @@ async def test_a_running_call_holds_its_post_call_claim_with_each_refresh(redis)
     assert store.claimed
 
 
+async def test_a_claim_that_landed_after_its_timeout_counts_as_held_on_retry(redis):
+    store = locks.CallStore(redis, call_id="call-a", user_id=USER, holder="pod-a")
+    await redis.set(locks.postcall_claim_key("call-a"), "pod-a")
+    assert not store.claimed
+
+    assert await store.claim_postcall()
+    assert store.claimed
+
+
+async def test_a_claim_another_process_holds_is_not_counted_as_held(redis):
+    store = locks.CallStore(redis, call_id="call-a", user_id=USER, holder="pod-a")
+    await redis.set(locks.postcall_claim_key("call-a"), "pod-b")
+
+    assert not await store.claim_postcall()
+    assert not store.claimed
+    assert not await locks.claim_postcall(redis, "call-a", "pod-b")
+
+
 # ---------- whose lock holds the person back ----------
 
 

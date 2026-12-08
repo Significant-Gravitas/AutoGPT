@@ -1093,16 +1093,25 @@ class CallStore:
     async def claim_postcall(self) -> bool:
         """Claim the call's post-call job for this process, unless it holds it
         already. False when there is no holder, another holds it, or Redis did
-        not answer."""
+        not answer.
+
+        A claim that reached Redis but answered after the bound leaves the
+        key holding this process's name; a later claim finds it there and
+        counts it as held."""
         if self.holder is None:
             return False
-        if not self.claimed:
-            self.claimed = bool(
-                await self._bounded(
-                    "post-call claim",
-                    claim_postcall(self.redis, self.call_id, self.holder),
-                )
+        if self.claimed:
+            return True
+        taken = await self._bounded(
+            "post-call claim", claim_postcall(self.redis, self.call_id, self.holder)
+        )
+        if taken is False:
+            held_by = await self._bounded(
+                "post-call claim read",
+                self.redis.get(postcall_claim_key(self.call_id)),
             )
+            taken = as_str(held_by) == self.holder
+        self.claimed = bool(taken)
         return self.claimed
 
     async def refresh_live(self, now: float) -> None:
