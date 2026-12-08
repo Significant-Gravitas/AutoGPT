@@ -1,6 +1,7 @@
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { markdownRenderer } from "../MarkdownRenderer";
+import { globalRegistry, OutputItem } from "../../index";
 
 function renderMarkdown(markdown: string) {
   return render(
@@ -141,4 +142,40 @@ describe("MarkdownRenderer detection", () => {
     expect(detected).toBe(false);
     expect((user + system) / 1000).toBeLessThan(1000);
   });
+});
+
+describe("MarkdownRenderer detection across outputs", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  // Each output matches exactly two detection patterns, so a pattern that
+  // remembers its previous match drops it below the threshold.
+  const outputs = [
+    { text: "# Weekly summary\n\n> Revenue grew this week.", element: "h1" },
+    { text: "- First finding in `config`\n- Second finding", element: "ul" },
+    { text: "1. **Plan** the release\n2. Ship it", element: "ol" },
+    {
+      text: "| Name | Score |\n|---|---|\n| Ada | 3 |",
+      element: "table",
+    },
+  ];
+
+  it.each(outputs)(
+    "renders $element output as markdown every time it is shown",
+    ({ text, element }) => {
+      for (let shown = 1; shown <= 4; shown++) {
+        const renderer = globalRegistry.getRenderer(text);
+        const { container } = render(
+          <OutputItem value={text} renderer={renderer!} />,
+        );
+
+        expect(
+          [renderer?.name, container.querySelector(element) !== null],
+          `output shown ${shown} times`,
+        ).toEqual(["MarkdownRenderer", true]);
+        cleanup();
+      }
+    },
+  );
 });

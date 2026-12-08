@@ -24,9 +24,11 @@ import {
   isYouTubeUrl,
 } from "@/components/molecules/YouTubeEmbed/helpers";
 
+// No `g` flag: `.test()` on a global regex starts where its last match ended,
+// so a pattern would miss text the previous output had already matched.
 const markdownPatterns = [
   /```[\s\S]*?```/u, // Fenced code blocks (check first)
-  /^#{1,6}\s+\S+/gmu, // ATX headers (require content)
+  /^#{1,6}\s+\S+/mu, // ATX headers (require content)
   /\*\*[^*\n]+?\*\*/u, // **bold**
   /__(?!_)[^_\n]+?__(?!_)/u, // __bold__ (avoid ___/snake_case_)
   /(?<!\*)\*(?!\*)(?:[^*\n]|(?<=\\)\*)+?(?<!\\)\*(?!\*)/u, // *italic* (try to avoid **)
@@ -35,11 +37,11 @@ const markdownPatterns = [
   /!\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/u, // Images with optional title (simple)
   /`[^`\n]+`/u, // Inline code
   // [^\S\n\r\u2028\u2029] is whitespace other than a line break: an indent stays on its line.
-  /^(?:[^\S\n\r\u2028\u2029]*[-*+]\s+\S.*)(?:\n\s*[-*+]\s+\S.*)+$/gmu, // UL list (≥2 items)
-  /^(?:[^\S\n\r\u2028\u2029]*\d+\.\s+\S.*)(?:\n\s*\d+\.\s+\S.*)+$/gmu, // OL list (≥2 items)
-  /^>\s+\S.*/gm, // Blockquotes
-  /^\|[^|\n]+(\|[^|\n]+)+\|\s*$/gm, // Table row (at least two cells)
-  /^[^\S\n\r\u2028\u2029]*\|(?:\s*:?[-=]{3,}\s*\|)+\s*$/gm, // Table separator row
+  /^(?:[^\S\n\r\u2028\u2029]*[-*+]\s+\S.*)(?:\n\s*[-*+]\s+\S.*)+$/mu, // UL list (≥2 items)
+  /^(?:[^\S\n\r\u2028\u2029]*\d+\.\s+\S.*)(?:\n\s*\d+\.\s+\S.*)+$/mu, // OL list (≥2 items)
+  /^>\s+\S.*/m, // Blockquotes
+  /^\|[^|\n]+(\|[^|\n]+)+\|\s*$/m, // Table row (at least two cells)
+  /^[^\S\n\r\u2028\u2029]*\|(?:\s*:?[-=]{3,}\s*\|)+\s*$/m, // Table separator row
   /\$\$[\s\S]+?\$\$/u, // Display math
   /(?<!\\)(?<!\w)\$[^$\n]+?\$(?!\w)/u, // Inline math: avoid prices/ids
 ];
