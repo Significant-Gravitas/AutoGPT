@@ -94,6 +94,18 @@ class TestCliPaths:
 
         assert configured_cli_path() == fake_cli
 
+    def test_the_chat_name_wins_when_both_are_set(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        chat_cli = tmp_path / "chat-claude"
+        chat_cli.write_text("#!/bin/sh\necho chat\n")
+        sdk_cli = tmp_path / "sdk-claude"
+        sdk_cli.write_text("#!/bin/sh\necho sdk\n")
+        monkeypatch.setenv("CHAT_CLAUDE_AGENT_CLI_PATH", str(chat_cli))
+        monkeypatch.setenv("CLAUDE_AGENT_CLI_PATH", str(sdk_cli))
+
+        assert configured_cli_path() == chat_cli
+
     def test_configured_is_none_for_an_override_that_is_missing(
         self, monkeypatch: pytest.MonkeyPatch
     ):
@@ -110,12 +122,15 @@ class TestCliPaths:
 
         assert configured_cli_path() == bundled_cli_path()
 
+    @pytest.mark.parametrize(
+        "name", ["CLAUDE_AGENT_CLI_PATH", "CHAT_CLAUDE_AGENT_CLI_PATH"]
+    )
     def test_bundled_ignores_the_overrides(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
         fake_cli = tmp_path / "fake-claude"
         fake_cli.write_text("#!/bin/sh\necho fake\n")
-        monkeypatch.setenv("CLAUDE_AGENT_CLI_PATH", str(fake_cli))
+        monkeypatch.setenv(name, str(fake_cli))
 
         bundled = bundled_cli_path()
         assert bundled != fake_cli
