@@ -106,7 +106,7 @@ export function ImageStage({ src, alt, zoom, onMetrics }: Props) {
               : undefined
           }
           className={cn(
-            "max-w-none bg-surface shadow-sm transition-opacity duration-fast ease-out",
+            "max-w-none border border-border-base bg-surface shadow-sm transition-opacity duration-fast ease-out",
             natural ? "opacity-100" : "opacity-0",
           )}
           onLoad={(event) =>
