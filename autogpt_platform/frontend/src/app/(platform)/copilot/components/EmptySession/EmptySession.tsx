@@ -199,7 +199,7 @@ export function EmptySession({
                   // lines up with the greeting's prompt card. Below md the
                   // pane has px-0, so keeping mx-0 prevents clipping at 390px.
                   intro.isVisible
-                    ? "md:-mx-5 max-w-[50.5rem]"
+                    ? "max-w-[50.5rem] md:-mx-5"
                     : "mx-auto w-full max-w-[42rem]",
                 )}
               >

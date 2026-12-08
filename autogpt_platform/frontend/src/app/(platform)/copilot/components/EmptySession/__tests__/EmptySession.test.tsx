@@ -387,7 +387,9 @@ it("scopes the onboarding composer bleed to md+ so mobile viewports do not clip 
   const { container } = renderEmptySession("");
   await screen.findByTestId("onboarding-intro-card");
 
-  const composerWrapper = container.querySelector('[data-tour-target="composer"]');
+  const composerWrapper = container.querySelector(
+    '[data-tour-target="composer"]',
+  );
   expect(composerWrapper).not.toBeNull();
   const classes = (composerWrapper?.className ?? "").split(/\s+/);
   expect(classes).not.toContain("-mx-5");
