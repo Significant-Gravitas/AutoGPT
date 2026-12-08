@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { trackInterview } from "../../../../tracking";
 import {
   createCallContext,
   createCallPlayer,
@@ -10,6 +11,12 @@ import { closeContext, stopTracks } from "./connection";
 import { MIC_CHECK_WINDOW_MS } from "./helpers";
 
 export type MicCheckStatus = "listening" | "unheard";
+
+type MicCheckOutcome = "heard" | "unheard" | "cancelled" | "refused";
+
+function reportOutcome(outcome: MicCheckOutcome) {
+  trackInterview("voice_interview_mic_check", { outcome });
+}
 
 interface Args {
   // The person was heard: the call starts on the audio the check's click
@@ -77,6 +84,7 @@ export function useMicCheck(args: Args) {
       if (attempt !== attemptRef.current) return;
       release();
       setStatus(null);
+      reportOutcome("refused");
       argsRef.current.onRefused(error);
       return;
     }
@@ -90,6 +98,7 @@ export function useMicCheck(args: Args) {
       release();
       setLevel(0);
       setStatus("unheard");
+      reportOutcome("unheard");
     }, MIC_CHECK_WINDOW_MS);
     const stopWatch = watchMicrophone(context, microphone, {
       onLevel: setLevel,
@@ -99,6 +108,7 @@ export function useMicCheck(args: Args) {
         listeningRef.current = null;
         setStatus(null);
         setLevel(0);
+        reportOutcome("heard");
         argsRef.current.onHeard(context, player, microphone);
       },
     });
@@ -118,7 +128,10 @@ export function useMicCheck(args: Args) {
     closeContext(listening.context);
   }
 
+  // Leaving a check that still listens ends it; one that already said it
+  // heard nothing ended then.
   function cancel() {
+    if (listeningRef.current) reportOutcome("cancelled");
     attemptRef.current += 1;
     release();
     setStatus(null);

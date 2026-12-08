@@ -20,6 +20,7 @@ import { Experiment } from "@/app/api/__generated__/models/experiment";
 import { FrontendFlag } from "@/app/api/__generated__/models/frontendFlag";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
+import { capturePostHogEvent } from "@/services/analytics/posthog-capture";
 import {
   assistantTextChunks,
   createStreamHold,
@@ -92,6 +93,13 @@ vi.mock("@/lib/auth/actions", async (importOriginal) => ({
 
 vi.mock("posthog-js", () => ({
   default: { capture: vi.fn() },
+}));
+
+vi.mock("@/services/analytics/posthog-capture", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/services/analytics/posthog-capture")
+  >()),
+  capturePostHogEvent: vi.fn(),
 }));
 
 const motionPreference = vi.hoisted(() => ({ reduced: false }));
@@ -488,6 +496,7 @@ beforeEach(() => {
   skipBodies = [];
   stageReads = 0;
   replyHold = null;
+  vi.mocked(capturePostHogEvent).mockClear();
   server.use(
     backendSocket.addEventListener("connection", () => {}),
     // Nothing heard unless a test says otherwise.
@@ -3328,3 +3337,196 @@ describe("onboarding interview: back to a profile already confirmed", () => {
     expect(screen.queryByRole("button", { name: "That's me" })).toBeNull();
   });
 });
+
+// What the page sent of *event*, as PostHog receives it: an event sent with
+// a once-per-tab key reaches it only the first time.
+function sent(event: string) {
+  const keys = new Set<string>();
+  return vi
+    .mocked(capturePostHogEvent)
+    .mock.calls.filter(([name, , options]) => {
+      if (name !== event) return false;
+      const key = options?.oncePerTabKey;
+      if (!key) return true;
+      if (keys.has(key)) return false;
+      keys.add(key);
+      return true;
+    })
+    .map(([, properties]) => properties);
+}
+
+describe("onboarding interview: what the typed interview reports", () => {
+  it("reports the typed interview started, once, when its start answers with it open", async () => {
+    startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
+    server.use(...interviewHandlers());
+
+    render(<OnboardingPage />);
+    await screen.findByText(GREETING);
+    await sendAnswer("I run a bakery.");
+    await screen.findByText(NEXT_QUESTION);
+
+    expect(sent("interview_started")).toEqual([{ mode: "text" }]);
+  });
+
+  it("reports no start for an interview that answers already over", async () => {
+    returnsClosed();
+
+    render(<OnboardingPage />);
+    await screen.findByRole("button", { name: "Meet your team" });
+
+    expect(sent("interview_started")).toEqual([]);
+    expect(sent("interview_ended")).toEqual([]);
+    expect(sent("ending_shown")).toEqual([]);
+  });
+
+  it("reports the close and the ending once, with how many times the person answered", async () => {
+    closesOnScreen();
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+    await clickTheEndingsWayOn();
+    await expectPlanStep();
+
+    expect(sent("interview_ended")).toEqual([
+      { mode: "text", reason: "closed", turns: 2 },
+    ]);
+    expect(sent("ending_shown")).toEqual([{ mode: "text", ending: "team" }]);
+  });
+
+  it("reports the person ended it from I'm done, with no ending shown on the way to the plan", async () => {
+    serverInterview.messages = [KICKOFF_ROW, GREETING_ROW, ANSWER_ROW];
+    startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
+    server.use(...interviewHandlers());
+
+    render(<OnboardingPage />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "I'm done" }));
+    await expectPlanStep();
+
+    expect(sent("interview_ended")).toEqual([
+      { mode: "text", reason: "user_done", turns: 1 },
+    ]);
+    expect(sent("ending_shown")).toEqual([]);
+    expect(sent("interview_finish_failed")).toEqual([]);
+  });
+
+  it("reports a finish from I'm done that gave up, and the ending it opens", async () => {
+    serverInterview.messages = [KICKOFF_ROW, GREETING_ROW, ANSWER_ROW];
+    startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
+    server.use(...interviewHandlers());
+    finishAnswers = [{ status: 500 }];
+
+    render(<OnboardingPage />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "I'm done" }));
+    await screen.findByText("That didn't go through. Try again.");
+
+    expect(sent("interview_finish_failed")).toEqual([
+      { mode: "text", kind: "failed" },
+    ]);
+    expect(sent("interview_ended")).toEqual([
+      { mode: "text", reason: "user_done", turns: 1 },
+    ]);
+    await waitFor(() =>
+      expect(sent("ending_shown")).toEqual([{ mode: "text", ending: "team" }]),
+    );
+  });
+
+  it("reports the kind of a finish turned away by the budget", async () => {
+    returnsClosed();
+    finishAnswers = [
+      {
+        status: 429,
+        body: { detail: { message: "Tried a lot.", retry_after_seconds: 60 } },
+      },
+    ];
+
+    render(<OnboardingPage />);
+    await clickMeetYourTeam();
+    await screen.findByText(/You've tried a few times already/);
+
+    expect(sent("interview_finish_failed")).toEqual([
+      { mode: "text", kind: "busy" },
+    ]);
+  });
+
+  it.each([
+    [409, { detail: "turn_in_progress" }, "failed"],
+    [429, { detail: { message: "Busy.", retry_after_seconds: 60 } }, "busy"],
+    [503, { detail: "Unavailable" }, "unavailable"],
+  ])(
+    "reports a typed start refused with %s as %s",
+    async (status, body, kind) => {
+      server.use(...interviewHandlers());
+      startFailsWith(status, body);
+
+      render(<OnboardingPage />);
+      await screen.findByRole("button", { name: "Try again" });
+
+      expect(sent("interview_start_failed")).toEqual([{ mode: "text", kind }]);
+      expect(sent("interview_started")).toEqual([]);
+    },
+  );
+
+  it("reports a skip from the typed interview, before and after the person answered", async () => {
+    startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
+    server.use(...interviewHandlers());
+
+    render(<OnboardingPage />);
+    await screen.findByText(GREETING);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Skip for now" }));
+    await expectPlanStep();
+
+    expect(sent("interview_skipped")).toEqual([
+      { mode: "text", from: "typed", answered: false },
+    ]);
+  });
+
+  it("says the person had answered when they skip after answering", async () => {
+    serverInterview.messages = [KICKOFF_ROW, GREETING_ROW, ANSWER_ROW];
+    startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
+    server.use(...interviewHandlers());
+
+    render(<OnboardingPage />);
+    await screen.findByText("I run a bakery with five staff.");
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Skip for now" }));
+    await expectPlanStep();
+
+    expect(sent("interview_skipped")).toEqual([
+      { mode: "text", from: "typed", answered: true },
+    ]);
+  });
+
+  it("sends no text a person typed with any of its events", async () => {
+    closesOnScreen();
+
+    render(<OnboardingPage />);
+    await sendAnswer("A secret answer about my bakery.");
+    await screen.findByRole("button", { name: ENDING_WAY_ON });
+
+    const properties = JSON.stringify(
+      vi
+        .mocked(capturePostHogEvent)
+        .mock.calls.map(([name, props]) => [name, props]),
+    );
+    expect(properties).toContain("interview_ended");
+    expect(properties).not.toContain("secret answer");
+    expect(properties).not.toContain(SESSION_ID);
+  });
+});
+
+// The ending's way on: That's me on a card of what was heard, else Meet
+// your team.
+const ENDING_WAY_ON = /^(That's me|Meet your team)$/;
+
+async function clickTheEndingsWayOn() {
+  await userEvent
+    .setup()
+    .click(await screen.findByRole("button", { name: ENDING_WAY_ON }));
+}

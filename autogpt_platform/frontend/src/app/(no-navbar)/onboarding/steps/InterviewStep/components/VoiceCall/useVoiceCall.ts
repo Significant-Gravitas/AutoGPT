@@ -69,6 +69,7 @@ import {
   ENDING_POLL_MS,
   ENDING_SLOW_POLL_MS,
   ENDING_WINDOW_MS,
+  errorNameOf,
   HANGUP_FALLBACK_MS,
   type HeldCall,
   OPENING_READ_TIMEOUT_MS,
@@ -243,6 +244,8 @@ export function useVoiceCall(args: Args) {
   const [levels, setLevels] = useState<MediaStream | null>(null);
   // The person's microphone carries sound while Otto is quiet.
   const [isHearing, setIsHearing] = useState(false);
+  // Some call in this page session heard the person say something.
+  const [wasHeard, setWasHeard] = useState(false);
 
   useEffect(() => {
     const conn = connRef.current;
@@ -334,6 +337,18 @@ export function useVoiceCall(args: Args) {
       return;
     }
     callNow();
+  }
+
+  // Talk to Otto on the choice.
+  function chooseTalk() {
+    trackInterview("interview_mode_chosen", { mode: "voice" });
+    talk();
+  }
+
+  // Type instead on the choice or the microphone check.
+  async function chooseTyping() {
+    trackInterview("interview_mode_chosen", { mode: "text" });
+    await typeInstead();
   }
 
   function callNow() {
@@ -556,6 +571,7 @@ export function useVoiceCall(args: Args) {
 
   function refuseMicrophone(error: unknown) {
     const refusal = microphoneRefusalOf(error);
+    reportMicrophoneFailed(error);
     if (refusal === "blocked") trackInterview("voice_interview_mic_denied");
     setPhase("idle");
     argsRef.current.onMicrophoneRefused(refusal);
@@ -567,6 +583,7 @@ export function useVoiceCall(args: Args) {
     const startOver = startOverRef.current;
     startOverRef.current = null;
     const refusal = microphoneRefusalOf(error);
+    reportMicrophoneFailed(error);
     if (refusal === "blocked") trackInterview("voice_interview_mic_denied");
     if (startOver) refuseStartOver(startOver, startOverMicrophoneCopy(refusal));
   }
@@ -594,22 +611,36 @@ export function useVoiceCall(args: Args) {
       showTakenBy(heldBy.callId);
       return;
     }
-    if (startOver) {
-      refuseStartOver(
-        startOver,
-        callStartFailureCopy(callStartFailureOf(refusal)),
-      );
-      return;
-    }
     // Voice is off for this person, or their typed interview is over: the
     // typed step is the way on, without a word about it.
-    if (refusal.status === 404 || heldBy?.kind === "closed") {
+    if (!startOver && (refusal.status === 404 || heldBy?.kind === "closed")) {
+      if (refusal.status === 404) {
+        trackInterview("voice_interview_start_failed", {
+          stage: "server",
+          why: "off",
+        });
+      }
       setPhase("idle");
       argsRef.current.onTypeInstead({ remember: true });
       return;
     }
-    setStartFailure(callStartFailureOf(refusal));
+    const failure = callStartFailureOf(refusal);
+    trackInterview("voice_interview_start_failed", {
+      stage: "server",
+      why: failure.kind,
+    });
+    if (startOver) {
+      refuseStartOver(startOver, callStartFailureCopy(failure));
+      return;
+    }
+    setStartFailure(failure);
     setPhase("idle");
+  }
+
+  function reportMicrophoneFailed(error: unknown) {
+    trackInterview("voice_interview_mic_failed", {
+      error_name: errorNameOf(error),
+    });
   }
 
   // A rejoined call is past Otto's first turn, so the person may be heard
@@ -669,6 +700,7 @@ export function useVoiceCall(args: Args) {
         return;
       case "user_text":
         forgetUnheardCall();
+        setWasHeard(true);
         addCaption("you", message.text);
         return;
       case "turn_complete":
@@ -854,6 +886,10 @@ export function useVoiceCall(args: Args) {
       );
       return;
     }
+    trackInterview("voice_interview_start_failed", {
+      stage: "socket",
+      why: code ? String(code) : "closed",
+    });
     dropCall();
     setStartFailure(
       code === CLOSE_TRY_AGAIN
@@ -1334,6 +1370,10 @@ export function useVoiceCall(args: Args) {
 
   // A finish that cannot go on: back to the call's ending, saying why.
   function stopFinishing(failure: StartFailure) {
+    trackInterview("interview_finish_failed", {
+      mode: "voice",
+      kind: failure.kind,
+    });
     const conn = connRef.current;
     conn.isLeaving = false;
     setIsLeaving(false);
@@ -1642,6 +1682,9 @@ export function useVoiceCall(args: Args) {
     // while Otto is quiet.
     isHearing: phase === "live" && isHearing,
     startFailure,
+    // A call in this page heard the person, or the ending on screen says the
+    // call's words reached the server.
+    hasAnswered: wasHeard || ending?.kind === "insufficient",
     ending,
     endReason,
     callStatus,
@@ -1662,6 +1705,8 @@ export function useVoiceCall(args: Args) {
     // The call took the interview.
     isOver,
     talk,
+    chooseTalk,
+    chooseTyping,
     // The microphone check before a call: where it is, how loud the
     // microphone is, and the ways on from it.
     micCheck: {

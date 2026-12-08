@@ -27,6 +27,7 @@ import { useMicrophonePermission } from "../BrainDumpStep/useMicrophonePermissio
 import { forgetShownPlan } from "../SubscriptionStep/components/PlanPanel/helpers";
 import {
   callProgressOf,
+  errorNameOf,
   type MicrophoneRefusal,
   microphoneRefusalOf,
   OPENING_READ_TIMEOUT_MS,
@@ -234,6 +235,22 @@ export function useInterviewStep() {
   // it.
   const isOver = shown === "voice" ? voice.isOver : isTypedOver;
   if (session && !isTypedOver && !wasOpenHere) setWasOpenHere(true);
+  // The person pressed "I'm done" on the interview open in this tab.
+  const endedByPersonRef = useRef(false);
+
+  // The typed interview open in this tab is seen over, once per interview.
+  useEffect(() => {
+    if (!sessionId || !wasOpenHere || !isTypedOver) return;
+    trackInterview(
+      "interview_ended",
+      {
+        mode: "text",
+        reason: endedByPersonRef.current ? "user_done" : "closed",
+        turns,
+      },
+      { oncePerTabKey: `interview_ended_text_${sessionId}` },
+    );
+  }, [sessionId, wasOpenHere, isTypedOver, turns]);
 
   const mode: InterviewMode | null =
     shown === null
@@ -320,15 +337,34 @@ export function useInterviewStep() {
     return response;
   }
 
+  // A start answered with an interview that is open, once per interview.
+  function reportTypedStart(id: string, stage: string | null | undefined) {
+    if (isEndedStage(stage)) return;
+    trackInterview(
+      "interview_started",
+      { mode: "text" },
+      { oncePerTabKey: `interview_started_text_${id}` },
+    );
+  }
+
+  function reportTypedStartFailed(failure: StartFailure) {
+    trackInterview("interview_start_failed", {
+      mode: "text",
+      kind: failure.kind,
+    });
+  }
+
   async function openInterview() {
     const attempt = ++startAttemptRef.current;
     try {
       const response = await typedStart(null);
       if (attempt !== startAttemptRef.current) return;
       if (response.status !== 200) {
+        reportTypedStartFailed({ kind: "failed" });
         setStartFailure({ kind: "failed" });
         return;
       }
+      reportTypedStart(response.data.session_id, response.data.stage);
       setStartedStage(response.data.stage ?? null);
       rememberInterviewSession(response.data.session_id);
       setSessionId(response.data.session_id);
@@ -339,7 +375,9 @@ export function useInterviewStep() {
         showCallThatHolds(heldBy);
         return;
       }
-      setStartFailure(startFailureOf(startError));
+      const failure = startFailureOf(startError);
+      reportTypedStartFailed(failure);
+      setStartFailure(failure);
     }
   }
 
@@ -414,9 +452,11 @@ export function useInterviewStep() {
       const response = await typedStart(setAside);
       if (attempt !== startAttemptRef.current) return;
       if (response.status !== 200) {
+        reportTypedStartFailed({ kind: "failed" });
         refuseStartOver(startFailureCopy({ kind: "failed" }), fromCall);
         return;
       }
+      reportTypedStart(response.data.session_id, response.data.stage);
       clearTypedInterview();
       if (fromCall) voice.clearEnding();
       rememberTyping(userID);
@@ -433,7 +473,9 @@ export function useInterviewStep() {
         showCallThatHolds(heldBy);
         return;
       }
-      refuseStartOver(startFailureCopy(startFailureOf(startError)), fromCall);
+      const failure = startFailureOf(startError);
+      reportTypedStartFailed(failure);
+      refuseStartOver(startFailureCopy(failure), fromCall);
     } finally {
       setIsStartingOver(false);
     }
@@ -455,6 +497,7 @@ export function useInterviewStep() {
   }
 
   function clearTypedInterview() {
+    endedByPersonRef.current = false;
     setSessionId(null);
     setStartedStage(null);
     setReadStage(null);
@@ -499,6 +542,9 @@ export function useInterviewStep() {
       });
       stream.getTracks().forEach((track) => track.stop());
     } catch (micError) {
+      trackInterview("voice_interview_mic_failed", {
+        error_name: errorNameOf(micError),
+      });
       setMicRefusal(microphoneRefusalOf(micError));
       await microphone.refresh();
       return;
@@ -520,6 +566,7 @@ export function useInterviewStep() {
     if (isLeavingRef.current) return;
     isLeavingRef.current = true;
     setIsLeaving(true);
+    if (!isTypedOver) endedByPersonRef.current = true;
     setHasAskedToFinish(true);
     setIsFinishingEarly(!isTypedOver);
     setHasEdits(!!edits);
@@ -553,10 +600,15 @@ export function useInterviewStep() {
       await pause(FINISH_RETRY_MS);
     }
     if (path === null) {
+      const gaveUp = failure ?? { kind: "failed" };
+      trackInterview("interview_finish_failed", {
+        mode: "text",
+        kind: gaveUp.kind,
+      });
       isLeavingRef.current = false;
       setIsLeaving(false);
       setIsFinishingEarly(false);
-      setFinishFailure(failure ?? { kind: "failed" });
+      setFinishFailure(gaveUp);
       return;
     }
     // Back on this step reads what was confirmed, and what is left to put
@@ -588,6 +640,16 @@ export function useInterviewStep() {
 
   async function skip() {
     if (isOver || isStepBusy || isReplying || isLeavingRef.current) return;
+    trackInterview("interview_skipped", {
+      mode: shown === "voice" ? "voice" : "text",
+      from:
+        shown === "voice" && voice.phase === "ended"
+          ? "ending"
+          : mode === "type"
+            ? "typed"
+            : "choice",
+      answered: hasAnswered(messages) || voice.hasAnswered,
+    });
     isLeavingRef.current = true;
     setIsLeaving(true);
     setIntroPath("B");
@@ -733,6 +795,23 @@ export function useInterviewStep() {
   // nothing on its way to the plan.
   const isEndingInPanel = endsInPanel(panelState) && !isFinishingEarly;
   const isPanel = !isNarrow || isEndingInPanel;
+
+  // The typed interview's ending shows for one open in this tab: once its
+  // read has answered, unless "I'm done" goes straight on to the plan.
+  const isTypedEndingShown =
+    shown === "type" &&
+    isTypedOver &&
+    wasOpenHere &&
+    !isDetailsPending &&
+    !isFinishingEarly;
+  useEffect(() => {
+    if (!isTypedEndingShown || !sessionId) return;
+    trackInterview(
+      "ending_shown",
+      { mode: "text", ending: "team" },
+      { oncePerTabKey: `text_ending_shown_${sessionId}` },
+    );
+  }, [isTypedEndingShown, sessionId]);
 
   // The interview ends here on a narrow screen: the page goes up to the
   // profile above the chat.

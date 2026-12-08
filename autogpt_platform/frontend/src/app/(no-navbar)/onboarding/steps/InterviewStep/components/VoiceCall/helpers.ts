@@ -674,13 +674,18 @@ export type MicrophoneRefusal = "blocked" | "unavailable";
 // A refused permission is the person's or the browser's settings; anything
 // else (no microphone, one another app holds) is the device.
 export function microphoneRefusalOf(error: unknown): MicrophoneRefusal {
-  const name =
-    typeof error === "object" && error !== null && "name" in error
-      ? String((error as { name: unknown }).name)
-      : "";
+  const name = errorNameOf(error);
   return name === "NotAllowedError" || name === "SecurityError"
     ? "blocked"
     : "unavailable";
+}
+
+// The `name` of what the browser threw (NotAllowedError, NotFoundError, …),
+// or "" when it names none.
+export function errorNameOf(error: unknown) {
+  return typeof error === "object" && error !== null && "name" in error
+    ? String((error as { name: unknown }).name)
+    : "";
 }
 
 // A start-over by call whose microphone was refused: it never started, and

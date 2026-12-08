@@ -1479,7 +1479,8 @@ describe("onboarding interview by voice: the call", () => {
 
     expect(await screen.findByText(GREETING)).toBeDefined();
     expect(ends).toEqual([CALL_ID]);
-    expect(tracked("interview_started")).toEqual([]);
+    // Only the typed interview that opened started.
+    expect(tracked("interview_started")).toEqual([{ mode: "text" }]);
     expect(tracked("interview_ended")).toEqual([]);
   });
 
@@ -1503,7 +1504,8 @@ describe("onboarding interview by voice: the call", () => {
     expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
     expect(socket.messages()).toEqual([{ type: "start", token: TOKEN }]);
     expect(fakes.joinedRooms()).toEqual([]);
-    expect(tracked("interview_started")).toEqual([]);
+    // Only the typed interview that opened started.
+    expect(tracked("interview_started")).toEqual([{ mode: "text" }]);
     expect(tracked("voice_interview_mic_denied")).toEqual([{}]);
   });
 
@@ -5785,5 +5787,420 @@ describe("onboarding interview by voice: Back from the typed interview", () => {
     await clickButton("Back");
 
     await expectRoleStep();
+  });
+});
+
+describe("onboarding interview by voice: what the step reports", () => {
+  const UNHEARD_KEY = "autogpt:onboarding-voice-unheard";
+  const SAY_HI = "Say hi so we know we can hear you.";
+
+  async function clickButton(name: string) {
+    await userEvent.setup().click(await screen.findByRole("button", { name }));
+  }
+
+  // The call's ending after a hang-up that kept the person's words.
+  async function hungUpCall() {
+    callStates[CALL_ID] = [callRecord({ end_reason: "user_hangup" })];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+    endCall(socket, "user_hangup");
+    await screen.findByRole("button", { name: "Call again" });
+    return socket;
+  }
+
+  // A call that ends with nothing heard from the person.
+  async function callHeardNothing() {
+    callStates[CALL_ID] = [
+      callRecord({
+        status: "failed",
+        end_reason: "user_hangup",
+        hand_off: {
+          status: "failed",
+          input_mode: "typed",
+          error_code: "no_usable_speech",
+        },
+      }),
+    ];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+    endCall(socket, "user_hangup");
+    await screen.findByText(DIDNT_HEAR_YOU);
+    return socket;
+  }
+
+  describe("how the person chose to do it", () => {
+    it("reports Talk to Otto on the choice as voice, at the press", async () => {
+      fakes.refuseMicrophone("NotAllowedError");
+      render(<OnboardingPage />);
+
+      await clickButton("Talk to Otto");
+      await screen.findByText(GREETING);
+
+      expect(tracked("interview_mode_chosen")).toEqual([{ mode: "voice" }]);
+    });
+
+    it("reports Talk to Otto before the microphone check it opens", async () => {
+      localStorage.setItem(UNHEARD_KEY, USER_ID);
+      render(<OnboardingPage />);
+
+      await clickButton("Talk to Otto");
+
+      expect(await screen.findByText(SAY_HI)).toBeDefined();
+      expect(tracked("interview_mode_chosen")).toEqual([{ mode: "voice" }]);
+      expect(mints).toBe(0);
+    });
+
+    it("reports Type instead on the choice as text", async () => {
+      render(<OnboardingPage />);
+
+      await clickButton("Type instead");
+      await screen.findByText(GREETING);
+
+      expect(tracked("interview_mode_chosen")).toEqual([{ mode: "text" }]);
+    });
+
+    it("reports Type instead on the microphone check as text", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      await callHeardNothing();
+      await clickButton("Call again");
+      await screen.findByText(SAY_HI);
+      await passTime(10_000);
+      await screen.findByRole("heading", { name: "We couldn't hear you" });
+
+      await clickButton("Type instead");
+      await screen.findByRole("region", { name: "Interview with Otto" });
+
+      // The first call's Talk to Otto, then the check's Type instead.
+      expect(tracked("interview_mode_chosen")).toEqual([
+        { mode: "voice" },
+        { mode: "text" },
+      ]);
+    });
+
+    it("reports nothing when typing opens because the browser denied the microphone", async () => {
+      fakes.denyMicrophonePermission();
+      render(<OnboardingPage />);
+
+      await screen.findByText(GREETING);
+
+      expect(tracked("interview_mode_chosen")).toEqual([]);
+    });
+
+    it("reports nothing when typing opens because the server cannot offer a call", async () => {
+      server.use(
+        http.get("/api/proxy/api/onboarding/brain-dump/interview", () =>
+          HttpResponse.json({ ...NO_INTERVIEW, voice_available: false }),
+        ),
+      );
+      render(<OnboardingPage />);
+
+      await screen.findByText(GREETING);
+
+      expect(tracked("interview_mode_chosen")).toEqual([]);
+    });
+
+    it("reports nothing when typing opens from a choice remembered in the tab", async () => {
+      sessionStorage.setItem(
+        `autogpt:onboarding-interview-typing:${USER_ID}`,
+        "1",
+      );
+      render(<OnboardingPage />);
+
+      await screen.findByText(GREETING);
+
+      expect(tracked("interview_mode_chosen")).toEqual([]);
+    });
+
+    it("reports nothing more for Type instead on a call's ending", async () => {
+      await hungUpCall();
+      vi.mocked(capturePostHogEvent).mockClear();
+
+      await clickButton("Type instead");
+      await screen.findByRole("region", { name: "Interview with Otto" });
+
+      expect(tracked("interview_mode_chosen")).toEqual([]);
+    });
+  });
+
+  describe("the microphone check", () => {
+    it("reports the person was heard", async () => {
+      await callHeardNothing();
+      await clickButton("Call again");
+      await screen.findByText(SAY_HI);
+
+      fakes.personSpeaks();
+
+      await waitFor(() => expect(mints).toBe(2));
+      expect(tracked("voice_interview_mic_check")).toEqual([
+        { outcome: "heard" },
+      ]);
+    });
+
+    it("reports nothing was heard in the check's window", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      await callHeardNothing();
+      await clickButton("Call again");
+      await screen.findByText(SAY_HI);
+
+      await passTime(10_000);
+      await screen.findByRole("heading", { name: "We couldn't hear you" });
+      // Leaving a check that already ended says nothing more.
+      await clickButton("Type instead");
+      await screen.findByRole("region", { name: "Interview with Otto" });
+
+      expect(tracked("voice_interview_mic_check")).toEqual([
+        { outcome: "unheard" },
+      ]);
+    });
+
+    it("reports a check left on Cancel", async () => {
+      await callHeardNothing();
+      await clickButton("Call again");
+      await screen.findByText(SAY_HI);
+      await waitFor(() => expect(fakes.getUserMedia).toHaveBeenCalledTimes(2));
+
+      await clickButton("Cancel");
+
+      expect(tracked("voice_interview_mic_check")).toEqual([
+        { outcome: "cancelled" },
+      ]);
+    });
+
+    it("reports a check the browser refused the microphone for", async () => {
+      await callHeardNothing();
+      fakes.refuseMicrophone("NotFoundError");
+
+      await clickButton("Call again");
+
+      await waitFor(() =>
+        expect(tracked("voice_interview_mic_check")).toEqual([
+          { outcome: "refused" },
+        ]),
+      );
+      expect(tracked("voice_interview_mic_failed")).toEqual([
+        { error_name: "NotFoundError" },
+      ]);
+    });
+  });
+
+  describe("a microphone that did not open", () => {
+    it("reports a denial by its name, beside the denial", async () => {
+      fakes.refuseMicrophone("NotAllowedError");
+      render(<OnboardingPage />);
+
+      await clickButton("Talk to Otto");
+      await screen.findByText(GREETING);
+
+      expect(tracked("voice_interview_mic_failed")).toEqual([
+        { error_name: "NotAllowedError" },
+      ]);
+      expect(tracked("voice_interview_mic_denied")).toEqual([{}]);
+    });
+
+    it("reports a microphone in use elsewhere, which is no denial", async () => {
+      fakes.refuseMicrophone("NotReadableError");
+      render(<OnboardingPage />);
+
+      await clickButton("Talk to Otto");
+      await screen.findByText(GREETING);
+
+      expect(tracked("voice_interview_mic_failed")).toEqual([
+        { error_name: "NotReadableError" },
+      ]);
+      expect(tracked("voice_interview_mic_denied")).toEqual([]);
+    });
+  });
+
+  describe("a call the server refuses to start", () => {
+    it.each([
+      [
+        "a limit",
+        {
+          status: 429,
+          body: { detail: { message: "Used.", retry_after_seconds: 60 } },
+        },
+        "busy",
+      ],
+      ["a spent budget", { status: 429, body: VOICE_BUDGET_SPENT }, "spent"],
+      ["unavailable", { status: 503, body: { detail: "Down" } }, "unavailable"],
+      ["any other refusal", { status: 500, body: { detail: "Err" } }, "failed"],
+    ])("reports %s by its kind", async (_name, answer: Answer, why: string) => {
+      refuseCallStartOnce(answer);
+      render(<OnboardingPage />);
+
+      await clickButton("Talk to Otto");
+
+      await waitFor(() =>
+        expect(tracked("voice_interview_start_failed")).toEqual([
+          { stage: "server", why },
+        ]),
+      );
+    });
+
+    it("reports voice off for the person as the server's refusal", async () => {
+      refuseCallStartOnce({
+        status: 404,
+        body: { detail: "Feature not available" },
+      });
+      render(<OnboardingPage />);
+
+      await clickButton("Talk to Otto");
+      await screen.findByText(GREETING);
+
+      expect(tracked("voice_interview_start_failed")).toEqual([
+        { stage: "server", why: "off" },
+      ]);
+    });
+
+    it("reports nothing for a start refused because a call holds the interview", async () => {
+      refuseCallStartOnce({
+        status: 409,
+        body: { detail: { code: "call_in_progress", call_id: OTHER_CALL_ID } },
+      });
+      render(<OnboardingPage />);
+
+      await clickButton("Talk to Otto");
+      await screen.findByRole("button", { name: "End that call" });
+
+      expect(tracked("voice_interview_start_failed")).toEqual([]);
+    });
+  });
+
+  describe("a call's socket that closes before the call goes live", () => {
+    it("reports the close code once the relay refuses the start outright", async () => {
+      render(<OnboardingPage />);
+
+      await refusedStart(1008, { error: "token_invalid" });
+      await screen.findByText(
+        "We couldn't start the call. Try again, or type instead.",
+      );
+
+      expect(tracked("voice_interview_start_failed")).toEqual([
+        { stage: "socket", why: "1008" },
+      ]);
+    });
+
+    it("reports once, after the retries the relay asks for", async () => {
+      render(<OnboardingPage />);
+      let socket = await refusedStart(1013);
+      for (let retry = 0; retry < 3; retry += 1) {
+        expect(tracked("voice_interview_start_failed")).toEqual([]);
+        socket = await relaySocketAfter(socket);
+        act(() => socket.accept());
+        act(() => socket.drop(1013));
+      }
+
+      await screen.findByText(/Otto can't take calls right now/);
+      expect(tracked("voice_interview_start_failed")).toEqual([
+        { stage: "socket", why: "1013" },
+      ]);
+    });
+
+    it("says closed for a close that names no code", async () => {
+      render(<OnboardingPage />);
+
+      await refusedStart(0);
+      await screen.findByText(
+        "We couldn't start the call. Try again, or type instead.",
+      );
+
+      expect(tracked("voice_interview_start_failed")).toEqual([
+        { stage: "socket", why: "closed" },
+      ]);
+    });
+  });
+
+  it("reports a call's finish that gave up", async () => {
+    callStates[CALL_ID] = [
+      callRecord({
+        status: "failed",
+        hand_off: {
+          status: "failed",
+          input_mode: "typed",
+          error_code: "quality_check_unavailable",
+        },
+      }),
+    ];
+    server.use(
+      http.post(`${VOICE}/:callId/finish`, () =>
+        HttpResponse.json({ detail: "Internal error" }, { status: 500 }),
+      ),
+    );
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+    endCall(socket, "finished");
+
+    await clickButton("Try again");
+    await screen.findByText("That didn't go through. Try again.");
+
+    expect(tracked("interview_finish_failed")).toEqual([
+      { mode: "voice", kind: "failed" },
+    ]);
+  });
+
+  describe("Skip", () => {
+    it("reports a skip from the choice, before anything was said", async () => {
+      render(<OnboardingPage />);
+      await screen.findByRole("button", { name: "Talk to Otto" });
+
+      await clickButton("Skip for now");
+      await expectPlanStep();
+
+      expect(tracked("interview_skipped")).toEqual([
+        { mode: "voice", from: "choice", answered: false },
+      ]);
+    });
+
+    it("reports a skip from a call's ending beside its ending action", async () => {
+      callStates[CALL_ID] = [
+        callRecord({
+          status: "failed",
+          hand_off: {
+            status: "failed",
+            input_mode: "typed",
+            error_code: "insufficient_content",
+          },
+        }),
+      ];
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+      endCall(socket, "finished");
+
+      await clickButton("Continue without it");
+      await expectPlanStep();
+
+      expect(tracked("interview_skipped")).toEqual([
+        { mode: "voice", from: "ending", answered: true },
+      ]);
+      expect(tracked("ending_action")).toEqual([
+        { mode: "voice", ending: "insufficient", action: "skip" },
+      ]);
+    });
+
+    it("says the person answered once a call heard them", async () => {
+      callStates[CALL_ID] = [
+        callRecord({
+          status: "failed",
+          end_reason: "user_hangup",
+          hand_off: {
+            status: "failed",
+            input_mode: "typed",
+            error_code: "some_new_failure",
+          },
+        }),
+      ];
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+      act(() => socket.relay({ type: "user_text", text: "I run a shop." }));
+      endCall(socket, "user_hangup");
+      await screen.findByText(SAVE_FAILED);
+
+      await clickButton("Skip for now");
+      await expectPlanStep();
+
+      expect(tracked("interview_skipped")).toEqual([
+        { mode: "voice", from: "ending", answered: true },
+      ]);
+    });
   });
 });

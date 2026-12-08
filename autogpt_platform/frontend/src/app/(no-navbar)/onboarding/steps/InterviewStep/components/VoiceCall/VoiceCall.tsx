@@ -56,7 +56,7 @@ export function VoiceCall({ call, progress }: Props) {
       status={call.micCheck.status}
       level={call.micCheck.level}
       onTryAgain={call.micCheck.tryAgain}
-      onTypeInstead={() => void call.typeInstead()}
+      onTypeInstead={() => void call.chooseTyping()}
       onCancel={call.micCheck.cancel}
     />
   ) : null;
@@ -66,8 +66,8 @@ export function VoiceCall({ call, progress }: Props) {
       <CallChoice
         check={check}
         failure={call.startFailure}
-        onTalk={call.talk}
-        onTypeInstead={() => void call.typeInstead()}
+        onTalk={call.chooseTalk}
+        onTypeInstead={() => void call.chooseTyping()}
       />
     );
   }
