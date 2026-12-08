@@ -492,14 +492,19 @@ def _integrations_block() -> str:
     user's first suggested automation is one we cannot run. Goes in front
     of the instructions (which end with ``Transcript:``) so the whole
     static half of the message stays a stable prefix.
+
+    The rule also allows the tools the user already uses, named further
+    down: the service passes only tools this platform can connect, some of
+    them through a hosted MCP server this list does not name.
     """
     lines = provider_lines(known_providers())
     if not lines:
         return ""
     return (
-        "These are the integrations this platform can connect to. Only "
-        "promise automations that these can actually carry out, and never "
-        "name a tool that is not on this list:\n"
+        "These are the integrations this platform can connect to, and so "
+        "are the tools this user already uses when they are listed below. "
+        "Only promise automations that these can actually carry out, and "
+        "never name a tool that is on neither list:\n"
         f"{lines}\n\n"
     )
 
@@ -556,7 +561,13 @@ def _parse_prompts(raw: object) -> list[SuggestedPrompt]:
             SuggestedPrompt(
                 title=title.strip()[:MAX_TITLE_CHARS],
                 prompt=prompt.strip()[:MAX_PROMPT_CHARS],
-                icon=icon if icon in PROMPT_ICONS else DEFAULT_PROMPT_ICON,
+                # Checked for a string first: a list or object cannot be
+                # looked up in a set, and must not cost the task.
+                icon=(
+                    icon
+                    if isinstance(icon, str) and icon in PROMPT_ICONS
+                    else DEFAULT_PROMPT_ICON
+                ),
                 why=parse_why(item.get("why")),
             )
         )

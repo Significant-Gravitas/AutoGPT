@@ -386,6 +386,60 @@ async def test_generate_role_tools_prompts_sends_role_and_detected_tools(
 
 
 @pytest.mark.asyncio
+async def test_a_tool_the_user_already_uses_is_not_forbidden_by_the_registry_rule(
+    client: MagicMock, mocker: MockerFixture
+):
+    """A detected tool can connect through a hosted MCP server, which the
+    registry does not list, and the plan is told to build on it."""
+    mocker.patch(
+        "backend.api.features.onboarding_dump.intro.known_providers",
+        return_value={"linear": "Issue tracker"},
+    )
+
+    await intro.generate_role_tools_prompts(
+        user_role="Engineer", pain_points=[], detected_tools=["Sentry", "Linear"]
+    )
+    await intro.generate_intro(TRANSCRIPT, detected_tools=["Sentry"])
+
+    for call in client.chat.completions.create.await_args_list:
+        user_message = next(
+            m["content"] for m in call.kwargs["messages"] if m["role"] == "user"
+        )
+        registry_rule = user_message.split("\n", 1)[0]
+        assert "tools this user already uses" in registry_rule
+        assert "Sentry" in user_message.split("- linear: Issue tracker", 1)[1]
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_with_a_malformed_icon_keeps_the_plan_with_the_default_icon(
+    client: MagicMock,
+):
+    prompts = [
+        {"title": f"Triage Linear bugs, round {i}", "prompt": "Do it.", "icon": icon}
+        for i, icon in enumerate([[], {"name": "bell"}, 7, "bell", "not-an-icon"])
+    ]
+    client.chat.completions.create.return_value = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content=json.dumps({"prompts": prompts}))
+            )
+        ]
+    )
+
+    plan = await intro.generate_role_tools_prompts(
+        user_role="Engineer", pain_points=[], detected_tools=["Linear"]
+    )
+
+    assert [p.icon for p in plan] == [
+        intro.DEFAULT_PROMPT_ICON,
+        intro.DEFAULT_PROMPT_ICON,
+        intro.DEFAULT_PROMPT_ICON,
+        "bell",
+        intro.DEFAULT_PROMPT_ICON,
+    ]
+
+
+@pytest.mark.asyncio
 async def test_generate_role_tools_prompts_returns_empty_without_tools_or_client(
     mocker: MockerFixture,
 ):
