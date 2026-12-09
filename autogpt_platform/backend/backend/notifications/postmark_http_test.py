@@ -25,8 +25,8 @@ from backend.util.settings import AppEnvironment, BehaveAs
 # The journeys stack's fake Postmark lives in autogpt_platform/scripted_model.
 SCRIPTED_MODEL_DIR = Path(__file__).resolve().parents[3] / "scripted_model"
 FAKE_STARTUP_DEADLINE_S = 30
-# scripted_model/__main__.py's first line names the port it bound.
-SERVING_ON = re.compile(rb"serving on :(\d+) ")
+# scripted_model/__main__.py's first line names the address and port it bound.
+SERVING_ON = re.compile(rb"serving on [^ ]*:(\d+) ")
 
 
 def test_both_clients_reach_the_journeys_fake_postmark(
@@ -104,9 +104,10 @@ def _self_hosted_sender(
 
 @pytest.fixture
 def redirecting_relay() -> Iterator[tuple[str, list[str]]]:
-    """A relay that redirects each request to /elsewhere on itself, which
+    """A relay that redirects every request to /elsewhere/ on itself, which
     answers as Postmark would, at the root this yields with the paths that
-    reached /elsewhere."""
+    reached /elsewhere/. The redirect's target is fixed, never built from the
+    request, so nothing a request sends reaches a response header."""
     followed: list[str] = []
 
     class Relay(http.server.BaseHTTPRequestHandler):
@@ -125,7 +126,7 @@ def redirecting_relay() -> Iterator[tuple[str, list[str]]]:
             else:
                 body = b""
                 self.send_response(307)
-                self.send_header("Location", f"/elsewhere{self.path}")
+                self.send_header("Location", "/elsewhere/")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -166,6 +167,7 @@ def fake_postmark(tmp_path: Path) -> Iterator[str]:
                 "PYTHONUNBUFFERED": "1",
                 # It binds a free port itself and logs it, so no other
                 # process can take the port between a check and the bind.
+                "SCRIPTED_MODEL_HOST": "127.0.0.1",
                 "SCRIPTED_MODEL_PORT": "0",
                 "SCRIPTED_MODEL_SCRIPTS_DIR": str(tmp_path),
             },

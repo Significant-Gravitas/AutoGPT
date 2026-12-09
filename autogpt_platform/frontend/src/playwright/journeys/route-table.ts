@@ -109,14 +109,16 @@ const ADMIN_CUT_OFF = 17502;
 const HOME_COMPOSER_WIDE = 17517;
 
 // The admin pages' filters, and their tables' row actions in every state a
-// row can be in, with the pager.
+// row can be in, with the pager. Which ones a page loses depends on its data:
+// Platform Costs' filter row wraps to the content's width, so with no cost
+// data yet its Path select is cut off too.
 const ADMIN_SHELL_CONTROLS: Record<string, RegExp> = {
   "/admin/diagnostics":
     /button\S* "Refresh"|button\[data-slot="button"\]|button\[data-slot="tabs-trigger"\] "[^"]+ \(\d+\)"/,
   "/admin/marketplace":
     /input\S* "Search agents by[^"]*"|button\S* "(Search|All|Preview|Download|Approve|Reject|Revoke|Previous|Next)"|a\S* "Preview"/,
   "/admin/platform-costs":
-    /input#[\w-]+-(date|filter)( "[^"]*")?|button\S* "(Apply|Clear)"|input\S* "Rate for [^"]+"/,
+    /(input|select)#[\w-]+-(date|filter)( "[^"]*")?|button\S* "(Apply|Clear)"|input\S* "Rate for [^"]+"/,
   "/admin/spending":
     /input\S* "Search users by[^"]*"|button\S* "(Export CSV|Copilot Usage CSV|All|Rate Limits|Add Dollars|Previous|Next)"|button\[data-slot="button"\]/,
 };
@@ -324,6 +326,43 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
     showsErrorCard: true,
     shows: "Error code: bad_oauth_callback",
   },
+};
+
+/** What a page's tab says when the page doesn't name itself. */
+export const APP_TITLE = "AutoGPT Platform";
+
+/**
+ * What the tab says once a page that names itself has loaded; every other
+ * page's says APP_TITLE. A visit that sends the person on is checked
+ * against the page it lands on. A dynamic route's title names what the page
+ * shows, so it is a pattern here, which the route's sample can make exact.
+ */
+export const PAGE_TITLES: Record<string, string | RegExp> = {
+  "/artifacts": "Files – AutoGPT Platform",
+  "/library": "Library – AutoGPT Platform",
+  "/library/agents/[id]": /^.+ - Library - AutoGPT Platform$/,
+  "/library/followups": "Scheduled – AutoGPT Platform",
+  "/library/skills": "Skills – AutoGPT Platform",
+  "/marketplace": "Marketplace - AutoGPT Platform",
+  "/marketplace/agent/[creator]/[slug]": /^.+ - AutoGPT Marketplace$/,
+  "/marketplace/creator/[creator]": /^.+ - AutoGPT Store$/,
+  "/marketplace/experts/[expertId]":
+    /^.+, .+ · AI Expert - AutoGPT Marketplace$/,
+  "/marketplace/skills": "Skills - AutoGPT Marketplace",
+  "/marketplace/skills/[slug]": /^.+ - AutoGPT Marketplace$/,
+  // Its title shows until it sends the person on to Settings, where its
+  // visit is checked; the app's tab-title test holds its layout to it.
+  "/profile/dashboard": "Creator Dashboard – AutoGPT Platform",
+  "/profile/oauth-apps": "OAuth Apps - AutoGPT Platform",
+  "/profile/settings": "Settings – AutoGPT Platform",
+  "/settings/account": "Account – AutoGPT Platform",
+  "/settings/billing": "Billing – AutoGPT Platform",
+  "/settings/creator-dashboard": "Creator dashboard – AutoGPT Platform",
+  "/settings/memory": "Memory – AutoGPT Platform",
+  "/share/[token]": "Shared Workflow Run - AutoGPT",
+  "/share/chat/[token]": "Shared Chat - AutoGPT",
+  "/tour": "Watch AutoGPT build a working agent in 60 seconds",
+  "/tour/chat": "Watch AutoGPT build a working agent in 60 seconds",
 };
 
 /** The route crawl's test that samples a page with a dynamic segment. */

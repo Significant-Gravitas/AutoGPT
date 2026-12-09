@@ -111,13 +111,13 @@ product does what the user expects.
     from whichever tab: an error the browser reported both as a page error
     and as a `console.error` would make two. A hydration error is reported as
     a page error alone (Next's production build hands it to `reportError`),
-    so each #16925 note is one occurrence.
+    so each note of one is one occurrence.
   - A note is not an error, and CI's report validator counts only errors: a
     pinned test that also notes one still fails on its pin alone, and a note
     excuses no other error.
-  - #16925, React's hydration error #418 (`args[]=HTML`), is on the list,
-    for `/`, `/home`, `/tour` and `/build`. When the fix lands, drop the
-    entry.
+  - The list holds open bugs only. The guard's and the crawl's tests don't
+    depend on it: they note an example entry, #16925's former one
+    (`__tests__/example-intermittent-bug.ts`).
 - **Keep each journey under ~60 s.** The test timeout is 90 s.
 - **Reuse page objects** from `../pages/` and helpers from `../utils/`. Put
   helpers only journeys need (credits, users) in this folder.
@@ -144,8 +144,34 @@ calls to go quiet and the browser to go idle. That is a heuristic for
   for exists there and is served (the crawl answers a missing one itself, so
   the server logs no error for it);
 - none of its API requests stays open longer than 15 s;
+- its tab has its title once the load has settled (below);
 - the guard sees no failed API call, page error or `console.error`;
 - at phone width, it fits the screen (below).
+
+**The tab's title** (`tab-title.ts`). A page names its tab in Next's
+metadata, or with a `<title>` it renders when only the browser knows the name
+(a workflow's). Either way React puts the title in place after it hydrates,
+and until then the title can still change: on a full load, React put Next's
+metadata title back over one a page had set in an effect (#17588). So the
+crawl waits, up to 5 s, for React to have put the document's title in place,
+then checks it:
+
+- it must be the page's title in `PAGE_TITLES` (`route-table.ts`), or the
+  app's own, "AutoGPT Platform", for a page that isn't listed. A visit that
+  sends the user on is checked against the page it lands on. A dynamic
+  route's entry is a pattern; its sample can give the exact title;
+- the page must not have named itself through `document.title`, on the page
+  it lands on, unless the title it set is still there after React put
+  Next's in place. That fails a page that names itself in an effect, listed
+  or not: name it in its metadata instead (a `layout.tsx` beside a client
+  page), or with a `<title>` on a route whose metadata has no title
+  (`title: null`), as the workflow page does.
+
+React puts Next's metadata in place at its lowest priority, after the rest
+of the page has hydrated, which on a busy page can take longer than the
+wait. A page whose title is right and that set none itself then passes, as
+the title is the server's and React keeps it, with a "tab title not put in
+place" note.
 
 **At phone width.** A page that passed the checks above is checked again in
 the same tab, resized to 390 × 844 (`phone-layout.ts`). It settles the same
@@ -192,6 +218,9 @@ page it opened and found broken still fails.
 - **A page that sends the user on, needs query parameters, or is public**
   gets an entry in `ROUTE_RULES` (`route-table.ts`), with the reason. Say
   where it lands, what it shows, or which error response it gets by design.
+- **A page that names its tab** lists its title in `PAGE_TITLES`
+  (`route-table.ts`): its visit fails otherwise, as its tab no longer says
+  "AutoGPT Platform".
 - **A page slow by design** sets its own time in its entry, with the reason:
   `landingTimeoutMs` to land and `visitTimeoutMs` for its whole visit, its
   phone check included. Every other page keeps the defaults, 20 s and 30 s.
@@ -247,6 +276,43 @@ page it opened and found broken still fails.
   came from. On any other
   page it still fails, until that page is added with the run that showed it
   there.
+
+## What people type, and one-time links' secrets
+
+`url-privacy-journey.spec.ts` keeps both out of URLs and out of analytics.
+
+**Forms before a page is ready.** Until a page hydrates, a form in its server
+HTML has no submit handler: a submit is the browser's own, a GET unless the
+form says POST, which puts every named field in the URL, and from there in
+history, request logs and what analytics record. The journey opens every page
+in `src/app` (`route-table.ts`) with JavaScript off, signed out, signed in
+and as an admin, as the route crawl picks them. Pages rendered in the browser
+are opened at any id; the Marketplace's and the admin preview use real
+samples. In each form it types a value of its own into every field a person
+types in (`forms-before-hydration.ts`), then sends it the two ways it can be
+sent before the page is ready:
+
+- **as a person:** the first enabled submit button, or Enter in the form's
+  only typed field. A disabled button stops both;
+- **as a script:** the form's own `submit()`, as a password manager's
+  auto-submit can call it. No disabled button stops it, so a form whose
+  fields would go in a URL says `method="post"`.
+
+No typed value may reach the page's URL or any URL the browser requested. A
+form whose fields refuse the journey's values fails too: where a person's
+would go is unknown. The report (`forms.json`, attached) lists every form,
+who sent it and where it went.
+
+**A reset link's token and analytics.** The journey points the browser's
+PostHog at a host its context answers (`analytics-capture.ts`): a
+`NEXT_PUBLIC_PW_TEST=true` build reads `autogpt-pw-analytics` from local
+storage and runs PostHog against that host, with analytics allowed
+(`services/analytics/pw-analytics.ts`). A signed-in user opens
+`/reset-password?token=…`, types a new password, sends it, and follows a link
+on. Every page view must carry the link masked (`token=[REDACTED]`), as its
+URL and as the next page's referrer, and so must the person's initial URL in
+their sign-in and their flag requests. No request to analytics may carry the
+token or the password.
 
 ## Run locally
 
@@ -453,6 +519,32 @@ They skip against a deployed app, whose email is real.
 `email-journey.spec.ts` checks a password reset and a Marketplace review's
 email this way.
 
+### Calling an MCP server: the fake MCP server
+
+The scripted model is also an MCP server (its "Fake MCP server" section) that
+speaks both eras of the protocol the platform's client does, with a few
+tools that answer, fail with a tool error, answer 503 or hang up. The stack
+trusts its host the way an operator trusts a server on their own network
+(`TRUST_ENDPOINTS_FOR_REQUESTS`), so a workflow or AutoPilot reaches it.
+`mcp-client.ts` has the helpers:
+
+- `fakeMCPServer(era, { secure })` gives a server no other test uses: its
+  URL, plain http for a workflow, https for AutoPilot, which reaches an MCP
+  server only over https. A person types that URL; give the chat's script a
+  `$from_user_text` read for it.
+- `sentToServer(server)` lists what the platform sent it, a request an entry
+  (`server/discover`, `tools/call add`); `oneConnection(era, ...requests)` is
+  what one connection of the client sends that era's server around them.
+  `fakeMCPCalls(server)` has each request's arguments, session, TLS and how
+  the fake answered.
+- `addMCPTool(page, server, tool)` adds the MCP Tool block in the builder
+  through its connect dialog; `runInBuilder` runs the saved workflow and reads
+  its steps back; `expectNodeShows` checks a node's status and output.
+
+`mcp-client-journey.spec.ts` runs a tool from a workflow on each era, a tool
+error and a server going down mid-run, and asks AutoPilot to run one, which
+waits for the person's approval first. They skip against a deployed app.
+
 ### Projects: `hosted` and `selfhost`
 
 `selfhost-journey.spec.ts` asserts that nothing hosted-only exists (no
@@ -502,8 +594,8 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
 
 ## In CI
 
-Journeys run as two Playwright shards, jobs `end-to-end tests (journeys 1/2)`
-and `end-to-end tests (journeys 2/2)` in
+Journeys run as three Playwright shards, jobs `end-to-end tests (journeys 1/3)`
+to `end-to-end tests (journeys 3/3)` in
 `.github/workflows/platform-fullstack-ci.yml`. Each is a matrix leg beside the
 smoke suite with its own runner and stack, so they add no wall clock. They're
 **advisory** for now (`ADVISORY_CHECK_RUN_PREFIXES` in
@@ -511,13 +603,12 @@ smoke suite with its own runner and stack, so they add no wall clock. They're
 PR but doesn't block merging. They become blocking once they have proven
 stable.
 
-- **Shards:** the two legs are identical except `shard_index`; Playwright
+- **Shards:** the three legs are identical except `shard_index`; Playwright
   gets `--shard=<shard_index>/<shard_total>`. The journeys config inherits
   `fullyParallel: true` from `playwright.config.ts`, so Playwright cuts the
   listed tests, not files, in file order, into slices of equal count: shard 1
-  runs the first half of the list. The slices hold equal counts, not equal
-  times: the long journeys
-  aren't spread evenly through the list.
+  runs the first third of the list. The slices hold equal counts, not equal
+  times: the long journeys aren't spread evenly through the list.
 - **The floor:** `min_tests` on the journeys legs is the pinned inventory of
   the whole suite, the same number on every leg, not a per-shard count. Raise
   it when you add journeys (`.github/scripts/test_e2e_seed_cache_contract.py`
@@ -533,24 +624,25 @@ stable.
   `playwright-report-journeys-<shard_index>` and
   `playwright-test-results-journeys-<shard_index>`. A test's trace and
   `results.json` entry are in the artifact of the shard that ran it; download
-  both with
+  them all with
   `gh run download <run> -p 'playwright-test-results-journeys-*'`.
 - Check a new journey for flakiness before relying on it: dispatch the
   workflow on your branch with `journeys_repeat_each`, e.g.
   `gh workflow run platform-fullstack-ci.yml --ref <branch> -f journeys_repeat_each=10`.
   The repeated list is split the same way, so each journey still runs 10
   times across the shards.
-- **When to add a shard:** keep each shard's Playwright step under ~200 s at
-  4 workers. When the slower one goes past that, add a shard rather than
-  lengthening it: copy a journeys leg with the next `shard_index`, and set
+- **When to add a shard:** no journeys leg should be the run's slowest job.
+  When the slowest one keeps finishing after the smoke leg, add a shard rather
+  than lengthening it: copy a journeys leg with the next `shard_index`, and set
   `shard_total` on every leg to the new count. Every leg's name changes
-  (`journeys 1/2` becomes `journeys 1/3`); the status check treats any
+  (`journeys 1/3` becomes `journeys 1/4`); the status check treats any
   `end-to-end tests (journeys …` check as advisory, so it needs no edit. Then
   update `.github/scripts/test_e2e_seed_cache_contract.py`, which pins the
   shard legs and their arguments (`test_journeys_run_as_identical_shards`)
   and their job and artifact names
-  (`test_each_leg_has_its_own_job_and_artifact_names`). Each shard costs a runner that builds its own stack, about
-  10 minutes before the first test.
+  (`test_each_leg_has_its_own_job_and_artifact_names`). Each shard costs a
+  runner that builds its own stack, 10 to 15 minutes before the first test,
+  so a shard shortens a leg's Playwright step but never its setup.
 
 ## Hosted vs self-hosted configuration
 
@@ -583,6 +675,6 @@ Differences from hosted that are still open:
 | `BEHAVE_AS`        | `LOCAL` on both sides; the frontend's is build time                                                                                                                                                                                       | `CLOUD`                                                                        |
 | Pods               | One `executor`, one `copilot_executor`                                                                                                                                                                                                    | Many                                                                           |
 | Frontend runtime   | Next.js standalone server in Docker                                                                                                                                                                                                       | Vercel (body size limits, edge routing)                                        |
-| External services  | No OAuth providers or E2B; Stripe and Postmark are fakes in the scripted model; ClamAV, Redis, RabbitMQ and FalkorDB are real                                                                                                             | Real                                                                           |
+| External services  | No OAuth providers or E2B; Stripe, Postmark and an MCP server are fakes in the scripted model, whose host is the one internal host trusted; ClamAV, Redis, RabbitMQ and FalkorDB are real                                                 | Real                                                                           |
 | LLM keys           | None; blocks that need platform credentials fail. Anthropic clients point at the scripted model, so a block run with the user's own Anthropic key reaches it                                                                              | Platform keys                                                                  |
 | Origin             | `http://localhost:3000`                                                                                                                                                                                                                   | HTTPS                                                                          |

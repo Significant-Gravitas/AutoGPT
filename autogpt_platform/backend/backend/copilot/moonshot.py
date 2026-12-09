@@ -33,22 +33,23 @@ cache-control gating don't handle on their own:
 Detection is prefix-based (``moonshotai/``).  Moonshot routes every Kimi
 SKU through the same Anthropic-compat surface, so a new slug transparently
 inherits both the rate card and the cache-control gate without editing
-this file.  SKUs priced off the shared K2.x default (Kimi K3 broke the
-uniform pricing at ~3x) carry per-slug entries in
-:data:`_RATE_OVERRIDES_USD_PER_MTOK`.
+this file.  Per-slug rates come from the catalog's ``provider_*_usd_per_1m``
+fields (:data:`_RATE_OVERRIDES_USD_PER_MTOK`); a slug without them falls
+back to :data:`_DEFAULT_MOONSHOT_RATE_USD_PER_MTOK`.
 """
 
 from __future__ import annotations
 
 from backend.data.llm_registry.catalog import get_catalog
 
-# Every Kimi K2.x SKU shares these rates — $0.60/$2.80 per million
-# (input/output) via OpenRouter as of April 2026.
-# Cache-read / cache-write discounts are NOT applied here:
-# OpenRouter currently exposes only a single input price per Moonshot
-# endpoint; the real billed amount (with cache savings) lands via the
-# reconcile path.  Keep in sync with https://platform.moonshot.ai/docs/pricing.
-_DEFAULT_MOONSHOT_RATE_USD_PER_MTOK: tuple[float, float] = (0.60, 2.80)
+# The rate for a ``moonshotai/`` slug with no ``provider_*_usd_per_1m`` in
+# the catalog: Kimi K2.6's catalog rate, the dearest K2.6 endpoint on
+# OpenRouter ($1.125/$5.25 per million, read 2026-12-03). Too high is the
+# safe side for a fallback; too low records less than the turn cost.
+# Cache-read / cache-write discounts are NOT applied here: cache tokens are
+# priced as input, and the real billed amount (with cache savings) lands via
+# the reconcile path. ``moonshot_test.py`` keeps this equal to K2.6's entry.
+_DEFAULT_MOONSHOT_RATE_USD_PER_MTOK: tuple[float, float] = (1.125, 5.25)
 
 
 # Vendor prefix — matches any OpenRouter slug Moonshot ships.  Keep as a
@@ -57,10 +58,10 @@ _MOONSHOT_PREFIX = "moonshotai/"
 
 
 def _overrides_from_catalog() -> dict[str, tuple[float, float]]:
-    """Per-slug USD overrides for SKUs priced off the shared K2.x default.
+    """Per-slug provider USD rates for Moonshot SKUs.
 
     Authored in the catalog (``provider_*_usd_per_1m`` on the model's cost
-    entry — e.g. Kimi K3's $1.70/$8.50); slugs without them fall back to
+    entry, e.g. Kimi K3's $3.00/$15.00); slugs without them fall back to
     :data:`_DEFAULT_MOONSHOT_RATE_USD_PER_MTOK`.
     """
     return {

@@ -1,11 +1,7 @@
 import type { BrowserContext, Page } from "@playwright/test";
 import { expect, test } from "../coverage-fixture";
 import { BuildPage, createUniqueAgentName } from "../pages/build.page";
-import {
-  clickRunButton,
-  dismissFeedbackDialog,
-  LibraryPage,
-} from "../pages/library.page";
+import { clickRunButton, LibraryPage } from "../pages/library.page";
 
 // A self-hoster's first hour on a fresh install with no model keys and no
 // hosted services: sign up, onboard, build and run an agent, look around
@@ -140,7 +136,6 @@ test("selfhost journey: a self-hoster's first hour has nothing hosted-only in it
     await libraryPage.openSavedAgent(agentName);
     await clickRunButton(page);
     await libraryPage.waitForRunToComplete();
-    await dismissFeedbackDialog(page);
     await libraryPage.assertRunOutputValue(outputName, expectedOutput);
     await expect.soft(page.getByText(/^Cost: \$/)).toHaveCount(0);
     await expectNoHostedOnlyChrome(page);

@@ -2622,6 +2622,15 @@ class TestBudgetExhaustedNoticeText:
         assert "tool-call budget" in _BUDGET_EXHAUSTED_FALLBACK_TEXT
         assert "follow-up" in _BUDGET_EXHAUSTED_FALLBACK_TEXT
 
+    def test_an_interview_gets_ottos_own_line(self):
+        from backend.copilot.onboarding_interview import INTERVIEW_LOST_PLACE_REPLY
+
+        assert (
+            _budget_exhausted_notice_text("", interview=True)
+            == INTERVIEW_LOST_PLACE_REPLY
+        )
+        assert _budget_exhausted_notice_text("Got it.", interview=True) is None
+
 
 class TestBuildBudgetExhaustedFallbackEvents:
     """Tests for the helper that produces the stream events + text mutation
@@ -2678,6 +2687,34 @@ class TestNaturalFinishEmptyNoticeText:
 
     def test_cards_shown_this_turn_count_as_an_answer(self):
         assert _natural_finish_empty_notice_text("", presented_cards=True) is None
+
+    def test_an_interview_keeps_what_otto_said_earlier_in_the_turn(self):
+        assert (
+            _natural_finish_empty_notice_text(
+                "", interview=True, earlier_text="Let me check that."
+            )
+            is None
+        )
+
+    def test_an_interview_turn_with_nothing_said_gets_ottos_own_line(self):
+        from backend.copilot.onboarding_interview import INTERVIEW_LOST_PLACE_REPLY
+
+        assert (
+            _natural_finish_empty_notice_text("", interview=True)
+            == INTERVIEW_LOST_PLACE_REPLY
+        )
+        assert (
+            _natural_finish_empty_notice_text(
+                " \n", interview=True, earlier_text="  \t"
+            )
+            == INTERVIEW_LOST_PLACE_REPLY
+        )
+
+    def test_earlier_text_changes_nothing_outside_an_interview(self):
+        assert (
+            _natural_finish_empty_notice_text("", earlier_text="Working on it.")
+            == EMPTY_COMPLETION_NOTICE
+        )
 
     def test_fallback_text_is_user_facing(self):
         """Guard against shipping an empty / internal string."""
