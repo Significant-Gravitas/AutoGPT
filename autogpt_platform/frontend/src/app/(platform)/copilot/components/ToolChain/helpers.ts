@@ -18,7 +18,7 @@ import { capabilityTargetRow, capabilityTargetToolName } from "./capabilityRow";
 import { type ChainCategory, getCatalogLabel } from "./toolCatalog";
 import type { HeldRowInfo } from "./heldRow";
 import { heldAskText, heldToolName } from "./heldRow";
-import { TASKS_ON_SUMMARY } from "./stepsWords";
+import { summaryWords } from "./stepsWords";
 import { asObject, integrationIconSrc } from "./resultHelpers";
 
 export type ChainRowState = "running" | "done" | "error";
@@ -410,9 +410,7 @@ export function getChainHeading(
   const seenPhrases = new Set<string>();
   for (const row of rows) {
     if (row.category === "narration") continue;
-    const phrase =
-      (tasksOn ? TASKS_ON_SUMMARY[row.category] : undefined) ??
-      CATEGORY_SUMMARY[row.category];
+    const phrase = summaryWords(row, tasksOn, CATEGORY_SUMMARY[row.category]);
     if (!seenPhrases.has(phrase)) {
       seenPhrases.add(phrase);
       phrases.push(phrase);
