@@ -5,7 +5,7 @@ predating that rule can hold an empty string, which leaves preview cards to
 fall back on the full description.
 
 A dry run (the default) generates a one-line CTA per listing from its name and
-description via ``gpt-4o-mini`` and writes ``id,name,description,
+description via ``gpt-6-luna`` and writes ``id,name,description,
 proposed_sub_heading`` to the CSV; it writes nothing to the database. Review
 the CSV, editing or deleting rows as needed, then ``--apply`` writes that CSV's
 ``proposed_sub_heading`` values to the rows whose subHeading is still empty.
@@ -25,6 +25,7 @@ import csv
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 DEFAULT_CSV_PATH = Path("store_sub_heading_backfill.csv")
 # Spreadsheet apps evaluate cells opening with these (CWE-1236).
@@ -32,7 +33,10 @@ FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 # Matches the API validator, which strips all whitespace; btrim() trims only spaces.
 BLANK_SUB_HEADING = "\"subHeading\" !~ '\\S'"
 
-MODEL = "gpt-4o-mini"
+# OpenAI shuts gpt-4o-mini down on 2027-01-14 and lists GPT-6 Luna as its
+# replacement. Luna reasons inside its output allowance unless asked for its
+# least effort (``small_call_openai_reasoning``).
+MODEL = "gpt-6-luna"
 MAX_OUTPUT_TOKENS = 40
 # One stuck call otherwise inherits the OpenAI client's 600s default (x2 retries).
 CALL_TIMEOUT_SECONDS = 30.0
@@ -127,12 +131,17 @@ async def generate_sub_headings(
     rows: list[tuple[str, str, str]], max_length: int
 ) -> list[tuple[str, str, str, str]]:
     from backend.util.clients import get_openai_client
+    from backend.util.llm.providers import small_call_openai_reasoning
 
     client = get_openai_client()
     if client is None:
         raise SystemExit("No OpenAI client configured (OPENAI_API_KEY unset)")
 
     system_prompt = SYSTEM_PROMPT.format(max_length=max_length)
+    reasoning, max_tokens = small_call_openai_reasoning(MODEL, MAX_OUTPUT_TOKENS)
+    reasoning_kwargs: dict[str, Any] = {}
+    if reasoning and (effort := reasoning.get("effort")):
+        reasoning_kwargs["reasoning_effort"] = effort
     proposals: list[tuple[str, str, str, str]] = []
     for index, (row_id, name, description) in enumerate(rows, start=1):
         try:
@@ -146,7 +155,8 @@ async def generate_sub_headings(
                             "content": f"Name: {name}\nDescription: {description}",
                         },
                     ],
-                    max_tokens=MAX_OUTPUT_TOKENS,
+                    max_completion_tokens=max_tokens,
+                    **reasoning_kwargs,
                 ),
                 timeout=CALL_TIMEOUT_SECONDS,
             )
