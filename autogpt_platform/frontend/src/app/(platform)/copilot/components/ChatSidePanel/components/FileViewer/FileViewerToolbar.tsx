@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  ArrowExpandDiagonal01Icon,
+  ArrowExpand01Icon,
   ArrowLeft02Icon,
   ArrowShrinkIcon,
   Cancel01Icon,
@@ -52,7 +52,7 @@ export function FileViewerToolbar({
 }: Props) {
   return (
     <div className="shrink-0 border-b border-border-base bg-surface">
-      <div className="flex h-11 items-center gap-2 px-3">
+      <div className="flex h-11 items-center gap-2 border-b border-border-base px-3">
         <Button
           variant="ghost"
           size="icon-bar"
@@ -82,7 +82,7 @@ export function FileViewerToolbar({
       </div>
       {/* What can be done with the file: how it is shown on the left, what
           leaves with it on the right. */}
-      <div className="flex h-10 items-center gap-2 border-t border-border-base px-3">
+      <div className="flex h-10 items-center gap-2 px-3">
         <div className="flex min-w-0 flex-1 items-center gap-1">
           {zoomPercent !== undefined && (
             <div className="flex items-center gap-0.5">
@@ -147,9 +147,7 @@ export function FileViewerToolbar({
               variant="ghost"
               size="icon-bar"
               shape="soft"
-              leadingIcon={
-                isFullscreen ? ArrowShrinkIcon : ArrowExpandDiagonal01Icon
-              }
+              leadingIcon={isFullscreen ? ArrowShrinkIcon : ArrowExpand01Icon}
               onClick={onToggleFullscreen}
               aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
             />

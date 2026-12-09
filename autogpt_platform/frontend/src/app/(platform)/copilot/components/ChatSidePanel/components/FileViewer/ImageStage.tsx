@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { fitScaleFor, type ImageMetrics } from "./helpers";
 
 /** Room kept around the image so its edges never touch the stage's. */
-const STAGE_PADDING = 32;
+const STAGE_PADDING = 16;
 
 interface Props {
   src: string;
@@ -89,12 +89,12 @@ export function ImageStage({ src, alt, zoom, onMetrics }: Props) {
       {!natural && (
         <Skeleton
           variant="translucent"
-          className="absolute inset-4 h-auto w-auto rounded-md"
+          className="absolute inset-2 h-auto w-auto rounded-lg"
         />
       )}
       {/* Grows with the image so a zoomed one scrolls from its true edges,
           and centres one smaller than the stage. */}
-      <div className="flex min-h-full w-max min-w-full items-center justify-center p-4">
+      <div className="flex min-h-full w-max min-w-full items-center justify-center p-2">
         {/* eslint-disable-next-line @next/next/no-img-element -- a workspace file behind the proxy, not an optimisable static asset */}
         <img
           src={retry ? `${src}${separator}_retry=${retry}` : src}
@@ -106,7 +106,7 @@ export function ImageStage({ src, alt, zoom, onMetrics }: Props) {
               : undefined
           }
           className={cn(
-            "max-w-none border border-border-base bg-surface shadow-sm transition-opacity duration-fast ease-out",
+            "max-w-none rounded-lg border border-border-base bg-surface shadow-sm transition-opacity duration-fast ease-out",
             natural ? "opacity-100" : "opacity-0",
           )}
           onLoad={(event) =>
