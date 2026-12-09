@@ -163,6 +163,11 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=64000,
                 price_tier=3,
+                # Anthropic retires it 2027-01-22; its listed replacement is
+                # claude-opus-5-5.
+                is_enabled=False,
+                fallback_model_slug="claude-opus-5-5",
+                shutdown_at=date(2027, 1, 22),
                 cost=CatalogModelCost(
                     run_credits=14,
                     input_credits_per_1m=750.0,
@@ -932,6 +937,10 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=65536,
                 price_tier=1,
                 supports_reasoning=True,
+                # Google deprecated the preview 2026-05-25 (OpenRouter still lists
+                # it). The GA model is the same price.
+                is_enabled=False,
+                fallback_model_slug="google/gemini-3.1-flash-lite",
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=37.5,
@@ -965,6 +974,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=2,
+                # Google reroutes this endpoint to gemini-3.6-flash (OpenRouter
+                # still lists it). Gemini 3.8 Flash is newer and cheaper.
+                is_enabled=False,
+                fallback_model_slug="google/gemini-3.8-flash",
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
@@ -1307,6 +1320,11 @@ def _build_catalog() -> CatalogPayload:
                 context_window=16384,
                 max_output_tokens=16384,
                 price_tier=1,
+                # OpenRouter's expiration_date is 2026-12-31. Microsoft has no
+                # successor there, so the fallback is a current model at its size.
+                is_enabled=False,
+                fallback_model_slug="xiaomi/mimo-v2.6-flash",
+                shutdown_at=date(2026, 12, 31),
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -1429,9 +1447,10 @@ def _build_catalog() -> CatalogPayload:
                 creator="mistral-ai",
                 context_window=131072,
                 price_tier=2,
-                # Retired by Mistral 2026-08-31 in favour of Medium 3.5.
+                # Retired by Mistral 2026-08-31. Medium 3.5 expires too
+                # (2027-01-31), so it goes to Mistral Large 4.
                 is_enabled=False,
-                fallback_model_slug="mistralai/mistral-medium-3-5",
+                fallback_model_slug="mistralai/mistral-large-4-0",
                 cost=CatalogModelCost(
                     run_credits=2,
                     input_credits_per_1m=60.0,
@@ -1448,6 +1467,11 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=209715,
                 price_tier=2,
+                # OpenRouter's expiration_date is 2027-01-31. Mistral Large 4 is
+                # newer and cheaper.
+                is_enabled=False,
+                fallback_model_slug="mistralai/mistral-large-4-0",
+                shutdown_at=date(2027, 1, 31),
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
@@ -1630,9 +1654,10 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=4096,
                 price_tier=1,
                 # No OpenRouter endpoint serves it (checked 2026-11-30) and Nous
-                # has no successor there; Llama 4 Maverick is the closest Llama.
+                # has no successor there; Muse Ember is Meta's current small
+                # model, cheaper than Llama 4 Maverick, which has one provider.
                 is_enabled=False,
-                fallback_model_slug="meta-llama/llama-4-maverick",
+                fallback_model_slug="meta/muse-ember",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -1644,9 +1669,10 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=12288,
                 price_tier=1,
                 # No OpenRouter endpoint serves it (checked 2026-11-30) and Nous
-                # has no successor there; Llama 4 Maverick is the closest Llama.
+                # has no successor there; Muse Ember is Meta's current small
+                # model, cheaper than Llama 4 Maverick, which has one provider.
                 is_enabled=False,
-                fallback_model_slug="meta-llama/llama-4-maverick",
+                fallback_model_slug="meta/muse-ember",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -2193,6 +2219,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=32768,
                 price_tier=1,
+                # OpenAI shuts it down 2027-01-14; its listed replacement is gpt-6-luna.
+                is_enabled=False,
+                fallback_model_slug="gpt-6-luna",
+                shutdown_at=date(2027, 1, 14),
                 cost=CatalogModelCost(
                     run_credits=2,
                     input_credits_per_1m=300.0,
@@ -2209,6 +2239,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=32768,
                 price_tier=1,
+                # OpenAI shuts it down 2027-01-14; its listed replacement is gpt-6-luna.
+                is_enabled=False,
+                fallback_model_slug="gpt-6-luna",
+                shutdown_at=date(2027, 1, 14),
                 # OpenAI list price $0.40/$1.60 per Mtok, cached input $0.10;
                 # GPT-4.1 mini bills nothing for writing the cache.
                 cost=CatalogModelCost(
@@ -2231,6 +2265,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=16384,
                 price_tier=2,
+                # OpenAI shuts it down 2027-01-14; its listed replacement is gpt-6-luna.
+                is_enabled=False,
+                fallback_model_slug="gpt-6-luna",
+                shutdown_at=date(2027, 1, 14),
                 cost=CatalogModelCost(
                     run_credits=3,
                     input_credits_per_1m=375.0,
@@ -2251,6 +2289,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=16384,
                 price_tier=1,
+                # OpenAI shuts it down 2027-01-14; its listed replacement is gpt-6-luna.
+                is_enabled=False,
+                fallback_model_slug="gpt-6-luna",
+                shutdown_at=date(2027, 1, 14),
                 cost=CatalogModelCost(
                     run_credits=1, input_credits_per_1m=23.0, output_credits_per_1m=90.0
                 ),
@@ -2348,6 +2390,11 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=2,
+                # OpenAI shuts it down 2027-04-01 and lists gpt-6.2-sol; gpt-6.1-sol
+                # costs the same and has its least reasoning effort set (providers.py).
+                is_enabled=False,
+                fallback_model_slug="gpt-6.1-sol",
+                shutdown_at=date(2027, 4, 1),
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=188.0,
@@ -2757,6 +2804,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=1,
+                # OpenAI shuts it down 2027-04-01; its listed replacement is gpt-6-luna.
+                is_enabled=False,
+                fallback_model_slug="gpt-6-luna",
+                shutdown_at=date(2027, 4, 1),
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=30.0,
@@ -2964,6 +3015,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=260000,
                 max_output_tokens=65536,
                 price_tier=1,
+                # No OpenRouter endpoint serves it, and no Inception model is left
+                # there (checked 2026-12-02). Fallback: a current fast, cheap model.
+                is_enabled=False,
+                fallback_model_slug="xiaomi/mimo-v2.6-flash",
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
@@ -3030,6 +3085,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=262144,
                 max_output_tokens=131072,
                 price_tier=2,
+                # No OpenRouter endpoint serves it; only the ~unbiased/pareto-latest
+                # router is left, with no endpoints (checked 2026-12-02).
+                is_enabled=False,
+                fallback_model_slug="google/gemini-4-hydrogen",
                 supports_tools=True,
                 cost=CatalogModelCost(
                     run_credits=1,
@@ -3047,6 +3106,11 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=64000,
                 price_tier=1,
+                # Vercel ended the v0 Model API: api.v0.dev/v1/chat/completions
+                # returns 404 (checked 2026-12-02). No v0 successor, so the fallback is
+                # another provider's model (the retire CLI's default target only).
+                is_enabled=False,
+                fallback_model_slug="claude-sonnet-5-5",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -3057,6 +3121,11 @@ def _build_catalog() -> CatalogPayload:
                 context_window=512000,
                 max_output_tokens=64000,
                 price_tier=1,
+                # Vercel ended the v0 Model API: api.v0.dev/v1/chat/completions
+                # returns 404 (checked 2026-12-02). No v0 successor, so the fallback is
+                # another provider's model (the retire CLI's default target only).
+                is_enabled=False,
+                fallback_model_slug="claude-opus-5-5",
                 cost=CatalogModelCost(run_credits=2),
             ),
             CatalogModel(
@@ -3067,6 +3136,11 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=64000,
                 price_tier=1,
+                # Vercel ended the v0 Model API: api.v0.dev/v1/chat/completions
+                # returns 404 (checked 2026-12-02). No v0 successor, so the fallback is
+                # another provider's model (the retire CLI's default target only).
+                is_enabled=False,
+                fallback_model_slug="claude-sonnet-5-5",
                 cost=CatalogModelCost(run_credits=1),
             ),
         ],
