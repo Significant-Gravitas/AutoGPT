@@ -7,6 +7,7 @@ import {
 } from "@/app/api/__generated__/endpoints/pages/pages";
 import type { ResolvedPage } from "@/app/api/__generated__/models/resolvedPage";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { pageLinkMarkdown } from "@/app/(platform)/copilot/components/ChatMessagesContainer/pageLinks";
 import { stashCopilotPrompt } from "@/services/copilot/prompt-handoff";
 import { type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
@@ -64,8 +65,9 @@ export function usePageActions({
   function changeWithOtto(index: number, title: string | null) {
     const which = title ? `the "${title}" section` : `section ${index + 1}`;
     stashCopilotPrompt({
-      prompt: `On my page "${page!.title}" (page id ${pageID}), change ${which}: `,
+      prompt: `On my page "${page!.title}", change ${which}: `,
       autosubmit: false,
+      reference: pageLinkMarkdown(pageID, page!.title),
     });
     router.push(
       page!.chat_session_id

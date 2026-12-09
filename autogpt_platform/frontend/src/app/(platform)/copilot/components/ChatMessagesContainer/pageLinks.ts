@@ -20,6 +20,11 @@ export function pageArtifactRef(pageID: string, title: string): ArtifactRef {
   };
 }
 
+/** A link to a page, which the chat draws as the page's title. */
+export function pageLinkMarkdown(pageID: string, title: string): string {
+  return `[${title.replace(/[[\]]/g, "")}](/pages/${pageID})`;
+}
+
 /** The pages a message links to, once each: `/pages/<id>` or this app's own URL. */
 export function extractPageArtifacts(
   text: string,

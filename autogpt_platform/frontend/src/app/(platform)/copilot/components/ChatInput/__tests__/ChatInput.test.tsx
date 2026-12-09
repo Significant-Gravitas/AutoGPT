@@ -75,6 +75,7 @@ const mockSetCopilotLlmModel = vi.fn((model: string) => {
 let mockCopilotLlmAuthProvider = "platform";
 
 let mockInitialPrompt: string | null = null;
+let mockInitialPromptReference: string | null = null;
 const mockSetInitialPrompt = vi.fn((value: string | null) => {
   mockInitialPrompt = value;
 });
@@ -92,6 +93,7 @@ vi.mock("@/app/(platform)/copilot/store", () => ({
       isDryRun: false,
       setIsDryRun: vi.fn(),
       initialPrompt: mockInitialPrompt,
+      initialPromptReference: mockInitialPromptReference,
       setInitialPrompt: mockSetInitialPrompt,
       sentMessageCount: 0,
       notifyMessageSent: vi.fn(),
@@ -281,6 +283,7 @@ afterEach(() => {
   mockFlagValue = false;
   mockTokenDevtoolEnabled = false;
   mockInitialPrompt = null;
+  mockInitialPromptReference = null;
   mockTranscriptionError = null;
   mockHasFailedRecording = false;
   mockIsRecordingUnreadable = false;
@@ -992,6 +995,31 @@ describe("ChatInput submit behavior", () => {
     await waitFor(() => {
       expect(textarea.value).toBe("");
     });
+  });
+
+  it("sends a prefilled prompt's page link with it once, never showing it", async () => {
+    const onSend = vi.fn().mockResolvedValue(undefined);
+    mockInitialPrompt = 'On my page "Competitors", change this section: ';
+    mockInitialPromptReference = "[Competitors](/pages/page-1)";
+    render(<ChatInput onSend={onSend} />);
+    const textarea = screen.getByTestId("textarea") as HTMLTextAreaElement;
+    expect(textarea.value).not.toContain("page-1");
+
+    fireEvent.change(textarea, {
+      target: { value: `${textarea.value}make it shorter` },
+    });
+    await act(async () => {
+      fireEvent.submit(textarea.closest("form")!);
+    });
+    fireEvent.change(textarea, { target: { value: "and the title" } });
+    await act(async () => {
+      fireEvent.submit(textarea.closest("form")!);
+    });
+
+    expect(onSend.mock.calls.map(([text]) => text)).toEqual([
+      'On my page "Competitors", change this section: make it shorter\n\n[Competitors](/pages/page-1)',
+      "and the title",
+    ]);
   });
 
   it("clears the textarea on submit, without waiting for the stream to end", async () => {

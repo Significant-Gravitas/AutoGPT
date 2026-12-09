@@ -1,4 +1,5 @@
 import { useCaptureMarketingPrompt } from "@/hooks/useCaptureMarketingPrompt";
+import { stashCopilotPrompt } from "@/services/copilot/prompt-handoff";
 import { renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useCopilotUIStore } from "./store";
@@ -111,5 +112,40 @@ describe("useWorkflowImportAutoSubmit", () => {
 
     expect(onSend).not.toHaveBeenCalled();
     expect(useCopilotUIStore.getState().initialPrompt).toBe(PROMPT);
+  });
+});
+
+describe("a stashed reference", () => {
+  const prompt = 'On my page "Competitors", change this section:';
+
+  it("reaches the composer beside its prompt, not inside it", () => {
+    stashCopilotPrompt({
+      prompt,
+      autosubmit: false,
+      reference: "[Competitors](/pages/page-1)",
+    });
+
+    renderOnOpenChat();
+
+    expect(useCopilotUIStore.getState()).toMatchObject({
+      initialPrompt: prompt,
+      initialPromptReference: "[Competitors](/pages/page-1)",
+    });
+  });
+
+  it("is sent after the prompt when the prompt sends itself", async () => {
+    stashCopilotPrompt({
+      prompt,
+      autosubmit: true,
+      reference: "[Competitors](/pages/page-1)",
+    });
+
+    const { onSend } = renderOnOpenChat();
+
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith(
+        `${prompt}\n\n[Competitors](/pages/page-1)`,
+      ),
+    );
   });
 });
