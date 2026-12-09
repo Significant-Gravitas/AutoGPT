@@ -13,8 +13,8 @@ interface Props {
   skills: string[];
 }
 
-/** The services and skills the chat used: plain labels, not controls, so
- *  they carry no button's border or fill. */
+/** The services and skills the chat used, one pill each: labels, not
+ *  controls, so they take no hover or press. */
 export function UsageTags({ providers, skills }: Props) {
   return (
     <>
@@ -49,12 +49,15 @@ export function UsageTags({ providers, skills }: Props) {
 }
 
 function TagList({ children }: { children: ReactNode }) {
-  return <ul className="flex flex-wrap gap-x-4 gap-y-2">{children}</ul>;
+  return <ul className="flex flex-wrap gap-1.5">{children}</ul>;
 }
 
 function Tag({ icon, label }: { icon: ReactNode; label: string }) {
   return (
-    <li className="flex max-w-full min-w-0 items-center gap-1.5" title={label}>
+    <li
+      className="flex max-w-full min-w-0 items-center gap-1.5 rounded-pill border border-border-base bg-surface py-1 pr-3 pl-2"
+      title={label}
+    >
       <span className="flex shrink-0 items-center">{icon}</span>
       <Text as="span" variant="body" tone="secondary" className="truncate">
         {label}
