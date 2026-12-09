@@ -1,7 +1,16 @@
+---
+description: Get information about one or more specific tweets on Twitter/X.
+layout:
+  description:
+    visible: false
+---
+
 # Twitter Tweet Lookup
 <!-- MANUAL: file_description -->
 Blocks for retrieving information about specific tweets on Twitter/X.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Get Tweet
 

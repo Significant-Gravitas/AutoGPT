@@ -1,10 +1,22 @@
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { environment } from "@/services/environment";
+import { useFlagResolutionStarted } from "@/services/feature-flags/flag-resolution";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
+import { Experiment } from "@/app/api/__generated__/models/experiment";
+import { useExperiment } from "@/services/experiments/useExperiment";
+import { useEffect, useState } from "react";
+import { hasInterviewArm } from "./helpers";
+import { useSignInConnection } from "./steps/AccessStep/useSignInConnection";
 import { useSignInProvider } from "./steps/AccessStep/useSignInProvider";
 import { buildStepLayout, resolveStepOrder, type Step } from "./store";
 import { useFrozenPerUser } from "./useFrozenPerUser";
 import { usePaidCheckoutStatus } from "./usePaidCheckoutStatus";
+
+// How long onboarding waits for the interview flag's answer, and the
+// person's arm of the interview experiment once the flag is on, past the
+// flag's own timeout (which serves its default, not an answer), before it
+// lays the wizard out without the interview for this visit.
+export const INTERVIEW_FLAG_WAIT_MS = 10_000;
 
 export function useOnboardingLayout({
   userID,
@@ -20,6 +32,20 @@ export function useOnboardingLayout({
   const payment = usePlatformPayment();
   const stepOrder = useFlagStatus(Flag.ONBOARDING_STEP_ORDER);
   const signIn = useSignInProvider(userID);
+  const connection = useSignInConnection(userID, signIn.provider);
+  const interview = useFlagStatus(Flag.ONBOARDING_INTERVIEW);
+  const isInterviewFlagOn = interview.answered && interview.enabled;
+  // Read only once the flag is on, so nobody it leaves out is enrolled.
+  const arm = useExperiment(Experiment.ONBOARDING_INTERVIEW, {
+    enabled: isInterviewFlagOn,
+  });
+  const isInterviewAnswered =
+    interview.answered &&
+    (!isInterviewFlagOn || (arm.isResolved && !arm.isError));
+  const hasWaitedForInterview = useHasWaited(
+    INTERVIEW_FLAG_WAIT_MS,
+    !isInterviewAnswered,
+  );
 
   const flagsReady = payment.isResolved;
   // Resolved once per account: a setting or flag change must not reorder an
@@ -33,10 +59,26 @@ export function useOnboardingLayout({
   );
   const placement = useFrozenPerUser(
     userID,
-    stepOrder.ready && signIn.isReady && !isUserLoading,
+    stepOrder.ready && signIn.isReady && connection.isReady && !isUserLoading,
     () => ({
       requestedOrder: stepOrder.enabled,
-      hasAccess: signIn.provider !== null,
+      // A sign-in that already connected everything needs no access step.
+      hasAccess: signIn.provider !== null && !connection.isConnected,
+    }),
+  );
+  // The interview flag's answer and the person's arm, or, once
+  // INTERVIEW_FLAG_WAIT_MS has run out without both or the arm's read
+  // failed, no interview for this visit.
+  const interviewLayout = useFrozenPerUser(
+    userID,
+    (isInterviewAnswered || hasWaitedForInterview || arm.isError) &&
+      !isUserLoading,
+    () => ({
+      hasInterview:
+        isInterviewAnswered &&
+        isInterviewFlagOn &&
+        hasInterviewArm(arm.variant),
+      isAnswered: isInterviewAnswered,
     }),
   );
   // The paywall moves the access step, so the order follows payment as the
@@ -58,6 +100,7 @@ export function useOnboardingLayout({
     hasPlan: !hasPayment,
     hasConnect: isSelfHostConnectEnabled,
     hasAccess: !!placement?.hasAccess,
+    hasInterview: !!interviewLayout?.hasInterview,
     order,
   });
   return {
@@ -67,6 +110,7 @@ export function useOnboardingLayout({
     isReady:
       flagsReady &&
       !!placement &&
+      !!interviewLayout &&
       !isUserLoading &&
       (!isLoggedIn || !paidConfirmation.isLoading) &&
       trialConfirmation.ready &&
@@ -74,5 +118,21 @@ export function useOnboardingLayout({
     paidConfirmation,
     isPaymentEnabled,
     isSelfHostConnectEnabled,
+    // The layout holds the interview flag's answer and the person's arm, not
+    // a wait that ran out or a read that failed.
+    isLayoutAnswered: !!interviewLayout?.isAnswered,
   };
+}
+
+// Whether *ms* have passed, while *isWaiting*, since the flag service could
+// start answering.
+function useHasWaited(ms: number, isWaiting: boolean) {
+  const isResolutionStarted = useFlagResolutionStarted();
+  const [hasWaited, setHasWaited] = useState(false);
+  useEffect(() => {
+    if (!isResolutionStarted || !isWaiting) return;
+    const timer = setTimeout(() => setHasWaited(true), ms);
+    return () => clearTimeout(timer);
+  }, [isResolutionStarted, isWaiting, ms]);
+  return hasWaited;
 }

@@ -3,7 +3,7 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any, AsyncIterator, Literal, Self, cast
+from typing import Annotated, Any, AsyncIterator, Literal, Self, cast
 
 from openai.types.chat import (
     ChatCompletionAssistantMessageParam,
@@ -24,7 +24,7 @@ from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from pydantic import BaseModel, Field, PrivateAttr
 
-from backend.data.db_accessors import chat_db, experts_db, library_db
+from backend.data.db_accessors import chat_db, chat_db_is_local, experts_db, library_db
 from backend.data.graph import GraphSettings
 from backend.data.redis_client import get_redis_async
 from backend.util import json
@@ -40,6 +40,7 @@ from backend.util.feature_flag import Flag, is_feature_enabled
 from .autopilot_mode import AutopilotMode
 from .config import ChatConfig, CopilotLlmAuthProvider
 from .duplicate_message_id import is_duplicate_chat_message_id_error
+from .expert_kickoff import is_hidden_chat_message
 
 logger = logging.getLogger(__name__)
 config = ChatConfig()
@@ -68,6 +69,24 @@ RoutingSource = Literal[
 # which an AutoPilotBlock session also satisfies.
 ChatSessionOrigin = Literal["interactive", "automation"]
 
+# ``ChatSessionMetadata.kind`` of the onboarding interview: Otto asks someone
+# who just signed up about their work, then the platform builds their team
+# from the answers. Here rather than in ``onboarding_interview`` so the leaf
+# modules that gate on it (``session_permissions``, ``db``) can read it.
+ONBOARDING_INTERVIEW_KIND = "onboarding_interview"
+
+# ``ChatSessionMetadata.onboarding_interview_stage``, in the only order an
+# interview moves through them: the wrap-up was asked for, the interview took
+# its last turn, its answers reached the onboarding pipeline.
+INTERVIEW_STAGE_WRAP_UP_ISSUED = "wrap_up_issued"
+INTERVIEW_STAGE_CLOSED = "closed"
+INTERVIEW_STAGE_HANDED_OFF = "handed_off"
+INTERVIEW_STAGES: tuple[str, ...] = (
+    INTERVIEW_STAGE_WRAP_UP_ISSUED,
+    INTERVIEW_STAGE_CLOSED,
+    INTERVIEW_STAGE_HANDED_OFF,
+)
+
 
 # Redis cache key prefix for chat sessions
 CHAT_SESSION_CACHE_PREFIX = "chat:session:"
@@ -92,6 +111,43 @@ CHAT_STATUS_RUNNING = "running"
 # ===================== Chat data models ===================== #
 
 
+class CloudExecutionTargetMetadata(BaseModel):
+    kind: Literal["cloud"] = "cloud"
+
+
+class LocalExecutionTargetMetadata(BaseModel):
+    kind: Literal["local"] = "local"
+    machine_id: str = Field(min_length=1, max_length=128)
+    directory_ref: str = Field(min_length=1, max_length=256)
+    allowed_root: str = Field(min_length=1, max_length=32_767)
+    root_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    root_grant: str = Field(min_length=1, max_length=131_072)
+    revision: int = Field(default=1, ge=1)
+
+
+ExecutionTargetMetadata = Annotated[
+    CloudExecutionTargetMetadata | LocalExecutionTargetMetadata,
+    Field(discriminator="kind"),
+]
+
+
+class PublicCloudExecutionTargetMetadata(BaseModel):
+    kind: Literal["cloud"]
+
+
+class PublicLocalExecutionTargetMetadata(BaseModel):
+    kind: Literal["local"]
+    machine_id: str
+    allowed_root: str
+    revision: int
+
+
+PublicExecutionTargetMetadata = Annotated[
+    PublicCloudExecutionTargetMetadata | PublicLocalExecutionTargetMetadata,
+    Field(discriminator="kind"),
+]
+
+
 class PendingQuestion(BaseModel):
     """The last unanswered question a session asked the user."""
 
@@ -110,6 +166,13 @@ class ChatSessionMetadata(BaseModel):
     llm_auth_provider: CopilotLlmAuthProvider = "platform"
     llm_credential_id: str | None = None
     llm_provider_session_ids: dict[str, str] = Field(default_factory=dict)
+
+    # Executor locality is immutable for the lifetime of a chat. Sessions
+    # created before this field existed validate as Cloud, preserving the
+    # existing hosted execution path without a data migration.
+    execution_target: ExecutionTargetMetadata = Field(
+        default_factory=CloudExecutionTargetMetadata
+    )
 
     # Builder-panel binding: when set, the session is locked to the given
     # graph.  ``edit_agent`` / ``run_agent`` default their ``agent_id`` to
@@ -138,6 +201,8 @@ class ChatSessionMetadata(BaseModel):
     # (and so analytics / retention rules can filter them out).
     # Open enum: future kinds (e.g. ``"daydream"``) can land without a
     # migration; readers must tolerate unknown values.
+    # ``ONBOARDING_INTERVIEW_KIND`` marks Otto's sign-up interview
+    # (``backend.copilot.onboarding_interview``).
     kind: str = "normal"
 
     # When ``kind == "dream"``, the originating pass id so the session
@@ -166,6 +231,26 @@ class ChatSessionMetadata(BaseModel):
     # session, latest wins.
     pending_question: PendingQuestion | None = None
 
+    # How far an onboarding interview has got, one of ``INTERVIEW_STAGES``;
+    # None while it is still asking, and on every other kind of session.
+    # Written by the server only and only ever forward
+    # (``update_session_interview_stage``). A string rather than a Literal so a
+    # stage added later never fails to load here.
+    onboarding_interview_stage: str | None = None
+
+    # The ending the onboarding interview closed on, named by the server
+    # when it closes and stamped once
+    # (``update_session_interview_ending``); None when the close names none,
+    # and on every other kind of session.
+    onboarding_interview_ending: str | None = None
+
+    # The first task the person agreed their team starts on, as Otto's end
+    # signal carried it, stored with the move to ``closed``
+    # (``onboarding_interview.close_on_end_signal``). Written by Otto from
+    # what the person said, and shown only to them. None for an interview
+    # the end signal did not close, and on every other kind of session.
+    onboarding_interview_first_task: str | None = None
+
 
 def child_session_origin(parent: ChatSessionMetadata) -> ChatSessionOrigin:
     """Origin for a fresh session a tool opens on *parent*'s behalf.
@@ -178,6 +263,75 @@ def child_session_origin(parent: ChatSessionMetadata) -> ChatSessionOrigin:
     cannot prove a human drove it, the child must not claim one did.
     """
     return parent.origin or "automation"
+
+
+class PublicChatSessionMetadata(BaseModel):
+    """Browser-safe projection of session metadata.
+
+    The durable Local PC root grant stays server-side because it authorizes a
+    host to restore access to the selected directory after reconnect.
+    """
+
+    dry_run: bool = False
+    llm_auth_provider: CopilotLlmAuthProvider = "platform"
+    llm_credential_id: str | None = None
+    llm_provider_session_ids: dict[str, str] = Field(default_factory=dict)
+    execution_target: PublicExecutionTargetMetadata = Field(
+        default_factory=lambda: PublicCloudExecutionTargetMetadata(kind="cloud")
+    )
+    builder_graph_id: str | None = None
+    source_platform: str | None = None
+    origin: ChatSessionOrigin | None = None
+    autopilot_mode: AutopilotMode | None = None
+    kind: str = "normal"
+    dream_pass_id: str | None = None
+    delegated_by_expert_id: str | None = None
+    delegated_by_session_id: str | None = None
+    handed_off_from_expert_id: str | None = None
+    purpose: str | None = None
+    pending_question: PendingQuestion | None = None
+    # The interview step reads it to tell an open interview from one that
+    # closed or handed off.
+    onboarding_interview_stage: str | None = None
+    # And these for the screen a closed interview ends on: its ending arm and
+    # the first task Otto named, the owner's own.
+    onboarding_interview_ending: str | None = None
+    onboarding_interview_first_task: str | None = None
+
+    @classmethod
+    def from_internal(cls, metadata: ChatSessionMetadata) -> Self:
+        target = metadata.execution_target
+        public_target: PublicExecutionTargetMetadata
+        if target.kind == "local":
+            public_target = PublicLocalExecutionTargetMetadata(
+                kind="local",
+                machine_id=target.machine_id,
+                allowed_root=target.allowed_root,
+                revision=target.revision,
+            )
+        else:
+            public_target = PublicCloudExecutionTargetMetadata(kind="cloud")
+        return cls(
+            dry_run=metadata.dry_run,
+            llm_auth_provider=metadata.llm_auth_provider,
+            llm_credential_id=metadata.llm_credential_id,
+            llm_provider_session_ids=metadata.llm_provider_session_ids,
+            execution_target=public_target,
+            builder_graph_id=metadata.builder_graph_id,
+            source_platform=metadata.source_platform,
+            origin=metadata.origin,
+            autopilot_mode=metadata.autopilot_mode,
+            kind=metadata.kind,
+            dream_pass_id=metadata.dream_pass_id,
+            delegated_by_expert_id=metadata.delegated_by_expert_id,
+            delegated_by_session_id=metadata.delegated_by_session_id,
+            handed_off_from_expert_id=metadata.handed_off_from_expert_id,
+            purpose=metadata.purpose,
+            pending_question=metadata.pending_question,
+            onboarding_interview_stage=metadata.onboarding_interview_stage,
+            onboarding_interview_ending=metadata.onboarding_interview_ending,
+            onboarding_interview_first_task=metadata.onboarding_interview_first_task,
+        )
 
 
 # Deeper than any delegation chain a session may build: past it, the chat the
@@ -396,7 +550,9 @@ def maybe_append_user_message(
 
     The route handler already persists the user message before enqueueing,
     so we check trailing same-role messages to avoid re-appending when the
-    session cache is slightly stale.
+    session cache is slightly stale. A row the server hid (a kickoff) is
+    written once, so one already stored is never appended again: not after a
+    failed turn's error row, nor once its text was prefixed with context.
 
     Returns True if the message was appended, False if skipped.
     """
@@ -405,10 +561,28 @@ def maybe_append_user_message(
     role = "user" if is_user_message else "assistant"
     if is_message_duplicate(session.messages, role, message):
         return False
+    if _holds_hidden_row(session.messages, role, metadata):
+        return False
     session.messages.append(
         ChatMessage(role=role, content=message, metadata=metadata or None)
     )
     return True
+
+
+def _holds_hidden_row(
+    messages: list[ChatMessage], role: str, metadata: dict[str, Any] | None
+) -> bool:
+    """Whether *metadata* marks a hidden row whose kind *messages* already
+    hold as a hidden row of *role*."""
+    if metadata is None or not is_hidden_chat_message(metadata):
+        return False
+    kind = metadata.get("kind")
+    return kind is not None and any(
+        stored.role == role
+        and is_hidden_chat_message(stored.metadata)
+        and (stored.metadata or {}).get("kind") == kind
+        for stored in messages
+    )
 
 
 class Usage(BaseModel):
@@ -442,6 +616,8 @@ class ChatSessionInfo(BaseModel):
     is_pinned: bool = False
     # Hired expert this session is scoped to; None = plain Otto session.
     expert_id: str | None = None
+    # Set when that expert was reset: the chat is kept but closed.
+    archived_at: datetime | None = None
 
     @property
     def dry_run(self) -> bool:
@@ -495,7 +671,18 @@ class ChatSessionInfo(BaseModel):
             team_id=prisma_session.teamId,
             is_pinned=prisma_session.isPinned,
             expert_id=prisma_session.expertId,
+            archived_at=prisma_session.archivedAt,
         )
+
+
+class ChatSessionGroup(BaseModel):
+    """One expert's sessions as the sidebar lists them; Otto's own when
+    ``expert_id`` is None. ``sessions`` holds only the newest few, while
+    ``total`` counts all of them."""
+
+    expert_id: str | None = None
+    total: int
+    sessions: list[ChatSessionInfo]
 
 
 class ChatSession(ChatSessionInfo):
@@ -567,6 +754,7 @@ class ChatSession(ChatSessionInfo):
         origin: ChatSessionOrigin = "interactive",
         organization_id: str | None = None,
         team_id: str | None = None,
+        execution_target: ExecutionTargetMetadata | None = None,
         llm_auth_provider: CopilotLlmAuthProvider = "platform",
         llm_credential_id: str | None = None,
         expert_id: str | None = None,
@@ -589,6 +777,7 @@ class ChatSession(ChatSessionInfo):
                 dry_run=dry_run,
                 builder_graph_id=builder_graph_id,
                 source_platform=source_platform,
+                execution_target=execution_target or CloudExecutionTargetMetadata(),
                 origin=origin,
                 llm_auth_provider=llm_auth_provider,
                 llm_credential_id=llm_credential_id,
@@ -1090,24 +1279,37 @@ async def upsert_chat_session(
                 # new one, and bill the next turn to the connection they just
                 # left. The approval mode is changed the same way mid-turn, and
                 # a stale one would run the next turn under the mode the user
-                # just left. Only these keys are taken from the cache; the rest
+                # just left. An onboarding interview's stage, ending arm and
+                # agreed first task are recorded outside this turn's copy the
+                # same way, and a stale stage would reopen an interview that
+                # closed. Only these keys are taken from the cache; the rest
                 # of this session's metadata is this turn's own.
                 cached_meta = existing_cached.metadata
                 from_cache = {
                     "llm_auth_provider": cached_meta.llm_auth_provider,
                     "llm_credential_id": cached_meta.llm_credential_id,
                     "autopilot_mode": cached_meta.autopilot_mode,
+                    "onboarding_interview_stage": (
+                        cached_meta.onboarding_interview_stage
+                    ),
+                    "onboarding_interview_ending": (
+                        cached_meta.onboarding_interview_ending
+                    ),
+                    "onboarding_interview_first_task": (
+                        cached_meta.onboarding_interview_first_task
+                    ),
                 }
                 merged = session.metadata.model_copy(update=from_cache)
                 if merged != session.metadata:
                     updates["metadata"] = merged
                 session = session.model_copy(update=updates)
             else:
-                # With no cached copy the database holds the mode, which this
-                # upsert never writes, so it cannot be stale there.
-                stored = await _with_stored_autopilot_mode(session)
-                # Without the stored mode this turn's copy could be stale, so
-                # leave the cache empty and let the next read go to the database.
+                # With no cached copy the database holds the mode and the
+                # interview stage, which this upsert never writes, so they
+                # cannot be stale there.
+                stored = await _with_stored_mutable_metadata(session)
+                # Without them this turn's copy could be stale, so leave the
+                # cache empty and let the next read go to the database.
                 cache_it = stored is not None
                 session = stored or session
             if cache_it:
@@ -1130,6 +1332,16 @@ async def upsert_chat_session(
             ) from db_error
 
         return session
+
+
+class ChatSessionSaveFields(BaseModel):
+    """The session columns every save rewrites from its copy of the session."""
+
+    credentials: dict[str, Any]
+    successful_agent_runs: dict[str, Any]
+    successful_agent_schedules: dict[str, Any]
+    total_prompt_tokens: int
+    total_completion_tokens: int
 
 
 async def _save_session_to_db(
@@ -1165,25 +1377,13 @@ async def _save_session_to_db(
             )
             existing_message_count = 0
 
-    # Calculate total tokens from usage
-    total_prompt = sum(u.prompt_tokens for u in session.usage)
-    total_completion = sum(u.completion_tokens for u in session.usage)
-
-    update_kwargs: dict[str, Any] = {
-        "session_id": session.session_id,
-        "credentials": session.credentials,
-        "successful_agent_runs": session.successful_agent_runs,
-        "successful_agent_schedules": session.successful_agent_schedules,
-        "total_prompt_tokens": total_prompt,
-        "total_completion_tokens": total_completion,
-    }
-    if persist_tenancy:
-        update_kwargs.update(
-            organization_id=session.organization_id,
-            team_id=session.team_id,
-            update_tenancy=True,
-        )
-    await db.update_chat_session(**update_kwargs)
+    fields = ChatSessionSaveFields(
+        credentials=session.credentials,
+        successful_agent_runs=session.successful_agent_runs,
+        successful_agent_schedules=session.successful_agent_schedules,
+        total_prompt_tokens=sum(u.prompt_tokens for u in session.usage),
+        total_completion_tokens=sum(u.completion_tokens for u in session.usage),
+    )
 
     # Identify unsaved messages.  Two cases:
     #
@@ -1201,6 +1401,29 @@ async def _save_session_to_db(
         new_messages = list(session.messages)
     else:
         new_messages = [m for m in session.messages if m.sequence is None]
+
+    # The rows carry the session's fields into their own transaction only where
+    # this process writes the database itself. The database manager's RPC drops
+    # request fields it doesn't know, so a manager older than ``session_fields``
+    # would lose them, and with them any increments a cache dropped before the
+    # next save could not restore. A scope change keeps its own update too: the
+    # fields the rows carry don't include it.
+    rows_carry_fields = (
+        bool(new_messages) and not persist_tenancy and chat_db_is_local()
+    )
+    if not rows_carry_fields:
+        update_kwargs: dict[str, Any] = {
+            "session_id": session.session_id,
+            **fields.model_dump(),
+        }
+        if persist_tenancy:
+            update_kwargs.update(
+                organization_id=session.organization_id,
+                team_id=session.team_id,
+                update_tenancy=True,
+            )
+        await db.update_chat_session(**update_kwargs)
+
     if new_messages:
         messages_data = []
         for msg in new_messages:
@@ -1243,6 +1466,7 @@ async def _save_session_to_db(
             session_id=session.session_id,
             messages=messages_data,
             start_sequence=existing_message_count,
+            session_fields=fields if rows_carry_fields else None,
         )
         for i, msg in enumerate(new_messages):
             msg.sequence = actual_start + i
@@ -1386,11 +1610,22 @@ async def append_and_save_message(
         ):
             return None  # duplicate — caller should skip enqueue
 
+        held_next_sequence = _next_sequence_held(session.messages)
         session.messages.append(message)
-        existing_message_count = await chat_db().get_next_sequence(session_id)
+        existing_message_count = (
+            held_next_sequence
+            if held_next_sequence is not None
+            else await chat_db().get_next_sequence(session_id)
+        )
 
         try:
-            await _save_session_to_db(session, existing_message_count)
+            # A session with messages has its row (they reference it), so an
+            # existence check would only repeat the read the route just made.
+            await _save_session_to_db(
+                session,
+                existing_message_count,
+                skip_existence_check=existing_message_count > 0,
+            )
         except Exception as e:
             # Any save failure rolls back the optimistic append so the
             # in-memory ``session.messages`` stays consistent with what's
@@ -1420,6 +1655,22 @@ async def append_and_save_message(
         return session
 
 
+def _next_sequence_held(messages: list[ChatMessage]) -> int | None:
+    """The next message sequence, from a session read under its lock, when
+    every message in it is saved (0 for a new chat); ``None`` asks the
+    database instead, for a session holding a message not saved yet.
+
+    Messages are never deleted on their own, so a session that was read can
+    lag the database but never lead it. One that lags collides on
+    ``(sessionId, sequence)``, and ``add_chat_messages_batch`` retries at the
+    database's next sequence.
+    """
+    saved = [m.sequence for m in messages if m.sequence is not None]
+    if len(saved) < len(messages):
+        return None
+    return max(saved, default=-1) + 1
+
+
 async def create_chat_session(
     user_id: str,
     *,
@@ -1429,6 +1680,7 @@ async def create_chat_session(
     organization_id: str | None = None,
     team_id: str | None = None,
     source_platform: str | None = None,
+    execution_target: ExecutionTargetMetadata | None = None,
     origin: ChatSessionOrigin = "interactive",
     llm_auth_provider: CopilotLlmAuthProvider = "platform",
     llm_credential_id: str | None = None,
@@ -1497,6 +1749,7 @@ async def create_chat_session(
         origin=origin,
         organization_id=organization_id,
         team_id=team_id,
+        execution_target=execution_target,
         llm_auth_provider=llm_auth_provider,
         llm_credential_id=llm_credential_id,
         expert_id=expert_id,
@@ -1606,6 +1859,17 @@ async def get_or_create_expert_kickoff_session(
 
     session_id = expert_kickoff_session_id(user_id, expert_id, organization_id)
     existing = await get_chat_session(session_id, user_id)
+    # Resetting the expert archived that thread. The next kickoff gets an id
+    # derived from it and its archive time: still the same id for every
+    # browser racing to start it, and a new one after each reset.
+    while existing is not None and existing.archived_at is not None:
+        session_id = str(
+            uuid.uuid5(
+                _EXPERT_KICKOFF_SESSION_NAMESPACE,
+                f"{session_id}:{existing.archived_at.isoformat()}",
+            )
+        )
+        existing = await get_chat_session(session_id, user_id)
     if existing is not None:
         return existing
 
@@ -1684,6 +1948,52 @@ async def get_or_create_client_chat_session(
         organization_id=organization_id,
         team_id=team_id,
         expert_id=expert_id,
+        execution_kind="cloud",
+    ):
+        raise SessionIdConflictError(session_id)
+    return existing
+
+
+async def get_adoptable_local_client_chat_session(
+    user_id: str,
+    session_id: str,
+    *,
+    organization_id: str | None,
+    team_id: str | None,
+    expert_id: str | None,
+    machine_id: str,
+    directory_ref: str,
+) -> ChatSession | None:
+    """The Local PC session a client-named retry should adopt, or None if the
+    id is still free.
+
+    Attaching a machine folder has side effects, so unlike the cloud path the
+    caller checks before it creates anything.
+
+    Raises:
+        SessionIdConflictError: the id names a session this create could not
+            have made: another user's, or one bound to another machine or
+            folder.
+    """
+    existing = await get_chat_session(session_id, user_id)
+    if existing is None:
+        # Another user's id would fail the insert only after the machine
+        # had attached a folder; refuse it before anything happens.
+        if await get_chat_session(session_id) is not None:
+            raise SessionIdConflictError(session_id)
+        return None
+    target = existing.metadata.execution_target
+    if (
+        not _client_session_in_scope(
+            existing,
+            organization_id=organization_id,
+            team_id=team_id,
+            expert_id=expert_id,
+            execution_kind="local",
+        )
+        or target.kind != "local"
+        or target.machine_id != machine_id
+        or target.directory_ref != directory_ref
     ):
         raise SessionIdConflictError(session_id)
     return existing
@@ -1695,6 +2005,7 @@ def _client_session_in_scope(
     organization_id: str | None,
     team_id: str | None,
     expert_id: str | None,
+    execution_kind: Literal["cloud", "local"],
 ) -> bool:
     """Whether a create with these arguments could have made *session*.
 
@@ -1702,11 +2013,14 @@ def _client_session_in_scope(
     external platform, delegation or handoff, so a session that has any of
     those came from another path and is never adopted. An expert session's
     tenancy comes from the expert (``create_chat_session`` pins it to the
-    owner's private tenancy), so the expert match covers it.
+    owner's private tenancy), so the expert match covers it. Execution
+    locality is fixed at creation, so a Cloud create never adopts a Local PC
+    session or the other way round.
     """
     metadata = session.metadata
     if (
         session.expert_id != expert_id
+        or metadata.execution_target.kind != execution_kind
         or metadata.origin != "interactive"
         or metadata.builder_graph_id
         or metadata.source_platform
@@ -1786,6 +2100,8 @@ async def get_user_sessions(
     title_contains: str | None = None,
     expert_id: str | None = None,
     pinned_first: bool = True,
+    autopilot_only: bool = False,
+    pinned: bool | None = None,
 ) -> tuple[list[ChatSessionInfo], int]:
     """Get chat sessions for a user from the database with total count.
 
@@ -1793,7 +2109,9 @@ async def get_user_sessions(
     /search/global so sessions are findable by literal title match
     without waiting on async embedding.
 
-    ``expert_id`` restricts the listing to sessions scoped to that expert.
+    ``expert_id`` restricts the listing to sessions scoped to that expert,
+    ``autopilot_only`` to Otto's own sessions (no expert). ``pinned`` keeps
+    only pinned (``True``) or only unpinned (``False``) sessions.
 
     Returns:
         A tuple of (sessions, total_count) where total_count is the overall
@@ -1808,14 +2126,68 @@ async def get_user_sessions(
             organization_id=organization_id,
             title_contains=title_contains,
             expert_id=expert_id,
+            autopilot_only=autopilot_only,
             pinned_first=pinned_first,
+            pinned=pinned,
         ),
         db.get_user_session_count(
-            user_id, organization_id=organization_id, expert_id=expert_id
+            user_id,
+            organization_id=organization_id,
+            expert_id=expert_id,
+            autopilot_only=autopilot_only,
+            pinned=pinned,
         ),
     )
 
     return sessions, total_count
+
+
+# The most pinned sessions the sidebar lists, newest first, so the 10-second
+# poll's read stays bounded. Older pinned sessions aren't listed past it, since
+# the groups leave every pinned session out.
+MAX_PINNED_SESSIONS = 100
+
+
+async def get_user_session_groups(
+    user_id: str,
+    min_per_group: int,
+    fill_to: int,
+    organization_id: str | None = None,
+    pinned_separately: bool = False,
+) -> tuple[list[ChatSessionGroup], list[ChatSessionInfo]]:
+    """The sidebar's sessions: one group per expert, Otto's own included, most
+    recently active first, each with its real total. Every group shows its
+    ``min_per_group`` newest sessions, and the newest of the rest fill the
+    read up to ``fill_to`` in all.
+
+    With ``pinned_separately`` the newest ``MAX_PINNED_SESSIONS`` pinned
+    sessions come back on their own, and every pinned session is left out of
+    the groups and their totals; without it the second list is empty.
+    """
+    db = chat_db()
+    if not pinned_separately:
+        groups = await db.get_user_chat_session_groups(
+            user_id, min_per_group, fill_to, organization_id=organization_id
+        )
+        return groups, []
+    groups, pinned = await asyncio.gather(
+        db.get_user_chat_session_groups(
+            user_id,
+            min_per_group,
+            fill_to,
+            organization_id=organization_id,
+            pinned=False,
+        ),
+        db.get_user_chat_sessions(
+            user_id,
+            MAX_PINNED_SESSIONS,
+            0,
+            organization_id=organization_id,
+            pinned_first=False,
+            pinned=True,
+        ),
+    )
+    return groups, pinned
 
 
 async def delete_chat_session(
@@ -2019,26 +2391,104 @@ async def update_session_autopilot_mode(
         return True
 
 
-async def _with_stored_autopilot_mode(session: ChatSession) -> ChatSession | None:
-    """``session`` with the database's mode, or None if that could not be read."""
+async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | None:
+    """``session`` with the database's approval mode and interview stage,
+    ending and first task, the metadata written outside a turn's own copy, or
+    None if those could not be read."""
     try:
         stored = await chat_db().get_chat_session_metadata(session.session_id)
     except Exception as e:
         logger.warning(
-            f"Could not read the stored mode for session {session.session_id}: {e}"
+            f"Could not read the stored metadata for session {session.session_id}: {e}"
         )
         return None
-    if stored is None or stored.metadata.autopilot_mode == (
-        session.metadata.autopilot_mode
-    ):
+    if stored is None:
         return session
-    return session.model_copy(
-        update={
-            "metadata": session.metadata.model_copy(
-                update={"autopilot_mode": stored.metadata.autopilot_mode}
+    update = {
+        "autopilot_mode": stored.metadata.autopilot_mode,
+        "onboarding_interview_stage": stored.metadata.onboarding_interview_stage,
+        "onboarding_interview_ending": stored.metadata.onboarding_interview_ending,
+        "onboarding_interview_first_task": (
+            stored.metadata.onboarding_interview_first_task
+        ),
+    }
+    merged = session.metadata.model_copy(update=update)
+    if merged == session.metadata:
+        return session
+    return session.model_copy(update={"metadata": merged})
+
+
+async def update_session_interview_stage(
+    session_id: str, user_id: str, stage: str, *, first_task: str | None = None
+) -> bool:
+    """Move an onboarding interview forward to *stage*; never back.
+
+    True only for the call that moved it, so callers can treat it as a claim.
+    *first_task*, the task the person agreed their team starts on, is stored
+    in the same write, so only the move that closes the interview stores
+    one. Written through the cache under the session lock, as the approval
+    mode is, so a stale cached copy cannot put the interview back a stage.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            raise RedisError(
+                f"Could not serialize interview stage update for session {session_id}"
             )
-        }
-    )
+
+        updated = await chat_db().update_chat_session_interview_stage(
+            session_id, user_id, stage, first_task=first_task
+        )
+        if not updated:
+            return False
+
+        try:
+            cached = await _get_session_from_cache(session_id)
+            if cached:
+                cached.metadata.onboarding_interview_stage = stage
+                if first_task is not None:
+                    cached.metadata.onboarding_interview_first_task = first_task
+                await cache_chat_session(cached)
+        except Exception as e:
+            logger.warning(
+                f"Cache interview stage update failed for session {session_id}; "
+                f"evicting so the next read takes the database's stage: {e}"
+            )
+            await invalidate_session_cache(session_id)
+        return True
+
+
+async def update_session_interview_ending(
+    session_id: str, user_id: str, ending: str
+) -> bool:
+    """Stamp an onboarding interview's ending arm onto it, once.
+
+    True only for the call that stamped it. Written through the cache under
+    the session lock, as the stage is, so a cached copy carries the arm too.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            raise RedisError(
+                f"Could not serialize interview ending update for session {session_id}"
+            )
+
+        stamped = await chat_db().update_chat_session_interview_ending(
+            session_id, user_id, ending
+        )
+        if not stamped:
+            return False
+
+        try:
+            cached = await _get_session_from_cache(session_id)
+            if cached:
+                cached.metadata.onboarding_interview_ending = ending
+                await cache_chat_session(cached)
+        except Exception as e:
+            logger.warning(
+                f"Cache interview ending update failed for session {session_id}; "
+                f"evicting so the next read takes the database's arm: {e}"
+            )
+            await invalidate_session_cache(session_id)
+        return True
 
 
 async def update_session_pinned(
