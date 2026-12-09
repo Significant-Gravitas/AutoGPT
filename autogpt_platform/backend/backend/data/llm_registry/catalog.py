@@ -778,6 +778,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=163840,
                 max_output_tokens=163840,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, median of 4 providers (SiliconFlow):
                 # $0.50/$2.18 per 1M.
                 cost=CatalogModelCost(
@@ -795,6 +796,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=384000,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-09, median of 28 providers:
                 # $0.225/$0.90 per 1M, cache read $0.075.
                 cost=CatalogModelCost(
@@ -934,6 +936,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=1,
+                supports_reasoning=True,
                 # Google deprecated the preview 2026-05-25 (OpenRouter still lists
                 # it). The GA model is the same price.
                 is_enabled=False,
@@ -954,6 +957,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=2,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=300.0,
@@ -1014,6 +1018,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Google AI Studio's own endpoint:
                 # $0.75/$3.75 per 1M.
                 cost=CatalogModelCost(
@@ -1546,6 +1551,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=262144,
                 price_tier=1,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=75,
@@ -1566,6 +1572,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=262144,
                 price_tier=2,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Moonshot AI's own endpoint: $0.95/$4.00 per 1M.
                 cost=CatalogModelCost(
                     run_credits=2,
@@ -1676,6 +1683,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=131072,
                 max_output_tokens=131072,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, median of 21 providers (BaseTen):
                 # $0.10/$0.50 per 1M.
                 cost=CatalogModelCost(
@@ -1692,6 +1700,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=131072,
                 max_output_tokens=32768,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, median of 10 providers (Parasail):
                 # $0.03/$0.15 per 1M.
                 cost=CatalogModelCost(
@@ -1723,6 +1732,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=16000,
                 price_tier=3,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=10,
                     input_credits_per_1m=300.0,
@@ -1753,6 +1763,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=8000,
                 price_tier=2,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=300.0,
@@ -1782,6 +1793,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=2,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=300.0,
@@ -1963,6 +1975,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=100000,
                 price_tier=3,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, xAI's own endpoint: $1.25/$2.50 per 1M.
                 cost=CatalogModelCost(
                     run_credits=5,
@@ -1996,6 +2009,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1000000,
                 max_output_tokens=524288,
                 price_tier=2,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=3,
                     input_credits_per_1m=120.0,
@@ -2014,6 +2028,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=1,
+                supports_reasoning=True,
                 # Live OpenRouter rate as of 2026-09-28: $0.435/$0.87 per 1M,
                 # cache read $0.0036/1M. Xiaomi's flagship MiMo-V2.6 reasoning
                 # model, released 2026-09-22 (unpriced change from V2.5-Pro).
@@ -2035,6 +2050,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=1,
+                supports_reasoning=True,
                 # Live OpenRouter rate as of 2026-09-28: $0.14/$0.28 per 1M,
                 # cache read $0.0028/1M. Xiaomi's cheap high-frequency MiMo-V2.6
                 # tier, released 2026-09-22 (unpriced change from V2.5).
@@ -2053,6 +2069,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=204800,
                 max_output_tokens=204800,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $0.60/$2.20 per 1M.
                 cost=CatalogModelCost(
                     run_credits=1,
@@ -2069,6 +2086,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $0.30/$0.90 per 1M.
                 cost=CatalogModelCost(
                     run_credits=1,
@@ -2084,6 +2102,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=202752,
                 max_output_tokens=65535,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $0.60/$2.20 per 1M.
                 cost=CatalogModelCost(
                     run_credits=1,
@@ -2099,6 +2118,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=202752,
                 max_output_tokens=202752,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, its only provider (Cloudflare):
                 # $0.0605/$0.40 per 1M.
                 cost=CatalogModelCost(
@@ -2115,6 +2135,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=80000,
                 max_output_tokens=80000,
                 price_tier=2,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $1.00/$3.20 per 1M.
                 cost=CatalogModelCost(
                     run_credits=2,
@@ -2130,6 +2151,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=202752,
                 max_output_tokens=131072,
                 price_tier=3,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $1.20/$4.00 per 1M.
                 cost=CatalogModelCost(
                     run_credits=4,
@@ -2146,6 +2168,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=3,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $1.20/$4.00 per 1M.
                 cost=CatalogModelCost(
                     run_credits=4,
@@ -2161,6 +2184,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1048575,
                 max_output_tokens=943717,
                 price_tier=3,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $1.40/$4.40 per 1M.
                 cost=CatalogModelCost(
                     run_credits=5,
