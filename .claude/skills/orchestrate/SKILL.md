@@ -24,7 +24,7 @@ STATE_FILE=~/.claude/orchestrator-state.json
 | `find-spare.sh [REPO_ROOT]` | List free worktrees — one `PATH BRANCH` per line |
 | `spawn-agent.sh SESSION PATH SPARE NEW_BRANCH OBJECTIVE [PR_NUMBER] [STEPS...]` | Create window + checkout branch + launch claude + send task. **Stdout: `SESSION:WIN` only** |
 | `recycle-agent.sh WINDOW PATH SPARE_BRANCH` | Kill window + restore spare branch |
-| `run-loop.sh` | **Mechanical babysitter** — idle restart + dialog approval + recycle on ORCHESTRATOR:DONE + supervisor health check + all-done notification |
+| `run-loop.sh` | **Mechanical babysitter** — idle restart + dialog approval + count completed agents |
 | `verify-complete.sh WINDOW` | Verify PR is done: checkpoints ✓ + 0 unresolved threads + CI green + no fresh CHANGES_REQUESTED. Repo auto-derived from state file `.repo` or git remote. |
 | `notify.sh MESSAGE` | Send notification via Discord webhook (env `DISCORD_WEBHOOK_URL` or state `.discord_webhook`), macOS notification center, and stdout |
 | `capacity.sh [REPO_ROOT]` | Print available + in-use worktrees |
@@ -137,7 +137,7 @@ Per-agent fields:
 - `session_id` — UUID passed to `claude --session-id` at spawn; use with `claude --resume UUID` to restore exact session context after a crash or window close.
 - `last_rebriefed_at` — Unix timestamp of last re-brief; enforces 5-min cooldown to prevent spam.
 
-Agent states: `running` | `idle` | `stuck` | `waiting_approval` | `pending_evaluation` | `complete` | `done` | `escalated`
+Agent states: `running` | `idle` | `stuck` | `waiting_approval` | `pending_evaluation` | `done` | `recycled` | `escalated`
 
 `done` means verified complete — window is still open, session still alive, worktree still on task branch. Not recycled yet.
 
@@ -392,7 +392,7 @@ SKILLS_DIR=~/.claude/orchestrator/scripts
 bash $SKILLS_DIR/verify-complete.sh SESSION:WIN
 ```
 
-If it passes → run-loop.sh will recycle the window automatically. No manual action needed.
+If it passes → the orchestrator can recycle the window with `recycle-agent.sh`, or leave the window open until recycling is requested.
 If it fails → re-brief the agent with the failure reason. Never manually mark state `done` to bypass this.
 
 ### Re-brief a stalled agent
