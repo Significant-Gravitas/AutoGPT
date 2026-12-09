@@ -134,3 +134,34 @@ How the build works now is in [tasks-and-home.md](tasks-and-home.md). The final 
 - A card answered in the chat while Home was open stayed on Home, and a click on it seemed to do nothing. Resolved in the final build: the click says "Answered elsewhere" and Home moves on to what came of it; Home also reads the feed again on focus and every minute, and every 15 seconds while someone works, so a result shows soon after it lands.
 - With nothing at all on a new account, the message box shows today's onboarding placeholder rather than "What should the team work on?". Kept: the placeholder follows today's rules for new accounts, not a tasks change.
 - No email came for a task that went from needing an approval to stuck. Not a product difference, and not the quiet wait the capture first took it for: a task that turns Stuck is never emailed. Otto's email goes only when a task needs the person or has a result, and the email's query (`data/expert_task_email_sql.py`) reads only tasks that are Needs you or Done. The stuck task shows on Home and in the chat.
+
+## Second pass, against the mock (SECRT-4064)
+
+The second pass (SECRT-4058) had its own mock with four tabs: Home, A decision, In chat and First visit. Its last group compared Home with all four sections, a decision card, a result card and the chat's task card with the mock at 1280 and 390 px wide, on a local stack with a journey account and made-up tasks written by hand (Home's feed and the chat's task list served to the page, with later chat messages added the same way). Each group from G15 to G20 had compared its own screens; this pass looked at them together, with the colour rules ("Colour and status marks" in [tasks-and-home.md](tasks-and-home.md)) checked by two new tests.
+
+What matches the mock: the four sections in their order with grey counts, the one-sentence heading, one dark button on the page (the decision's first action), the "For" pill and the parts as rows that open in place, the result's lead, points, file row and quiet next step, In motion's thin bars, Every week's next run at the row's end, the team row's dots (amber for needs you, blue for a new result, a dark pulsing one for working) and "Hire an Expert", the chat card's status mark, steps, leave line and quote, and the chip above the message box. No brand purple, accent or tinted panel anywhere on Home, its sheets or the chat card.
+
+### Fixed in this pass
+
+- **g21-1** A decision card's step held by the person was an amber clock. Fixed in 724f8c15a3: it is the warning dot, read "Waiting on you", as every other needs-you mark.
+- **g21-2** The chat card's leave line sat in a grey box with a mail icon and said "It'll be on Home when it's ready.". Fixed in e61a307ead: one plain grey line in the mock's words, "You can leave. It'll be on Home when I need you or when it's done." (the email line is unchanged).
+- **g21-3** A stopped task's notice sat in a grey box. Fixed in e61a307ead: its reason, line and button sit straight on the card.
+- **g21-4** The chat card's title was body text; the mock draws a 16 px Poppins heading. Fixed in e61a307ead: the h5 heading look.
+- **g21-5** A later update's quote sat on the hover grey. Fixed in e61a307ead: the muted paper with its grey rule, as the mock.
+- **g21-6** The leave line sat above the steps; the mock closes the card with it. Fixed in b2a0f054f2.
+
+### Kept, with the reason
+
+- A result card keeps a quiet "Open in chat" beside "What I did". The mock has neither: "What I did" is where the request puts the steps, and "Open in chat" is the way to the chat and the file's context.
+- In motion says "Step 2 of 5" where the mock says "12 of 20 found". The record holds steps, not counts of items found, and nothing is made up (policy F). The chip above the message box says "2 of 5 done" for the same reason.
+- In motion leaves out a task whose decision is on the page (the mock lists the outreach task in both places): it is under Needs you, and one task shows once.
+- Every week leaves out "First one arrives this Monday" and the footer "Your team has delivered every week since Nov 17.": no recorded delivery backs them (policy F). "Delivered 3 weeks in a row." shows from two recorded weeks, in digits as every count in a row ("Step 2 of 5"), and in weeks, which holds for any weekly day, where the mock says "three Mondays".
+- The first visit's box has no title such as "Monday digest": no stored line carries one (G18).
+- "Skip for now" shows only when another decision waits, since a lone card has nowhere to go; the mock shows it on a lone card.
+- On a phone the team row scrolls sideways with a fade at its edge (the design pass's fix for a row that hid teammates); the mock wraps it into two rows.
+- "4 tasks finished this week" stays under the team row as the way into that list; the mock has no such link.
+- The chat card's live line keeps its small dot and medium weight, and the steps stay behind "Max's to-do list: 2 of 5 done" (G19 and G20's decisions); the mock shows plain text and bare steps.
+- The quote above a later update reads "You" with a reply icon over the person's words, where the mock labels it with the task's title. The quoted words are the person's own, the card it jumps to carries the title, and its spoken name says where it goes. A product call if the title is wanted.
+- The chat has no "Later, in the same chat" divider (G19's list). The capture's chat was Otto's, with a made-up task of Max's served into it, so the face beside each reply and the composer's "Message Max" were not compared.
+- "Work that stays inside never asks" (the mock's first decision case) is not built: it changes when the approval check asks and waits on a product call (SECRT-4065).
+- Data, not layout: the made-up approvals named each part by its address, where the mock names a person and a studio; the server writes each part's title.
