@@ -1,0 +1,289 @@
+"""Clients that identify themselves with a Client ID Metadata Document: which
+client IDs are documents, which documents are used, the limits a new client
+counts against, and the setting and hosts each kind of client answers to.
+Finding the client is tested in oauth_client_metadata_lookup_test.py, and
+fetching its document in oauth_client_metadata_fetch_test.py."""
+
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import HTTPException
+
+from backend.api.features import oauth_client_metadata, oauth_registration
+from backend.api.features.oauth_client_metadata import (
+    ClientMetadataDocument,
+    client_host,
+    is_metadata_document_client_id,
+    is_verified_client_host,
+    open_client_refusal,
+)
+from backend.api.features.oauth_client_metadata_test_helpers import (
+    CHATGPT_CLIENT_ID,
+    CHATGPT_DOCUMENT,
+    CLIENT_ID,
+    USER,
+    VERIFIED_CLIENT_ID,
+    metadata_document,
+    oauth_app,
+)
+from backend.util.settings import Config
+
+JWT_BEARER = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+
+
+@pytest.mark.parametrize(
+    "client_id",
+    [
+        "https://claude.ai/oauth/claude-code-client-metadata",
+        "https://chatgpt.com/oauth/client.json",
+        "https://agents.example/client?version=2",
+    ],
+)
+def test_an_https_url_with_a_path_is_a_metadata_document_client_id(client_id: str):
+    assert is_metadata_document_client_id(client_id)
+
+
+@pytest.mark.parametrize(
+    "client_id",
+    [
+        "agpt_client_abc123",
+        "http://agents.example/client.json",
+        "https://agents.example",
+        "https://agents.example/",
+        "https://agents.example/client.json#me",
+        "https://user:pass@agents.example/client.json",
+        "https://agents.example/oauth/../client.json",
+        "https:///client.json",
+        # Spellings of a host the blocklist would miss.
+        "https://agents.example./client.json",
+        "https://%61gents.example/client.json",
+        # Read one way by urlsplit and another by the fetch.
+        "https://evil.example\\.claude.ai/client.json",
+        "https://agents.example/\\claude.ai/client.json",
+        "https://agents.example/client .json",
+        "https://agents.example/client\x00.json",
+        # Not a URL urlsplit can read.
+        "https://[agents.example/client.json",
+        # Another casing of the same URL, which would be another client.
+        "https://Agents.Example/client.json",
+        "HTTPS://agents.example/client.json",
+        "https://[2001:DB8::1]/client.json",
+        # Dot segments the fetch decodes and resolves to another path.
+        "https://agents.example/victim/%2e%2e/attacker/client.json",
+        "https://agents.example/victim/%2E%2E/attacker/client.json",
+        "https://agents.example/victim/.%2e/client.json",
+        "https://agents.example/%2e/client.json",
+    ],
+)
+def test_anything_else_is_not_a_metadata_document_client_id(client_id: str):
+    assert not is_metadata_document_client_id(client_id)
+
+
+@pytest.mark.parametrize(
+    "document, client_id",
+    [
+        (metadata_document(), CLIENT_ID),
+        # It prefers private_key_jwt, which this server doesn't advertise, and
+        # can also sign in with none.
+        (ClientMetadataDocument(**CHATGPT_DOCUMENT), CHATGPT_CLIENT_ID),
+        (metadata_document(grant_types=["authorization_code", JWT_BEARER]), CLIENT_ID),
+    ],
+    ids=["a public client", "ChatGPT's", "an unsupported grant type alongside"],
+)
+def test_a_document_that_describes_a_public_client_is_used(
+    document: ClientMetadataDocument, client_id: str
+):
+    assert oauth_client_metadata._document_problem(document, client_id) is None
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        # Fetched from one URL, it can't name another client.
+        {"client_id": "https://agents.example/other.json"},
+        # A client that can't sign in without a secret.
+        {"token_endpoint_auth_method": "private_key_jwt"},
+        {
+            "token_endpoint_auth_method": "private_key_jwt",
+            "token_endpoint_auth_methods_supported": ["private_key_jwt"],
+        },
+        {"grant_types": ["client_credentials"]},
+        {"grant_types": ["refresh_token", JWT_BEARER]},
+        {"response_types": ["token"]},
+        {"redirect_uris": ["javascript:alert(document.domain)"]},
+        {"redirect_uris": ["http://evil.example/callback"]},
+        # Its host is the site a name it claims must be on.
+        {"client_name": "Claude"},
+    ],
+)
+def test_a_document_outside_the_policy_is_refused(members: dict[str, Any]):
+    problem = oauth_client_metadata._document_problem(
+        metadata_document(**members), CLIENT_ID
+    )
+    assert problem is not None
+
+
+def test_a_name_too_long_to_show_gives_way_to_the_host():
+    """The consent page shows the host instead, so the name claims nothing and
+    the document is still used."""
+    document = metadata_document(client_name="Claude " + "x" * 600)
+
+    assert oauth_client_metadata._document_problem(document, CLIENT_ID) is None
+    assert oauth_client_metadata._name(document, CLIENT_ID) == "agents.example"
+
+
+def test_a_name_on_its_own_site_is_accepted():
+    claude = "https://claude.ai/oauth/claude-code-client-metadata"
+    document = metadata_document(
+        client_id=claude,
+        client_name="Claude Code",
+        redirect_uris=["http://localhost/callback", "http://127.0.0.1/callback"],
+    )
+    assert oauth_client_metadata._document_problem(document, claude) is None
+
+
+@pytest.mark.asyncio
+async def test_a_new_client_counts_against_the_user_and_everyone(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    per_user = SimpleNamespace(check=AsyncMock(return_value=object()))
+    overall = SimpleNamespace(check=AsyncMock(return_value=object()))
+    monkeypatch.setattr(oauth_client_metadata, "_per_user_limiter", per_user)
+    monkeypatch.setattr(oauth_client_metadata, "_overall_limiter", overall)
+
+    await oauth_client_metadata._count_new_client(USER, CLIENT_ID)
+
+    per_user.check.assert_awaited_once_with(USER)
+    overall.check.assert_awaited_once_with("all")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "client_id, verified",
+    [
+        (VERIFIED_CLIENT_ID, True),
+        ("https://api.claude.ai/oauth/client.json", True),
+        # Names that only look like a verified host.
+        ("https://claude.ai.attacker.example/oauth/client.json", False),
+        ("https://notclaude.ai/oauth/client.json", False),
+    ],
+)
+async def test_a_new_client_on_a_verified_host_counts_only_against_its_user(
+    monkeypatch: pytest.MonkeyPatch, client_id: str, verified: bool
+):
+    """Only that host can publish a document there, so the shared limit isn't
+    needed to bound the rows its clients leave, and accounts working together
+    can't use it up to keep Claude or ChatGPT out."""
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_verified_client_hosts",
+        ["claude.ai", "chatgpt.com"],
+    )
+    per_user = SimpleNamespace(check=AsyncMock(return_value=object()))
+    overall = SimpleNamespace(check=AsyncMock(return_value=object()))
+    monkeypatch.setattr(oauth_client_metadata, "_per_user_limiter", per_user)
+    monkeypatch.setattr(oauth_client_metadata, "_overall_limiter", overall)
+
+    await oauth_client_metadata._count_new_client(USER, client_id)
+
+    per_user.check.assert_awaited_once_with(USER)
+    assert overall.check.await_args_list == ([] if verified else [(("all",),)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "client_id, uncounted",
+    [
+        (CLIENT_ID, "_per_user_limiter"),
+        (CLIENT_ID, "_overall_limiter"),
+        (VERIFIED_CLIENT_ID, "_per_user_limiter"),
+    ],
+)
+async def test_a_new_client_that_cant_be_counted_is_refused(
+    monkeypatch: pytest.MonkeyPatch, client_id: str, uncounted: str
+):
+    """The limiter lets a request through when Redis fails, and here each one
+    costs a fetch and can leave a row behind."""
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_verified_client_hosts",
+        ["claude.ai", "chatgpt.com"],
+    )
+    for name in ("_per_user_limiter", "_overall_limiter"):
+        state = None if name == uncounted else object()
+        limiter = SimpleNamespace(check=AsyncMock(return_value=state))
+        monkeypatch.setattr(oauth_client_metadata, name, limiter)
+
+    with pytest.raises(HTTPException) as error:
+        await oauth_client_metadata._count_new_client(USER, client_id)
+
+    assert error.value.status_code == 503
+
+
+def test_metadata_documents_are_on_unless_the_instance_turns_them_off():
+    """Claude, ChatGPT and Claude Code sign in this way whenever a server
+    offers it, so it's on wherever the MCP server is."""
+    assert Config.model_fields["oauth_client_id_metadata_documents"].default is True
+
+
+@pytest.mark.parametrize(
+    "client_id, documents, registration, refused",
+    [
+        (CLIENT_ID, True, False, False),
+        (CLIENT_ID, False, True, True),
+        ("agpt_client_abc", False, True, False),
+        ("agpt_client_abc", True, False, True),
+    ],
+)
+def test_an_app_with_no_owner_stops_with_the_setting_for_its_kind(
+    monkeypatch: pytest.MonkeyPatch,
+    client_id: str,
+    documents: bool,
+    registration: bool,
+    refused: bool,
+):
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_client_id_metadata_documents",
+        documents,
+    )
+    monkeypatch.setattr(
+        oauth_registration.settings.config,
+        "oauth_dynamic_client_registration",
+        registration,
+    )
+
+    refusal = open_client_refusal(oauth_app(owner_id=None, client_id=client_id))
+
+    assert (refusal is not None) == refused
+    assert open_client_refusal(oauth_app(owner_id="owner", client_id=client_id)) is None
+
+
+@pytest.mark.parametrize(
+    "host, verified",
+    [
+        ("claude.ai", True),
+        ("api.claude.ai", True),
+        ("chatgpt.com", True),
+        ("notclaude.ai", False),
+        ("agents.example", False),
+    ],
+)
+def test_only_listed_hosts_are_verified(
+    monkeypatch: pytest.MonkeyPatch, host: str, verified: bool
+):
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_verified_client_hosts",
+        ["claude.ai", "chatgpt.com"],
+    )
+
+    assert is_verified_client_host(host) == verified
+
+
+def test_an_app_with_an_owner_has_no_client_host_whatever_its_id():
+    """Only a client a document identifies is shown by its host."""
+    assert client_host(oauth_app(owner_id=None)) == "agents.example"
+    assert client_host(oauth_app(owner_id="owner")) is None

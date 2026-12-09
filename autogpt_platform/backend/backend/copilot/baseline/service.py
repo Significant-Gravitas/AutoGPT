@@ -21,10 +21,11 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 import orjson
-from openai import APIConnectionError
+from openai import APIConnectionError, APIError
 from openai import omit as openai_omit
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolParam
+from pydantic import BaseModel
 
 from backend.blocks.desktop._common import workspace_volume_mounts
 from backend.copilot import engine_switch
@@ -38,6 +39,7 @@ from backend.copilot.baseline.reasoning import (
     BaselineReasoningEmitter,
     anthropic_thinking_extra_body,
     reasoning_extra_body,
+    thinking_off_extra_body,
 )
 from backend.copilot.baseline.tool_order import writes_files
 from backend.copilot.baseline.tool_persistence import BaselineToolPersistence
@@ -48,8 +50,9 @@ from backend.copilot.builder_context import (
 )
 from backend.copilot.capabilities.dispatch import resolve_tool_dispatch
 from backend.copilot.config import CopilotLlmAuthProvider, CopilotLLMModel
-from backend.copilot.constants import EMPTY_COMPLETION_NOTICE
+from backend.copilot.constants import BUDGET_EXHAUSTED_NOTICE, EMPTY_COMPLETION_NOTICE
 from backend.copilot.context import (
+    get_current_turn_id,
     get_workspace_manager,
     is_unattended_turn,
     set_execution_context,
@@ -57,7 +60,10 @@ from backend.copilot.context import (
 )
 from backend.copilot.continuation import send_trailing_note_as_user
 from backend.copilot.expert_context import build_expert_identity_suffix
-from backend.copilot.expert_kickoff import is_expert_kickoff_turn
+from backend.copilot.expert_kickoff import (
+    is_expert_kickoff_turn,
+    is_hidden_chat_message,
+)
 from backend.copilot.gate import active_mode, gate_active
 from backend.copilot.gate.held import resolve_answered
 from backend.copilot.graphiti.context import fetch_warm_context
@@ -84,8 +90,22 @@ from backend.copilot.model import (
     upsert_chat_session,
 )
 from backend.copilot.model_normalize import normalize_model_for_transport
-from backend.copilot.model_router import ResolvedModel, resolve_model_route
+from backend.copilot.model_router import (
+    ResolvedModel,
+    resolve_model_route,
+    resolve_onboarding_interview_model,
+)
 from backend.copilot.moonshot import is_moonshot_model
+from backend.copilot.onboarding_interview import (
+    INTERVIEW_LAST_ROUND_HINT,
+    INTERVIEW_LOST_PLACE_REPLY,
+    INTERVIEW_MAX_TOOL_ROUNDS,
+    analytics_surface,
+    build_interview_state_block,
+    get_onboarding_interview_supplement,
+    interview_is_closed,
+    is_onboarding_interview,
+)
 from backend.copilot.pending_message_helpers import (
     combine_pending_with_current,
     drain_pending_safe,
@@ -93,6 +113,11 @@ from backend.copilot.pending_message_helpers import (
     persist_pending_as_user_rows,
     persist_session_safe,
     persist_unfolded_rows,
+)
+from backend.copilot.pending_message_reconciliation import partition_pending_by_history
+from backend.copilot.pending_message_recovery import (
+    recover_pending_on_failure,
+    restore_pending_messages,
 )
 from backend.copilot.pending_messages import (
     PendingMessage,
@@ -160,15 +185,23 @@ from backend.copilot.tools import (
     execute_tool,
     expert_tool_disabled_groups,
     get_available_tools,
+    interview_disabled_tools,
     kickoff_turn_disabled_tools,
     origin_disabled_tools,
     tool_names_in_groups,
 )
 from backend.copilot.tools.e2b_sandbox import (
+    SandboxUnavailableError,
     count_expert_turn,
     forget_turn_ceiling,
     get_or_create_sandbox,
     pause_sandbox_direct,
+)
+from backend.copilot.tools.end_interview import END_INTERVIEW_TOOL
+from backend.copilot.tools.render_ui import (
+    RENDER_UI_TOOL,
+    render_ui_disabled_tools,
+    shows_cards,
 )
 from backend.copilot.tools.seen_capabilities import build_seen_capabilities_notice
 from backend.copilot.tools.session_context import build_session_context
@@ -206,6 +239,7 @@ from backend.util.prompt import (
     estimate_token_count,
     estimate_token_count_str,
 )
+from backend.util.sandbox_limits import SandboxLimitError
 from backend.util.tool_call_loop import (
     LLMLoopResponse,
     LLMToolCall,
@@ -261,12 +295,19 @@ _LAST_ITERATION_HINT = (
     "what remains, and how the user can continue the work in the next turn."
 )
 
+
+def tool_round_budget(interview: bool) -> tuple[int, str]:
+    """The model calls a turn may make, and what its last one, offered no
+    tools, is told: an onboarding interview's are a few per reply
+    (``onboarding_interview.INTERVIEW_MAX_TOOL_ROUNDS``)."""
+    if interview:
+        return INTERVIEW_MAX_TOOL_ROUNDS, INTERVIEW_LAST_ROUND_HINT
+    return config.agent_max_turns, _LAST_ITERATION_HINT
+
+
 # Fallback surfaced when the tool-round budget is exhausted *and* the forced-
 # text last round left the user with zero visible response.
-_BUDGET_EXHAUSTED_FALLBACK_TEXT = (
-    "Reached the tool-call budget for this turn. "
-    "Send a follow-up message to continue from here."
-)
+_BUDGET_EXHAUSTED_FALLBACK_TEXT = BUDGET_EXHAUSTED_NOTICE
 
 
 def _silent_finish_fallback_events(
@@ -288,29 +329,49 @@ def _silent_finish_fallback_events(
     return events, notice
 
 
-def _budget_exhausted_notice_text(terminal_round_text: str) -> str | None:
+def _budget_exhausted_notice_text(
+    terminal_round_text: str, *, interview: bool = False
+) -> str | None:
     """Return the fallback notice when a budget-exhausted turn produced no
-    visible text, or ``None`` when the model already summarised itself.
+    visible text, or ``None`` when the model already summarised itself. An
+    onboarding interview gets one short line in Otto's voice instead.
 
     ``terminal_round_text`` is the text added by the *final* round only —
     earlier-round chatter shouldn't mask a silent final round.
     """
     if terminal_round_text.strip():
         return None
+    if interview:
+        return INTERVIEW_LOST_PLACE_REPLY
     return _BUDGET_EXHAUSTED_FALLBACK_TEXT
 
 
-def _natural_finish_empty_notice_text(terminal_round_text: str) -> str | None:
+def _natural_finish_empty_notice_text(
+    terminal_round_text: str,
+    *,
+    presented_cards: bool = False,
+    interview: bool = False,
+    earlier_text: str = "",
+) -> str | None:
     """Return the fallback notice when a naturally-finishing turn produced
     no visible text, or ``None`` when the model already summarised itself.
+
+    Cards ``render_ui`` showed this turn are an answer: its description asks
+    the model not to repeat them in text, so a silent last round is expected.
+
+    An onboarding interview never gets the copilot's notice. What Otto said
+    in the turn's earlier rounds (``earlier_text``) stands as its reply, and
+    a turn in which it said nothing gets one short line in its voice.
     """
-    if terminal_round_text.strip():
+    if presented_cards or terminal_round_text.strip():
         return None
+    if interview:
+        return None if earlier_text.strip() else INTERVIEW_LOST_PLACE_REPLY
     return EMPTY_COMPLETION_NOTICE
 
 
 def _build_budget_exhausted_fallback_events(
-    terminal_round_text: str,
+    terminal_round_text: str, *, interview: bool = False
 ) -> tuple[list[StreamBaseResponse], str]:
     """Build the fallback stream events surfaced when a budget-exhausted
     turn left the terminal round with no visible text.
@@ -320,12 +381,16 @@ def _build_budget_exhausted_fallback_events(
     testable without the surrounding streaming machinery.
     """
     return _silent_finish_fallback_events(
-        _budget_exhausted_notice_text(terminal_round_text)
+        _budget_exhausted_notice_text(terminal_round_text, interview=interview)
     )
 
 
 def _build_natural_finish_empty_fallback_events(
     terminal_round_text: str,
+    *,
+    presented_cards: bool = False,
+    interview: bool = False,
+    earlier_text: str = "",
 ) -> tuple[list[StreamBaseResponse], str]:
     """Build the fallback stream events surfaced when a naturally-finishing
     turn left the terminal round with no visible text.
@@ -334,7 +399,12 @@ def _build_natural_finish_empty_fallback_events(
     no fallback is needed.
     """
     return _silent_finish_fallback_events(
-        _natural_finish_empty_notice_text(terminal_round_text)
+        _natural_finish_empty_notice_text(
+            terminal_round_text,
+            presented_cards=presented_cards,
+            interview=interview,
+            earlier_text=earlier_text,
+        )
     )
 
 
@@ -525,6 +595,9 @@ class _BaselineStreamState:
     # Broadcast attributes each generation (see ``llm_attribution``).
     user_id: str | None = None
     session_id: str | None = None
+    # The turn answers without thinking: no reasoning is asked for, and a
+    # model that thinks unless told otherwise is told not to.
+    thinking_off: bool = False
     # Live delivery channel drained concurrently by ``stream_chat_completion_baseline``
     # so reasoning / text / tool events reach the SSE wire **during** the upstream
     # LLM stream, not after ``_baseline_llm_caller`` returns.  Before this was a
@@ -549,6 +622,10 @@ class _BaselineStreamState:
     turn_cache_read_tokens: int = 0
     turn_cache_creation_tokens: int = 0
     cost_usd: float | None = None
+    # The turn's tool definitions and their estimated tokens. They are the
+    # same for every request in a turn, so ``_price_unreported_request``
+    # counts them once.
+    tool_tokens: tuple[Sequence[Any], int] | None = None
     # Tracks whether we've already warned about a missing `cost` field in
     # the usage chunk this stream, so non-OpenRouter providers don't
     # generate one warning per streaming call.
@@ -574,6 +651,9 @@ class _BaselineStreamState:
     # iteration.  ``None`` means "not yet computed" (or the first message
     # wasn't a system role, so no marking applies).
     cached_system_message: dict[str, Any] | None = None
+    # Set once ``render_ui`` shows cards this turn, so a last round with no
+    # text still counts as an answer.
+    presented_cards: bool = False
 
     def __post_init__(self) -> None:
         # Wire the reasoning emitter to ``session_messages`` so it can
@@ -988,11 +1068,14 @@ async def _baseline_llm_caller(
                     generation_name="copilot-baseline",
                 )
             )
-            reasoning_param = reasoning_extra_body(
+            if state.thinking_off:
+                extra_body.update(thinking_off_extra_body(state.model, "openrouter"))
+            elif reasoning_param := reasoning_extra_body(
                 state.model, config.claude_agent_max_thinking_tokens
-            )
-            if reasoning_param:
+            ):
                 extra_body.update(reasoning_param)
+        elif state.thinking_off:
+            extra_body.update(thinking_off_extra_body(state.model, "anthropic"))
         else:
             # Direct mode (non-OR, non-local): use native Anthropic thinking param.
             thinking_param = anthropic_thinking_extra_body(
@@ -1002,7 +1085,10 @@ async def _baseline_llm_caller(
                 extra_body.update(thinking_param)
         # Direct: Anthropic requires max_tokens > budget_tokens explicitly; OR injects a default.
         max_tokens_arg: int | Any = openai_omit
-        if not is_openrouter_transport and "thinking" in extra_body:
+        if (
+            not is_openrouter_transport
+            and extra_body.get("thinking", {}).get("type") == "enabled"
+        ):
             model_max = get_max_output_tokens(state.model)
             budget = min(config.claude_agent_max_thinking_tokens, model_max - 1)
             extra_body["thinking"]["budget_tokens"] = budget
@@ -1010,8 +1096,8 @@ async def _baseline_llm_caller(
         # Route through the shared providers helper so future provider
         # work (streaming flex tier, new SDK upgrades) propagates here
         # without a parallel migration. The pre-built ``client`` is
-        # passed through so the module-level client keeps its HTTP
-        # connection pool warm across turns.
+        # passed through so this loop's client keeps its HTTP connection
+        # pool warm across turns.
         response = await call_provider_stream(
             client=client,
             model=state.model,
@@ -1028,6 +1114,20 @@ async def _baseline_llm_caller(
             max_tokens=max_tokens_arg,
         )
         tool_calls_by_index: dict[int, dict[str, str]] = {}
+        # Everything the model wrote, including what the thinking stripper
+        # holds back or removes: Anthropic bills all of it as output.
+        generated = ""
+        # Direct Anthropic streams no usage (no ``stream_options``), so a
+        # request that reports none is priced from estimates when it ends.
+        # Anthropic bills each request on its own, at its own prompt's tier.
+        unreported = baseline_provider == "anthropic"
+        usage_before = (
+            state.turn_prompt_tokens,
+            state.turn_completion_tokens,
+            state.turn_cache_read_tokens,
+            state.turn_cache_creation_tokens,
+            state.cost_usd,
+        )
 
         # Iterate under an inner try/finally so early exits (cancel, tool-call
         # break, exception) always release the underlying httpx connection.
@@ -1036,6 +1136,7 @@ async def _baseline_llm_caller(
         try:
             async for chunk in response:
                 if chunk.usage:
+                    unreported = False
                     state.turn_prompt_tokens += chunk.usage.prompt_tokens or 0
                     state.turn_completion_tokens += chunk.usage.completion_tokens or 0
                     ptd = chunk.usage.prompt_tokens_details
@@ -1093,6 +1194,7 @@ async def _baseline_llm_caller(
                 _emit_all(state, state.reasoning_emitter.on_delta(delta))
 
                 if delta.content:
+                    generated += delta.content
                     # Text and reasoning must not interleave on the wire — the
                     # AI SDK maps distinct start/end pairs to distinct UI
                     # parts.  Close any open reasoning block before emitting
@@ -1129,6 +1231,28 @@ async def _baseline_llm_caller(
                             entry["name"] = tc.function.name
                         if tc.function and tc.function.arguments:
                             entry["arguments"] += tc.function.arguments
+        except Exception as error:
+            # A request that failed before the model wrote anything is not
+            # charged.
+            if not (generated or tool_calls_by_index):
+                unreported = False
+            # The SDK uses bare APIError for an error SSE event. Transport and
+            # response-validation subclasses do not establish provider failure.
+            if (
+                baseline_provider == "anthropic"
+                and type(error) is APIError
+                and error.body is not None
+            ):
+                # Anthropic doesn't bill a request it failed itself.
+                unreported = False
+                (
+                    state.turn_prompt_tokens,
+                    state.turn_completion_tokens,
+                    state.turn_cache_read_tokens,
+                    state.turn_cache_creation_tokens,
+                    state.cost_usd,
+                ) = usage_before
+            raise
         finally:
             # Release the streaming httpx connection back to the pool on every
             # exit path (normal completion, break, exception). openai.AsyncStream
@@ -1137,6 +1261,15 @@ async def _baseline_llm_caller(
                 await response.close()
             except Exception:
                 pass
+            if unreported:
+                # Priced now, from what was sent: the updater adds this
+                # request's output and tool results to the conversation next.
+                # Its tool calls are output too.
+                output = generated + "".join(
+                    call["name"] + call["arguments"]
+                    for call in tool_calls_by_index.values()
+                )
+                await _price_unreported_request(state, final_messages, tools, output)
 
     finally:
         # Close open blocks on both normal and exception paths so the
@@ -1184,6 +1317,110 @@ async def _baseline_llm_caller(
     if response.tool_calls:
         _begin_baseline_tool_round(state, response)
     return response
+
+
+class _PricedRequest(BaseModel):
+    """One request's estimated tokens and their rate-card cost."""
+
+    prompt_tokens: int
+    completion_tokens: int
+    tool_tokens: int
+    cost_usd: float | None
+
+
+async def _price_unreported_request(
+    state: _BaselineStreamState,
+    messages: list[dict[str, Any]],
+    tools: Sequence[Any],
+    output: str,
+) -> None:
+    """Add one direct-Anthropic request that reported no usage to the turn.
+
+    Its prompt is estimated from the messages and tool definitions it sent,
+    and its output from everything the model wrote, text and tool calls, so
+    the rate card prices it at the tier of its own prompt, the way Anthropic
+    bills each request. The whole prompt is priced as fresh input: direct
+    mode calls Anthropic's OpenAI-compatible endpoint, which doesn't support
+    prompt caching, so it ignores the ``cache_control`` markers and bills no
+    cache reads or writes. The tokens are counted on a worker thread: a turn
+    can send up to ``agent_max_turns`` prompts of 100K+ tokens.
+    """
+    counted = state.tool_tokens
+    estimate = partial(
+        _estimate_request,
+        state.model,
+        messages,
+        tools,
+        counted[1] if counted is not None and counted[0] is tools else None,
+        output,
+    )
+    try:
+        priced = await asyncio.to_thread(estimate)
+    except asyncio.CancelledError:
+        # Stopped while counting. The request still ran, so it is counted
+        # here, blocking the loop this once, and billed before the stop
+        # goes on.
+        _add_priced_request(state, tools, estimate())
+        raise
+    _add_priced_request(state, tools, priced)
+
+
+def _estimate_request(
+    model: str,
+    messages: list[dict[str, Any]],
+    tools: Sequence[Any],
+    tool_tokens: int | None,
+    output: str,
+) -> _PricedRequest | None:
+    """Estimate and price one request; ``tool_tokens`` is None until counted.
+
+    Never raises: it runs in the request's ``finally``, where an error would
+    replace the request's own exception or fail a request that succeeded. A
+    request it can't price is logged and not billed.
+    """
+    try:
+        if tool_tokens is None:
+            tool_tokens = (
+                estimate_token_count_str(list(tools), model=model) if tools else 0
+            )
+        prompt_tokens = max(
+            estimate_token_count(messages, model=model) + tool_tokens, 1
+        )
+        completion_tokens = (
+            estimate_token_count_str(output, model=model) if output else 0
+        )
+        return _PricedRequest(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            tool_tokens=tool_tokens,
+            cost_usd=compute_anthropic_cost_usd(
+                model=model,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cache_ttl=config.baseline_prompt_cache_ttl,
+            ),
+        )
+    except Exception:
+        logger.exception(
+            f"[Baseline] Could not price a {model} request that reported no "
+            "usage; it is not billed"
+        )
+        return None
+
+
+def _add_priced_request(
+    state: _BaselineStreamState,
+    tools: Sequence[Any],
+    priced: _PricedRequest | None,
+) -> None:
+    if priced is None:
+        return
+    if tools:
+        state.tool_tokens = (tools, priced.tool_tokens)
+    state.turn_prompt_tokens += priced.prompt_tokens
+    state.turn_completion_tokens += priced.completion_tokens
+    if priced.cost_usd is not None:
+        state.cost_usd = (state.cost_usd or 0.0) + priced.cost_usd
 
 
 async def _baseline_tool_executor(
@@ -1274,6 +1511,8 @@ async def _baseline_tool_executor(
                 disabled_tools=disabled_tools,
             )
         _emit(state, result)
+        if called_name == RENDER_UI_TOOL and shows_cards(result.output):
+            state.presented_cards = True
         tool_output = (
             result.output if isinstance(result.output, str) else str(result.output)
         )
@@ -1869,6 +2108,18 @@ async def stream_chat_completion_baseline(
             f"Session {session_id} not found. Please create a new session first."
         )
 
+    # Only the SDK engine is bound to the user's machine; running a Local PC
+    # chat here would put its tools in a cloud sandbox.
+    if session.metadata.execution_target.kind == "local":
+        yield StreamError(
+            errorText=(
+                "This chat runs on your Local PC, which this deployment's "
+                "chat engine cannot reach. Start a Cloud chat instead."
+            ),
+            code="local_pc_requires_sdk_engine",
+        )
+        return
+
     expert_session_suffix = await build_expert_identity_suffix(
         session.user_id,
         session.expert_id,
@@ -1916,6 +2167,7 @@ async def stream_chat_completion_baseline(
                 expert_id=session.expert_id,
                 origin=session.metadata.origin,
                 source_platform=session.metadata.source_platform,
+                surface=analytics_surface(session),
             )
 
     # Capture count *before* the pending drain so is_first_turn and the
@@ -1923,6 +2175,12 @@ async def stream_chat_completion_baseline(
     _pre_drain_msg_count = len(session.messages)
     learning_initiating_user = find_initiating_user_row(session, message)
     learning_initiating_text = message
+    # A hidden row (a kickoff the server wrote) is not the user's words, so
+    # this turn is not remembered or learned from as if it were.
+    from_hidden_row = is_hidden_chat_message(message_metadata) or (
+        learning_initiating_user is not None
+        and is_hidden_chat_message(learning_initiating_user.metadata)
+    )
     # The stream's rows start after the message that triggered it; the rows
     # appended before the turn's first yield are announced once it opens.
     turn_start = _pre_drain_msg_count
@@ -1938,402 +2196,462 @@ async def stream_chat_completion_baseline(
     # inserting a new row, because routes.py has already saved the user message
     # before the executor picks up the turn (using insert_pending_before_last +
     # persist_session_safe would add a duplicate row at sequence N+1).
-    drained_at_start_pending = await drain_pending_safe(session_id, "[Baseline]")
-    if drained_at_start_pending:
-        logger.info(
-            "[Baseline] Draining %d pending message(s) at turn start for session %s",
-            len(drained_at_start_pending),
+    # A redelivered turn reruns under the same turn id, possibly here after
+    # an SDK attempt closed the queue at its last look and died, so this
+    # first look reopens it for the turn (#17247).
+    async with recover_pending_on_failure(
+        session_id,
+        drain_pending_safe(
             session_id,
+            "[Baseline]",
+            drain_backlog=True,
+            open_for_turn=get_current_turn_id(),
+        ),
+    ) as drained_at_start_pending:
+        drained_at_start_pending, recovered_in_history = partition_pending_by_history(
+            session, drained_at_start_pending
         )
-        # NOTE: combine + per-row persist both happen *after*
-        # ``inject_user_context`` below — see the comment near that
-        # call for the ordering rationale.  At this point ``message``
-        # is still the original turn-starting send.
-
-    # Select model based on the per-request tier toggle (standard / advanced).
-    # The path (fast vs extended_thinking) is already decided — we're in the
-    # baseline (fast) path; ``mode`` is accepted for logging parity only.
-    # Normalize immediately so EVERY downstream helper (E2B context,
-    # ``_compress_session_messages``, the streaming caller) sees the
-    # transport-correct slug — otherwise compaction in direct-Anthropic
-    # mode silently falls back to the non-LLM path because the OR slug
-    # would be rejected by the direct client.  Pass the baseline-side
-    # ``config`` so monkeypatch fixtures targeting this module's
-    # ``config`` symbol drive the decision.
-    resolved_route = await _resolve_baseline_model(model, user_id)
-    resolved_model = resolved_route.model
-    routing_source = resolved_route.source
-    try:
-        active_model = normalize_model_for_transport(resolved_model, config)
-    except ValueError as exc:
-        # Mirror SDK's LD-reject soft-fallback (see ``copilot.sdk.service``):
-        # a per-user LD ``copilot-model-routing`` cell can pin a non-Anthropic
-        # slug (e.g. ``moonshotai/kimi-*``) on a direct-Anthropic deployment
-        # where the baseline transport rejects it.  Fall back to the
-        # TIER-SPECIFIC config default so the request still streams instead
-        # of erroring at the user.  Re-raises the original error if the
-        # config default is also invalid (deployment-level misconfig caught
-        # by the ``model_validator`` at startup).
-        tier_default = (
-            config.fast_advanced_model
-            if model == "advanced"
-            else config.fast_standard_model
-        )
-        try:
-            active_model = normalize_model_for_transport(tier_default, config)
-        except ValueError:
-            raise exc
-        routing_source = "env"
-        logger.warning(
-            "[Baseline] [%s] LD model %r rejected for tier=%s (%s); falling "
-            "back to tier default %s",
-            session_id[:12] if session_id else "?",
-            resolved_model,
-            "advanced" if model == "advanced" else "standard",
-            exc,
-            active_model,
-        )
-
-    # --- E2B sandbox setup (feature parity with SDK path) ---
-    e2b_sandbox = None
-    e2b_api_key = config.active_e2b_api_key
-    if e2b_api_key:
-        try:
-            # An expert session runs on the expert's own persistent box;
-            # everything else gets a per-session sandbox.
-            e2b_sandbox = await get_or_create_sandbox(
-                session_id,
-                api_key=e2b_api_key,
-                template=config.e2b_sandbox_template,
-                timeout=config.e2b_sandbox_timeout,
-                on_timeout=config.e2b_sandbox_on_timeout,
-                volume_mounts=workspace_volume_mounts(user_id, session.expert_id),
-                expert_id=session.expert_id,
-                user_id=user_id,
-                providers=allowed_providers(permissions),
-                # Counted just before the try/finally that releases it, below:
-                # everything between here and there can still fail or be
-                # stopped, and a count with no release keeps the expert's box
-                # unpaused at every later turn end.
-                count_turn=False,
-            )
-        except Exception:
-            logger.warning("[Baseline] E2B sandbox setup failed", exc_info=True)
-            await forget_turn_ceiling(session_id, session.expert_id)
-
-    # --- Transcript support (feature parity with SDK path) ---
-    transcript_builder = TranscriptBuilder()
-    transcript_upload_safe = True
-
-    # Build system prompt only on the first turn to avoid mid-conversation
-    # changes from concurrent chats updating business understanding.
-    # Use the pre-drain count so queued pending messages don't incorrectly
-    # flip is_first_turn to False on an actual first turn.
-    is_first_turn = _pre_drain_msg_count <= 1
-    # Gate context fetch on both first turn AND user message so that assistant-
-    # role calls (e.g. tool-result submissions) on the first turn don't trigger
-    # a needless DB lookup for user understanding.
-    should_inject_user_context = (
-        is_first_turn and is_user_message and persisted_invocation is None
-    )
-
-    if should_inject_user_context:
-        prompt_task = _build_system_prompt(user_id)
-    else:
-        prompt_task = _build_system_prompt(None)
-
-    # Run download + prompt build concurrently — both are independent I/O
-    # on the request critical path.  Use the pre-drain count so pending
-    # messages drained at turn start don't spuriously trigger a transcript
-    # load on an actual first turn.
-    transcript_download: TranscriptDownload | None = None
-    if user_id and _pre_drain_msg_count > 1:
-        (
-            (transcript_upload_safe, transcript_download),
-            (base_system_prompt, understanding),
-        ) = await asyncio.gather(
-            _load_prior_transcript(
-                user_id=user_id,
-                session_id=session_id,
-                session_messages=session.messages,
-                transcript_builder=transcript_builder,
-            ),
-            prompt_task,
-        )
-    else:
-        base_system_prompt, understanding = await prompt_task
-
-    # Append user message to transcript after context injection below so the
-    # transcript receives the prefixed message when user context is available.
-
-    # NOTE: drained pending messages are folded into the current user
-    # message's content (see the turn-start drain above), so the single
-    # ``transcript_builder.append_user`` call below records the combined
-    # text in the transcript. Do NOT also append drained items
-    # individually here — on the ``transcript_download is None`` path
-    # that would produce N separate pending entries plus the combined
-    # entry, duplicating the pending content in the JSONL uploaded for
-    # the next turn's ``--resume``.
-
-    # Generate title for new sessions. The title model reads the first
-    # message without the memory block an older session stored in it.
-    if is_user_message and not session.title:
-        user_messages = [
-            m
-            for m in without_stored_first_turn_memory(session.messages)
-            if m.role == "user"
+        recovered_images = [
+            message.model_image
+            for message in recovered_in_history
+            if message.model_image is not None
         ]
-        if len(user_messages) == 1:
-            first_message = user_messages[0].content or message or ""
-            if first_message:
-                task = asyncio.create_task(
-                    _update_title_async(
-                        session_id,
-                        first_message,
-                        user_id,
-                        bridge_origin=session.metadata.source_platform is not None,
-                    )
-                )
-                _background_tasks.add(task)
-                task.add_done_callback(_background_tasks.discard)
-
-    message_id = str(uuid.uuid4())
-
-    # Append tool documentation, technical notes, and Graphiti memory instructions
-    graphiti_enabled = bool(user_id)
-
-    graphiti_supplement = get_graphiti_supplement() if graphiti_enabled else ""
-    auto_mode_supplement = approval_mode_supplement(
-        await active_mode(user_id, session),
-        interactive=not is_unattended_turn(),
-    )
-    experts_enabled = bool(user_id)
-    delegation_supplement = get_delegation_supplement() if experts_enabled else ""
-    oversight_supplement = get_expert_oversight_supplement(
-        experts_enabled=experts_enabled, expert_id=session.expert_id
-    )
-    team_building_supplement = get_team_building_supplement(
-        experts_enabled=experts_enabled, expert_id=session.expert_id
-    )
-    chat_platform_supplement = get_chat_platform_supplement(
-        session.metadata.source_platform
-    )
-    # Append the builder-session block (graph id+name + full building guide)
-    # AFTER the shared supplements so the system prompt is byte-identical
-    # across turns of the same builder session — Claude's prompt cache keeps
-    # the ~20KB guide warm for the whole session.  Empty string for
-    # non-builder sessions keeps the cross-user cache hot.
-    builder_session_suffix = await build_builder_system_prompt_suffix(session)
-    system_prompt = (
-        base_system_prompt
-        + SHARED_TOOL_NOTES
-        # Empty unless the run's permissions restrict connected accounts.
-        + get_provider_ceiling_supplement(permissions)
-        + delegation_supplement
-        + oversight_supplement
-        + team_building_supplement
-        + chat_platform_supplement
-        + graphiti_supplement
-        + auto_mode_supplement
-        + builder_session_suffix
-        + expert_session_suffix
-    )
-
-    # Warm context: pre-load relevant facts from Graphiti on first turn.
-    # Use the pre-drain count so pending messages drained at turn start
-    # don't prevent warm context injection on an actual first turn.
-    # Stored here but injected into the user message (not the system prompt)
-    # after openai_messages is built — keeps system prompt static for caching.
-    warm_ctx: str | None = None
-    if graphiti_enabled and user_id and _pre_drain_msg_count <= 1:
-        warm_ctx = await _fetch_graphiti_context(user_id, session, message)
-    # NOTE: the follow-up-turn refresh (SECRT-2378) runs after the pending
-    # drain — see ``_refresh_follow_up_warm_context`` below for why.
-
-    # Context path: transcript content (compacted, isCompactSummary preserved) +
-    # gap (DB messages after watermark) + current user turn.
-    # This avoids re-reading the full session history from DB on every turn.
-    # See extract_context_messages() in transcript.py for the shared primitive.
-    # The last stored message stands for the current turn. A turn that stored
-    # none of its own reads an earlier one, maybe the session's first, which
-    # is read without the memory block an older session stored in it.
-    prior_context = await extract_context_messages(
-        transcript_download, session.messages, session_id=session.session_id
-    )
-    messages_for_context = await _compress_session_messages(
-        prior_context + without_stored_first_turn_memory(session.messages[-1:]),
-        model=active_model,
-    )
-
-    # Build OpenAI message list from session history.
-    # Include tool_calls on assistant messages and tool-role results so the
-    # model retains full context of what tools were invoked and their outcomes.
-    openai_messages: list[dict[str, Any]] = [
-        {"role": "system", "content": system_prompt}
-    ]
-    for msg in messages_for_context:
-        if msg.role == "assistant":
-            entry: dict[str, Any] = {"role": "assistant"}
-            if msg.content:
-                entry["content"] = msg.content
-            if msg.tool_calls:
-                entry["tool_calls"] = tool_calls_for_provider(msg.tool_calls)
-            if msg.content or msg.tool_calls:
-                openai_messages.append(entry)
-        elif msg.role == "tool" and msg.tool_call_id:
-            openai_messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": msg.tool_call_id,
-                    "content": msg.content or "",
-                }
+        if drained_at_start_pending:
+            logger.info(
+                "[Baseline] Draining %d pending message(s) at turn start for session %s",
+                len(drained_at_start_pending),
+                session_id,
             )
-        elif msg.role == "user" and msg.content:
-            openai_messages.append({"role": msg.role, "content": msg.content})
-    # Before anything is appended below: this reads the last entry, and the
-    # per-turn blocks then land on the note as they would on a typed message.
-    send_trailing_note_as_user(openai_messages)
+            # NOTE: combine + per-row persist both happen *after*
+            # ``inject_user_context`` below — see the comment near that
+            # call for the ordering rationale.  At this point ``message``
+            # is still the original turn-starting send.
 
-    # Inject user context into the first user message on first turn.
-    # Done before attachment/URL injection so the context prefix lands at
-    # the very start of the message content.
-    turn_text = persisted_invocation or message or ""
-    if not turn_text and session.messages and session.messages[-1].role == "user":
-        turn_text = session.messages[-1].content or ""
-    user_message_for_transcript = turn_text
-    transcript_context_prefix = ""
-    if should_inject_user_context:
-        user_message_for_transcript = strip_user_context_tags(turn_text)
-        # Mirror the SDK path's "model knows about budget" behaviour by
-        # injecting a per-turn ``<budget_context>`` block — the baseline
-        # path has no equivalent of the SDK CLI's native
-        # ``max_budget_usd`` running-cost reminder, so this is the only
-        # signal the model gets about how much USD spend headroom the
-        # user has left.
-        budget_ctx = await build_budget_ctx(
-            user_id=user_id,
-            default_daily_cost_limit=config.daily_cost_limit_microdollars,
-            default_weekly_cost_limit=config.weekly_cost_limit_microdollars,
+        # Select model based on the per-request tier toggle (standard / advanced).
+        # The path (fast vs extended_thinking) is already decided — we're in the
+        # baseline (fast) path; ``mode`` is accepted for logging parity only.
+        # Normalize immediately so EVERY downstream helper (E2B context,
+        # ``_compress_session_messages``, the streaming caller) sees the
+        # transport-correct slug — otherwise compaction in direct-Anthropic
+        # mode silently falls back to the non-LLM path because the OR slug
+        # would be rejected by the direct client.  Pass the baseline-side
+        # ``config`` so monkeypatch fixtures targeting this module's
+        # ``config`` symbol drive the decision.
+        # An onboarding interview runs on its own route, whatever tier the turn
+        # carries: one fast model, picked in the catalog.
+        interview = is_onboarding_interview(session)
+        resolved_route = (
+            await resolve_onboarding_interview_model(config=config)
+            if interview
+            else await _resolve_baseline_model(model, user_id)
         )
-        # Per-session follow-up awareness — gives the baseline model the
-        # current session_id + pending follow-up summary on its first turn
-        # so "cancel that" / "what did I schedule" works without a
-        # round-trip to ``list_schedules``.  Lands in the per-turn user
-        # message (after the last cache breakpoint) so injection does NOT
-        # bust the prefix cache.
-        session_ctx_content = ""
-        if user_id:
-            session_ctx_content = await build_session_context(
-                session_id=session_id, user_id=user_id
-            )
-        # Skill index — same content/contract as the SDK path.  Failures
-        # here MUST NOT block the turn; log and proceed with empty index.
-        skills_ctx = ""
+        resolved_model = resolved_route.model
+        routing_source = resolved_route.source
         try:
-            skills_ctx = await build_skills_context(
-                user_id, expert_id=session.expert_id
+            active_model = normalize_model_for_transport(resolved_model, config)
+        except ValueError as exc:
+            # Mirror SDK's LD-reject soft-fallback (see ``copilot.sdk.service``):
+            # a per-user LD ``copilot-model-routing`` cell can pin a non-Anthropic
+            # slug (e.g. ``moonshotai/kimi-*``) on a direct-Anthropic deployment
+            # where the baseline transport rejects it.  Fall back to the
+            # TIER-SPECIFIC config default so the request still streams instead
+            # of erroring at the user.  Re-raises the original error if the
+            # config default is also invalid (deployment-level misconfig caught
+            # by the ``model_validator`` at startup).
+            if interview:
+                tier_default = config.onboarding_interview_model
+            elif model == "advanced":
+                tier_default = config.fast_advanced_model
+            else:
+                tier_default = config.fast_standard_model
+            try:
+                active_model = normalize_model_for_transport(tier_default, config)
+            except ValueError:
+                raise exc
+            routing_source = "env"
+            logger.warning(
+                "[Baseline] [%s] LD model %r rejected for tier=%s (%s); falling "
+                "back to tier default %s",
+                session_id[:12] if session_id else "?",
+                resolved_model,
+                "advanced" if model == "advanced" else "standard",
+                exc,
+                active_model,
             )
-        except Exception:
-            logger.exception(
-                "[skills] failed to build skills_ctx — proceeding without it"
-            )
-        prefixed = await inject_user_context(
-            understanding,
-            user_message_for_transcript,
-            session_id,
-            session.messages,
-            budget_ctx=budget_ctx,
-            session_ctx=session_ctx_content,
-            skills_ctx=skills_ctx,
-            user_id=user_id,
-            expert_id=session.expert_id,
+
+        # --- E2B sandbox setup (feature parity with SDK path) ---
+        # An onboarding interview has no tool that runs in a sandbox, so it
+        # starts its reply without waiting on one.
+        e2b_sandbox = None
+        e2b_api_key = config.active_e2b_api_key
+        if e2b_api_key and not interview:
+            refusal: SandboxLimitError | SandboxUnavailableError | None = None
+            try:
+                # An expert session runs on the expert's own persistent box;
+                # everything else gets a per-session sandbox.
+                e2b_sandbox = await get_or_create_sandbox(
+                    session_id,
+                    api_key=e2b_api_key,
+                    template=config.e2b_sandbox_template,
+                    timeout=config.e2b_sandbox_timeout,
+                    on_timeout=config.e2b_sandbox_on_timeout,
+                    volume_mounts=workspace_volume_mounts(user_id, session.expert_id),
+                    expert_id=session.expert_id,
+                    user_id=user_id,
+                    providers=allowed_providers(permissions),
+                    # Counted just before the try/finally that releases it, below:
+                    # everything between here and there can still fail or be
+                    # stopped, and a count with no release keeps the expert's box
+                    # unpaused at every later turn end.
+                    count_turn=False,
+                )
+            except SandboxLimitError as limit:
+                refusal = limit
+            except Exception:
+                logger.exception("[Baseline] E2B sandbox setup failed")
+                refusal = SandboxUnavailableError()
+            if refusal is not None:
+                # E2B is configured but the box did not start: the turn ends
+                # here rather than running its commands on the local fallback.
+                await forget_turn_ceiling(session_id, session.expert_id)
+                await _requeue_pending(session_id, drained_at_start_pending)
+                # Saved before the yield, as on the outer error path, so a
+                # reloaded chat still shows why the turn did not run.
+                if append_error_marker(session, str(refusal), retryable=True):
+                    stamp_turn_trace_id(session.messages, turn_start)
+                    try:
+                        await upsert_chat_session(session)
+                    except Exception:
+                        logger.exception(
+                            "[Baseline] Could not record the sandbox refusal"
+                        )
+                yield StreamError(errorText=str(refusal), code=refusal.code)
+                return
+
+        # --- Transcript support (feature parity with SDK path) ---
+        transcript_builder = TranscriptBuilder()
+        transcript_upload_safe = True
+
+        # Build system prompt only on the first turn to avoid mid-conversation
+        # changes from concurrent chats updating business understanding.
+        # Use the pre-drain count so queued pending messages don't incorrectly
+        # flip is_first_turn to False on an actual first turn.
+        is_first_turn = _pre_drain_msg_count <= 1
+        # Gate context fetch on both first turn AND user message so that assistant-
+        # role calls (e.g. tool-result submissions) on the first turn don't trigger
+        # a needless DB lookup for user understanding.
+        should_inject_user_context = (
+            is_first_turn and is_user_message and persisted_invocation is None
         )
-        if prefixed is not None:
-            # Reverse scan so we update the current turn's user message, not
-            # the first (oldest) one when pending messages were drained.
-            for msg in reversed(openai_messages):
-                if msg["role"] == "user":
-                    msg["content"] = prefixed
-                    break
-            transcript_context_prefix = prefixed.removesuffix(
-                user_message_for_transcript
+
+        if should_inject_user_context:
+            prompt_task = _build_system_prompt(user_id)
+        else:
+            prompt_task = _build_system_prompt(None)
+
+        # Run download + prompt build concurrently — both are independent I/O
+        # on the request critical path.  Use the pre-drain count so pending
+        # messages drained at turn start don't spuriously trigger a transcript
+        # load on an actual first turn.
+        transcript_download: TranscriptDownload | None = None
+        if user_id and _pre_drain_msg_count > 1:
+            (
+                (transcript_upload_safe, transcript_download),
+                (base_system_prompt, understanding),
+            ) = await asyncio.gather(
+                _load_prior_transcript(
+                    user_id=user_id,
+                    session_id=session_id,
+                    session_messages=session.messages,
+                    transcript_builder=transcript_builder,
+                ),
+                prompt_task,
             )
         else:
-            logger.warning("[Baseline] No user message found for context injection")
+            base_system_prompt, understanding = await prompt_task
 
-    # A ``/skill-name arguments`` send carries the skill's instructions into
-    # this turn and every later one; same row, and same ordering reason, as
-    # the injection above.
-    if is_user_message:
-        current_user = next(
-            (msg for msg in reversed(openai_messages) if msg["role"] == "user"), None
+        # Append user message to transcript after context injection below so the
+        # transcript receives the prefixed message when user context is available.
+
+        # NOTE: drained pending messages are folded into the current user
+        # message's content (see the turn-start drain above), so the single
+        # ``transcript_builder.append_user`` call below records the combined
+        # text in the transcript. Do NOT also append drained items
+        # individually here — on the ``transcript_download is None`` path
+        # that would produce N separate pending entries plus the combined
+        # entry, duplicating the pending content in the JSONL uploaded for
+        # the next turn's ``--resume``.
+
+        # Generate title for new sessions. The title model reads the first
+        # message without the memory block an older session stored in it.
+        if is_user_message and not session.title:
+            user_messages = [
+                m
+                for m in without_stored_first_turn_memory(session.messages)
+                if m.role == "user"
+            ]
+            if len(user_messages) == 1:
+                first_message = user_messages[0].content or message or ""
+                if first_message:
+                    task = asyncio.create_task(
+                        _update_title_async(
+                            session_id,
+                            first_message,
+                            user_id,
+                            bridge_origin=session.metadata.source_platform is not None,
+                        )
+                    )
+                    _background_tasks.add(task)
+                    task.add_done_callback(_background_tasks.discard)
+
+        message_id = str(uuid.uuid4())
+
+        # Append tool documentation, technical notes, and Graphiti memory instructions.
+        # An onboarding interview neither reads nor writes memory: its words
+        # reach the memory graph once, when the take is handed off.
+        graphiti_enabled = bool(user_id) and not interview
+
+        graphiti_supplement = get_graphiti_supplement() if graphiti_enabled else ""
+        auto_mode_supplement = approval_mode_supplement(
+            await active_mode(user_id, session),
+            interactive=not is_unattended_turn(),
         )
-        if current_user is not None and isinstance(current_user.get("content"), str):
-            # A user skill's package is copied into the model's working
-            # directory, which is the sandbox's when the turn has one; the
-            # execution context that names it is set further down.
-            with turn_sandbox(e2b_sandbox):
-                invoked = await inject_skill_invocation(
-                    str(current_user["content"]),
-                    session_id,
-                    session.messages,
+        experts_enabled = bool(user_id)
+        delegation_supplement = get_delegation_supplement() if experts_enabled else ""
+        oversight_supplement = get_expert_oversight_supplement(
+            experts_enabled=experts_enabled, expert_id=session.expert_id
+        )
+        team_building_supplement = get_team_building_supplement(
+            experts_enabled=experts_enabled, expert_id=session.expert_id
+        )
+        chat_platform_supplement = get_chat_platform_supplement(
+            session.metadata.source_platform
+        )
+        # Append the builder-session block (graph id+name + full building guide)
+        # AFTER the shared supplements so the system prompt is byte-identical
+        # across turns of the same builder session — Claude's prompt cache keeps
+        # the ~20KB guide warm for the whole session.  Empty string for
+        # non-builder sessions keeps the cross-user cache hot.
+        builder_session_suffix = await build_builder_system_prompt_suffix(session)
+        system_prompt = (
+            base_system_prompt
+            + SHARED_TOOL_NOTES
+            # Empty unless the run's permissions restrict connected accounts.
+            + get_provider_ceiling_supplement(permissions)
+            + delegation_supplement
+            + oversight_supplement
+            + team_building_supplement
+            + chat_platform_supplement
+            # Empty unless the session is an onboarding interview.
+            + get_onboarding_interview_supplement(session.metadata.kind)
+            + graphiti_supplement
+            + auto_mode_supplement
+            + builder_session_suffix
+            + expert_session_suffix
+        )
+
+        # Warm context: pre-load relevant facts from Graphiti on first turn.
+        # Use the pre-drain count so pending messages drained at turn start
+        # don't prevent warm context injection on an actual first turn.
+        # Stored here but injected into the user message (not the system prompt)
+        # after openai_messages is built — keeps system prompt static for caching.
+        warm_ctx: str | None = None
+        if graphiti_enabled and user_id and _pre_drain_msg_count <= 1:
+            warm_ctx = await _fetch_graphiti_context(user_id, session, message)
+        # NOTE: the follow-up-turn refresh (SECRT-2378) runs after the pending
+        # drain — see ``_refresh_follow_up_warm_context`` below for why.
+
+        # Context path: transcript content (compacted, isCompactSummary preserved) +
+        # gap (DB messages after watermark) + current user turn.
+        # This avoids re-reading the full session history from DB on every turn.
+        # See extract_context_messages() in transcript.py for the shared primitive.
+        # The last stored message stands for the current turn. A turn that stored
+        # none of its own reads an earlier one, maybe the session's first, which
+        # is read without the memory block an older session stored in it.
+        prior_context = await extract_context_messages(
+            transcript_download, session.messages, session_id=session.session_id
+        )
+        messages_for_context = await _compress_session_messages(
+            prior_context + without_stored_first_turn_memory(session.messages[-1:]),
+            model=active_model,
+        )
+
+        # Build OpenAI message list from session history.
+        # Include tool_calls on assistant messages and tool-role results so the
+        # model retains full context of what tools were invoked and their outcomes.
+        openai_messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system_prompt}
+        ]
+        for msg in messages_for_context:
+            if msg.role == "assistant":
+                entry: dict[str, Any] = {"role": "assistant"}
+                if msg.content:
+                    entry["content"] = msg.content
+                if msg.tool_calls:
+                    entry["tool_calls"] = tool_calls_for_provider(msg.tool_calls)
+                if msg.content or msg.tool_calls:
+                    openai_messages.append(entry)
+            elif msg.role == "tool" and msg.tool_call_id:
+                openai_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": msg.tool_call_id,
+                        "content": msg.content or "",
+                    }
+                )
+            elif msg.role == "user" and msg.content:
+                openai_messages.append({"role": msg.role, "content": msg.content})
+        # Before anything is appended below: this reads the last entry, and the
+        # per-turn blocks then land on the note as they would on a typed message.
+        send_trailing_note_as_user(openai_messages)
+
+        # Inject user context into the first user message on first turn.
+        # Done before attachment/URL injection so the context prefix lands at
+        # the very start of the message content.
+        turn_text = persisted_invocation or message or ""
+        if not turn_text and session.messages and session.messages[-1].role == "user":
+            turn_text = session.messages[-1].content or ""
+        user_message_for_transcript = turn_text
+        transcript_context_prefix = ""
+        if should_inject_user_context:
+            user_message_for_transcript = strip_user_context_tags(turn_text)
+            # Mirror the SDK path's "model knows about budget" behaviour by
+            # injecting a per-turn ``<budget_context>`` block — the baseline
+            # path has no equivalent of the SDK CLI's native
+            # ``max_budget_usd`` running-cost reminder, so this is the only
+            # signal the model gets about how much USD spend headroom the
+            # user has left. An onboarding interview draws on no plan's
+            # allowance, so it is told nothing about one.
+            budget_ctx = (
+                ""
+                if interview
+                else await build_budget_ctx(
                     user_id=user_id,
-                    expert_id=session.expert_id,
+                    default_daily_cost_limit=config.daily_cost_limit_microdollars,
+                    default_weekly_cost_limit=config.weekly_cost_limit_microdollars,
                 )
-            if invoked is not None:
-                current_user["content"] = invoked
-            if invoked is not None or persisted_invocation is not None:
-                user_message_for_transcript = str(current_user["content"]).removeprefix(
-                    transcript_context_prefix
+            )
+            # Per-session follow-up awareness — gives the baseline model the
+            # current session_id + pending follow-up summary on its first turn
+            # so "cancel that" / "what did I schedule" works without a
+            # round-trip to ``list_schedules``.  Lands in the per-turn user
+            # message (after the last cache breakpoint) so injection does NOT
+            # bust the prefix cache.
+            session_ctx_content = ""
+            if user_id:
+                session_ctx_content = await build_session_context(
+                    session_id=session_id, user_id=user_id
                 )
-
-    # Now that ``inject_user_context`` has wrapped + persisted the
-    # original turn-starting send into its row, fold pending into the
-    # model's current-turn input AND persist each pending message as
-    # its own raw-text user row.  Three things to keep in sync:
-    #
-    #  1. ``openai_messages`` (what the model sees this round) — append
-    #     each pending as a separate user entry, matching the mid-turn
-    #     drain pattern below.
-    #  2. ``message`` and ``user_message_for_transcript`` — combine.
-    #  3. ``session.messages`` + DB — one raw row per pending via
-    #     ``persist_pending_as_user_rows(transcript_builder=None)``.
-    #
-    # Order matters: persist must run after inject so inject targets
-    # the routes.py-saved row, not a pending row.
-    if drained_at_start_pending:
-        # Persist FIRST.  Only fold pending into the model's prompt
-        # (``message`` for transcript fallback + ``openai_messages`` for
-        # the live LLM call) when persistence succeeded — if the helper
-        # rolled back and re-queued the pending into Redis, leaving
-        # those untouched ensures the NEXT turn's drain doesn't
-        # double-combine (re-queued pending + combined-from-this-turn)
-        # into the model's context.
-        persisted_ok = await persist_pending_as_user_rows(
-            session,
-            None,
-            drained_at_start_pending,
-            log_prefix="[Baseline]",
-        )
-        if persisted_ok:
-            opening_entries.append(drained_rows_entry(drained_at_start_pending))
-            user_message_for_transcript = combine_pending_with_current(
-                drained_at_start_pending,
+            # Skill index — same content/contract as the SDK path.  Failures
+            # here MUST NOT block the turn; log and proceed with empty index.
+            skills_ctx = ""
+            try:
+                skills_ctx = await build_skills_context(
+                    user_id, expert_id=session.expert_id
+                )
+            except Exception:
+                logger.exception(
+                    "[skills] failed to build skills_ctx — proceeding without it"
+                )
+            prefixed = await inject_user_context(
+                understanding,
                 user_message_for_transcript,
-                request_arrival_at=request_arrival_at,
+                session_id,
+                session.messages,
+                budget_ctx=budget_ctx,
+                session_ctx=session_ctx_content,
+                skills_ctx=skills_ctx,
+                user_id=user_id,
+                expert_id=session.expert_id,
             )
-            message = combine_pending_with_current(
+            if prefixed is not None:
+                # Reverse scan so we update the current turn's user message, not
+                # the first (oldest) one when pending messages were drained.
+                for msg in reversed(openai_messages):
+                    if msg["role"] == "user":
+                        msg["content"] = prefixed
+                        break
+                transcript_context_prefix = prefixed.removesuffix(
+                    user_message_for_transcript
+                )
+            else:
+                logger.warning("[Baseline] No user message found for context injection")
+        # A ``/skill-name arguments`` send carries the skill's instructions into
+        # this turn and every later one; same row, and same ordering reason, as
+        # the injection above.
+        if is_user_message:
+            current_user = next(
+                (msg for msg in reversed(openai_messages) if msg["role"] == "user"),
+                None,
+            )
+            if current_user is not None and isinstance(
+                current_user.get("content"), str
+            ):
+                # A user skill's package is copied into the model's working
+                # directory, which is the sandbox's when the turn has one; the
+                # execution context that names it is set further down.
+                with turn_sandbox(e2b_sandbox):
+                    invoked = await inject_skill_invocation(
+                        str(current_user["content"]),
+                        session_id,
+                        session.messages,
+                        user_id=user_id,
+                        expert_id=session.expert_id,
+                    )
+                if invoked is not None:
+                    current_user["content"] = invoked
+                if invoked is not None or persisted_invocation is not None:
+                    user_message_for_transcript = str(
+                        current_user["content"]
+                    ).removeprefix(transcript_context_prefix)
+
+        # Now that ``inject_user_context`` has wrapped + persisted the
+        # original turn-starting send into its row, fold pending into the
+        # model's current-turn input AND persist each pending message as
+        # its own raw-text user row.  Three things to keep in sync:
+        #
+        #  1. ``openai_messages`` (what the model sees this round) — append
+        #     each pending as a separate user entry, matching the mid-turn
+        #     drain pattern below.
+        #  2. ``message`` and ``user_message_for_transcript`` — combine.
+        #  3. ``session.messages`` + DB — one raw row per pending via
+        #     ``persist_pending_as_user_rows(transcript_builder=None)``.
+        #
+        # Order matters: persist must run after inject so inject targets
+        # the routes.py-saved row, not a pending row.
+        if drained_at_start_pending:
+            # Persist FIRST.  Only fold pending into the model's prompt
+            # (``message`` for transcript fallback + ``openai_messages`` for
+            # the live LLM call) when persistence succeeded — if the helper
+            # rolled back and re-queued the pending into Redis, leaving
+            # those untouched ensures the NEXT turn's drain doesn't
+            # double-combine (re-queued pending + combined-from-this-turn)
+            # into the model's context.
+            persisted_ok = await persist_pending_as_user_rows(
+                session,
+                None,
                 drained_at_start_pending,
-                message,
-                request_arrival_at=request_arrival_at,
+                log_prefix="[Baseline]",
             )
-            turn_text = combine_pending_with_current(
-                drained_at_start_pending,
-                turn_text,
-                request_arrival_at=request_arrival_at,
-            )
-            for pm in drained_at_start_pending:
-                openai_messages.append(format_pending_as_user_message(pm))
+            if persisted_ok:
+                opening_entries.append(drained_rows_entry(drained_at_start_pending))
+                user_message_for_transcript = combine_pending_with_current(
+                    drained_at_start_pending,
+                    user_message_for_transcript,
+                    request_arrival_at=request_arrival_at,
+                )
+                message = combine_pending_with_current(
+                    drained_at_start_pending,
+                    message,
+                    request_arrival_at=request_arrival_at,
+                )
+                turn_text = combine_pending_with_current(
+                    drained_at_start_pending,
+                    turn_text,
+                    request_arrival_at=request_arrival_at,
+                )
+                for pm in drained_at_start_pending:
+                    openai_messages.append(format_pending_as_user_message(pm))
 
     if is_user_message:
         for msg in reversed(openai_messages):
@@ -2349,8 +2667,11 @@ async def stream_chat_completion_baseline(
     # stale from turn two onward and says nothing about the tree. After the
     # pending fold so it lands on the message the model reads last, and never
     # on ``user_message_for_transcript``: that would persist one stale figure
-    # per turn, the same trap the warm-context injection below names.
-    budget_status = await build_turn_budget_block(envelope, user_id)
+    # per turn, the same trap the warm-context injection below names. Not on
+    # an onboarding interview, which spends no plan's budget.
+    budget_status = (
+        "" if interview else await build_turn_budget_block(envelope, user_id)
+    )
     if e2b_sandbox is not None:
         budget_status += await build_sandbox_replaced_notice(session_id)
     if budget_status:
@@ -2404,6 +2725,17 @@ async def stream_chat_completion_baseline(
                     _add_message_text(msg, builder_block, prepend=True)
                     break
 
+    # An onboarding interview's per-turn ``<interview_state>`` prefix: which
+    # reply this is and, at the end, the wrap-up and the goodbye. Same
+    # query-only contract as the builder block above, and empty for every
+    # other session. On every turn the interview runs, not only user turns,
+    # so no turn reaches the model without its place in the interview.
+    if interview_block := build_interview_state_block(session):
+        for msg in reversed(openai_messages):
+            if msg["role"] == "user":
+                _add_message_text(msg, interview_block, prepend=True)
+                break
+
     # Skill-drift notice — same query-only contract as the builder block
     # above: prepended to the live model input, never to
     # ``user_message_for_transcript``, so the persisted history keeps the
@@ -2442,7 +2774,21 @@ async def stream_chat_completion_baseline(
     # Keep trusted context ahead of user text, including older pending messages.
     if user_message_for_transcript and is_user_message:
         transcript_builder.append_user(
-            content=transcript_context_prefix + user_message_for_transcript
+            content=(
+                [
+                    {
+                        "type": "text",
+                        "text": transcript_context_prefix + user_message_for_transcript,
+                    },
+                    *(image.anthropic() for image in recovered_images),
+                ]
+                if recovered_images
+                else transcript_context_prefix + user_message_for_transcript
+            )
+        )
+    elif recovered_images:
+        transcript_builder.append_user(
+            content=[image.anthropic() for image in recovered_images]
         )
 
     working_dir: str | None = None
@@ -2468,6 +2814,7 @@ async def stream_chat_completion_baseline(
         attachment_hint, image_blocks = await _prepare_baseline_attachments(
             file_ids, user_id, session_id, working_dir
         )
+    image_blocks.extend(image.anthropic() for image in recovered_images)
 
     # --- URL context ---
     context_hint = ""
@@ -2525,12 +2872,14 @@ async def stream_chat_completion_baseline(
     )
     # A hire's kickoff turn is a server-sent control message, so nothing on
     # it was asked for: narrow it to the onboarding card and nothing else.
-    # Otherwise hide what the origin gate would refuse anyway.
+    # Otherwise hide what the origin gate would refuse anyway. The onboarding
+    # interview's own tools are hidden from every other kind of session.
     disabled_tools = (
         kickoff_turn_disabled_tools()
         if is_expert_kickoff_turn(session)
         else origin_disabled_tools(session.metadata.origin)
-    )
+        | await render_ui_disabled_tools(session)
+    ) | interview_disabled_tools(session.metadata.kind)
     tools = get_available_tools(
         disabled_groups=disabled_tool_groups, disabled_tools=disabled_tools
     )
@@ -2591,18 +2940,15 @@ async def stream_chat_completion_baseline(
         ):
             yield held_status
         held_results = [*unsaved_held]
-        # The helper appends the rows before its first await, so from here the
-        # session carries them.
-        unsaved_held.clear()
         folded = bool(held_results) and await persist_pending_as_user_rows(
             session, transcript_builder, held_results, log_prefix="[Baseline]"
         )
+        unsaved_held.clear()
     except BaseException:
         # Stopped before the finally below: save what already ran, its approval
         # spent, and end the counted turn on the box.
         await persist_unfolded_rows(session, unsaved_held, log_prefix="[Baseline]")
         if held_results:
-            # Cut inside the fold's own save: its rows are on the session only.
             await persist_session_safe(session, "[Baseline]")
         if e2b_sandbox is not None:
             _pause_counted_box(e2b_sandbox, session_id, session.expert_id)
@@ -2625,6 +2971,9 @@ async def stream_chat_completion_baseline(
         ),
         user_id=user_id,
         session_id=session_id,
+        # An interview's turns answer at once; its prompt asks for nothing
+        # that needs thinking.
+        thinking_off=interview,
     )
 
     # Queued, not yielded: the loop below yields them inside the try whose
@@ -2681,6 +3030,109 @@ async def stream_chat_completion_baseline(
     # turn. Without this, earlier-round chatter would suppress a fallback
     # that should fire.
     text_len_before_final_round: list[int] = [0]
+    # Set when an onboarding interview's end signal closed it during the
+    # turn, which then ends at that round.
+    ended_by_end_signal: list[bool] = [False]
+    # What Otto said in this turn's rounds that called the end signal,
+    # whether the call closed the interview or was refused: the goodbye
+    # comes with the call.
+    said_with_end_signal: list[str] = [""]
+
+    async def _say_goodbye_if_unsaid() -> None:
+        """Run one last round, with no tools offered, when no round that
+        called the end signal said anything: the call came before any
+        goodbye, and Otto says it there, in the person's language.
+
+        Only those rounds count. Text said with a call that was refused is
+        the goodbye, so it is not said again after the call that closes the
+        interview; text from a round without the call is not a goodbye, so
+        it never stands in for one.
+
+        The interview is already closed, so a round that fails leaves the
+        turn ending without a goodbye rather than on an error.
+        """
+        if said_with_end_signal[0].strip():
+            return
+        try:
+            goodbye = await _bound_llm_caller(openai_messages, [])
+            _bound_conversation_updater(openai_messages, goodbye)
+        except Exception:
+            logger.warning(
+                "[Baseline] Goodbye round after the end signal failed for %s",
+                session_id[:12],
+                exc_info=True,
+            )
+
+    async def _save_messages_queued_before_the_close() -> None:
+        """Save what the person queued during the turn that closed the
+        interview as their own rows, with no model call.
+
+        The interview takes no more turns, so no later drain would reach
+        them, and the queue route has already admitted and charged them.
+        Saved as user rows they are part of what the person said, so the
+        hand-off reads them (``onboarding_dump.interview``). Persisted the way
+        the mid-turn drain persists them: after the rows this turn wrote
+        before them, so the chat stays in order.
+        """
+        try:
+            pending = await drain_pending_messages(session_id)
+        except Exception:
+            logger.warning(
+                "[Baseline] drain after the end signal failed for session %s",
+                session_id,
+                exc_info=True,
+            )
+            return
+        if not pending:
+            return
+        current_session = _session_holder[0]
+        # This turn's rows so far, then the text no row holds yet (the
+        # goodbye round's), as the turn's final save would write them.
+        unwritten_text = state.assistant_text[state._flushed_assistant_text_len :]
+        recorded_text = "".join(
+            m.content or "" for m in state.session_messages if m.role == "assistant"
+        )
+        if unwritten_text.startswith(recorded_text):
+            unwritten_text = unwritten_text[len(recorded_text) :]
+        current_session.messages.extend(state.session_messages)
+        state.session_messages.clear()
+        if unwritten_text.strip():
+            current_session.messages.append(
+                ChatMessage(
+                    role="assistant",
+                    content=unwritten_text,
+                    model=state.model,
+                    routing_source=state.routing_source,
+                    llm_auth_provider=state.llm_auth_provider,
+                    llm_credential_id=state.llm_credential_id,
+                )
+            )
+        state._flushed_assistant_text_len = len(state.assistant_text)
+        stamp_turn_trace_id(current_session.messages, turn_start)
+        current_session = await persist_session_safe(current_session, "[Baseline]")
+        _session_holder[0] = current_session
+        if await persist_pending_as_user_rows(
+            current_session,
+            transcript_builder,
+            pending,
+            log_prefix="[Baseline]",
+            content_of=pending_message_text,
+        ):
+            _emit(state, drained_rows_entry(pending, pending_message_text))
+        checkpoint = turn_checkpoint(current_session.messages, turn_start)
+        if checkpoint is not None:
+            _emit(state, checkpoint)
+
+    async def _drain_pending_mid_loop() -> list[PendingMessage]:
+        try:
+            return await drain_pending_messages(session_id)
+        except Exception:
+            logger.warning(
+                "[Baseline] mid-loop drain_pending_messages failed for session %s",
+                session_id,
+                exc_info=True,
+            )
+            return []
 
     async def _run_tool_call_loop() -> None:
         # Read/write the current session via ``_session_holder`` so this
@@ -2689,7 +3141,7 @@ async def stream_chat_completion_baseline(
         # but the holder is typed non-optional after the preflight guard
         # above.
         try:
-            max_tool_rounds = config.agent_max_turns
+            max_tool_rounds, last_round_hint = tool_round_budget(interview)
             async for loop_result in tool_call_loop(
                 messages=openai_messages,
                 tools=tools,
@@ -2697,7 +3149,7 @@ async def stream_chat_completion_baseline(
                 execute_tool=_bound_tool_executor,
                 update_conversation=_bound_conversation_updater,
                 max_iterations=max_tool_rounds,
-                last_iteration_message=_LAST_ITERATION_HINT,
+                last_iteration_message=last_round_hint,
                 runs_alone=writes_files,
             ):
                 loop_result_holder[0] = loop_result
@@ -2712,6 +3164,22 @@ async def stream_chat_completion_baseline(
                         f"[Baseline] Engine switch pending for "
                         f"{session_id[:12]} — ending tool loop"
                     )
+                    break
+                # What this round said, when it called the end signal: the
+                # goodbye, which ``_say_goodbye_if_unsaid`` looks for.
+                if interview and any(
+                    call.name == END_INTERVIEW_TOOL
+                    for call in loop_result.last_tool_calls
+                ):
+                    said_with_end_signal[0] += state.assistant_text[
+                        text_len_before_final_round[0] :
+                    ]
+                # The end signal (``end_interview``) closed the interview in
+                # this round: the turn ends here, with no further model call,
+                # so Otto says goodbye once. Messages queued during the turn
+                # are saved below, as the interview takes no more turns.
+                if interview and interview_is_closed(_session_holder[0]):
+                    ended_by_end_signal[0] = True
                     break
                 # Inject any messages the user queued while the turn was
                 # running.  ``tool_call_loop`` mutates ``openai_messages``
@@ -2740,126 +3208,124 @@ async def stream_chat_completion_baseline(
                 # round hits the budget without adding any text, the outer
                 # fallback uses this anchor to detect a silent finish.
                 text_len_before_final_round[0] = len(state.assistant_text)
-                try:
-                    pending = await drain_pending_messages(session_id)
-                except Exception:
-                    logger.warning(
-                        "[Baseline] mid-loop drain_pending_messages failed for "
-                        "session %s",
-                        session_id,
-                        exc_info=True,
-                    )
-                    pending = []
-                if pending:
-                    # Flush any buffered assistant/tool messages from completed
-                    # rounds into session.messages BEFORE appending the pending
-                    # user message.  ``_baseline_conversation_updater`` only
-                    # records assistant+tool rounds into ``state.session_messages``
-                    # — they are normally batch-flushed in the finally block.
-                    # Without this in-order flush, the mid-loop pending user
-                    # message lands before the preceding round's assistant/tool
-                    # entries, producing chronologically-wrong session.messages
-                    # on persist (user interposed between an assistant tool_call
-                    # and its tool-result), which breaks OpenAI tool-call ordering
-                    # invariants on the next turn's replay.
-                    #
-                    # Also persist any assistant text from text-only rounds (rounds
-                    # with no tool calls, which ``_baseline_conversation_updater``
-                    # does NOT record in session_messages).  If we only update
-                    # ``_flushed_assistant_text_len`` without persisting the text,
-                    # that text is silently lost: the finally block only appends
-                    # assistant_text[_flushed_assistant_text_len:], so text generated
-                    # before this drain never reaches session.messages.
-                    recorded_text = "".join(
-                        m.content or ""
-                        for m in state.session_messages
-                        if m.role == "assistant"
-                    )
-                    unflushed_text = state.assistant_text[
-                        state._flushed_assistant_text_len :
-                    ]
-                    text_only_text = (
-                        unflushed_text[len(recorded_text) :]
-                        if unflushed_text.startswith(recorded_text)
-                        else unflushed_text
-                    )
-                    current_session = _session_holder[0]
-                    if text_only_text.strip():
-                        current_session.messages.append(
-                            ChatMessage(
-                                role="assistant",
-                                content=text_only_text,
-                                model=state.model,
-                                routing_source=state.routing_source,
-                                llm_auth_provider=state.llm_auth_provider,
-                                llm_credential_id=state.llm_credential_id,
-                            )
+                async with recover_pending_on_failure(
+                    session_id, _drain_pending_mid_loop()
+                ) as pending:
+                    if pending:
+                        # Flush any buffered assistant/tool messages from completed
+                        # rounds into session.messages BEFORE appending the pending
+                        # user message.  ``_baseline_conversation_updater`` only
+                        # records assistant+tool rounds into ``state.session_messages``
+                        # — they are normally batch-flushed in the finally block.
+                        # Without this in-order flush, the mid-loop pending user
+                        # message lands before the preceding round's assistant/tool
+                        # entries, producing chronologically-wrong session.messages
+                        # on persist (user interposed between an assistant tool_call
+                        # and its tool-result), which breaks OpenAI tool-call ordering
+                        # invariants on the next turn's replay.
+                        #
+                        # Also persist any assistant text from text-only rounds (rounds
+                        # with no tool calls, which ``_baseline_conversation_updater``
+                        # does NOT record in session_messages).  If we only update
+                        # ``_flushed_assistant_text_len`` without persisting the text,
+                        # that text is silently lost: the finally block only appends
+                        # assistant_text[_flushed_assistant_text_len:], so text generated
+                        # before this drain never reaches session.messages.
+                        recorded_text = "".join(
+                            m.content or ""
+                            for m in state.session_messages
+                            if m.role == "assistant"
                         )
-                    for _buffered in state.session_messages:
-                        current_session.messages.append(_buffered)
-                    state.session_messages.clear()
-                    # Record how much assistant_text has been covered by the
-                    # structured entries just flushed, so the finally block's
-                    # final-text dedup doesn't re-append rounds already persisted.
-                    state._flushed_assistant_text_len = len(state.assistant_text)
+                        unflushed_text = state.assistant_text[
+                            state._flushed_assistant_text_len :
+                        ]
+                        text_only_text = (
+                            unflushed_text[len(recorded_text) :]
+                            if unflushed_text.startswith(recorded_text)
+                            else unflushed_text
+                        )
+                        current_session = _session_holder[0]
+                        if text_only_text.strip():
+                            current_session.messages.append(
+                                ChatMessage(
+                                    role="assistant",
+                                    content=text_only_text,
+                                    model=state.model,
+                                    routing_source=state.routing_source,
+                                    llm_auth_provider=state.llm_auth_provider,
+                                    llm_credential_id=state.llm_credential_id,
+                                )
+                            )
+                        for _buffered in state.session_messages:
+                            current_session.messages.append(_buffered)
+                        state.session_messages.clear()
+                        # Record how much assistant_text has been covered by the
+                        # structured entries just flushed, so the finally block's
+                        # final-text dedup doesn't re-append rounds already persisted.
+                        state._flushed_assistant_text_len = len(state.assistant_text)
 
-                    # Persist the assistant/tool flush BEFORE the pending append
-                    # so a later pending-persist failure can roll back the
-                    # pending rows without also discarding LLM output.
-                    stamp_turn_trace_id(current_session.messages, turn_start)
-                    current_session = await persist_session_safe(
-                        current_session, "[Baseline]"
-                    )
-                    # ``upsert_chat_session`` may return a *new* ``ChatSession``
-                    # instance (e.g. when a concurrent title update has written a
-                    # newer title to Redis, it returns ``session.model_copy``).
-                    # Keep ``_session_holder`` in sync so subsequent tool rounds
-                    # executed via ``_bound_tool_executor`` see the fresh session
-                    # — any tool-side mutations on the stale object would be
-                    # discarded when the new one is persisted in the ``finally``.
-                    _session_holder[0] = current_session
+                        # Persist the assistant/tool flush BEFORE the pending append
+                        # so a later pending-persist failure can roll back the
+                        # pending rows without also discarding LLM output.
+                        stamp_turn_trace_id(current_session.messages, turn_start)
+                        current_session = await persist_session_safe(
+                            current_session, "[Baseline]"
+                        )
+                        # ``upsert_chat_session`` may return a *new* ``ChatSession``
+                        # instance (e.g. when a concurrent title update has written a
+                        # newer title to Redis, it returns ``session.model_copy``).
+                        # Keep ``_session_holder`` in sync so subsequent tool rounds
+                        # executed via ``_bound_tool_executor`` see the fresh session
+                        # — any tool-side mutations on the stale object would be
+                        # discarded when the new one is persisted in the ``finally``.
+                        _session_holder[0] = current_session
 
-                    # Image blocks go only to the model; persisted chat rows
-                    # keep the same formatted text and attachment/context hints.
-                    # Rollback trims the model messages to the recorded anchor.
-                    formatted_by_pm = {
-                        id(pm): format_pending_as_user_message(pm) for pm in pending
-                    }
+                        # Image blocks go only to the model; persisted chat rows
+                        # keep the same formatted text and attachment/context hints.
+                        # Rollback trims the model messages to the recorded anchor.
+                        formatted_by_pm = {
+                            id(pm): format_pending_as_user_message(pm) for pm in pending
+                        }
 
-                    def _formatted(pm: PendingMessage) -> str:
-                        return pending_message_text(pm)
+                        def _formatted(pm: PendingMessage) -> str:
+                            return pending_message_text(pm)
 
-                    _openai_anchor = len(openai_messages)
-                    for pm in pending:
-                        openai_messages.append(formatted_by_pm[id(pm)])
+                        _openai_anchor = len(openai_messages)
+                        for pm in pending:
+                            openai_messages.append(formatted_by_pm[id(pm)])
 
-                    def _trim_openai_on_rollback(_session_anchor: int) -> None:
-                        del openai_messages[_openai_anchor:]
+                        def _trim_openai_on_rollback(_session_anchor: int) -> None:
+                            del openai_messages[_openai_anchor:]
 
-                    if await persist_pending_as_user_rows(
-                        current_session,
-                        transcript_builder,
-                        pending,
-                        log_prefix="[Baseline]",
-                        content_of=_formatted,
-                        on_rollback=_trim_openai_on_rollback,
-                    ):
-                        matched_skills_notice = await build_matched_skills_notice(
-                            user_id,
+                        if await persist_pending_as_user_rows(
                             current_session,
-                            "\n\n".join(pm.content for pm in pending),
-                            permissions=permissions,
-                        )
-                        if matched_skills_notice:
-                            _add_message_text(
-                                openai_messages[-1],
-                                matched_skills_notice,
-                                prepend=False,
+                            transcript_builder,
+                            pending,
+                            log_prefix="[Baseline]",
+                            content_of=_formatted,
+                            on_rollback=_trim_openai_on_rollback,
+                        ):
+                            matched_skills_notice = await build_matched_skills_notice(
+                                user_id,
+                                current_session,
+                                "\n\n".join(pm.content for pm in pending),
+                                permissions=permissions,
                             )
-                        _emit(state, drained_rows_entry(pending, _formatted))
-                    checkpoint = turn_checkpoint(current_session.messages, turn_start)
-                    if checkpoint is not None:
-                        _emit(state, checkpoint)
+                            if matched_skills_notice:
+                                _add_message_text(
+                                    openai_messages[-1],
+                                    matched_skills_notice,
+                                    prepend=False,
+                                )
+                            _emit(state, drained_rows_entry(pending, _formatted))
+                        checkpoint = turn_checkpoint(
+                            current_session.messages, turn_start
+                        )
+                        if checkpoint is not None:
+                            _emit(state, checkpoint)
+            if ended_by_end_signal[0]:
+                await _say_goodbye_if_unsaid()
+                await _save_messages_queued_before_the_close()
         finally:
             # Always post the sentinel so the outer consumer exits — even if
             # ``tool_call_loop`` raised.  ``_baseline_llm_caller``'s own
@@ -2878,7 +3344,9 @@ async def stream_chat_completion_baseline(
             yield evt
         # Sentinel received — surface any exception the inner task hit.
         await loop_task
-        loop_result = loop_result_holder[0]
+        # A turn the end signal ended gets neither notice below: its goodbye
+        # is Otto's own, in the person's language.
+        loop_result = None if ended_by_end_signal[0] else loop_result_holder[0]
         # Budget was reached when iterations hit the configured cap. This
         # covers both exit paths out of ``tool_call_loop``:
         #   - ``finished_naturally=True``: the last iteration ran with
@@ -2890,7 +3358,7 @@ async def stream_chat_completion_baseline(
         # empty one means the user got no explanation and we need to emit
         # the fallback notice.
         budget_reached = bool(
-            loop_result and loop_result.iterations >= config.agent_max_turns
+            loop_result and loop_result.iterations >= tool_round_budget(interview)[0]
         )
         if budget_reached:
             if loop_result and not loop_result.finished_naturally:
@@ -2901,7 +3369,7 @@ async def stream_chat_completion_baseline(
                 )
             terminal_round_text = state.assistant_text[text_len_before_final_round[0] :]
             fallback_events, fallback_text = _build_budget_exhausted_fallback_events(
-                terminal_round_text
+                terminal_round_text, interview=interview
             )
             for evt in fallback_events:
                 yield evt
@@ -2910,7 +3378,12 @@ async def stream_chat_completion_baseline(
             # mirrors SDK's empty_completion surface — prevents blank bubble on thinking-only turns
             terminal_round_text = state.assistant_text[text_len_before_final_round[0] :]
             fallback_events, fallback_text = (
-                _build_natural_finish_empty_fallback_events(terminal_round_text)
+                _build_natural_finish_empty_fallback_events(
+                    terminal_round_text,
+                    presented_cards=state.presented_cards,
+                    interview=interview,
+                    earlier_text=state.assistant_text[: text_len_before_final_round[0]],
+                )
             )
             if fallback_events:
                 logger.warning(
@@ -3035,11 +3508,18 @@ async def stream_chat_completion_baseline(
         # ``openai_messages`` is mutated in-place by tool_call_loop so it
         # contains the full accumulated conversation (system + history + all
         # tool-call rounds) by this point — the estimate covers the complete
-        # prompt, not just the final round.
+        # prompt, not just the final round. Direct Anthropic is not estimated
+        # here: each of its requests that reported no usage was priced when it
+        # ended (``_price_unreported_request``). OpenRouter and local turns get
+        # tokens but no cost: OR's markup differs from raw Anthropic pricing,
+        # and local Ollama/vLLM models have no rate card (self-hosted, and
+        # ``persist_and_record_usage`` charges nothing when cost is None).
         # Skip fallback when an error occurred and no output was produced —
         # charging rate-limit tokens for completely failed requests is unfair.
+        baseline_provider = config.baseline_provider
         if (
-            state.turn_prompt_tokens == 0
+            baseline_provider != "anthropic"
+            and state.turn_prompt_tokens == 0
             and state.turn_completion_tokens == 0
             and not (_stream_error and not state.assistant_text)
         ):
@@ -3055,27 +3535,6 @@ async def stream_chat_completion_baseline(
                 state.turn_prompt_tokens,
                 state.turn_completion_tokens,
             )
-        # Safety net: recover cost from rate card if usage chunk was dropped
-        # (truncated SSE). OR mode skips recovery — OR's markup differs from
-        # raw Anthropic pricing. Local Ollama/vLLM never emit ``usage.cost``
-        # *and* have no rate card to recover from (``compute_anthropic_cost_usd``
-        # returns None for any non-Anthropic slug), so cost stays None for
-        # the whole turn — fine, since local deployments are self-hosted and
-        # ``persist_and_record_usage`` no-ops the cost-credit charge when
-        # ``cost_usd`` is None. Skip the rate-card call explicitly under
-        # local transport so the intent is clear.
-        baseline_provider = config.baseline_provider
-        if state.cost_usd is None and baseline_provider == "anthropic":
-            recovered = compute_anthropic_cost_usd(
-                model=active_model,
-                prompt_tokens=state.turn_prompt_tokens,
-                completion_tokens=state.turn_completion_tokens,
-                cache_read_tokens=state.turn_cache_read_tokens,
-                cache_creation_tokens=state.turn_cache_creation_tokens,
-                cache_ttl=config.baseline_prompt_cache_ttl,
-            )
-            if recovered is not None:
-                state.cost_usd = recovered
 
         # OAI-compat prompt_tokens includes cache buckets; subtract to keep the three buckets disjoint.
         uncached_prompt = max(
@@ -3099,6 +3558,9 @@ async def stream_chat_completion_baseline(
                 if baseline_provider == "openrouter"
                 else config.transport.cost_log_provider
             ),
+            # The platform pays for the onboarding interview, which draws on
+            # no plan: its turns are logged and leave the plan alone.
+            charge_plan=not interview,
         )
 
         # Persist structured tool-call history (assistant + tool messages)
@@ -3140,7 +3602,13 @@ async def stream_chat_completion_baseline(
             logger.error("[Baseline] Failed to persist session: %s", persist_err)
 
         # --- Graphiti: ingest conversation turn for temporal memory ---
-        if graphiti_enabled and user_id and message and is_user_message:
+        if (
+            graphiti_enabled
+            and user_id
+            and message
+            and is_user_message
+            and not from_hidden_row
+        ):
             # Pass only the final assistant reply (after stripping tool-loop
             # chatter) so derived-finding distillation sees the substantive
             # response, not intermediate tool-planning text.
@@ -3158,7 +3626,7 @@ async def stream_chat_completion_baseline(
 
         # --- Skill learning: record this turn as a learning source ---
         # Independent of Graphiti; honors the user's learning preferences.
-        if user_id and message and is_user_message:
+        if user_id and message and is_user_message and not from_hidden_row:
             _capture_task = asyncio.create_task(
                 capture_chat_turn(
                     user_id,
@@ -3230,6 +3698,15 @@ async def stream_chat_completion_baseline(
     for event in _engine_switch_finish_events(session_id):
         yield event
     yield StreamFinish()
+
+
+async def _requeue_pending(session_id: str, messages: list[PendingMessage]) -> None:
+    """Put back messages a turn drained but will not run, for the next turn,
+    ahead of anything queued since and without duplicating any of them."""
+    try:
+        await restore_pending_messages(session_id, messages)
+    except Exception:
+        logger.exception(f"[Baseline] Could not re-queue messages for {session_id}")
 
 
 def _engine_switch_finish_events(session_id: str) -> "list[StreamBaseResponse]":

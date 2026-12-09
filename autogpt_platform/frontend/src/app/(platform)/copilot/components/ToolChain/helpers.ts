@@ -2,6 +2,8 @@ import type { ToolUIPart } from "ai";
 import { getBlockDisplayName } from "../../helpers/toolDisplay";
 import type { MessagePart } from "../ChatMessagesContainer/helpers";
 import { EXPERT_ONBOARDING_PART_TYPE } from "../ExpertOnboardingCard/helpers";
+import { RENDER_UI_PART_TYPE } from "../../tools/RenderUI/helpers";
+import { isFeedbackCardPart } from "../../tools/FeedbackPrompts/helpers";
 import { isQuestionTool } from "../QuestionDock/helpers";
 import {
   type ClarifyingQuestion,
@@ -166,6 +168,8 @@ export function getAskedQuestions(row: ChainRow): ClarifyingQuestion[] {
 }
 
 function getProviderIconSrc(tool: ToolUIPart): string | undefined {
+  // A question names no service: its card never carries a provider's icon.
+  if (extractToolName(tool) === "ask_question") return undefined;
   for (const source of [tool.input, tool.output]) {
     if (source && typeof source === "object" && "provider" in source) {
       const provider = (source as { provider: unknown }).provider;
@@ -212,6 +216,8 @@ export function isChainPart(part: MessagePart): boolean {
   if (
     part.type === COMPACTION_PART_TYPE ||
     part.type === EXPERT_ONBOARDING_PART_TYPE ||
+    part.type === RENDER_UI_PART_TYPE ||
+    isFeedbackCardPart(part) ||
     isExpertChangePart(part)
   ) {
     return false;

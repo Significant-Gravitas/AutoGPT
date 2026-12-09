@@ -1,6 +1,6 @@
 // Better Auth sign-in for the load tests.
 //
-// The backend only accepts the ES256 JWTs that the frontend's Better Auth
+// The backend only accepts the RS256 JWTs that the frontend's Better Auth
 // issues at GET /api/auth/token (audience "authenticated", valid for an hour).
 // setup() signs each account in once per run and gets its token; every VU
 // then uses those tokens. A run therefore signs in once per account, however

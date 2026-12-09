@@ -3,19 +3,23 @@ import type { OnboardingWizardProgress } from "@/app/api/__generated__/models/on
 import { cleanWizardText, stepKey, type WizardStepKey } from "./progress";
 
 export const MAX_PAIN_POINT_SELECTIONS = 3;
-export type Step = 1 | 2 | 3 | 4 | 5 | 6 | 7;
-// The self-hosted layout is the longest: the plan step and the connect step.
-// The hosted layouts are six steps.
-export const MAX_STEP: Step = 7;
+export type Step = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+// The longest layout is self-hosted with the plan and connect steps, plus the
+// sign-in access step for an account that signed up with Microsoft or Google.
+export const MAX_STEP: Step = 8;
 
 // Every step the wizard can show, numbered for one deployment. Optional
 // steps are absent rather than zero so `currentStep === steps.team` can
 // never match by accident.
 export interface StepLayout {
+  access?: number;
   team?: number;
   autopilot?: number;
   role: number;
-  painPoints: number;
+  /** The brain dump. Absent when the interview takes its place. */
+  painPoints?: number;
+  /** The typed interview with Otto, in the brain dump's place. */
+  interview?: number;
   /** Retired with the plan step. Never laid out; saved progress from before
    *  may still name it, and resuming skips over it. */
   hire?: number;
@@ -27,27 +31,85 @@ export interface StepLayout {
   preparing: number;
 }
 
+/**
+ * Every step, in the order the wizard shows it unless an experiment reorders
+ * it (the `onboarding-step-order` flag). The sign-in access step leads: right
+ * after signing up, the provider's session is fresh, so connecting takes one
+ * click.
+ */
+export const DEFAULT_STEP_ORDER: readonly WizardStepKey[] = [
+  "access",
+  "team",
+  "autopilot",
+  "role",
+  "painPoints",
+  "subscription",
+  "connect",
+  "preparing",
+];
+
+/**
+ * The order an experiment asks for: the steps it names lead, in its order,
+ * and the rest follow in the default order. It only moves steps, since
+ * `buildStepLayout` decides which ones show. Preparing always comes last, and
+ * anything that is not a step name is ignored. With the paywall on, the
+ * access step always follows the subscription step: connecting a service
+ * needs a plan, which a new account only has once it has subscribed.
+ */
+export function resolveStepOrder(
+  requested: unknown,
+  { paywall = false }: { paywall?: boolean } = {},
+): WizardStepKey[] {
+  const leading: WizardStepKey[] = [];
+  for (const key of Array.isArray(requested) ? requested : []) {
+    if (isMovableStep(key) && !leading.includes(key)) leading.push(key);
+  }
+  const order = [
+    ...leading,
+    ...DEFAULT_STEP_ORDER.filter((key) => !leading.includes(key)),
+  ];
+  if (!paywall || order.indexOf("access") > order.indexOf("subscription")) {
+    return order;
+  }
+  const rest = order.filter((key) => key !== "access");
+  const after = rest.indexOf("subscription") + 1;
+  return [...rest.slice(0, after), "access", ...rest.slice(after)];
+}
+
+function isMovableStep(key: unknown): key is WizardStepKey {
+  return key !== "preparing" && DEFAULT_STEP_ORDER.some((step) => step === key);
+}
+
 export function buildStepLayout({
   hasPaywall = false,
   hasPlan = false,
   hasConnect = false,
+  hasAccess = false,
+  hasInterview = false,
+  order = DEFAULT_STEP_ORDER,
 }: {
   hasPaywall?: boolean;
   /** The plan alone, for a deployment with no paywall configured. */
   hasPlan?: boolean;
   hasConnect?: boolean;
+  /** The account signed up with a provider whose data it can also connect. */
+  hasAccess?: boolean;
+  /** The typed interview with Otto, in the brain dump's place. */
+  hasInterview?: boolean;
+  order?: readonly WizardStepKey[];
 }): StepLayout {
-  const order: (keyof StepLayout)[] = [
-    "team",
-    "autopilot",
-    "role",
-    "painPoints",
-    ...(hasPaywall || hasPlan ? (["subscription"] as const) : []),
-    ...(!hasPaywall && hasConnect ? (["connect"] as const) : []),
-    "preparing",
-  ];
+  const shown = order
+    // The interview holds the brain dump's place, wherever the order puts it.
+    .map((key) => (hasInterview && key === "painPoints" ? "interview" : key))
+    .filter((key) => {
+      if (key === "access") return hasAccess;
+      if (key === "hire") return false;
+      if (key === "subscription") return hasPaywall || hasPlan;
+      if (key === "connect") return !hasPaywall && hasConnect;
+      return true;
+    });
   const layout: Partial<Record<keyof StepLayout, number>> = {};
-  order.forEach((key, index) => {
+  shown.forEach((key, index) => {
     layout[key] = index + 1;
   });
   return layout as StepLayout;
@@ -81,6 +143,10 @@ interface OnboardingWizardState {
    * persisted. */
   isStepBusy: boolean;
   setStepBusy(busy: boolean): void;
+  /** The current step's own Back, when it has one: the page's Back calls it
+   * in place of going to the previous step. Transient, never persisted. */
+  stepBack: (() => void) | null;
+  setStepBack(back: (() => void) | null): void;
   setSteps(steps: StepLayout): void;
   setRole(role: string): void;
   setOtherRole(otherRole: string): void;
@@ -88,7 +154,6 @@ interface OnboardingWizardState {
   setOtherPainPoint(otherPainPoint: string): void;
   setSelectedPlan(plan: string | null): void;
   setSelectedBilling(billing: "monthly" | "yearly"): void;
-  applyPricingExperimentBilling(billing: "monthly" | "yearly"): void;
   setSelectedCountryCode(code: string): void;
   nextStep(): void;
   prevStep(): void;
@@ -115,6 +180,10 @@ export const useOnboardingWizardStore = create<OnboardingWizardState>()(
     isStepBusy: false,
     setStepBusy(busy) {
       set({ isStepBusy: busy });
+    },
+    stepBack: null,
+    setStepBack(back) {
+      set({ stepBack: back });
     },
     setSteps(steps) {
       set({ steps });
@@ -146,11 +215,6 @@ export const useOnboardingWizardStore = create<OnboardingWizardState>()(
     setSelectedBilling(billing) {
       set({ selectedBilling: billing, hasUserSelectedBilling: true });
     },
-    applyPricingExperimentBilling(billing) {
-      set((state) =>
-        state.hasUserSelectedBilling ? state : { selectedBilling: billing },
-      );
-    },
     setSelectedCountryCode(code) {
       set({ selectedCountryCode: code });
     },
@@ -180,6 +244,7 @@ export const useOnboardingWizardStore = create<OnboardingWizardState>()(
         completedSteps: [],
         flushProgress: null,
         isStepBusy: false,
+        stepBack: null,
         role: "",
         otherRole: "",
         painPoints: [],
