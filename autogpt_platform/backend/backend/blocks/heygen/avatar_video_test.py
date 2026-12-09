@@ -25,6 +25,7 @@ from backend.data.model import APIKeyCredentials
 from backend.integrations.credentials_store import DEFAULT_CREDENTIALS
 from backend.sdk.cost_integration import get_block_costs
 from backend.util.exceptions import BlockExecutionError
+from backend.util.request import HTTPClientError, UnresolvableHostError
 
 MODULE = "backend.blocks.heygen.avatar_video"
 API_KEY = "fake-heygen-key"
@@ -47,6 +48,19 @@ class FakeResponse:
         return 200 <= self.status < 300
 
 
+class FakeClock:
+    """The block's ``monotonic``; the faked ``sleep`` and slow checks move it."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
 class FakeHeyGen:
     """Stands in for ``Requests``: records each call, answers from queues."""
 
@@ -56,6 +70,8 @@ class FakeHeyGen:
         polls: list[FakeResponse] | None = None,
         creates: list[FakeResponse] | None = None,
         unreachable_gets: int = 0,
+        unresolvable_gets: int = 0,
+        check_seconds: float = 0,
     ):
         self.creates = list(
             creates
@@ -69,6 +85,11 @@ class FakeHeyGen:
         self.polls = list(polls or [])
         # The first this-many status checks fail to connect at all.
         self.unreachable_gets = unreachable_gets
+        # Then this-many more fail the DNS lookup.
+        self.unresolvable_gets = unresolvable_gets
+        # How long each status check takes on the clock.
+        self.check_seconds = check_seconds
+        self.clock = FakeClock()
         self.client_kwargs: list[dict[str, Any]] = []
         self.posts: list[tuple[str, dict[str, Any]]] = []
         self.gets: list[tuple[str, dict[str, Any]]] = []
@@ -83,8 +104,11 @@ class FakeHeyGen:
 
     async def get(self, url: str, **kwargs: Any) -> FakeResponse:
         self.gets.append((url, kwargs))
+        self.clock.now += self.check_seconds
         if len(self.gets) <= self.unreachable_gets:
             raise ClientConnectionError("connection reset")
+        if len(self.gets) <= self.unreachable_gets + self.unresolvable_gets:
+            raise UnresolvableHostError("Unable to resolve IP address for hostname")
         return self.polls.pop(0) if len(self.polls) > 1 else self.polls[0]
 
 
@@ -120,11 +144,12 @@ async def run_block(
 ):
     block = CreateHeyGenAvatarVideoBlock()
     store = store or AsyncMock(return_value="workspace://video.mp4")
-    sleep = AsyncMock()
+    sleep = AsyncMock(side_effect=fake.clock.sleep)
     with (
         patch(f"{MODULE}.Requests", fake),
         patch(f"{MODULE}.store_media_file", store),
         patch(f"{MODULE}.sleep", sleep),
+        patch(f"{MODULE}.monotonic", fake.clock),
     ):
         outputs = [
             output
@@ -239,6 +264,20 @@ async def test_polling_stops_within_the_block_time_limit():
 
 
 @pytest.mark.asyncio
+async def test_slow_status_checks_count_toward_the_time_limit():
+    fake = FakeHeyGen(polls=[video("processing")], check_seconds=50)
+
+    with pytest.raises(BlockExecutionError, match="after about 26 minutes"):
+        await run_block(fake, max_polling_attempts=300, polling_interval=10)
+
+    # Each round takes a minute (10 s wait + 50 s check), and no new round
+    # starts after 25 minutes: the run ends at most one check past them.
+    assert len(fake.gets) == 26
+    assert fake.clock.now - 1000.0 <= MAX_POLLING_SECONDS + 50
+    assert all(kwargs["timeout"].total == 30 for _, kwargs in fake.gets)
+
+
+@pytest.mark.asyncio
 async def test_a_completed_video_without_a_link_is_an_error():
     fake = FakeHeyGen(polls=[video("completed")])
 
@@ -305,6 +344,7 @@ async def test_an_error_page_without_json_falls_back_to_the_status():
 async def test_status_checks_ride_out_heygen_being_unreachable():
     fake = FakeHeyGen(
         unreachable_gets=1,
+        unresolvable_gets=1,
         polls=[
             FakeResponse(503, b"", "Service Unavailable"),
             video("completed", video_url="https://x/v.mp4"),
@@ -314,7 +354,7 @@ async def test_status_checks_ride_out_heygen_being_unreachable():
     outputs, _, _ = await run_block(fake)
 
     assert outputs == [("video_url", "workspace://video.mp4")]
-    assert len(fake.gets) == 3
+    assert len(fake.gets) == 4
 
 
 @pytest.mark.asyncio
@@ -365,6 +405,15 @@ async def test_the_idempotency_key_is_the_node_run():
     await run_block(fake, context=ExecutionContext(node_exec_id="node-exec-1"))
 
     assert fake.posts[0][1]["headers"]["Idempotency-Key"] == "node-exec-1"
+
+
+@pytest.mark.asyncio
+async def test_a_video_whose_download_fails_names_the_video():
+    fake = FakeHeyGen(polls=[video("completed", video_url="https://x/v.mp4")])
+    store = AsyncMock(side_effect=HTTPClientError("HTTP 403 Error: Forbidden", 403))
+
+    with pytest.raises(BlockExecutionError, match="video vid-1.*403"):
+        await run_block(fake, store=store)
 
 
 @pytest.mark.asyncio

@@ -1,9 +1,10 @@
 from asyncio import sleep
+from time import monotonic
 from typing import Any, Literal
 from urllib.parse import quote
 from uuid import uuid4
 
-from aiohttp import ClientError
+from aiohttp import ClientError, ClientTimeout
 from pydantic import BaseModel, SecretStr, ValidationError
 
 from backend.blocks._base import DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
@@ -23,16 +24,27 @@ from backend.sdk import (
     store_media_file,
 )
 from backend.util.exceptions import BlockExecutionError
-from backend.util.request import THROTTLE_RETRY_STATUS_CODES, Response
+from backend.util.request import (
+    THROTTLE_RETRY_STATUS_CODES,
+    HTTPClientError,
+    HTTPServerError,
+    Response,
+    UnresolvableHostError,
+)
 
 from ._config import heygen
 
 VIDEOS_URL = "https://api.heygen.com/v3/videos"
 
-# The block stops checking on the video after this long, whatever the polling
-# inputs ask for, so the run ends inside the 30-minute block cap with time left
-# to download and store the video, and with an error that names the video.
+# The block stops checking on the video this long after the run starts,
+# whatever the polling inputs ask for, so the run ends inside the 30-minute
+# block cap with time left to download and store the video, and with an error
+# that names the video.
 MAX_POLLING_SECONDS = 25 * 60
+
+# Each request to HeyGen gives up after this long, so one slow answer can't
+# use up the time the deadline above leaves for the rest of the run.
+REQUEST_TIMEOUT = ClientTimeout(total=30)
 
 # How often, and how many seconds apart, the block resends a create that HeyGen
 # says is still in progress under the same Idempotency-Key.
@@ -199,8 +211,9 @@ class CreateHeyGenAvatarVideoBlock(Block):
     async def get_video(self, api_key: SecretStr, video_id: str) -> HeyGenVideo | None:
         """Fetch the video's current status from HeyGen.
 
-        None means HeyGen didn't answer this time (a connection error, a
-        timeout, or a throttle or server error that outlasted the retries):
+        None means HeyGen didn't answer this time (a failed DNS lookup, a
+        connection error, a timeout, or a throttle or server error that
+        outlasted the retries):
         the video is still rendering, so the caller checks again later.
         """
         try:
@@ -210,8 +223,9 @@ class CreateHeyGenAvatarVideoBlock(Block):
                     "accept": "application/json",
                     "x-api-key": api_key.get_secret_value(),
                 },
+                timeout=REQUEST_TIMEOUT,
             )
-        except (ClientError, TimeoutError):
+        except (ClientError, TimeoutError, UnresolvableHostError):
             return None
         if response.status in THROTTLE_RETRY_STATUS_CODES:
             return None
@@ -243,6 +257,7 @@ class CreateHeyGenAvatarVideoBlock(Block):
         if input_data.title:
             payload["title"] = input_data.title
 
+        deadline = monotonic() + MAX_POLLING_SECONDS
         # Keyed to the node run, so a run the executor delivers twice replays
         # HeyGen's first video instead of rendering a second one.
         idempotency_key = execution_context.node_exec_id or str(uuid4())
@@ -250,12 +265,10 @@ class CreateHeyGenAvatarVideoBlock(Block):
             credentials.api_key, payload, idempotency_key
         )
 
-        attempts = min(
-            input_data.max_polling_attempts,
-            MAX_POLLING_SECONDS // input_data.polling_interval + 1,
-        )
-        for attempt in range(attempts):
+        for attempt in range(input_data.max_polling_attempts):
             if attempt:
+                if monotonic() + input_data.polling_interval > deadline:
+                    break
                 await sleep(input_data.polling_interval)
             video = await self.get_video(credentials.api_key, video_id)
             if video is None:
@@ -283,7 +296,13 @@ class CreateHeyGenAvatarVideoBlock(Block):
                     execution_context=execution_context,
                     return_format="for_block_output",
                 )
-            except ValueError as error:
+            except (
+                ValueError,
+                HTTPClientError,
+                HTTPServerError,
+                ClientError,
+                TimeoutError,
+            ) as error:
                 raise BlockExecutionError(
                     f"HeyGen finished video {video_id}, but it couldn't be saved "
                     f"here: {error}. You can still find it in your HeyGen account.",
@@ -293,7 +312,7 @@ class CreateHeyGenAvatarVideoBlock(Block):
             yield "video_url", stored_url
             return
 
-        waited_minutes = round((attempts - 1) * input_data.polling_interval / 60)
+        waited_minutes = round((MAX_POLLING_SECONDS - (deadline - monotonic())) / 60)
         raise BlockExecutionError(
             f"HeyGen hadn't finished video {video_id} after about "
             f"{waited_minutes} minutes. It may still finish: look for it in your "
@@ -347,4 +366,5 @@ async def _send_create(
             "x-api-key": api_key.get_secret_value(),
             "Idempotency-Key": idempotency_key,
         },
+        timeout=REQUEST_TIMEOUT,
     )
