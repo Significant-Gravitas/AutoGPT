@@ -889,6 +889,27 @@ chat never shows tasks.
   go of the chat's hold on its end, so it is not pulled back down, moves
   focus to the card, and marks it with a soft outline that fades after a
   moment, also while the card has keyboard focus.
+- **Who the answers went to.** With tasks on, the line an answered approval
+  leaves in the chat ("Approval answered: … Results sent to Max. … Declined;
+  nothing was sent to Max.") and the notes under a held call's row ("Nothing
+  has run yet. Max carried on without it.") name the chat's own Expert, and
+  Otto in his own chat (`ChatMessagesContainer/ChatCopyContext.ts`,
+  `chatAnswerer`). While the Expert's name loads, or for an Expert the
+  roster no longer has, they name no one ("Result sent.", "Declined; nothing
+  was sent."). With tasks off, and in a shared chat, they say Otto, as on
+  dev.
+- **Notes from another chat.** With tasks on, a message another chat sent
+  (Otto's hand-over, a teammate's delegated work, a message one chat sends
+  another: a user row whose metadata carries `from_session_id`, or the
+  opening row of a thread a delegation opened) shows as its sender's note
+  (`ChatMessagesContainer/components/SenderNote/`), not as the person's
+  bubble: left-aligned with no fill, the sender's face, "Note from Otto",
+  "Open Otto's chat" (a link to the chat it came from), and the message
+  under a thin rule, with Copy as its only action. The "Sent from" pill is
+  not shown with it; with tasks off, and in a shared chat, the bubble and
+  the pill stay as on dev. Known gaps: the chat's minimap still lists the
+  row as a prompt, and a delegation's "[Context: …]" block shows inside the
+  note, as it did in the bubble.
 
 ## The tasks API
 

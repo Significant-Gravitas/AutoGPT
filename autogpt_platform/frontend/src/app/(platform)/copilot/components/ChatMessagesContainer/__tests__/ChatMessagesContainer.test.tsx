@@ -18,16 +18,56 @@ import {
 } from "../../../stream/turnRuntime";
 import { buildKickoffMessage } from "../../../expertKickoff";
 import type { TurnStatsMap } from "../../../helpers/convertChatSessionToUiMessages";
+import {
+  FALLBACK_ARCHIVED_NAME,
+  type ExpertIdentity,
+} from "../../../useExpertMap";
+import { getListChatTasksMockHandler } from "@/app/api/__generated__/endpoints/tasks/tasks.msw";
+import { server } from "@/mocks/mock-server";
 
 type Message = UIMessage<unknown, UIDataTypes, UITools>;
+
+// Every flag is off unless a test turns tasks on (`tasksOnInThisBlock`).
+const flagState = vi.hoisted(() => ({ tasks: false }));
 
 vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
   const actual =
     await importOriginal<
       typeof import("@/services/feature-flags/use-get-flag")
     >();
-  return { ...actual, useGetFlag: () => false };
+  return {
+    ...actual,
+    useGetFlag: (flag: string) =>
+      flag === actual.Flag.EXPERT_TASKS && flagState.tasks,
+  };
 });
+
+/** Turns the tasks flag on for each test in the enclosing block, with a
+ *  chat that has no tasks, so only the copy under test changes. */
+function tasksOnInThisBlock() {
+  beforeEach(() => {
+    flagState.tasks = true;
+    server.use(
+      getListChatTasksMockHandler({
+        tasks: [],
+        pointers: [],
+        email_reachable: true,
+      }),
+    );
+  });
+  afterEach(() => {
+    flagState.tasks = false;
+  });
+}
+
+const MAX: ExpertIdentity = {
+  id: "expert-max",
+  name: "Max",
+  avatarUrl: null,
+  role: null,
+  isArchived: false,
+  readOnlyReason: null,
+};
 
 const mockScrollEl = {
   scrollHeight: 100,
@@ -1146,6 +1186,149 @@ describe("ChatMessagesContainer — queue badges on user messages", () => {
     expect(screen.queryByTestId("sent-from-badge")).toBeNull();
   });
 
+  describe("with tasks on, a message another chat sent is a note from its sender", () => {
+    tasksOnInThisBlock();
+    const FROM = "3f2c1a9e-7b4d-4e8a-9c1b-2d3e4f5a6b7c";
+
+    it("shows Otto's hand-over as his note, not as the person's bubble, with a link to his chat and only Copy", () => {
+      const turnStats: TurnStatsMap = new Map([
+        ["user-h1", { isLatestUserMessage: true, rawMessageId: "uuid-h1" }],
+      ]);
+      render(
+        <ChatMessagesContainer
+          {...baseProps}
+          turnStats={turnStats}
+          sessionChatStatus="queued"
+          messages={[
+            {
+              id: "user-h1",
+              role: "user",
+              parts: [{ type: "text", text: "Draft the weekly update" }],
+              metadata: {
+                from_session_id: FROM,
+                from_expert_id: null,
+                from_expert_name: "Otto",
+              },
+            },
+          ]}
+        />,
+      );
+
+      const note = screen.getByTestId("sender-note");
+      expect(note.textContent).toContain("Note from Otto");
+      expect(note.textContent).toContain("Draft the weekly update");
+      expect(note.closest('[data-from="user"]')).toBeNull();
+      expect(note.closest(".is-user")).toBeNull();
+      expect(note.closest("[data-from]")?.getAttribute("data-from")).toBe(
+        "assistant",
+      );
+      expect(
+        screen
+          .getByRole("link", { name: "Open Otto's chat" })
+          .getAttribute("href"),
+      ).toBe(`/copilot?sessionId=${FROM}`);
+      expect(screen.queryByTestId("sent-from-badge")).toBeNull();
+      expect(screen.queryByTestId("queue-badge")).toBeNull();
+      expect(screen.getByTestId("copy-message").dataset.text).toBe(
+        "Draft the weekly update",
+      );
+    });
+
+    it("names an Expert who sent it", () => {
+      render(
+        <ChatMessagesContainer
+          {...baseProps}
+          messages={[
+            {
+              id: "user-d1",
+              role: "user",
+              parts: [{ type: "text", text: "draft the ops update" }],
+              metadata: {
+                from_session_id: FROM,
+                from_expert_id: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+                from_expert_name: "Ari",
+              },
+            },
+          ]}
+        />,
+      );
+
+      expect(screen.getByTestId("sender-note").textContent).toContain(
+        "Note from Ari",
+      );
+      expect(
+        screen.getByRole("link", { name: "Open Ari's chat" }),
+      ).toBeDefined();
+    });
+
+    it("uses the session's provenance on a delegated thread's opening row", () => {
+      render(
+        <ChatMessagesContainer
+          {...baseProps}
+          messages={[userRow("sess-123-seq-0", "first task")]}
+          hasMoreMessages={false}
+          sessionSentFrom={sessionSentFrom}
+        />,
+      );
+
+      const note = screen.getByTestId("sender-note");
+      expect(note.textContent).toContain("Note from Otto");
+      expect(note.textContent).toContain("first task");
+      expect(screen.queryByTestId("sent-from-badge")).toBeNull();
+    });
+
+    it("leaves a message the person typed as their bubble", () => {
+      render(
+        <ChatMessagesContainer
+          {...baseProps}
+          messages={[userRow("user-plain", "hello")]}
+        />,
+      );
+
+      expect(screen.queryByTestId("sender-note")).toBeNull();
+      expect(
+        screen
+          .getByText("hello")
+          .closest("[data-from]")
+          ?.getAttribute("data-from"),
+      ).toBe("user");
+    });
+  });
+
+  it("shows no note in a read-only chat, even where tasks are on", () => {
+    flagState.tasks = true;
+    try {
+      render(
+        <ChatMessagesContainer
+          {...baseProps}
+          readOnly
+          messages={[
+            {
+              id: "user-h1",
+              role: "user",
+              parts: [{ type: "text", text: "Draft the weekly update" }],
+              metadata: {
+                from_session_id: "3f2c1a9e-7b4d-4e8a-9c1b-2d3e4f5a6b7c",
+                from_expert_id: null,
+                from_expert_name: "Otto",
+              },
+            },
+          ]}
+        />,
+      );
+
+      expect(screen.queryByTestId("sender-note")).toBeNull();
+      expect(
+        screen
+          .getByText("Draft the weekly update")
+          .closest("[data-from]")
+          ?.getAttribute("data-from"),
+      ).toBe("user");
+    } finally {
+      flagState.tasks = false;
+    }
+  });
+
   it("does NOT render a QueueBadge for normal (non-queued) user messages", () => {
     const userId = "user-n1";
     const turnStats: TurnStatsMap = new Map([
@@ -1939,6 +2122,163 @@ describe("ChatMessagesContainer — held call rows", () => {
           "Declined; nothing was sent to Otto.",
       ),
     ).toBeDefined();
+  });
+
+  it("with tasks off, an Expert's chat still names Otto", () => {
+    render(
+      <ChatMessagesContainer
+        {...baseProps}
+        expertIdentity={MAX}
+        messages={answeredCards([{ id: "a", outcome: "approved" }])}
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        'Approval answered: Read "a.example.com". Result sent to Otto.',
+      ),
+    ).toBeDefined();
+  });
+
+  describe("with tasks on, the wake names the chat's own Expert", () => {
+    tasksOnInThisBlock();
+
+    it.each([
+      ["approved", "Result sent to Max."],
+      ["rejected", "Declined; nothing was sent to Max."],
+      ["expired", "Expired; nothing was sent to Max."],
+    ])("in Max's chat: %s", (outcome, clause) => {
+      render(
+        <ChatMessagesContainer
+          {...baseProps}
+          expertIdentity={MAX}
+          messages={answeredCards([{ id: "a", outcome }])}
+        />,
+      );
+
+      expect(
+        screen.getByText(`Approval answered: Read "a.example.com". ${clause}`),
+      ).toBeDefined();
+    });
+
+    it("gives Max each clause of a mixed answer, and never Otto", () => {
+      render(
+        <ChatMessagesContainer
+          {...baseProps}
+          expertIdentity={MAX}
+          messages={answeredCards([
+            { id: "a", outcome: "approved" },
+            { id: "b", outcome: "rejected" },
+            { id: "c", outcome: "approved" },
+            {
+              id: "d",
+              outcome: "closed",
+              body: "Nothing ran: this card is no longer open.",
+            },
+          ])}
+        />,
+      );
+
+      const line = screen.getByText(/^Approval answered: /);
+      expect(line.textContent).toBe(
+        'Approval answered: Read "a.example.com", Read "c.example.com". ' +
+          'Results sent to Max. Read "b.example.com". ' +
+          'Declined; nothing was sent to Max. Read "d.example.com". ' +
+          "Closed; nothing was released, or Max already had it.",
+      );
+      expect(line.textContent).not.toContain("Otto");
+    });
+
+    it("names Otto in Otto's own chat", () => {
+      render(
+        <ChatMessagesContainer
+          {...baseProps}
+          expertIdentity={null}
+          messages={answeredCards([{ id: "a", outcome: "approved" }])}
+        />,
+      );
+
+      expect(
+        screen.getByText(
+          'Approval answered: Read "a.example.com". Result sent to Otto.',
+        ),
+      ).toBeDefined();
+    });
+
+    it.each([
+      ["approved", "Result sent."],
+      ["rejected", "Declined; nothing was sent."],
+      ["expired", "Expired; nothing was sent."],
+    ])(
+      "names no one while the chat's Expert is still loading: %s",
+      (outcome, clause) => {
+        render(
+          <ChatMessagesContainer
+            {...baseProps}
+            expertIdentity={null}
+            isResolvingExpertIdentity
+            messages={answeredCards([{ id: "a", outcome }])}
+          />,
+        );
+
+        expect(
+          screen.getByText(
+            `Approval answered: Read "a.example.com". ${clause}`,
+          ),
+        ).toBeDefined();
+      },
+    );
+
+    it("names the Expert once their name has loaded", () => {
+      const messages = answeredCards([{ id: "a", outcome: "approved" }]);
+      const { rerender } = render(
+        <ChatMessagesContainer
+          {...baseProps}
+          expertIdentity={null}
+          isResolvingExpertIdentity
+          messages={messages}
+        />,
+      );
+      expect(
+        screen.getByText(
+          'Approval answered: Read "a.example.com". Result sent.',
+        ),
+      ).toBeDefined();
+
+      rerender(
+        <ChatMessagesContainer
+          {...baseProps}
+          expertIdentity={MAX}
+          messages={messages}
+        />,
+      );
+      expect(
+        screen.getByText(
+          'Approval answered: Read "a.example.com". Result sent to Max.',
+        ),
+      ).toBeDefined();
+    });
+
+    it("names no one in the chat of an Expert the roster no longer has", () => {
+      render(
+        <ChatMessagesContainer
+          {...baseProps}
+          expertIdentity={{
+            ...MAX,
+            name: FALLBACK_ARCHIVED_NAME,
+            isArchived: true,
+            readOnlyReason: "unknown",
+          }}
+          messages={answeredCards([{ id: "a", outcome: "approved" }])}
+        />,
+      );
+
+      expect(
+        screen.getByText(
+          'Approval answered: Read "a.example.com". Result sent.',
+        ),
+      ).toBeDefined();
+    });
   });
 
   interface AnsweredCard {

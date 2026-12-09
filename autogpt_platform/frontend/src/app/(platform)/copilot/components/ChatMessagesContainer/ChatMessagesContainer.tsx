@@ -25,6 +25,7 @@ import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages"
 import { hideKickoffMessages } from "../../expertKickoff";
 import { Text } from "@/components/atoms/Text/Text";
 import { answeredLabel, getHeldCallRowKind } from "./heldCallRows";
+import { ChatCopyContext, chatAnswerer } from "./ChatCopyContext";
 import { extractReviewTargets, getLatestCompactionPhase } from "./helpers";
 import { reviewRefetchKey } from "./reviewRefetchKey";
 import {
@@ -310,6 +311,14 @@ export function ChatMessagesContainer({
   // Tasks are the owner's: a shared copy and a chat with no id show none.
   const tasksOn =
     useGetFlag(Flag.EXPERT_TASKS) === true && !readOnly && !!sessionID;
+  // With tasks on, answers go to this chat's own Expert; off, to Otto as on dev.
+  const chatCopy = {
+    answerer: chatAnswerer({
+      tasksOn,
+      expertIdentity,
+      isResolvingExpertIdentity,
+    }),
+  };
   const messages = useMemo(
     () => hideKickoffMessages(allMessages),
     [allMessages],
@@ -484,7 +493,7 @@ export function ChatMessagesContainer({
     if (getRowHeldCallKind(message) === "answered") {
       return (
         <Text tone="muted" variant="small" className="py-1 text-center">
-          {answeredLabel(renderRows, rowIndex)}
+          {answeredLabel(renderRows, rowIndex, chatCopy.answerer)}
         </Text>
       );
     }
@@ -534,6 +543,7 @@ export function ChatMessagesContainer({
         }
         sessionID={sessionID}
         readOnly={readOnly}
+        notesFromSender={tasksOn}
         compact={isCompact}
         filePattern={filePattern}
         fileUrlBuilder={fileUrlBuilder}
@@ -724,7 +734,7 @@ export function ChatMessagesContainer({
         onLoadMore={onLoadMore}
         compact={isCompact}
       >
-        {thread}
+        <ChatCopyContext value={chatCopy}>{thread}</ChatCopyContext>
       </ChatTasksProvider>
     </PendingAnswerContexts>
   );

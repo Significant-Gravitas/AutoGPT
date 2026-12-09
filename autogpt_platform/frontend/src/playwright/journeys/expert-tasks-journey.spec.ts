@@ -880,6 +880,25 @@ test.describe("tasks, flag on", () => {
       ).toHaveCount(0);
     });
 
+    await test.step("J9.5b in the expert's chat, Otto's hand-over is his note, not the person's bubble", async () => {
+      const note = page.getByTestId("sender-note");
+      await expect(note, "one note from Otto").toHaveCount(1);
+      await expect(note).toContainText("Note from Otto");
+      await expect(note).toContainText("Draft the weekly update");
+      await expect(
+        note.getByRole("link", { name: "Open Otto's chat", exact: true }),
+        "the note links back to Otto's chat",
+      ).toHaveAttribute("href", `/copilot?sessionId=${ottoChat}`);
+      await expect(
+        page.locator(".is-user").filter({ hasText: "Draft the weekly update" }),
+        "no bubble of the person's holds the hand-over",
+      ).toHaveCount(0);
+      await expect(
+        page.getByTestId("sent-from-badge"),
+        "no brand pill",
+      ).toHaveCount(0);
+    });
+
     await test.step("J9.6 Home lists the expert's finished task and shows the expert", async () => {
       const feed = await homeFeed(page);
       expect(
@@ -1883,6 +1902,19 @@ test.describe("tasks with approvals, flag on", () => {
         page.getByText(approvalsTen.turns[2].text!, { exact: true }),
         "the expert's reply names the two left out",
       ).toBeVisible();
+    });
+
+    await test.step("J5.6b the answered line names the expert whose chat it is, never Otto", async () => {
+      const answered = page.getByText(/^Approval answered: /);
+      await expect(answered.first()).toBeVisible();
+      const lines = (await answered.allTextContents()).join(" ");
+      expect(lines, "the eight sent went to the expert").toContain(
+        `Results sent to ${chat.expert.name}.`,
+      );
+      expect(lines, "the two left out went nowhere").toContain(
+        `Declined; nothing was sent to ${chat.expert.name}.`,
+      );
+      expect(lines, "Otto is not this chat's expert").not.toContain("Otto");
     });
 
     await test.step("J5.7 each model turn ran once and was charged as billed", async () => {

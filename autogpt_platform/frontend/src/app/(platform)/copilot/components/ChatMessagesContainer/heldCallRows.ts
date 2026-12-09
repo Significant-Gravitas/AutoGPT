@@ -35,10 +35,12 @@ export function countHeldCalls(
 }
 
 // What a wake row says: the cards its turn delivered, by their own headlines,
-// and what each answer sent on, from the result row's recorded outcome.
+// and what each answer sent on, from the result row's recorded outcome, to
+// `answerer` (the chat's own Expert with tasks on); null names no one.
 export function answeredLabel(
   messages: UIMessage<unknown, UIDataTypes, UITools>[],
   wakeIndex: number,
+  answerer: string | null = AUTOPILOT_NAME,
 ): string {
   const asks = new Map<string, string>();
   for (const message of messages.slice(0, wakeIndex)) {
@@ -71,7 +73,10 @@ export function answeredLabel(
   }
   if (!byOutcome.size) return "Approval answered";
   const clauses = [...byOutcome].map(([outcome, names]) =>
-    [`${names.join(", ")}.`, outcome && sentOn(outcome, names.length > 1)]
+    [
+      `${names.join(", ")}.`,
+      outcome && sentOn(outcome, names.length > 1, answerer),
+    ]
       .filter(Boolean)
       .join(" "),
   );
@@ -79,18 +84,25 @@ export function answeredLabel(
 }
 
 // Every answer writes a result row, but only an approval's carries a result.
-function sentOn(outcome: AnswerKind, several: boolean): string {
+function sentOn(
+  outcome: AnswerKind,
+  several: boolean,
+  answerer: string | null,
+): string {
+  const to = answerer ? ` to ${answerer}` : "";
   switch (outcome) {
     case "approved":
-      return `${several ? "Results" : "Result"} sent to ${AUTOPILOT_NAME}.`;
+      return `${several ? "Results" : "Result"} sent${to}.`;
     case "rejected":
-      return `Declined; nothing was sent to ${AUTOPILOT_NAME}.`;
+      return `Declined; nothing was sent${to}.`;
     case "expired":
-      return `Expired; nothing was sent to ${AUTOPILOT_NAME}.`;
+      return `Expired; nothing was sent${to}.`;
     case "closed":
       return "Closed; nothing ran.";
     case "closed-read":
-      return `Closed; nothing was released, or ${AUTOPILOT_NAME} already had it.`;
+      return answerer
+        ? `Closed; nothing was released, or ${answerer} already had it.`
+        : "Closed; nothing was released, or it had already arrived.";
     case "unknown":
       return "Unclear; check before relying on it.";
   }
