@@ -262,6 +262,50 @@ class TestReasoningReplacementsAnswer:
         assert request["max_tokens"] == 288
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "model",
+        [
+            LLMModel.CLAUDE_5_5_OPUS,
+            LLMModel.CLAUDE_5_1_FABLE,
+            LLMModel.CLAUDE_5_2_FABLE,
+        ],
+    )
+    async def test_claude_that_always_thinks_gets_low_effort_and_room(
+        self, model: LLMModel
+    ):
+        # Thinking can't be turned off on these, and it counts against the cap,
+        # so 16 tokens could all go on thinking and leave no answer.
+        request = await _run_to_the_provider(model)
+        assert request["model"] == model.value
+        assert request["output_config"] == {"effort": "low"}
+        assert "thinking" not in request
+        assert request["max_tokens"] == SMALL_CALL_REASONING_FLOOR
+
+    @pytest.mark.asyncio
+    async def test_opus_5_5_near_a_full_window_stays_inside_it(self):
+        window = LLMModel.CLAUDE_5_5_OPUS.context_window
+        with patch(
+            "backend.blocks.llm.estimate_token_count", return_value=window - 288
+        ):
+            request = await _run_to_the_provider(LLMModel.CLAUDE_5_5_OPUS)
+        assert request["output_config"] == {"effort": "low"}
+        assert request["max_tokens"] == 288
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "model",
+        [LLMModel.CLAUDE_5_OPUS, LLMModel.CLAUDE_5_SONNET, LLMModel.CLAUDE_5_5_HAIKU],
+    )
+    async def test_claude_that_can_stop_thinking_answers_without_it(
+        self, model: LLMModel
+    ):
+        request = await _run_to_the_provider(model)
+        assert request["model"] == model.value
+        assert request["thinking"] == {"type": "disabled"}
+        assert "output_config" not in request
+        assert request["max_tokens"] == MIN_LLM_OUTPUT_TOKENS
+
+    @pytest.mark.asyncio
     async def test_sonnet_5_5_answers_without_thinking_first(self):
         request = await _run_to_the_provider(LLMModel.CLAUDE_5_5_SONNET)
         assert request["model"] == LLMModel.CLAUDE_5_5_SONNET.value
