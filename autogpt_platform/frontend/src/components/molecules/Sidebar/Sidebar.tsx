@@ -23,7 +23,14 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import { SidebarLeftIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { parseSidebarCookie, SIDEBAR_COOKIE_NAME } from "./sidebar-cookie";
+import {
+  parseSidebarCookie,
+  parseSidebarWidthCookie,
+  SIDEBAR_COOKIE_NAME,
+  SIDEBAR_WIDTH_COOKIE_NAME,
+} from "./sidebar-cookie";
+import { SidebarResizeHandle } from "./SidebarResizeHandle";
+import { SidebarResizeContext, useSidebarResize } from "./useSidebarResize";
 
 const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
 const SIDEBAR_WIDTH = "var(--shell-sidebar-width-default)";
@@ -69,6 +76,11 @@ const SidebarProvider = React.forwardRef<
     onOpenChange?: (open: boolean) => void;
     // Remember the open state in a cookie; `getPersistedSidebarOpen` reads it back.
     persistState?: boolean;
+    // Let the user drag the sidebar's edge to set its width; under the snap
+    // width it settles to the icon rail. `SidebarRail` becomes the handle.
+    resizable?: boolean;
+    // The width to start at, in pixels: the user's last one.
+    defaultWidth?: number;
   }
 >(
   (
@@ -77,6 +89,8 @@ const SidebarProvider = React.forwardRef<
       open: openProp,
       onOpenChange: setOpenProp,
       persistState = false,
+      resizable = false,
+      defaultWidth,
       className,
       style,
       children,
@@ -133,9 +147,29 @@ const SidebarProvider = React.forwardRef<
       return () => window.removeEventListener("keydown", handleKeyDown);
     }, [toggleSidebar]);
 
+    const resize = useSidebarResize({
+      enabled: resizable && !isMobile,
+      open,
+      setOpen,
+      toggle: toggleSidebar,
+      defaultWidth,
+    });
+
+    function setWrapperRef(node: HTMLDivElement | null) {
+      resize.wrapperRef.current = node;
+      // A callback ref may hand back its own cleanup; pass it on to React.
+      if (typeof ref === "function") return ref(node);
+      if (ref) ref.current = node;
+    }
+
+    const providedWidth =
+      (style as Record<string, string | undefined> | undefined)?.[
+        "--sidebar-width"
+      ] ?? SIDEBAR_WIDTH;
+
     // We add a state so that we can do data-state="expanded" or "collapsed".
     // This makes it easier to style the sidebar with Tailwind classes.
-    const state = open ? "expanded" : "collapsed";
+    const state = resize.isShownOpen ? "expanded" : "collapsed";
 
     const contextValue = React.useMemo<SidebarContextProps>(
       () => ({
@@ -160,26 +194,31 @@ const SidebarProvider = React.forwardRef<
 
     return (
       <SidebarContext.Provider value={contextValue}>
-        <TooltipProvider delayDuration={0}>
-          <div
-            data-slot="sidebar-wrapper"
-            style={
-              {
-                "--sidebar-width": SIDEBAR_WIDTH,
-                "--sidebar-width-icon": SIDEBAR_WIDTH_ICON,
-                ...style,
-              } as React.CSSProperties
-            }
-            className={cn(
-              "group/sidebar-wrapper flex min-h-svh w-full has-[[data-variant=inset]]:bg-surface-muted",
-              className,
-            )}
-            ref={ref}
-            {...props}
-          >
-            {children}
-          </div>
-        </TooltipProvider>
+        <SidebarResizeContext.Provider value={resize.context}>
+          <TooltipProvider delayDuration={0}>
+            <div
+              data-slot="sidebar-wrapper"
+              data-resizing={resize.isResizing}
+              style={
+                {
+                  ...style,
+                  "--sidebar-width": resize.widthStyle ?? providedWidth,
+                  "--sidebar-width-icon":
+                    resize.railWidthStyle ?? SIDEBAR_WIDTH_ICON,
+                  "--sidebar-label-opacity": resize.labelOpacity,
+                } as React.CSSProperties
+              }
+              className={cn(
+                "group/sidebar-wrapper flex min-h-svh w-full has-[[data-variant=inset]]:bg-surface-muted data-[resizing=true]:cursor-col-resize data-[resizing=true]:select-none",
+                className,
+              )}
+              ref={setWrapperRef}
+              {...props}
+            >
+              {children}
+            </div>
+          </TooltipProvider>
+        </SidebarResizeContext.Provider>
       </SidebarContext.Provider>
     );
   },
@@ -194,6 +233,17 @@ function getPersistedSidebarOpen(): boolean | undefined {
       .split("; ")
       .find((cookie) => cookie.startsWith(`${SIDEBAR_COOKIE_NAME}=`))
       ?.slice(SIDEBAR_COOKIE_NAME.length + 1),
+  );
+}
+
+// The browser's copy of the dragged width; undefined on the server.
+function getPersistedSidebarWidth(): number | undefined {
+  if (typeof document === "undefined") return undefined;
+  return parseSidebarWidthCookie(
+    document.cookie
+      .split("; ")
+      .find((cookie) => cookie.startsWith(`${SIDEBAR_WIDTH_COOKIE_NAME}=`))
+      ?.slice(SIDEBAR_WIDTH_COOKIE_NAME.length + 1),
   );
 }
 
@@ -242,7 +292,7 @@ const Sidebar = React.forwardRef<
         <div
           data-slot="sidebar"
           className={cn(
-            "flex h-full w-(--sidebar-width) flex-col bg-surface-muted text-foreground-emphasis",
+            "flex h-full w-(--sidebar-width) flex-col bg-shell text-foreground-base",
             className,
           )}
           ref={ref}
@@ -264,7 +314,7 @@ const Sidebar = React.forwardRef<
             // The default sheet eases in over 500ms, which lags behind the
             // tap; a drawer curve that starts fast keeps up with the finger.
             // oxlint-disable-next-line design-system/no-arbitrary-values -- reads the drawer easing token; the ease-drawer class would lose to the sheet's ease-in-out, which comes later in the stylesheet
-            className="w-(--sidebar-width) bg-surface-muted p-0 text-foreground-emphasis outline-none [animation-timing-function:var(--ease-drawer)] data-[state=closed]:duration-200 data-[state=open]:duration-300 [&>button]:hidden"
+            className="w-(--sidebar-width) bg-shell p-0 text-foreground-base outline-none [animation-timing-function:var(--ease-drawer)] data-[state=closed]:duration-200 data-[state=open]:duration-300 [&>button]:hidden"
             style={
               {
                 "--sidebar-width": SIDEBAR_WIDTH_MOBILE,
@@ -296,7 +346,7 @@ const Sidebar = React.forwardRef<
       <div
         ref={ref}
         data-slot="sidebar"
-        className="group peer hidden text-foreground-emphasis md:block"
+        className="group peer hidden text-foreground-base md:block"
         data-state={state}
         data-collapsible={state === "collapsed" ? collapsible : ""}
         data-variant={variant}
@@ -305,7 +355,7 @@ const Sidebar = React.forwardRef<
         {/* This is what handles the sidebar gap on desktop */}
         <div
           className={cn(
-            "relative w-(--sidebar-width) bg-transparent transition-[width] duration-200 ease-linear",
+            "relative w-(--sidebar-width) bg-transparent transition-[width] duration-slower ease-out group-data-[resizing=true]/sidebar-wrapper:transition-none motion-reduce:transition-none",
             "group-data-[collapsible=offcanvas]:w-0",
             "group-data-[side=right]:rotate-180",
             variant === "floating" || variant === "inset"
@@ -315,7 +365,7 @@ const Sidebar = React.forwardRef<
         />
         <div
           className={cn(
-            "fixed inset-y-0 z-raised hidden h-svh w-(--sidebar-width) transition-[left,right,width] duration-200 ease-linear md:flex",
+            "fixed inset-y-0 z-raised hidden h-svh w-(--sidebar-width) transition-[left,right,width] duration-slower ease-out group-data-[resizing=true]/sidebar-wrapper:transition-none motion-reduce:transition-none md:flex",
             side === "left"
               ? "left-0 group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)]"
               : "right-0 group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)]",
@@ -329,7 +379,7 @@ const Sidebar = React.forwardRef<
         >
           <div
             data-sidebar="sidebar"
-            className="flex h-full w-full flex-col bg-surface-muted group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-border-base group-data-[variant=floating]:shadow"
+            className="flex h-full w-full flex-col bg-shell group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-border-base group-data-[variant=floating]:shadow"
           >
             {children}
           </div>
@@ -370,6 +420,17 @@ const SidebarRail = React.forwardRef<
   React.ComponentProps<"button">
 >(({ className, ...props }, ref) => {
   const { toggleSidebar } = useSidebar();
+  const resize = React.useContext(SidebarResizeContext);
+
+  if (resize) {
+    return (
+      <SidebarResizeHandle
+        resize={resize}
+        toggle={toggleSidebar}
+        className={className}
+      />
+    );
+  }
 
   return (
     <button
@@ -411,7 +472,7 @@ const SidebarInset = React.forwardRef<
         // viewport instead of shrinking.
         "relative flex w-full min-w-0 flex-1 flex-col bg-surface",
         "md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow md:peer-data-[state=collapsed]:peer-data-[variant=inset]:ml-2",
-        surface === "muted" && "bg-surface-muted",
+        surface === "muted" && "bg-canvas",
         className,
       )}
       {...props}
@@ -434,7 +495,7 @@ const SidebarHeader = React.forwardRef<HTMLDivElement, EdgeProps>(
         data-sidebar="header"
         className={cn(
           "flex flex-col gap-2 p-2",
-          surface === "muted" && "bg-surface-muted",
+          surface === "muted" && "bg-shell",
           className,
         )}
         {...props}
@@ -454,8 +515,8 @@ const SidebarFooter = React.forwardRef<
       data-sidebar="footer"
       className={cn(
         "flex flex-col gap-2 p-2",
-        divided && "border-t border-separator",
-        surface === "muted" && "bg-surface-muted",
+        divided && "border-t border-border-base",
+        surface === "muted" && "bg-shell",
         className,
       )}
       {...props}
@@ -515,7 +576,7 @@ const SidebarGroupLabel = React.forwardRef<
       ref={ref}
       data-sidebar="group-label"
       className={cn(
-        "flex h-8 shrink-0 items-center rounded-md px-2 text-caption leading-4 font-medium text-foreground-emphasis/70 ring-info transition-[margin,opacity] duration-200 ease-linear outline-none focus-visible:ring-2 [&>svg]:size-4 [&>svg]:shrink-0",
+        "flex h-8 shrink-0 items-center rounded-md px-2 text-caption leading-4 font-medium text-foreground-emphasis/70 opacity-(--sidebar-label-opacity) ring-info transition-[margin] duration-slower ease-out outline-none focus-visible:ring-2 motion-reduce:transition-none [&>svg]:size-4 [&>svg]:shrink-0",
         "group-data-[collapsible=icon]:-mt-8 group-data-[collapsible=icon]:opacity-0",
         className,
       )}
@@ -588,19 +649,20 @@ const SidebarMenuItem = React.forwardRef<
 SidebarMenuItem.displayName = "SidebarMenuItem";
 
 const sidebarMenuButtonVariants = cva(
-  "peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-body leading-5 outline-none ring-info transition-[width,height,padding] hover:bg-surface-hover hover:text-foreground-strong focus-visible:ring-2 active:bg-surface-hover active:text-foreground-strong disabled:pointer-events-none disabled:opacity-50 group-has-[[data-sidebar=menu-action]]/menu-item:pr-8 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[active=true]:bg-surface-hover data-[active=true]:font-medium data-[active=true]:text-foreground-strong data-[state=open]:hover:bg-surface-hover data-[state=open]:hover:text-foreground-strong group-data-[collapsible=icon]:!size-8 group-data-[collapsible=icon]:!p-2 [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0",
+  "peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-body leading-5 outline-none ring-info transition-[width,height,padding] hover:bg-surface-hover hover:text-foreground-strong focus-visible:ring-2 active:bg-surface-hover active:text-foreground-strong disabled:pointer-events-none disabled:opacity-50 group-has-[[data-sidebar=menu-action]]/menu-item:pr-8 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[active=true]:bg-surface-hover data-[active=true]:font-medium data-[active=true]:text-foreground-strong data-[state=open]:hover:bg-surface-hover data-[state=open]:hover:text-foreground-strong [&>span:last-child]:truncate [&>span:first-of-type]:opacity-(--sidebar-label-opacity) [&>span:first-of-type]:transition-opacity [&>span:first-of-type]:duration-fast group-data-[collapsible=icon]:[&>span:first-of-type]:opacity-0 group-data-[resizing=true]/sidebar-wrapper:[&>span:first-of-type]:transition-none [&>svg]:size-4 [&>svg]:shrink-0",
   {
     variants: {
       variant: {
-        default: "hover:bg-surface-hover hover:text-foreground-strong",
+        default:
+          "hover:bg-surface-hover hover:text-foreground-strong group-data-[collapsible=icon]:!size-8 group-data-[collapsible=icon]:!p-2",
         outline:
-          "bg-surface shadow-outline hover:bg-surface-hover hover:text-foreground-strong hover:shadow-surface-hover",
+          "bg-surface shadow-outline hover:bg-surface-hover hover:text-foreground-strong hover:shadow-surface-hover group-data-[collapsible=icon]:!size-8 group-data-[collapsible=icon]:!p-2",
         // The app sidebar's top-level links: rounder and roomier, with a
         // darker fill on the current page (see compoundVariants).
-        nav: "hover:bg-surface-hover hover:text-foreground-strong",
+        nav: "hover:bg-surface-hover hover:text-foreground-strong group-data-[collapsible=icon]:!size-8",
         // A chat in the sidebar's recent list: regular weight even when open,
         // a step larger on a phone with room for its menu button.
-        chat: "hover:bg-surface-hover hover:text-foreground-strong",
+        chat: "hover:bg-surface-hover hover:text-foreground-strong group-data-[collapsible=icon]:!size-8 group-data-[collapsible=icon]:!p-2",
       },
       size: {
         default: "h-8 text-body leading-5",
@@ -613,14 +675,19 @@ const sidebarMenuButtonVariants = cva(
       {
         variant: "nav",
         class: [
-          "h-auto rounded-xl p-2 pl-3 font-normal data-[active=true]:font-normal group-data-[collapsible=icon]:!p-1.5 hover:!bg-surface-hover [&>svg]:size-4 group-data-[collapsible=icon]:[&>svg]:size-4.5 max-md:gap-3 max-md:py-2.5 max-md:text-body-lg max-md:[&>svg]:size-5",
-          "data-[active=true]:!bg-surface-active data-[active=true]:hover:!bg-surface-active",
+          "h-auto rounded-lg px-2 py-1.5 pl-3 font-normal data-[active=true]:font-normal group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0 group-data-[collapsible=icon]:!p-0 group-data-[collapsible=icon]:[&>span]:w-0 hover:!bg-shell-active [&>svg]:size-4 group-data-[collapsible=icon]:[&>svg]:size-4.5 max-md:gap-3 max-md:py-2.5 max-md:text-body-lg max-md:[&>svg]:size-5",
+          // Hovered and current look the same: the darker fill.
+          "data-[active=true]:!bg-shell-active data-[active=true]:hover:!bg-shell-active",
         ],
       },
       {
         variant: "chat",
-        class:
-          "font-normal hover:!bg-surface-hover data-[active=true]:!bg-surface-hover data-[active=true]:font-normal max-md:!pr-11 max-md:text-body-md max-md:leading-5",
+        class: [
+          "font-normal hover:!bg-shell-hover data-[active=true]:!bg-shell-hover data-[active=true]:font-normal max-md:!pr-11 max-md:text-body-md max-md:leading-5",
+          // The title runs to the row's edge; room for the menu button is
+          // made only while the row is hovered, focused or its menu is open.
+          "md:!pr-2 md:group-focus-within/menu-item:!pr-8 md:group-hover/menu-item:!pr-8 md:group-has-[[data-state=open]]/menu-item:!pr-8",
+        ],
       },
     ],
     defaultVariants: {
@@ -800,6 +867,7 @@ SidebarMenuSubButton.displayName = "SidebarMenuSubButton";
 
 export {
   getPersistedSidebarOpen,
+  getPersistedSidebarWidth,
   Sidebar,
   SidebarContent,
   SidebarFooter,

@@ -42,6 +42,7 @@
     {
       "files": ["src/playwright/**"],
       "rules": {
+        "autogpt/no-is-visible-timeout": "error",
         "autogpt/no-networkidle": "error"
       }
     },

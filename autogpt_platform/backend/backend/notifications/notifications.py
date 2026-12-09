@@ -8,6 +8,7 @@ is.
 
 import asyncio
 import logging
+from asyncio import sleep
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import date, datetime, timezone
@@ -772,7 +773,7 @@ class NotificationManager(AppService):
                 f"{MAX_CONSUMER_RETRY_ATTEMPTS} in {queue_name}: {last_error}. "
                 f"Retrying in {delay}s.",
             )
-            await asyncio.sleep(delay)
+            await sleep(delay)
         logger.exception(
             f"Sending message to DLQ from {queue_name} after "
             f"{MAX_CONSUMER_RETRY_ATTEMPTS} attempts. Last error: {last_error}",
@@ -835,7 +836,7 @@ class NotificationManager(AppService):
             and service_future is not None
             and not service_future.done()
         ):
-            await asyncio.sleep(0)
+            await sleep(0)
             service_task = self._run_service_task
 
         if service_task is not None and service_task is not asyncio.current_task():
