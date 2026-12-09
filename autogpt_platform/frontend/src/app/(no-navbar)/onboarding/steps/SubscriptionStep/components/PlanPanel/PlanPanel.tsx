@@ -12,10 +12,12 @@ import {
   getTaskOwner,
   PLAN_STEP_TASKS,
   roleHeard,
+  selectTaskTools,
 } from "./helpers";
 import { PlanConsentLine } from "./PlanConsentLine";
 import { PlanProgressCard } from "./PlanProgressCard";
 import { PlanTaskCard } from "./PlanTaskCard";
+import { useDetectedPlanTools } from "./useDetectedPlanTools";
 
 export const PLAN_HEADING_ID = "plan-heading";
 
@@ -23,6 +25,8 @@ interface Props {
   plan: PlanResponse | null;
   /** How far the server has got while `plan` is still on its way. */
   progress?: PlanProgress | null;
+  /** Whether the pending plan is being built for a skipped brain dump. */
+  skippedDump?: boolean;
   moment: ConsentMoment;
   /** The whole card (no paywall). */
   standalone?: boolean;
@@ -38,6 +42,7 @@ interface Props {
 export function PlanPanel({
   plan,
   progress,
+  skippedDump = false,
   moment,
   standalone = false,
   isPageTitle = standalone,
@@ -70,9 +75,9 @@ export function PlanPanel({
         {plan ? "Your plan is ready" : "Otto is writing your plan"}
       </span>
       {plan ? (
-        <PlanBody plan={plan} moment={moment} />
+        <PlanBody plan={plan} moment={moment} standalone={standalone} />
       ) : (
-        <PlanSkeleton progress={progress} />
+        <PlanSkeleton progress={progress} skippedDump={skippedDump} />
       )}
       {footer}
     </div>
@@ -82,26 +87,52 @@ export function PlanPanel({
 function PlanBody({
   plan,
   moment,
+  standalone,
 }: {
   plan: PlanResponse;
   moment: ConsentMoment;
+  standalone: boolean;
 }) {
   const role = useOnboardingWizardStore((s) => s.role);
+  const detectedTools = useDetectedPlanTools();
+  const tasks = getStepTasks(plan);
+  const taskTools = tasks.map((task) => selectTaskTools(task, detectedTools));
+  const firstBadgedIndex = taskTools.findIndex((tools) => tools.length > 0);
   const team = plan.team ?? [];
   const heard = plan.source === "llm" ? plan.heard : null;
+  const usesDetectedTools = plan.source === "llm" && plan.skipped_dump;
+  const heardLabel = heard
+    ? "What I heard"
+    : usesDetectedTools
+      ? "Based on your role & tools"
+      : "Based on your role";
+  const connectCaption = standalone
+    ? "Connects later in setup"
+    : "Connects after trial starts";
   return (
     <>
       <HeardCard
-        label={heard ? "What I heard" : "Based on your role"}
-        text={heard ?? roleHeard({ role, skippedDump: plan.skipped_dump })}
+        label={heardLabel}
+        text={
+          heard ??
+          roleHeard({
+            role,
+            skippedDump: plan.skipped_dump,
+            usesTools: usesDetectedTools,
+          })
+        }
       />
       <ul aria-label="Your first tasks" className="flex flex-col gap-2">
-        {getStepTasks(plan).map((task, index) => (
+        {tasks.map((task, index) => (
           <PlanTaskCard
             key={task.id}
             task={task}
             owner={getTaskOwner(task, team)}
             isFirst={index === 0}
+            detectedTools={taskTools[index]}
+            connectCaption={
+              index === firstBadgedIndex ? connectCaption : undefined
+            }
           />
         ))}
       </ul>
@@ -126,7 +157,13 @@ function HeardCard({ label, text }: { label: string; text: string }) {
 // Sized like the plan it stands in for, so the card does not jump when the
 // plan lands: the heard card (here, what the server is doing), three task
 // cards, then the consent line.
-function PlanSkeleton({ progress }: { progress?: PlanProgress | null }) {
+function PlanSkeleton({
+  progress,
+  skippedDump,
+}: {
+  progress?: PlanProgress | null;
+  skippedDump?: boolean;
+}) {
   return (
     <div
       data-testid="plan-panel-pending"
@@ -136,7 +173,7 @@ function PlanSkeleton({ progress }: { progress?: PlanProgress | null }) {
       {/* Only what the server reports: a skip that has not landed yet
           would otherwise read as a brain dump being turned into tasks. */}
       {progress ? (
-        <PlanProgressCard progress={progress} />
+        <PlanProgressCard progress={progress} skippedDump={skippedDump} />
       ) : (
         <Skeleton className="h-[5.375rem] rounded-2xl" />
       )}
