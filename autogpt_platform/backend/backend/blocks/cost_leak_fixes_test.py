@@ -188,8 +188,8 @@ def test_codex_computes_provider_cost_usd_from_token_counts(
     input_tokens, output_tokens, expected_usd
 ):
     """Drive CodeGenerationBlock._compute_token_usd directly. A regression
-    to the wrong rate constants (e.g. swapping the $2 input rate for
-    GPT-5.6 Terra's $2.50) would fail this test.
+    to the wrong rate constants (e.g. swapping the $10 output rate for
+    GPT-5.6 Terra's $12) would fail this test.
     """
     assert CodeGenerationBlock._compute_token_usd(
         CodexModel.GPT6_2_SOL, input_tokens, output_tokens

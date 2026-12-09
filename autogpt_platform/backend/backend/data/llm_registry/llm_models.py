@@ -367,6 +367,16 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
         (the provider's long-context price step); None means the window."""
         return MAX_INPUT_TOKENS.get(self)
 
+    @property
+    def supports_image_input(self) -> bool:
+        """Whether the blocks may send this model images with a prompt."""
+        return self in IMAGE_INPUT_MODELS
+
+    @property
+    def supports_pdf_input(self) -> bool:
+        """Whether the blocks may send this model PDF files with a prompt."""
+        return self in PDF_INPUT_MODELS
+
 
 # OpenRouter exposes Anthropic models under canonical ``anthropic/<model>``
 # slugs that drop the snapshot-date suffix Anthropic's own API uses
@@ -436,6 +446,16 @@ MAX_INPUT_TOKENS: dict[LLMModel, int] = {
     for m in get_catalog().models
     if m.max_input_tokens is not None and m.slug in LLMModel._value2member_map_
 }
+IMAGE_INPUT_MODELS: frozenset[LLMModel] = frozenset(
+    LLMModel(m.slug)
+    for m in get_catalog().models
+    if m.supports_image_input and m.slug in LLMModel._value2member_map_
+)
+PDF_INPUT_MODELS: frozenset[LLMModel] = frozenset(
+    LLMModel(m.slug)
+    for m in get_catalog().models
+    if m.supports_pdf_input and m.slug in LLMModel._value2member_map_
+)
 
 
 def _picker_hidden_slugs(payload: "CatalogPayload") -> frozenset[str]:
@@ -639,14 +659,15 @@ LEGACY_MODEL_MAPPINGS: dict[str, LLMModel] = {
     "anthropic/claude-opus-4": LLMModel.CLAUDE_4_7_OPUS,
     "claude-sonnet-4-0": LLMModel.CLAUDE_4_6_SONNET,
     "anthropic/claude-sonnet-4": LLMModel.CLAUDE_4_6_SONNET,
-    "gpt-4-turbo": LLMModel.GPT41,
+    # GPT-4.1 shuts down 2027-01-14 too, so this goes to its catalog fallback.
+    "gpt-4-turbo": LLMModel.GPT6_LUNA,
     # Shut down by OpenAI. These graphs move unasked at the next start, so
     # each goes to the current model at its price, not to OpenAI's listed
     # GPT-5.6 replacement, which can cost several times more; o1 keeps its
     # listed gpt-5.6-sol, which costs less than o1 did. The boot pass rewrites
     # only LLMModel fields and presets' overrides of those nodes, so Codex
     # nodes keep a stored gpt-5.1-codex, which the Codex block reads as its
-    # own gpt-5.3-codex.
+    # own gpt-6.2-sol.
     "o1": LLMModel.GPT5_6_SOL,
     "o1-mini": LLMModel.GPT6_1_TERRA,
     "o3-mini": LLMModel.GPT6_1_TERRA,
@@ -663,7 +684,8 @@ LEGACY_MODEL_MAPPINGS: dict[str, LLMModel] = {
     "cohere/command-r-plus-08-2024": LLMModel.COHERE_COMMAND_A_03_2025,
     # nemo's prior target Small 3.2 is also retired; route to its successor.
     "mistralai/mistral-nemo": LLMModel.MISTRAL_SMALL_4,
-    "microsoft/wizardlm-2-8x22b": LLMModel.MICROSOFT_PHI_4,
+    # Phi-4 shuts down 2026-12-31, so this goes to its catalog fallback.
+    "microsoft/wizardlm-2-8x22b": LLMModel.MIMO_V2_6_FLASH,
     "moonshotai/kimi-k2": LLMModel.KIMI_K2_6,
     "moonshotai/kimi-k2-0905": LLMModel.KIMI_K2_6,
     "z-ai/glm-4-32b": LLMModel.ZAI_GLM_4_6,

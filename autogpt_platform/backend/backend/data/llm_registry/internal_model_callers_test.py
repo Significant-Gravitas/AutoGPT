@@ -126,17 +126,7 @@ def test_the_guard_fails_a_caller_moved_back_to_a_model_being_shut_down(
     ]
 
 
-def _catalog_dates_gpt_4o_mini() -> bool:
-    entry = next(m for m in catalog.get_catalog().models if m.slug == "gpt-4o-mini")
-    return not entry.is_enabled or entry.shutdown_at is not None
-
-
-@pytest.mark.xfail(
-    not _catalog_dates_gpt_4o_mini(),
-    reason="the catalog records OpenAI's shutdown dates from #17667",
-    strict=True,
-)
 def test_the_guard_fails_on_the_real_catalog(monkeypatch: pytest.MonkeyPatch):
-    """The guard reads real shutdown dates: once #17667 is in, a caller moved
-    back to gpt-4o-mini fails it without any patched catalog."""
+    """The guard reads real shutdown dates: a caller moved back to
+    gpt-4o-mini fails it without any patched catalog."""
     assert _tally_moved_back_to_gpt_4o_mini(monkeypatch)

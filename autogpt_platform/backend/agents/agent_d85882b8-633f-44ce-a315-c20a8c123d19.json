@@ -127,7 +127,7 @@
       "id": "0d1bca9a-d9b8-4bfd-a19c-fe50b54f4b12",
       "block_id": "1f292d4a-41a4-4977-9684-7c8d560b9f91",
       "input_default": {
-        "model": "gpt-4o-mini",
+        "model": "gpt-6-luna",
         "prompt": "Generate an incredibly detailed, photorealistic image prompt about {{TOPIC}}, describing the camera it's taken with and prompting the diffusion model to use all the best quality techniques.\n\nOutput only the prompt with no additional commentary.",
         "prompt_values": {}
       },
