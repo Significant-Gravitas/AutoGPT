@@ -15,10 +15,14 @@ from typing import Any, Callable
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from prisma.enums import ReviewStatus
 
+from backend.copilot.gate import held
 from backend.copilot.gate.card_approval import record_card_decisions
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.gate.headline import Headline
+from backend.copilot.gate.policy import Effect
+from backend.copilot.gate.review import HELD_GENERATION, review_payload
 from backend.copilot.model import ChatMessage, ChatSession, ChatSessionMetadata
 from backend.copilot.trial_cost_context import TrialCostContext
 
@@ -35,6 +39,7 @@ from .update_expert import UpdateExpertTool
 from .update_soul import ConfirmExpertSoulUpdateTool, UpdateExpertSoulTool
 
 _GATE = "backend.copilot.gate"
+_CONFIRM = "confirm_expert_change"
 FIXTURES = (
     Path(__file__).parents[4]
     / "frontend/src/app/(platform)/copilot/components/ToolChain/__tests__"
@@ -77,37 +82,7 @@ def mode() -> str:
 
 @pytest.fixture
 def gate(mode: str):
-    """The gate on in ``mode``, or off; a supervisor that would allow anything,
-    so only the tool itself can stop a confirm."""
-    store = SimpleNamespace(
-        find_review=AsyncMock(return_value=None),
-        open_review=AsyncMock(return_value=Headline(ask="Confirm the team change")),
-        supervise=AsyncMock(return_value=Judgement(allowed=True, reason="")),
-        remember=AsyncMock(return_value=True),
-    )
-    with (
-        patch(
-            f"{_GATE}.is_feature_enabled", AsyncMock(return_value=mode != "gate_off")
-        ),
-        patch(f"{_GATE}.review_store.find_review", store.find_review),
-        patch(f"{_GATE}.review_store.open_review", store.open_review),
-        patch(f"{_GATE}.held.remember", store.remember),
-        patch(f"{_GATE}.chat_rules.rule_for", AsyncMock(return_value=None)),
-        patch(f"{_GATE}.supervise", store.supervise),
-        patch(
-            f"{_GATE}.capture_cost_context",
-            AsyncMock(
-                side_effect=lambda user_id: TrialCostContext(
-                    user_id=user_id, trial_id=None
-                )
-            ),
-        ),
-        patch(f"{_GATE}.reads.release_held_read", AsyncMock(return_value=None)),
-        patch(f"{_GATE}.reads.screen_read", AsyncMock(return_value=None)),
-        patch.object(expert_handoff_proposal, "uuid", _FIXED_UUID),
-        patch.object(update_expert, "uuid", _FIXED_UUID),
-        patch.object(update_soul, "uuid", _FIXED_UUID),
-    ):
+    with _gate(mode) as store:
         yield store
     # One approval per change, on its card: the gate never asks about one.
     store.open_review.assert_not_awaited()
@@ -293,6 +268,65 @@ async def test_the_soul_proposal_fixture_is_what_a_soul_preview_returns(gate):
     _assert_fixture("soulProposal.json", _output(result))
 
 
+async def test_the_held_confirm_fixture_is_what_an_old_hold_delivers():
+    """ChainMessageParts(Cards).test.tsx: a confirm the gate held before it
+    stopped holding them, then answered on the proposal's card and the gate's."""
+    session = _session("ask_first")
+    with (
+        _gate("ask_first") as gate,
+        patch.dict(f"{_GATE}.policy._EFFECTS", {_CONFIRM: Effect.PLATFORM}),
+        patch(f"{_GATE}.held.kept_for_its_card", AsyncMock(return_value=True)),
+        _env(),
+    ):
+        await RaiseExpertTool().execute(_USER, session, "call-1", **_CHARTER)
+        stub = _output(await _confirm(session, "call-2"))
+        call: held.HeldCall = gate.remember.await_args.args[1]
+        assert call.review_id == stub["review_id"]
+        await _send(session, _APPROVED)
+        rows = await _resolve_approved(session, call)
+
+    [row] = rows
+    assert row.metadata["held_call"]["outcome"] == "approved"
+    part = {
+        "type": f"tool-{_CONFIRM}",
+        "toolCallId": "call-2",
+        "state": "output-available",
+        "input": call.args,
+        "output": stub,
+    }
+    result = {"content": row.content, "metadata": row.metadata}
+    _assert_fixture("heldConfirm.json", {"part": part, "result": result})
+
+
+async def _resolve_approved(session: ChatSession, call: held.HeldCall) -> list[Any]:
+    """The rows ``held.resolve_answered`` writes once the gate's card is approved."""
+    approved = SimpleNamespace(
+        node_exec_id=call.review_id,
+        status=ReviewStatus.APPROVED,
+        session_id=session.session_id,
+        created_at=datetime.now(UTC),
+        updated_at=None,
+        reviewed_at=datetime.now(UTC),
+        payload={
+            **review_payload(call.tool_name, call.args),
+            HELD_GENERATION: call.generation,
+        },
+    )
+    reviews = SimpleNamespace(
+        get_reviews_by_node_exec_ids=AsyncMock(return_value={call.review_id: approved})
+    )
+    rows: list[Any] = []
+    with (
+        patch(f"{_GATE}.held._held", AsyncMock(return_value={call.review_id: call})),
+        patch(f"{_GATE}.held._claim", AsyncMock(return_value=True)),
+        patch(f"{_GATE}.held.review_db", return_value=reviews),
+        patch(f"{_GATE}.review_store.consume", AsyncMock(return_value=True)),
+    ):
+        async for _status in held.resolve_answered(_USER, session, rows.append):
+            pass
+    return rows
+
+
 def _assert_fixture(name: str, value: Any) -> None:
     path = FIXTURES / name
     if os.environ.get("UPDATE_CARD_FIXTURE"):
@@ -312,6 +346,42 @@ async def _confirm_soul(session: ChatSession, call_id: str):
     return await ConfirmExpertSoulUpdateTool().execute(
         _USER, session, call_id, confirmation_id=_ID
     )
+
+
+@contextmanager
+def _gate(mode: str):
+    """The gate on in ``mode``, or off; a supervisor that would allow anything,
+    so only the tool itself can stop a confirm."""
+    store = SimpleNamespace(
+        find_review=AsyncMock(return_value=None),
+        open_review=AsyncMock(return_value=Headline(ask="Confirm the team change")),
+        supervise=AsyncMock(return_value=Judgement(allowed=True, reason="")),
+        remember=AsyncMock(return_value=True),
+    )
+    with (
+        patch(
+            f"{_GATE}.is_feature_enabled", AsyncMock(return_value=mode != "gate_off")
+        ),
+        patch(f"{_GATE}.review_store.find_review", store.find_review),
+        patch(f"{_GATE}.review_store.open_review", store.open_review),
+        patch(f"{_GATE}.held.remember", store.remember),
+        patch(f"{_GATE}.chat_rules.rule_for", AsyncMock(return_value=None)),
+        patch(f"{_GATE}.supervise", store.supervise),
+        patch(
+            f"{_GATE}.capture_cost_context",
+            AsyncMock(
+                side_effect=lambda user_id: TrialCostContext(
+                    user_id=user_id, trial_id=None
+                )
+            ),
+        ),
+        patch(f"{_GATE}.reads.release_held_read", AsyncMock(return_value=None)),
+        patch(f"{_GATE}.reads.screen_read", AsyncMock(return_value=None)),
+        patch.object(expert_handoff_proposal, "uuid", _FIXED_UUID),
+        patch.object(update_expert, "uuid", _FIXED_UUID),
+        patch.object(update_soul, "uuid", _FIXED_UUID),
+    ):
+        yield store
 
 
 @contextmanager

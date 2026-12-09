@@ -134,16 +134,6 @@ def _unapproved_preview_error(session_id: str) -> ErrorResponse:
     )
 
 
-def _declined_preview_error(session_id: str) -> ErrorResponse:
-    return ErrorResponse(
-        message=(
-            "The user declined this change on its card, so it was discarded and "
-            "nothing changed. Do not propose it again unless they ask."
-        ),
-        session_id=session_id,
-    )
-
-
 def _already_confirmed_error(session_id: str) -> ErrorResponse:
     return ErrorResponse(
         message=(
@@ -311,6 +301,16 @@ async def load_bound_proposal(
     if isinstance(consumed, ErrorResponse):
         await _release_claim(redis, claim)
     return consumed
+
+
+def _declined_preview_error(session_id: str) -> ErrorResponse:
+    return ErrorResponse(
+        message=(
+            "The user declined this change on its card, so it was discarded and "
+            "nothing changed. Do not propose it again unless they ask."
+        ),
+        session_id=session_id,
+    )
 
 
 async def _consume(
