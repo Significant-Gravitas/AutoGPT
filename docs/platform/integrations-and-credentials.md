@@ -103,7 +103,7 @@ Otto looks for a way in and offers what fits:
 
 Zapier and Composio are both in **Connect a service** as MCP servers, and each works with hundreds of other apps. If your app works with one of them, connect it, and Otto can use your app through it.
 
-You can also suggest an app in the [AutoGPT Discord](https://discord.gg/autogpt), or open a [feature request on GitHub](https://github.com/Significant-Gravitas/AutoGPT/issues/new?template=2.feature.yml).
+You can also ask for an app with the **Request an integration** form at [agpt.co/integrations](https://agpt.co/integrations/#request). Requests go to the team that builds AutoGPT's integrations.
 
 ## Remove a connection
 
