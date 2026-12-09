@@ -1577,9 +1577,8 @@ and asks for no tasks.
     decisions plus those rows.
   - **Ready for you** ("2 new"): every new result at once
     (`ReadyForYouSection`), one card per result in a grid, two columns from
-    780 px of Home's width and one below. Each cell is its own size
-    container, so a half-width card keeps to one pane (its steps behind "Open
-    in chat" until the result card is restyled).
+    780 px of Home's width and one below (the result card, below). Each cell
+    is its own size container.
   - **In motion** ("3 tasks"): one row per task being worked on
     (`InMotionList`, from the feed's `in_motion`): the Expert's face, the
     title, one plain line and, when the task has steps, a meter
@@ -1655,6 +1654,29 @@ and asks for no tasks.
   ("Client 1, Client 2, Client 3 and 7 more") is read out only, on Home at
   any width; an Expert's sheet, which has no work pane, still shows it, and
   shows a question's draft above its choices.
+- **The result card** (`ResultCard`) follows the mock's Ready for you, in
+  one column with no work pane: the Expert (a 40 px face) with "New" at the
+  end of the byline as the info dot and a grey word (`NewMark`, never a
+  pill, and never "Skipped": results are not skipped); the lead as the
+  card's h4 in the `h5` style, which is the server's `result_lead` (what the
+  Expert found, else its result line, else "I finished “…”.", sent as the
+  card's ask); what the answered actions came to as one grey line when any
+  were counted ("8 sent, 2 not sent", from the result's counts, so a file
+  count never repeats the file rows); up to three points as a plain list
+  with grey bullets, named "What I found" for a screen reader, from the
+  result's `points` and only those (none given, no list); the files as
+  quiet `surface-muted` rows with a secondary "Open"; then "What I did", a
+  ghost button (`aria-expanded`) that opens the task's steps in place in a
+  `surface-muted` box (`StepsPane` without a title, since the button names
+  them), beside the quiet "Open in chat"; a task with no steps has only the
+  link. Last, under a hairline, the one next step as a quiet row
+  (`NextStepOffer`): the Expert's short question, a secondary button that
+  says what will happen and a ghost "Not now", in one line from 440 px of
+  the card's width and the question on its own line below that. The row is
+  a group named by its question, so each result's "Not now" says which
+  offer it turns down. There is no tinted box. Answering it removes the card
+  with its confirmation, as before. In an Expert's sheet a result is still
+  a row (its lead, and the count line or how many files were saved).
 - **The parts of a grouped approval** are one column of rows
   (`GroupedApprovals`, `PartRow`) under a line that says how many and what
   to do: "10 emails. Pick one to read it. Untick any to leave out." ("3
@@ -1745,9 +1767,13 @@ and asks for no tasks.
   one in front was answered), the first open decision comes to the front.
   The stepper's "N done" counts asks only. Results are not skipped, so
   "Skip for now" is on decisions only.
-- **A result seen once stays seen.** Home marks a result seen when its card
-  is drawn under Ready for you and when it is opened from Home: "Open in chat" on the
-  card, its row under "New" in a teammate's sheet, or its file. A result
+- **A result seen once stays seen.** Home marks a result seen once it is
+  on screen under Ready for you (the first time 30% of its card is in view,
+  through the chat card's `useSeenWhenShown`; once per card; with no
+  IntersectionObserver it counts as shown when drawn), and when it is opened
+  from Home: "Open in chat" on the card, its row under "New" in a
+  teammate's sheet, or its file. A result seen here stays on screen for the
+  visit when a read drops it. A result
   that leaves the feed because it was seen somewhere else (the chat, an
   email) leaves quietly: it is not counted in the "N done" chip and not
   said to be "Answered elsewhere", which is for asks.
@@ -2120,7 +2146,9 @@ the Tasks section of `docs/engineering/tracking-plan.md`; names are in
   `home_task_card_skipped`, from the browser. Home only renders with tasks
   on, and like the server's senders the page sends nothing when the feed
   names no group (`HomeFeed.tasks_group` is null when the group read failed
-  or the flag went off within the switch's minute). A card's `position` and
+  or the flag went off within the switch's minute). A decision is shown
+  when it comes to the front of Needs you, a result the first time 30% of
+  its card is on screen under Ready for you. A card's `position` and
   `cards_total` come from the card queue itself (`HomeTasksContent` passes
   the shown card's place to `onCardShown`, `useCardQueue` a skipped card's
   to `onSkip`): its place among the cards

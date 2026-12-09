@@ -130,10 +130,10 @@ describe("A quiet day", () => {
       await screen.findByRole("heading", { name: "One result is ready" }),
     ).toBeDefined();
     expect(
-      screen.getByRole("heading", { name: "Quote request follow-ups" }),
+      screen.getByRole("heading", { name: newResults.cards[1].ask }),
     ).toBeDefined();
     expect(
-      screen.queryByRole("heading", { name: "Blog post ideas for December" }),
+      screen.queryByRole("heading", { name: newResults.cards[0].ask }),
     ).toBeNull();
   });
 

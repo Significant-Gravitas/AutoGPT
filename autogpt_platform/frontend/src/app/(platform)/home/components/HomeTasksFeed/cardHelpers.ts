@@ -141,11 +141,21 @@ function whyNow(card: HomeTaskCard, now: Date) {
   return waitingSince(card.created_at, now) ?? (card.why_now || null);
 }
 
+/** The most points a result card lists, as the server keeps them. */
+const MAX_POINTS = 3;
+
 function toResult(card: HomeTaskCard, task: TaskView): HomeTaskResult {
   const step = task.next_step;
   const offered = step && (step.state ?? "offered") === "offered";
   const summary = card.why_now && card.why_now !== card.ask ? card.why_now : "";
   return {
+    // The server asks a result card with its lead (`card_copy.result_lead`).
+    lead: card.ask,
+    points: (task.result?.points ?? [])
+      .map((point) => point.trim())
+      .filter(Boolean)
+      .slice(0, MAX_POINTS),
+    countLine: resultLine(task.result),
     summary,
     files: (task.result?.files ?? []).map((file) => ({
       id: file.id,

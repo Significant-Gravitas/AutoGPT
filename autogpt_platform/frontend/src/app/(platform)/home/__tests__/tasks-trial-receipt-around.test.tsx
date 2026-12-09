@@ -23,6 +23,7 @@ import {
   trialWeekWithCardFeed,
   weekScheduled,
 } from "../components/HomeTasksFeed/__fixtures__/feedReceipt";
+import { ShownAtOnce } from "./onScreen";
 import { facts, receiptCard } from "./receiptQueries";
 import { renderTasksFeed } from "./renderTasksFeed";
 import { capturePosts, serveFeeds } from "./taskFeed";
@@ -44,6 +45,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 const WEEK = "Your first week with the team";
@@ -85,6 +87,8 @@ describe("behind the receipt", () => {
   });
 
   test("a new result behind it is not marked seen until it is shown", async () => {
+    // Whatever is drawn is on screen: only the receipt hides the result.
+    vi.stubGlobal("IntersectionObserver", ShownAtOnce);
     serveFeeds(homeFeed({ ...trialWeekFeed, cards: [result] }));
     const seen = capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
     const user = userEvent.setup();

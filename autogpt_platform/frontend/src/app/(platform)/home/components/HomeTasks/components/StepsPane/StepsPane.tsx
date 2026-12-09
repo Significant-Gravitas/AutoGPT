@@ -8,13 +8,15 @@ import type { IconSvgElement } from "@hugeicons/react";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import type { Tone } from "@/components/styles/tones";
+import { cn } from "@/lib/utils";
 import { TaskStatusDot } from "@/app/(platform)/copilot/components/ChatTasks/components/TaskStatusDot/TaskStatusDot";
 import type { HomeTaskStep, HomeTaskStepState } from "../../types";
 import { PaneNote, PaneTitle } from "../PreviewPane/PreviewPaper";
 import { getStepWindow } from "./helpers";
 
 interface Props {
-  title: string;
+  /** None where a button already names the steps ("What I did"). */
+  title?: string;
   steps: HomeTaskStep[];
   note?: string;
   /** A plan not started yet: every step reads at full strength. */
@@ -78,13 +80,17 @@ export function StepsPane({
   const view = getStepWindow(steps);
   return (
     <div className="flex flex-col">
-      <PaneTitle as={titleAs}>{title}</PaneTitle>
+      {title ? <PaneTitle as={titleAs}>{title}</PaneTitle> : null}
       {steps.length === 0 ? (
-        <Text variant="body-md" tone="secondary" className="mt-2">
+        <Text
+          variant="body-md"
+          tone="secondary"
+          className={cn(title && "mt-2")}
+        >
           No to-do list for this task yet.
         </Text>
       ) : (
-        <ul className="mt-2 flex flex-col gap-2.5">
+        <ul className={cn("flex flex-col gap-2.5", title && "mt-2")}>
           {view.doneBefore > 0 ? (
             <StepCount>{`${view.doneBefore} earlier steps done`}</StepCount>
           ) : null}

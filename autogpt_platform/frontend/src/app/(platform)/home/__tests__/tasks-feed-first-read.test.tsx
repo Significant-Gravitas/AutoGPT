@@ -21,6 +21,7 @@ import {
   member,
   taskView,
 } from "../components/HomeTasksFeed/__fixtures__/feeds";
+import { ShownAtOnce } from "./onScreen";
 import { fakeSuggestions } from "./renderTasksFeed";
 import { capturePosts } from "./taskFeed";
 
@@ -37,6 +38,8 @@ vi.mock("next/navigation", () => ({
 beforeEach(() => {
   capture.mockReset();
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+  // Every card drawn is on screen, so a result drawn is seen at once.
+  vi.stubGlobal("IntersectionObserver", ShownAtOnce);
 });
 
 const teardowns: (() => void)[] = [];
@@ -44,6 +47,7 @@ const teardowns: (() => void)[] = [];
 afterEach(() => {
   teardowns.splice(0).forEach((teardown) => teardown());
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   focusManager.setFocused(undefined);
 });
 

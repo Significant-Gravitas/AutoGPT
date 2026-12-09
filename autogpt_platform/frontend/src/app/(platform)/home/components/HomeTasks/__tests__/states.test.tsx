@@ -78,13 +78,11 @@ describe("Home's headings", () => {
   });
 
   test("new results nest the same way, all at once under Ready for you", () => {
+    // A result's steps wait behind "What I did", so it adds no pane title.
     expect(outline(newResults)).toEqual([
       "H2 Two results are ready",
       "H3 Ready for you",
-      ...newResults.cards.flatMap((card) => [
-        `H4 ${card.ask}`,
-        ...(card.work?.kind === "steps" ? [`H5 ${card.work.title}`] : []),
-      ]),
+      ...newResults.cards.map((card) => `H4 ${card.ask}`),
       "H3 Your team",
     ]);
   });

@@ -12,6 +12,7 @@ import {
   max,
   taskView,
 } from "../components/HomeTasksFeed/__fixtures__/feeds";
+import { ShownAtOnce } from "./onScreen";
 import { capturePosts, serveFeeds } from "./taskFeed";
 
 const { push } = vi.hoisted(() => ({ push: vi.fn() }));
@@ -25,10 +26,13 @@ vi.mock("next/navigation", () => ({
 beforeEach(() => {
   push.mockReset();
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+  // Every result drawn is on screen, so each is seen as it is drawn.
+  vi.stubGlobal("IntersectionObserver", ShownAtOnce);
 });
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   focusManager.setFocused(undefined);
 });
 
@@ -83,11 +87,14 @@ describe("A finished task's result on Home", () => {
     const card = await screen.findByRole("article", {
       name: "I found 20 design agencies in Berlin, each with a contact.",
     });
-    expect(within(card).getByText("1 file saved")).toBeDefined();
+    // The file row says what was saved; the steps wait behind What I did.
+    expect(within(card).queryByText("1 file saved")).toBeNull();
     expect(
       within(card).getByRole("button", { name: "Open berlin-agencies.csv" }),
     ).toBeDefined();
-    expect(within(card).getByText("Save the list to Files")).toBeDefined();
+    expect(
+      within(card).getByRole("button", { name: "What I did" }),
+    ).toBeDefined();
     await waitFor(() => expect(seen.urls).toHaveLength(1));
     expect(seen.urls[0]).toMatch(/t-agencies\/seen$/);
 

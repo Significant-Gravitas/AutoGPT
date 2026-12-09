@@ -87,6 +87,17 @@ export interface HomeTaskFile {
 
 /** A finished task's result, and the one next step its Expert offers. */
 export interface HomeTaskResult {
+  /** What the card leads with: what was found, else the Expert's result
+   *  line, else "I finished …" (the server's `result_lead`). */
+  lead: string;
+  /** Up to three short points on what was found; none when the Expert
+   *  gave none. */
+  points: string[];
+  /** What the answered actions came to: "8 sent, 2 not sent"; empty when
+   *  none were counted. */
+  countLine: string;
+  /** The line under the result in a teammate's sheet: the count line, else
+   *  how many files were saved. */
   summary: string;
   files: HomeTaskFile[];
   nextStep: { ask: string; button: string } | null;

@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import { screen } from "@/tests/integrations/test-utils";
 import { describe, expect, test } from "vitest";
 import { linkedInPost, quickBooks } from "../__fixtures__/cards";
@@ -49,7 +50,7 @@ describe("The steps beside a card", () => {
     expect(screen.queryByText(/Waiting on you/)).toBeNull();
   });
 
-  test("a result's finished task never says it waits on the person", () => {
+  test("a result's finished task never says it waits on the person", async () => {
     const [result] = newResults.cards;
     const card: HomeTaskCardView = {
       ...result,
@@ -63,11 +64,12 @@ describe("The steps beside a card", () => {
       },
     };
     renderHomeTasks({ ...newResults, cards: [card] });
+    await userEvent.click(screen.getByRole("button", { name: "What I did" }));
 
     expect(spoken("Saved the list")).toBe("Saved the list, In progress");
   });
 
-  test("the step in progress is a still dark dot, never the brand colour", () => {
+  test("the step in progress is a still dark dot, never the brand colour", async () => {
     const [result] = newResults.cards;
     const card: HomeTaskCardView = {
       ...result,
@@ -81,6 +83,7 @@ describe("The steps beside a card", () => {
       },
     };
     renderHomeTasks({ ...newResults, cards: [card] });
+    await userEvent.click(screen.getByRole("button", { name: "What I did" }));
 
     const row = screen.getByText("Saved the list").closest("li")!;
     const mark = row.querySelector("[data-testid='task-status-dot']");

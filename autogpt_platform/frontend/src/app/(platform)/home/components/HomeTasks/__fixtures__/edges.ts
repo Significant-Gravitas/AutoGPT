@@ -21,10 +21,15 @@ export const newResults: HomeTasksView = emptyView({
       kind: "result",
       label: "Blog ideas",
       expert: maria,
-      ask: "Blog post ideas for December",
+      ask: "A gift guide for framed prints leads the December ideas.",
       result: {
-        summary:
-          "Ten ideas ranked by how many people search for them. The top two are a gift guide for framed prints and a guide to picking a frame size.",
+        lead: "A gift guide for framed prints leads the December ideas.",
+        points: [
+          "Ten ideas, ranked by how many people search for them.",
+          "A guide to picking a frame size comes second.",
+        ],
+        countLine: "",
+        summary: "1 file saved",
         files: [
           { id: "f1", name: "december-blog-ideas.md", meta: "Saved to Files" },
         ],
@@ -51,10 +56,12 @@ export const newResults: HomeTasksView = emptyView({
       kind: "result",
       label: "Follow-ups",
       expert: max,
-      ask: "Quote request follow-ups",
+      ask: "8 follow-ups went out; one address bounced.",
       result: {
-        summary:
-          "8 follow-ups sent after you approved the template. One address bounced. It is listed with a phone number.",
+        lead: "8 follow-ups went out; one address bounced.",
+        points: [],
+        countLine: "8 sent, 1 not sent",
+        summary: "8 sent, 1 not sent",
         files: [{ id: "f2", name: "quote-follow-ups.md" }],
         nextStep: null,
       },

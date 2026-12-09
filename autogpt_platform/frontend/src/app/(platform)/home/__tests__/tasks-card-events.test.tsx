@@ -1,6 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { screen, waitFor, within } from "@/tests/integrations/test-utils";
+import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
+import { ShownOnCue, forgetWatches, scrollIntoView } from "./onScreen";
 import { renderTasksFeed } from "./renderTasksFeed";
 import {
   NOW,
@@ -32,6 +33,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  forgetWatches();
 });
 
 const emails = taskView("t-emails", { title: "Quote follow-ups" });
@@ -182,6 +185,66 @@ describe("Home's task card events", () => {
     });
     expect(sent("home_task_card_skipped")).toEqual([
       expect.objectContaining({ task_id: "t-b", position: 0, cards_total: 2 }),
+    ]);
+  });
+
+  test("each result is reported shown once it is on screen, with its place", async () => {
+    vi.stubGlobal("IntersectionObserver", ShownOnCue);
+    const finished = (id: string, title: string) =>
+      taskView(id, {
+        title,
+        status: "DONE",
+        live_status: "DONE",
+        result: { summary: `${title} is ready.` },
+      });
+    serveFeeds(
+      homeFeed({
+        cards: [
+          cards[1],
+          askCard(
+            "result",
+            finished("t-r1", "Weekly totals"),
+            "Weekly totals is ready.",
+          ),
+          askCard(
+            "result",
+            finished("t-r2", "Berlin agencies"),
+            "Berlin agencies is ready.",
+          ),
+        ],
+        tasks_group: "on",
+        team: [member(max, "new_result", { new_results: 2 })],
+      }),
+    );
+    capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
+    renderTasksFeed();
+
+    await screen.findByRole("article", {
+      name: "Should the refund go back to the card?",
+    });
+    const second = await screen.findByRole("article", {
+      name: "Berlin agencies is ready.",
+    });
+    await waitFor(() => expect(sent("home_task_card_shown")).toHaveLength(1));
+    expect(sent("home_task_card_shown")[0]).toMatchObject({
+      task_id: "t-refund",
+    });
+
+    await act(async () => scrollIntoView(second));
+    await act(async () => scrollIntoView(second));
+    await waitFor(() => expect(sent("home_task_card_shown")).toHaveLength(2));
+    expect(sent("home_task_card_shown")[1]).toMatchObject({
+      task_id: "t-r2",
+      card_kind: "result",
+      position: 2,
+      cards_total: 3,
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(sent("home_task_card_shown").map((event) => event.task_id)).toEqual([
+      "t-refund",
+      "t-r2",
     ]);
   });
 

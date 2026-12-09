@@ -108,8 +108,15 @@ const agencies = taskView("t-agencies", {
   ],
   result: {
     summary: "20 design agencies in Berlin, each with a named contact.",
+    found: "I found 20 design agencies in Berlin, each with a named contact.",
+    points: [
+      "Six already sell framed prints in their studios.",
+      "Four list a contact for partnerships.",
+    ],
     files: [{ id: "file-agencies", name: "berlin-agencies.csv" }],
   },
+  result_lead:
+    "I found 20 design agencies in Berlin, each with a named contact.",
   next_step: {
     ask: "Want me to look for new ones every Monday?",
     button: "Yes, every Monday",
