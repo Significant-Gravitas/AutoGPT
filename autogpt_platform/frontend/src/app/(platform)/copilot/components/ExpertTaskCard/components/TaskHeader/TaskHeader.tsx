@@ -27,8 +27,7 @@ export function TaskHeader({ titleId, title, expert, status, actions }: Props) {
         <Text
           as="h3"
           id={titleId}
-          variant="body-md"
-          weight="medium"
+          variant="h5"
           tone="primary"
           className="break-words"
         >

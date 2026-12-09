@@ -45,7 +45,10 @@ afterEach(() => {
 describe("where a running task's card says the result will be", () => {
   test.each([
     [true, "You can leave. You'll get an email when it's ready."],
-    [false, "You can leave. It'll be on Home when it's ready."],
+    [
+      false,
+      "You can leave. It'll be on Home when I need you or when it's done.",
+    ],
   ])(
     "follows the server's answer on the task email (reachable: %s)",
     async (reachable, line) => {

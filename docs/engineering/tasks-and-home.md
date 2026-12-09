@@ -1053,13 +1053,14 @@ chat never shows tasks.
   that task's chat runs a turn, so its pointer's dot stops within seconds,
   else every 30 seconds.
 - **Leaving.** A live card says the person can leave and where the result
-  will be: "You can leave. You'll get an email when it's ready." only when
-  the chat's task list says Otto's task email can reach them
+  will be, as one plain grey line at its foot (body-sm, secondary tone, no
+  box or icon): "You can leave. You'll get an email when it's ready." only
+  when the chat's task list says Otto's task email can reach them
   (`email_reachable`, see "Whether the email can reach the person" under
-  Otto's email), else "You can leave. It'll be on Home when it's ready."
-  Unknown (the list still loading, or no answer) counts as no. The card
-  reads nothing else for it. The email is Otto's, so the line is not the
-  Expert's promise.
+  Otto's email), else "You can leave. It'll be on Home when I need you or
+  when it's done." (the mock's words). Unknown (the list still loading, or
+  no answer) counts as no. The card reads nothing else for it. The email is
+  Otto's, so the line is not the Expert's promise.
 - **Approvals.** A task waiting on approvals shows them in its card. One
   waiting approval asks its own question, as Home asks it ("OK to create
   library folder “Client notes”?"); several are said in the keeper's words
@@ -1135,12 +1136,17 @@ chat never shows tasks.
   with a light grey dot. The four-stage track (Asked, Working, Your call,
   Done) is gone: it drew "Your call" as passed on a task that never asked.
   The pointer card in the chat that handed the work out shows the same
-  mark. The notices carry no tinted fill: a scheduled task's next run is a
-  plain grey line beside a grey repeat icon, a stuck task's reason is in
-  the error tone on the words alone (with "Ask Max to try again"), and an
+  mark. The notices carry no fill and no box: a scheduled task's next run
+  is a plain grey line beside a grey repeat icon, a stuck task's reason is
+  in the error tone on the words alone (with "Ask Max to try again"), a
+  stopped task's notice is its grey icon and reason ("Stopped tracking",
+  "Given to Sam") with its line and button straight on the card, and an
   answer that can't be confirmed is grey text beside a warning dot. The
   live line's dot and the step in progress use the same small dots
   (`TaskStatusDot`): the step in progress is the action dot, never brand.
+  The card's title is its h3 in the `h5` heading look (Poppins, as the
+  mock), with "Max, Account Executive" under it. Every mark is listed in
+  "Colour and status marks" below.
 - **Holding the chat's end.** The chat's scroll area holds a thread at its
   end a frame late, so task cards that grow while it is held there (a task
   finishing with its result and next step) move the scroll by their own
@@ -1161,6 +1167,8 @@ chat never shows tasks.
   focus to the card. A start not paged in yet is quoted from the task
   list's `start_text`; a task that did not start from a message quotes its
   title.
+  The quote sits on the muted paper (`surface-muted`) with a grey rule down
+  its left side, as the mock's quoted update.
 - **Moving a task.** A task given to someone else is cancelled and its new
   task begins the moment it closed, so the new owner's pointer takes the old
   card's place. A closed card says why it closed (stopped, given to whom,

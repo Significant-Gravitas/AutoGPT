@@ -18,6 +18,14 @@ describe("TaskQuote", () => {
     expect(onJump).toHaveBeenCalledTimes(1);
   });
 
+  test("sits on the muted paper with its grey rule, as the mock draws it", () => {
+    render(<TaskQuote title="Follow up" startText={START} onJump={vi.fn()} />);
+    const quote = screen.getByTestId("task-quote");
+    expect(quote.className).toContain("bg-surface-muted");
+    expect(quote.className).toContain("border-l-2 border-border-strong");
+    expect(quote.className).not.toMatch(/(^| )bg-surface-hover/);
+  });
+
   test("jumps from the keyboard with Enter and Space", async () => {
     const onJump = vi.fn();
     render(<TaskQuote title="Follow up" startText={START} onJump={onJump} />);

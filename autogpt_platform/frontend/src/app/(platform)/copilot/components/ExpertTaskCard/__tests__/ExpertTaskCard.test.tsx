@@ -282,9 +282,52 @@ describe("ExpertTaskCard status", () => {
   test("while a turn works on it, the card says the customer can leave", () => {
     renderCard({ status: "working", currentLine: "Checking each one" });
     expect(
-      screen.getByText("You can leave. It'll be on Home when it's ready."),
+      screen.getByText(
+        "You can leave. It'll be on Home when I need you or when it's done.",
+      ),
     ).toBeDefined();
     expect(screen.getByText("Checking each one")).toBeDefined();
+  });
+
+  test("the leave line is a plain grey line, with no box or icon", () => {
+    renderCard({ status: "working", currentLine: "Checking each one" });
+    const line = screen.getByText(
+      "You can leave. It'll be on Home when I need you or when it's done.",
+    );
+    expect(line.className).toContain("text-foreground-secondary");
+    expect(line.className).toContain("text-body-sm");
+    const card = screen.getByTestId("expert-task-card");
+    let box = line.parentElement;
+    while (box && box !== card) {
+      expect(box.className).not.toMatch(/bg-surface-muted|rounded-xl/);
+      expect(box.querySelector("svg")).toBeNull();
+      box = box.parentElement;
+    }
+  });
+
+  test("a stopped task's notice sits on the card with no box", () => {
+    renderCard({
+      status: "cancelled",
+      cancelReason: "untracked",
+      onTrack: vi.fn(),
+    });
+    const notice = screen.getByTestId("expert-task-cancelled");
+    expect(notice.className).not.toMatch(/bg-surface|rounded/);
+    expect(
+      within(notice).getByText(
+        "Max will answer here in the chat and nothing shows on Home.",
+      ),
+    ).toBeDefined();
+  });
+
+  test("the title is the card's h3 in the h5 heading look", () => {
+    renderCard();
+    const title = screen.getByRole("heading", {
+      level: 3,
+      name: "Find 20 design agencies in Berlin",
+    });
+    expect(title.className).toContain("font-poppins");
+    expect(title.className).toContain("text-body-lg");
   });
 
   test("an email is promised only when one can reach the customer", () => {

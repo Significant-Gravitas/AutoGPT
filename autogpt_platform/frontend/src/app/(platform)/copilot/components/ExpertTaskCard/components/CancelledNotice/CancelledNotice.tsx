@@ -41,10 +41,7 @@ export function CancelledNotice({
   const untracked = reason === "untracked";
   const moved = reason === "reassigned" ? movedTo : null;
   return (
-    <div
-      data-testid="expert-task-cancelled"
-      className="flex flex-col gap-1 rounded-xl bg-surface-muted px-3.5 py-3"
-    >
+    <div data-testid="expert-task-cancelled" className="flex flex-col gap-1">
       <div className="flex items-center gap-2" aria-hidden="true">
         <Icon icon={ICONS[reason]} size={16} tone="muted" />
         <Text as="span" variant="body" weight="medium" tone="secondary">
