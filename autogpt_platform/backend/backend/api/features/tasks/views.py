@@ -26,7 +26,7 @@ from backend.data.expert_task_models import (
     ExpertTaskLink,
     ExpertTaskResult,
 )
-from backend.data.expert_task_reads import AskingText, TaskChat
+from backend.data.expert_task_reads import AskingText, GateAnswerRow, TaskChat
 
 from . import card_copy
 from .answered import TaskAnswered, answers_in_flight
@@ -139,15 +139,23 @@ def answers_by_task(
     inputs: ViewInputs,
     answered_reviews: dict[str, PendingHumanReviewModel],
     now: datetime,
+    gate_rows: dict[str, list[GateAnswerRow]] | None = None,
 ) -> dict[str, TaskAnswered]:
     """The answers each open task of *tasks* carries that no keeper run has
     read yet (``answered.answers_in_flight``), by task id: *inputs* hold the
-    waiting cards, *answered_reviews* those answered since."""
+    waiting cards, *answered_reviews* those answered since, *gate_rows* the
+    rows the gate wrote for answers, by session id."""
+    rows = gate_rows or {}
     return {
         task.id: answered
         for task in tasks
         if task.is_open
-        and (answered := _in_flight(task, inputs, answered_reviews, now)) is not None
+        and (
+            answered := _in_flight(
+                task, inputs, answered_reviews, now, rows.get(task.session_id, [])
+            )
+        )
+        is not None
     }
 
 
@@ -156,11 +164,14 @@ def _in_flight(
     inputs: ViewInputs,
     answered_reviews: dict[str, PendingHumanReviewModel],
     now: datetime,
+    gate_rows: list[GateAnswerRow],
 ) -> TaskAnswered | None:
     links = inputs.links.get(task.id, [])
     waiting = waiting_links(links, inputs.reviews)
     chat = inputs.chats.get(task.session_id)
-    return answers_in_flight(task, links, waiting, answered_reviews, chat, now)
+    return answers_in_flight(
+        task, links, waiting, answered_reviews, chat, now, gate_rows
+    )
 
 
 def _answered_view(

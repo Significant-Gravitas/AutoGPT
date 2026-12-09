@@ -563,3 +563,70 @@ async def test_approvals_answered_before_the_keeper_reads_them_read_as_work(
     assert (scout["state"], scout["line"]) == ("working", "3 approved. Scout is on it.")
     row = await expert_tasks.get_expert_task(task_id, user_id)
     assert row is not None and row.status == ExpertTaskStatus.NEEDS_YOU
+
+
+async def test_approvals_the_answers_turn_ran_read_as_work_until_the_keeper_reads(
+    user_id, client_for, tasks_on
+):
+    """The turn an answer starts spends each card as it runs its call, long
+    before the keeper's write after the reply: the wake it started, then each
+    call's result row, still say the answer is with the Expert."""
+    expert = await new_expert(user_id)
+    chat = await new_chat(user_id, expert)
+    task_id = await new_task(
+        task_draft(user_id, chat, expert_id=expert), ExpertTaskStatus.NEEDS_YOU
+    )
+    await ExpertTask.prisma().update(
+        where={"id": task_id}, data={"waitingOn": approvals_line(2)}
+    )
+    reviews = [f"spent-{task_id}-{n}" for n in range(2)]
+    for review_id in reviews:
+        await _park(user_id, chat, task_id, review_id)
+    # The answer's turn spends both cards before their results reach the chat.
+    await PendingHumanReview.prisma().delete_many(where={"nodeExecId": {"in": reviews}})
+    await ChatMessage.prisma().create(
+        data={
+            "sessionId": chat,
+            "role": "user",
+            "content": "Answers came in",
+            "sequence": 0,
+            "metadata": SafeJson({"held_calls_answered": True}),
+        }
+    )
+
+    async with client_for(user_id) as client:
+        running = (await client.get("/api/tasks/home")).json()
+        for n, (review_id, outcome) in enumerate(
+            zip(reviews, ("approved", "rejected"))
+        ):
+            await ChatMessage.prisma().create(
+                data={
+                    "sessionId": chat,
+                    "role": "user",
+                    "content": "<held_call_result>ok</held_call_result>",
+                    "sequence": n + 1,
+                    "metadata": SafeJson(
+                        {
+                            "held_call": {
+                                "review_id": review_id,
+                                "tool_call_id": f"call-{review_id}",
+                                "outcome": outcome,
+                            }
+                        }
+                    ),
+                }
+            )
+        feed = (await client.get("/api/tasks/home")).json()
+        [view] = (await client.get(f"/api/tasks/chat/{chat}")).json()["tasks"]
+
+    assert running["summary"]["carrying_on"] == 1
+    scout = next(row for row in running["team"] if row["expert"])
+    assert (scout["state"], scout["line"]) == ("working", "Scout has your answer.")
+    assert feed["summary"]["carrying_on"] == 1
+    assert [card for card in feed["cards"] if card["task"]["id"] == task_id] == []
+    assert view["answered"] == {
+        "approved": 1,
+        "declined": 1,
+        "line": "1 approved. Scout is on it.",
+    }
+    assert view["live_status"] == "WORKING"

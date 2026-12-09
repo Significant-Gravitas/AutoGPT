@@ -6,6 +6,7 @@ from datetime import timedelta
 import pytest
 
 from backend.copilot.tasks.words import QUESTION, approvals_line, unconfirmed_line
+from backend.data.expert_task_reads import GateAnswerRow
 
 from .answered import ANSWER_GRACE, answers_in_flight
 from .feed_fixtures import (
@@ -31,6 +32,7 @@ def _in_flight(
     updated_at=_AT,
     now=NOW,
     read_at=NOW - timedelta(hours=1),
+    gate_rows=(),
     **chat_fields,
 ):
     task = task_row("t", status, waiting_on=waiting_on, last_turn_at=read_at)
@@ -48,7 +50,24 @@ def _in_flight(
         {review.node_exec_id: review for review in reviews},
         chat,
         now,
+        gate_rows,
     )
+
+
+def _result(review_id: str, outcome: str, at=_AT, call: str | None = None):
+    """The result row the gate wrote once the answer's turn ran the call."""
+    return GateAnswerRow(
+        session_id="chat-t",
+        created_at=at,
+        review_id=review_id,
+        tool_call_id=call or f"call-{review_id}",
+        outcome=outcome,
+    )
+
+
+def _wake(at=_AT):
+    """The row the gate wrote to start the turn that carries the answers."""
+    return GateAnswerRow(session_id="chat-t", created_at=at)
 
 
 def test_answered_approvals_are_counted_with_when_they_came():
@@ -136,3 +155,50 @@ def test_a_wait_on_an_answer_with_no_change_since_the_keeper_read_carries_none()
     later = _in_flight(waiting_on=QUESTION, reviews=[], read_at=_AT - timedelta(1))
     assert later is not None and later.question
     assert _in_flight(read_at=_AT + timedelta(seconds=1)) is not None
+
+
+def test_approvals_whose_cards_the_answers_turn_spent_are_read_from_their_results():
+    """Running an approved call spends its card, long before the keeper reads
+    the reply: the result rows the gate wrote say how each was answered."""
+    answered = _in_flight(
+        reviews=[],
+        chat_status="running",
+        gate_rows=[_wake(), _result("r1", "approved"), _result("r2", "rejected")],
+    )
+
+    assert answered is not None
+    assert (answered.approved, answered.declined, answered.question) == (1, 1, False)
+    assert answered.at == _AT
+
+
+def test_a_card_still_standing_and_a_spent_one_count_together():
+    answered = _in_flight(
+        reviews=[answered_card("r2", approved=True, at=_AT)],
+        chat_status="running",
+        gate_rows=[_result("r1", "unknown")],
+    )
+
+    assert answered is not None
+    assert (answered.approved, answered.declined) == (2, 0)
+
+
+def test_a_result_for_another_call_or_from_before_the_keepers_read_is_no_answer():
+    another = [_result("r1", "approved", call="call-another")]
+    before_read = [_result("r1", "approved", at=NOW - timedelta(hours=2))]
+    lapsed = [_result("r1", "expired"), _result("r2", "closed")]
+
+    for rows in (another, before_read, lapsed):
+        assert _in_flight(reviews=[], chat_status="running", gate_rows=rows) is None
+
+
+def test_while_the_answers_turn_runs_a_spent_call_before_its_result_the_wake_says_so():
+    """Between the turn spending a card and the call's result row there is
+    only the wake: the Expert has the answer, nothing counted yet."""
+    answered = _in_flight(reviews=[], chat_status="running", gate_rows=[_wake()])
+
+    assert answered is not None
+    assert (answered.approved, answered.declined, answered.question) == (0, 0, False)
+    assert answered.at == _AT
+    old_wake = [_wake(at=NOW - timedelta(hours=2))]
+    assert _in_flight(reviews=[], chat_status="running", gate_rows=old_wake) is None
+    assert _in_flight(reviews=[], chat_status="running") is None

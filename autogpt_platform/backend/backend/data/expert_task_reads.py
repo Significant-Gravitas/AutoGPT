@@ -6,7 +6,7 @@ server reads these directly; nothing in the executor needs them."""
 
 from collections import defaultdict
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import prisma.models
@@ -49,6 +49,35 @@ CROSS JOIN LATERAL (
 ) a
 WHERE s.id = ANY($1::text[]) AND s."userId" = $2
 ORDER BY s.id, a.sequence"""
+# The rows the approval gate wrote into the chats for answered cards since a
+# time: the wake that started a turn to carry them, and each held call's
+# result (copilot/gate/held.py). $1 chats, $2 user, $3 since.
+_GATE_ANSWER_ROWS = """
+SELECT m."sessionId" AS session_id, m."createdAt" AS created_at,
+  m.metadata->'held_call'->>'review_id' AS review_id,
+  m.metadata->'held_call'->>'tool_call_id' AS tool_call_id,
+  m.metadata->'held_call'->>'outcome' AS outcome
+FROM {schema_prefix}"ChatMessage" m
+JOIN {schema_prefix}"ChatSession" s ON s.id = m."sessionId"
+WHERE m."sessionId" = ANY($1::text[]) AND s."userId" = $2 AND m.role = 'user'
+  AND m."createdAt" >= $3::timestamp
+  AND (m.metadata->'held_call' IS NOT NULL
+    OR m.metadata->'held_calls_answered' IS NOT NULL)
+ORDER BY m."createdAt\""""
+
+
+class GateAnswerRow(BaseModel):
+    """A row the approval gate wrote into a chat for answered cards: a held
+    call's result, which names its card and how it ended, or the wake that
+    started the turn carrying them, which names none."""
+
+    session_id: str
+    created_at: datetime
+    review_id: str | None = None
+    """The card a result answers; None on the wake."""
+    tool_call_id: str = ""
+    outcome: str | None = None
+    """approved | rejected | expired | closed | unknown, on a result."""
 
 
 class AskingText(BaseModel):
@@ -101,6 +130,46 @@ async def list_links_for_tasks(
     for row in rows:
         links[row.taskId].append(ExpertTaskLink.from_db(row))
     return dict(links)
+
+
+async def get_gate_answer_rows(
+    user_id: str, session_ids: Sequence[str], since: datetime
+) -> dict[str, list[GateAnswerRow]]:
+    """The rows the approval gate wrote for answered cards in the user's chats
+    among *session_ids* since *since*, oldest first, keyed by session id."""
+    if not session_ids:
+        return {}
+    rows = await query_raw_with_schema(
+        _GATE_ANSWER_ROWS,
+        sorted(set(session_ids)),
+        user_id,
+        since,
+        model=_GateAnswerRead,
+    )
+    found: defaultdict[str, list[GateAnswerRow]] = defaultdict(list)
+    for row in rows:
+        found[row.session_id].append(
+            GateAnswerRow(
+                session_id=row.session_id,
+                created_at=(
+                    row.created_at
+                    if row.created_at.tzinfo
+                    else row.created_at.replace(tzinfo=UTC)
+                ),
+                review_id=row.review_id or None,
+                tool_call_id=row.tool_call_id or "",
+                outcome=row.outcome or None,
+            )
+        )
+    return dict(found)
+
+
+class _GateAnswerRead(BaseModel):
+    session_id: str
+    created_at: datetime
+    review_id: str | None = None
+    tool_call_id: str | None = None
+    outcome: str | None = None
 
 
 async def get_task_chats(

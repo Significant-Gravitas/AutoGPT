@@ -141,8 +141,9 @@ const RESUMED_AFTER_FINISH: ExpectedResponse = {
   url: /\/api\/chat\/sessions\/[^/]+\/stream\?turn=/,
 };
 // While a task carries an answer the expert has not replied to, Home reads
-// its feed every 5 seconds (and 400 ms after the answer): two reads land
-// within 10 seconds, and the result within a read of the task finishing.
+// its feed every 5 seconds (and 400 ms after the answer): each read lands
+// within 10 seconds of the one before, against 15 while someone only works,
+// and the result within a read of the task finishing.
 const ANSWERED_READS_WITHIN = 10_000;
 const RESULT_AFTER_DONE = 7_000;
 // With nothing working, Home reads its feed every minute.
@@ -1706,17 +1707,37 @@ test.describe("tasks with approvals, flag on", () => {
           timeout: 10_000,
         })
         .toBe(onIt);
+      // Timed from Home's first read after the answer, not from the click:
+      // the answer's own request (which wakes the expert) takes its time.
+      const sinceAnswer = () => reads.filter(({ at }) => at >= answeredAt);
       await expect
-        .poll(
-          () =>
-            reads.filter(({ at }) => at - answeredAt <= ANSWERED_READS_WITHIN)
-              .length,
-          {
-            message: `Home should read its feed at least twice within ${ANSWERED_READS_WITHIN / 1000} s of the answer`,
-            timeout: ANSWERED_READS_WITHIN,
-          },
-        )
+        .poll(() => sinceAnswer().length, {
+          message: "Home should read its feed soon after the answer",
+          timeout: ANSWERED_READS_WITHIN,
+        })
+        .toBeGreaterThanOrEqual(1);
+      const [first] = sinceAnswer();
+      expect(
+        first.feed.summary.carrying_on,
+        "Home's first read after the answer should count the task as carrying it",
+      ).toBe(1);
+      await expect
+        .poll(() => sinceAnswer().length, {
+          message: `Home should read its feed again within ${ANSWERED_READS_WITHIN / 1000} s while the task carries the answer`,
+          timeout: ANSWERED_READS_WITHIN,
+        })
         .toBeGreaterThanOrEqual(2);
+      const [, second] = sinceAnswer();
+      expect(
+        second.at - first.at,
+        "Home should read every few seconds while the answer is carried, not at the working pace",
+      ).toBeLessThanOrEqual(ANSWERED_READS_WITHIN);
+      await expect
+        .poll(() => teamMemberLine(page, chat.expert.name), {
+          message:
+            "the team row should still say it once Home has read the feed",
+        })
+        .toBe(onIt);
       const asked = reads.flatMap(({ feed }) =>
         feed.cards
           .filter((card) => card.task.id === chat.taskID)

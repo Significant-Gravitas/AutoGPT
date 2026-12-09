@@ -145,8 +145,9 @@ def answered_line(answered: TaskAnswered, name: str) -> str:
     answer: what was approved and who is on it ("3 approved. Nadia is on
     it."). Home's toast says the same sentence the moment the answer is
     given. With no name (the Expert's details did not load) the name's
-    sentence is left out."""
-    if answered.question:
+    sentence is left out. Approvals whose results the chat has not got yet
+    (nothing counted) read as a question's answer: the Expert has it."""
+    if answered.question or not (answered.approved or answered.declined):
         return f"{name} has your answer." if name else "Your answer is in."
     if answered.approved:
         said, then = f"{answered.approved} approved.", "is on it."

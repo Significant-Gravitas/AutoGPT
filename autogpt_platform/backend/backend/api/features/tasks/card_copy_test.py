@@ -261,6 +261,9 @@ def test_a_finished_title_is_quoted_with_one_closing_mark(title, ask):
         (3, 2, False, "", "3 approved."),
         (0, 2, False, "", "None approved."),
         (0, 0, True, "", "Your answer is in."),
+        # Approvals whose results the chat has not got yet: nothing counted.
+        (0, 0, False, "Nadia", "Nadia has your answer."),
+        (0, 0, False, "", "Your answer is in."),
     ],
 )
 def test_an_answer_in_flight_says_what_was_answered_and_who_carries_on(

@@ -16,7 +16,7 @@ from backend.api.features.home.helpers import parse_datetime
 from backend.data import expert_task_reads
 from backend.data import human_review as review_db
 from backend.data.expert_task_models import ExpertTask, ExpertTaskEvent, ExpertTaskLink
-from backend.data.expert_task_reads import AskingText, TaskChat
+from backend.data.expert_task_reads import AskingText, GateAnswerRow, TaskChat
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
 from backend.util.settings import Settings
@@ -75,8 +75,44 @@ async def load_inputs(
         start_texts=start_texts,
         asking_texts=asking_texts,
     )
-    in_flight = answers_by_task(tasks, inputs, answered, datetime.now(UTC))
+    gate_rows = await _gate_answer_rows(user_id, tasks, links, reviews, answered)
+    in_flight = answers_by_task(tasks, inputs, answered, datetime.now(UTC), gate_rows)
     return inputs.model_copy(update={"answered": in_flight})
+
+
+async def _gate_answer_rows(
+    user_id: str,
+    tasks: Sequence[ExpertTask],
+    links: dict[str, list[ExpertTaskLink]],
+    waiting: dict[str, PendingHumanReviewModel],
+    answered: dict[str, PendingHumanReviewModel],
+) -> dict[str, list[GateAnswerRow]]:
+    """The rows the gate wrote for answers, since the keeper last read each
+    chat, in the chats of the tasks that wait on approvals whose cards are
+    gone: the turn an answer started spends the card when it runs the call.
+    Read only for those; a failed read costs the answers in flight."""
+    spent = [
+        task
+        for task in tasks
+        if task.status == ExpertTaskStatus.NEEDS_YOU
+        and any(
+            link.kind == "approval"
+            and link.state in (None, "waiting")
+            and link.ref_id not in waiting
+            and link.ref_id not in answered
+            for link in links.get(task.id, [])
+        )
+    ]
+    if not spent:
+        return {}
+    since = min(task.last_turn_at or task.created_at for task in spent)
+    try:
+        return await expert_task_reads.get_gate_answer_rows(
+            user_id, [task.session_id for task in spent], since
+        )
+    except Exception:
+        logger.warning(f"Tasks could not load the chats' answers for {_log(user_id)}")
+        return {}
 
 
 async def _schedules(
