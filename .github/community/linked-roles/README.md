@@ -139,7 +139,7 @@ Done once, in this order.
      DISCORD_APPLICATION_ID=<id> DISCORD_BOT_TOKEN=<token> pnpm register-metadata
      ```
    - Give GitHub Linked its requirement: Links → add this app → turn on "GitHub linked".
-   - Put the GitHub Linked role's id in `wrangler.jsonc` as `BADGE_ROLE_ID`.
+   - Put the GitHub Linked role's id in `wrangler.jsonc` as `BADGE_ROLE_ID`, merge that change to `dev`, and wait for the deploy workflow to finish. Until it's deployed, a move doesn't take the badge off the old account.
 9. **Data**: insert the five `tiers` rows, as in [Tiers](#tiers), and the Contributor row, as in [Extra roles](#extra-roles).
 10. **Check**:
     - Have the bot try to give out a role ranked above its own, and confirm Discord refuses.
