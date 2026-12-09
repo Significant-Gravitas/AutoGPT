@@ -36,7 +36,7 @@ from backend.copilot.model import ChatSession
 from backend.data.db_accessors import experts_db
 from backend.util.cache import cached
 
-from .skills import SKILLS_INDEX_CACHE_TTL_S, is_skills_feature_enabled, list_all_skills
+from .skills import SKILLS_INDEX_CACHE_TTL_S, list_all_skills
 
 logger = logging.getLogger(__name__)
 
@@ -168,12 +168,9 @@ async def _resolve_mcp_host_alias(
 async def session_skill_entries(
     user_id: str, session: ChatSession
 ) -> list[CapabilityEntry]:
-    """The session owner's skills as entries; ``[]`` when the feature is off
-    for the user or the list cannot be read, so a skills hiccup never takes
-    capability search down with it."""
+    """The session owner's skills as entries; ``[]`` when the list cannot be
+    read, so a skills hiccup never takes capability search down with it."""
     try:
-        if not await is_skills_feature_enabled(user_id):
-            return []
         skills = await list_all_skills(user_id, session.expert_id)
     except Exception:
         logger.warning("Could not load skills for capability search", exc_info=True)
@@ -212,7 +209,9 @@ def may_hire(session: ChatSession) -> bool:
 @cached(ttl_seconds=ROSTER_CACHE_TTL_S, maxsize=1024)
 async def _hireable_roster(user_id: str) -> list[ExpertTemplate]:
     db = experts_db()
-    return await db.with_bundled_skills(await db.list_templates(), user_id)
+    return await db.with_bundled_skills(
+        await db.list_templates(user_id=user_id), user_id
+    )
 
 
 async def _no_roster() -> list[ExpertTemplate]:
