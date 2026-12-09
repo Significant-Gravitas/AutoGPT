@@ -474,6 +474,13 @@ async def _keep_tasks_after(
     turn, and an anonymous turn has no tasks to keep."""
     if not entry.user_id:
         return
+    # A run of a routine or follow-up; a turn put off to a budget reset is
+    # the chat's own.
+    run = (
+        entry.scheduled
+        if entry.scheduled and entry.scheduled.purpose == "followup"
+        else None
+    )
     try:
         turn_end = TurnEnd.model_validate(
             {
@@ -489,6 +496,8 @@ async def _keep_tasks_after(
                 "error_code": error_code,
                 "paused": paused,
                 "scheduled": entry.scheduled is not None,
+                "routine_id": run.routine_id if run else None,
+                "schedule_id": run.schedule_id if run else None,
             }
         )
         await after_turn.run_after_turn(

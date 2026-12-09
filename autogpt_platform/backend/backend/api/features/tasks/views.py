@@ -81,6 +81,9 @@ class ViewInputs(BaseModel):
     (Home only)."""
     answered: dict[str, TaskAnswered] = Field(default_factory=dict)
     """Answers no keeper run has read yet, by task id (``answered.py``)."""
+    deliveries: dict[str, list[datetime]] = Field(default_factory=dict)
+    """When a scheduled task's runs delivered, in the last 26 weeks, by task
+    id (Home only)."""
 
 
 def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:

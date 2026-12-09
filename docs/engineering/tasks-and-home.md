@@ -482,6 +482,23 @@ A turn the allowance refuses before it runs ends on the pause marker, and the
 processor tells the keeper it paused, so its task asks the person (rule 5)
 rather than reading as working.
 
+A schedule's run that completed is logged as delivered
+(`tasks/delivered.log_delivered`, after the run's own keeping): one
+`delivered` event, with the turn's id, on the task tied to the routine or
+follow-up that fired it (its `routine` link by the run's routine id, else its
+`followup` link by the schedule id), while that task is SCHEDULED. The
+processor names the routine and the schedule on the `TurnEnd` only for a run
+its owner set up (`ScheduledTurnOrigin.purpose` "followup"); a turn put off
+to a budget reset (a resume or a send) is the chat's own. The task is found
+by its link, not by the chat the run lands in: a routine lands in its own
+thread by default (THREAD), or in a fresh chat each time (FRESH), and only a
+PINNED one, as a next step's repeat is, lands in the task's chat. A failed or
+stopped run logs nothing, and so does one that left the task waiting on the
+person (an approval it parked in the task's chat): it has not delivered yet.
+A run kept twice logs once (its event is looked for among the task's newest
+20). The write bumps the task's version and nothing else. Home's Every week
+counts weeks in a row from these events alone (see "The tasks API").
+
 ### The packet
 
 Levels 2 and 3 read one packet per task (`backend/copilot/tasks/packet.py`,
@@ -1205,6 +1222,25 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   `chat_running` says whether its chat runs or has queued a turn now,
   whatever the status, since that is the only time the task is worked on;
   the chat's card and the pointer card are live only then.
+- **In motion.** `in_motion` lists the open tasks being worked on now: those
+  whose `live_status` is WORKING (stored as working, their chat running or
+  holding a queued turn, or carrying answers in flight, below), most recently
+  updated first, at most 20, from the views the feed already reads.
+  `summary.working` counts all of them. A task that waits on the person is a
+  card under Needs you and a stuck one is its card, so neither is in motion
+  unless its chat runs a turn, when it asks nothing.
+- **Every week.** `scheduled` lists the open tasks whose `live_status` is
+  SCHEDULED as `ScheduledTaskView`s, the next to run first, each with
+  `weeks_in_a_row`: the calendar weeks (Monday to Sunday) in a row with a
+  delivered run, counted back from the week of the latest one when that is
+  this week or last, else 0; a week with two runs counts once. Weeks are read
+  in the schedule's time zone (the task's cadence, from the scheduler or the
+  routine's own row), else UTC. The runs are the task's `delivered` events
+  (see "The keeper"), read for Home only, in one read of the scheduled
+  tasks' last 26 weeks (`expert_task_reads.list_deliveries`, on the
+  `(taskId, seq)` index); a failed read costs only the weeks. Counting
+  starts with the first delivered event: a repeat set up before shows 0
+  until it has delivered again.
 - **Answers in flight.** An answer flips its approval cards (or closes the
   chat's question) at once, but the task record changes only at the
   keeper's write after the Expert's next reply. In between, the record still
@@ -1275,7 +1311,7 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   questions, paused chats, and schedules only when credits are out), then in
   bulk: every task's links, every task's chat (status, archived, open
   question), the waiting approval cards that are linked, and the scheduler
-  only when a task is scheduled. The billing trial
+  and the delivered runs only when a task is scheduled. The billing trial
   (`get_subscription_trial`) is read alongside the tasks, and in a trial's
   last day so are the receipt's counts and lists (up to 50 finished and 50
   scheduled, whose views share the bulk reads above). Ideas are read only on

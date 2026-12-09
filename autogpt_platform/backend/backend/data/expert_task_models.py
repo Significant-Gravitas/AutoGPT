@@ -39,6 +39,7 @@ ExpertTaskEventKind = Literal[
     "next_step_declined",
     "reassigned",
     "email_sent",
+    "delivered",
 ]
 # What a task that needs the person waits on, as level 1 names it in each
 # ``needs_you`` entry ("ask"): an approval card, the chat's open question, or

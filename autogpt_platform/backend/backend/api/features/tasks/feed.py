@@ -2,12 +2,13 @@
 
 Cards come first (``cards.py``), then the team row that counts them
 (``team.py``), what else needs the customer (the old Home's rows, without the
-approvals and questions a card already shows), the finished and scheduled
-lists, and on a quiet day (nothing needs the customer and nothing new) one
-idea to start, with more behind "Another idea".
+approvals and questions a card already shows), the tasks being worked on, the
+finished and scheduled lists, and on a quiet day (nothing needs the customer
+and nothing new) one idea to start, with more behind "Another idea".
 """
 
 from collections.abc import Sequence
+from datetime import datetime
 
 from prisma.enums import ExpertTaskStatus
 
@@ -17,11 +18,20 @@ from backend.data.expert_task_models import ExpertTask
 
 from .card_copy import idea_ask
 from .cards import compose_cards
-from .models import HomeFeed, HomeIdea, HomeTaskCard, TaskExpert, TaskView
+from .deliveries import weeks_in_a_row
+from .models import (
+    HomeFeed,
+    HomeIdea,
+    HomeTaskCard,
+    ScheduledTaskView,
+    TaskExpert,
+    TaskView,
+)
 from .team import compose_team, summarize
 from .views import ViewInputs, task_view
 
 FINISHED_SHOWN = 20
+IN_MOTION_SHOWN = 20
 OTHER_IDEAS = 3
 
 
@@ -33,6 +43,7 @@ def compose_home_feed(
     inputs: ViewInputs,
     roster: Sequence[TaskExpert],
     ideas: Sequence[HomeIdea],
+    now: datetime,
     attention: Sequence[HomeAttentionItem] = (),
 ) -> HomeFeed:
     views = {
@@ -50,8 +61,9 @@ def compose_home_feed(
         idea=ideas[0] if quiet and ideas else None,
         other_ideas=list(ideas[1 : 1 + OTHER_IDEAS]) if quiet else [],
         finished_this_week=finished_this_week,
+        in_motion=_in_motion(open_views),
         finished=[views[task.id] for task in finished_tasks[:FINISHED_SHOWN]],
-        scheduled=_scheduled(open_views),
+        scheduled=_scheduled(open_views, inputs, now),
     )
 
 
@@ -89,15 +101,39 @@ def to_ideas(
     ]
 
 
-def _scheduled(open_views: Sequence[TaskView]) -> list[TaskView]:
+def _in_motion(open_views: Sequence[TaskView]) -> list[TaskView]:
+    """The tasks being worked on now (read as working: stored so, their chat
+    runs a turn, or they carry an answer the keeper has not read yet), the
+    most recently updated first."""
+    working = [
+        view for view in open_views if view.live_status == ExpertTaskStatus.WORKING
+    ]
+    working.sort(key=lambda view: (view.updated_at, view.id), reverse=True)
+    return working[:IN_MOTION_SHOWN]
+
+
+def _scheduled(
+    open_views: Sequence[TaskView], inputs: ViewInputs, now: datetime
+) -> list[ScheduledTaskView]:
+    """The repeats, the next to run first (one whose next run is unknown
+    after those), each with its weeks in a row, read in its schedule's zone."""
     scheduled = [
         view for view in open_views if view.live_status == ExpertTaskStatus.SCHEDULED
     ]
-    # The next to run first; one whose next run is unknown after those.
-    return sorted(
-        scheduled,
-        key=lambda view: (
-            view.next_run_at is None,
-            view.next_run_at or view.created_at,
-        ),
+    scheduled.sort(
+        key=lambda view: (view.next_run_at is None, view.next_run_at or view.created_at)
     )
+    return [
+        ScheduledTaskView(
+            **view.model_dump(),
+            weeks_in_a_row=weeks_in_a_row(
+                inputs.deliveries.get(view.id, []), now, _zone(inputs, view.id)
+            ),
+        )
+        for view in scheduled
+    ]
+
+
+def _zone(inputs: ViewInputs, task_id: str) -> str | None:
+    cadence = inputs.cadences.get(task_id)
+    return cadence.timezone if cadence is not None else None

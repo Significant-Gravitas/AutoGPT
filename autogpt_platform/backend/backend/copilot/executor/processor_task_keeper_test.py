@@ -158,6 +158,37 @@ async def test_a_failed_paused_or_scheduled_turn_says_so():
     ) == ("failed", "provider down", "provider_unavailable", True, True)
 
 
+@pytest.mark.parametrize(
+    "origin, refs",
+    [
+        (
+            ScheduledTurnOrigin(schedule_id="job-1", routine_id="routine-1"),
+            ("routine-1", "job-1"),
+        ),
+        (ScheduledTurnOrigin(schedule_id="cop-1"), (None, "cop-1")),
+        # A turn put off to a budget reset is the chat's own, not a run.
+        (ScheduledTurnOrigin(schedule_id="reset-1", purpose="resume"), (None, None)),
+        (ScheduledTurnOrigin(schedule_id="reset-2", purpose="send"), (None, None)),
+        (None, (None, None)),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_run_names_the_routine_or_schedule_that_fired_it(origin, refs, mocker):
+    """The keeper logs a delivered run on the task tied to them."""
+    keeper = AsyncMock()
+    # A run's outcome counts toward its failure streak; not under test here.
+    mocker.patch(
+        "backend.copilot.executor.scheduled_turn_alert.get_database_manager_async_client",
+        return_value=MagicMock(record_scheduled_run=AsyncMock()),
+    )
+
+    with _turn_runs([], keeper, []):
+        await _run(_entry(scheduled=origin))
+
+    [turn_end] = keeper.await_args.args
+    assert (turn_end.routine_id, turn_end.schedule_id) == refs
+
+
 @pytest.mark.asyncio
 async def test_a_keeper_that_raises_leaves_the_turn_finished():
     keeper = AsyncMock(side_effect=RuntimeError("keeper broke"))

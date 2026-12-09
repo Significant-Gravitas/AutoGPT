@@ -8,7 +8,7 @@ import pytest
 import pytest_asyncio
 from prisma.enums import ExpertTaskStatus
 from prisma.models import ChatMessage as PrismaChatMessage
-from prisma.models import ChatSession, ExpertTask
+from prisma.models import ChatSession, ExpertTask, ExpertTaskEvent
 
 from backend.copilot import db as chat_db
 from backend.data import expert_task_reads, expert_tasks
@@ -193,6 +193,52 @@ async def test_why_many_tasks_closed_comes_back_by_task(user_id, other_user_id):
     assert untouched.id not in events
     assert await expert_task_reads.list_close_events(other_user_id, ids) == {}
     assert await expert_task_reads.list_close_events(user_id, []) == {}
+
+
+async def test_delivered_runs_of_many_tasks_come_back_by_task(user_id, other_user_id):
+    """When each repeat's runs delivered, oldest first, since a moment: only
+    ``delivered`` events, and only the user's."""
+    chat = await new_chat(user_id)
+    weekly = await expert_tasks.create_expert_task(task_draft(user_id, chat))
+    daily = await expert_tasks.create_expert_task(
+        task_draft(user_id, chat, origin_ref="call-2")
+    )
+    quiet = await expert_tasks.create_expert_task(
+        task_draft(user_id, chat, origin_ref="call-3")
+    )
+    for task, kinds in (
+        (weekly, ["delivered", "hint", "delivered"]),
+        (daily, ["delivered"]),
+        (quiet, ["hint"]),
+    ):
+        fresh = await expert_tasks.get_expert_task(task.id, user_id)
+        assert fresh is not None
+        await expert_tasks.update_expert_task(
+            task.id,
+            user_id,
+            expected_version=fresh.version,
+            changes=ExpertTaskChanges(),
+            events=[
+                ExpertTaskEventDraft(kind=kind, turn_id=f"run-{n}")
+                for n, kind in enumerate(kinds)
+            ],
+        )
+    old = await expert_tasks.list_task_events(daily.id, user_id)
+    await ExpertTaskEvent.prisma().update_many(
+        where={"taskId": daily.id, "kind": "delivered"},
+        data={"createdAt": datetime.now(UTC) - timedelta(weeks=30)},
+    )
+    assert [event.kind for event in old] == ["created", "delivered"]
+    ids = [weekly.id, daily.id, quiet.id]
+    since = datetime.now(UTC) - timedelta(weeks=26)
+
+    delivered = await expert_task_reads.list_deliveries(user_id, ids, since)
+
+    assert list(delivered) == [weekly.id]
+    assert len(delivered[weekly.id]) == 2
+    assert delivered[weekly.id] == sorted(delivered[weekly.id])
+    assert await expert_task_reads.list_deliveries(other_user_id, ids, since) == {}
+    assert await expert_task_reads.list_deliveries(user_id, [], since) == {}
 
 
 async def test_start_messages_of_many_tasks_come_back_by_id(user_id, other_user_id):

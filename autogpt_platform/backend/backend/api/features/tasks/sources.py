@@ -71,6 +71,7 @@ async def load_home_feed(
             inputs=inputs,
             roster=reads.people.roster,
             ideas=ideas,
+            now=now,
             attention=reads.attention,
         )
 

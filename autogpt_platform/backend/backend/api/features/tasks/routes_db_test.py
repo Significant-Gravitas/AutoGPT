@@ -2,13 +2,19 @@
 reaches, skip, the empty feed and a busy one."""
 
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 from fastapi.routing import APIRoute
 from prisma.enums import ExpertTaskStatus, ReviewStatus
-from prisma.models import ChatMessage, ChatSession, ExpertTask, PendingHumanReview
+from prisma.models import (
+    ChatMessage,
+    ChatSession,
+    ExpertTask,
+    ExpertTaskEvent,
+    PendingHumanReview,
+)
 
 from backend.api.features.home.models import HomeDashboardResponse
 from backend.api.features.home.routes import get_home_dashboard
@@ -21,7 +27,11 @@ from backend.data.expert_task_fixtures import (
     new_task,
     task_draft,
 )
-from backend.data.expert_task_models import ExpertTaskLinkDraft
+from backend.data.expert_task_models import (
+    ExpertTaskChanges,
+    ExpertTaskEventDraft,
+    ExpertTaskLinkDraft,
+)
 from backend.data.human_review import process_all_reviews_for_execution
 from backend.util.json import SafeJson
 
@@ -273,6 +283,47 @@ async def test_the_oldest_asks_stay_on_home_however_many_tasks_repeat(
     assert [card["task"]["id"] for card in feed["cards"]] == [oldest_ask]
     assert len(feed["scheduled"]) == 2
     assert {view["id"] for view in feed["scheduled"]} <= set(repeats)
+
+
+async def test_a_repeat_on_home_counts_its_weeks_from_its_delivered_runs(
+    user_id, client_for, tasks_on, mocker
+):
+    """Home reads the repeats' delivered runs in one read; the chat reads
+    none. A failed read costs only the weeks in a row."""
+    task_id = await _task(user_id, ExpertTaskStatus.SCHEDULED)
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    await expert_tasks.update_expert_task(
+        task_id,
+        user_id,
+        expected_version=task.version,
+        changes=ExpertTaskChanges(),
+        events=[ExpertTaskEventDraft(kind="delivered", turn_id="run-2")],
+    )
+    await ExpertTaskEvent.prisma().create(
+        data={
+            "taskId": task_id,
+            "userId": user_id,
+            "kind": "delivered",
+            "turnId": "run-1",
+            "createdAt": datetime.now(UTC) - timedelta(weeks=1),
+        }
+    )
+    reads = mocker.spy(expert_task_reads, "list_deliveries")
+
+    async with client_for(user_id) as client:
+        feed = (await client.get("/api/tasks/home")).json()
+        await client.get(f"/api/tasks/chat/{task.session_id}")
+        mocker.patch.object(
+            expert_task_reads, "list_deliveries", side_effect=RuntimeError("down")
+        )
+        unread = await client.get("/api/tasks/home")
+
+    [repeat] = feed["scheduled"]
+    assert (repeat["id"], repeat["weeks_in_a_row"]) == (task_id, 2)
+    assert reads.call_count == 1
+    assert unread.status_code == 200
+    assert unread.json()["scheduled"][0]["weeks_in_a_row"] == 0
 
 
 async def _park(user_id: str, chat: str, task_id: str, review_id: str) -> None:

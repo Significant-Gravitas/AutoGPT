@@ -7,7 +7,7 @@ they fail, never the view."""
 import asyncio
 import logging
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from prisma.enums import ExpertTaskStatus
 
@@ -23,6 +23,7 @@ from backend.util.settings import Settings
 
 from .answered import read_point
 from .cadences import job_cadence, routine_cadences
+from .deliveries import DELIVERIES_WEEKS
 from .models import TaskExpert
 from .views import TaskCadence, ViewInputs, answers_by_task
 
@@ -42,7 +43,7 @@ async def load_inputs(
     """Links, chats, why closed ones closed, waiting approval cards (and the
     answers no keeper run has read yet), next runs and cadences for *tasks*;
     for the chat, the messages they started from; for *home*, what each
-    question with choices is about."""
+    question with choices is about and when each repeat's runs delivered."""
     links, chats, close_events, start_texts = await asyncio.gather(
         expert_task_reads.list_links_for_tasks([task.id for task in tasks], user_id),
         expert_task_reads.get_task_chats(user_id, [task.session_id for task in tasks]),
@@ -60,10 +61,11 @@ async def load_inputs(
         }
     )
     scheduled = [task for task in tasks if task.status == ExpertTaskStatus.SCHEDULED]
-    cards, (next_runs, cadences), asking_texts = await asyncio.gather(
+    cards, (next_runs, cadences), asking_texts, deliveries = await asyncio.gather(
         _linked_reviews(user_id, review_ids),
         _schedules(user_id, scheduled, links),
         _asking_texts(user_id, chats) if home else _not_asking(),
+        _deliveries(user_id, scheduled) if home else _no_deliveries(),
     )
     reviews, answered = cards or ({}, {})
     inputs = ViewInputs(
@@ -76,6 +78,7 @@ async def load_inputs(
         close_events=close_events,
         start_texts=start_texts,
         asking_texts=asking_texts,
+        deliveries=deliveries,
     )
     if cards is None:
         # Unread, any card could still wait: no answer reads as carried.
@@ -190,6 +193,27 @@ async def _asking_texts(
             f"Tasks could not load what questions are about for {_log(user_id)}"
         )
         return None
+
+
+async def _deliveries(
+    user_id: str, scheduled: Sequence[ExpertTask]
+) -> dict[str, list[datetime]]:
+    """When each repeat's runs delivered, over the weeks Home counts; a
+    failed read costs only the weeks in a row."""
+    if not scheduled:
+        return {}
+    since = datetime.now(UTC) - timedelta(weeks=DELIVERIES_WEEKS)
+    try:
+        return await expert_task_reads.list_deliveries(
+            user_id, [task.id for task in scheduled], since
+        )
+    except Exception:
+        logger.warning(f"Tasks could not load delivered runs for {_log(user_id)}")
+        return {}
+
+
+async def _no_deliveries() -> dict[str, list[datetime]]:
+    return {}
 
 
 async def _no_texts() -> dict[str, str]:

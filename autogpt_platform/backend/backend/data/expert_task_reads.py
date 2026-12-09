@@ -1,8 +1,9 @@
 """Bulk reads behind the tasks API and Home: the links of many tasks, the chats
-they live in, why closed ones closed, the messages they started from, the
-finished and scheduled lists and the receipt's counts. One query each,
-whatever the number of tasks, and only ever the named user's rows. The REST
-server reads these directly; nothing in the executor needs them."""
+they live in, why closed ones closed, when repeats delivered, the messages
+they started from, the finished and scheduled lists and the receipt's
+counts. One query each, whatever the number of tasks, and only ever the
+named user's rows. The REST server reads these directly; nothing in the
+executor needs them."""
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -216,6 +217,30 @@ async def list_close_events(
     for row in rows:
         events[row.taskId].append(ExpertTaskEvent.from_db(row))
     return dict(events)
+
+
+async def list_deliveries(
+    user_id: str, task_ids: Sequence[str], since: datetime
+) -> dict[str, list[datetime]]:
+    """When each task's scheduled runs delivered (its ``delivered`` events)
+    since *since*, oldest first, keyed by task id: one read of the tasks'
+    ranges of the ``(taskId, seq)`` index. Tasks that are not the user's, or
+    have none, are absent."""
+    if not task_ids:
+        return {}
+    rows = await prisma.models.ExpertTaskEvent.prisma().find_many(
+        where={
+            "taskId": {"in": list(set(task_ids))},
+            "userId": user_id,
+            "kind": "delivered",
+            "createdAt": {"gte": since},
+        },
+        order={"seq": "asc"},
+    )
+    delivered: defaultdict[str, list[datetime]] = defaultdict(list)
+    for row in rows:
+        delivered[row.taskId].append(row.createdAt)
+    return dict(delivered)
 
 
 async def get_start_texts(user_id: str, message_ids: Sequence[str]) -> dict[str, str]:

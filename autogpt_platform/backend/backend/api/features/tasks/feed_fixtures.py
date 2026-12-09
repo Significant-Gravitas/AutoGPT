@@ -15,7 +15,7 @@ from backend.data.expert_task_reads import AskingText, TaskChat
 
 from .feed import compose_home_feed
 from .models import HomeFeed, HomeIdea, TaskExpert
-from .views import ViewInputs, answers_by_task
+from .views import TaskCadence, ViewInputs, answers_by_task
 
 S = ExpertTaskStatus
 NOW = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
@@ -138,6 +138,8 @@ def compose(
     experts: dict[str, TaskExpert] | None = None,
     asking_texts: dict[str, AskingText] | None = None,
     asking_unread: bool = False,
+    deliveries: dict[str, list[datetime]] | None = None,
+    cadences: dict[str, TaskCadence] | None = None,
 ) -> HomeFeed:
     chats = chats or {}
     every = [*tasks, *finished]
@@ -153,6 +155,8 @@ def compose(
         reviews=waiting,
         experts={"max": MAX, "remy": REMY} if experts is None else experts,
         asking_texts=None if asking_unread else asking_texts or {},
+        deliveries=deliveries or {},
+        cadences=cadences or {},
     )
     inputs.answered = answers_by_task(tasks, inputs, answered, NOW)
     return compose_home_feed(
@@ -162,6 +166,7 @@ def compose(
         inputs=inputs,
         roster=[MAX, REMY],
         ideas=list(ideas),
+        now=NOW,
     )
 
 

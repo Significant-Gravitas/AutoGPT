@@ -263,6 +263,16 @@ class TrialReceiptPlan(BaseModel):
     currency: str
 
 
+class ScheduledTaskView(TaskView):
+    """A task on a schedule, as Home's Every week lists it."""
+
+    weeks_in_a_row: int = Field(
+        default=0,
+        description="Calendar weeks in a row with a delivered run, counted back "
+        "from the latest when it is this week or last; 0 otherwise.",
+    )
+
+
 class ReceiptScheduledTask(TaskView):
     """A task on a schedule, with how often it runs as the scheduler has it."""
 
@@ -320,8 +330,13 @@ class HomeFeed(BaseModel):
         default_factory=list, description='More ideas behind "Another idea".'
     )
     finished_this_week: int = 0
+    in_motion: list[TaskView] = Field(
+        default_factory=list,
+        description="The tasks being worked on now, most recently updated "
+        "first, at most 20.",
+    )
     finished: list[TaskView] = Field(default_factory=list)
-    scheduled: list[TaskView] = Field(default_factory=list)
+    scheduled: list[ScheduledTaskView] = Field(default_factory=list)
     receipt: TrialReceipt | None = None
     tasks_group: TasksGroup | None = Field(
         default=None,

@@ -1,7 +1,7 @@
 """The Home feed from task records: which cards, in which order, and what a
 quiet day offers. Pure: no database, no clock."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -24,6 +24,7 @@ from .feed_fixtures import (
     task_row,
     waiting_card,
 )
+from .views import TaskCadence
 
 
 def test_needs_you_first_by_what_it_holds_up_then_oldest_then_results():
@@ -434,3 +435,79 @@ def test_an_experts_opening_question_needs_the_person_and_names_them():
     assert card.kind == "question" and card.expert == MAX
     assert card.ask == "I need your answer in the chat."
     assert (_max_row(feed).state, _max_row(feed).needs_you) == ("needs_you", 1)
+
+
+def test_in_motion_lists_the_tasks_being_worked_on_newest_first():
+    """Working now: a task stored working, one whose chat runs a turn though
+    its record still waits on the person, and one carrying answers the
+    keeper has not read yet. A finished, scheduled or stuck task is not in
+    motion: it is a result, a repeat or a card."""
+    working = task_row("w", S.WORKING, age_hours=3)
+    running = task_row("r", S.NEEDS_YOU, waiting_on=QUESTION, age_hours=2)
+    answered = task_row(
+        "a", S.NEEDS_YOU, waiting_on=approvals_line(2), steps=_STEPS, age_hours=1
+    )
+    at = NOW - timedelta(seconds=10)
+
+    feed = compose(
+        [
+            working,
+            running,
+            answered,
+            task_row("s", S.SCHEDULED),
+            task_row("x", S.STUCK),
+        ],
+        finished=[task_row("d", S.DONE, finished_at=NOW)],
+        links={"a": [approval_link("a", "r1"), approval_link("a", "r2")]},
+        reviews=[answered_card(r, approved=True, at=at) for r in ("r1", "r2")],
+        chats={
+            "chat-r": chat_row("chat-r", "running"),
+            "chat-a": chat_row("chat-a", updated_at=at),
+        },
+    )
+
+    assert [view.id for view in feed.in_motion] == ["a", "r", "w"]
+    assert [view.live_status for view in feed.in_motion] == [S.WORKING] * 3
+    assert feed.summary.working == 3
+
+
+def test_in_motion_shows_at_most_twenty_and_counts_them_all():
+    tasks = [task_row(f"w{n}", S.WORKING, age_hours=n + 1) for n in range(25)]
+
+    feed = compose(tasks)
+
+    assert [view.id for view in feed.in_motion] == [f"w{n}" for n in range(20)]
+    assert feed.summary.working == 25
+
+
+def test_a_repeat_says_how_many_weeks_in_a_row_it_delivered():
+    """Counted from its delivered runs: three Fridays in a row up to this
+    week. A repeat with no delivered run says none."""
+    weekly = task_row("s", S.SCHEDULED)
+    new = task_row("n", S.SCHEDULED)
+
+    feed = compose(
+        [weekly, new],
+        deliveries={"s": [NOW - timedelta(days=days) for days in (0, 7, 14)]},
+    )
+
+    weeks = {view.id: view.weeks_in_a_row for view in feed.scheduled}
+    assert weeks == {"s": 3, "n": 0}
+
+
+def test_a_repeat_counts_its_weeks_in_its_schedule_s_time_zone():
+    """Sunday night in Los Angeles is Monday in UTC: the two runs fall in
+    two weeks in UTC and in one in the schedule's own zone."""
+    late_sunday = datetime(2026, 11, 30, 7, 0, tzinfo=UTC)
+    monday = datetime(2026, 11, 23, 16, 0, tzinfo=UTC)
+    deliveries = {"s": [monday, late_sunday], "u": [monday, late_sunday]}
+    la = TaskCadence(crons=["0 23 * * 0"], timezone="America/Los_Angeles")
+
+    feed = compose(
+        [task_row("s", S.SCHEDULED), task_row("u", S.SCHEDULED)],
+        deliveries=deliveries,
+        cadences={"s": la},
+    )
+
+    weeks = {view.id: view.weeks_in_a_row for view in feed.scheduled}
+    assert weeks == {"s": 1, "u": 2}

@@ -20,7 +20,9 @@ cannot change or compact because of it. Each run:
    (``keeper_write.py``). A write that loses re-reads once; if a newer run
    has read further, its state stands;
 4. when the turn parked approval cards, brings the chat's awaiting-review
-   alert in line now that a task holds them (``approvals.py``).
+   alert in line now that a task holds them (``approvals.py``);
+5. when a schedule's run completed, logs it as delivered on the task tied to
+   its routine or follow-up, wherever the run landed (``delivered.py``).
 
 It never raises and never blocks a turn: tasks off returns before any task
 query, anything that fails is logged, and the whole run gives up at
@@ -44,6 +46,7 @@ from pydantic import BaseModel
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatMessage, ChatSessionInfo
 from backend.copilot.tasks.approvals import park_context, settle_review_alert
+from backend.copilot.tasks.delivered import log_delivered
 from backend.copilot.tasks.facts import TaskFacts, TurnOutcome, gather_facts
 from backend.copilot.tasks.gating import tasks_enabled
 from backend.copilot.tasks.keeper_write import (
@@ -88,6 +91,11 @@ class TurnEnd(BaseModel):
     """The turn stopped on purpose at a budget or step limit."""
     scheduled: bool = False
     """A schedule fired the turn."""
+    routine_id: str | None = None
+    """The routine whose run this is; None for any other turn."""
+    schedule_id: str | None = None
+    """The schedule whose run this is (a routine's job or a follow-up); None
+    for any other turn, a turn put off to a budget reset included."""
 
 
 async def keep_tasks_after_turn(turn: TurnEnd) -> None:
@@ -99,6 +107,13 @@ async def keep_tasks_after_turn(turn: TurnEnd) -> None:
             if not await tasks_enabled(turn.user_id):
                 return
             await _keep(turn, deadline - config.task_keeper_level1_reserve_s)
+            if turn.scheduled and turn.outcome == "completed":
+                await log_delivered(
+                    turn.user_id,
+                    turn.turn_id,
+                    routine_id=turn.routine_id,
+                    schedule_id=turn.schedule_id,
+                )
     except TimeoutError:
         logger.warning(
             f"Task keeper gave up after {limit}s "
