@@ -30,12 +30,20 @@ history. Feature flags themselves are described in
 3. The sheet appears in #eng-general as one or more code blocks, numbered
    `[sheet 1/2]`, `[sheet 2/2]`. Copy them in order.
 
+Runs that post to the same channel wait for each other, so a sheet's messages
+never mix with the weekly digest's. A `to` release older than `from_tag` is
+refused.
+
 `target` **test** runs the script on `master` against the Dev PostHog project
 and posts to the test channel. It checks the script as merged: the job runs
 only on `master`, so a change still in a pull request can't run there. Try
-such a change with the fixture tests, which fake PostHog, GitHub and Discord:
+such a change with the fixture tests, which fake PostHog, GitHub and Discord.
+They need `pyyaml` and `requests`, as in
+`.github/workflows/repo-workflow-checker.yml`:
 
 ```bash
+python -m venv .venv && . .venv/bin/activate
+python -m pip install pyyaml requests
 python -m unittest discover -s .github/workflows/scripts -p "test_release_rollout.py"
 ```
 
@@ -50,7 +58,7 @@ definition:
 | gradual rollout | switched on; the widest condition matching every user is below 100% | `gradual rollout: N% of users` |
 | beta | switched on; every condition needs a property or cohort, and not only the employees cohort | `beta: selected users only` |
 | internal | switched on; every condition needs the employees cohort | `internal: employees only` |
-| off | switched off, archived, or no condition can match | `off` |
+| off | switched off or archived, whatever its conditions say, or no condition can match | `off` |
 | config | the flag carries a value (a payload, variants, remote configuration), or the code reads it as a value | counted, never listed |
 | unknown | anything the rules don't cover, such as a condition on another flag or on the deployment, a flag evaluated only in some contexts or that stops at its first matching condition, a flag changed while the sheet was being read, or a flag the code reads that PostHog doesn't define | listed under "Unknown, check by hand" with the reason and the pull requests that mention it |
 
@@ -78,9 +86,10 @@ reaches anyone or as 100% while it leaves anyone out.
 - **What it can't see**: a pull request that works inside a gated feature
   without touching the gate. The sheet's header tells the notes agent so: a
   change belongs to a flag when its code mentions the flag, and also when it
-  is plainly about the feature the flag's description names. Only a change
-  that belongs to no flag is live for everyone. The agent lists each such call
-  in its "Flag check" output for the lead to confirm.
+  is plainly about the feature the flag's description names. Finding no flag
+  for a change doesn't prove it is live: when the agent can't tell, it lists
+  the change in its "Flag check" output for the lead to confirm instead of
+  calling it live.
 - "Defined in PostHog, no code reads it" lists flags the code no longer
   declares, candidates for the [Tuesday audit](feature-flag-audit-prompt.md).
 
@@ -91,20 +100,29 @@ Posted every Thursday morning, after Wednesday's release. It holds:
 - each release of the last seven days, with its number of pull requests and
   its Highlights as published;
 - every flag whose audience changed during the week, under "Turned on for
-  everyone, with no release", "Turned off", "Audience changed" or "Changed and
-  changed back" (it ended the week where it started), each with its
-  description and the day of its last change of audience;
-- the flags in the week's releases that aren't on for everyone;
+  everyone", "Turned off", "Audience changed" or "Changed and changed back"
+  (it ended the week where it started), each with its description and the day
+  of its last change of audience. "Audience changed" also holds a flag the
+  code reads that was deleted from PostHog during the week, as now running on
+  its code default, and one created switched off, which turned off nothing
+  PostHog knew of;
+- the flags in the week's releases that weren't on for everyone when the week
+  ended, when there were releases;
 - counts of targeting edits that didn't change a flag's audience, of config
   changes, of flags the code reads that PostHog doesn't define (they run on
   their code default), of unknown flags, and of flags no code reads.
 
+The week runs from one Thursday at 09:17 UTC, the schedule's time, to the
+next, whenever the job actually starts. A late run neither drops a change nor
+reports it twice, and a run by hand covers the last full week. A change at
+09:17 itself belongs to the week that starts then.
+
 A production digest reads the flags declared by the code on `master`, which is
 what production runs; a test digest reads `dev`'s. Each release's pull
 requests run from the release published before it, so a tag that was never
-published doesn't cut the range short. The week ends when the job collected
-it. A flag changed while the job was reading PostHog is listed as unknown, and
-the next week's digest has the change.
+published doesn't cut the range short. A flag changed while the job was
+reading PostHog is listed as unknown, and the next week's digest has the
+change.
 
 It announces nothing publicly. A feature switched on between releases reaches
 users' notes through the next release's Highlights, which a person reads
@@ -139,7 +157,7 @@ employees-only flag as beta.
 | What happens | What the job does |
 |---|---|
 | PostHog's flag list can't be read | Posts one line saying the sheet or digest couldn't be built, with a link to the run, and fails |
-| The audit trail can't be read | Posts anyway, with "since unknown" for every date and a first line saying so, and warns |
+| The audit trail can't be read | Posts anyway, with a first line saying so, and warns. The sheet says "since unknown" for every date; the digest says changes of audience weren't read, rather than listing none |
 | The trail stops short of the range | Posts, with a first line saying how far back it reaches |
 | Discord refuses or doesn't answer | Stops and fails; the run's log says how many messages went out |
 

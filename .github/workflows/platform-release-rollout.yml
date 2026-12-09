@@ -10,8 +10,8 @@ name: AutoGPT Platform - Rollout sheet and weekly digest
 # Runbook: docs/engineering/release-rollout.md
 #
 # One job, on master only. The collect step reads git and GitHub's release
-# list and holds no secret; the report step reads PostHog and posts, and runs
-# no git command. Both environments, release-rollout and release-rollout-test,
+# list and holds only the job's read-only GitHub token; the report step reads
+# PostHog and posts, and runs no git command. Both environments, release-rollout and release-rollout-test,
 # allow master only. Nothing is read or posted until the environment has its
 # secrets.
 
@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "sheet for a release range; digest for the last seven days"
+        description: "sheet for a release range; digest for the last full week, to Thursday 09:17 UTC"
         type: choice
         options: [sheet, digest]
         default: sheet
@@ -50,9 +50,16 @@ jobs:
     permissions:
       contents: read
     environment: ${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'release-rollout' || 'release-rollout-test' }}
+    env:
+      # The environment's name for the script: the same expression as above.
+      ROLLOUT_ENVIRONMENT: ${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'release-rollout' || 'release-rollout-test' }}
+    # One run per channel at a time, so a scheduled digest and a production
+    # sheet never interleave their messages. Others wait their turn, and no
+    # waiting run is replaced by a newer one.
     concurrency:
-      group: release-rollout-${{ github.event_name }}
+      group: release-rollout-${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'production' || 'test' }}
       cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -62,7 +69,6 @@ jobs:
       - name: Collect the release range and the declared flags
         env:
           ROLLOUT_STEP: collect
-          ROLLOUT_ENVIRONMENT: ${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'release-rollout' || 'release-rollout-test' }}
           ROLLOUT_MODE: ${{ github.event_name == 'schedule' && 'digest' || inputs.mode }}
           ROLLOUT_FROM_TAG: ${{ inputs.from_tag }}
           ROLLOUT_TO: ${{ inputs.to }}
@@ -73,7 +79,6 @@ jobs:
       - name: Read PostHog and post to Discord
         env:
           ROLLOUT_STEP: report
-          ROLLOUT_ENVIRONMENT: ${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'release-rollout' || 'release-rollout-test' }}
           ROLLOUT_FACTS_PATH: ${{ runner.temp }}/rollout/facts.json
           POSTHOG_FLAGS_READ_KEY: ${{ secrets.POSTHOG_FLAGS_READ_KEY }}
           DISCORD_ROLLOUT_WEBHOOK_URL: ${{ secrets.DISCORD_ROLLOUT_WEBHOOK_URL }}
