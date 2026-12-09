@@ -1442,14 +1442,26 @@ def digest_text(ctx: Context) -> str:
     restricted = []
     prs_in_releases = set()
     for key in ctx.declared:
-        # Who had it when the week ended, not when it was read.
-        span = spans.get(key)
         prs = _release_prs(key, releases)
-        if span is None or not prs or not span.readable or span.end is UNDEFINED:
+        if not prs:
             continue
-        if span.end.kind in ("everyone", "config", "unknown"):
+        # Who had it when the week ended, not when it was read. Every flag not
+        # known to be on for everyone is listed, a doubtful one as such, so
+        # no release PR behind it drops out of sight.
+        span = spans.get(key)
+        if span is None:
+            # Not in PostHog now: unknown if it was deleted after the week
+            # ended, and otherwise on its code default.
+            who = "unknown" if key in unknown else _was(UNDEFINED)
+        elif not span.readable:
+            who = "unknown"
+        elif span.end is UNDEFINED:
+            who = _was(UNDEFINED)
+        elif span.end.kind in ("everyone", "config"):
             continue
-        restricted.append(f"- {key} | {span.end.who()} | {pr_list(prs)}")
+        else:
+            who = span.end.who()
+        restricted.append(f"- {key} | {who} | {pr_list(prs)}")
         prs_in_releases.update(prs)
     which = "this release" if len(releases) == 1 else "these releases"
     unread = ctx.unread_by_code()
@@ -1488,7 +1500,7 @@ def digest_text(ctx: Context) -> str:
         )
         when = ", as read now" if as_read_now else ""
         in_releases = [
-            f"In {which} but not on for everyone{when}: {len(restricted)} flags, {len(prs_in_releases)} PRs",
+            f"In {which} but not known to be on for everyone{when}: {len(restricted)} flags, {len(prs_in_releases)} PRs",
             *restricted,
         ]
     lines += [

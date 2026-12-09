@@ -1752,7 +1752,7 @@ class TestDigest(unittest.TestCase):
             text,
         )
         self.assertIn(
-            "In this release but not on for everyone: 1 flags, 1 PRs\n- beta-flag | beta: selected users only | #101",
+            "In this release but not known to be on for everyone: 1 flags, 1 PRs\n- beta-flag | beta: selected users only | #101",
             text,
         )
         self.assertIn("Targeting edited without a class change: 1 (edit-flag)", text)
@@ -1828,9 +1828,17 @@ class TestDigest(unittest.TestCase):
 
     def test_deletions_and_the_audience_when_the_week_ended(self):
         services = FakeServices(
-            flags=[flag(1, "alpha-flag", group(100), name="Alpha cards")],
+            flags=[
+                flag(1, "alpha-flag", group(100), name="Alpha cards"),
+                flag(2, "beta-flag", group(100), name="Beta cards"),
+                flag(6, "staff-expert", group(100), name="Staff experts"),
+            ],
             # Newest first, as PostHog lists them.
             activity=[
+                # Edited while the report read PostHog: its week can't be told.
+                entry("w6", 2, "2026-12-10T10:00:30Z", ("active", False, True)),
+                # Created after the week ended: it ran on its code default then.
+                entry("w7", 6, "2026-12-10T09:59:40Z", activity="created"),
                 # Deleted after the week ended: it still existed at its end,
                 # with an audience no entry holds.
                 entry(
@@ -1872,7 +1880,26 @@ class TestDigest(unittest.TestCase):
             "published_at": "2026-12-09T15:00:00Z",
             "highlights": [],
             "commits": [
-                {"pr": 101, "title": "x", "touched": ["alpha-flag"], "introduced": []}
+                {"pr": 101, "title": "x", "touched": ["alpha-flag"], "introduced": []},
+                {
+                    "pr": 102,
+                    "title": "y",
+                    "touched": ["renamed-flag"],
+                    "introduced": [],
+                },
+                {
+                    "pr": 103,
+                    "title": "z",
+                    "touched": ["missing-flag"],
+                    "introduced": [],
+                },
+                {"pr": 104, "title": "w", "touched": ["beta-flag"], "introduced": []},
+                {
+                    "pr": 105,
+                    "title": "v",
+                    "touched": ["staff-expert"],
+                    "introduced": [],
+                },
             ],
         }
         facts = digest_facts([release])
@@ -1890,16 +1917,24 @@ class TestDigest(unittest.TestCase):
             "Changed and changed back:\n- none",
             text,
         )
-        # Beta when the week ended, though everyone by the time it was read.
+        # Each as it stood when the week ended: alpha-flag beta though opened
+        # to everyone by the time it was read, beta-flag unknown as it changed
+        # mid-read, staff-expert on its code default as it was created after
+        # the week, renamed-flag unknown as it was deleted after the week, and
+        # missing-flag on its code default as it was deleted during it.
         self.assertIn(
-            "In this release but not on for everyone: 1 flags, 1 PRs\n"
-            "- alpha-flag | beta: selected users only | #101",
+            "In this release but not known to be on for everyone: 5 flags, 5 PRs\n"
+            "- alpha-flag | beta: selected users only | #101\n"
+            "- beta-flag | unknown | #104\n"
+            "- staff-expert | not defined in PostHog, so on its code default | #105\n"
+            "- renamed-flag | unknown | #102\n"
+            "- missing-flag | not defined in PostHog, so on its code default | #103\n",
             text,
         )
         self.assertIn(
-            "Not defined in PostHog, so on their code default: 5 "
-            "(beta-flag, price-map, staff-expert, edit-flag, missing-flag). "
-            "Unknown: 1 (renamed-flag).",
+            "Not defined in PostHog, so on their code default: 3 "
+            "(price-map, edit-flag, missing-flag). "
+            "Unknown: 2 (beta-flag, renamed-flag).",
             text,
         )
 
@@ -1937,7 +1972,7 @@ class TestDigest(unittest.TestCase):
         self.assertIn("Config changes: not counted.", text)
         # The week's end is within the trail, so its audience still stands.
         self.assertIn(
-            "In this release but not on for everyone: 1 flags, 1 PRs\n"
+            "In this release but not known to be on for everyone: 1 flags, 1 PRs\n"
             "- alpha-flag | beta: selected users only | #101",
             text,
         )
@@ -1961,7 +1996,7 @@ class TestDigest(unittest.TestCase):
             "Audience changed:\n- none\nChanged and changed back:\n- none",
             text,
         )
-        self.assertNotIn("but not on for everyone", text)
+        self.assertNotIn("but not known to be on for everyone", text)
         self.assertIn("Defined in PostHog, no code reads it: 0", text)
 
     def test_an_unread_trail_says_so_instead_of_a_quiet_week(self):
@@ -1990,7 +2025,7 @@ class TestDigest(unittest.TestCase):
         self.assertNotIn("Turned on for everyone", text)
         self.assertNotIn("Targeting edited", text)
         self.assertIn(
-            "In this release but not on for everyone, as read now: 1 flags, 1 PRs\n"
+            "In this release but not known to be on for everyone, as read now: 1 flags, 1 PRs\n"
             "- beta-flag | beta: selected users only | #101",
             text,
         )

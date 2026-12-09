@@ -109,8 +109,11 @@ Posted every Thursday morning, after Wednesday's release. It holds:
   code reads that was deleted from PostHog during the week, as now running on
   its code default, and one created switched off, which turned off nothing
   PostHog knew of;
-- the flags in the week's releases that weren't on for everyone when the week
-  ended, when there were releases;
+- the flags in the week's releases not known to be on for everyone when the
+  week ended, each with its pull requests: restricted ones with their
+  audience, and doubtful ones as unknown or on their code default, so no
+  release pull request behind a gate drops out of sight. It's left out in a
+  week with no release;
 - counts of targeting edits that didn't change a flag's audience, of config
   changes, of flags the code reads that PostHog doesn't define (they run on
   their code default), of unknown flags, and of flags no code reads.
