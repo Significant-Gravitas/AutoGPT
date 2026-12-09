@@ -25,6 +25,10 @@ from backend.api.features.onboarding_dump.models import (
     RaiseSuggestion,
     RecommendedExpert,
 )
+from backend.api.features.onboarding_dump.plan_context import (
+    PlanContext,
+    prompt_block,
+)
 from backend.api.features.onboarding_dump.structured import request_json
 from backend.util.clients import get_openai_client, helper_model
 
@@ -109,6 +113,22 @@ Transcript:
 """
 )
 
+# Follows the interview's block (``plan_context.prompt_block``) when the
+# interview closed on a first task the person agreed to.
+FIRST_TASK_INSTRUCTIONS = """The plan starts with that first task, so the \
+team must be able to take it on: put first the expert on the roster best \
+placed to do it, when one is, and let the diagnosis fit around it.
+"""
+
+
+def interview_block(context: PlanContext | None) -> str:
+    """What follows the transcript for an interview's take: ``""`` with no
+    *context*, so a brain dump's prompt is what it always was."""
+    block = prompt_block(context)
+    if context is not None and context.first_task:
+        block += f"\n{FIRST_TASK_INSTRUCTIONS}"
+    return block
+
 
 async def generate_expert_recommendations(
     transcript: str,
@@ -116,8 +136,10 @@ async def generate_expert_recommendations(
     user_role: str | None,
     pain_points: list[str],
     templates: list[Expert],
+    context: PlanContext | None = None,
 ) -> ExpertRecommendations:
-    """Return the team to propose for ``transcript``.
+    """Return the team to propose for ``transcript``, and for an
+    interview's take its *context*, sent after the transcript.
 
     Never raises. Every failure path — no transcript, no client, a dead
     or malformed generation, a generation with nothing usable left after
@@ -143,7 +165,7 @@ async def generate_expert_recommendations(
         roster=roster_lines(templates),
         answers=_answer_lines(user_role, pain_points),
         transcript=text,
-    )
+    ) + interview_block(context)
     data = None
     # One retry, for the same reason the greeting has one: a truncated or
     # non-JSON generation is cheaper to redo than to ship around.

@@ -178,7 +178,10 @@ def test_code_generation_counts_a_prompt_by_its_bytes():
 
     hold = usage_hold(CodeGenerationBlock(), inputs)
 
-    assert hold == math.ceil((len(prompt.encode()) * 5.0 + 30.0) / 1_000_000 * 150)
+    # 300K bytes is over OpenAI's 272K long-context threshold, so the hold
+    # uses Sol's long-context rate ($10/$45), which counting characters
+    # (100K) would miss.
+    assert hold == math.ceil((len(prompt.encode()) * 10.0 + 45.0) / 1_000_000 * 150)
 
 
 @pytest.mark.parametrize(

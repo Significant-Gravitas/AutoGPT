@@ -1,3 +1,10 @@
+---
+description: Post pins to Pinterest through the Ayrshare social media management API.
+layout:
+  description:
+    visible: false
+---
+
 # Ayrshare Post To Pinterest
 <!-- MANUAL: file_description -->
 Blocks for posting pins to Pinterest using the Ayrshare social media management API.

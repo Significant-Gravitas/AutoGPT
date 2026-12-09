@@ -772,10 +772,30 @@ def test_the_build_starts_its_driver_as_the_daemon_does_and_says_with_what(
 def test_a_build_without_its_driver_says_why_it_didnt_start(monkeypatch, capsys) -> None:
     monkeypatch.setattr(driver, "find_driver_binary", lambda explicit=None: None)
 
-    assert packaged.run_helper(packaged.DRIVER_START, []) == 0
+    # Its exit code says so too, for a person who runs it by hand.
+    assert packaged.run_helper(packaged.DRIVER_START, []) == 1
 
     started = json.loads(capsys.readouterr().out)["started"]
     assert set(started) == {"failed"} and "not installed" in started["failed"]
+
+
+def test_the_check_reads_the_report_of_a_driver_that_did_not_start(monkeypatch, capsys) -> None:
+    """The helper exits 1 for a driver that didn't start, and says why in
+    its report. The check reads the report whatever the exit code, so that
+    what it prints is the reason and not that there was no report."""
+    check = _check_script()
+    monkeypatch.setattr(driver, "find_driver_binary", lambda explicit=None: None)
+
+    assert packaged.run_helper(packaged.DRIVER_START, []) == 1
+
+    report = check.driver_start_report(capsys.readouterr().out)
+    assert "not installed" in report["started"]["failed"]
+    assert report["folders"] == driver.driver_state_settings()
+    # And it holds the helper's exit code to what the report says.
+    assert check.driver_start_exit_code(report) == 1
+    assert check.driver_start_exit_code({"started": {"version": "0.38.0", "tools": 38}}) == 0
+    assert check.driver_start_report("Traceback (most recent call last):") == {}
+    assert check.driver_start_report("[1, 2]") == {}
 
 
 def test_the_check_expects_the_folders_the_shim_gives_its_driver(tmp_path, monkeypatch) -> None:

@@ -537,6 +537,12 @@ def test_a_tool_cannot_carry_two_effects():
         ("https://mcp.supabase.com/mcp", "list_tables", "read"),
         ("https://mcp.supabase.com/mcp", "execute_sql", "external"),
         ("https://mcp.supabase.com/mcp", "merge_branch", "irreversible"),
+        ("https://mcp.ramp.com/mcp", "ramp_get_transactions", "read"),
+        ("https://mcp.ramp.com/mcp", "ramp_edit_transaction", "external"),
+        ("https://mcp.ramp.com/mcp", "ramp_pay_with_x402", "irreversible"),
+        ("https://mcp.ramp.com/mcp", "ramp_issue_one_off_funds", "irreversible"),
+        ("https://mcp.ramp.com/mcp", "ramp_approve_or_reject_bill", "irreversible"),
+        ("https://mcp.ramp.com/mcp", "ramp_redeem_statement_credit", "irreversible"),
         ("https://mcp.example.com/mcp", "get_things", None),
     ],
 )
