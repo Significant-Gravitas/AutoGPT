@@ -165,3 +165,15 @@ What matches the mock: the four sections in their order with grey counts, the on
 - The chat has no "Later, in the same chat" divider (G19's list). The capture's chat was Otto's, with a made-up task of Max's served into it, so the face beside each reply and the composer's "Message Max" were not compared.
 - "Work that stays inside never asks" (the mock's first decision case) is not built: it changes when the approval check asks and waits on a product call (SECRT-4065).
 - Data, not layout: the made-up approvals named each part by its address, where the mock names a person and a studio; the server writes each part's title.
+
+### Verify, on the stack's own data (SECRT-4058)
+
+The verify step took the same screens again on a local stack driven by the scripted model, with model scripts written by hand and nothing served to the page: four Experts hired from the roster ran real turns, so every task, step, file, count, time and team line was the stack's own. It added the first visit, the chat's card once done, and a decision card whose parts open in place (three pieces of sub-work, each with its title and summary).
+
+It fixed three things, each with a test that failed first:
+
+- **Otto's note missing from the Expert's chat**, in a race: a read of the new chat taken before the hand-over row was written made the page follow the turn from that row, and the turn's checkpoint started one row later, so the row showed nowhere. The chat's stream runtime now gives the rows before a turn's checkpoint back to the history (62fd43f109). It is shared code, so this holds with tasks off too.
+- **"Not now" alone on a second line** under a long repeat button ("Yes, every Monday at 8:00 AM") in a half-width result card and on a phone. The two buttons now wrap together under the question (bd43a32e61).
+- **"changed the team"** in every finishing reply's summary, from the next step's tool. With tasks on it reads "offered a next step" (02e1df1cc8).
+
+Also seen, and kept: a quarterly repeat's button reads "Yes, repeat on a schedule", since the server names hourly, daily, weekly and monthly repeats only (`copilot/tasks/cadence.py`); In motion quotes the step in progress, since a step stores no "-ing" form; a sub-work part's meta line repeats its title; and during the first reply the sidebar reads "Untitled chat" until the chat's title lands.
