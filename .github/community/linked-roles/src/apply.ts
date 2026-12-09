@@ -50,6 +50,7 @@ async function applyExtras(
   deps: Deps,
   link: LinkRow,
   member: Member,
+  tiers: readonly Tier[],
   extras: readonly ExtraRole[],
   now: number,
   added: string[],
@@ -80,7 +81,9 @@ async function applyExtras(
       if (holds) kept.push({ role_id: roleId, by: "hand", at: now, off: false });
       else await give(roleId, undefined);
     } else if (holds) {
-      kept.push(entry);
+      // Held again after a rejoin, as when a moderator gives it back: the
+      // rejoin is now seen, so a removal after this one is a person's.
+      kept.push(member.joinedAt !== null && member.joinedAt > entry.at ? { ...entry, at: now } : entry);
     } else if (member.joinedAt !== null && member.joinedAt > entry.at) {
       // Rejoining takes every role away, so the bot can't tell why this one
       // went. It gives it back, even after a removal by a person.
@@ -94,6 +97,8 @@ async function applyExtras(
 
   for (const entry of entries.values()) {
     if (earned.includes(entry.role_id)) continue;
+    // A role that has since become a tier is the tier's to set, so its entry goes.
+    if (tiers.some((tier) => tier.role_id === entry.role_id)) continue;
     // A removal by a person is kept, so the role stays off if it's earned again later.
     if (entry.off) {
       kept.push(entry);
@@ -114,7 +119,8 @@ async function applyExtras(
 // Gives the member the one tier role their counts earn and takes off every
 // other tier role, then sets their extra roles. It works from the roles
 // Discord says they hold, so it also repairs tier roles changed by hand.
-// `added` collects the extra roles the bot gave on this run.
+// `added` collects the extra roles the bot gave on this run, and
+// `refusedTiers` the tier role Discord wouldn't give.
 export async function applyTier(
   env: Env,
   deps: Deps,
@@ -122,6 +128,7 @@ export async function applyTier(
   tiers: readonly Tier[],
   extras: readonly ExtraRole[],
   added: string[] = [],
+  refusedTiers: string[] = [],
 ): Promise<ApplyOutcome> {
   const now = deps.now();
   try {
@@ -149,7 +156,7 @@ export async function applyTier(
       }
     };
     if (target !== null && !member.roles.includes(target)) {
-      await change(() => addRole(env, deps, link.discord_id, target));
+      if (!(await change(() => addRole(env, deps, link.discord_id, target)))) refusedTiers.push(target);
     }
     // A deleted tier's role is known only as the role last given, so while
     // Discord won't take it off it stays the one recorded, for the next recheck
@@ -160,7 +167,7 @@ export async function applyTier(
       const removed = await change(() => removeRole(env, deps, link.discord_id, role));
       if (!removed && role === link.applied_role_id && !tiers.some((tier) => tier.role_id === role)) applied = role;
     }
-    const extraState = JSON.stringify(await applyExtras(env, deps, link, member, extras, now, added));
+    const extraState = JSON.stringify(await applyExtras(env, deps, link, member, tiers, extras, now, added));
     if (await markApplied(env, link.discord_id, link.github_id, applied, extraState)) {
       link.applied_role_id = applied;
       link.extra_state = extraState;

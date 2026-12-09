@@ -476,6 +476,62 @@ describe("extra roles beside the tiers", () => {
     for (const id of ["dBot1", "dBot2", "dHand", "dOff", "401", "402", "403", "404"]) expect(text).not.toContain(id);
   });
 
+  it("/stats counts each deleted extra role's copies apart", async () => {
+    const given = (roleId: string) => JSON.stringify([{ role_id: roleId, by: "bot", at: 1, off: false }]);
+    await insertLink({ discord_id: "dA", github_id: 406, extra_state: given("role-gone-a") }, world.clock.now);
+    await insertLink({ discord_id: "dB", github_id: 407, extra_state: given("role-gone-b") }, world.clock.now);
+
+    const response = await handleRequest(
+      new Request(`${ORIGIN}/stats`, { headers: { Authorization: "Bearer stats-token" } }),
+      world.env,
+      world.deps,
+    );
+
+    const counted = JSON.parse(await response.text()).extra_roles_given as { role_id: string; given: number }[];
+    expect(counted.map((row) => [row.role_id, row.given]).sort()).toEqual([
+      ["role-gone-a", 1],
+      ["role-gone-b", 1],
+    ]);
+  });
+
+  it("keeps the role held after a rejoin as seen, so a later removal by a person sticks", async () => {
+    await linked("d1", 408, 7);
+    await runCron(world.env, world.deps);
+    world.clock.advance(HOUR);
+    // The member leaves and rejoins, and a moderator gives the role back before the next check.
+    world.discord.members.set("d1", { roles: ["role-merged-5", ROLE], pending: false, joinedAt: world.clock.now });
+    world.clock.advance(MINUTE);
+    await makeDue();
+    await runCron(world.env, world.deps);
+    expect(await entries("d1")).toEqual([{ role_id: ROLE, by: "bot", at: world.clock.now, off: false }]);
+
+    removeByHand("d1", ROLE);
+    world.clock.advance(HOUR);
+    await makeDue();
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-merged-5"]);
+    expect(await entries("d1")).toEqual([expect.objectContaining({ off: true })]);
+    expect(roleCalls("PUT", "d1", ROLE)).toBe(1);
+  });
+
+  it("doesn't take off a role that moved from the extra roles to the tiers", async () => {
+    await linked("d1", 409, 7);
+    await runCron(world.env, world.deps);
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-5"]);
+
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM extra_roles WHERE role_id = ?").bind(ROLE),
+      env.DB.prepare("INSERT INTO tiers (role_id, name, min_opened, min_merged) VALUES (?, 'Contributor', 1, 6)").bind(ROLE),
+    ]);
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-contributor"]);
+    expect(roleCalls("DELETE", "d1", ROLE)).toBe(0);
+    expect((await link("d1"))?.applied_role_id).toBe(ROLE);
+    expect(await entries("d1")).toEqual([]);
+  });
+
   it("doesn't take off a role that moved from the tiers to the extra roles", async () => {
     await linked("d1", 405, 7, ["role-merged-5"], { applied_role_id: "role-merged-5" });
     await env.DB.batch([

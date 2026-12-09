@@ -317,7 +317,7 @@ export async function readStats(env: Env, since: number): Promise<Stats> {
        FROM links, json_each(links.extra_state) AS entry
        LEFT JOIN extra_roles ON extra_roles.role_id = json_extract(entry.value, '$.role_id')
        WHERE json_extract(entry.value, '$.by') = 'bot' AND json_extract(entry.value, '$.off') = 0
-       GROUP BY role_id ORDER BY given DESC`,
+       GROUP BY json_extract(entry.value, '$.role_id') ORDER BY given DESC`,
     ),
     env.DB.prepare(
       `SELECT strftime('%Y-%m-%d', at / 1000, 'unixepoch') AS day, entry, outcome, COUNT(*) AS count
