@@ -15,6 +15,8 @@ task only when one of these recorded things happens in it:
    new hire's opening question card).
 4. The expert gives the work to another expert.
 5. The person starts a starter task, or asks to track a chat.
+6. A reply the person asked for ends with a saved file in a chat with no
+   task: it is a finished task with that file.
 
 Nothing else starts a task. No model judges whether a chat is a task.
 
@@ -91,7 +93,9 @@ and off leaves chat, Home, prompts and tools exactly as they are today.
 
 Three tables, added by one additive migration
 (`20261205120000_add_expert_tasks`); nothing on `User`, `ChatSession` or
-`Expert` changes.
+`Expert` changes. A second additive migration
+(`20261208120000_add_task_origin_file`) adds the origin `FILE` to
+`ExpertTaskOrigin`; nothing writes it with tasks off.
 
 - **`ExpertTask`**: one row per task. It belongs to a user and lives in one
   chat; deleting either deletes the task. Its Expert is nullable (Otto), must
@@ -194,6 +198,17 @@ chat's reading point (`detect_signals`). Both paths act through
   in another order than the rows hold them.
 - Starter tasks and "track this chat" are explicit calls in
   `backend/copilot/tasks/starter.py` (`start_starter_task`, `track_chat`).
+- **A reply that saved a file.** After a turn that completed, in a chat with
+  no open task, no signal and no work another chat sent, a
+  `write_workspace_file` call that went through starts a task (origin
+  `FILE`, keyed by the turn) when the newest user row before it is one the
+  person typed in the chat: a schedule's turn, a subtask's follow-up, an
+  answered card's wake and work another chat sent are not replies to them.
+  Its title is what they asked; level 1 finishes it in the same run with
+  the file (rule 7e), so Home shows the result like any other. A subtask
+  thread starts none, a failed or stopped turn none, and a chat with an
+  open task puts the file on that task's result as before. Only after the
+  turn: the start during the reply makes no file task.
 
 **Work given to another Expert** (`backend/copilot/tasks/given.py`). A
 handoff (`handoff_to_expert`) hands work over for good; a delegation
@@ -368,6 +383,11 @@ Home shows no result card for it and Otto's email tells no finish
 holds although the database stamps the entry into DONE a moment after the
 keeper reads its clock). An opening question answered with a reply that
 starts nothing so ends quietly, never as "Getting started: Finished".
+
+A task a reply that saved a file started (origin `FILE`) is Done once its
+turn completes with no step open (rule 7e, reason `file_saved`), with the
+file as its result ("Finished: report.md"); anything that waits on the
+person, a schedule or a failure still wins.
 
 One more rule closes delegated work (rule 7d, reason `delegation_answered`):
 work another chat delegated to a teammate's thread (a task with

@@ -55,6 +55,7 @@ import delegateOtto from "./model-scripts/task-delegate-otto.json";
 import handoffExpert from "./model-scripts/task-handoff-expert.json";
 import handoffOtto from "./model-scripts/task-handoff-otto.json";
 import kickoffQuestion from "./model-scripts/task-kickoff-question.json";
+import fileReply from "./model-scripts/task-file-reply.json";
 import quickAnswer from "./model-scripts/task-quick-answer.json";
 import starterOn from "./model-scripts/task-starter-on.json";
 import ottoTodo from "./model-scripts/task-otto-todo.json";
@@ -1394,6 +1395,87 @@ test.describe("tasks, flag on", () => {
 
     await test.step("J19.6 each model turn ran once and was charged as billed", async () => {
       expectEachTurnOnce(await readJournal(run.nonce), script);
+      await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce]);
+    });
+  });
+
+  test("J20. a reply that saves a file becomes a finished task", async ({
+    page,
+    journeyUser,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const run = scriptedRun("task-file-reply");
+    const ask = `Write up this week's numbers as a report. ${run.marker}`;
+    let expert = {} as Expert;
+    let sessionID = "";
+    let task = {} as Task;
+
+    await test.step("J20.1 tasks are on and an expert is hired", async () => {
+      await expectTasksOn(page);
+      expert = await hireExpert(page);
+    });
+
+    await test.step("J20.2 asked for a report, the expert saves report.md in one reply, with no to-do list", async () => {
+      sessionID = await createChat(page, { expertID: expert.id });
+      await openChat(page, sessionID);
+      await sendMessage(page, ask);
+      await expect(
+        page.getByText(fileReply.turns[1].text!, { exact: true }),
+        "the expert should say where the report is",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectChatSettled(page, sessionID);
+    });
+
+    await test.step("J20.3 the reply is a finished task with report.md, named by the ask", async () => {
+      task = await waitForTask(
+        page,
+        sessionID,
+        (t) => t.status === "DONE",
+        "the reply that saved a file should be a finished task",
+        KEEPER_TIMEOUT,
+      );
+      expect(task.origin).toBe("FILE");
+      expect(task.expert?.id, "the task is the expert's").toBe(expert.id);
+      expect(task.start_text).toBe(ask);
+      expect(task.result?.files.map((file) => file.name)).toEqual([
+        "report.md",
+      ]);
+      expect((await chatTasks(page, sessionID)).tasks, "one task").toHaveLength(
+        1,
+      );
+      expect(await taskRows(journeyUser.id!), "one task row").toHaveLength(1);
+    });
+
+    await test.step("J20.4 the chat's card is done and has the file", async () => {
+      const card = taskCard(page, task.id);
+      await expect(card, "the card should say Done").toHaveAttribute(
+        "data-status",
+        "done",
+        { timeout: KEEPER_TIMEOUT },
+      );
+      await expect(
+        taskResult(card).getByRole("button", { name: "Open report.md" }),
+        "the card's result lists report.md",
+      ).toBeVisible();
+    });
+
+    await test.step("J20.5 Home shows the result with report.md", async () => {
+      const card = (await homeFeed(page)).cards.find(
+        (c) => c.task.id === task.id,
+      );
+      expect(
+        card ? [card.kind, card.task.status] : null,
+        "Home's feed holds the result",
+      ).toEqual(["result", "DONE"]);
+      const region = await openTasksHome(page);
+      await expect(
+        region.getByRole("button", { name: "Open report.md" }),
+        "Home's result card lists the file",
+      ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+    });
+
+    await test.step("J20.6 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(run.nonce), fileReply);
       await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce]);
     });
   });

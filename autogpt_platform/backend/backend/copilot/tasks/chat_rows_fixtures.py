@@ -141,6 +141,20 @@ ONBOARDING_ANSWER = (
 )
 
 
+def file_written(
+    sequence: int, call_id: str, name: str = "report.md"
+) -> list[ChatMessage]:
+    """A ``write_workspace_file`` call that saved *name*, and its answer."""
+    return [
+        call_row(sequence, call_id, "write_workspace_file", {"filename": name}),
+        tool_row(
+            sequence + 1,
+            call_id,
+            {"type": "workspace_file_written", "file_id": f"f-{name}", "name": name},
+        ),
+    ]
+
+
 def held_result(
     sequence: int,
     *,

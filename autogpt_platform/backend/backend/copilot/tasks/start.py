@@ -7,10 +7,12 @@ no task in the chat is open. Work given to another Expert (a handoff or a
 delegation) starts its task in the chat it was given to (``given.py``),
 keyed so that whichever writer gets there first creates it and the others
 find it; a chat that work was given to starts that work's task even with no
-signal. Every create is keyed by ``(chat, origin_ref)``, and a task a turn
-starts by that turn (``signals.turn_ref``), so a run that fires twice, or the
-start during the reply (``early.py``) and the keeper after it, start nothing
-new.
+signal. A reply the person asked for that saved a file, in a chat with no
+task and no signal, starts a task of its own after the turn, which its first
+keeping finishes with the file. Every create is keyed by ``(chat,
+origin_ref)``, and a task a turn starts by that turn (``signals.turn_ref``),
+so a run that fires twice, or the start during the reply (``early.py``) and
+the keeper after it, start nothing new.
 """
 
 import logging
@@ -25,15 +27,20 @@ from backend.copilot.tasks.delegation import works_for_another_chat
 from backend.copilot.tasks.given import (
     first_typed_row,
     given_draft,
+    sent_from_another_chat,
     start_given_work,
     start_sent_work,
     work_row_unsaved,
 )
+from backend.copilot.tasks.rows import tool_calls
 from backend.copilot.tasks.signals import (
+    FILE_TOOL,
+    FILE_WRITTEN_TYPE,
     TaskSignal,
     ask_text,
     detect_signals,
     handoff_ref,
+    is_typed_by_customer,
     start_message,
     turn_ref,
 )
@@ -74,12 +81,14 @@ async def open_chat_tasks(
     *,
     turn_id: str | None,
     parks: ParkContext | None = None,
+    completed: bool = False,
 ) -> list[ExpertTask]:
     """Act on this run's signals and return the chat's open tasks after.
 
     *parks* records on each approval link where its card was parked. A
     starter task recorded before its chat's first message gets that message
-    as its start here (``with_start_message``)."""
+    as its start here (``with_start_message``). *completed* says the turn
+    completed: only then does a file it saved start a task."""
     open_tasks = [await with_start_message(task) for task in open_tasks]
     signals = detect_signals(read.fresh_rows, question_open=read.question_open)
     if parks is not None:
@@ -92,6 +101,8 @@ async def open_chat_tasks(
             read.session, read.fresh_rows, read_from=read.fresh_from, turn_id=turn_id
         )
     here = [signal for signal in signals if signal.child_session_id is None]
+    if started is None and not open_tasks and not here and completed:
+        started = await _start_file_task(read, turn_id=turn_id)
     tied = started if started is not None else signal_task(open_tasks)
     if tied is not None:
         await _link_signals(tied, here)
@@ -217,6 +228,49 @@ async def _create_task(
         if task.is_open:
             return task
     return await expert_tasks_db().create_expert_task(draft)
+
+
+async def _start_file_task(read: ChatRead, *, turn_id: str | None) -> ExpertTask | None:
+    """A reply the person asked for that saved a file, in a chat with no
+    task: a task of its own, titled with what they asked."""
+    if works_for_another_chat(read.session):
+        return None
+    signal = _file_saved(read)
+    if signal is None:
+        return None
+    return await _create_task(read, [signal], turn_id=turn_id)
+
+
+def _file_saved(read: ChatRead) -> TaskSignal | None:
+    """The first file this run's rows saved, when the newest user row before
+    it is one the person typed here: a schedule's turn, a subtask's
+    follow-up, an answered card's wake or work another chat sent is not a
+    reply to them."""
+    saved = [
+        call
+        for call in tool_calls(read.fresh_rows)
+        if call.answered(FILE_TOOL, FILE_WRITTEN_TYPE)
+    ]
+    if not saved:
+        return None
+    first = saved[0]
+    asked = next(
+        (
+            row
+            for row in reversed(read.rows)
+            if row.role == "user" and (row.sequence or 0) <= first.sequence
+        ),
+        None,
+    )
+    if asked is None or not is_typed_by_customer(asked):
+        return None
+    if sent_from_another_chat(asked):
+        return None
+    return TaskSignal(
+        origin=ExpertTaskOrigin.FILE,
+        origin_ref=first.call_id,
+        sequence=first.sequence,
+    )
 
 
 async def _link_signals(task: ExpertTask, signals: Sequence[TaskSignal]) -> None:

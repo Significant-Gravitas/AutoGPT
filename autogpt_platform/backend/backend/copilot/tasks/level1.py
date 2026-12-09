@@ -26,6 +26,8 @@ Rules, first match wins (``docs/engineering/tasks-and-home.md``, "The keeper"):
    is one of its answers;
 7d. work another chat delegated to a teammate's thread whose turn completed
    with no step open -> DONE: the thread reports in its final message;
+7e. a task a reply that saved a file started, whose turn completed with no
+   step open -> DONE, with its files;
 8. otherwise WORKING ("is it finished?" is level 2's to answer).
 
 An answer in 7b and 7c is one the person gave, approved or declined; a card
@@ -86,6 +88,7 @@ S = ExpertTaskStatus
 DECLINED_PARTS_CLOSED = "declined_parts_closed"
 ANSWERS_SETTLED = "answers_settled"
 DELEGATION_ANSWERED = "delegation_answered"
+FILE_SAVED = "file_saved"
 # The outcomes of an answer the person gave (``HeldAnswer.outcome``).
 _GIVEN = frozenset({"approved", "rejected", "unknown"})
 
@@ -204,6 +207,8 @@ def _status(
         return S.DONE, DECLINED_PARTS_CLOSED if steps else ANSWERS_SETTLED, None
     if facts.given_work and facts.outcome == "completed" and not steps:
         return S.DONE, DELEGATION_ANSWERED, None
+    if facts.file_reply and facts.outcome == "completed" and not steps:
+        return S.DONE, FILE_SAVED, None
     return S.WORKING, "working", None
 
 

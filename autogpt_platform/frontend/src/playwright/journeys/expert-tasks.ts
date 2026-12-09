@@ -29,7 +29,8 @@ export interface Task {
     | "WAITING"
     | "HANDOFF"
     | "STARTER"
-    | "TRACKED";
+    | "TRACKED"
+    | "FILE";
   expert: { id: string; name: string } | null;
   session_id: string;
   from_session_id: string | null;

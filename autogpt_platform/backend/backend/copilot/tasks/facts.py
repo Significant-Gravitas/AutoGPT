@@ -22,7 +22,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
-from prisma.enums import ExpertTaskStatus
+from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from pydantic import BaseModel, Field
 
 from backend.copilot.model import ChatMessage
@@ -123,6 +123,8 @@ class TaskFacts(BaseModel):
     ask behind it (``words.GETTING_STARTED``)."""
     next_step_offered: bool = False
     """The task offers the person a next step (``offer_next_step``)."""
+    file_reply: bool = False
+    """A reply that saved a file started the task (``ExpertTaskOrigin.FILE``)."""
 
 
 async def gather_facts(
@@ -160,6 +162,7 @@ async def gather_facts(
         and task.start_message_id is None,
         next_step_offered=task.next_step is not None
         and task.next_step.state == "offered",
+        file_reply=task.origin == ExpertTaskOrigin.FILE,
     )
 
 

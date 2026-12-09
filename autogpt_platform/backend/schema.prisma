@@ -1916,6 +1916,8 @@ enum ExpertTaskOrigin {
   HANDOFF
   STARTER
   TRACKED
+  // A reply that saved a file in a chat with no task.
+  FILE
 }
 
 // Work an Expert (or Otto) keeps doing after its reply, that repeats, or that

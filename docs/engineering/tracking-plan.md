@@ -481,7 +481,7 @@ Every `expert_task_*` event carries `tasks_group` (`on`: the test arm;
 `$feature/expert-tasks-test: on`. Every event about one task also carries
 `task_id`, `expert_id` (null is Otto), `owner` (`expert`, `otto`) and
 `origin` (how the task started: `todo_list`, `schedule`, `waiting`,
-`handoff`, `starter`, `tracked`), and all but `expert_task_email_sent` add
+`handoff`, `starter`, `tracked`, `file`), and all but `expert_task_email_sent` add
 `status` (the task's status after the change: `working`, `needs_you`,
 `scheduled`, `done`, `stuck`, `cancelled`) and `chat_session_id`. Two
 exceptions: `expert_task_email_sent` carries no `status` or

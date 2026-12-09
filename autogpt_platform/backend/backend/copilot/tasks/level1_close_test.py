@@ -148,3 +148,44 @@ def test_a_named_task_or_one_with_no_list_keeps_its_title(placeholder):
     _, changes = _written(facts)
 
     assert changes.title is None
+
+
+def _a_reply_saved_a_file(**changes) -> TaskFacts:
+    """A task a reply that saved a file started, in that reply's run."""
+    report = ExpertTaskFile(id="f", name="report.md")
+    return _waited_on_its_question(
+        **{
+            "status": S.WORKING,
+            "waiting_on": None,
+            "standing": None,
+            "file_reply": True,
+            "rows": {"files": [report], "customer_wrote_at": None},
+        }
+        | changes
+    )
+
+
+def test_a_reply_that_saved_a_file_finishes_its_task_with_the_file():
+    decision, changes = _written(_a_reply_saved_a_file())
+
+    assert (decision.status, decision.reason) == (S.DONE, "file_saved")
+    assert changes.result is not None
+    assert changes.result.summary == "Finished: report.md"
+    assert changes.seen_at is None
+
+
+@pytest.mark.parametrize(
+    "changes, status",
+    [
+        ({"outcome": "cancelled"}, S.WORKING),
+        ({"question_open": True}, S.NEEDS_YOU),
+        ({"steps": _steps(("Check the numbers", "doing"))}, S.WORKING),
+        ({"file_reply": False}, S.WORKING),
+    ],
+    ids=["stopped", "a question", "a step open", "not a file's task"],
+)
+def test_a_file_finishes_nothing_while_anything_is_left(changes, status):
+    decision = derive(_a_reply_saved_a_file(**changes))
+
+    assert decision is not None
+    assert decision.status == status

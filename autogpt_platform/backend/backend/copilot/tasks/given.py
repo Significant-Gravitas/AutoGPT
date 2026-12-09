@@ -164,6 +164,11 @@ def sent_from(row: ChatMessage, from_session_id: str) -> bool:
     )
 
 
+def sent_from_another_chat(row: ChatMessage) -> bool:
+    """Whether *row* is work another chat sent, whichever chat it was."""
+    return row.role == "user" and bool((row.metadata or {}).get(_SENT_FROM_KEY))
+
+
 def work_text(row: ChatMessage) -> str:
     """The work in a row another chat sent, without the bracketed notes the
     platform puts in front of it ("[Delegated task from Otto, ...]",

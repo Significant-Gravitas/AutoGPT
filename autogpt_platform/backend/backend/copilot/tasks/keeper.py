@@ -12,7 +12,9 @@ cannot change or compact because of it. Each run:
    signals come only from rows past the chat's reading point. With no task
    yet only this turn's rows may start one, so it reads a short tail and
    pages back only to where the turn started;
-2. starts a task, or ties a signal to the open one (``start.py``);
+2. starts a task, or ties a signal to the open one (``start.py``); a
+   completed reply that only saved a file, in a chat with no task, starts a
+   task of its own;
 3. for each open task: level 1 (saved facts), then levels 2 and 3
    (``levels.py``), then one write with a version check
    (``keeper_write.py``). A write that loses re-reads once; if a newer run
@@ -194,7 +196,11 @@ async def _keep(turn: TurnEnd, levels_deadline: float) -> None:
             turn_from=_turn_from(read, turn),
         )
         open_tasks = await open_chat_tasks(
-            read, open_tasks, turn_id=turn.turn_id, parks=parks
+            read,
+            open_tasks,
+            turn_id=turn.turn_id,
+            parks=parks,
+            completed=turn.outcome == "completed",
         )
     if not open_tasks:
         return
