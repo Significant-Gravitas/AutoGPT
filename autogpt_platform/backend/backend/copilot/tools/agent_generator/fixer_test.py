@@ -554,7 +554,9 @@ class TestFixAiModelParameter:
         fixer = AgentFixer()
         block_id = generate_uuid()
         node = _make_node(
-            node_id="n1", block_id=block_id, input_default={"model": "openai/gpt-4o"}
+            node_id="n1",
+            block_id=block_id,
+            input_default={"model": "openai/gpt-6-luna"},
         )
         agent = _make_agent(nodes=[node])
 
@@ -566,7 +568,7 @@ class TestFixAiModelParameter:
                     "properties": {
                         "model": {
                             "type": "string",
-                            "enum": ["gpt-4o", "claude-opus-5"],
+                            "enum": ["gpt-6-luna", "claude-opus-5"],
                             "default": "claude-opus-5",
                         }
                     },
@@ -576,7 +578,7 @@ class TestFixAiModelParameter:
 
         result = fixer.fix_ai_model_parameter(agent, blocks)
 
-        assert result["nodes"][0]["input_default"]["model"] == "gpt-4o"
+        assert result["nodes"][0]["input_default"]["model"] == "gpt-6-luna"
 
     def test_block_specific_enum_uses_block_default(self):
         """Blocks with their own model enum (e.g. PerplexityBlock) should use

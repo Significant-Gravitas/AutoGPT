@@ -4,14 +4,19 @@ Filesystem operations the standard library has no safe form of.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import ctypes.util
 import errno
 import functools
+import logging
 import os
 import secrets
 import sys
+from collections.abc import Iterator
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 # The rename flags that refuse an existing destination.
 _RENAME_NOREPLACE = 1  # Linux renameat2(2)
@@ -207,9 +212,10 @@ def can_open_folder(path: str | os.PathLike[str]) -> bool:
 
     The answer is Windows' for this process. An administrator's process
     whose backup and restore privileges are switched on (one started from
-    Git Bash, say) is let in whatever the access list says, here and in
-    can_write_folder. Listing then works too; a file made the ordinary way
-    doesn't use those privileges and can still be refused."""
+    Git Bash, say) is let in whatever the access list says. Listing, which
+    is what the shim then does to the folder, is let in the same way, so
+    the answer is the right one. A file made the ordinary way doesn't use
+    those privileges: can_write_folder asks without them."""
     if sys.platform != "win32":
         return os.access(path, os.R_OK | os.X_OK)
     try:
@@ -227,7 +233,15 @@ def can_write_folder(path: str | os.PathLike[str]) -> bool:
     folder with the right to add a file to it (FILE_ADD_FILE): the folder's
     access list grants or refuses it, and a read-only volume refuses it.
     Nothing is written to find out: no file is made and removed, which a
-    sync client or a file watcher would see."""
+    sync client or a file watcher would see.
+
+    Asked as a file is made, which is without the backup and restore
+    privileges (_without_backup_rights). A handle on a folder can only be
+    asked for the way a backup program asks, and with those privileges
+    switched on in the shim's process Windows then grants it whatever the
+    access list says. The check said yes for a folder no file could be made
+    in, the folder dialog offered it and its grant was accepted, and every
+    file operation of the chat failed there."""
     if sys.platform != "win32":
         return os.access(path, os.W_OK | os.X_OK)
     from ctypes import wintypes
@@ -250,13 +264,152 @@ def can_write_folder(path: str | os.PathLike[str]) -> bool:
     share_all = 0x1 | 0x2 | 0x4  # read, write and delete
     # What opening a folder, not a file, takes.
     backup_semantics = 0x02000000
-    handle = create_file(
-        os.fspath(path), file_add_file, share_all, None, open_existing, backup_semantics, None
-    )
+    with _without_backup_rights():
+        handle = create_file(
+            os.fspath(path), file_add_file, share_all, None, open_existing, backup_semantics, None
+        )
     if handle is None or handle == ctypes.c_void_p(-1).value:
         return False
     close_handle(handle)
     return True
+
+
+# The privileges that let a process into a folder whatever its access list
+# says, when it asks the way a backup program does.
+_BACKUP_RIGHTS = ("SeBackupPrivilege", "SeRestorePrivilege")
+
+
+@contextlib.contextmanager
+def _without_backup_rights() -> Iterator[bool]:
+    """Run the block, on this thread only, as this account without its
+    backup and restore privileges: the way Windows judges an ordinary file
+    operation, which doesn't use them. Gives whether the thread was changed
+    for it, which it never is on another system.
+
+    An administrator's process holds both, switched off unless the program
+    that started it switched them on, which Git Bash does and PowerShell
+    and cmd.exe don't. Only then is there anything to do, and the thread
+    runs the block under a copy of the process's token with the two
+    switched off (an impersonation token, which Windows lets a process put
+    on a thread of its own). The process's own token is never changed, so
+    every other thread goes on as it was, and the thread is itself again
+    when the block is over, however it ends.
+
+    With them off already, which is every process that isn't an
+    administrator's and most that are, the block runs as it always did.
+    So does it if Windows refuses any step of this: the answer is then
+    the one the process gets with its privileges, as before, and the
+    refusal is logged."""
+    if sys.platform != "win32":
+        yield False
+        return
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    class Luid(ctypes.Structure):
+        _fields_ = [("low", wintypes.DWORD), ("high", wintypes.LONG)]
+
+    class Privilege(ctypes.Structure):
+        # TOKEN_PRIVILEGES with its one LUID_AND_ATTRIBUTES.
+        _fields_ = [("count", wintypes.DWORD), ("luid", Luid), ("attributes", wintypes.DWORD)]
+
+    token_duplicate, token_impersonate, token_query, token_adjust = 0x0002, 0x0004, 0x0008, 0x0020
+    security_impersonation, token_impersonation = 2, 2
+    enabled, not_all_assigned = 0x00000002, 1300
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.DuplicateTokenEx.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.LookupPrivilegeValueW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.LPCWSTR,
+        ctypes.POINTER(Luid),
+    ]
+    advapi32.AdjustTokenPrivileges.argtypes = [
+        wintypes.HANDLE,
+        wintypes.BOOL,
+        ctypes.POINTER(Privilege),
+        wintypes.DWORD,
+        ctypes.POINTER(Privilege),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.SetThreadToken.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.HANDLE]
+
+    def failed(step: str) -> OSError:
+        return OSError(f"{step} failed: {ctypes.WinError(ctypes.get_last_error())}")
+
+    def copy_without_them(process: wintypes.HANDLE, copy: wintypes.HANDLE) -> bool:
+        """Make `copy` the process's token with the two privileges switched
+        off. False when neither was on, and a copy would change nothing."""
+        if not advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(), token_duplicate, ctypes.byref(process)
+        ):
+            raise failed("OpenProcessToken")
+        if not advapi32.DuplicateTokenEx(
+            process,
+            token_adjust | token_query | token_impersonate,
+            None,
+            security_impersonation,
+            token_impersonation,
+            ctypes.byref(copy),
+        ):
+            raise failed("DuplicateTokenEx")
+        were_on = False
+        for name in _BACKUP_RIGHTS:
+            off, before, size = Privilege(count=1, attributes=0), Privilege(), wintypes.DWORD()
+            if not advapi32.LookupPrivilegeValueW(None, name, ctypes.byref(off.luid)):
+                raise failed("LookupPrivilegeValueW")
+            ctypes.set_last_error(0)
+            if not advapi32.AdjustTokenPrivileges(
+                copy, False, ctypes.byref(off), ctypes.sizeof(before), ctypes.byref(before), size
+            ):
+                raise failed("AdjustTokenPrivileges")
+            # A token that doesn't hold it has nothing switched off, and
+            # nothing comes back for one that was off already.
+            if ctypes.get_last_error() != not_all_assigned and before.count:
+                were_on = were_on or bool(before.attributes & enabled)
+        return were_on
+
+    process, copy = wintypes.HANDLE(), wintypes.HANDLE()
+    on_the_thread = False
+    try:
+        try:
+            if copy_without_them(process, copy):
+                if not advapi32.SetThreadToken(None, copy):
+                    raise failed("SetThreadToken")
+                on_the_thread = True
+        except OSError as exc:
+            logger.warning(
+                "Windows wouldn't let a folder check leave out this process's backup and "
+                "restore privileges (%s). If they are switched on, a folder may be offered "
+                "for a chat that no file can be made in.",
+                exc,
+            )
+        yield on_the_thread
+    finally:
+        if on_the_thread and not advapi32.RevertToSelf():
+            logger.error(
+                "A thread that checked a folder couldn't be given its process's own "
+                "privileges back (%s); what it does next is judged without the backup "
+                "and restore privileges.",
+                ctypes.WinError(ctypes.get_last_error()),
+            )
+        for handle in (copy, process):
+            if handle:
+                kernel32.CloseHandle(handle)
 
 
 __all__ = ["can_open_folder", "can_write_folder", "file_acl", "rename_no_replace"]

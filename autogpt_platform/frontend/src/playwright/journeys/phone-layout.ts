@@ -20,11 +20,16 @@ export interface PhoneLayout {
   /** Every visible control the screen, or a box around it, cuts off. Each
    *  is a problem of its own, so a pin can match each one. */
   cutOff: CutOff[];
+  /** The animations still running when the read stopped waiting for them:
+   *  what they move may not be where it comes to rest. */
+  moving: string[];
 }
 
 export interface Widening {
   what: string;
   right: number;
+  /** Those of the layout's `moving` on it or on a box around it. */
+  moving?: string[];
 }
 
 export interface CutOff {
@@ -35,6 +40,8 @@ export interface CutOff {
   /** Where the control spans, and where `by` shows, along that side's axis. */
   spans: [number, number];
   shows: [number, number];
+  /** Those of the layout's `moving` on it or on a box around it. */
+  moving?: string[];
 }
 
 export interface PhoneReadOptions {
@@ -43,11 +50,14 @@ export interface PhoneReadOptions {
   /** The window property the read keeps what it found in, for
    *  markPhoneFindings. */
   keepAs: string;
+  /** The longest the read waits for the page to stop moving, in ms. */
+  settleTimeout: number;
 }
 
 export const PHONE_READ_OPTIONS: PhoneReadOptions = {
   tolerance: 1,
   keepAs: "__routeCrawlPhoneFindings",
+  settleTimeout: 2_000,
 };
 
 /** The page's problems at phone width, worded as the crawl words them. */
@@ -56,28 +66,46 @@ export function phoneLayoutProblems(
   { tolerance }: PhoneReadOptions = PHONE_READ_OPTIONS,
 ) {
   const at = `at ${layout.screenWidth} px wide`;
+  // What a read that stopped waiting found on, or in, something still
+  // moving may only have been on its way.
+  const stillRan = (moving: string[] = []) =>
+    moving.length > 0 ? `, read while ${moving.join(" and ")} still ran` : "";
   const problems: string[] = [];
   if (layout.contentWidth > layout.screenWidth + tolerance) {
     const scrolls = `${at} it scrolls sideways to ${layout.contentWidth} px`;
-    if (layout.widening.length === 0) problems.push(scrolls);
-    for (const { what, right } of layout.widening) {
-      problems.push(`${scrolls}: ${what} reaches ${right} px`);
+    // Nothing named widens it, so anything still moving may.
+    if (layout.widening.length === 0) {
+      problems.push(`${scrolls}${stillRan(layout.moving)}`);
+    }
+    for (const { what, right, moving } of layout.widening) {
+      problems.push(
+        `${scrolls}: ${what} reaches ${right} px${stillRan(moving)}`,
+      );
     }
   }
-  for (const { what, by, side, spans, shows } of layout.cutOff) {
+  for (const { what, by, side, spans, shows, moving } of layout.cutOff) {
     const axis = side === "left" || side === "right" ? "across" : "down";
     problems.push(
       `${at} its ${what} is cut off on the ${side}, by ${by}: ` +
         `it spans ${spans[0]} to ${spans[1]} px ${axis}, and ` +
-        `${by === "the screen" ? "the screen" : "that box"} shows ${shows[0]} to ${shows[1]} px`,
+        `${by === "the screen" ? "the screen" : "that box"} shows ${shows[0]} to ${shows[1]} px${stillRan(moving)}`,
     );
   }
   return problems;
 }
 
 /**
- * Reads the page's layout at the size it is now. Runs in the page, so it
- * uses nothing from this file.
+ * Reads the page's layout at the size it is now, once it has stopped moving.
+ * Runs in the page, so it uses nothing from this file.
+ *
+ * Turning a tab phone-sized restyles the page, and what transitions between
+ * its wide and its phone layout passes through places it never rests:
+ * sonner's toaster slides for 400 ms from its desktop centring to 16 px in
+ * from the left, and its close button starts 185 px past the screen's left
+ * edge. A busy page starts the slide late, just as the crawl reads. So the
+ * read first waits, up to `settleTimeout`, for every animation that ends to
+ * have ended. Endless ones, such as a spinner or a skeleton's pulse, and
+ * paused ones never come to rest, and are read as they are.
  *
  * A control counts when a person can see it: not hidden by CSS or opacity,
  * not aria-hidden or inert, and over 1 px each way. It is cut off when it
@@ -93,15 +121,70 @@ export function phoneLayoutProblems(
  * - what a box truncating its text with an ellipsis or a line clamp hides of
  *   an inline control, such as a link in that text: that cut is the design.
  */
-export function readPhoneLayout({
+export async function readPhoneLayout({
   tolerance,
   keepAs,
-}: PhoneReadOptions): PhoneLayout {
+  settleTimeout,
+}: PhoneReadOptions): Promise<PhoneLayout> {
   const CONTROLS =
     'a[href], button, input:not([type="hidden"]), select, textarea, [role="button"]';
+  const stillMoving = await comeToRest();
   const screenWidth = window.innerWidth;
   const contentWidth = document.documentElement.scrollWidth;
   const styles = new Map<Element, CSSStyleDeclaration>();
+
+  // An animation or transition under way that will end.
+  function willEnd(animation: Animation) {
+    const end = animation.effect?.getComputedTiming().endTime;
+    return animation.playState === "running" && Number.isFinite(end);
+  }
+
+  // Waits for what's moving to end, or for `settleTimeout`, and returns what
+  // still runs. getAnimations() restyles the page first, so it lists what the
+  // resize just started. An animation's `finished` settles when it ends or
+  // is cancelled, and others can start meanwhile, so it looks again.
+  async function comeToRest() {
+    const giveUpAt = performance.now() + settleTimeout;
+    let moving = document.getAnimations().filter(willEnd);
+    while (moving.length > 0 && performance.now() < giveUpAt) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.allSettled(moving.map((animation) => animation.finished)),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, giveUpAt - performance.now());
+        }),
+      ]);
+      clearTimeout(timer);
+      moving = document.getAnimations().filter(willEnd);
+    }
+    return moving;
+  }
+
+  function targetOf(animation: Animation) {
+    const { effect } = animation;
+    return effect instanceof KeyframeEffect ? effect.target : null;
+  }
+
+  // As `div[data-testid="drawer"]'s slide-in animation`.
+  function describeAnimation(animation: Animation) {
+    const target = targetOf(animation);
+    const what =
+      animation instanceof CSSTransition
+        ? `${animation.transitionProperty} transition`
+        : animation instanceof CSSAnimation
+          ? `${animation.animationName} animation`
+          : "animation";
+    return target ? `${describe(target)}'s ${what}` : what;
+  }
+
+  // What still runs on the element or a box around it, so moves it with
+  // that box; none of it elsewhere on the page.
+  function movingAround(element: Element) {
+    const around = stillMoving.filter((animation) =>
+      Boolean(targetOf(animation)?.contains(element)),
+    );
+    return around.length > 0 ? { moving: around.map(describeAnimation) } : {};
+  }
 
   function styleOf(element: Element) {
     let style = styles.get(element);
@@ -445,11 +528,14 @@ export function readPhoneLayout({
     widening: widening.map(([element, right]) => ({
       what: describe(element),
       right: round(right),
+      ...movingAround(element),
     })),
     cutOff: cutOff.map(({ control, cut }) => ({
       what: describe(control, true),
       ...cut,
+      ...movingAround(control),
     })),
+    moving: stillMoving.map(describeAnimation),
   };
 }
 

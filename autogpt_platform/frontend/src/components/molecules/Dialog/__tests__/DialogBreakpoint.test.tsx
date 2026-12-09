@@ -1,4 +1,11 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -134,7 +141,7 @@ describe("a dialog as the window crosses the lg breakpoint", () => {
     ["while it is closed", false],
     ["while it is open", true],
   ])(
-    "a closed dialog takes the screen's form, so the button that opens it keeps focus, when the window narrows %s",
+    "a closed dialog takes the screen's form, so opening it leaves the button that opens it in place, when the window narrows %s",
     async (_, crossWhileOpen) => {
       const user = userEvent.setup();
       setWindowWidth(1280);
@@ -150,10 +157,17 @@ describe("a dialog as the window crosses the lg breakpoint", () => {
       );
       if (!crossWhileOpen) setWindowWidth(800);
 
-      await user.click(getTrigger());
-      await screen.findByRole("dialog", { name: "Notes" });
+      const trigger = getTrigger();
+      await user.click(trigger);
+      const drawer = await screen.findByRole("dialog", { name: "Notes" });
       expect(isDrawer()).toBe(true);
-      expect(document.activeElement).toBe(getTrigger());
+      // Swapping its form as it opened would have remounted the button
+      expect(getTrigger()).toBe(trigger);
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          within(drawer).getByRole("button", { name: "Close" }),
+        ),
+      );
     },
   );
 
