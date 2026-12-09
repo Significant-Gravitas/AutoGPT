@@ -40,16 +40,16 @@ VIDEOS_URL = "https://api.heygen.com/v3/videos"
 # whatever the polling inputs ask for, so the run ends inside the 30-minute
 # block cap with time left to download and store the video, and with an error
 # that names the video.
-MAX_POLLING_SECONDS = 25 * 60
+MAX_POLLING_SECONDS = 23 * 60
 
 # Each request to HeyGen gives up after this long, so one slow answer can't
 # use up the time the deadline above leaves for the rest of the run.
 REQUEST_TIMEOUT = ClientTimeout(total=30)
 
-# How often, and how many seconds apart, the block resends a create that HeyGen
-# says is still in progress under the same Idempotency-Key.
-CREATE_IN_PROGRESS_RETRIES = 3
-CREATE_IN_PROGRESS_WAIT_SECONDS = 5
+# How often, and how many seconds apart, the block resends a create, under the
+# same Idempotency-Key, that got no answer or that HeyGen says is in progress.
+CREATE_RESENDS = 3
+CREATE_RESEND_WAIT_SECONDS = 5
 
 
 class HeyGenVideo(BaseModel):
@@ -137,7 +137,7 @@ class CreateHeyGenAvatarVideoBlock(Block):
         )
         max_polling_attempts: int = SchemaField(
             description="How many times to check whether the video is ready "
-            "before giving up. The block waits 25 minutes at most.",
+            "before giving up. The block waits 23 minutes at most.",
             default=90,
             ge=5,
             le=300,
@@ -189,16 +189,30 @@ class CreateHeyGenAvatarVideoBlock(Block):
         self, api_key: SecretStr, payload: dict[str, Any], idempotency_key: str
     ) -> str:
         """Start rendering a video and return its HeyGen video ID."""
-        # A retried POST carries the same Idempotency-Key, so HeyGen replays
+        # A resent POST carries the same Idempotency-Key, so HeyGen replays
         # the first response instead of rendering (and billing) a second video.
-        # A retry that reaches HeyGen while the first send is still being
-        # handled gets 409 request_in_progress: wait, then ask again.
-        response = await _send_create(api_key, payload, idempotency_key)
-        for _ in range(CREATE_IN_PROGRESS_RETRIES):
+        # So a send that got no answer is resent, and so is one that reached
+        # HeyGen while the first was still being handled (409
+        # request_in_progress).
+        response: Response | None = None
+        for attempt in range(CREATE_RESENDS + 1):
+            if attempt:
+                await sleep(CREATE_RESEND_WAIT_SECONDS)
+            try:
+                response = await _send_create(api_key, payload, idempotency_key)
+            except (ClientError, TimeoutError, UnresolvableHostError):
+                response = None
+                continue
             if response.status != 409 or _error_code(response) != "request_in_progress":
                 break
-            await sleep(CREATE_IN_PROGRESS_WAIT_SECONDS)
-            response = await _send_create(api_key, payload, idempotency_key)
+        if response is None:
+            raise BlockExecutionError(
+                "HeyGen didn't answer the request to start the video. It may "
+                "have started it anyway: check your HeyGen account before "
+                "running the block again.",
+                self.name,
+                self.id,
+            )
         if not response.ok:
             raise self._api_error("start the video", response)
         try:
