@@ -51,6 +51,7 @@ from backend.api.external.v2.mcp_calls import (
     input_schema,
     missing_scopes,
 )
+from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_tenancy import check_ids_in_tenant
 from backend.api.external.v2.mcp_tool_hints import tool_hints
 from backend.api.external.v2.tenancy import (
@@ -88,6 +89,7 @@ EXTERNAL_USE_EXCLUSIONS: dict[str, str] = {
     "TodoWrite": "drives the copilot task checklist UI",
     "add_understanding": "copilot's own memory of the user",
     "ask_question": "needs an interactive chat turn to answer",
+    "end_interview": "closes the onboarding interview a chat session holds",
     "decompose_goal": "renders a plan card in the copilot UI",
     "enter_agent_building_mode": "switches the chat session's mode",
     "schedule_followup": "schedules a copilot chat follow-up, not an agent",
@@ -174,9 +176,10 @@ UNSCOPED_EXTERNAL_TOOLS: dict[str, str] = {
 # ---------------------------------------------------------------------------
 
 
-# The path `/mcp` ends up on, counting from the origin: v2 is mounted at
-# /api/v2, the MCP app inside it.
-MCP_RESOURCE_PATH = "/api/v2/mcp"
+# Where the v2 app mounts the MCP app, and the path that ends up on, counting
+# from the origin: v2 is mounted at /api/v2.
+MCP_PATH = "/mcp"
+MCP_RESOURCE_PATH = f"/api/v2{MCP_PATH}"
 
 # RFC 9728 §3.1: the well-known segment is inserted between host and resource
 # path, so this is the URL a client derives — and it is on the origin root.
@@ -187,8 +190,6 @@ WELL_KNOWN_PROTECTED_RESOURCE_PATH = (
 
 def create_mcp_server() -> FastMCP:
     """Create the MCP server with all eligible Copilot tools registered."""
-    base_url = _platform_base_url()
-
     tools = []
     for tool in TOOL_REGISTRY.values():
         allowed, required_perms = tool.allow_external_use
@@ -210,7 +211,9 @@ def create_mcp_server() -> FastMCP:
         token_verifier=ExternalAPITokenVerifier(),
         auth=AuthSettings(
             issuer_url=oauth_issuer(),
-            resource_server_url=AnyHttpUrl(f"{base_url}{MCP_RESOURCE_PATH}"),
+            # On the MCP server's own host the 401 names that host's URL
+            # instead; see `mcp_host.py`.
+            resource_server_url=AnyHttpUrl(mcp_resource_url()),
         ),
         tools=tools,
         stateless_http=True,
@@ -244,8 +247,11 @@ def create_mcp_app(stack: AsyncExitStack) -> Starlette:
     return server.streamable_http_app()
 
 
-def protected_resource_metadata() -> ProtectedResourceMetadata:
-    """RFC 9728 metadata for the MCP server, to be served at the ORIGIN root.
+def protected_resource_metadata(
+    resource: str | None = None,
+) -> ProtectedResourceMetadata:
+    """RFC 9728 metadata for the MCP server at `resource`, by default its URL
+    on the platform's host, to be served at the ORIGIN root.
 
     FastMCP registers this document inside the `/mcp` sub-app, so it lands at
     `/api/v2/mcp/.well-known/oauth-protected-resource/api/v2/mcp`
@@ -254,7 +260,7 @@ def protected_resource_metadata() -> ProtectedResourceMetadata:
     app serves this instead; see `WELL_KNOWN_PROTECTED_RESOURCE_PATH`.
     """
     return ProtectedResourceMetadata(
-        resource=AnyHttpUrl(f"{_platform_base_url()}{MCP_RESOURCE_PATH}"),
+        resource=AnyHttpUrl(resource or mcp_resource_url()),
         authorization_servers=[oauth_issuer()],
         # MCP clients request these; without them a client asks for no scope.
         scopes_supported=mcp_scopes(),
@@ -262,10 +268,9 @@ def protected_resource_metadata() -> ProtectedResourceMetadata:
     )
 
 
-def mcp_scopes() -> list[str]:
-    """Every permission an exposed tool can require."""
-    uses = [tool.allow_external_use for tool in TOOL_REGISTRY.values()]
-    return sorted({p.value for allowed, perms in uses if allowed for p in perms or []})
+def mcp_resource_url() -> str:
+    """The MCP server's URL on the platform's own host."""
+    return f"{_platform_base_url()}{MCP_RESOURCE_PATH}"
 
 
 def _platform_base_url() -> str:

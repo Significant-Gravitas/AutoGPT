@@ -134,6 +134,19 @@ describe("agentGraphExportFilename", () => {
       "agent_v1.json",
     );
   });
+
+  test("handles a long run of separators before the last character", () => {
+    const run = 200_000;
+    const before = process.cpuUsage();
+    const filename = agentGraphExportFilename({
+      name: `a${"/".repeat(run)}x`,
+      version: 1,
+    });
+    const { user, system } = process.cpuUsage(before);
+
+    expect(filename).toBe(`a${"_".repeat(run)}x_v1.json`);
+    expect((user + system) / 1000).toBeLessThan(1000);
+  });
 });
 
 const matchesRouteCases = [
