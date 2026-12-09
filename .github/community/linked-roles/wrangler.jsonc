@@ -3,6 +3,9 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "autogpt-linked-roles",
   "main": "src/index.ts",
+  // The pages' fonts and logo. A request that matches a file here is served
+  // without running the Worker; everything else reaches it.
+  "assets": { "directory": "./public" },
   "compatibility_date": "2026-11-20",
   "workers_dev": false,
   "routes": [{ "pattern": "roles.agpt.co", "custom_domain": true }],
