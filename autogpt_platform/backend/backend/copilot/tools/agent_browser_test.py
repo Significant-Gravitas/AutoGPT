@@ -84,7 +84,7 @@ def _reset_and_mock_state(monkeypatch):
 
 
 def make_session(session_id: str = "test-session-123") -> ChatSession:
-    return MagicMock(spec=ChatSession, session_id=session_id)
+    return MagicMock(spec=ChatSession, session_id=session_id, external_caller=False)
 
 
 def _run_result(rc: int = 0, stdout: str = "", stderr: str = "") -> tuple:

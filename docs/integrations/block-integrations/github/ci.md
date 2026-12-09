@@ -41,7 +41,8 @@ Optionally search through CI logs using regex patterns to find specific errors o
 | check_run | Individual CI check run with details | Check Run |
 | check_runs | List of all CI check runs | List[CheckRunItem] |
 | matched_line | Line matching the search pattern with context | Matched Line |
-| matched_lines | All lines matching the search pattern across all checks | List[MatchedLine] |
+| matched_lines | The first 1,000 lines matching the search pattern across all checks, each line and context line cut to 1,000 characters | List[MatchedLine] |
+| truncated | Whether a cap cut the search result, or may have: more lines matched than it returns, a returned line or context line was cut short, or the search ran out of time past the match cap before it could tell. A search that runs out of time before the cap fails with an error instead | bool |
 | overall_status | Overall CI status (pending, success, failure) | str |
 | overall_conclusion | Overall CI conclusion if completed | str |
 | total_checks | Total number of CI checks | int |

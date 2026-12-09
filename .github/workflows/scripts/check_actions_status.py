@@ -25,7 +25,10 @@ ADVISORY_CHECK_RUNS = {
 # base branch's copy, so a list of exact names would leave a renamed leg
 # blocking until the rename reached the base. Drop this once they have proven
 # stable.
-ADVISORY_CHECK_RUN_PREFIXES = ("end-to-end tests (journeys",)
+ADVISORY_CHECK_RUN_PREFIXES = (
+    "end-to-end tests (journeys",
+    "journeys / end-to-end tests (journeys",
+)
 
 
 def is_advisory(check_run: Dict) -> bool:

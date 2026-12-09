@@ -1,3 +1,10 @@
+---
+description: Find a voice ID from ElevenLabs, Microsoft Azure or Amazon Polly to enter in the voice_id field of AutoGPT's D-ID talking avatar block.
+layout:
+  description:
+    visible: false
+---
+
 # Find available voices for D-ID
 
 1. **ElevenLabs**
