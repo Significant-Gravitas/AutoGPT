@@ -29,7 +29,7 @@ It runs on Cloudflare (Workers Free, with a D1 database and a cron every five mi
 - **Extra roles** are only ever taken off when the bot gave them. A member who already held one keeps it, and one a moderator takes off stays off. See [Extra roles](#extra-roles).
 - **Moving a link.** One GitHub account links to one Discord account. If a second Discord account links the same GitHub account, the link moves: the first account loses its tier roles and the extra roles the bot gave it. The person who controls the GitHub account did the work. The Worker has no Discord token for the first account, so that account keeps its GitHub Linked connection, and can claim the badge again, until it signs in at `/unlink`. If Discord won't take the first account's tier role off, the link doesn't move and the person can try again.
 - **Counts only go up.** A recount that comes back lower (GitHub's search index can lag) never takes a role away.
-- **Nothing secret about members is stored.** The member's Discord token stays in an encrypted, ten-minute cookie while they sign in, and is revoked at the end. Their GitHub token is dropped as soon as the Worker knows who they are.
+- **Nothing secret about members is stored.** The member's Discord token stays in an encrypted, ten-minute cookie while they sign in. When the sign-in ends, the Worker asks Discord to revoke it; if that fails, or the member stops partway, it stays valid until Discord expires it. Their GitHub token is dropped as soon as the Worker knows who they are.
 
 | Path | What it does |
 |---|---|

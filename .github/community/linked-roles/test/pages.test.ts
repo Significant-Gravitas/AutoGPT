@@ -71,7 +71,7 @@ describe("pages", () => {
     expect(response.status).toBe(200);
     expect(html).toContain("What we don't store: Discord or GitHub tokens");
     expect(html).toContain(
-      "Your Discord sign-in is used while you link, and revoked when you finish or cancel. If you leave partway, Discord expires it within a week.",
+      "Your Discord sign-in is used while you link. When you finish or cancel, we ask Discord to revoke it. If that fails, or you leave partway, it stays valid until Discord expires it, within a week.",
     );
     expect(html).toContain("We count how many people join through the link, without recording who.");
     expect(html).toContain('<a href="/unlink">roles.test/unlink</a>');

@@ -266,7 +266,7 @@ export function privacyPage(env: Env): Response {
 <li>when you linked and when we last checked your pull requests.</li>
 </ul>
 ${paragraphs(
-  "What we don't store: Discord or GitHub tokens, email addresses, IP addresses or messages. Your Discord sign-in is used while you link, and revoked when you finish or cancel. If you leave partway, Discord expires it within a week.",
+  "What we don't store: Discord or GitHub tokens, email addresses, IP addresses or messages. Your Discord sign-in is used while you link. When you finish or cancel, we ask Discord to revoke it. If that fails, or you leave partway, it stays valid until Discord expires it, within a week.",
   "We count how many people join through the link, without recording who.",
   "When your fifth pull request merges, a comment on it may say that you have linked. It never says which Discord account.",
   "Discord shows a GitHub Linked connection with your GitHub username on your profile. It shows the username you had when you linked; link again to update it. Unlinking clears it.",
