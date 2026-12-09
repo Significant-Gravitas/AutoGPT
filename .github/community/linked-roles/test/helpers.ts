@@ -234,6 +234,8 @@ export class FakeDiscord {
   // Roles Discord refuses to add or remove, as it does for a role ranked above the bot.
   refusedRoles = new Set<string>();
   refuseBadgeRemoval = false;
+  // An HTTP status for Discord to answer every role-connection write with.
+  connectionFailure: number | null = null;
   // Set by makeWorld, so members who join through the bot get the test clock's time.
   now: () => number = () => Date.now();
   connections: WrittenConnection[] = [];
@@ -302,7 +304,7 @@ export class FakeDiscord {
       const userId = url.pathname.split("/").pop() ?? "";
       const accessToken = (JSON.parse(body) as { access_token?: string }).access_token ?? "";
       const grant = this.accessTokens.get(accessToken);
-      if (!grant || grant.userId !== userId || !grant.scopes.includes("guilds.join")) {
+      if (!grant || this.revoked.has(accessToken) || grant.userId !== userId || !grant.scopes.includes("guilds.join")) {
         return json({ code: 50025 }, 403);
       }
       if (this.joinFailure) return json({ code: this.joinFailure.code }, this.joinFailure.status);
@@ -326,6 +328,7 @@ export class FakeDiscord {
       if (!grant || this.revoked.has(token) || !grant.scopes.includes("role_connections.write")) {
         return json({ code: 50025 }, 401);
       }
+      if (this.connectionFailure !== null) return json({ code: 0 }, this.connectionFailure);
       this.connections.push({ userId: grant.userId, body: JSON.parse(body) });
       return json(JSON.parse(body));
     });
@@ -392,7 +395,8 @@ export class FakeGitHub {
       }
       const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(form.get("code_verifier") ?? ""));
       if (bytesToBase64Url(new Uint8Array(digest)) !== grant.challenge) return json({ error: "invalid_grant" });
-      this.codes.delete(form.get("code") ?? "");
+      // Only one exchange consumes the code, even when two read it at once.
+      if (!this.codes.delete(form.get("code") ?? "")) return json({ error: "bad_verification_code" });
       const token = `github-user-token-${++this.serial}`;
       this.userTokens.set(token, grant.userId);
       return json({ access_token: token, token_type: "bearer", scope: "" });

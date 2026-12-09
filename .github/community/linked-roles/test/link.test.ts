@@ -86,6 +86,29 @@ describe("linking", () => {
     ]);
   });
 
+  it("says Discord didn't save the badge, and offers to link again, when the badge write fails", async () => {
+    world.github.users.set(140, { login: "nobadge", opened: 2, merged: 0 });
+    world.discord.members.set("d40", { roles: [], pending: false });
+    world.discord.connectionFailure = 503;
+
+    const { html } = await linkThroughWeb(world, { entry: "linked_role", discordUserId: "d40", githubUserId: 140 });
+
+    expect(html).toContain(`Discord didn't save your GitHub Linked badge. <a href="/linked-role">Link again</a>`);
+    expect(html).not.toContain("press Finish");
+    expect(await allLinks()).toEqual([expect.objectContaining({ discord_id: "d40", github_id: 140 })]);
+  });
+
+  it("doesn't confirm a tier role Discord refused", async () => {
+    world.github.users.set(141, { login: "blocked", opened: 2, merged: 0 });
+    world.discord.members.set("d41", { roles: [], pending: false });
+    world.discord.refusedRoles.add("role-opened");
+
+    const { html } = await linkThroughWeb(world, { entry: "linked_role", discordUserId: "d41", githubUserId: 141 });
+
+    expect(html).toContain("Discord didn't let us give you the <strong>PR Opened</strong> role just now.");
+    expect(html).not.toContain("is already on your account");
+  });
+
   it("writes the badge, with the GitHub login, and no tier role for a member with no PRs", async () => {
     world.github.users.set(102, { login: "newcomer", opened: 0, merged: 0 });
     world.discord.members.set("d2", { roles: [], pending: false });
@@ -183,7 +206,7 @@ describe("linking", () => {
     expect(response.status).toBe(200);
     expect(html).toContain(text);
     expect(html).toContain('<a href="https://discord.gg/invite-code">discord.gg/invite-code</a>');
-    expect(html).toContain("role arrives within five minutes of joining");
+    expect(html).toContain("role arrives within about ten minutes of joining");
     const [row] = await allLinks();
     expect(row?.discord_id).toBe("d7");
     expect(row?.apply_due_at).toBe(world.clock.now + 4 * MINUTE);
@@ -200,7 +223,7 @@ describe("linking", () => {
       githubUserId: 107,
     });
     expect(response.status).toBe(200);
-    expect(html).toContain("role arrives within five minutes of joining the server with");
+    expect(html).toContain("role arrives within about ten minutes of joining the server with");
     expect(html).toContain("If you wait more than an hour, it can take up to a day.");
 
     world.discord.members.set("d8", { roles: [], pending: false });
@@ -218,7 +241,7 @@ describe("linking", () => {
     const { html } = await linkThroughWeb(world, { entry: "linked_role", discordUserId: "d9", githubUserId: 108 });
 
     expect(world.discord.roles("d9")).toEqual([]);
-    expect(html).toContain("arrives within five minutes of accepting the server rules in Discord");
+    expect(html).toContain("arrives within about ten minutes of accepting the server rules in Discord");
     expect((await allLinks())[0]?.apply_due_at).not.toBeNull();
   });
 
@@ -452,6 +475,22 @@ describe("unlinking", () => {
     expect(response.status).toBe(200);
     expect(await response.text()).toContain("Discord wouldn't let us take your contributor role off");
     expect(await allLinks()).toEqual([]);
+  });
+
+  it("deletes the link but says the badge is still there when Discord won't clear it", async () => {
+    world.github.users.set(132, { login: "sticky", opened: 1, merged: 1 });
+    world.discord.members.set("d33", { roles: [], pending: false });
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "d33", githubUserId: 132 });
+    world.discord.connectionFailure = 503;
+
+    const html = await (await unlinkThroughWeb(world, "d33")).text();
+
+    expect(html).toContain(`Discord didn't clear the GitHub Linked badge. <a href="/unlink">Unlink again</a>`);
+    expect(html).not.toContain("leaves your profile within a minute");
+    expect(await allLinks()).toEqual([]);
+
+    const again = await (await unlinkThroughWeb(world, "d33")).text();
+    expect(again).toContain("This Discord account wasn't linked. Discord didn't clear the GitHub Linked badge.");
   });
 
   it("clears the badge even when the account has no link", async () => {

@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { handleRequest } from "../src/index";
-import { escapeHtml } from "../src/pages";
+import { errorPage, escapeHtml } from "../src/pages";
 import { get, insertLink, makeWorld, ORIGIN, resetDb, seedTiers, type World } from "./helpers";
 
 let world: World;
@@ -70,10 +70,20 @@ describe("pages", () => {
 
     expect(response.status).toBe(200);
     expect(html).toContain("What we don't store: Discord or GitHub tokens");
+    expect(html).toContain(
+      "Your Discord sign-in is used while you link, and revoked when you finish or cancel. If you leave partway, Discord expires it within a week.",
+    );
     expect(html).toContain("We count how many people join through the link, without recording who.");
     expect(html).toContain('<a href="/unlink">roles.test/unlink</a>');
     expect(response.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
     expect(response.headers.get("Referrer-Policy")).toBe("no-referrer");
+  });
+
+  it("doesn't claim on the error page that nothing was linked, since an error can come after the save", async () => {
+    const html = await errorPage(world.env).text();
+
+    expect(html).toContain("Something went wrong on our side. Try again in a few minutes.");
+    expect(html).not.toContain("nothing was linked");
   });
 
   it("serves the landing page and a 404", async () => {

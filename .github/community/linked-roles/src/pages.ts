@@ -100,8 +100,12 @@ export interface LinkedView {
   opened: number;
   merged: number;
   tierName: string | null;
+  // True when Discord refused the tier role, as it does for a role ranked above the bot.
+  tierRefused: boolean;
   // Extra roles, such as Contributor, that the bot gave while linking.
   extrasGiven: string[];
+  // False when Discord didn't save the badge's connection.
+  badgeWritten: boolean;
   // "deferred" when the PRs couldn't be counted during linking and the cron
   // will do it.
   apply: ApplyOutcome | "deferred";
@@ -110,21 +114,25 @@ export interface LinkedView {
 
 function linkedLine(env: Env, view: LinkedView): string[] {
   const who = `<strong>${escapeHtml(view.login)}</strong>`;
+  const retry = `Discord didn't save your GitHub Linked badge. <a href="${startPath(view.entry)}">Link again</a> to add it.`;
   if (view.entry === "linked_role") {
-    return [`You're linked as ${who}. Go back to Discord and press Finish to get the GitHub Linked badge.`];
+    return view.badgeWritten
+      ? [`You're linked as ${who}. Go back to Discord and press Finish to get the GitHub Linked badge.`]
+      : [`You're linked as ${who}. ${retry}`];
   }
+  const badge = view.badgeWritten ? BADGE_STEPS : retry;
   switch (view.join) {
     case "joined":
-      return [`You're linked as ${who} and you've joined the AutoGPT Discord. ${BADGE_STEPS}`];
+      return [`You're linked as ${who} and you've joined the AutoGPT Discord. ${badge}`];
     case "already_member":
-      return [`You're linked as ${who}. ${BADGE_STEPS}`];
+      return [`You're linked as ${who}. ${badge}`];
     case "guild_limit":
       return [
         `You're linked as ${who}, but you've reached Discord's limit on how many servers you can join, so we couldn't add you to the AutoGPT server. Leave one, then join with ${inviteLink(env)}.`,
-        BADGE_STEPS,
+        badge,
       ];
     default:
-      return [`You're linked as ${who}, but we couldn't add you to the AutoGPT server. Join with ${inviteLink(env)}.`, BADGE_STEPS];
+      return [`You're linked as ${who}, but we couldn't add you to the AutoGPT server. Join with ${inviteLink(env)}.`, badge];
   }
 }
 
@@ -137,15 +145,17 @@ function tierLine(env: Env, view: LinkedView): string {
   const later = "If you wait more than an hour, it can take up to a day.";
   switch (view.apply) {
     case "applied":
-      return `Your ${tier} role is already on your account and will update by itself as your PRs merge.`;
+      return view.tierRefused
+        ? `Discord didn't let us give you the ${tier} role just now. We'll try again within a day.`
+        : `Your ${tier} role is already on your account and will update by itself as your PRs merge.`;
     case "screening":
-      return `Your ${tier} role arrives within five minutes of accepting the server rules in Discord. ${later}`;
+      return `Your ${tier} role arrives within about ten minutes of accepting the server rules in Discord. ${later}`;
     case "not_member":
       return view.entry === "linked_role"
-        ? `Your ${tier} role arrives within five minutes of joining the server with ${inviteLink(env)}. ${later}`
-        : `Your ${tier} role arrives within five minutes of joining the server. ${later}`;
+        ? `Your ${tier} role arrives within about ten minutes of joining the server with ${inviteLink(env)}. ${later}`
+        : `Your ${tier} role arrives within about ten minutes of joining the server. ${later}`;
     default:
-      return `Your ${tier} role arrives within five minutes.`;
+      return `Your ${tier} role arrives within about ten minutes.`;
   }
 }
 
@@ -166,8 +176,15 @@ export function linkedPage(env: Env, view: LinkedView, cookie: string): Response
   );
 }
 
-export function unlinkedPage(env: Env, hadLink: boolean, rolesRemoved: boolean, cookie: string): Response {
-  const badge = "The GitHub Linked badge leaves your profile within a minute.";
+export function unlinkedPage(
+  env: Env,
+  hadLink: boolean,
+  rolesRemoved: boolean,
+  badgeCleared: boolean,
+  cookie: string,
+): Response {
+  const retry = `Discord didn't clear the GitHub Linked badge. <a href="/unlink">Unlink again</a> to clear it.`;
+  const badge = badgeCleared ? "The GitHub Linked badge leaves your profile within a minute." : retry;
   return hadLink
     ? page(
         env,
@@ -183,7 +200,11 @@ export function unlinkedPage(env: Env, hadLink: boolean, rolesRemoved: boolean, 
     : page(
         env,
         "Nothing to unlink",
-        paragraphs("This Discord account wasn't linked. If a GitHub Linked badge was still showing, it's cleared now."),
+        paragraphs(
+          badgeCleared
+            ? "This Discord account wasn't linked. If a GitHub Linked badge was still showing, it's cleared now."
+            : `This Discord account wasn't linked. ${retry}`,
+        ),
         200,
         cookie,
       );
@@ -219,7 +240,7 @@ export function errorPage(env: Env, cookie?: string): Response {
   return page(
     env,
     "Something went wrong",
-    paragraphs("Something went wrong on our side, and nothing was linked. Try again in a few minutes."),
+    paragraphs("Something went wrong on our side. Try again in a few minutes."),
     500,
     cookie,
   );
@@ -245,7 +266,7 @@ export function privacyPage(env: Env): Response {
 <li>when you linked and when we last checked your pull requests.</li>
 </ul>
 ${paragraphs(
-  "What we don't store: Discord or GitHub tokens, email addresses, IP addresses or messages. Your Discord sign-in is used while you link, then revoked.",
+  "What we don't store: Discord or GitHub tokens, email addresses, IP addresses or messages. Your Discord sign-in is used while you link, and revoked when you finish or cancel. If you leave partway, Discord expires it within a week.",
   "We count how many people join through the link, without recording who.",
   "When your fifth pull request merges, a comment on it may say that you have linked. It never says which Discord account.",
   "Discord shows a GitHub Linked connection with your GitHub username on your profile. It shows the username you had when you linked; link again to update it. Unlinking clears it.",

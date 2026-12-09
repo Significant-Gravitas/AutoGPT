@@ -204,6 +204,7 @@ export async function completeLink(
     dirty: counts === null,
   });
 
+  let badgeWritten = false;
   if (input.scopes.includes("role_connections.write")) {
     try {
       await writeRoleConnection(env, deps, input.accessToken, {
@@ -211,6 +212,7 @@ export async function completeLink(
         platform_username: github.login,
         metadata: { [BADGE_METADATA_KEY]: "1" },
       });
+      badgeWritten = true;
     } catch (error) {
       log("badge_write_failed", { error: String(error) });
     }
@@ -219,15 +221,19 @@ export async function completeLink(
   // Uncounted links are left dirty and due; the next cron run counts them and
   // sets the role.
   const added: string[] = [];
+  const refused: string[] = [];
   const apply: ApplyOutcome | "deferred" =
-    counts === null ? "deferred" : await applyTier(env, deps, row, tiers, extras, added);
+    counts === null ? "deferred" : await applyTier(env, deps, row, tiers, extras, added, refused);
+  const tier = counts === null ? null : pickTier(tiers, row.opened_prs, row.merged_prs);
   return {
     entry: input.entry,
     login: row.github_login,
     opened: row.opened_prs,
     merged: row.merged_prs,
-    tierName: counts === null ? null : (pickTier(tiers, row.opened_prs, row.merged_prs)?.name ?? null),
+    tierName: tier?.name ?? null,
+    tierRefused: tier !== null && refused.includes(tier.role_id),
     extrasGiven: extras.filter((extra) => added.includes(extra.role_id)).map((extra) => extra.name),
+    badgeWritten,
     apply,
     join,
   };
@@ -236,12 +242,14 @@ export async function completeLink(
 // Clears the badge even when there's no link, so an account that lost its
 // link to a move can still remove the badge it kept.
 async function unlink(env: Env, deps: Deps, discordId: string, accessToken: string, scopes: string[]) {
+  let badgeCleared = false;
   if (scopes.includes("role_connections.write")) {
     try {
       await writeRoleConnection(env, deps, accessToken, {
         platform_name: "GitHub",
         metadata: { [BADGE_METADATA_KEY]: "0" },
       });
+      badgeCleared = true;
     } catch (error) {
       log("badge_clear_failed", { error: String(error) });
     }
@@ -254,5 +262,5 @@ async function unlink(env: Env, deps: Deps, discordId: string, accessToken: stri
     // for their data to be deleted, and the page tells them about the role.
     await deleteLink(env, discordId);
   }
-  return unlinkedPage(env, row !== null, rolesRemoved, CLEAR_SESSION_COOKIE);
+  return unlinkedPage(env, row !== null, rolesRemoved, badgeCleared, CLEAR_SESSION_COOKIE);
 }

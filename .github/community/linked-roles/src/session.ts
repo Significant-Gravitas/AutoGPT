@@ -6,7 +6,8 @@ export type Flow = "link" | "linked_role" | "unlink";
 // Everything the Worker needs between the Discord and GitHub sign-ins. It
 // lives only in an encrypted, HttpOnly cookie that expires after ten minutes.
 // The member's Discord access token is held here, never in D1, and is revoked
-// when the flow ends.
+// when a callback ends the flow. A flow left partway leaves it to expire at
+// Discord.
 export interface Session {
   flow: Flow;
   state: string;
