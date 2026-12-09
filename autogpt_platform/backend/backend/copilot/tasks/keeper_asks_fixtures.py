@@ -1,10 +1,11 @@
 """What a chat asks of the person, saved the way the gate and the tools save
 it, for tests of the keeper and Otto's task email against the real database:
-an approval card waiting in the review table and its answer, a question or a
-credential request left open on the chat, a sign-in asked for, a turn
-ending, a skip on Home, and what the email then tells. The rows are dated
-from ``BASE_TIME`` on, so the email's clock runs after the last of them
-(``emailed``); ``due_at`` reads the email's clock at any moment.
+an approval card waiting in the review table and its answer (approved or
+declined), a question or a credential request left open on the chat, a
+sign-in asked for, a turn ending, a skip on Home, and what the email then
+tells. The rows are dated from ``BASE_TIME`` on, so the email's clock runs
+after the last of them (``emailed``); ``due_at`` reads the email's clock at
+any moment.
 """
 
 from collections.abc import Sequence
@@ -40,29 +41,37 @@ def review_id(chat_id: str, call_id: str) -> str:
 
 
 async def card(
-    user_id: str, chat_id: str, sequence: int, call_id: str
+    user_id: str,
+    chat_id: str,
+    sequence: int,
+    call_id: str,
+    *,
+    tool: str = "send_email",
 ) -> list[ChatMessage]:
-    """An approval card the gate parked for a call, waiting for an answer."""
+    """An approval card the gate parked for a call of *tool*, waiting for an
+    answer."""
     review = review_id(chat_id, call_id)
     await PendingHumanReview.prisma().create(
         data={
             "nodeExecId": review,
             "userId": user_id,
             "chatSessionId": chat_id,
-            "payload": SafeJson({"tool": "send_email", "tool_call_id": call_id}),
+            "payload": SafeJson({"tool": tool, "tool_call_id": call_id}),
         }
     )
     return [
-        call_row(sequence, call_id, "send_email", {}),
+        call_row(sequence, call_id, tool, {}),
         tool_row(
             sequence + 1,
             call_id,
-            {"type": APPROVAL_TYPE, "tool_name": "send_email", "review_id": review},
+            {"type": APPROVAL_TYPE, "tool_name": tool, "review_id": review},
         ),
     ]
 
 
-async def approve(chat_id: str, sequence: int, call_id: str) -> ChatMessage:
+async def approve(
+    chat_id: str, sequence: int, call_id: str, *, tool: str = "send_email"
+) -> ChatMessage:
     """The person approves the card; its result reaches the chat."""
     await approve_in_table(chat_id, call_id)
     return held_result(
@@ -71,6 +80,24 @@ async def approve(chat_id: str, sequence: int, call_id: str) -> ChatMessage:
         tool_call_id=call_id,
         outcome="approved",
         succeeded=True,
+        tool_name=tool,
+    )
+
+
+async def decline(
+    chat_id: str, sequence: int, call_id: str, *, tool: str = "send_email"
+) -> ChatMessage:
+    """The person declines the card; its result reaches the chat."""
+    await PendingHumanReview.prisma().update(
+        where={"nodeExecId": review_id(chat_id, call_id)},
+        data={"status": ReviewStatus.REJECTED},
+    )
+    return held_result(
+        sequence,
+        review_id=review_id(chat_id, call_id),
+        tool_call_id=call_id,
+        outcome="rejected",
+        tool_name=tool,
     )
 
 

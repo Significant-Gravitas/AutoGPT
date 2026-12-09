@@ -1,0 +1,168 @@
+{
+  "description": "In a chat in Ask first, the expert plans five library folders, Test 1 to Test 5, as a to-do list and asks to make each in one turn: five approval cards of one kind from one park. The person sends three and declines Test 2 and Test 4. Woken with a declined result for each, the expert ticks the three it made and leaves the two declined parts open, Test 2 renamed to say so, as the expert in the preview test of Dec 8 did. The task still ends Done with 3 created, 2 not created. expert-tasks-journey.spec.ts follows it (journey 16).",
+  "title": "Five test folders",
+  "turns": [
+    {
+      "expect_tools_offered": ["TodoWrite", "run_capability"],
+      "text": "I will plan the folders, then make each one once you say yes.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Plan the folders",
+                "status": "in_progress",
+                "activeForm": "Planning the folders"
+              },
+              {
+                "content": "Create folder Test 1",
+                "status": "pending",
+                "activeForm": "Creating folder Test 1"
+              },
+              {
+                "content": "Create folder Test 2",
+                "status": "pending",
+                "activeForm": "Creating folder Test 2"
+              },
+              {
+                "content": "Create folder Test 3",
+                "status": "pending",
+                "activeForm": "Creating folder Test 3"
+              },
+              {
+                "content": "Create folder Test 4",
+                "status": "pending",
+                "activeForm": "Creating folder Test 4"
+              },
+              {
+                "content": "Create folder Test 5",
+                "status": "pending",
+                "activeForm": "Creating folder Test 5"
+              }
+            ]
+          }
+        },
+        {
+          "name": "run_capability",
+          "input": {
+            "id": "tool:create_folder",
+            "input": {
+              "name": "Test 1"
+            }
+          }
+        },
+        {
+          "name": "run_capability",
+          "input": {
+            "id": "tool:create_folder",
+            "input": {
+              "name": "Test 2"
+            }
+          }
+        },
+        {
+          "name": "run_capability",
+          "input": {
+            "id": "tool:create_folder",
+            "input": {
+              "name": "Test 3"
+            }
+          }
+        },
+        {
+          "name": "run_capability",
+          "input": {
+            "id": "tool:create_folder",
+            "input": {
+              "name": "Test 4"
+            }
+          }
+        },
+        {
+          "name": "run_capability",
+          "input": {
+            "id": "tool:create_folder",
+            "input": {
+              "name": "Test 5"
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3200,
+        "output_tokens": 180,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "I need your OK to make the five folders.",
+      "usage": {
+        "input_tokens": 800,
+        "output_tokens": 12,
+        "cache_read_input_tokens": 25200,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_user_text": "Nothing ran: the user declined this action",
+      "expect_system_text": "When the user declines a part, it is closed",
+      "text": "Made Test 1, Test 3 and Test 5. You declined Test 2 and Test 4, so I did not make those two.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Plan the folders",
+                "status": "completed",
+                "activeForm": "Planning the folders"
+              },
+              {
+                "content": "Create folder Test 1",
+                "status": "completed",
+                "activeForm": "Creating folder Test 1"
+              },
+              {
+                "content": "Create folder Test 2 (you declined, not created)",
+                "status": "in_progress",
+                "activeForm": "Creating folder Test 2"
+              },
+              {
+                "content": "Create folder Test 3",
+                "status": "completed",
+                "activeForm": "Creating folder Test 3"
+              },
+              {
+                "content": "Create folder Test 4",
+                "status": "pending",
+                "activeForm": "Creating folder Test 4"
+              },
+              {
+                "content": "Create folder Test 5",
+                "status": "completed",
+                "activeForm": "Creating folder Test 5"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 1100,
+        "output_tokens": 70,
+        "cache_read_input_tokens": 26000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "The three folders are in your library.",
+      "usage": {
+        "input_tokens": 400,
+        "output_tokens": 10,
+        "cache_read_input_tokens": 26600,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

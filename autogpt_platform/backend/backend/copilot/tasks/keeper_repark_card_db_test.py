@@ -20,6 +20,7 @@ from backend.copilot.tasks.keeper_asks_fixtures import emailed, turn_ends
 from backend.copilot.tasks.mcp_card_fixtures import (
     TUESDAY,
     approve_and_run,
+    plan_left_open,
     propose,
 )
 from backend.data import expert_tasks
@@ -50,15 +51,15 @@ async def test_parked_again_beside_another_card_it_joins_that_card(user_id):
     kind: one grouped card of the two new parks, the one asked of the
     person, with the earlier, answered call no longer waiting."""
     chat_id = await new_chat(user_id)
-    first = await propose(user_id, chat_id, 1, "call-1")
+    first = [*plan_left_open(1), *await propose(user_id, chat_id, 3, "call-1")]
     await turn_ends(user_id, chat_id, 1, [user_row(0, "Post the launch"), *first])
     assert await emailed(user_id) == [ONE_TOLD]
-    ran = await approve_and_run(user_id, chat_id, 3)
-    await turn_ends(user_id, chat_id, 2, [ran, assistant_row(4, "Posted it.")])
+    ran = await approve_and_run(user_id, chat_id, 5)
+    await turn_ends(user_id, chat_id, 2, [ran, assistant_row(6, "Posted it.")])
 
-    rows = [user_row(5, "Post it again, and the Tuesday one")]
-    rows += await propose(user_id, chat_id, 6, "call-2")
-    rows += await propose(user_id, chat_id, 8, "call-3", TUESDAY)
+    rows = [user_row(7, "Post it again, and the Tuesday one")]
+    rows += await propose(user_id, chat_id, 8, "call-2")
+    rows += await propose(user_id, chat_id, 10, "call-3", TUESDAY)
     await turn_ends(user_id, chat_id, 3, rows)
 
     assert await emailed(user_id) == ["Your OK on 2 new actions"]

@@ -205,6 +205,35 @@ Levels 2 and 3 never cost level 1's write:
   answer when the other writer changed nothing the levels read (marking the
   task seen, say), else writes level 1 alone.
 
+Level 1 closes a task as Done when every step is done and nothing is open or
+scheduled (rule 7). Two more rules close a task on its answers
+(`level1._answers_settle`). They come after the schedule checks, so a waiting
+approval, an open question, a sign-in, a result to check, a failure, a pause
+or a schedule still wins:
+
+- **Declined parts (rule 7b, reason `declined_parts_closed`).** The turn
+  completed after taking at least one answer the person gave on the task's own
+  cards, no step failed, and the open steps (to do or in progress) are at
+  least one and no more than the declined answers the task has counted
+  (`result.not_sent`, so declines from an earlier round count too). The open
+  steps are kept as to do, never in progress, so no Done card shows a step in
+  progress, and the result line says what was not done ("3 created, 2 not
+  created"). A to-do list has no "not done" state and nothing ties a card to a step, so an Expert
+  leaves a declined item open, often renamed ("Create folder Test 2 (you
+  declined, not created)"); the count of declines is the saved fact that
+  holds. The task notes (`prompting.TASK_NOTES`, tasks on only) tell the
+  Expert to take a declined item off its list, so rule 7 usually closes the
+  task and 7b is the safety net. The rule counts and never matches names: a
+  task whose open steps happen to be no more than its declines closes even
+  when one of them is other work. A later turn that took no answer never
+  closes open steps.
+- **No to-do list (rule 7c, reason `answers_settled`).** A task with no steps
+  whose completed turn took at least one of its own answers is Done. An
+  approvals-only task otherwise never finished.
+
+An answer in these rules is one the person gave, approved or declined; a card
+that expired or closed ran nothing and decided nothing, so it settles no task.
+
 Level 1 keeps an open task's standing line equal to the plain line for the
 task as decided (`words.fallback_standing`: the step in progress, or what
 the task waits on as one sentence: "Waiting on your answer", "Waiting on you
@@ -482,7 +511,12 @@ turn). A card parked in a later turn never joins an older group.
   (`approvals.result_line`, and `resultLine` on Home): "8 created, 2 not
   created", "9 sent, 1 failed", "9 sent, can't confirm 1".
 - **Statuses.** A declined action is never retried: its result row tells the
-  expert so. A failed action makes the task Stuck, never Done. A lost result
+  expert so. A declined part is closed: once the reply that took the answers
+  ends with nothing waiting and no more open steps than declines, the task is
+  Done and its result line counts what was not done ("3 created, 2 not
+  created"; rule 7b under "The keeper"). A task with no to-do list is Done
+  once the reply that took its answers ends with nothing open (rule 7c). A
+  failed action makes the task Stuck, never Done. A lost result
   waits on the person: "Can't confirm 1. Please check." An approval that
   expired ran nothing; the task waits on the new card the expert proposes. An
   open question comes first: answered approvals wait behind it. An archived
@@ -516,8 +550,10 @@ turn). A card parked in a later turn never joins an older group.
   server-injected only; a typed copy is stripped.
 - **The task notes.** With tasks on, the system prompt gains `TASK_NOTES`: the
   word is "task"; write the plan as a to-do list, do the work, ask when
-  blocked; the platform keeps the status; carry on with the open task when the
-  person comes back; when a task finishes, call `offer_next_step` instead of
+  blocked; the platform keeps the status; take a part the person declined off
+  the to-do list (never tick it or rename it to say so), do not retry it and
+  finish the rest; carry on with the open task when the person comes back;
+  when a task finishes, call `offer_next_step` instead of
   ending the reply with an offer. Otto's chats also get: hand ongoing work to
   an expert with `handoff_to_expert`, and answer "what is the team doing" with
   `list_team_tasks`. An expert's `<standing_work>` block says the same: a

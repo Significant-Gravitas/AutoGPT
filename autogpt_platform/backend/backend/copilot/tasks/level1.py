@@ -16,7 +16,17 @@ Rules, first match wins (``docs/engineering/tasks-and-home.md``, "The keeper"):
 6. a linked routine or follow-up is still set to run -> SCHEDULED (when
    that check fails, a SCHEDULED task stays so and no other task finishes);
 7. every step done and nothing open or scheduled -> DONE;
+7b. the turn completed after taking at least one of the task's own answers,
+   no step failed, and its open steps are no more than its declined answers
+   (``result.not_sent``, kept across runs) -> DONE: a declined part is
+   closed, and the open steps are kept as to do, never in progress;
+7c. a task with no steps whose completed turn took at least one of its own
+   answers -> DONE;
 8. otherwise WORKING ("is it finished?" is level 2's to answer).
+
+An answer in 7b and 7c is one the person gave, approved or declined; a card
+that expired or closed ran nothing and decided nothing, so it settles no
+task.
 
 With nothing new in the chat, nothing changes: a second run of the same turn
 writes nothing. Steps take the Expert's to-do ticks forward only. An open
@@ -60,9 +70,14 @@ from backend.data.expert_task_models import (
     ExpertTaskEventDraft,
     ExpertTaskResult,
     ExpertTaskStep,
+    ExpertTaskStepState,
 )
 
 S = ExpertTaskStatus
+DECLINED_PARTS_CLOSED = "declined_parts_closed"
+ANSWERS_SETTLED = "answers_settled"
+# The outcomes of an answer the person gave (``HeldAnswer.outcome``).
+_GIVEN = frozenset({"approved", "rejected", "unknown"})
 
 
 def derive(facts: TaskFacts) -> Level1Decision | None:
@@ -85,14 +100,9 @@ def derive(facts: TaskFacts) -> Level1Decision | None:
     result = result_after(facts.result, rows)
     status, reason, waiting_on = _status(facts, steps, result)
     if status == S.STUCK:
-        steps = [
-            (
-                step.model_copy(update={"state": "failed"})
-                if step.state == "doing"
-                else step
-            )
-            for step in steps
-        ]
+        steps = _doing_becomes(steps, "failed")
+    elif reason == DECLINED_PARTS_CLOSED:
+        steps = _doing_becomes(steps, "todo")
     return Level1Decision(
         status=status,
         reason=reason,
@@ -176,7 +186,42 @@ def _status(
         return S.WORKING, "schedule_unknown", None
     if steps and all(step.state == "done" for step in steps):
         return S.DONE, "all_steps_done", None
+    if _answers_settle(facts, steps, result):
+        return S.DONE, DECLINED_PARTS_CLOSED if steps else ANSWERS_SETTLED, None
     return S.WORKING, "working", None
+
+
+def _answers_settle(
+    facts: TaskFacts,
+    steps: Sequence[ExpertTaskStep],
+    result: ExpertTaskResult | None,
+) -> bool:
+    """Rules 7b and 7c: the turn completed after taking at least one answer
+    the person gave on the task's own cards, and what is left open is no
+    more than what they declined (nothing open, for a task with no steps),
+    with no step failed, as rule 7 and level 2 keep such a task open.
+    A to-do list has no "not done" state, so a declined part stays open on
+    it, often renamed; the count of declines is the saved fact that holds."""
+    if facts.outcome != "completed":
+        return False
+    if not any(answer.outcome in _GIVEN for answer in facts.rows.held):
+        return False
+    if not steps:
+        return True
+    if any(step.state == "failed" for step in steps):
+        return False
+    still_open = sum(step.state in ("todo", "doing") for step in steps)
+    declined = result.not_sent if result is not None else 0
+    return 1 <= still_open <= declined
+
+
+def _doing_becomes(
+    steps: Sequence[ExpertTaskStep], state: ExpertTaskStepState
+) -> list[ExpertTaskStep]:
+    return [
+        step.model_copy(update={"state": state}) if step.state == "doing" else step
+        for step in steps
+    ]
 
 
 def _set_lines(

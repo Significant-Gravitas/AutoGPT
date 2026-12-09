@@ -16,7 +16,11 @@ from backend.copilot.tasks import keeper
 from backend.copilot.tasks.answer_analytics import track_review_answers
 from backend.copilot.tasks.chat_rows_fixtures import assistant_row, user_row
 from backend.copilot.tasks.keeper_asks_fixtures import turn_ends
-from backend.copilot.tasks.mcp_card_fixtures import approve_and_run, propose
+from backend.copilot.tasks.mcp_card_fixtures import (
+    approve_and_run,
+    plan_left_open,
+    propose,
+)
 from backend.data.expert_task_fixtures import new_chat, new_task, task_draft, task_user
 from backend.util.task_analytics_fixtures import capture_events, sent, switch_tasks
 
@@ -74,13 +78,13 @@ async def test_a_card_parked_again_counts_once_for_the_task_it_is_on(user_id, ca
     the same review id, once a newer task is open in the chat. The earlier
     park's link is answered; the new card's answer counts once."""
     chat_id = await new_chat(user_id)
-    first = await propose(user_id, chat_id, 1, "call-1")
+    first = [*plan_left_open(1), *await propose(user_id, chat_id, 3, "call-1")]
     await turn_ends(user_id, chat_id, 1, [user_row(0, "Post the launch"), *first])
-    ran = await approve_and_run(user_id, chat_id, 3)
-    await turn_ends(user_id, chat_id, 2, [ran, assistant_row(4, "Posted it.")])
+    ran = await approve_and_run(user_id, chat_id, 5)
+    await turn_ends(user_id, chat_id, 2, [ran, assistant_row(6, "Posted it.")])
     await new_task(task_draft(user_id, chat_id, origin_ref="todo-2"))
-    again = await propose(user_id, chat_id, 6, "call-2")
-    await turn_ends(user_id, chat_id, 3, [user_row(5, "Post it again"), *again])
+    again = await propose(user_id, chat_id, 8, "call-2")
+    await turn_ends(user_id, chat_id, 3, [user_row(7, "Post it again"), *again])
     card = await _home_card(user_id)
     capture.reset_mock()
 
@@ -91,21 +95,22 @@ async def test_a_card_parked_again_counts_once_for_the_task_it_is_on(user_id, ca
 
 
 async def test_two_parks_of_one_card_answered_alike_are_two_answers(user_id, capture):
-    """The same call proposed again after its answer parks a new card under
-    the same review id, on the same task. Both answered the same way on the
+    """The same call proposed again after its answer, while the task still
+    has a step to do, parks a new card under the same review id, on the same
+    task. Both answered the same way on the
     same day are two answers, each under its own key, so PostHog keeps both;
     a retry of either keeps its key."""
     chat_id = await new_chat(user_id)
-    first = await propose(user_id, chat_id, 1, "call-1")
+    first = [*plan_left_open(1), *await propose(user_id, chat_id, 3, "call-1")]
     await turn_ends(user_id, chat_id, 1, [user_row(0, "Post the launch"), *first])
     first_card = await _home_card(user_id)
     capture.reset_mock()
     await _answer_on_home(user_id, first_card)
     await _answer_on_home(user_id, first_card)
-    ran = await approve_and_run(user_id, chat_id, 3)
-    await turn_ends(user_id, chat_id, 2, [ran, assistant_row(4, "Posted it.")])
-    again = await propose(user_id, chat_id, 6, "call-2")
-    await turn_ends(user_id, chat_id, 3, [user_row(5, "Post it again"), *again])
+    ran = await approve_and_run(user_id, chat_id, 5)
+    await turn_ends(user_id, chat_id, 2, [ran, assistant_row(6, "Posted it.")])
+    again = await propose(user_id, chat_id, 8, "call-2")
+    await turn_ends(user_id, chat_id, 3, [user_row(7, "Post it again"), *again])
     second_card = await _home_card(user_id)
     await _answer_on_home(user_id, second_card)
 

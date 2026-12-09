@@ -17,7 +17,11 @@ from backend.api.features.tasks.sources import load_home_feed
 from backend.copilot.tasks import keeper
 from backend.copilot.tasks.chat_rows_fixtures import assistant_row, user_row
 from backend.copilot.tasks.keeper_asks_fixtures import emailed, skip, turn_ends
-from backend.copilot.tasks.mcp_card_fixtures import approve_and_run, propose
+from backend.copilot.tasks.mcp_card_fixtures import (
+    approve_and_run,
+    plan_left_open,
+    propose,
+)
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, task_user
 
@@ -83,18 +87,19 @@ async def test_proposed_twice_in_one_turn_the_card_is_one_action(user_id):
 
 async def test_parked_again_after_its_answer_the_card_is_told_again(user_id):
     """The first card is told, then skipped on Home and answered; the same
-    call proposed later opens a new card under the same id."""
+    call proposed later, while the task still has a step to do, opens a new
+    card under the same id."""
     chat_id = await new_chat(user_id)
-    first = await propose(user_id, chat_id, 1, "call-1")
+    first = [*plan_left_open(1), *await propose(user_id, chat_id, 3, "call-1")]
     await turn_ends(user_id, chat_id, 1, [user_row(0, "Post the launch"), *first])
     assert await emailed(user_id) == [ONE_TOLD]
     await skip(user_id, chat_id)
-    ran = await approve_and_run(user_id, chat_id, 3)
-    await turn_ends(user_id, chat_id, 2, [ran, assistant_row(4, "Posted it.")])
+    ran = await approve_and_run(user_id, chat_id, 5)
+    await turn_ends(user_id, chat_id, 2, [ran, assistant_row(6, "Posted it.")])
     await emailed(user_id)
 
-    again = await propose(user_id, chat_id, 6, "call-2")
-    await turn_ends(user_id, chat_id, 3, [user_row(5, "Post it again"), *again])
+    again = await propose(user_id, chat_id, 8, "call-2")
+    await turn_ends(user_id, chat_id, 3, [user_row(7, "Post it again"), *again])
 
     assert await emailed(user_id) == [ONE_NEW_TOLD]
     await asked_once(user_id, chat_id)

@@ -89,11 +89,17 @@ CASES = {
         None,
         "10 sent",
     ),
-    "some unticked": (
+    "some unticked, no more steps open than declined: done": (
         {"rows": {"held": _answers(sent=8, declined=2)}},
-        S.WORKING,
+        S.DONE,
         None,
         "8 sent, 2 not sent",
+    ),
+    "one unticked, more steps open than declined: working": (
+        {"rows": {"held": _answers(sent=9, declined=1)}},
+        S.WORKING,
+        None,
+        "9 sent, 1 not sent",
     ),
     "one fails: stuck, never done": (
         {"rows": {"held": _answers(sent=9, failed=1), "latest_todo": ALL_DONE}},

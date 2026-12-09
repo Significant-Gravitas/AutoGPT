@@ -3,7 +3,10 @@ tool's (``gate_non_registry_tool`` parks it without a call id), for tests of
 the keeper, Otto's task email, Home and the chat's alert against the real
 database. While it waits, the same call proposed again returns the same card
 under the same review id; answered, the card is spent, and the same call
-proposed later parks a new card under that id."""
+proposed later parks a new card under that id. A task with no steps
+finishes once the turn that took its answers ends with nothing open, so a
+test of the same task parking the card again starts it with a plan that
+keeps a step open (``plan_left_open``)."""
 
 from typing import Any
 
@@ -12,7 +15,12 @@ from prisma.models import PendingHumanReview
 from backend.copilot.gate.headline import Headline
 from backend.copilot.gate.review import GateReviewPayload, Subject, review_id_for
 from backend.copilot.model import ChatMessage
-from backend.copilot.tasks.chat_rows_fixtures import call_row, held_result, tool_row
+from backend.copilot.tasks.chat_rows_fixtures import (
+    call_row,
+    held_result,
+    todo_call,
+    tool_row,
+)
 from backend.copilot.tasks.signals import APPROVAL_TYPE
 from backend.util.json import SafeJson
 
@@ -57,6 +65,17 @@ async def propose(
             },
         ),
     ]
+
+
+def plan_left_open(sequence: int) -> list[ChatMessage]:
+    """The Expert's to-do list for the launch post, with a step still to do
+    after it, so its task stays open past the card's answer."""
+    return todo_call(
+        sequence,
+        "plan-1",
+        ("Post the launch", "in_progress"),
+        ("Check how it landed", "pending"),
+    )
 
 
 async def approve_and_run(

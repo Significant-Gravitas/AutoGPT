@@ -809,3 +809,19 @@ class TestTaskNotes:
 
     def test_the_task_block_tag_is_never_described_while_tasks_are_off(self):
         assert "expert_task" not in prompting.SHARED_TOOL_NOTES
+
+    def test_a_declined_part_comes_off_the_to_do_list(self):
+        """TodoWrite has no "not done" state, so a declined item left on the
+        list, or renamed to say so, reads as work still to do."""
+        notes = prompting.get_task_supplement(True)
+
+        assert (
+            "When the user declines a part, it is closed: take its item off "
+            "your to-do list (never tick it or rename it to say it was "
+            "declined), do not retry it, and finish the rest. The platform "
+            "counts what was not done." in notes
+        )
+
+    def test_the_decline_rule_never_reaches_a_prompt_with_tasks_off(self):
+        assert "declines a part" not in prompting.SHARED_TOOL_NOTES
+        assert prompting.get_task_supplement(False, otto=True) == ""

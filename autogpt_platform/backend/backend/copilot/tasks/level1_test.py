@@ -509,3 +509,232 @@ def test_a_question_answered_and_a_new_one_asked_logs_both():
 )
 def test_no_question_answered_without_a_reply_to_one(facts):
     assert _answered_questions(_facts(**facts)) == []
+
+
+# Five folders, two declined (the hands-on test of Dec 8): the Expert's wake
+# turn ticks what ran and leaves the declined parts open, one renamed, since
+# its to-do list has no "not done" state.
+FOLDERS_PLANNED = _steps(
+    ("Plan the folders", "doing"),
+    *((f"Create folder Test {n}", "todo") for n in range(1, 6)),
+)
+FOLDERS_AFTER_DECLINES = _steps(
+    ("Plan the folders", "done"),
+    ("Create folder Test 1", "done"),
+    ("Create folder Test 2 (you declined, not created)", "doing"),
+    ("Create folder Test 3", "done"),
+    ("Create folder Test 4", "todo"),
+    ("Create folder Test 5", "done"),
+)
+DECLINED_EARLIER = ExpertTaskResult(sent=3, not_sent=2, verb="created")
+
+
+def _folder(outcome: str, n: int, succeeded: bool | None = None) -> HeldAnswer:
+    return _held(outcome, succeeded, n=n).model_copy(
+        update={"tool_name": "create_folder"}
+    )
+
+
+THREE_MADE_TWO_DECLINED = [
+    _folder("approved", 1, succeeded=True),
+    _folder("rejected", 2),
+    _folder("approved", 3, succeeded=True),
+    _folder("rejected", 4),
+    _folder("approved", 5, succeeded=True),
+]
+
+
+def _declined_parts(**changes) -> TaskFacts:
+    """The wake turn after three folders were approved and two declined."""
+    rows = {"held": THREE_MADE_TWO_DECLINED, "latest_todo": FOLDERS_AFTER_DECLINES}
+    base = {
+        "status": S.NEEDS_YOU,
+        "waiting_on": "Your OK on 5 actions",
+        "standing": "Waiting on your OK on 5 actions",
+        "steps": FOLDERS_PLANNED,
+        "rows": rows | changes.pop("rows", {}),
+    }
+    return _facts(**(base | changes))
+
+
+def test_declined_parts_close_the_task():
+    decision = derive(_declined_parts())
+
+    assert decision is not None
+    assert (decision.status, decision.reason) == (S.DONE, "declined_parts_closed")
+    assert [step.name for step in decision.steps if step.state == "doing"] == []
+    assert decision.result is not None
+    assert (decision.result.sent, decision.result.not_sent) == (3, 2)
+    assert decision.result.verb == "created"
+
+
+def test_the_open_parts_of_a_task_closed_on_declines_stay_to_do():
+    decision = derive(_declined_parts())
+
+    assert decision is not None
+    assert [(step.name, step.state) for step in decision.steps] == [
+        ("Plan the folders", "done"),
+        ("Create folder Test 1", "done"),
+        ("Create folder Test 2 (you declined, not created)", "todo"),
+        ("Create folder Test 3", "done"),
+        ("Create folder Test 4", "todo"),
+        ("Create folder Test 5", "done"),
+    ]
+
+
+def test_more_open_steps_than_declines_keeps_the_task_working():
+    steps = FOLDERS_AFTER_DECLINES[:-1] + _steps(("Create folder Test 5", "doing"))
+
+    decision = derive(_declined_parts(rows={"latest_todo": steps}))
+
+    assert decision is not None
+    assert (decision.status, decision.reason) == (S.WORKING, "working")
+
+
+def test_declines_from_an_earlier_round_close_the_task_on_the_next_answer():
+    decision = derive(
+        _facts(
+            steps=FOLDERS_AFTER_DECLINES,
+            result=DECLINED_EARLIER,
+            rows={"held": [_folder("approved", 6, succeeded=True)]},
+        )
+    )
+
+    assert decision is not None
+    assert (decision.status, decision.reason) == (S.DONE, "declined_parts_closed")
+    assert decision.result is not None
+    assert (decision.result.sent, decision.result.not_sent) == (4, 2)
+
+
+def test_a_later_turn_with_no_answers_never_closes_open_steps():
+    decision = derive(
+        _facts(
+            steps=FOLDERS_AFTER_DECLINES,
+            result=DECLINED_EARLIER,
+            rows={"customer_wrote_at": 9},
+        )
+    )
+
+    assert decision is not None
+    assert (decision.status, decision.reason) == (S.WORKING, "working")
+
+
+@pytest.mark.parametrize(
+    "outcome, status", [("failed", S.STUCK), ("cancelled", S.WORKING)]
+)
+def test_a_turn_that_did_not_complete_after_declines_does_not_close_the_task(
+    outcome, status
+):
+    decision = derive(_declined_parts(outcome=outcome))
+
+    assert decision is not None and decision.status == status
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [
+        {"waiting_approvals": 1},
+        {"question_open": True},
+        {"scheduled": True},
+        {"scheduled": None},
+        {"paused": True},
+    ],
+)
+def test_anything_open_or_unsure_beats_declined_parts(facts):
+    decision = derive(_declined_parts(**facts))
+
+    assert decision is not None and decision.status != S.DONE
+
+
+def test_a_waiting_approval_beats_declined_parts():
+    decision = derive(_declined_parts(waiting_approvals=1))
+
+    assert decision is not None
+    assert (decision.status, decision.waiting_on) == (
+        S.NEEDS_YOU,
+        "Your OK on 1 action",
+    )
+
+
+def test_a_card_that_expired_is_no_answer_that_closes_parts():
+    """An expired or closed card ran nothing, and the person decided nothing."""
+    decision = derive(
+        _facts(
+            steps=FOLDERS_AFTER_DECLINES,
+            result=DECLINED_EARLIER,
+            rows={"held": [_folder("expired", 6), _folder("closed", 7)]},
+        )
+    )
+
+    assert decision is not None and decision.status == S.WORKING
+
+
+def test_closing_on_declines_finishes_and_clears_the_waiting_lines():
+    facts = _declined_parts()
+    decision = derive(facts)
+    assert decision is not None
+
+    changes, events = task_changes(
+        facts, decision, turn_id="t", last_sequence=20, now=NOW
+    )
+
+    kinds = [e.kind for e in events]
+    assert "status_changed" in kinds and "finished" in kinds
+    [changed] = [e for e in events if e.kind == "keeper_decision"]
+    assert changed.data == {"status": "DONE", "reason": "declined_parts_closed"}
+    assert (changes.status, changes.finished_at) == (S.DONE, NOW)
+    assert {"standing", "waiting_on"} <= changes.clear
+    assert changes.result is not None and changes.result.summary
+
+
+@pytest.mark.parametrize(
+    "held, status, reason",
+    [
+        ([_held("approved", succeeded=True)], S.DONE, "answers_settled"),
+        ([_held("rejected")], S.DONE, "answers_settled"),
+        ([], S.WORKING, "working"),
+        ([_held("expired")], S.WORKING, "working"),
+    ],
+)
+def test_a_task_with_no_steps_settles_on_the_answers_it_took(held, status, reason):
+    decision = derive(_facts(steps=[], rows={"held": held}))
+
+    assert decision is not None
+    assert (decision.status, decision.reason) == (status, reason)
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [
+        {"waiting_approvals": 1},
+        {"question_open": True},
+        {"scheduled": True},
+        {"outcome": "cancelled"},
+    ],
+)
+def test_a_task_with_no_steps_waits_on_anything_open_over_settling(facts):
+    rows = {"held": [_held("approved", succeeded=True)]}
+
+    decision = derive(_facts(steps=[], rows=rows, **facts))
+
+    assert decision is not None and decision.status != S.DONE
+
+
+def test_a_failed_step_is_never_closed_on_declines():
+    """As rule 7 and level 2 keep a task with a failed step open."""
+    steps = _steps(
+        ("Plan the folders", "done"),
+        ("Create folder Test 1", "failed"),
+        ("Create folder Test 2", "todo"),
+    )
+
+    decision = derive(
+        _facts(
+            steps=steps,
+            result=DECLINED_EARLIER,
+            rows={"held": [_folder("approved", 6, succeeded=True)]},
+        )
+    )
+
+    assert decision is not None
+    assert (decision.status, decision.reason) == (S.WORKING, "working")

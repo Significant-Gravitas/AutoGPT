@@ -60,6 +60,7 @@ import approvalAside from "./model-scripts/task-approval-aside.json";
 import approvalFails from "./model-scripts/task-approval-fails.json";
 import approvalOne from "./model-scripts/task-approval-one.json";
 import approvalsTen from "./model-scripts/task-approvals-ten.json";
+import approvalsDeclined from "./model-scripts/task-approvals-declined.json";
 import {
   approveButton,
   holdHomeFeed,
@@ -1679,6 +1680,132 @@ test.describe("tasks with approvals, flag on", () => {
         [chat.nonce, held.nonce, run.nonce],
         { followUps: [held.nonce] },
       );
+    });
+  });
+  test("J16. five folders, two declined: the task ends Done with 3 created, 2 not created, and Home stops saying working", async ({
+    page,
+    journeyUser,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const run = scriptedRun("task-approvals-declined");
+    const folders = Array.from({ length: 5 }, (_, i) => `Test ${i + 1}`);
+    const declined = ["Test 2", "Test 4"];
+    const chat = await startApprovalTask(
+      page,
+      "J16",
+      `Plan it as a to-do list, then create folders Test 1 to Test 5. ${run.marker}`,
+      approvalsDeclined,
+      5,
+    );
+
+    await test.step("J16.3 on Home, the person sends three of the five", async () => {
+      const region = await openTasksHome(page);
+      await expect(includeToggles(region), "a tick for each").toHaveCount(5);
+      for (const name of declined) {
+        await includeToggle(region, name).click();
+        await expect(includeToggle(region, name)).not.toBeChecked();
+      }
+      const button = approveButton(region);
+      await expect(button, "the button counts what is ticked").toHaveText(
+        / 3 of 5$/,
+      );
+      const [response] = await Promise.all([
+        page.waitForResponse((r) => isReviewAction(r.request())),
+        button.click(),
+      ]);
+      expect(response.status(), "the answers should land").toBe(200);
+      expect(
+        reviewActionBody(response.request())
+          .reviews.map((review) => review.approved)
+          .sort(),
+        "one request: three approved and two declined",
+      ).toEqual([false, false, true, true, true]);
+      // Off Home until J16.5: a result card Home shows reads as seen.
+      await page.goto("/library");
+    });
+
+    await test.step("J16.4 the expert leaves the two declined parts open, and the task is done all the same", async () => {
+      const task = await waitForTask(
+        page,
+        chat.sessionID,
+        (t) => t.status === "DONE",
+        "the task should finish once the answers are in, its declined parts closed",
+        MODEL_TURN_TIMEOUT,
+      );
+      expect([task.result?.sent, task.result?.not_sent]).toEqual([3, 2]);
+      expect(
+        task.steps.map((step) => [step.name, step.state]),
+        "the declined parts are kept as to do, never in progress",
+      ).toEqual([
+        ["Plan the folders", "done"],
+        ["Create folder Test 1", "done"],
+        ["Create folder Test 2 (you declined, not created)", "todo"],
+        ["Create folder Test 3", "done"],
+        ["Create folder Test 4", "todo"],
+        ["Create folder Test 5", "done"],
+      ]);
+      const names = await folderNames(page);
+      expect(
+        folders.filter((name) => names.includes(name)),
+        "only the three sent folders exist",
+      ).toEqual(["Test 1", "Test 3", "Test 5"]);
+    });
+
+    await test.step("J16.5 Home's result card says 3 created, 2 not created, and the expert is not working", async () => {
+      const feed = await homeFeed(page);
+      const row = feed.team.find(
+        (member) => member.expert?.id === chat.expert.id,
+      );
+      expect(row?.state, "the team row has the result").toBe("new_result");
+      expect(feed.summary.working, "nobody works").toBe(0);
+      await openTasksHome(page);
+      await expect(
+        yourTasks(page),
+        "Home's result card counts the answers",
+      ).toContainText("3 created, 2 not created");
+      await expect
+        .poll(() => teamMemberLine(page, chat.expert.name), {
+          message: "the team row should not say the expert works",
+        })
+        .toMatch(/^(New result|Ready)$/);
+    });
+
+    await test.step("J16.6 the chat's card is done, with no step in progress", async () => {
+      await openChat(page, chat.sessionID);
+      const card = taskCard(page, chat.taskID);
+      await expect(card).toHaveAttribute("data-status", "done", {
+        timeout: KEEPER_TIMEOUT,
+      });
+      await expect(card, "the card counts the answers").toContainText(
+        "3 created, 2 not created",
+      );
+      await card
+        .getByRole("button", { name: /to-do list: 4 of 6 done/ })
+        .click();
+      const step = (state: string) =>
+        card.locator(`[data-testid="expert-task-step"][data-state="${state}"]`);
+      await expect(
+        card.getByTestId("expert-task-step"),
+        "every step shows",
+      ).toHaveCount(6);
+      await expect(
+        step("todo"),
+        "the two declined parts are to do",
+      ).toHaveCount(2);
+      await expect(
+        step("doing"),
+        "no step is in progress on a done card",
+      ).toHaveCount(0);
+      await expect(
+        page.getByText(approvalsDeclined.turns[2].text!, { exact: true }),
+        "the expert's reply names the two declined",
+      ).toBeVisible();
+    });
+
+    await test.step("J16.7 each model turn ran once and was charged as billed", async () => {
+      await expectChatSettled(page, chat.sessionID);
+      expectEachTurnOnce(await readJournal(run.nonce), approvalsDeclined);
+      await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce]);
     });
   });
 });
