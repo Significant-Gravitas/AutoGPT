@@ -117,6 +117,7 @@ export function FileViewerToolbar({
           {onSourceToggle && (
             <div>
               <SourceToggle
+                compact
                 isSourceView={isSourceView ?? false}
                 onToggle={onSourceToggle}
               />

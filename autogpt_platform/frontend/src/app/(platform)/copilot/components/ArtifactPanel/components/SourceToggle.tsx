@@ -5,11 +5,23 @@ import { cn } from "@/lib/utils";
 interface Props {
   isSourceView: boolean;
   onToggle: (isSource: boolean) => void;
+  /** As tall as the icon buttons of a toolbar it sits in. */
+  compact?: boolean;
 }
 
-export function SourceToggle({ isSourceView, onToggle }: Props) {
+export function SourceToggle({
+  isSourceView,
+  onToggle,
+  compact = false,
+}: Props) {
   return (
-    <div className="flex items-center rounded-md border border-border-base bg-surface-muted p-0.5 text-caption font-medium">
+    <div
+      className={cn(
+        "flex items-center rounded-md border border-border-base bg-surface-muted p-0.5 text-caption font-medium",
+        compact &&
+          "h-7 rounded-lg [&>button]:flex [&>button]:h-full [&>button]:items-center [&>button]:rounded-md [&>button]:py-0",
+      )}
+    >
       <button
         type="button"
         aria-pressed={!isSourceView}
