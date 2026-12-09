@@ -92,6 +92,36 @@ export async function holdHomeFeed(page: Page) {
   };
 }
 
+/** Holds the page's "seen" posts for one task until `release()`: a result
+ *  that page shows stays new a while, for Home in another tab to show. The
+ *  post is only late, never dropped or answered by the test. */
+export async function holdSeen(page: Page, taskID: string) {
+  const path = `**/api/proxy/api/tasks/${taskID}/seen`;
+  let open = () => {};
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  async function hold(route: Route) {
+    await gate;
+    await route.continue().catch(() => undefined);
+  }
+  await page.route(path, hold);
+  return {
+    async release() {
+      open();
+      await page.unroute(path, hold);
+    },
+  };
+}
+
+/** A result card under Ready for you, by the words it leads with. */
+export function readyResult(page: Page, lead: string) {
+  return homeSection(page, "Ready for you").getByRole("article", {
+    name: lead,
+    exact: true,
+  });
+}
+
 /** Records each read of Home's feed the page makes from now on, with when
  *  it landed, into `reads`. */
 export function recordHomeReads<Feed>(

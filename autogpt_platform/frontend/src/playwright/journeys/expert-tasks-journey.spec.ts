@@ -79,6 +79,7 @@ import {
   approveButton,
   expectOneTaskInMotion,
   holdHomeFeed,
+  holdSeen,
   homeHeading,
   homeSection,
   includeToggle,
@@ -87,6 +88,7 @@ import {
   showEveryPart,
   isReviewAction,
   openTasksHome,
+  readyResult,
   recordHomeReads,
   reviewActionBody,
   teamMember,
@@ -314,6 +316,9 @@ test.describe("tasks, flag on", () => {
     const chat = await startReportTask(page, "J2");
     const finish = scriptedRun("task-todo-finish-held");
     let taskID = "";
+    // The chat marks the result seen as its card shows Done; that post waits
+    // until J2.5b has read Home, so Home still has the result to show.
+    const chatSeen = await holdSeen(page, chat.taskID);
 
     await test.step("J2.3 told to go on, the expert works, its reply held open", async () => {
       taskID = chat.taskID;
@@ -419,6 +424,66 @@ test.describe("tasks, flag on", () => {
         detail.events.filter((event) => event.kind === "finished"),
         "it finished once",
       ).toHaveLength(1);
+    });
+
+    await test.step("J2.5b Home's Ready for you leads the result with what the expert found, then its points, report.md, and the next step as a secondary button", async () => {
+      const offered = (todoFinishHeld as ModelScript).turns[2].tool_calls![0]
+        .input;
+      await expect
+        .poll(
+          async () =>
+            (await homeFeed(page)).cards.find((card) => card.task.id === taskID)
+              ?.kind ?? null,
+          {
+            message: "Home's feed should hold the result",
+            timeout: KEEPER_TIMEOUT,
+          },
+        )
+        .toBe("result");
+      const home = await context.newPage();
+      try {
+        await openTasksHome(home);
+        const result = readyResult(home, offered.found as string);
+        await expect(
+          result,
+          "the result card leads with what the expert found",
+        ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+        await expect(result.getByRole("heading", { level: 4 })).toHaveText(
+          offered.found as string,
+        );
+        await expect(
+          result
+            .getByRole("list", { name: "What I found" })
+            .getByRole("listitem"),
+          "its points, in the order given",
+        ).toHaveText(offered.points as string[]);
+        await expect(
+          result.getByRole("button", { name: "Open report.md" }),
+          "the result lists report.md",
+        ).toBeVisible();
+        const offer = result.getByRole("group", {
+          name: offered.ask as string,
+          exact: true,
+        });
+        // The server's words for the repeat, as J2.5 reads them.
+        const { next_step } = await taskDetail(page, taskID);
+        const yes = offer.getByRole("button", {
+          name: next_step!.button,
+          exact: true,
+        });
+        await expect(yes, "the next step says what will happen").toBeVisible();
+        await expect(
+          yes,
+          "a result's next step is a secondary button, never the primary",
+        ).toHaveClass(/(^|\s)bg-surface(\s|$)/);
+        await expect(yes).not.toHaveClass(/(^|\s)bg-action(\s|$)/);
+        await expect(
+          offer.getByRole("button", { name: "Not now", exact: true }),
+        ).toBeVisible();
+      } finally {
+        await home.close();
+        await chatSeen.release();
+      }
     });
 
     await test.step("J2.6 each model turn ran once and was charged as billed", async () => {
