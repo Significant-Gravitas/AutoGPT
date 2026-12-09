@@ -101,7 +101,8 @@ class CreateHeyGenAvatarVideoBlock(Block):
             " HeyGen bills the videos to your HeyGen account.",
         )
         avatar_id: str = SchemaField(
-            description="The ID of the HeyGen avatar look to use",
+            description="The ID of the HeyGen avatar look to use. HeyGen shows it "
+            "with each look on your Avatars page.",
             placeholder="Angela-inTshirt-20220820",
         )
         script: str = SchemaField(
@@ -110,8 +111,8 @@ class CreateHeyGenAvatarVideoBlock(Block):
             min_length=1,
         )
         voice_id: str | None = SchemaField(
-            description="The HeyGen voice ID to use. Leave empty to use the "
-            "avatar's default voice.",
+            description="The ID of a voice from HeyGen's voice library. Leave "
+            "empty to use the avatar's default voice.",
             default=None,
         )
         title: str | None = SchemaField(
@@ -203,11 +204,13 @@ class CreateHeyGenAvatarVideoBlock(Block):
             except (ClientError, TimeoutError, UnresolvableHostError):
                 response = None
                 continue
-            if response.status != 409 or _error_code(response) != "request_in_progress":
+            if not _in_progress(response):
                 break
-        if response is None:
+        # Either way HeyGen may be rendering (and billing) the video, and a new
+        # run would send a new key: say so rather than invite one.
+        if response is None or _in_progress(response):
             raise BlockExecutionError(
-                "HeyGen didn't answer the request to start the video. It may "
+                "HeyGen didn't confirm the request to start the video. It may "
                 "have started it anyway: check your HeyGen account before "
                 "running the block again.",
                 self.name,
@@ -271,7 +274,8 @@ class CreateHeyGenAvatarVideoBlock(Block):
         if input_data.title:
             payload["title"] = input_data.title
 
-        deadline = monotonic() + MAX_POLLING_SECONDS
+        started = monotonic()
+        deadline = started + MAX_POLLING_SECONDS
         # Keyed to the node run, so a run the executor delivers twice replays
         # HeyGen's first video instead of rendering a second one.
         idempotency_key = execution_context.node_exec_id or str(uuid4())
@@ -279,14 +283,17 @@ class CreateHeyGenAvatarVideoBlock(Block):
             credentials.api_key, payload, idempotency_key
         )
 
+        checks = answered = 0
         for attempt in range(input_data.max_polling_attempts):
             if attempt:
                 if monotonic() + input_data.polling_interval > deadline:
                     break
                 await sleep(input_data.polling_interval)
+            checks += 1
             video = await self.get_video(credentials.api_key, video_id)
             if video is None:
                 continue
+            answered += 1
             if video.status == "failed":
                 reason = (
                     video.failure_message or video.failure_code or "no reason given"
@@ -326,24 +333,26 @@ class CreateHeyGenAvatarVideoBlock(Block):
             yield "video_url", stored_url
             return
 
-        waited_minutes = round((MAX_POLLING_SECONDS - (deadline - monotonic())) / 60)
-        raise BlockExecutionError(
-            f"HeyGen hadn't finished video {video_id} after about "
-            f"{waited_minutes} minutes. It may still finish: look for it in your "
-            "HeyGen account.",
-            self.name,
-            self.id,
-        )
+        waited = _duration(monotonic() - started)
+        if not answered:
+            message = (
+                f"HeyGen didn't answer any of {checks} checks on video "
+                f"{video_id} over {waited}, so it may be down. The video may "
+                "still finish: look for it in your HeyGen account."
+            )
+        else:
+            message = (
+                f"HeyGen hadn't finished video {video_id} after {waited}. It "
+                "may still finish: look for it in your HeyGen account."
+            )
+        raise BlockExecutionError(message, self.name, self.id)
 
     def _api_error(self, action: str, response: Response) -> BlockExecutionError:
-        try:
-            error = _ErrorResponse.model_validate_json(response.content).error
-        except ValidationError:
-            error = None
+        error = _parse_error(response)
         if response.status == 401:
             message = (
-                "HeyGen rejected the API key. Check that it's current, or "
-                "connect a new one."
+                f"HeyGen rejected the API key when the block tried to {action}. "
+                "Check that it's current, or connect a new one."
             )
         else:
             detail = (error and error.message) or response.reason or "no details"
@@ -361,12 +370,25 @@ class CreateHeyGenAvatarVideoBlock(Block):
         )
 
 
-def _error_code(response: Response) -> str | None:
+def _parse_error(response: Response) -> _HeyGenError | None:
     try:
-        error = _ErrorResponse.model_validate_json(response.content).error
+        return _ErrorResponse.model_validate_json(response.content).error
     except ValidationError:
         return None
-    return error.code if error else None
+
+
+def _in_progress(response: Response) -> bool:
+    """HeyGen is still handling an earlier send with the same Idempotency-Key."""
+    if response.status != 409:
+        return False
+    error = _parse_error(response)
+    return error is not None and error.code == "request_in_progress"
+
+
+def _duration(seconds: float) -> str:
+    if seconds < 60:
+        return f"{round(seconds)} seconds"
+    return f"about {round(seconds / 60)} minutes"
 
 
 async def _send_create(

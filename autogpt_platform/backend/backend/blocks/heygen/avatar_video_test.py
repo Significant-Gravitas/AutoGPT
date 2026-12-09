@@ -86,6 +86,8 @@ class FakeHeyGen:
         self.polls = list(polls or [])
         # The first this-many status checks fail to connect at all.
         self.unreachable_gets = unreachable_gets
+        # Or, set by a test, time out.
+        self.timed_out_gets = 0
         # Then this-many more fail the DNS lookup.
         self.unresolvable_gets = unresolvable_gets
         # The first this-many creates time out without an answer.
@@ -110,6 +112,8 @@ class FakeHeyGen:
     async def get(self, url: str, **kwargs: Any) -> FakeResponse:
         self.gets.append((url, kwargs))
         self.clock.now += self.check_seconds
+        if len(self.gets) <= self.timed_out_gets:
+            raise TimeoutError()
         if len(self.gets) <= self.unreachable_gets:
             raise ClientConnectionError("connection reset")
         if len(self.gets) <= self.unreachable_gets + self.unresolvable_gets:
@@ -425,6 +429,55 @@ async def test_a_create_heygen_never_answers_says_to_check_before_rerunning():
 
     assert len(fake.posts) == 4
     assert fake.gets == []
+
+
+@pytest.mark.asyncio
+async def test_a_create_still_in_progress_after_every_resend_says_to_check():
+    in_progress = json_response(
+        409,
+        {"error": {"code": "request_in_progress", "message": "Retry shortly."}},
+        "Conflict",
+    )
+    fake = FakeHeyGen(creates=[in_progress])
+
+    with pytest.raises(BlockExecutionError, match="check your HeyGen account"):
+        await run_block(fake)
+
+    assert len(fake.posts) == 4
+    assert fake.gets == []
+
+
+@pytest.mark.asyncio
+async def test_a_status_check_that_times_out_is_checked_again():
+    fake = FakeHeyGen(polls=[video("completed", video_url="https://x/v.mp4")])
+    fake.timed_out_gets = 1
+
+    outputs, _, _ = await run_block(fake)
+
+    assert outputs == [("video_url", "workspace://video.mp4")]
+    assert len(fake.gets) == 2
+
+
+@pytest.mark.asyncio
+async def test_polling_that_never_reaches_heygen_says_it_may_be_down():
+    fake = FakeHeyGen(unreachable_gets=10)
+
+    with pytest.raises(
+        BlockExecutionError, match="didn't answer any of 5 checks on video vid-1"
+    ):
+        await run_block(fake, max_polling_attempts=5, polling_interval=10)
+
+
+@pytest.mark.asyncio
+async def test_a_key_revoked_mid_render_names_the_video():
+    fake = FakeHeyGen(
+        polls=[json_response(401, {"error": {"code": "unauthorized"}}, "Unauthorized")]
+    )
+
+    with pytest.raises(
+        BlockExecutionError, match="rejected the API key .*check on video vid-1"
+    ):
+        await run_block(fake)
 
 
 @pytest.mark.asyncio

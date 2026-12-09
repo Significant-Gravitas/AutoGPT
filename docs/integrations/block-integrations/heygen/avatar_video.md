@@ -19,9 +19,9 @@ It runs on your own HeyGen API key, which you create at [platform.heygen.com/api
 
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
-| avatar_id | The ID of the HeyGen avatar look to use | str | Yes |
+| avatar_id | The ID of the HeyGen avatar look to use. HeyGen shows it with each look on your Avatars page. | str | Yes |
 | script | The script the avatar will speak | str | Yes |
-| voice_id | The HeyGen voice ID to use. Leave empty to use the avatar's default voice. | str | No |
+| voice_id | The ID of a voice from HeyGen's voice library. Leave empty to use the avatar's default voice. | str | No |
 | title | A title for the video in your HeyGen account | str | No |
 | resolution | Output video resolution. 4k works only with some avatars. | "4k" \| "1080p" \| "720p" | No |
 | aspect_ratio | Output video aspect ratio. Auto keeps the avatar's own. | "auto" \| "16:9" \| "9:16" \| "4:5" \| "5:4" \| "1:1" | No |
