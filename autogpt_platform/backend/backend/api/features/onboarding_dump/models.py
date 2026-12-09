@@ -321,16 +321,23 @@ class IntroCardResponse(BaseModel):
     section over a team that is seconds away."""
 
 
-class RecommendedProvider(BaseModel):
-    """One provider Claude picked from the transcript.
+RecommendedProviderSource = Literal["conversation", "inbox"]
+DETECTED_TOOL_SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 
-    ``provider`` is a registry id (validated against the live provider
-    list before storage); ``reason`` is the one-liner shown under it in
-    the welcome dialog's Recommended section.
+
+class RecommendedProvider(BaseModel):
+    """One provider recommended for the "Connect your tools" experience.
+
+    ``provider`` is either a native registry id or a hosted MCP catalog entry
+    name (e.g. ``mcp_sentry``); ``reason`` is the one-liner shown under it;
+    ``source`` distinguishes interview/transcript picks from inbox-detected
+    tools so the UI can rank conversation picks first and show additional
+    inbox tools as compact secondary chips.
     """
 
     provider: str
     reason: str = ""
+    source: RecommendedProviderSource = "conversation"
 
 
 class RecommendedProvidersResponse(BaseModel):
@@ -343,6 +350,31 @@ class RecommendedProvidersResponse(BaseModel):
 
     ready: bool
     providers: list[RecommendedProvider] = []
+
+
+class DetectedToolView(BaseModel):
+    """One inbox-detected tool surfaced in onboarding UI (PII-free)."""
+
+    slug: str
+    display_name: str
+    provider_id: str | None = None
+    is_mcp: bool = False
+    oauth_ready: bool = False
+    category: str
+    confidence: Literal["high", "medium"]
+
+
+class DetectedToolsResponse(BaseModel):
+    """Current non-dismissed inbox-detected tools for onboarding UI."""
+
+    ready: bool
+    mail_provider: Literal["google", "microsoft", "both"] | None = None
+    tools: list[DetectedToolView] = []
+
+
+class DismissDetectedToolResponse(BaseModel):
+    dismissed: bool
+    slug: str
 
 
 class GreetingDoneResponse(BaseModel):
