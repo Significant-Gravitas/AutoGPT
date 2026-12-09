@@ -92,7 +92,7 @@ describe("The steps beside a card", () => {
     expect(row.innerHTML).not.toMatch(/brand|accent/);
   });
 
-  test("a card that waits on the person keeps a small clock on the step", () => {
+  test("a card that waits on the person marks the step with the warning dot", () => {
     renderHomeTasks(
       emptyView({ cards: [linkedInPost], team: [needsYou(jules)] }),
     );
@@ -100,9 +100,9 @@ describe("The steps beside a card", () => {
     const row = screen
       .getByText("Waiting for your OK on the first one")
       .closest("li")!;
-    expect(row.querySelector("[data-testid='task-status-dot']")).toBeNull();
-    expect(row.querySelector("svg")?.getAttribute("class")).toMatch(
-      /text-warning-foreground/,
-    );
+    const mark = row.querySelector("[data-testid='task-status-dot']");
+    expect(mark?.getAttribute("data-tone")).toBe("needs_you");
+    expect(mark?.className).toContain("size-1.5");
+    expect(row.querySelector("svg")).toBeNull();
   });
 });

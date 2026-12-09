@@ -1,7 +1,6 @@
 import {
   AlertCircleIcon,
   CircleIcon,
-  Clock01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
@@ -9,7 +8,10 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import type { Tone } from "@/components/styles/tones";
 import { cn } from "@/lib/utils";
-import { TaskStatusDot } from "@/app/(platform)/copilot/components/ChatTasks/components/TaskStatusDot/TaskStatusDot";
+import {
+  TaskStatusDot,
+  type TaskStatusTone,
+} from "@/app/(platform)/copilot/components/ChatTasks/components/TaskStatusDot/TaskStatusDot";
 import type { HomeTaskStep, HomeTaskStepState } from "../../types";
 import { PaneNote, PaneTitle } from "../PreviewPane/PreviewPaper";
 import { getStepWindow } from "./helpers";
@@ -27,43 +29,42 @@ interface Props {
   titleAs?: "h4" | "h5";
 }
 
+/** An icon in its tone, or a status dot for a step that is going on or
+ *  held by the person. */
+type StepMark = { icon: IconSvgElement; tone: Tone } | { dot: TaskStatusTone };
+
 interface StepLook {
-  /** No icon: the still dark dot of work going on. */
-  icon: IconSvgElement | null;
-  iconTone: Tone;
+  mark: StepMark;
   tone: Tone;
   label: string;
 }
 
 // The chat's step words (StepRow), held still: Home never shows a turn
-// running. The step in progress is a dark dot, never brand (part 5.3). The
+// running. The step in progress is the still action dot, never brand (part
+// 5.3), and a step held by the person is the warning dot (part 5.4). The
 // name stays readable on a to-do (WCAG 1.4.3: `muted` measures 3.6:1 on the
 // pane, `secondary` passes).
 const STEP_LOOK: Record<HomeTaskStepState, StepLook> = {
-  done: { icon: Tick02Icon, iconTone: "success", tone: "body", label: "Done" },
-  doing: {
-    icon: null,
-    iconTone: "primary",
-    tone: "primary",
-    label: "In progress",
+  done: {
+    mark: { icon: Tick02Icon, tone: "success" },
+    tone: "body",
+    label: "Done",
   },
+  doing: { mark: { dot: "working" }, tone: "primary", label: "In progress" },
   failed: {
-    icon: AlertCircleIcon,
-    iconTone: "error",
+    mark: { icon: AlertCircleIcon, tone: "error" },
     tone: "primary",
     label: "Failed",
   },
   todo: {
-    icon: CircleIcon,
-    iconTone: "subtle",
+    mark: { icon: CircleIcon, tone: "subtle" },
     tone: "secondary",
     label: "To do",
   },
 };
 
 const WAITING_LOOK: StepLook = {
-  icon: Clock01Icon,
-  iconTone: "warning",
+  mark: { dot: "needs_you" },
   tone: "primary",
   label: "Waiting on you",
 };
@@ -125,18 +126,18 @@ function StepRow({
     waiting && step.state === "doing" ? WAITING_LOOK : STEP_LOOK[step.state];
   return (
     <li className="flex gap-2.5">
-      {look.icon ? (
+      {"dot" in look.mark ? (
+        <span className="mt-[5px] flex size-3.5 shrink-0 items-center justify-center">
+          <TaskStatusDot tone={look.mark.dot} place="line" />
+        </span>
+      ) : (
         <Icon
-          icon={look.icon}
+          icon={look.mark.icon}
           size={14}
-          tone={look.iconTone}
+          tone={look.mark.tone}
           className="mt-[5px] shrink-0"
           aria-hidden
         />
-      ) : (
-        <span className="mt-[5px] flex size-3.5 shrink-0 items-center justify-center">
-          <TaskStatusDot tone="working" place="line" />
-        </span>
       )}
       <Text
         as="span"

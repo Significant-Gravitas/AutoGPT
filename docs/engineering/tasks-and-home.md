@@ -1704,7 +1704,8 @@ and asks for no tasks.
   on a face. It is hidden from screen readers; the word or name beside it
   speaks. The team row's face dot uses it: needs you warning, new result
   info, working action and pulsing, so blue always means something to look
-  at; the "Needs you" line keeps the warning tone.
+  at; the "Needs you" line keeps the warning tone. The full list is
+  "Colour and status marks" below.
 - **Cards** are surface with `smooth-shadow-ring-sm`, never the lift shadow
   (the card stack and the starter dropped `shadow-lift`).
 - **The decision card** (`AskCard`) follows the mock's "A decision". On the
@@ -1894,8 +1895,9 @@ and asks for no tasks.
   for "To do", a still dark dot for "In progress" (the working dot,
   `TaskStatusDot`, without its pulse; never brand) and an alert for
   "Failed". On a card that waits on the person (an OK, a question, a
-  sign-in) the step in progress shows a clock in the warning tone and is
-  read "Waiting on you". A stuck card keeps its failed step, and a result's
+  sign-in) the step in progress is the warning dot (`TaskStatusDot`, needs
+  you, in a line) and is read "Waiting on you"; it used to be a clock in
+  the warning tone. A stuck card keeps its failed step, and a result's
   finished task keeps "In progress".
 - **The first visit** (no task at all, and ideas to offer) keeps "Your
   team is ready" and leads with one starter card the width of Home
@@ -1924,6 +1926,60 @@ and asks for no tasks.
   starter card. The starter's view no longer has steps or a time: suggested
   tasks carry neither, so the "What Max will do" pane and the "Start here"
   tag are gone.
+
+## Colour and status marks
+
+Part 5 of the second pass keeps Home, its sheets and the chat's task card
+close to monochrome. Neutrals carry the page (canvas, surface,
+`surface-muted`, `surface-hover`, the foreground roles, separator and
+`border-base`); cards are surface with `smooth-shadow-ring-sm` and a card's
+work pane is `surface-muted`. There is one primary button per screen, on
+the decision that needs the person. Brand purple is for upgrade and
+promotion only, so none of it shows here, and there is no accent or tinted
+panel. A hue shows only as a small mark beside words, never as a fill
+behind them.
+
+**The check.** `home/__tests__/tasks-colour-roles.test.ts` reads every
+`.ts` and `.tsx` under `home/components/HomeTasks`,
+`home/components/HomeTasksFeed`, `copilot/components/ChatTasks` and
+`copilot/components/ExpertTaskCard` (the chat's task card), leaving out
+tests, stories and fixtures, and fails, naming the file and line, on: a
+brand or accent class (`bg-`, `text-`, `border-`, `ring-`, `outline-`,
+`fill-`, `stroke-`, `from-`, `via-`, `to-`, `shadow-` and the like, with
+any prefix or opacity); a brand or accent tone (`tone="brand"`,
+`iconTone: "brand"`, `"accent"`); a tinted surface (`info-`, `warning-`,
+`success-` or `error-surface`); a solid status fill (`bg-warning`,
+`bg-info`, `bg-success`, `bg-error`) anywhere but `TaskStatusDot.tsx`; and
+an import of `Badge` or `RunStatusBadge` (no filled status pills). One line
+is allowed by name: `StepChip`'s done tick on `bg-success-surface`.
+Comments may name a class they do not use. The scanner
+(`home/__tests__/colourRoles.ts`) is tested on hand-written strings too.
+Run on the tree before G15 it lists the old amber why-now pill, the stage
+track's and the live line's blue and amber fills, the team row's blue and
+amber dots outside `TaskStatusDot`, the scheduled notice's blue panel, the
+stuck notice's red panel, the brand step marks on Home and in the chat and
+the jump mark's brand outline.
+
+**The inventory**, checked by `home/__tests__/tasks-status-marks.test.tsx`,
+which renders Home, a teammate's sheet and the chat's card in each status:
+
+| Status | Mark | Where |
+| --- | --- | --- |
+| Needs you | The warning dot: `size-1.5` in a line, `size-2` with a surface ring on a face | Team row face; the chat card's status mark and live line; a decision card's step held by the person ("Waiting on you"); an answer that can't be confirmed |
+| Needs you, in words | The warning tone on the team line's "Needs you" | Team row |
+| A new result | The info dot (`size-1.5` in a line, `size-2` on a face) and "New" in the secondary tone | A result card's byline; team row face ("New result" in the secondary tone) |
+| Working | The action dot, pulsing (`motion-safe:animate-pulse`) only while a turn works on it | The chat card's status mark, live line and step in progress (still between turns); team row face (pulsing); Home's step in progress (always still: Home shows no turn running) |
+| Done | The success tick | `StepChip`'s done chip (on `success-surface`, behind no words); the chat card's status mark and done steps; Home's done steps |
+| Scheduled, Stuck, Stopped | A light grey dot (`fill-subtle`) and a grey word | The chat card's status mark |
+| Error | The error tone on the words that say what went wrong (a stuck task's reason, an answer that did not land), and on the small alert icon beside a failed step or a card that could not load; never a fill, a panel or an error surface | The chat card; Home's decision cards and steps |
+| Skipped | A grey tag (`CardTag`: `surface-hover`, secondary text) | The list of every card on Home |
+
+No element that holds words has a status hue behind it, no element has a
+brand or accent class, and the pale green sits only behind the stepper's
+tick, on Home, a teammate's sheet and every status of the chat's card.
+Status is never a filled pill: it is a dot and a grey word, the StatusBadge
+pattern. The grey pills that are left name things, not statuses ("For"
+and the task's title, "Because" and a reason, the receipt's end line).
 
 ## Otto's email
 
