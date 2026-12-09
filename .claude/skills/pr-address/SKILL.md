@@ -199,7 +199,7 @@ When in doubt: if a code change is needed, make it. A deferred issue means the t
 
 ## Codecov coverage
 
-Codecov patch targets in `codecov.yml` are **80%** for `platform-backend` (and informational `autogpt-libs` / `classic`) and **70%** for `platform-frontend`. `platform-backend` and `platform-frontend` patch checks are **not** marked `informational: true` (unlike `autogpt-libs`, `classic`, and `project.platform-frontend`) and should be green.
+Codecov top-level flag patch targets (`coverage.status.patch` in `codecov.yml`) are **80%** for `platform-backend` and **70%** for `platform-frontend`; neither top-level flag patch check is marked `informational: true` (unlike top-level `autogpt-libs` / `classic` and `project.platform-frontend`) and both should be green. Under `component_management`, component-level `patch` statuses are informational (`platform-frontend` sets `informational: true` on its `70%` patch check, and `platform-backend`, `autogpt-libs`, and `classic` inherit `informational: true` from `component_management.default_rules`).
 
 ### Running coverage locally
 
