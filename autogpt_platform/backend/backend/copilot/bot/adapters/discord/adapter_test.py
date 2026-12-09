@@ -501,6 +501,7 @@ class TestSendMethods:
         args, kwargs = channel.send.await_args
         assert args == ("hi",)
         assert kwargs["tts"] is False
+        assert kwargs["suppress_embeds"] is True
         # Default empty mentionable_users → AllowedMentions.none()
         assert isinstance(kwargs["allowed_mentions"], discord.AllowedMentions)
 
@@ -589,6 +590,7 @@ class TestSendMethods:
         assert channel.send.await_count == 1
         kwargs = channel.send.await_args.kwargs
         assert kwargs["tts"] is False
+        assert kwargs["suppress_embeds"] is True
         view = kwargs["view"]
         assert any(
             getattr(c, "url", None) == "https://example.com" for c in view.children
@@ -616,6 +618,7 @@ class TestSendMethods:
         assert isinstance(attached, discord.File)
         assert attached.filename == "chart.png"
         assert kwargs["tts"] is False
+        assert kwargs["suppress_embeds"] is True
 
     @pytest.mark.asyncio
     async def test_send_file_drops_empty_caption_to_none(self):
@@ -653,6 +656,7 @@ class TestSendMethods:
         args, kwargs = channel.send.await_args
         assert args == ("hello",)
         assert kwargs["tts"] is False
+        assert kwargs["suppress_embeds"] is True
         assert isinstance(kwargs["allowed_mentions"], discord.AllowedMentions)
 
     @pytest.mark.asyncio
@@ -671,6 +675,20 @@ class TestSendMethods:
 
         channel.send.assert_awaited_once()
         assert channel.send.await_args.args == ("hello",)
+
+    @pytest.mark.asyncio
+    async def test_send_reply_suppresses_link_previews(self):
+        adapter, client = _bare_adapter()
+        msg = MagicMock()
+        msg.reply = AsyncMock()
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.fetch_message = AsyncMock(return_value=msg)
+        client.get_channel.return_value = channel
+
+        await adapter.send_reply("123", "https://example.com", "999")
+
+        msg.reply.assert_awaited_once()
+        assert msg.reply.await_args.kwargs["suppress_embeds"] is True
 
     @pytest.mark.asyncio
     async def test_send_reply_does_not_retry_a_failed_reply_as_plain_send(self):

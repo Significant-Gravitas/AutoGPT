@@ -201,7 +201,12 @@ class DiscordAdapter(SocketAdapter):
             )
             # tts=False is the default but we pin it explicitly — Otto
             # output is untrusted and should never blast through voice.
-            await channel.send(rendered, tts=False, allowed_mentions=allowed)
+            await channel.send(
+                rendered,
+                tts=False,
+                allowed_mentions=allowed,
+                suppress_embeds=True,
+            )
 
     async def send_link(
         self, channel_id: str, text: str, link_label: str, link_url: str
@@ -217,7 +222,7 @@ class DiscordAdapter(SocketAdapter):
                 url=link_url,
             )
         )
-        await channel.send(text, view=view, tts=False)
+        await channel.send(text, view=view, tts=False, suppress_embeds=True)
 
     @property
     def supports_choice_buttons(self) -> bool:
@@ -238,7 +243,7 @@ class DiscordAdapter(SocketAdapter):
         if self._on_message_callback is None:
             return False
         view = choice_ui.build_choice_view(token, options, kind)
-        await channel.send(text, view=view, tts=False)
+        await channel.send(text, view=view, tts=False, suppress_embeds=True)
         return True
 
     async def send_file(self, channel_id: str, text: str, file: FileAttachment) -> None:
@@ -253,7 +258,9 @@ class DiscordAdapter(SocketAdapter):
             filename=file.filename or "file",
             spoiler=False,
         )
-        await channel.send(text or None, file=attachment, tts=False)
+        await channel.send(
+            text or None, file=attachment, tts=False, suppress_embeds=True
+        )
 
     async def send_reply(
         self,
@@ -275,9 +282,19 @@ class DiscordAdapter(SocketAdapter):
             # doesn't — a plain send needs neither, so don't lose the reply.
             # Only fetch failures fall back: a failed reply() must not retry as
             # a plain send, which could double-post if Discord accepted it.
-            await channel.send(rendered, tts=False, allowed_mentions=allowed)
+            await channel.send(
+                rendered,
+                tts=False,
+                allowed_mentions=allowed,
+                suppress_embeds=True,
+            )
             return
-        await msg.reply(rendered, tts=False, allowed_mentions=allowed)
+        await msg.reply(
+            rendered,
+            tts=False,
+            allowed_mentions=allowed,
+            suppress_embeds=True,
+        )
 
     async def send_ephemeral(self, channel_id: str, user_id: str, text: str) -> None:
         # Ephemeral messages are only possible via interaction responses.
@@ -474,7 +491,12 @@ class DiscordAdapter(SocketAdapter):
         sent = 0
         for chunk in iter_chunks(rendered, config.CHUNK_FLUSH_AT):
             try:
-                msg = await channel.send(chunk, tts=False, allowed_mentions=allowed)
+                msg = await channel.send(
+                    chunk,
+                    tts=False,
+                    allowed_mentions=allowed,
+                    suppress_embeds=True,
+                )
             except discord.HTTPException:
                 if first is None:
                     raise
@@ -529,6 +551,7 @@ class DiscordAdapter(SocketAdapter):
                     intro.intro_message(),
                     tts=False,
                     allowed_mentions=discord.AllowedMentions.none(),
+                    suppress_embeds=True,
                 )
             except discord.HTTPException:
                 logger.exception("Failed to post intro message in guild %s", guild.id)
