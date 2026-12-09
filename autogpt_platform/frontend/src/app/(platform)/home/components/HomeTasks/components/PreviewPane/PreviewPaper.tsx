@@ -18,9 +18,15 @@ export function PreviewPaper({ section }: Props) {
   );
 }
 
+interface BodyProps extends Props {
+  /** `row`: inside a part's row, a step smaller than the row's title is. */
+  size?: "paper" | "row";
+}
+
 /** A piece's meta line and its text, without the paper: inside a part's
  *  row once it opens. */
-export function PreviewBody({ section }: Props) {
+export function PreviewBody({ section, size = "paper" }: BodyProps) {
+  const variant = size === "row" ? "body" : "body-md";
   return (
     <>
       {section.meta ? (
@@ -31,14 +37,14 @@ export function PreviewBody({ section }: Props) {
       {section.markdown ? (
         // Streamdown's own class merge drops a size beside a colour, so
         // both sit on a wrapper the text takes them from.
-        <Text as="div" variant="body-md" tone="body" className="break-words">
+        <Text as="div" variant={variant} tone="body" className="break-words">
           <MessageResponse>{section.markdown}</MessageResponse>
         </Text>
       ) : null}
       {section.paragraphs.map((paragraph, index) => (
         <Text
           key={index}
-          variant="body-md"
+          variant={variant}
           tone="body"
           className="text-pretty break-words"
         >

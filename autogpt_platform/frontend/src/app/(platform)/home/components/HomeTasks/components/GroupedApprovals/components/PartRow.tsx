@@ -75,7 +75,7 @@ export function PartRow({
           id={`${base}-body`}
           className="flex flex-col gap-1.5 border-t border-separator py-2.5 pr-3 pl-10"
         >
-          <PreviewBody section={part.preview} />
+          <PreviewBody section={part.preview} size="row" />
         </div>
       ) : null}
     </li>
@@ -95,7 +95,7 @@ function PartText({ part, titleId, lineId }: TextProps) {
       <Text
         as="span"
         id={titleId}
-        variant="body-sm"
+        variant="body"
         weight="medium"
         tone="primary"
         className="text-pretty break-words"
