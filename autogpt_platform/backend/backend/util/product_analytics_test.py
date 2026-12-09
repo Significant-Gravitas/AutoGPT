@@ -339,6 +339,30 @@ def test_integration_connected(capture: Mock, monkeypatch: pytest.MonkeyPatch) -
     }
 
 
+@pytest.mark.parametrize(
+    "url, host",
+    [
+        ("https://mcp.notion.com/mcp", "mcp.notion.com"),
+        ("https://user:pw@MCP.example.com:8443/x?token=t", "mcp.example.com"),
+        ("https:////user:pw@93.184.215.14/x?token=t", None),
+        ("https://[::1/x", None),
+    ],
+)
+def test_integration_connected_reports_only_the_mcp_servers_host(
+    capture: Mock, url: str, host: str | None
+) -> None:
+    product_analytics.track_integration_connected(
+        user_id="user-1",
+        provider="mcp",
+        credential_type="oauth2",
+        method="manual",
+        mcp_server_url=url,
+    )
+
+    _, properties = _only_call(capture)
+    assert properties.get("mcp_server_host") == host
+
+
 def test_trigger_fired(capture: Mock) -> None:
     product_analytics.track_trigger_fired(
         user_id="user-1",

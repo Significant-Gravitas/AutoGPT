@@ -1,0 +1,37 @@
+// The Worker behind roles.agpt.co. README.md covers setup and operations.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "autogpt-linked-roles",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-20",
+  "workers_dev": false,
+  "routes": [{ "pattern": "roles.agpt.co", "custom_domain": true }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "autogpt-linked-roles",
+      // From `wrangler d1 create autogpt-linked-roles` (README, setup).
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "observability": { "enabled": true },
+  // Secrets are set with `wrangler secret put` (README, setup).
+  "vars": {
+    "PUBLIC_ORIGIN": "https://roles.agpt.co",
+    "DISCORD_APPLICATION_ID": "",
+    "DISCORD_GUILD_ID": "1092243196446249134",
+    // The GitHub Linked role, which the bot only ever tries to remove, on a move.
+    "BADGE_ROLE_ID": "",
+    "GITHUB_APP_CLIENT_ID": "",
+    "GITHUB_APP_INSTALLATION_ID": "",
+    "GITHUB_REPO": "Significant-Gravitas/AutoGPT",
+    // Shown when the Worker can't add someone to the server itself. The
+    // GitHub-only invite, so those joins still count as from GitHub.
+    "INVITE_URL": "https://discord.gg/MmjQvMTKDK",
+    // Members per cron run. Workers Free caps a run at 50 outbound requests;
+    // src/sync.ts explains the cap of 6.
+    "SYNC_BATCH_SIZE": "5"
+  }
+}
