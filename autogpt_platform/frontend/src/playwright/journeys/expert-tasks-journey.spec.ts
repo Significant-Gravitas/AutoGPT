@@ -123,6 +123,7 @@ import {
   pointerCards,
   recordDoneSteps,
   recordedDoneSteps,
+  resultLead,
   scheduledNotice,
   sendMessage,
   stuckNotice,
@@ -416,19 +417,54 @@ test.describe("tasks, flag on", () => {
       await expect(taskCards(page), "still one card").toHaveCount(1);
     });
 
-    await test.step("J2.4 the card shows the result and the next step", async () => {
+    await test.step("J2.4 the card leads the result with what the expert found, its points, report.md and the next step as a quiet row", async () => {
       const card = taskCard(page, taskID);
-      await expect(
-        taskResult(card).getByRole("button", { name: "Open report.md" }),
-        "the result should list report.md",
-      ).toBeVisible();
-      const offer = nextStepOffer(card);
+      const result = taskResult(card);
       const offered = (todoFinishHeld as ModelScript).turns[2].tool_calls![0]
         .input;
       await expect(
+        resultLead(card),
+        "the card leads with what the expert found, as Home does",
+      ).toHaveText(offered.found as string, { timeout: KEEPER_TIMEOUT });
+      await expect(
+        result.getByText(/^Result$/),
+        "no Result label above it",
+      ).toHaveCount(0);
+      await expect(
+        result
+          .getByRole("list", { name: "What I found" })
+          .getByRole("listitem"),
+        "its points, in the order given",
+      ).toHaveText(offered.points as string[]);
+      await expect(
+        result.getByRole("button", { name: "Open report.md" }),
+        "the result should list report.md",
+      ).toBeVisible();
+      const offer = nextStepOffer(card).getByRole("group", {
+        name: offered.ask as string,
+        exact: true,
+      });
+      await expect(
         offer,
-        "the card should ask about the next step",
-      ).toContainText(offered.ask as string);
+        "the card asks about the next step in a row named by its question",
+      ).toBeVisible();
+      // The server's words for the repeat, as J2.5 reads them again.
+      const { next_step } = await taskDetail(page, taskID);
+      const yes = offer.getByRole("button", {
+        name: next_step!.button,
+        exact: true,
+      });
+      await expect(
+        yes,
+        "the next step is a secondary button, never the primary",
+      ).toHaveClass(/(^|\s)bg-surface(\s|$)/);
+      await expect(yes).not.toHaveClass(/(^|\s)bg-action(\s|$)/);
+      const notNow = offer.getByRole("button", {
+        name: "Not now",
+        exact: true,
+      });
+      await expect(notNow, "and a ghost Not now").toBeVisible();
+      await expect(notNow).not.toHaveClass(/(^|\s)bg-(surface|action)(\s|$)/);
     });
 
     await test.step("J2.5 the record agrees: done, three of three, the file, what was found, the step offered", async () => {
@@ -495,6 +531,10 @@ test.describe("tasks, flag on", () => {
         await expect(result.getByRole("heading", { level: 4 })).toHaveText(
           offered.found as string,
         );
+        expect(
+          await result.getByRole("heading", { level: 4 }).textContent(),
+          "Home's result card and the chat's card lead with the same words",
+        ).toBe(await resultLead(taskCard(page, taskID)).textContent());
         await expect(
           result
             .getByRole("list", { name: "What I found" })
@@ -1025,6 +1065,59 @@ test.describe("tasks, flag on", () => {
           timeout: KEEPER_TIMEOUT,
         })
         .toBe(true);
+    });
+
+    await test.step("J9.4b asked what comes next, Otto offers a step: it goes on the task it handed out, and the pointer card offers it", async () => {
+      const offered = handoffOtto.turns[2].tool_calls![0].input as Record<
+        string,
+        string
+      >;
+      await sendMessage(page, "What comes next for the weekly update?");
+      await expect(
+        page.getByText(handoffOtto.turns[3].text!, { exact: true }),
+        "Otto says where the step is",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectChatSettled(page, ottoChat);
+      const pointer = pointerCards(page);
+      const offer = nextStepOffer(pointer).getByRole("group", {
+        name: offered.ask,
+        exact: true,
+      });
+      await expect(
+        offer,
+        "the pointer card offers the step in a quiet row named by its question",
+      ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+      const yes = offer.getByRole("button", {
+        name: offered.button,
+        exact: true,
+      });
+      await expect(yes, "a secondary button, never the primary").toHaveClass(
+        /(^|\s)bg-surface(\s|$)/,
+      );
+      await expect(yes).not.toHaveClass(/(^|\s)bg-action(\s|$)/);
+      const { tasks, pointers } = await chatTasks(page, ottoChat);
+      expect(tasks, "Otto's chat still has no task of its own").toEqual([]);
+      expect(
+        pointers.map((t) => [t.id, t.next_step?.state, t.next_step?.button]),
+        "the step is stored on the task Otto handed out, as offered",
+      ).toEqual([[task.id, "offered", offered.button]]);
+      await expect(
+        page.getByText(offered.ask, { exact: true }),
+        "the offer is on the card, never in Otto's text",
+      ).toHaveCount(1);
+      await Promise.all([
+        page.waitForResponse(
+          (r) =>
+            r.request().method() === "POST" &&
+            new URL(r.url()).pathname ===
+              `/api/proxy/api/tasks/${task.id}/next-step`,
+        ),
+        offer.getByRole("button", { name: "Not now", exact: true }).click(),
+      ]);
+      await expect(offer, "Not now answers it from here").toHaveCount(0);
+      expect((await taskDetail(page, task.id)).next_step?.state).toBe(
+        "declined",
+      );
     });
 
     await test.step("J9.5 the pointer card's link opens the expert's chat at the task's card", async () => {

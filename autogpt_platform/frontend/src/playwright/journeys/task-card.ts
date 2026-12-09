@@ -72,6 +72,13 @@ export function taskResult(card: Locator) {
   return card.getByTestId("expert-task-result");
 }
 
+/** The sentence a finished task's result leads with: the same words as
+ *  Home's result card (the task view's `result_lead`). */
+export function resultLead(card: Locator) {
+  return card.getByTestId("expert-task-result-lead");
+}
+
+/** The next step's row, on a task card or a pointer card. */
 export function nextStepOffer(card: Locator) {
   return card.getByTestId("expert-task-next-step");
 }
