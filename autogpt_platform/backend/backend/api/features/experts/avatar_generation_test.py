@@ -156,7 +156,7 @@ async def test_failed_generation_does_not_upload(monkeypatch):
         ("sales", ["expert-maria", "expert-mina", "expert-max"]),
     ],
 )
-async def test_provider_edit_round_trip_uses_managed_references_and_returns_validated_png(
+async def test_openai_edit_round_trip_uses_managed_references_and_returns_validated_png(
     monkeypatch,
     category,
     peers,
@@ -219,6 +219,107 @@ async def test_provider_edit_round_trip_uses_managed_references_and_returns_vali
     assert len(requests) == 1
 
 
+def gemini_client(response, calls: list[dict]):
+    from types import SimpleNamespace
+
+    async def generate_content(**request):
+        calls.append(request)
+        return response
+
+    def client(**kwargs):
+        calls.append({"client": kwargs})
+        return SimpleNamespace(
+            aio=SimpleNamespace(
+                models=SimpleNamespace(generate_content=generate_content)
+            )
+        )
+
+    return client
+
+
+def gemini_settings():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        secrets=SimpleNamespace(gemini_api_key="test-key", openai_api_key=""),
+        config=SimpleNamespace(expert_avatar_model="gemini-nano-banana-3"),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "category, peers",
+    [
+        ("finance", ["expert-maria", "expert-mina"]),
+        ("sales", ["expert-maria", "expert-mina", "expert-max"]),
+    ],
+)
+async def test_gemini_round_trip_sends_prompt_and_references_and_returns_validated_png(
+    monkeypatch, category, peers
+):
+    from types import SimpleNamespace
+
+    from backend.api.features.experts import avatar_generation
+
+    png = io.BytesIO()
+    studio_tile((165, 176, 154)).save(png, format="PNG")
+    content = png.getvalue()
+    thought = SimpleNamespace(
+        thought=True, inline_data=SimpleNamespace(data=b"draft", mime_type="image/png")
+    )
+    image = SimpleNamespace(
+        thought=None, inline_data=SimpleNamespace(data=content, mime_type="image/png")
+    )
+    response = SimpleNamespace(
+        candidates=[SimpleNamespace(content=SimpleNamespace(parts=[thought, image]))]
+    )
+    calls: list[dict] = []
+    monkeypatch.setattr(avatar_generation, "Client", gemini_client(response, calls))
+    monkeypatch.setattr(avatar_generation, "Settings", gemini_settings)
+    request = ExpertAvatarRequest.model_validate(
+        {"category": category, "shape": "bean"}
+    )
+
+    result = await avatar_generation.generate_avatar(request)
+
+    assert result.getvalue() == content
+    assert calls[0]["client"]["api_key"] == "test-key"
+    sent = calls[1]
+    assert sent["model"] == "gemini-nano-banana-3"
+    prompt, *references = sent["contents"]
+    assert prompt.text == avatar_prompt(request)
+    assert [part.inline_data.data for part in references] == [
+        (avatar_generation.REFERENCE_FOLDER / f"{peer}.png").read_bytes()
+        for peer in peers
+    ]
+    assert sent["config"].response_modalities == ["IMAGE"]
+    assert sent["config"].image_config.aspect_ratio == "1:1"
+    assert sent["config"].image_config.image_size == "1K"
+    assert sent["config"].image_config.output_mime_type == "image/png"
+
+
+@pytest.mark.asyncio
+async def test_gemini_reply_without_an_image_fails_the_job(monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.api.features.experts import avatar_generation
+
+    response = SimpleNamespace(
+        candidates=[
+            SimpleNamespace(
+                content=SimpleNamespace(
+                    parts=[SimpleNamespace(thought=None, inline_data=None)]
+                )
+            )
+        ]
+    )
+    monkeypatch.setattr(avatar_generation, "Client", gemini_client(response, []))
+    monkeypatch.setattr(avatar_generation, "Settings", gemini_settings)
+
+    with pytest.raises(ValueError, match="no image"):
+        await avatar_generation.generate_avatar(ExpertAvatarRequest())
+
+
 def test_generation_varies_shape_base_tilt_and_cream_route_only():
     request = ExpertAvatarRequest.model_validate(
         {
@@ -270,10 +371,11 @@ def test_reference_set_follows_the_generation_standard():
     assert "hex anchor" in avatar_prompt(ExpertAvatarRequest(category="content"))
 
 
-# OpenAI image models that are shut down, or have a shutdown date, with that
-# date (https://developers.openai.com/api/docs/deprecations). Add a model here
-# when OpenAI announces its shutdown.
-OPENAI_IMAGE_MODEL_SHUTDOWNS = {
+# Image models that are shut down, or have a shutdown date, with that date
+# (https://developers.openai.com/api/docs/deprecations and
+# https://aistudio.google.com/docs/deprecations). Add a model here when its
+# provider announces its shutdown.
+IMAGE_MODEL_SHUTDOWNS = {
     "dall-e-2": "2026-05-12",
     "dall-e-3": "2026-05-12",
     "gpt-image-1": "2026-10-23",
@@ -283,17 +385,22 @@ OPENAI_IMAGE_MODEL_SHUTDOWNS = {
     "chatgpt-image-latest": "2026-12-01",
     "gpt-image-2": "2027-02-10",
     "gpt-image-2-2026-04-21": "2027-02-10",
+    "gemini-2.0-flash-preview-image-generation": "2025-11-14",
+    "gemini-2.5-flash-image-preview": "2026-01-15",
+    "gemini-3.1-flash-image-preview": "2026-06-25",
+    "gemini-3-pro-image-preview": "2026-06-25",
+    "gemini-2.5-flash-image": "2027-03-15",
 }
 
 
-def test_avatar_default_is_not_a_retiring_openai_image_model():
+def test_avatar_default_is_not_a_retiring_image_model():
     from pathlib import Path
 
     from backend.util.settings import Config
 
     default = Config.model_fields["expert_avatar_model"].default
     assert (
-        default not in OPENAI_IMAGE_MODEL_SHUTDOWNS
-    ), f"{default} shuts down on {OPENAI_IMAGE_MODEL_SHUTDOWNS[default]}"
+        default not in IMAGE_MODEL_SHUTDOWNS
+    ), f"{default} shuts down on {IMAGE_MODEL_SHUTDOWNS[default]}"
     env_default = Path(__file__).parents[4] / ".env.default"
     assert f"EXPERT_AVATAR_MODEL={default}\n" in env_default.read_text()

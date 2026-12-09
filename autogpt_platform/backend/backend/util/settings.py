@@ -1348,11 +1348,12 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     )
 
     expert_avatar_model: str = Field(
-        default="gpt-image-2.6-flare",
+        default="gemini-nano-banana-3",
         description=(
-            "OpenAI image-edit model for brand-constrained Expert avatar candidates; "
-            "it must support image edits with several reference images and "
-            "opaque PNG output"
+            "Image model for brand-constrained Expert avatar candidates. A "
+            "gemini-* model runs on the Gemini API (GEMINI_API_KEY); any other "
+            "name is an OpenAI image-edit model (OPENAI_API_KEY). Either must "
+            "take several reference images and return an opaque PNG"
         ),
     )
 

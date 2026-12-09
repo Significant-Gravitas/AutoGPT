@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
+from google.genai import Client, types
 from openai import AsyncOpenAI
 from PIL import Image
 from pydantic import BaseModel, ConfigDict
@@ -88,11 +89,50 @@ def reference_images(category: GenerationCategory) -> list[tuple[str, bytes, str
 
 async def generate_avatar(request: ExpertAvatarRequest) -> io.BytesIO:
     settings = Settings()
+    model = settings.config.expert_avatar_model
+    if model.startswith("gemini"):
+        content = await _generate_with_gemini(settings, model, request)
+    else:
+        content = await _generate_with_openai(settings, model, request)
+    return await asyncio.to_thread(validate_png, content)
+
+
+async def _generate_with_gemini(
+    settings: Settings, model: str, request: ExpertAvatarRequest
+) -> bytes:
+    client = Client(
+        api_key=settings.secrets.gemini_api_key,
+        http_options=types.HttpOptions(timeout=180_000),
+    )
+    references = [
+        types.Part.from_bytes(data=content, mime_type=mime_type)
+        for _, content, mime_type in reference_images(request.category)
+    ]
+    response = await client.aio.models.generate_content(
+        model=model,
+        contents=[types.Part.from_text(text=avatar_prompt(request)), *references],
+        config=types.GenerateContentConfig(
+            response_modalities=["IMAGE"],
+            image_config=types.ImageConfig(
+                aspect_ratio="1:1", image_size="1K", output_mime_type="image/png"
+            ),
+        ),
+    )
+    for candidate in response.candidates or []:
+        for part in (candidate.content.parts if candidate.content else None) or []:
+            if part.inline_data and part.inline_data.data and not part.thought:
+                return part.inline_data.data
+    raise ValueError("Image provider returned no image")
+
+
+async def _generate_with_openai(
+    settings: Settings, model: str, request: ExpertAvatarRequest
+) -> bytes:
     async with AsyncOpenAI(
         api_key=settings.secrets.openai_api_key, timeout=180, max_retries=0
     ) as client:
         result = await client.images.edit(
-            model=settings.config.expert_avatar_model,
+            model=model,
             image=reference_images(request.category),
             prompt=avatar_prompt(request),
             size="1024x1024",
@@ -103,8 +143,7 @@ async def generate_avatar(request: ExpertAvatarRequest) -> io.BytesIO:
         )
     if not result.data or not result.data[0].b64_json:
         raise ValueError("Image provider returned no image")
-    content = base64.b64decode(result.data[0].b64_json, validate=True)
-    return await asyncio.to_thread(validate_png, content)
+    return base64.b64decode(result.data[0].b64_json, validate=True)
 
 
 def avatar_prompt(request: ExpertAvatarRequest) -> str:
