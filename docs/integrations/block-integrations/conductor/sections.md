@@ -1,7 +1,16 @@
+---
+description: Create or delete Conductor cloud sections, the sidebar groups that organise workspaces.
+layout:
+  description:
+    visible: false
+---
+
 # Conductor Sections
 <!-- MANUAL: file_description -->
 Creates or deletes a Conductor cloud section, the sidebar groups that organise workspaces. Requires your own Conductor API key, created at [app.conductor.build/users/api-keys](https://app.conductor.build/users/api-keys) and added through AutoGPT’s credentials UI. Select that credential for each Conductor block; no server-wide default key is used.
 <!-- END MANUAL -->
+
+[Conductor on AutoGPT](https://agpt.co/integrations/conductor/)
 
 ## Conductor Manage Section
 

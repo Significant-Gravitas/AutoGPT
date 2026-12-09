@@ -106,6 +106,18 @@ class Flag(str, Enum):
     # off so a stale frontend cannot spend TTS budget. Fail-closed.
     COPILOT_VOICE_MODE = "copilot-voice-mode"
 
+    # The onboarding wizard's typed interview with Otto, in place of the brain
+    # dump step. Off, the routes that open or read it, its typed turns and
+    # the call start 404, while finishing what is under way stays open.
+    # Fail-closed.
+    ONBOARDING_INTERVIEW = "onboarding-interview"
+
+    # The onboarding voice interview: the step offers a call with Otto, and
+    # the call start route mints calls. The start 404s when this or the
+    # interview's flag is off, so a stale frontend cannot start a call; a call
+    # under way can still be read, ended and finished. Fail-closed.
+    ONBOARDING_INTERVIEW_VOICE = "onboarding-interview-voice"
+
     # Offers Otto the render_ui tool. The chat draws stored cards either way,
     # so turning this off never breaks an old conversation.
     COPILOT_VISUAL_ANSWERS = "copilot-visual-answers"
@@ -190,6 +202,10 @@ class Flag(str, Enum):
     # locked offer is never routable.  Off by default so the upsell reaches
     # a cohort before it reaches everyone.
     CHAT_CONNECTION_UPSELL = "chat-connection-upsell"
+
+    # Shows roster experts the catalog ships as `status: draft`, so the team
+    # can hire and try one before it launches. Default off; target it at staff.
+    EXPERT_DRAFTS = "expert-drafts"
 
 
 def initialize_feature_flags() -> None:
@@ -657,6 +673,16 @@ async def evaluate_feature_flag(
     value alone.
     """
     return await _evaluate_boolean_flag(flag_key.value, user_id, default)
+
+
+async def is_flag_key_enabled(flag_key: str, user_id: str) -> bool:
+    """:func:`is_feature_enabled` for a key that comes from data rather than
+    from ``Flag``, such as a roster expert's access flag; off unless PostHog
+    serves it as true for this user or an override sets it. A read made
+    without the user's details, after a failed lookup, is off too: a flag
+    served to everyone but some users would otherwise let them in."""
+    enabled, authoritative = await _evaluate_boolean_flag(flag_key, user_id)
+    return enabled and authoritative
 
 
 async def _evaluate_boolean_flag(

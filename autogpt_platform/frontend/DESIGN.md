@@ -45,7 +45,7 @@ Use a role with any colour utility (`bg-`, `text-`, `border-`, `ring-`, `outline
 | A status: the colour, its hover, its text, its pale surface                         | `error`, `error-hover`, `error-foreground`, `error-surface`, `warning`, `warning-foreground`, `warning-surface`, `warning-border`, `success`, `success-foreground`, `success-surface`, `info`, `info-foreground`, `info-surface` |
 | Status text on an always-dark fill (toast, terminal, tooltip)                       | `error-inverse`, `success-inverse`                                                                                                                                                                                               |
 | A category, meter or data hue that is not a status (a tint is `bg-pink/10`)         | `orange`, `orange-foreground`, `yellow`, `yellow-foreground`, `sky`, `sky-foreground`, `indigo`, `pink`, `pink-foreground`                                                                                                       |
-| The app frame and sidebar (not read yet)                                            | `shell`, `shell-foreground`, `shell-hover`, `shell-active`, `shell-border`                                                                                                                                                       |
+| The sidebar, then roles not read yet                                                | `shell`, `shell-foreground`, `shell-hover`, `shell-active`, `shell-border`                                                                                                                                                       |
 | The flow editor                                                                     | `builder-canvas`, `builder-grid`, `node-surface`, `node-border`, `node-selected`, `edge`, `handle`                                                                                                                               |
 
 `foreground-on-color` is white, so it is too light for the pale fills: on `warning`, `yellow`, `orange` and `sky` it stays under 3:1, and text there is `foreground-base` (6.6:1 or more). On `error`, `success`, `info`, `indigo` and `pink` it reaches only 3.5 to 4.4:1 today, enough for large text and icons; `theme-contrast.test.ts` lists those pairs until design picks new values.
@@ -98,7 +98,7 @@ Outside `Text` (inside a primitive, or where `Text` cannot render the element), 
 
 Use the `Button` atom and choose four things:
 
-- **`variant`**, the role: `primary` (default), `secondary`, `outline`, `ghost`, `destructive`, `link`, `icon`, and the rarer `toggle`, `floating`, `tray`, `brand`, `warning`, `success`.
+- **`variant`**, the role: `primary` (default), `secondary`, `outline`, `ghost`, `destructive`, `link`, `icon`, and the rarer `link-quiet` (a quiet link beside content, underlined only on hover or keyboard focus), `toggle`, `floating`, `tray`, `brand`, `warning`, `success`.
 - **`size`:** `large` (default), `small`, `row` (32px), `xs` (28px), `inline`, `inline-xs` (no box, inside copy), and `icon`, `icon-sm`, `icon-xs`, `icon-2xs` for an icon alone.
 - **`shape`**, the corner: `pill` (default), `rounded`, `soft`, `sharp` (also the default of the toggle and floating variants). Shape is the only place a button gets its radius.
 - **`tone`:** a shared tone, or for a ghost that changes colour on hover `quiet`, `quiet-subtle`, `quiet-danger`, `quiet-warning`, `quiet-info`, `quiet-remove`.

@@ -23,6 +23,7 @@ import backend.api.features.admin.diagnostics_admin_routes
 import backend.api.features.admin.execution_analytics_routes
 import backend.api.features.admin.impersonation_admin_routes
 import backend.api.features.admin.memory_admin_routes
+import backend.api.features.admin.oauth_admin_routes
 import backend.api.features.admin.platform_cost_routes
 import backend.api.features.admin.rate_limit_admin_routes
 import backend.api.features.admin.store_admin_routes
@@ -62,6 +63,7 @@ import backend.api.features.memory.routes as memory_routes
 import backend.api.features.oauth
 import backend.api.features.onboarding.routes as onboarding_routes
 import backend.api.features.onboarding_dump.routes as onboarding_dump_routes
+import backend.api.features.onboarding_dump.voice_handoff as voice_handoff
 import backend.api.features.orgs.invitation_routes
 import backend.api.features.orgs.routes as org_routes
 import backend.api.features.orgs.team_routes
@@ -105,6 +107,7 @@ from backend.copilot.bot.webhook_routes import (
     run_webhook_adapter_startup,
 )
 from backend.data.model import Credentials
+from backend.executor.direct_block_execution import start_run_parent, stop_run_parent
 from backend.integrations.providers import ProviderName
 from backend.monitoring.instrumentation import instrument_fastapi, start_metrics_server
 from backend.util.cloud_storage import shutdown_cloud_storage_handler
@@ -116,6 +119,7 @@ from backend.util.workspace_storage import shutdown_workspace_storage
 from .external.fastapi_app import external_api
 from .external.v1.app import v1_app
 from .external.v2.app import v2_app
+from .external.v2.mcp_host import MCPHostMiddleware, resource_url
 from .external.v2.mcp_server import (
     WELL_KNOWN_PROTECTED_RESOURCE_PATH,
     mcp_mount,
@@ -124,6 +128,12 @@ from .external.v2.mcp_server import (
 from .features.analytics import router as analytics_router
 from .features.integrations.router import router as integrations_router
 from .features.integrations.sign_in_connection import sign_in_connection_router
+from .features.oauth_metadata import (
+    WELL_KNOWN_AUTHORIZATION_SERVER_PATH,
+    AuthorizationServerMetadata,
+    authorization_server_metadata,
+)
+from .features.oauth_registration import register_client
 from .middleware.analytics import AnalyticsContextMiddleware
 from .middleware.body_limit import RequestBodyLimitMiddleware
 from .middleware.compression import BoundedGZipMiddleware
@@ -199,7 +209,9 @@ async def lifespan_context(app: fastapi.FastAPI):
     )
 
     try:
-        async with mcp_mount.running():
+        # Voice calls' hand-offs nobody is polling, where this deployment has
+        # a relay; stopped before Redis and the database close.
+        async with mcp_mount.running(), voice_handoff.sweeping():
             yield
     finally:
         webhook_startup.cancel()
@@ -335,7 +347,10 @@ app = fastapi.FastAPI(
 for authenticated_app in (app, external_api, v1_app, v2_app):
     authenticated_app.state.jwt_payload_validator = require_active_auth_session
 
-# First, so it sits inside the others and its 413 carries their headers. It
+# Innermost, so its 404 carries the others' headers and the body limit holds
+# the scope whose path it changes. Serves the MCP server's own host.
+app.add_middleware(MCPHostMiddleware)
+# Next, so it sits inside the others and its 413 carries their headers. It
 # covers the mounted apps too.
 app.add_middleware(RequestBodyLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
@@ -505,6 +520,11 @@ app.include_router(
     backend.api.features.admin.memory_admin_routes.router,
     tags=["v2", "admin"],
     prefix="/api",
+)
+app.include_router(
+    backend.api.features.admin.oauth_admin_routes.router,
+    tags=["v2", "admin"],
+    prefix="/api/oauth",
 )
 app.include_router(
     backend.api.features.admin.user_admin_routes.router,
@@ -685,12 +705,33 @@ app.mount("/api/v2", v2_app)
     tags=["mcp"],
     dependencies=[],
     include_in_schema=False,
+    # Absent members are left out: Claude Code rejects a null URL.
+    response_model_exclude_none=True,
 )
-async def mcp_protected_resource_metadata() -> ProtectedResourceMetadata:
+async def mcp_protected_resource_metadata(
+    request: fastapi.Request,
+) -> ProtectedResourceMetadata:
     """RFC 9728 discovery for the MCP server, which must answer at the origin
     root — FastMCP serves its copy inside the `/mcp` mount, where no client
-    looks."""
-    return protected_resource_metadata()
+    looks. On the server's own host it names that host's URL."""
+    return protected_resource_metadata(resource_url(request.scope))
+
+
+@app.get(
+    path=WELL_KNOWN_AUTHORIZATION_SERVER_PATH,
+    tags=["oauth"],
+    dependencies=[],
+    include_in_schema=False,
+    # Absent members are left out: Claude Code rejects a null URL.
+    response_model_exclude_none=True,
+)
+async def oauth_authorization_server_metadata() -> AuthorizationServerMetadata:
+    """RFC 8414 discovery for the OAuth provider, at the issuer the MCP
+    server's resource metadata names."""
+    return authorization_server_metadata(
+        token_path=app.url_path_for(backend.api.features.oauth.token.__name__),
+        registration_path=app.url_path_for(register_client.__name__),
+    )
 
 
 # The process alone. Liveness probes and the load balancer call this, so a
@@ -742,6 +783,12 @@ check_token_before_body(app)
 
 
 class AgentServer(backend.util.service.AppProcess):
+    def before_threads(self):
+        start_run_parent()
+
+    def cleanup(self):
+        stop_run_parent()
+
     def run(self):
         cors_params = build_cors_params(
             settings.config.backend_cors_allow_origins,

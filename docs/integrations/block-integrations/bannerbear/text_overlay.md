@@ -1,7 +1,16 @@
+---
+description: Generate images with text overlays from Bannerbear templates.
+layout:
+  description:
+    visible: false
+---
+
 # Bannerbear Text Overlay
 <!-- MANUAL: file_description -->
 Blocks for generating dynamic images with text overlays using Bannerbear templates.
 <!-- END MANUAL -->
+
+[Bannerbear on AutoGPT](https://agpt.co/integrations/bannerbear/)
 
 ## Bannerbear Text Overlay
 
