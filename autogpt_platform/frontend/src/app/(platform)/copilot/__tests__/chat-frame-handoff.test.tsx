@@ -474,6 +474,22 @@ describe("the chat frame's message box", () => {
     expect(chat.sent).toEqual([]);
   });
 
+  it("shows a conversation's text again when the person comes back to it before the chat loads", async () => {
+    chat.set({ sessionId: "chat-a" });
+    typeIntoServerFrame("for A", 3);
+    await hydrate();
+
+    act(() => chat.set({ sessionId: "chat-b" }));
+    expect(frameBox()?.value).toBe("");
+    act(() => chat.set({ sessionId: "chat-a" }));
+    expect(frameBox()?.value).toBe("for A");
+
+    act(() => chat.set({ loaded: true }));
+    const box = chatBox();
+    expect(box?.value).toBe("for A");
+    expect([box?.selectionStart, box?.selectionEnd]).toEqual([3, 3]);
+  });
+
   it("keeps the caret and focus when the chat swaps its composer for a new one", async () => {
     typeIntoServerFrame("hello world", 5);
     await hydrate();

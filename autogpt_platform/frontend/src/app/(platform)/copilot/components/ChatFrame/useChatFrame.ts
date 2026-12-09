@@ -3,6 +3,7 @@ import {
   useInsertionEffect,
   useLayoutEffect,
   useRef,
+  useState,
   useSyncExternalStore,
   type FormEvent,
 } from "react";
@@ -24,8 +25,12 @@ export function useChatFrame(
   hasSession: boolean,
   onUnmount?: (snapshot: FrameSnapshot | null) => void,
   onBusyChange?: (isBusy: boolean) => void,
+  restore?: () => FrameSnapshot | null,
 ) {
   const ref = useRef<HTMLDivElement>(null);
+  // A conversation left and come back to before the chat loads shows what was
+  // typed for it, or its handover would hand on an empty box instead.
+  const [restored] = useState(() => restore?.() ?? null);
   const onUnmountRef = useRef(onUnmount);
   const onBusyChangeRef = useRef(onBusyChange);
   useInsertionEffect(() => {
@@ -47,6 +52,12 @@ export function useChatFrame(
     const input = root.querySelector("textarea");
     if (input && !hasSession)
       input.placeholder = getInputPlaceholder(window.innerWidth);
+    if (input && restored)
+      input.setSelectionRange(
+        restored.selectionStart,
+        restored.selectionEnd,
+        restored.selectionDirection,
+      );
     if (input && !isTouchDevice() && document.activeElement === document.body)
       input.focus({ preventScroll: true });
     const stopWatching =
@@ -58,7 +69,7 @@ export function useChatFrame(
       onUnmountRef.current?.(readFrame(root));
       stopWatching?.();
     };
-  }, [hasSession]);
+  }, [hasSession, restored]);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -75,6 +86,7 @@ export function useChatFrame(
       placeholder: hasSession
         ? "What else can I help with?"
         : getInputPlaceholder(),
+      defaultValue: restored?.value,
       onSubmit: handleSubmit,
     },
   };

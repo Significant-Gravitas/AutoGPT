@@ -81,6 +81,10 @@ export function useChatFrameHandoff(
     else snapshots.current.delete(forSession ?? "");
   }
 
+  function keptSnapshot(forSession: string | null) {
+    return snapshots.current.get(forSession ?? "") ?? null;
+  }
+
   function takeSnapshot() {
     const key = currentSession.current ?? "";
     const taken = snapshots.current.get(key) ?? null;
@@ -108,6 +112,7 @@ export function useChatFrameHandoff(
   return {
     isShown,
     keepSnapshot,
+    keptSnapshot,
     takeSnapshot,
     reportChatLoaded,
     reportChatWaiting,

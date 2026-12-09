@@ -12,6 +12,8 @@ interface Props {
   hasComposer: boolean;
   /** Receives what the box held as the frame leaves, for the chat to take. */
   onUnmount?: (snapshot: FrameSnapshot | null) => void;
+  /** What this conversation's box held when its last frame left. */
+  restore?: () => FrameSnapshot | null;
   /** Whether a composition or a press in the frame is under way. */
   onBusyChange?: (isBusy: boolean) => void;
   className?: string;
@@ -23,6 +25,7 @@ export function ChatFrame({
   hasSession,
   hasComposer,
   onUnmount,
+  restore,
   onBusyChange,
   className,
 }: Props) {
@@ -30,6 +33,7 @@ export function ChatFrame({
     hasSession,
     onUnmount,
     onBusyChange,
+    restore,
   );
   const box = hasComposer ? <FrameComposer {...composer} /> : null;
   return (

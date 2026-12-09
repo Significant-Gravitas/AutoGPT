@@ -98,6 +98,7 @@ export function CopilotPage() {
               // reaches another's composer.
               key={sessionId ?? "new"}
               onUnmount={(snapshot) => frame.keepSnapshot(snapshot, sessionId)}
+              restore={() => frame.keptSnapshot(sessionId)}
               onBusyChange={frame.reportFrameBusy}
               hasSession={!!sessionId}
               // An expert's kickoff opens its chat itself and hides the

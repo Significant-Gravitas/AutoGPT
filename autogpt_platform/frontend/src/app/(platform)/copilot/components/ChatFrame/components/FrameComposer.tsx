@@ -12,12 +12,18 @@ import {
 interface Props {
   stacked: boolean;
   placeholder: string;
+  defaultValue?: string;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }
 
 // ChatInput's look in plain elements, which work before any chat code loads;
 // the classes are copied so nothing moves when the chat takes over.
-export function FrameComposer({ stacked, placeholder, onSubmit }: Props) {
+export function FrameComposer({
+  stacked,
+  placeholder,
+  defaultValue,
+  onSubmit,
+}: Props) {
   const [isMultiline, setIsMultiline] = useState(false);
   return (
     <form
@@ -70,6 +76,7 @@ export function FrameComposer({ stacked, placeholder, onSubmit }: Props) {
               id="chat-frame-input"
               aria-label="Chat message input"
               placeholder={placeholder}
+              defaultValue={defaultValue}
               onMultilineChange={setIsMultiline}
               className="text-left max-md:max-h-32"
             />
