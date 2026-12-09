@@ -1050,7 +1050,11 @@ class TestCollect(RepoCase):
 
         with mock.patch.object(rr, "RELEASE_PAGE_SIZE", 2):
             code, _, facts = self.collect(ROLLOUT_MODE="digest", services=services)
-        pages = [url for _, url, _, _ in services.requests if "api.github.com" in url]
+        pages = [
+            url
+            for _, url, _, _ in services.requests
+            if url.startswith("https://api.github.com/")
+        ]
 
         self.assertEqual(code, 0)
         (found,) = facts["releases"]
