@@ -13,6 +13,7 @@ from backend.api.features.library import db
 from backend.api.features.library.exceptions import FolderAlreadyExistsError
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
+from backend.util.text_limits import MAX_NAME_LENGTH
 
 
 async def _user() -> str:
@@ -37,13 +38,23 @@ async def test_two_root_folders_cannot_share_a_name(server: SpinTestServer):
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_unique_name_helper_suffixes_a_root_clash(server: SpinTestServer):
+@pytest.mark.parametrize(
+    "base_name, second_name",
+    [
+        ("Imports", "Imports (2)"),
+        ("x" * MAX_NAME_LENGTH, "x" * (MAX_NAME_LENGTH - 4) + " (2)"),
+    ],
+    ids=["short", "at-limit"],
+)
+async def test_unique_name_helper_suffixes_a_root_clash(
+    server: SpinTestServer, base_name: str, second_name: str
+):
     user_id = await _user()
-    first = await db.create_folder_with_unique_name(user_id, "Imports")
-    second = await db.create_folder_with_unique_name(user_id, "Imports")
+    first = await db.create_folder_with_unique_name(user_id, base_name)
+    second = await db.create_folder_with_unique_name(user_id, base_name)
 
-    assert first.name == "Imports"
-    assert second.name == "Imports (2)"
+    assert first.name == base_name
+    assert second.name == second_name
 
 
 @pytest.mark.asyncio(loop_scope="session")
