@@ -152,16 +152,23 @@ export interface CountUpdate {
 // new link has its own counts, and its own apply is already due.
 
 // MAX here too: a recount that read the row before a relink to the same GitHub
-// account saved higher counts must not lower them. Returns whether it saved.
-export async function saveCounts(env: Env, discordId: string, githubId: number, update: CountUpdate): Promise<boolean> {
-  const result = await env.DB.prepare(
+// account saved higher counts must not lower them. Returns the counts now
+// stored, which the roles are set from, or null if nothing was saved.
+export async function saveCounts(
+  env: Env,
+  discordId: string,
+  githubId: number,
+  update: CountUpdate,
+): Promise<{ opened: number; merged: number } | null> {
+  const stored = await env.DB.prepare(
     `UPDATE links SET github_login = ?, opened_prs = MAX(opened_prs, ?), merged_prs = MAX(merged_prs, ?),
        synced_at = ?, dirty_since = CASE WHEN ? THEN NULL ELSE dirty_since END
-     WHERE discord_id = ? AND github_id = ?`,
+     WHERE discord_id = ? AND github_id = ?
+     RETURNING opened_prs, merged_prs`,
   )
     .bind(update.login, update.opened, update.merged, update.syncedAt, update.clearDirty ? 1 : 0, discordId, githubId)
-    .run();
-  return result.meta.changes > 0;
+    .first<{ opened_prs: number; merged_prs: number }>();
+  return stored === null ? null : { opened: stored.opened_prs, merged: stored.merged_prs };
 }
 
 // After a failed recount the member goes to the back of the queue, so a

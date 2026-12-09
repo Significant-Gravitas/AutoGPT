@@ -284,6 +284,35 @@ describe("recounts", () => {
     expect(world.net.count("PUT", /\/roles\//)).toBe(0);
   });
 
+  it("sets the role from the stored counts when a relink to the same account saved more during a lagging search", async () => {
+    await linked("d1", 212, { opened: 5, merged: 4 }, { dirty_since: world.clock.now, applied_role_id: "role-merged" }, [
+      "role-merged",
+    ]);
+    let relinked = false;
+    world.net.on("GET", /^https:\/\/api\.github\.com\/search\/issues\?/, async (_request, url) => {
+      // The member relinks the same account, which saves 7 merged, while this search still says 4.
+      if (!relinked) {
+        relinked = true;
+        await saveLink(world.env, {
+          discordId: "d1",
+          githubId: 212,
+          githubLogin: "user212",
+          opened: 8,
+          merged: 7,
+          now: world.clock.now,
+          dirty: false,
+        });
+      }
+      const merged = (url.searchParams.get("q") ?? "").includes("is:merged");
+      return Response.json({ total_count: merged ? 4 : 5, incomplete_results: false, items: [] });
+    });
+
+    await runCron(world.env, world.deps);
+
+    expect(await link("d1")).toMatchObject({ opened_prs: 8, merged_prs: 7, applied_role_id: "role-merged-5" });
+    expect(world.discord.roles("d1")).toEqual(["role-merged-5"]);
+  });
+
   it("still sets a due role when the member's recount fails", async () => {
     await linked("d1", 409, { opened: 1, merged: 1 }, { dirty_since: world.clock.now, apply_due_at: 0 });
     world.github.searchFailure = 503;

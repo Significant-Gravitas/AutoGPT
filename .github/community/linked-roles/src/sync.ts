@@ -41,12 +41,12 @@ async function recount(env: Env, deps: Deps, token: string, row: LinkRow, now: n
   }
   const rose = opened > row.opened_prs || merged > row.merged_prs;
   const clearDirty = row.dirty_since !== null && (rose || dirtyLapsed(row, now));
-  if (!(await saveCounts(env, row.discord_id, row.github_id, { login, opened, merged, syncedAt: now, clearDirty }))) {
-    return false;
-  }
+  const stored = await saveCounts(env, row.discord_id, row.github_id, { login, opened, merged, syncedAt: now, clearDirty });
+  if (stored === null) return false;
   row.github_login = login;
-  row.opened_prs = opened;
-  row.merged_prs = merged;
+  // Higher than this search's if a relink to the same account saved more meanwhile.
+  row.opened_prs = stored.opened;
+  row.merged_prs = stored.merged;
   row.synced_at = now;
   if (clearDirty) row.dirty_since = null;
   return true;
