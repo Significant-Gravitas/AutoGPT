@@ -725,9 +725,14 @@ class Validation(unittest.TestCase):
             {"ANNOUNCE_ACTION": "post"}, {"ANNOUNCE_EVENT": "created"}, {"ANNOUNCE_ENVIRONMENT": "production"},
             {"GITHUB_REF": "refs/heads/Master"}, {"GITHUB_REF": "refs/tags/master"},
             {"GITHUB_REPOSITORY": "someone/AutoGPT"}, {"DISCORD_WEBHOOK_URL": "https://evil.example/api/webhooks/1/x"},
+            {"ANNOUNCE_RELEASE_ID": "abc"}, {"ANNOUNCE_RELEASE_ID": " 12"}, {"ANNOUNCE_RELEASE_ID": "-12"},
+            {"ANNOUNCE_RELEASE_ID": "1.5"}, {"ANNOUNCE_RELEASE_ID": "١٢"}, {"ANNOUNCE_RELEASE_ID": "1" * 21},
         ):
             self.assertEqual(runner.run(**overrides), 1, overrides)
         self.assertEqual(world.calls, [])
+        self.assertEqual(rdp.release_id_input({"ANNOUNCE_RELEASE_ID": "475247378"}), 475247378)
+        self.assertIsNone(rdp.release_id_input({"ANNOUNCE_RELEASE_ID": ""}))
+        self.assertIsNone(rdp.release_id_input({}))
 
     def test_a_newline_after_the_webhook_secret_is_ignored(self):
         world = FakeWorld()
@@ -910,6 +915,70 @@ class Sync(unittest.TestCase):
         del self.world.releases[TAG]
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="deleted"), 0)
         self.assertEqual(self.world.messages, {})
+
+    def production_records(self):
+        return [d for d in self.world.deployments if d["environment"] == PRODUCTION_RECORDS and d["task"] == rdp.TASK]
+
+    def test_a_release_deleted_and_published_again_on_its_tag_loses_only_its_own_post(self):
+        old = self.world.add_release()
+        self.assertEqual(self.runner.run(ANNOUNCE_RELEASE_ID=str(old["id"]), **PING), 0)
+        [old_message] = self.world.messages
+        new = self.world.add_release()  # the old release is deleted, and a new one takes its tag
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="deleted", ANNOUNCE_RELEASE_ID=str(old["id"]), **PING), 0)
+        # The old post is gone, and this run leaves the new release to its own events.
+        self.assertEqual(self.world.messages, {})
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="published", ANNOUNCE_RELEASE_ID=str(new["id"]), **PING), 0)
+        [new_message] = self.world.messages
+        self.assertNotEqual(new_message, old_message)
+        self.assertTrue(self.world.messages[new_message]["content"].endswith(f"\n<@&{ALERT_ROLE}>"))
+        old_record, new_record = self.production_records()
+        self.assertEqual(self.world.newest_state(old_record["id"]), "v1 removed")
+        self.assertTrue(self.world.newest_state(new_record["id"]).startswith(f"v1 posted {new_message} "))
+
+    def test_the_new_releases_run_may_come_before_the_deleted_ones(self):
+        old = self.world.add_release()
+        self.runner.run(ANNOUNCE_RELEASE_ID=str(old["id"]), **PING)
+        [old_message] = self.world.messages
+        new = self.world.add_release()
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="published", ANNOUNCE_RELEASE_ID=str(new["id"]), **PING), 0)
+        self.assertEqual(len(self.world.messages), 2)
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="deleted", ANNOUNCE_RELEASE_ID=str(old["id"]), **PING), 0)
+        [kept] = self.world.messages
+        self.assertNotEqual(kept, old_message)
+        old_record, new_record = self.production_records()
+        self.assertEqual(self.world.newest_state(old_record["id"]), "v1 removed")
+        self.assertTrue(self.world.newest_state(new_record["id"]).startswith(f"v1 posted {kept} "))
+
+    def test_an_unpublished_release_loses_its_post_even_while_github_still_lists_it(self):
+        release = self.world.add_release()
+        self.runner.run()
+        calls = len(self.world.calls)
+        # The event says the release went back to draft; GitHub's read still shows it published.
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="unpublished", ANNOUNCE_RELEASE_ID=str(release["id"])), 0)
+        self.assertEqual(self.world.messages, {})
+        # The run went by the event's id, without reading the release.
+        self.assertFalse([c for c in self.world.calls[calls:] if c[1].startswith("github:releases/")])
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="published", ANNOUNCE_RELEASE_ID=str(release["id"])), 0)
+        self.assertEqual(len(self.world.messages), 1)
+
+    def test_a_half_written_record_for_the_gone_release_needs_a_person(self):
+        old = self.world.add_release()
+        deployment = self.world.add_record(TAG, old["id"], "v1 pending")
+        self.world.add_release()
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="deleted", ANNOUNCE_RELEASE_ID=str(old["id"])), 1)
+        self.assertIn("Post state unknown", self.runner.out.getvalue())
+        self.assertEqual(self.world.messages, {})
+        self.assertEqual(self.world.newest_state(deployment), "v1 pending")
+
+    def test_only_a_gone_release_is_taken_down_by_its_id(self):
+        release = self.world.add_release()
+        self.runner.run(ANNOUNCE_RELEASE_ID=str(release["id"]))
+        release["body"] = HIGHLIGHTS_BODY.replace("Fewer steps", "Far fewer steps")
+        for event in ("edited", "released", "manual"):
+            self.assertEqual(self.runner.run(ANNOUNCE_EVENT=event, ANNOUNCE_RELEASE_ID=str(release["id"])), 0, event)
+            self.assertEqual(len(self.world.messages), 1, event)
+        [message] = self.world.messages.values()
+        self.assertIn("Far fewer steps", message["content"])
 
     def test_prerelease_is_not_posted_until_released(self):
         release = self.world.add_release(prerelease=True)
@@ -1670,6 +1739,20 @@ class TeamNotices(unittest.TestCase):
         self.assertEqual(self.ledger_reads(), 1)  # the post records only
         self.assertEqual(self.world.ledger(), [])
 
+    def test_a_failure_for_a_gone_release_named_by_its_id_is_noticed_once(self):
+        old = self.world.add_release()
+        self.world.add_record(TAG, old["id"], "v1 pending")
+        self.world.add_release()  # a new release takes the tag
+        for _ in range(2):  # the failed run, then a re-run of it
+            self.assertEqual(self.run_job(ANNOUNCE_EVENT="deleted", ANNOUNCE_RELEASE_ID=str(old["id"])), 1)
+        self.assertEqual(len(self.world.notices), 1)
+        self.assertIn("Post state unknown", self.texts()[0])
+        [ledger] = [d for d in self.world.deployments if d["task"] == rdp.NOTICE_TASK]
+        self.assertEqual(ledger["payload"], {"release_id": old["id"]})
+        [noticed] = self.world.ledger()
+        self.assertRegex(noticed, r"^v1 noticed failed [0-9a-f]{8}$")
+        self.assertFalse([c for c in self.world.calls if c[1].startswith("github:releases/")])
+
 
 class Records(unittest.TestCase):
     def setUp(self):
@@ -1825,13 +1908,15 @@ class Workflow(unittest.TestCase):
 
     def test_inputs_are_fixed_choices(self):
         inputs = self.workflow.get("on", self.workflow.get(True))["workflow_dispatch"]["inputs"]
-        self.assertEqual(set(inputs), {"tag", "target", "action", "event"})
+        self.assertEqual(set(inputs), {"tag", "target", "action", "event", "release_id"})
         self.assertEqual(inputs["target"]["options"], ["test", "production"])
         self.assertEqual(inputs["target"]["default"], "test")
         self.assertEqual(inputs["action"]["options"], list(rdp.ACTIONS))
         self.assertEqual(inputs["event"]["options"], list(rdp.EVENTS))
         for name in ("target", "action", "event"):
             self.assertEqual(inputs[name]["type"], "choice", name)
+        # Older tags' relays don't send it, so it needs a default.
+        self.assertEqual((inputs["release_id"]["type"], inputs["release_id"]["default"]), ("string", ""))
 
     def test_relay_holds_nothing(self):
         relay = self.jobs["relay"]
@@ -1862,9 +1947,11 @@ class Workflow(unittest.TestCase):
                     "GH_TOKEN": "${{ github.token }}",
                     "TAG": "${{ github.event.release.tag_name }}",
                     "EVENT": "${{ github.event.action }}",
+                    "RELEASE_ID": "${{ github.event.release.id }}",
                 },
                 "run": 'gh workflow run platform-release-announce.yml --repo "$GITHUB_REPOSITORY" '
-                       '--ref refs/heads/master -f "tag=$TAG" -f "event=$EVENT" -f target=production -f action=sync',
+                       '--ref refs/heads/master -f "tag=$TAG" -f "event=$EVENT" -f "release_id=$RELEASE_ID" '
+                       '-f target=production -f action=sync',
             }],
         })
 
@@ -1920,6 +2007,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(script["env"]["ANNOUNCE_ENVIRONMENT"], expression)
         self.assertEqual(script["env"]["DISCORD_WEBHOOK_URL"], "${{ secrets.DISCORD_WEBHOOK_URL }}")
         self.assertEqual(script["env"]["DISCORD_NOTICE_WEBHOOK_URL"], "${{ secrets.DISCORD_NOTICE_WEBHOOK_URL }}")
+        self.assertEqual(script["env"]["ANNOUNCE_RELEASE_ID"], "${{ inputs.release_id }}")
         self.assertTrue(script["run"].startswith("python3 -I "))
         self.assertNotIn("env", post)
 
