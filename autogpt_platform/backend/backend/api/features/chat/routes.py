@@ -81,6 +81,7 @@ from backend.copilot.expert_kickoff import (
     scoped_client_message_id,
 )
 from backend.copilot.gate.card_approval import record_card_decisions
+from backend.copilot.gate.policy import DEFAULT_MODE, strictest_mode
 from backend.copilot.limit_tracking import track_limit_exceeded, track_turn_cap
 from backend.copilot.llm_attribution import is_impersonated_request
 from backend.copilot.model import (
@@ -1298,8 +1299,9 @@ def _may_auto_route(request: CreateSessionRequest) -> bool:
 
 async def _auto_routed_expert_id(
     user_id: str, message: str, client_session_id: str | None
-) -> str | None:
-    """The expert automatic routing opens this chat with, or None for Otto."""
+) -> tuple[str, AutopilotMode | None] | None:
+    """The expert automatic routing opens this chat with, and that expert's
+    default approval mode, or None for Otto."""
     if not await is_feature_enabled(Flag.COPILOT_AUTO_ROUTING, user_id):
         return None
     if client_session_id is not None:
@@ -1307,9 +1309,11 @@ async def _auto_routed_expert_id(
         # a second pick could disagree and conflict with it.
         existing = await get_chat_session_metadata(client_session_id, user_id)
         if existing is not None:
-            return existing.expert_id if existing.metadata.auto_routed else None
+            if existing.expert_id is None or not existing.metadata.auto_routed:
+                return None
+            return existing.expert_id, None
     expert = await auto_routing.pick_expert(user_id, message)
-    return expert.id if expert is not None else None
+    return (expert.id, expert.autopilot_mode) if expert is not None else None
 
 
 async def _adoptable_routed_session(
@@ -1511,11 +1515,15 @@ async def create_session(
     auto_routed = False
     may_auto_route = _may_auto_route(request)
     if may_auto_route:
-        routed_expert_id = await _auto_routed_expert_id(
+        routed = await _auto_routed_expert_id(
             user_id, request.route_message or "", client_session_id
         )
-        if routed_expert_id is not None:
-            expert_id, auto_routed = routed_expert_id, True
+        if routed is not None:
+            expert_id, auto_routed = routed[0], True
+            if autopilot_mode is None:
+                # The user wrote to Otto: the expert's chat starts no more
+                # permissive than Otto's would have.
+                autopilot_mode = strictest_mode(DEFAULT_MODE, routed[1] or DEFAULT_MODE)
 
     logger.info(
         f"Creating session with user_id: "

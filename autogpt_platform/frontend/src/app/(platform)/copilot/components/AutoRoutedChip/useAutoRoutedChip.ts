@@ -1,7 +1,7 @@
-import { stashCopilotPrompt } from "@/services/copilot/prompt-handoff";
 import type { UIMessage } from "ai";
 import { parseAsString, useQueryStates } from "nuqs";
 import { useState } from "react";
+import { useCopilotUIStore } from "../../store";
 import { readOpeningMessage } from "./helpers";
 
 interface Args {
@@ -37,8 +37,8 @@ export function useAutoRoutedChip({
     // The expert's reply is no longer wanted; stop paying for it. A failed
     // stop still moves the message, and says so itself.
     if (isExpertWorking) await onStop().catch(() => null);
-    // The new chat's host sends the stashed message, unrouted.
-    stashCopilotPrompt({ prompt: opening.text, autosubmit: true });
+    // The new chat's host sends it, unrouted; this host never reads it.
+    useCopilotUIStore.getState().setKeepWithOttoMessage(opening.text);
     // A chat reached from the expert's own link carries their id; the new
     // chat is Otto's.
     void setChatParams({ sessionId: null, expertId: null });

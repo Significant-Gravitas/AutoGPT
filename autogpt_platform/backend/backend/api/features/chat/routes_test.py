@@ -7520,6 +7520,40 @@ def test_auto_routing_keeps_it_with_otto_when_the_expert_cannot_take_it(
     assert create.await_count == 2
 
 
+@pytest.mark.parametrize(
+    "expert_default,picked,started_on",
+    [
+        # Never more permissive than Otto's chat would have started.
+        ("unsupervised", None, "auto"),
+        (None, None, "auto"),
+        # A stricter expert keeps their own default.
+        ("ask_first", None, "ask_first"),
+        # What the user picked in the composer stands.
+        ("ask_first", "unsupervised", "unsupervised"),
+    ],
+)
+def test_a_routed_chat_starts_no_more_permissive_than_otto(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+    expert_default: str | None,
+    picked: str | None,
+    started_on: str,
+) -> None:
+    create = _mock_create_chat_session(mocker)
+    expert = _make_expert("expert-1")
+    expert.autopilot_mode = expert_default  # type: ignore[assignment]
+    _auto_routing(mocker, picks=expert)
+    body: dict = {"route_message": "Draft this week's newsletter"}
+    if picked is not None:
+        body["autopilot_mode"] = picked
+
+    response = client.post("/sessions", json=body)
+
+    assert response.status_code == 200
+    assert create.call_args.kwargs["expert_id"] == "expert-1"
+    assert create.call_args.kwargs["autopilot_mode"] == started_on
+
+
 def test_auto_routing_never_judges_a_create_the_paywall_refuses(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
@@ -8141,3 +8175,40 @@ def test_an_ordinary_chat_still_takes_the_request_s_switches(
     assert response.status_code == 200
     apply_mode.assert_awaited_once_with(mocks.session, test_user_id, "auto")
     assert mocks.enqueue.await_args.kwargs["model"] == "advanced"
+
+
+def test_a_routed_create_that_lost_a_race_to_otto_adopts_the_otto_chat(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    """The mirror race: this attempt picked an expert while the first one
+    kept the chat with Otto and landed first."""
+    store, create = _in_memory_session_store(mocker)
+
+    async def _metadata(session_id: str, user_id: str | None = None):
+        session = store.get(session_id)
+        return session if session and session.user_id == user_id else None
+
+    mocker.patch.object(chat_routes, "get_chat_session_metadata", side_effect=_metadata)
+    _mock_get_expert(mocker, _make_expert("expert-1"))
+    session_id = "0b8f3c1e-2d4a-4f6b-9c1d-3e5f7a9b1c97"
+
+    async def _first_attempt_lands(user_id: str, message: str):
+        store[session_id] = ChatSession.new(
+            user_id, dry_run=False, session_id=session_id
+        )
+        return _make_expert("expert-1")
+
+    pick = _auto_routing(mocker)
+    pick.side_effect = _first_attempt_lands
+
+    response = client.post(
+        "/sessions",
+        json={"session_id": session_id, "route_message": "Draft the newsletter"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == session_id
+    assert response.json()["expert_id"] is None
+    assert response.json()["metadata"]["auto_routed"] is False
+    create.assert_not_awaited()

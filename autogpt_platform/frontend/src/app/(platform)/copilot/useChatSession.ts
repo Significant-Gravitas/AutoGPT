@@ -398,12 +398,13 @@ export function useChatSession({
 
   async function createSession(options?: CreateSessionOptions) {
     if (sessionId) return sessionId;
-    // A prompt the app sends for the user opens the chat it was sent to;
+    // A message the app sends for the user opens the chat it was sent to;
     // "Keep it with Otto" must not be routed straight back to the expert.
-    const { skipNextAutoRoute, setSkipNextAutoRoute } =
-      useCopilotUIStore.getState();
-    if (skipNextAutoRoute) {
-      setSkipNextAutoRoute(false);
+    const { skipAutoRouteFor } = useCopilotUIStore.getState();
+    if (
+      skipAutoRouteFor !== null &&
+      options?.routeMessage?.trim() === skipAutoRouteFor.trim()
+    ) {
       options = { ...options, routeMessage: undefined };
     }
     // Latched for the life of this mount, including on failure: once the user
@@ -486,6 +487,7 @@ export function useChatSession({
       });
       const newSessionId = createdSessionId(response);
       pendingCreateRef.current = null;
+      useCopilotUIStore.getState().setSkipAutoRouteFor(null);
       useCopilotStreamStore
         .getState()
         .bindPendingFirstSendToSession(newSessionId);

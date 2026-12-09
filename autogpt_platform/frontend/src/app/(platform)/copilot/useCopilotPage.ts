@@ -57,6 +57,7 @@ import { recoverFailedDeferredSend, useSendMessage } from "./useSendMessage";
 import { useSessionTitlePoll } from "./useSessionTitlePoll";
 import { useSettleGate } from "./useSettleGate";
 import { useWorkflowImportAutoSubmit } from "./useWorkflowImportAutoSubmit";
+import { useKeepWithOttoSend } from "./components/AutoRoutedChip/useKeepWithOttoSend";
 
 function trimVisibleMessagesForActiveRestore(messages: UIMessage[]) {
   const lastUserIndex = messages.findLastIndex(
@@ -537,7 +538,7 @@ function useCopilotPageChat(
       trackBrainDump("intro_followup_sent", { chars: trimmed.length });
       // A reply to Otto's onboarding intro is meant for Otto; the new chat's
       // create takes the flag, so it is set only when there will be one.
-      if (!sessionId) useCopilotUIStore.getState().setSkipNextAutoRoute(true);
+      if (!sessionId) useCopilotUIStore.getState().setSkipAutoRouteFor(trimmed);
     }
 
     let heldForLocalSettle = false;
@@ -642,6 +643,11 @@ function useCopilotPageChat(
     onSend: sendOrQueue,
     setPendingFileParts,
     isSendLocked: isExpertSendLocked,
+  });
+
+  useKeepWithOttoSend({
+    canSend: !sessionId && !session.activeExpertId,
+    onSend,
   });
 
   const { isKickoffStarting } = useExpertKickoff({

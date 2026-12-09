@@ -31,6 +31,7 @@ _api_key = Settings().secrets.typesafe_jev_api_key
 # The user is waiting for their message to appear; a slow pick leaves it
 # with Otto rather than holding the send.
 _TIMEOUT_SECONDS = 2.0
+_TEAM_TIMEOUT_SECONDS = 1.0
 # Sending a message to the wrong expert costs the user a tap and a wasted
 # turn, so only a clear pick moves it.
 MIN_PROBABILITY = 0.7
@@ -76,7 +77,11 @@ async def pick_expert(user_id: str, message: str) -> Expert | None:
     if not _api_key or not text:
         return None
     try:
-        experts = await experts_db().list_experts(user_id, with_metrics=False)
+        # Under its own cap: the user waits on this too.
+        experts = await asyncio.wait_for(
+            experts_db().list_experts(user_id, with_metrics=False),
+            timeout=_TEAM_TIMEOUT_SECONDS,
+        )
     except Exception as e:
         logger.warning(f"Auto routing: team lookup failed ({type(e).__name__})")
         return None

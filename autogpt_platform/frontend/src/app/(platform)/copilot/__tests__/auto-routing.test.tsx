@@ -219,7 +219,10 @@ afterEach(() => {
   resetChatRuntimes();
   server.resetHandlers();
   sessionStorage.clear();
-  useCopilotUIStore.setState({ skipNextAutoRoute: false });
+  useCopilotUIStore.setState({
+    skipAutoRouteFor: null,
+    keepWithOttoMessage: null,
+  });
 });
 
 describe("automatic routing from a new chat with Otto", () => {
@@ -236,7 +239,7 @@ describe("automatic routing from a new chat with Otto", () => {
         timeout: 5000,
       }),
     ).toBeDefined();
-    expect(screen.getByRole("button", { name: /keep it with otto/i }));
+    expect(screen.getByRole("button", { name: "Keep it with Otto" }));
   });
 
   it("keeps it with Otto in one tap, in a new chat that is not routed again", async () => {
@@ -248,7 +251,7 @@ describe("automatic routing from a new chat with Otto", () => {
 
     await userEvent
       .setup()
-      .click(await screen.findByRole("button", { name: /keep it with otto/i }));
+      .click(await screen.findByRole("button", { name: "Keep it with Otto" }));
 
     await waitFor(() => expect(backend.sends[OTTO_CHAT]).toEqual([MESSAGE]), {
       timeout: 5000,
@@ -260,25 +263,32 @@ describe("automatic routing from a new chat with Otto", () => {
       timeout: 5000,
     });
     expect(screen.queryByTestId("auto-routed-chip")).toBeNull();
-    // The flag that kept it unrouted is spent, so the next new chat is judged.
-    expect(useCopilotUIStore.getState().skipNextAutoRoute).toBe(false);
+    // The skip that kept it unrouted is spent, so the next new chat is judged.
+    expect(useCopilotUIStore.getState().skipAutoRouteFor).toBeNull();
   });
 
   it("stops the expert's reply when the user keeps it with Otto mid-turn", async () => {
     const { hold, release } = createStreamHold(2);
-    const backend = renderOnRoutingBackend({ holdExpertReply: hold });
-    await typeAndSend(MESSAGE);
-    await waitFor(() => expect(backend.sends[EXPERT_CHAT]).toEqual([MESSAGE]));
+    try {
+      const backend = renderOnRoutingBackend({ holdExpertReply: hold });
+      await typeAndSend(MESSAGE);
+      await waitFor(() =>
+        expect(backend.sends[EXPERT_CHAT]).toEqual([MESSAGE]),
+      );
 
-    await userEvent
-      .setup()
-      .click(await screen.findByRole("button", { name: /keep it with otto/i }));
+      await userEvent
+        .setup()
+        .click(
+          await screen.findByRole("button", { name: "Keep it with Otto" }),
+        );
 
-    await waitFor(() => expect(backend.sends[OTTO_CHAT]).toEqual([MESSAGE]), {
-      timeout: 5000,
-    });
-    expect(backend.cancels).toEqual([EXPERT_CHAT]);
-    release();
+      await waitFor(() => expect(backend.sends[OTTO_CHAT]).toEqual([MESSAGE]), {
+        timeout: 5000,
+      });
+      expect(backend.cancels).toEqual([EXPERT_CHAT]);
+    } finally {
+      release();
+    }
   });
 
   it("offers no way back while older messages are not loaded", async () => {
@@ -293,7 +303,7 @@ describe("automatic routing from a new chat with Otto", () => {
       }),
     ).toBeDefined();
     expect(
-      screen.queryByRole("button", { name: /keep it with otto/i }),
+      screen.queryByRole("button", { name: "Keep it with Otto" }),
     ).toBeNull();
   });
 
@@ -311,7 +321,7 @@ describe("automatic routing from a new chat with Otto", () => {
     );
     await waitFor(() =>
       expect(
-        screen.queryByRole("button", { name: /keep it with otto/i }),
+        screen.queryByRole("button", { name: "Keep it with Otto" }),
       ).toBeNull(),
     );
     expect(screen.getByText("Otto sent this to Maria")).toBeDefined();
@@ -347,7 +357,7 @@ describe("Keep it with Otto from a routed chat opened through the expert's link"
     await act(() => result.current.keepWithOtto());
 
     await waitFor(() => expect(urls.at(-1)).toBe(""));
-    expect(sessionStorage.getItem("importWorkflowPrompt")).toBe(MESSAGE);
+    expect(useCopilotUIStore.getState().keepWithOttoMessage).toBe(MESSAGE);
     expect(onStop).not.toHaveBeenCalled();
   });
 });
