@@ -1076,12 +1076,15 @@ def _cmd_msg(argv=None, command=None, **kw) -> ExecuteCommandMessage:
 
 
 @pytest.mark.asyncio
-async def test_command_execution_is_disabled_by_default(tmp_path: Path) -> None:
+async def test_command_execution_that_is_turned_off_is_refused(tmp_path: Path) -> None:
+    """Commands are on unless a person turned them off; turned off, none
+    runs, whatever the platform sends."""
     config = make_config(tmp_path)
     config.enable_shell = False
     response = await CommandHandler(config).handle(_cmd_msg(argv=["echo", "blocked"]))
     assert isinstance(response, ErrorMessage)
     assert response.payload.code == ErrorCode.CAPABILITY_NOT_GRANTED
+    assert response.payload.message == "Commands are turned off on this computer."
 
 
 class _FakeProc:

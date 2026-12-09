@@ -1656,6 +1656,12 @@ class TestPR10WebhookTenancy:
             "backend.api.features.orgs.db.get_user_default_team",
             self.mock_get_default_team,
         )
+        # orgs_db() hands back that module only while Prisma is connected; with no
+        # database it returns an RPC client, which the patch above never reaches.
+        mocker.patch(
+            "backend.copilot.tools.utils.orgs_db",
+            return_value=MagicMock(get_user_default_team=self.mock_get_default_team),
+        )
         # _run_agent's post-execution side effects must not leave the test:
         # _safe_link_to_chat_share crosses the DatabaseManager RPC boundary,
         # and a half-up service leaves the socket read hanging FOREVER (its
