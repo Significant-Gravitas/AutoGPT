@@ -27,6 +27,8 @@ defaults:
 jobs:
   deploy:
     name: deploy
+    # Off until the README's setup sets the repository variable LINKED_ROLES_DEPLOY to "on".
+    if: vars.LINKED_ROLES_DEPLOY == 'on'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: community-linked-roles
