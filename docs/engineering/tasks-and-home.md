@@ -1199,12 +1199,19 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   spends each card as it runs the held call (the gate's delete), usually
   within a second of the answer and long before the keeper reads the reply,
   so a link whose card is gone reads its answer from the rows the gate wrote
-  into the chat since the keeper last read it
-  (`expert_task_reads.get_gate_answer_rows`, read only for tasks with such a
-  link): the call's result row (`held_call`, outcome `approved` or `unknown`
+  into the chat after the keeper's read point: the task's `last_sequence`,
+  the last row the keeper read (while it has read none, every row counts;
+  `answered.read_point`). Not `last_turn_at`: the keeper reads up to
+  the turn's end and stamps its write only after its levels ran, so an
+  answer given meanwhile lands between the two. They are read only for
+  tasks with such a link, in one query over each chat's range of the
+  `(sessionId, sequence)` index (`expert_task_reads.get_gate_answer_rows`):
+  the call's result row (`held_call`, outcome `approved` or `unknown`
   counts as approved, `rejected` as declined, `expired` and `closed` not at
   all), and until it lands the wake (`held_calls_answered`), which counts
-  nothing and reads "Nadia has your answer.". Home's
+  nothing and reads "Nadia has your answer.". When the card read fails, any
+  card could still wait, so that read carries no answer and reads no gate
+  rows; the task keeps its plain ask. Home's
   `summary.carrying_on` counts the open tasks carrying answers, and Home
   reads the feed every 5 seconds while it is above 0. The review route, the
   wake, the keeper and Otto's email are unchanged (the email already counts

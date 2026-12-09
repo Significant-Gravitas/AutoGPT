@@ -295,36 +295,47 @@ async def test_a_row_longer_than_is_read_is_cut_and_not_whole(user_id):
     assert len(text.text) == expert_task_reads.ASKING_TEXT_ROW_CHARS
 
 
-async def test_the_gates_rows_for_answers_come_back_by_chat_since_a_time(
+async def test_the_gates_rows_for_answers_come_back_by_chat_after_each_ones_row(
     user_id, other_user_id
 ):
-    """The wake and each held call's result, oldest first; rows before the
-    time, other rows and another user's chat are left out."""
-    chat, theirs = await new_chat(user_id), await new_chat(other_user_id)
-    since = datetime.now(UTC)
+    """The wake and each held call's result after the row given for each
+    chat, in the chat's order; rows up to it, other rows and another user's
+    chat are left out."""
+    chat, other, theirs = (
+        await new_chat(user_id),
+        await new_chat(user_id),
+        await new_chat(other_user_id),
+    )
     await _row(chat, 0, "user", "Make the folder")
     await _row(chat, 1, "user", "Answers came in", held_calls_answered=True)
+    await _row(chat, 2, "assistant", "Making it.")
+    await _row(chat, 3, "user", "Answers came in", held_calls_answered=True)
     await _row(
         chat,
-        2,
+        4,
         "user",
         "<held_call_result>ok</held_call_result>",
         held_call={"review_id": "r1", "tool_call_id": "c1", "outcome": "approved"},
     )
-    await _row(chat, 3, "assistant", "Done.")
+    await _row(chat, 5, "assistant", "Done.")
+    await _row(other, 0, "user", "Answers came in", held_calls_answered=True)
     await _row(theirs, 0, "user", "Answers came in", held_calls_answered=True)
 
-    rows = await expert_task_reads.get_gate_answer_rows(user_id, [chat, theirs], since)
-
-    assert list(rows) == [chat]
-    wake, result = rows[chat]
-    assert (wake.review_id, wake.tool_call_id, wake.outcome) == (None, "", None)
-    assert (result.review_id, result.tool_call_id, result.outcome) == (
-        "r1",
-        "c1",
-        "approved",
+    rows = await expert_task_reads.get_gate_answer_rows(
+        user_id, {chat: 2, other: -1, theirs: -1}
     )
+
+    assert sorted(rows) == sorted([chat, other])
+    wake, result = rows[chat]
+    assert (wake.sequence, wake.review_id, wake.tool_call_id, wake.outcome) == (
+        3,
+        None,
+        "",
+        None,
+    )
+    assert (result.sequence, result.review_id, result.tool_call_id) == (4, "r1", "c1")
+    assert result.outcome == "approved"
     assert wake.created_at <= result.created_at
-    later = datetime.now(UTC) + timedelta(minutes=1)
-    assert await expert_task_reads.get_gate_answer_rows(user_id, [chat], later) == {}
-    assert await expert_task_reads.get_gate_answer_rows(user_id, [], since) == {}
+    assert [row.sequence for row in rows[other]] == [0]
+    assert await expert_task_reads.get_gate_answer_rows(user_id, {chat: 4}) == {}
+    assert await expert_task_reads.get_gate_answer_rows(user_id, {}) == {}

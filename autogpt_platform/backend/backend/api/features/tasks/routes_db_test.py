@@ -630,3 +630,123 @@ async def test_approvals_the_answers_turn_ran_read_as_work_until_the_keeper_read
         "line": "1 approved. Scout is on it.",
     }
     assert view["live_status"] == "WORKING"
+
+
+async def _chat_row(chat: str, sequence: int, content: str, **metadata) -> None:
+    await ChatMessage.prisma().create(
+        data={
+            "sessionId": chat,
+            "role": "user",
+            "content": content,
+            "sequence": sequence,
+            "metadata": SafeJson(metadata),
+        }
+    )
+
+
+def _held_call(review_id: str, outcome: str) -> dict:
+    return {
+        "review_id": review_id,
+        "tool_call_id": f"call-{review_id}",
+        "outcome": outcome,
+    }
+
+
+async def test_an_answer_given_while_the_keeper_runs_reads_as_carried(
+    user_id, client_for, tasks_on
+):
+    """The keeper reads the chat up to the turn's end and stamps the task
+    (``lastTurnAt``) only after its levels ran. An answer given in between
+    writes the wake and the call's result after the keeper's read point but
+    before that stamp: they still say the answer is with the Expert."""
+    expert = await new_expert(user_id)
+    chat = await new_chat(user_id, expert)
+    task_id = await new_task(
+        task_draft(user_id, chat, expert_id=expert), ExpertTaskStatus.NEEDS_YOU
+    )
+    review_id = f"raced-{task_id}"
+    await _park(user_id, chat, task_id, review_id)
+    await _chat_row(chat, 0, "Email the venue")
+    await _chat_row(chat, 1, "Go ahead with the email")
+    # The keeper has read up to row 1. The person answers while it decides:
+    # the answer's turn spends the card and runs the call.
+    await PendingHumanReview.prisma().delete_many(where={"nodeExecId": review_id})
+    await _chat_row(chat, 2, "Answers came in", held_calls_answered=True)
+    await _chat_row(
+        chat,
+        3,
+        "<held_call_result>ok</held_call_result>",
+        held_call=_held_call(review_id, "approved"),
+    )
+    # Then the keeper's write lands, stamped after both rows.
+    await ExpertTask.prisma().update(
+        where={"id": task_id},
+        data={
+            "waitingOn": approvals_line(1),
+            "lastSequence": 1,
+            "lastTurnAt": datetime.now(UTC),
+        },
+    )
+
+    async with client_for(user_id) as client:
+        feed = (await client.get("/api/tasks/home")).json()
+        [view] = (await client.get(f"/api/tasks/chat/{chat}")).json()["tasks"]
+
+    assert feed["summary"]["carrying_on"] == 1
+    assert [card for card in feed["cards"] if card["task"]["id"] == task_id] == []
+    scout = next(row for row in feed["team"] if row["expert"])
+    assert (scout["state"], scout["line"]) == ("working", "1 approved. Scout is on it.")
+    assert view["answered"] == {
+        "approved": 1,
+        "declined": 0,
+        "line": "1 approved. Scout is on it.",
+    }
+    assert view["live_status"] == "WORKING"
+
+
+async def test_a_failed_card_read_carries_no_answer_and_keeps_the_ask(
+    user_id, client_for, tasks_on, mocker
+):
+    """With the cards unread, any of them could still wait: a spent card's
+    result in the chat carries nothing, the chat's rows are not read for it,
+    and the task still asks. The failed read costs only the answers in
+    flight."""
+    expert = await new_expert(user_id)
+    chat = await new_chat(user_id, expert)
+    task_id = await new_task(
+        task_draft(user_id, chat, expert_id=expert), ExpertTaskStatus.NEEDS_YOU
+    )
+    await ExpertTask.prisma().update(
+        where={"id": task_id}, data={"waitingOn": approvals_line(2)}
+    )
+    spent, still_waiting = f"spent-{task_id}", f"waiting-{task_id}"
+    for review_id in (spent, still_waiting):
+        await _park(user_id, chat, task_id, review_id)
+    await PendingHumanReview.prisma().delete_many(where={"nodeExecId": spent})
+    await _chat_row(chat, 0, "Answers came in", held_calls_answered=True)
+    await _chat_row(
+        chat,
+        1,
+        "<held_call_result>ok</held_call_result>",
+        held_call=_held_call(spent, "approved"),
+    )
+    mocker.patch.object(
+        view_reads.review_db,
+        "get_reviews_by_node_exec_ids",
+        side_effect=RuntimeError("cards unreachable"),
+    )
+    gate_rows = mocker.spy(expert_task_reads, "get_gate_answer_rows")
+
+    async with client_for(user_id) as client:
+        feed = (await client.get("/api/tasks/home")).json()
+        [view] = (await client.get(f"/api/tasks/chat/{chat}")).json()["tasks"]
+
+    assert feed["summary"]["carrying_on"] == 0
+    assert [(card["task"]["id"], card["ask"]) for card in feed["cards"]] == [
+        (task_id, "I need your OK in the chat.")
+    ]
+    scout = next(row for row in feed["team"] if row["expert"])
+    assert (scout["state"], scout["line"]) == ("needs_you", None)
+    assert view["answered"] is None
+    assert view["live_status"] == "NEEDS_YOU"
+    assert not gate_rows.called

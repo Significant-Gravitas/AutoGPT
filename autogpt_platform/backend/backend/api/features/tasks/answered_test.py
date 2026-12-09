@@ -20,6 +20,8 @@ from .feed_fixtures import (
 )
 
 _AT = NOW - timedelta(seconds=10)
+_READ_TO = 10
+"""The last row of the chat the keeper read for the task."""
 
 
 def _in_flight(
@@ -32,10 +34,13 @@ def _in_flight(
     updated_at=_AT,
     now=NOW,
     read_at=NOW - timedelta(hours=1),
+    read_to=_READ_TO,
     gate_rows=(),
     **chat_fields,
 ):
-    task = task_row("t", status, waiting_on=waiting_on, last_turn_at=read_at)
+    task = task_row(
+        "t", status, waiting_on=waiting_on, last_turn_at=read_at, last_sequence=read_to
+    )
     links = [approval_link("t", "r1"), approval_link("t", "r2")]
     if reviews is None:
         reviews = [
@@ -54,10 +59,17 @@ def _in_flight(
     )
 
 
-def _result(review_id: str, outcome: str, at=_AT, call: str | None = None):
+def _result(
+    review_id: str,
+    outcome: str,
+    at=_AT,
+    call: str | None = None,
+    sequence: int = _READ_TO + 1,
+):
     """The result row the gate wrote once the answer's turn ran the call."""
     return GateAnswerRow(
         session_id="chat-t",
+        sequence=sequence,
         created_at=at,
         review_id=review_id,
         tool_call_id=call or f"call-{review_id}",
@@ -65,9 +77,9 @@ def _result(review_id: str, outcome: str, at=_AT, call: str | None = None):
     )
 
 
-def _wake(at=_AT):
+def _wake(at=_AT, sequence: int = _READ_TO + 1):
     """The row the gate wrote to start the turn that carries the answers."""
-    return GateAnswerRow(session_id="chat-t", created_at=at)
+    return GateAnswerRow(session_id="chat-t", sequence=sequence, created_at=at)
 
 
 def test_answered_approvals_are_counted_with_when_they_came():
@@ -184,7 +196,7 @@ def test_a_card_still_standing_and_a_spent_one_count_together():
 
 def test_a_result_for_another_call_or_from_before_the_keepers_read_is_no_answer():
     another = [_result("r1", "approved", call="call-another")]
-    before_read = [_result("r1", "approved", at=NOW - timedelta(hours=2))]
+    before_read = [_result("r1", "approved", sequence=_READ_TO)]
     lapsed = [_result("r1", "expired"), _result("r2", "closed")]
 
     for rows in (another, before_read, lapsed):
@@ -199,6 +211,34 @@ def test_while_the_answers_turn_runs_a_spent_call_before_its_result_the_wake_say
     assert answered is not None
     assert (answered.approved, answered.declined, answered.question) == (0, 0, False)
     assert answered.at == _AT
-    old_wake = [_wake(at=NOW - timedelta(hours=2))]
+    old_wake = [_wake(sequence=_READ_TO)]
     assert _in_flight(reviews=[], chat_status="running", gate_rows=old_wake) is None
     assert _in_flight(reviews=[], chat_status="running") is None
+
+
+def test_rows_after_the_keepers_read_point_count_however_late_its_write_landed():
+    """The keeper reads the chat up to the turn's end and stamps its write
+    (``last_turn_at``) only after its levels ran: an answer given in between
+    wrote its rows after the read point but before that stamp."""
+    written = _AT + timedelta(seconds=5)
+    results = [_wake(), _result("r1", "approved"), _result("r2", "rejected")]
+
+    answered = _in_flight(
+        reviews=[], chat_status="running", read_at=written, gate_rows=results
+    )
+    woken = _in_flight(
+        reviews=[], chat_status="running", read_at=written, gate_rows=[_wake()]
+    )
+
+    assert answered is not None
+    assert (answered.approved, answered.declined) == (1, 1)
+    assert woken is not None and woken.at == _AT
+
+
+def test_a_task_the_keeper_has_read_nothing_for_counts_its_chats_rows_from_the_first():
+    first = [_wake(sequence=0)]
+
+    answered = _in_flight(reviews=[], chat_status="running", read_to=0, gate_rows=first)
+
+    assert answered is not None
+    assert (answered.approved, answered.declined, answered.question) == (0, 0, False)

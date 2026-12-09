@@ -5,7 +5,7 @@ whatever the number of tasks, and only ever the named user's rows. The REST
 server reads these directly; nothing in the executor needs them."""
 
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -49,21 +49,27 @@ CROSS JOIN LATERAL (
 ) a
 WHERE s.id = ANY($1::text[]) AND s."userId" = $2
 ORDER BY s.id, a.sequence"""
-# The rows the approval gate wrote into the chats for answered cards since a
-# time: the wake that started a turn to carry them, and each held call's
-# result (copilot/gate/held.py). $1 chats, $2 user, $3 since.
+# The rows the approval gate wrote into the chats for answered cards after a
+# row of each chat: the wake that started a turn to carry them, and each held
+# call's result (copilot/gate/held.py). A range of the (sessionId, sequence)
+# index per chat. $1 chats, $2 user, $3 the sequence after which each is read.
 _GATE_ANSWER_ROWS = """
-SELECT m."sessionId" AS session_id, m."createdAt" AS created_at,
+SELECT c.session_id, m.sequence, m."createdAt" AS created_at,
   m.metadata->'held_call'->>'review_id' AS review_id,
   m.metadata->'held_call'->>'tool_call_id' AS tool_call_id,
   m.metadata->'held_call'->>'outcome' AS outcome
-FROM {schema_prefix}"ChatMessage" m
-JOIN {schema_prefix}"ChatSession" s ON s.id = m."sessionId"
-WHERE m."sessionId" = ANY($1::text[]) AND s."userId" = $2 AND m.role = 'user'
-  AND m."createdAt" >= $3::timestamp
-  AND (m.metadata->'held_call' IS NOT NULL
-    OR m.metadata->'held_calls_answered' IS NOT NULL)
-ORDER BY m."createdAt\""""
+FROM unnest($1::text[], $3::int[]) AS c(session_id, after_sequence)
+JOIN {schema_prefix}"ChatSession" s ON s.id = c.session_id
+CROSS JOIN LATERAL (
+  SELECT r.sequence, r."createdAt", r.metadata
+  FROM {schema_prefix}"ChatMessage" r
+  WHERE r."sessionId" = c.session_id AND r.sequence > c.after_sequence
+    AND r.role = 'user'
+    AND (r.metadata->'held_call' IS NOT NULL
+      OR r.metadata->'held_calls_answered' IS NOT NULL)
+) m
+WHERE s."userId" = $2
+ORDER BY c.session_id, m.sequence"""
 
 
 class GateAnswerRow(BaseModel):
@@ -72,6 +78,8 @@ class GateAnswerRow(BaseModel):
     started the turn carrying them, which names none."""
 
     session_id: str
+    sequence: int
+    """Its place in the chat, as the keeper's read point counts rows."""
     created_at: datetime
     review_id: str | None = None
     """The card a result answers; None on the wake."""
@@ -133,17 +141,19 @@ async def list_links_for_tasks(
 
 
 async def get_gate_answer_rows(
-    user_id: str, session_ids: Sequence[str], since: datetime
+    user_id: str, after: Mapping[str, int]
 ) -> dict[str, list[GateAnswerRow]]:
     """The rows the approval gate wrote for answered cards in the user's chats
-    among *session_ids* since *since*, oldest first, keyed by session id."""
-    if not session_ids:
+    named in *after*, each chat's from the row after the sequence it maps to,
+    in the chat's order, keyed by session id."""
+    if not after:
         return {}
+    session_ids = sorted(after)
     rows = await query_raw_with_schema(
         _GATE_ANSWER_ROWS,
-        sorted(set(session_ids)),
+        session_ids,
         user_id,
-        since,
+        [after[session_id] for session_id in session_ids],
         model=_GateAnswerRead,
     )
     found: defaultdict[str, list[GateAnswerRow]] = defaultdict(list)
@@ -151,6 +161,7 @@ async def get_gate_answer_rows(
         found[row.session_id].append(
             GateAnswerRow(
                 session_id=row.session_id,
+                sequence=row.sequence,
                 created_at=(
                     row.created_at
                     if row.created_at.tzinfo
@@ -166,6 +177,7 @@ async def get_gate_answer_rows(
 
 class _GateAnswerRead(BaseModel):
     session_id: str
+    sequence: int
     created_at: datetime
     review_id: str | None = None
     tool_call_id: str | None = None

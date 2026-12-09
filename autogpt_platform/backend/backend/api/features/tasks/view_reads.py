@@ -21,6 +21,7 @@ from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
 from backend.util.settings import Settings
 
+from .answered import read_point
 from .cadences import job_cadence, routine_cadences
 from .models import TaskExpert
 from .views import TaskCadence, ViewInputs, answers_by_task
@@ -59,11 +60,12 @@ async def load_inputs(
         }
     )
     scheduled = [task for task in tasks if task.status == ExpertTaskStatus.SCHEDULED]
-    (reviews, answered), (next_runs, cadences), asking_texts = await asyncio.gather(
+    cards, (next_runs, cadences), asking_texts = await asyncio.gather(
         _linked_reviews(user_id, review_ids),
         _schedules(user_id, scheduled, links),
         _asking_texts(user_id, chats) if home else _not_asking(),
     )
+    reviews, answered = cards or ({}, {})
     inputs = ViewInputs(
         links=links,
         chats=chats,
@@ -75,6 +77,9 @@ async def load_inputs(
         start_texts=start_texts,
         asking_texts=asking_texts,
     )
+    if cards is None:
+        # Unread, any card could still wait: no answer reads as carried.
+        return inputs
     gate_rows = await _gate_answer_rows(user_id, tasks, links, reviews, answered)
     in_flight = answers_by_task(tasks, inputs, answered, datetime.now(UTC), gate_rows)
     return inputs.model_copy(update={"answered": in_flight})
@@ -87,10 +92,11 @@ async def _gate_answer_rows(
     waiting: dict[str, PendingHumanReviewModel],
     answered: dict[str, PendingHumanReviewModel],
 ) -> dict[str, list[GateAnswerRow]]:
-    """The rows the gate wrote for answers, since the keeper last read each
-    chat, in the chats of the tasks that wait on approvals whose cards are
-    gone: the turn an answer started spends the card when it runs the call.
-    Read only for those; a failed read costs the answers in flight."""
+    """The rows the gate wrote for answers after the keeper's read point, in
+    the chats of the tasks that wait on approvals whose cards are gone: the
+    turn an answer started spends the card when it runs the call. Read only
+    for those, each chat from the earliest read point of its tasks; a failed
+    read costs the answers in flight."""
     spent = [
         task
         for task in tasks
@@ -103,13 +109,14 @@ async def _gate_answer_rows(
             for link in links.get(task.id, [])
         )
     ]
-    if not spent:
+    after: dict[str, int] = {}
+    for task in spent:
+        point = read_point(task)
+        after[task.session_id] = min(after.get(task.session_id, point), point)
+    if not after:
         return {}
-    since = min(task.last_turn_at or task.created_at for task in spent)
     try:
-        return await expert_task_reads.get_gate_answer_rows(
-            user_id, [task.session_id for task in spent], since
-        )
+        return await expert_task_reads.get_gate_answer_rows(user_id, after)
     except Exception:
         logger.warning(f"Tasks could not load the chats' answers for {_log(user_id)}")
         return {}
@@ -202,16 +209,17 @@ _Reviews = dict[str, PendingHumanReviewModel]
 
 async def _linked_reviews(
     user_id: str, review_ids: list[str]
-) -> tuple[_Reviews, _Reviews]:
+) -> tuple[_Reviews, _Reviews] | None:
     """The cards of links the keeper has not read an answer for: those still
-    waiting, and those answered since (approved or declined), in one read."""
+    waiting, and those answered since (approved or declined), in one read.
+    None when it failed: no card is known to wait, or to be gone."""
     if not review_ids:
         return {}, {}
     try:
         reviews = await review_db.get_reviews_by_node_exec_ids(review_ids, user_id)
     except Exception:
         logger.warning(f"Tasks could not load approval cards for {_log(user_id)}")
-        return {}, {}
+        return None
     waiting = {
         review_id: review
         for review_id, review in reviews.items()

@@ -59,8 +59,9 @@ def answers_in_flight(
     approvals answered for the links' own calls, or the question closed
     since the keeper read the chat. An approval's card is spent when the
     answer's turn runs its call; from then *gate_rows* (the chat's rows the
-    gate wrote for answers) say it was answered: the call's result row, and
-    before that the wake that started the turn.
+    gate wrote for answers) after the keeper's read point (``read_point``)
+    say it was answered: the call's result row, and before that the wake
+    that started the turn.
     Only while its chat runs, or within ``ANSWER_GRACE`` of the later of
     the newest answer and the chat's last change; None otherwise."""
     if task.status != ExpertTaskStatus.NEEDS_YOU or waiting:
@@ -72,11 +73,8 @@ def answers_in_flight(
             return None
         answered, newest = TaskAnswered(question=True, at=now), None
     elif count_in(task.waiting_on, approvals_line) is not None:
-        since_read = [
-            row
-            for row in gate_rows
-            if task.last_turn_at is None or row.created_at > task.last_turn_at
-        ]
+        after = read_point(task)
+        since_read = [row for row in gate_rows if row.sequence > after]
         found = _answered_approvals(links, answered_reviews, since_read)
         if found:
             newest = max((at for _, at in found if at is not None), default=None)
@@ -97,6 +95,14 @@ def answers_in_flight(
     if not chat.busy and (not marks or now - max(marks) > ANSWER_GRACE):
         return None
     return answered.model_copy(update={"at": newest or chat.updated_at or now})
+
+
+def read_point(task: ExpertTask) -> int:
+    """The last row of its chat the keeper has read for *task*
+    (``last_sequence``): rows after it are news to the record, however late
+    the write that follows the read lands. -1 while the keeper has read none
+    for it (a new task's 0): then every row is."""
+    return task.last_sequence if task.last_sequence > 0 else -1
 
 
 def _changed_since_read(task: ExpertTask, chat: TaskChat) -> bool:
