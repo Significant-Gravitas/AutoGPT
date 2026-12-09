@@ -1,3 +1,10 @@
+---
+description: Schedule an AutoGPT agent to run on set days and times with fixed inputs, or start it from a webhook with a trigger block, and compare the two.
+layout:
+  description:
+    visible: false
+---
+
 # Scheduling & Triggers
 
 ## Overview

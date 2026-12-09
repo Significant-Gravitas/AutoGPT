@@ -5,7 +5,9 @@ import pytest
 
 from backend.copilot import stream_registry
 from backend.copilot.baseline import service_unit_test as baseline_tests
-from backend.copilot.executor.processor_error_code_test import _run
+from backend.copilot.executor.processor_error_code_test import (
+    _run,
+)
 from backend.copilot.executor.processor_error_code_test import (
     allowance_admits_every_turn as allowance_admits_every_turn,
 )
@@ -39,10 +41,6 @@ async def test_command_persistence_failure_completes_the_turn_with_stream_error(
     )
     with (
         patch.object(module, entrypoint, new=capture),
-        patch(
-            "backend.copilot.skill_invocation.is_skills_feature_enabled",
-            AsyncMock(return_value=True),
-        ),
         patch(
             "backend.copilot.skill_invocation.resolve_invocable_skill",
             AsyncMock(return_value=found),

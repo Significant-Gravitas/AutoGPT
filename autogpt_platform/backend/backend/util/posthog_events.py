@@ -38,6 +38,8 @@ class PostHogEvent(StrEnum):
     WRITING_STYLE_ADDED = "writing_style_added"
     WORKFLOW_INSTALLED_ON_EXPERT = "workflow_installed_on_expert"
     EXPERT_FIRED = "expert_fired"
+    # backend/api/features/experts/reset.py
+    EXPERT_RESET = "expert_reset"
     EXPERT_MODE_SET_UNSUPERVISED = "expert_mode_set_unsupervised"
     BRIEFING_GENERATED = "briefing_generated"
     BRIEFING_DELIVERED = "briefing_delivered"
@@ -72,8 +74,12 @@ class PostHogEvent(StrEnum):
     TRIAL_CONVERTED = "trial_converted"
     PAYMENT_FAILED = "payment_failed"
 
+    # A paid plan's failed renewal: backend/notifications/payment_failure_analytics.py
+    RENEWAL_FAILED = "renewal_failed"
+
     # Person properties: backend/data/posthog_lifecycle_sync.py,
-    # product_analytics.set_onboarding_role and
+    # product_analytics.set_onboarding_role,
+    # product_analytics.set_onboarding_reply_step and
     # backend/notifications/posthog_audience.py. PostHog's own person-update
     # event, not a user action; keep it out of funnels.
     SET_PERSON_PROPERTIES = "$set"

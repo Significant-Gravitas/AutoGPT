@@ -1,12 +1,14 @@
-"""Creating a user/password login through the v2 API checks its scope."""
+"""v2 credential creation checks a login's scope and refuses blank secrets."""
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import fastapi
 import fastapi.testclient
 import pytest
 import pytest_mock
 from prisma.enums import APIKeyPermission
+
+from backend.util import posthog_client
 
 from ..errors import add_v2_exception_handlers
 from ..tenancy import TenantContext, require_auth
@@ -43,6 +45,13 @@ def create(mocker: pytest_mock.MockFixture) -> AsyncMock:
     return mocker.patch.object(
         credentials_mod.creds_manager, "create", new_callable=AsyncMock
     )
+
+
+@pytest.fixture
+def capture(mocker: pytest_mock.MockFixture) -> Mock:
+    posthog = Mock()
+    mocker.patch.object(posthog_client, "get_posthog_client", return_value=posthog)
+    return posthog.capture
 
 
 def _login(provider: str, scope: str | None) -> dict:
@@ -95,3 +104,42 @@ def test_login_with_a_scope_stores_it(create: AsyncMock, provider: str, scope: s
     stored = create.await_args.args[1]
     assert stored.provider == provider
     assert stored.scope == scope
+
+
+def _api_key(api_key: str, title: str = "t") -> dict:
+    return {"type": "api_key", "provider": "openai", "title": title, "api_key": api_key}
+
+
+def test_blank_secret_is_rejected_and_nothing_stored(create: AsyncMock):
+    response = client.post("/integrations/credentials", json=_api_key("   "))
+
+    assert response.status_code == 422
+    assert response.json()["error"]["message"] == "API key must not be empty"
+    create.assert_not_awaited()
+
+
+def test_padded_secret_is_stored_stripped(create: AsyncMock):
+    response = client.post(
+        "/integrations/credentials", json=_api_key(" sk-padded \n", title=" K ")
+    )
+
+    assert response.status_code == 201
+    stored = create.await_args.args[1]
+    assert stored.api_key.get_secret_value() == "sk-padded"
+    assert stored.title == "K"
+    assert "sk-padded" not in response.text
+
+
+def test_created_credential_is_reported(create: AsyncMock, capture: Mock):
+    response = client.post("/integrations/credentials", json=_api_key("sk-x"))
+
+    assert response.status_code == 201
+    (connected,) = [
+        c.kwargs["properties"]
+        for c in capture.call_args_list
+        if c.kwargs["event"] == "integration_connected"
+    ]
+    assert connected["provider"] == "openai"
+    assert connected["credential_type"] == "api_key"
+    assert connected["method"] == "manual"
+    assert connected["surface"] == "api"
