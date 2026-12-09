@@ -9,6 +9,8 @@ interface WizardStep {
   name: string;
   marker: (page: Page) => Locator;
   act: (page: Page) => Promise<void>;
+  /** Shown on some builds only: the walk takes it when the wizard offers it. */
+  optional?: boolean;
 }
 
 const WIZARD_STEPS: WizardStep[] = [
@@ -51,21 +53,41 @@ const WIZARD_STEPS: WizardStep[] = [
     act: (page) =>
       page.getByRole("button", { name: "Next", exact: true }).click(),
   },
+  {
+    // Offered once nothing is left to pay for, before the workspace is
+    // prepared, since dev's #17656; a build without it goes straight on.
+    name: "connecting tools",
+    optional: true,
+    marker: (page) => page.getByRole("heading", { name: "Connect your tools" }),
+    act: (page) =>
+      page.getByRole("button", { name: "Skip for now", exact: true }).click(),
+  },
 ];
 
 /**
  * Walks the onboarding wizard from its first step to Home, as a person with a
  * plan does on the hosted configuration: the team, Otto, the role
- * (Engineering), the brain dump skipped, no subscription to connect. Each
- * step must give way to the next; the walk fails naming the step it was on.
+ * (Engineering), the brain dump skipped, no subscription to connect, and no
+ * tools connected where the wizard offers them. Each step must give way to
+ * the next; the walk fails naming the step it was on.
  */
 export async function walkOnboardingWizard(page: Page) {
   await page.goto("/onboarding");
   const preparing = page.getByText("Preparing your workspace", {
     exact: false,
   });
+  const prepared = preparing
+    .or(page.getByTestId("profile-popout-menu-trigger"))
+    .first();
   for (const step of WIZARD_STEPS) {
     const marker = step.marker(page);
+    if (step.optional) {
+      await expect(
+        marker.or(prepared).first(),
+        `the wizard should show ${step.name} or prepare the workspace`,
+      ).toBeVisible({ timeout: 30_000 });
+      if (!(await marker.isVisible())) continue;
+    }
     await expect(marker, `the wizard should show ${step.name}`).toBeVisible({
       timeout: 30_000,
     });
@@ -75,10 +97,9 @@ export async function walkOnboardingWizard(page: Page) {
       `the wizard should move on from ${step.name}`,
     ).toBeHidden({ timeout: 30_000 });
   }
-  await expect(
-    preparing.or(page.getByTestId("profile-popout-menu-trigger")).first(),
-    "the wizard should prepare the workspace",
-  ).toBeVisible({ timeout: 30_000 });
+  await expect(prepared, "the wizard should prepare the workspace").toBeVisible(
+    { timeout: 30_000 },
+  );
   await page.waitForURL(/\/home/, { timeout: 60_000 });
 }
 
