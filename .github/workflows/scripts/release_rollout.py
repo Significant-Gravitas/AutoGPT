@@ -77,7 +77,8 @@ INTRODUCED_PATHS = (
     CATALOG_EXPERTS,
     "autogpt_platform/frontend/src/services/feature-flags",
 )
-ACCESS_FLAG = re.compile(r"^\s*access_flag\s*:\s*(.*?)\s*$")
+# As feature_flag_check.py reads it: the indent, the key quoted or not, the value.
+ACCESS_FLAG = re.compile(r"""^( *)(["']?)access_flag\2\s*:\s*(.*?)\s*$""")
 BARE_NULLS = ("null", "~")  # YAML's null, as the roster reader takes it
 
 FACTS_VERSION = 1
@@ -397,9 +398,9 @@ def _access_flags(git: Git, ref: str) -> list[str]:
             match = ACCESS_FLAG.match(line)
             # Only the root mapping's access_flag gates the expert, as the
             # roster loader and the CI flag check read it.
-            if not match or len(line) - len(line.lstrip(" ")) != root:
+            if not match or len(match.group(1)) != root:
                 continue
-            value = match.group(1).split(" #", 1)[0].strip()
+            value = match.group(3).split(" #", 1)[0].strip()
             # Only a bare null gates nothing; a quoted "null" is a key.
             if value in ("", *BARE_NULLS):
                 continue
@@ -521,7 +522,7 @@ def _declaration(key: str) -> re.Pattern:
     quoted = re.escape(key)
     return re.compile(
         r"^\+\s*(?:[A-Za-z_]\w*\s*(?::[^=\n]*)?=\s*[\"'`]" + quoted + r"[\"'`]"
-        r"|access_flag\s*:\s*" + _access_value(key) + r"\s*(?:#.*)?$)",
+        r"|[\"']?access_flag[\"']?\s*:\s*" + _access_value(key) + r"\s*(?:#.*)?$)",
         re.M,
     )
 
@@ -1439,6 +1440,14 @@ def digest_text(ctx: Context) -> str:
             changed.append(
                 f"- {key}: {_was(span.start)} to {span.end.who()} on {when}{times}. {describe(flag)}"
             )
+    read = ctx.trail.read
+    reaches = ctx.trail.reaches
+    # The week's end is replayed from the trail's newest entries. When they
+    # don't reach back to it, a replay could stop at a passing audience, so
+    # the list says who has each flag as read instead.
+    as_read_now = not read or (
+        not ctx.trail.complete and (reaches is None or reaches > end)
+    )
     restricted = []
     prs_in_releases = set()
     for key in ctx.declared:
@@ -1449,7 +1458,17 @@ def digest_text(ctx: Context) -> str:
         # known to be on for everyone is listed, a doubtful one as such, so
         # no release PR behind it drops out of sight.
         span = spans.get(key)
-        if span is None:
+        flag = ctx.flags.get(key)
+        if as_read_now:
+            now = (
+                classify(key, flag.state, ctx.config_keys, ctx.cohorts)
+                if flag
+                else UNDEFINED
+            )
+            if now.kind in ("everyone", "config"):
+                continue
+            who = _was(now)
+        elif span is None:
             # Not in PostHog now: unknown if it was deleted after the week
             # ended, and otherwise on its code default.
             who = "unknown" if key in unknown else _was(UNDEFINED)
@@ -1465,8 +1484,6 @@ def digest_text(ctx: Context) -> str:
         prs_in_releases.update(prs)
     which = "this release" if len(releases) == 1 else "these releases"
     unread = ctx.unread_by_code()
-    read = ctx.trail.read
-    reaches = ctx.trail.reaches
     # A trail cut short by the page limit misses the week's first changes, so
     # its rows would start the week from the wrong audience.
     full = read and ctx.trail.complete
@@ -1493,11 +1510,6 @@ def digest_text(ctx: Context) -> str:
         ]
     in_releases = []
     if releases:
-        # The week's end is replayed from the trail's newest entries. Without
-        # them, the audiences are those read now.
-        as_read_now = not read or (
-            not ctx.trail.complete and (reaches is None or reaches > end)
-        )
         when = ", as read now" if as_read_now else ""
         in_releases = [
             f"In {which} but not known to be on for everyone{when}: {len(restricted)} flags, {len(prs_in_releases)} PRs",

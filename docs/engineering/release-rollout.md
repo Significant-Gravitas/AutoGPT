@@ -28,9 +28,10 @@ history. Feature flags themselves are described in
    last release's tag, such as `autogpt-platform-beta-v0.12.2`, and `to` to
    `dev` (or `master`, or another release tag).
 3. The sheet appears in #eng-general as one or more code blocks, numbered
-   `[sheet 1/2]`, `[sheet 2/2]`. Copy them in order. The long "Not on for
-   everyone" list comes last, so if a sheet ever passes Discord's 12-message
-   cap, the cut falls there and a final line says how many lines it dropped.
+   `[sheet 1/2]`, `[sheet 2/2]`. Copy them in order. The short sections come
+   first and the long "Not on for everyone" list last, so a sheet that passes
+   Discord's 12-message cap loses the end of that list first. A final line
+   says how many lines were cut.
 
 Runs that post to the same channel wait for each other, so a sheet's messages
 never mix with the weekly digest's. A `to` release older than `from_tag` is
@@ -167,7 +168,7 @@ employees-only flag as beta.
 |---|---|
 | PostHog's flag list can't be read | Posts one line saying the sheet or digest couldn't be built, with a link to the run, and fails |
 | The audit trail can't be read | Posts anyway, with a first line saying so, and warns. The sheet says "since unknown" for every date; the digest says changes of audience weren't read, rather than listing none |
-| The trail stops short of the range | Posts, with a first line saying how far back it reaches. The digest then shows no changes of audience, as each would start the week from the wrong audience |
+| The trail stops short of the range | Posts, with a first line saying how far back it reaches. The digest then shows no changes of audience, as each would start the week from the wrong audience. If the trail doesn't reach the week's end either, its release list says who has each flag as read, and says so |
 | Discord refuses or doesn't answer | Stops and fails; the run's log says how many messages went out |
 
 The job's log and summary hold only fixed text, counts, tags and dates. The

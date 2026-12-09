@@ -1185,6 +1185,27 @@ class TestMatching(RepoCase):
 
         self.assertEqual(keys, ["indented-flag"])
 
+    def test_a_quoted_access_flag_key_gates_and_introduces_its_flag(self):
+        # YAML reads "access_flag" as the key itself, as the roster loader does.
+        with tempfile.TemporaryDirectory() as folder:
+            repo = GitRepo(pathlib.Path(folder) / "repo")
+            repo.commit(
+                "feat(platform): a gated expert (#301)",
+                "2026-12-02T12:00:00+00:00",
+                {
+                    f"{rr.CATALOG_EXPERTS}/quoted.yml": 'name: Quoted\n"access_flag": quoted-key\n'
+                },
+            )
+            git = rr.Git(repo.root)
+
+            keys = rr._access_flags(git, "HEAD")
+            found = rr.introduced_by(
+                git, rr.Code(names={"quoted-key": []}, config=set()), "HEAD"
+            )
+
+        self.assertEqual(keys, ["quoted-key"])
+        self.assertEqual(found["quoted-key"]["pr"], 301)
+
     def test_a_bare_null_neither_introduces_nor_touches_the_key_null(self):
         with tempfile.TemporaryDirectory() as folder:
             repo = GitRepo(pathlib.Path(folder) / "repo")
@@ -1935,6 +1956,41 @@ class TestDigest(unittest.TestCase):
             "Not defined in PostHog, so on their code default: 3 "
             "(price-map, edit-flag, missing-flag). "
             "Unknown: 2 (beta-flag, renamed-flag).",
+            text,
+        )
+
+    def test_a_trail_short_of_the_weeks_end_lists_who_has_each_flag_now(self):
+        # Everyone, then beta, then off, all after the week ended; only the
+        # last change is read. Replaying it alone would stop at beta.
+        services = FakeServices(
+            flags=[
+                flag(1, "alpha-flag", filters=BETA, active=False, name="Alpha cards")
+            ],
+            activity=[
+                entry("n1", 1, "2026-12-10T09:59:50Z", ("active", True, False)),
+                entry("n2", 99, "2026-12-10T09:59:40Z", ("active", True, False)),
+                entry("n3", 1, "2026-12-10T09:59:30Z", ("filters", EVERYONE, BETA)),
+            ],
+        )
+        release = {
+            "tag": "autogpt-platform-beta-v0.12.3",
+            "published_at": "2026-12-09T15:00:00Z",
+            "highlights": [],
+            "commits": [
+                {"pr": 101, "title": "x", "touched": ["alpha-flag"], "introduced": []}
+            ],
+        }
+        facts = digest_facts([release])
+        facts["window_end"] = "2026-12-10T09:59:00Z"
+
+        with mock.patch.object(rr, "MAX_ACTIVITY_PAGES", 1):
+            code, _ = self.report(facts, services)
+        text = "\n".join(services.texts)
+
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "In this release but not known to be on for everyone, as read now: 1 flags, 1 PRs\n"
+            "- alpha-flag | off | #101",
             text,
         )
 
