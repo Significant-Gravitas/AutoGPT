@@ -10,9 +10,9 @@ Creates a video of a HeyGen avatar speaking your script.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-The block asks HeyGen's v3 API to render the video (`POST /v3/videos` with `type: "avatar"`), then checks on it (`GET /v3/videos/{video_id}`) every `polling_interval` seconds, up to `max_polling_attempts` times; the defaults wait about 15 minutes. When the video is ready, the block saves it and outputs it as `video_url`. `voice_id` and `title` are sent only when you set them, so an empty `voice_id` uses the avatar's default voice.
+The block asks HeyGen's v3 API to render the video (`POST /v3/videos` with `type: "avatar"`), then checks on it (`GET /v3/videos/{video_id}`) every `polling_interval` seconds, up to `max_polling_attempts` times: about 15 minutes with the defaults, and never more than 25 minutes. A check that doesn't reach HeyGen is skipped, not counted as a failure. When the video is ready, the block saves it and outputs it as `video_url`. `voice_id` and `title` are sent only when you set them, so an empty `voice_id` uses the avatar's default voice.
 
-It runs on your own HeyGen API key, which you create at [platform.heygen.com/api-keys](https://platform.heygen.com/api-keys). HeyGen bills each video to your HeyGen account, and the block costs no AutoGPT credits. If HeyGen rejects the key or the request, or fails to render the video, the block fails with HeyGen's reason. If the video still isn't ready after the last check, the block fails with the video's ID: it may still finish in your HeyGen account.
+It runs on your own HeyGen API key, which you create at [platform.heygen.com/api-keys](https://platform.heygen.com/api-keys). HeyGen bills each video to your HeyGen account, and the block costs no AutoGPT credits. If HeyGen rejects the key or the request, or fails to render the video, the block fails with HeyGen's reason. Once the video exists, every error names its ID, so you can find it in your HeyGen account: if it isn't ready after the last check, it may still finish there.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -26,7 +26,7 @@ It runs on your own HeyGen API key, which you create at [platform.heygen.com/api
 | resolution | Output video resolution. 4k works only with some avatars. | "4k" \| "1080p" \| "720p" | No |
 | aspect_ratio | Output video aspect ratio. Auto keeps the avatar's own. | "auto" \| "16:9" \| "9:16" \| "4:5" \| "5:4" \| "1:1" | No |
 | output_format | Output file format. webm gives a transparent background and needs an avatar that supports it. | "mp4" \| "webm" | No |
-| max_polling_attempts | How many times to check whether the video is ready before giving up | int | No |
+| max_polling_attempts | How many times to check whether the video is ready before giving up. The block waits 25 minutes at most. | int | No |
 | polling_interval | Seconds between checks on whether the video is ready | int | No |
 
 ### Outputs

@@ -8,14 +8,19 @@ the real request building, response parsing and error mapping run, and drive
 
 import json
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from aiohttp import ClientConnectionError
 from pydantic import SecretStr
 
 from backend.blocks._base import BlockCostType
 from backend.blocks.heygen._config import heygen
-from backend.blocks.heygen.avatar_video import CreateHeyGenAvatarVideoBlock
+from backend.blocks.heygen.avatar_video import (
+    MAX_POLLING_SECONDS,
+    CreateHeyGenAvatarVideoBlock,
+)
+from backend.data.execution import ExecutionContext
 from backend.data.model import APIKeyCredentials
 from backend.integrations.credentials_store import DEFAULT_CREDENTIALS
 from backend.sdk.cost_integration import get_block_costs
@@ -49,11 +54,21 @@ class FakeHeyGen:
         self,
         create: FakeResponse | None = None,
         polls: list[FakeResponse] | None = None,
+        creates: list[FakeResponse] | None = None,
+        unreachable_gets: int = 0,
     ):
-        self.create = create or json_response(
-            200, {"data": {"video_id": "vid-1", "status": "waiting"}}
+        self.creates = list(
+            creates
+            or [
+                create
+                or json_response(
+                    200, {"data": {"video_id": "vid-1", "status": "waiting"}}
+                )
+            ]
         )
         self.polls = list(polls or [])
+        # The first this-many status checks fail to connect at all.
+        self.unreachable_gets = unreachable_gets
         self.client_kwargs: list[dict[str, Any]] = []
         self.posts: list[tuple[str, dict[str, Any]]] = []
         self.gets: list[tuple[str, dict[str, Any]]] = []
@@ -64,10 +79,12 @@ class FakeHeyGen:
 
     async def post(self, url: str, **kwargs: Any) -> FakeResponse:
         self.posts.append((url, kwargs))
-        return self.create
+        return self.creates.pop(0) if len(self.creates) > 1 else self.creates[0]
 
     async def get(self, url: str, **kwargs: Any) -> FakeResponse:
         self.gets.append((url, kwargs))
+        if len(self.gets) <= self.unreachable_gets:
+            raise ClientConnectionError("connection reset")
         return self.polls.pop(0) if len(self.polls) > 1 else self.polls[0]
 
 
@@ -95,9 +112,14 @@ def block_input(**overrides: Any) -> CreateHeyGenAvatarVideoBlock.Input:
     )
 
 
-async def run_block(fake: FakeHeyGen, **overrides: Any):
+async def run_block(
+    fake: FakeHeyGen,
+    store: AsyncMock | None = None,
+    context: ExecutionContext | None = None,
+    **overrides: Any,
+):
     block = CreateHeyGenAvatarVideoBlock()
-    store = AsyncMock(return_value="workspace://video.mp4")
+    store = store or AsyncMock(return_value="workspace://video.mp4")
     sleep = AsyncMock()
     with (
         patch(f"{MODULE}.Requests", fake),
@@ -109,7 +131,7 @@ async def run_block(fake: FakeHeyGen, **overrides: Any):
             async for output in block.run(
                 block_input(**overrides),
                 credentials=CREDENTIALS,
-                execution_context=MagicMock(),
+                execution_context=context or ExecutionContext(),
             )
         ]
     return outputs, store, sleep
@@ -195,10 +217,25 @@ async def test_a_failed_render_reports_heygens_reason():
 async def test_gives_up_after_max_polling_attempts_and_names_the_video():
     fake = FakeHeyGen(polls=[video("processing")])
 
-    with pytest.raises(BlockExecutionError, match="still rendering video vid-1"):
+    with pytest.raises(BlockExecutionError, match="finished video vid-1"):
         await run_block(fake, max_polling_attempts=5, polling_interval=30)
 
     assert len(fake.gets) == 5
+
+
+@pytest.mark.asyncio
+async def test_polling_stops_within_the_block_time_limit():
+    fake = FakeHeyGen(polls=[video("processing")])
+
+    with pytest.raises(BlockExecutionError, match="after about 25 minutes"):
+        await run_block(fake, max_polling_attempts=300, polling_interval=60)
+
+    # 25 minutes at one check a minute, plus the first check.
+    assert len(fake.gets) == 26
+    assert (
+        CreateHeyGenAvatarVideoBlock.direct_run_timeout_seconds
+        > MAX_POLLING_SECONDS + 60
+    )
 
 
 @pytest.mark.asyncio
@@ -257,11 +294,86 @@ async def test_a_refused_request_passes_on_heygens_message_and_field():
 @pytest.mark.asyncio
 async def test_an_error_page_without_json_falls_back_to_the_status():
     fake = FakeHeyGen(
-        polls=[FakeResponse(502, b"<html>bad gateway</html>", "Bad Gateway")]
+        create=FakeResponse(502, b"<html>bad gateway</html>", "Bad Gateway")
     )
 
     with pytest.raises(BlockExecutionError, match=r"HTTP 502\): Bad Gateway"):
         await run_block(fake)
+
+
+@pytest.mark.asyncio
+async def test_status_checks_ride_out_heygen_being_unreachable():
+    fake = FakeHeyGen(
+        unreachable_gets=1,
+        polls=[
+            FakeResponse(503, b"", "Service Unavailable"),
+            video("completed", video_url="https://x/v.mp4"),
+        ],
+    )
+
+    outputs, _, _ = await run_block(fake)
+
+    assert outputs == [("video_url", "workspace://video.mp4")]
+    assert len(fake.gets) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_refused_status_check_names_the_video():
+    fake = FakeHeyGen(
+        polls=[
+            json_response(
+                404,
+                {"error": {"code": "not_found", "message": "Video not found."}},
+                "Not Found",
+            )
+        ]
+    )
+
+    with pytest.raises(
+        BlockExecutionError, match=r"check on video vid-1 \(HTTP 404\): Video not found"
+    ):
+        await run_block(fake)
+
+
+@pytest.mark.asyncio
+async def test_a_create_still_in_progress_is_asked_again_with_the_same_key():
+    in_progress = json_response(
+        409,
+        {"error": {"code": "request_in_progress", "message": "Retry shortly."}},
+        "Conflict",
+    )
+    fake = FakeHeyGen(
+        creates=[
+            in_progress,
+            json_response(200, {"data": {"video_id": "vid-1", "status": "waiting"}}),
+        ],
+        polls=[video("completed", video_url="https://x/v.mp4")],
+    )
+
+    outputs, _, sleep = await run_block(fake)
+
+    assert outputs == [("video_url", "workspace://video.mp4")]
+    keys = {kwargs["headers"]["Idempotency-Key"] for _, kwargs in fake.posts}
+    assert len(fake.posts) == 2 and len(keys) == 1
+    assert sleep.await_args_list[0].args == (5,)
+
+
+@pytest.mark.asyncio
+async def test_the_idempotency_key_is_the_node_run():
+    fake = FakeHeyGen(polls=[video("completed", video_url="https://x/v.mp4")])
+
+    await run_block(fake, context=ExecutionContext(node_exec_id="node-exec-1"))
+
+    assert fake.posts[0][1]["headers"]["Idempotency-Key"] == "node-exec-1"
+
+
+@pytest.mark.asyncio
+async def test_a_video_that_cant_be_saved_names_the_video():
+    fake = FakeHeyGen(polls=[video("completed", video_url="https://x/v.mp4")])
+    store = AsyncMock(side_effect=ValueError("File too large"))
+
+    with pytest.raises(BlockExecutionError, match="video vid-1.*File too large"):
+        await run_block(fake, store=store)
 
 
 @pytest.mark.asyncio

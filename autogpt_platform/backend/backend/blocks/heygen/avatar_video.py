@@ -3,8 +3,10 @@ from typing import Any, Literal
 from urllib.parse import quote
 from uuid import uuid4
 
+from aiohttp import ClientError
 from pydantic import BaseModel, SecretStr, ValidationError
 
+from backend.blocks._base import DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 from backend.data.execution import ExecutionContext
 from backend.sdk import (
     APIKeyCredentials,
@@ -21,11 +23,21 @@ from backend.sdk import (
     store_media_file,
 )
 from backend.util.exceptions import BlockExecutionError
-from backend.util.request import Response
+from backend.util.request import THROTTLE_RETRY_STATUS_CODES, Response
 
 from ._config import heygen
 
 VIDEOS_URL = "https://api.heygen.com/v3/videos"
+
+# The block stops checking on the video after this long, whatever the polling
+# inputs ask for, so the run ends inside the 30-minute block cap with time left
+# to download and store the video, and with an error that names the video.
+MAX_POLLING_SECONDS = 25 * 60
+
+# How often, and how many seconds apart, the block resends a create that HeyGen
+# says is still in progress under the same Idempotency-Key.
+CREATE_IN_PROGRESS_RETRIES = 3
+CREATE_IN_PROGRESS_WAIT_SECONDS = 5
 
 
 class HeyGenVideo(BaseModel):
@@ -66,6 +78,10 @@ class CreateHeyGenAvatarVideoBlock(Block):
     Uses HeyGen's v3 API: ``POST /v3/videos`` with ``type: "avatar"``, then
     polls ``GET /v3/videos/{video_id}`` until the video is ready.
     """
+
+    # Rendering takes minutes, so a run outside a workflow gets the same
+    # 30 minutes as one inside it.
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput = heygen.credentials_field(
@@ -109,10 +125,10 @@ class CreateHeyGenAvatarVideoBlock(Block):
         )
         max_polling_attempts: int = SchemaField(
             description="How many times to check whether the video is ready "
-            "before giving up",
+            "before giving up. The block waits 25 minutes at most.",
             default=90,
             ge=5,
-            le=360,
+            le=300,
             advanced=True,
         )
         polling_interval: int = SchemaField(
@@ -163,15 +179,14 @@ class CreateHeyGenAvatarVideoBlock(Block):
         """Start rendering a video and return its HeyGen video ID."""
         # A retried POST carries the same Idempotency-Key, so HeyGen replays
         # the first response instead of rendering (and billing) a second video.
-        response = await Requests(raise_for_status=False, retry_max_attempts=3).post(
-            VIDEOS_URL,
-            json=payload,
-            headers={
-                "accept": "application/json",
-                "x-api-key": api_key.get_secret_value(),
-                "Idempotency-Key": idempotency_key,
-            },
-        )
+        # A retry that reaches HeyGen while the first send is still being
+        # handled gets 409 request_in_progress: wait, then ask again.
+        response = await _send_create(api_key, payload, idempotency_key)
+        for _ in range(CREATE_IN_PROGRESS_RETRIES):
+            if response.status != 409 or _error_code(response) != "request_in_progress":
+                break
+            await sleep(CREATE_IN_PROGRESS_WAIT_SECONDS)
+            response = await _send_create(api_key, payload, idempotency_key)
         if not response.ok:
             raise self._api_error("start the video", response)
         try:
@@ -181,21 +196,31 @@ class CreateHeyGenAvatarVideoBlock(Block):
         except ValidationError:
             raise self._unreadable_response("starting the video")
 
-    async def get_video(self, api_key: SecretStr, video_id: str) -> HeyGenVideo:
-        """Fetch the video's current status from HeyGen."""
-        response = await Requests(raise_for_status=False, retry_max_attempts=3).get(
-            f"{VIDEOS_URL}/{quote(video_id, safe='')}",
-            headers={
-                "accept": "application/json",
-                "x-api-key": api_key.get_secret_value(),
-            },
-        )
+    async def get_video(self, api_key: SecretStr, video_id: str) -> HeyGenVideo | None:
+        """Fetch the video's current status from HeyGen.
+
+        None means HeyGen didn't answer this time (a connection error, a
+        timeout, or a throttle or server error that outlasted the retries):
+        the video is still rendering, so the caller checks again later.
+        """
+        try:
+            response = await Requests(raise_for_status=False, retry_max_attempts=3).get(
+                f"{VIDEOS_URL}/{quote(video_id, safe='')}",
+                headers={
+                    "accept": "application/json",
+                    "x-api-key": api_key.get_secret_value(),
+                },
+            )
+        except (ClientError, TimeoutError):
+            return None
+        if response.status in THROTTLE_RETRY_STATUS_CODES:
+            return None
         if not response.ok:
-            raise self._api_error("check on the video", response)
+            raise self._api_error(f"check on video {video_id}", response)
         try:
             return _VideoResponse.model_validate_json(response.content).data
         except ValidationError:
-            raise self._unreadable_response("checking on the video")
+            raise self._unreadable_response(f"checking on video {video_id}")
 
     async def run(
         self,
@@ -218,12 +243,23 @@ class CreateHeyGenAvatarVideoBlock(Block):
         if input_data.title:
             payload["title"] = input_data.title
 
-        video_id = await self.create_video(credentials.api_key, payload, str(uuid4()))
+        # Keyed to the node run, so a run the executor delivers twice replays
+        # HeyGen's first video instead of rendering a second one.
+        idempotency_key = execution_context.node_exec_id or str(uuid4())
+        video_id = await self.create_video(
+            credentials.api_key, payload, idempotency_key
+        )
 
-        for attempt in range(input_data.max_polling_attempts):
+        attempts = min(
+            input_data.max_polling_attempts,
+            MAX_POLLING_SECONDS // input_data.polling_interval + 1,
+        )
+        for attempt in range(attempts):
             if attempt:
                 await sleep(input_data.polling_interval)
             video = await self.get_video(credentials.api_key, video_id)
+            if video is None:
+                continue
             if video.status == "failed":
                 reason = (
                     video.failure_message or video.failure_code or "no reason given"
@@ -241,21 +277,27 @@ class CreateHeyGenAvatarVideoBlock(Block):
                     self.name,
                     self.id,
                 )
-            stored_url = await store_media_file(
-                file=MediaFileType(video.video_url),
-                execution_context=execution_context,
-                return_format="for_block_output",
-            )
+            try:
+                stored_url = await store_media_file(
+                    file=MediaFileType(video.video_url),
+                    execution_context=execution_context,
+                    return_format="for_block_output",
+                )
+            except ValueError as error:
+                raise BlockExecutionError(
+                    f"HeyGen finished video {video_id}, but it couldn't be saved "
+                    f"here: {error}. You can still find it in your HeyGen account.",
+                    self.name,
+                    self.id,
+                ) from error
             yield "video_url", stored_url
             return
 
-        waited_minutes = round(
-            (input_data.max_polling_attempts - 1) * input_data.polling_interval / 60
-        )
+        waited_minutes = round((attempts - 1) * input_data.polling_interval / 60)
         raise BlockExecutionError(
-            f"HeyGen was still rendering video {video_id} after about "
+            f"HeyGen hadn't finished video {video_id} after about "
             f"{waited_minutes} minutes. It may still finish: look for it in your "
-            "HeyGen account, or raise max_polling_attempts or polling_interval.",
+            "HeyGen account.",
             self.name,
             self.id,
         )
@@ -284,3 +326,25 @@ class CreateHeyGenAvatarVideoBlock(Block):
             self.name,
             self.id,
         )
+
+
+def _error_code(response: Response) -> str | None:
+    try:
+        error = _ErrorResponse.model_validate_json(response.content).error
+    except ValidationError:
+        return None
+    return error.code if error else None
+
+
+async def _send_create(
+    api_key: SecretStr, payload: dict[str, Any], idempotency_key: str
+) -> Response:
+    return await Requests(raise_for_status=False, retry_max_attempts=3).post(
+        VIDEOS_URL,
+        json=payload,
+        headers={
+            "accept": "application/json",
+            "x-api-key": api_key.get_secret_value(),
+            "Idempotency-Key": idempotency_key,
+        },
+    )
