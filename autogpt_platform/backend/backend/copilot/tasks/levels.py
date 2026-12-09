@@ -42,6 +42,7 @@ from backend.copilot.tasks.packet import (
 )
 from backend.copilot.tasks.packet_text import clean_text
 from backend.copilot.tasks.start import ChatRead
+from backend.copilot.tasks.titles import title_owed
 from backend.data.expert_task_models import (
     OPEN_STATUSES,
     ExpertTask,
@@ -212,7 +213,15 @@ async def _with_words(
     result = LevelsResult(decision=checked.decision, events=checked.events)
     if not level3.enabled():
         return result
-    needed = level3.words_needed(task, facts, checked.decision, settle=checked.settle)
+    needed = level3.words_needed(
+        task,
+        facts,
+        checked.decision,
+        settle=checked.settle,
+        plain_title=await title_owed(
+            task, chat_title=run.read.session.title, rows=run.read.rows
+        ),
+    )
     if not needed.any or not run.fits(config.task_keeper_llm_wait_s):
         return result
     packet = build_packet(

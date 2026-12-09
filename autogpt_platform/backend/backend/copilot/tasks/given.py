@@ -31,13 +31,13 @@ from prisma.enums import ExpertTaskOrigin
 
 from backend.copilot.model import ChatMessage, ChatSessionInfo
 from backend.copilot.tasks.delegation import is_teammate_thread, works_for_another_chat
-from backend.copilot.tasks.signals import ask_text, handoff_ref, is_typed_by_customer
+from backend.copilot.tasks.opening import first_typed_row, work_text
+from backend.copilot.tasks.signals import handoff_ref
+from backend.copilot.tasks.titles import create_titled
 from backend.copilot.tasks.words import fallback_title
 from backend.data.db_accessors import chat_db, expert_tasks_db
 from backend.data.expert_task_models import ExpertTask, ExpertTaskDraft
 
-# The handed-over message is a child chat's first row; a few cover a kickoff.
-_CHILD_FIRST_ROWS = 5
 # The user-row metadata key naming the chat that sent the work
 # (``tools.expert_delegation.sent_from_metadata``).
 _SENT_FROM_KEY = "from_session_id"
@@ -73,7 +73,9 @@ async def start_given_work(
         start_sequence=first.sequence if first else None,
         turn_id=turn_id,
     )
-    return await expert_tasks_db().create_expert_task(draft)
+    return await create_titled(
+        draft, ask=work, create=expert_tasks_db().create_expert_task
+    )
 
 
 async def given_draft(
@@ -138,21 +140,10 @@ async def start_sent_work(
     given = await given_draft(session, draft, work)
     if given is None:
         return None
-    task = await expert_tasks_db().create_expert_task(given)
-    return task if task.is_open else None
-
-
-async def first_typed_row(session_id: str, user_id: str) -> ChatMessage | None:
-    page = await chat_db().get_chat_messages_paginated(
-        session_id,
-        limit=_CHILD_FIRST_ROWS,
-        user_id=user_id,
-        after_sequence=0,
-        before_sequence=_CHILD_FIRST_ROWS,
+    task = await create_titled(
+        given, ask=work_text(work), create=expert_tasks_db().create_expert_task
     )
-    if page is None:
-        return None
-    return next((row for row in page.messages if is_typed_by_customer(row)), None)
+    return task if task.is_open else None
 
 
 def sent_from(row: ChatMessage, from_session_id: str) -> bool:
@@ -167,16 +158,6 @@ def sent_from(row: ChatMessage, from_session_id: str) -> bool:
 def sent_from_another_chat(row: ChatMessage) -> bool:
     """Whether *row* is work another chat sent, whichever chat it was."""
     return row.role == "user" and bool((row.metadata or {}).get(_SENT_FROM_KEY))
-
-
-def work_text(row: ChatMessage) -> str:
-    """The work in a row another chat sent, without the bracketed notes the
-    platform puts in front of it ("[Delegated task from Otto, ...]",
-    "[Context: ...]"); the row's own words when nothing else is left."""
-    parts = [part.strip() for part in ask_text(row).split("\n\n")]
-    while len(parts) > 1 and parts[0].startswith("[") and parts[0].endswith("]"):
-        parts.pop(0)
-    return "\n\n".join(parts).strip()
 
 
 def _teammates_work(session: ChatSessionInfo, row: ChatMessage) -> bool:

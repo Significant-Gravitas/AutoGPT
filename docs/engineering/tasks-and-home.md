@@ -180,6 +180,39 @@ chat's reading point (`detect_signals`). Both paths act through
   and its first title is what they asked there, else the first to-do item,
   trimmed to 60 characters and without a closing full stop
   (`words.fallback_title`).
+- **A short title from the start** (`backend/copilot/tasks/titles.py`). That
+  plain title is the ask cut off, so every create (`titles.create_titled`,
+  from `start._create_task` and `given.py`, during the reply and after the
+  turn alike) gives the task a short one right away:
+  - A chat's first task takes the chat's own title, the one the sidebar
+    shows: at creation when the chat has one, else the moment it lands.
+    `service._update_title_async` saves the chat's title and then, only
+    where tasks may be on (`tasks_may_be_on`), calls
+    `titles.chat_title_landed`, which asks the account's switch, and gives
+    the chat's first task that title while the task is open and its title
+    is still the plain one. A create that read no chat title reads again
+    right after it, so a title that lands between the two still reaches
+    the task. Work given to a thread is the thread's first task, and the
+    thread's first message names the thread, so a delegated or handed-over
+    thread and its task say the same.
+  - Any other task (a second one in a chat, a file reply in a chat that had
+    a task) gets a short title from the same cheap call the chat's title
+    makes (`titles.short_title`: `_generate_session_title`, its cost
+    recorded as that call's is, the answer cleaned with the `card_line`
+    rules and refused past 8 words). It runs in the background with its own
+    limit (`CHAT_TASK_TITLE_TIMEOUT_S`, 8 seconds), apart from the
+    creation's own 5, so a create never waits on it; a call that fails or
+    runs out leaves the plain title. A chat with no title takes the task's
+    (`update_session_title(only_if_empty=True)`).
+  - Every write is version checked and made only while the title is still
+    the plain one ("New task", or the ask that started the task cut to a
+    title, `plain_titles.plain_title`), so it never replaces a title written
+    since. A starter task keeps the title the person picked, and "Getting
+    started" stays until the first to-do item replaces it. A task that got
+    neither title is named by level 3 on its first keeping (see Level 3).
+    The chat's title generator itself is unchanged, and with tasks off
+    nothing here runs: a task is created only with tasks on, and
+    `chat_title_landed` returns before any task read.
 - **An Expert's opening question.** A new hire's kickoff turn opens the
   onboarding card (`copilot/expert_kickoff.py`), which sets no open question
   on the chat but waits on the person all the same, so it starts a WAITING
@@ -582,11 +615,15 @@ stubbed, and the same set can be run against the real service by hand.
 
 `backend/copilot/tasks/level3.py` makes at most one call per task per run,
 only when words are needed: the result line of a task that level 1 or Jev
-closed this run, with its title when that run was the task's first (never
-for a starter task, whose title the person picked), and, when Jev leaned
-"finished" without being sure, whether the turn did finish it (yes, no or
-cannot tell). A run that needs none of these, such as any run on a task that
-stays open with Jev sure or not asked, makes no call. It reads the same
+closed this run; the title of a task on its first keeping whose title is
+still the plain one it was created with (`titles.title_owed`: neither the
+chat's title nor a short title reached it, none is being written in this
+process, and it is not the chat's title; never a starter task's, whose title
+the person picked); and, when Jev leaned "finished" without being sure,
+whether the turn did finish it (yes, no or cannot tell). The title is asked
+as a name for what the customer asked for, never how far the work got. A
+run that needs none of these, such as any later run on a task that stays
+open with Jev sure or not asked, makes no call. It reads the same
 packet as level 2, through `copilot/inference` on the aux
 tier (`InferenceKind` `task_keeper`), after the user's allowance is checked.
 Its spend is billed as background work on the chat (weekly budget only).
@@ -617,7 +654,8 @@ top-level domain and then another script right after a Latin letter or a
 number ("資料はPDF。Appで"), is refused and gets the plain line. A host name
 written in Chinese or Japanese with words straight after its top-level
 domain ("例え。jpで") is not caught. The title stays
-the customer's ask, else the first to-do item, and the result line is
+as it was (the plain one: the customer's ask, else the first to-do item), and
+the result line is
 "Finished" with the names of the files the task saved. A model that cannot
 be asked (switch off, no platform key, allowance spent, an error or a
 timeout) changes nothing: level 1 writes that plain result line on every
@@ -628,14 +666,17 @@ level is off and reads nothing, not even the allowance.
 Nothing on a card rests on the Expert, or the model, saying it is done. The
 words never set a status: a settled "finished" closes the task only when the
 saved facts allow it, as Jev's does, and "finished" is only asked when Jev
-was unsure. No line the model writes reaches a task that the saved facts
-(level 1) or Jev (level 2) did not close: no word list can tell every
-rewording of "it is done" ("Following up after booking your flights",
-"Booking confirmation number ABC123") from a plain name or a line about the
-work in progress. So an open task keeps the title it started with (the
-customer's ask, else the first to-do item) and level 1's standing line,
+was unsure. Besides that one title, no line the model writes reaches a task
+that the saved facts (level 1) or Jev (level 2) did not close: no word list
+can tell every rewording of "it is done" ("Following up after booking your
+flights", "Booking confirmation number ABC123") from a plain name or a line
+about the work in progress. So an open task keeps level 1's standing line,
 worded from the record (the step in progress, or what it waits on), and a
 task that only the model's own "finished" closed gets the plain result line.
+The title is the one exception, and only on a task's first keeping when
+nothing else named it: it is asked as a name for the ask, not a line about
+the work, and a short title or the chat's own (which see only what the
+customer wrote) comes first.
 The steps on the record show what is done. With this level off nothing is
 written beyond level 1 (its standing line, and the plain result line of a
 finished task), and a card worded from the record alone uses the same

@@ -25,13 +25,13 @@ from backend.copilot.model import ChatMessage, ChatSessionInfo
 from backend.copilot.tasks.approvals import ParkContext
 from backend.copilot.tasks.delegation import works_for_another_chat
 from backend.copilot.tasks.given import (
-    first_typed_row,
     given_draft,
     sent_from_another_chat,
     start_given_work,
     start_sent_work,
     work_row_unsaved,
 )
+from backend.copilot.tasks.opening import first_typed_row, work_text
 from backend.copilot.tasks.rows import tool_calls
 from backend.copilot.tasks.signals import (
     FILE_TOOL,
@@ -44,6 +44,7 @@ from backend.copilot.tasks.signals import (
     start_message,
     turn_ref,
 )
+from backend.copilot.tasks.titles import create_titled
 from backend.copilot.tasks.words import fallback_title
 from backend.data.db_accessors import expert_tasks_db
 from backend.data.expert_task_models import (
@@ -207,12 +208,13 @@ async def _create_task(
     start = start_message(read.rows, first.sequence)
     if work_row_unsaved(read.session, start):
         return None
+    ask = ask_text(start) if start else first.title
     draft = ExpertTaskDraft(
         user_id=read.session.user_id,
         session_id=read.session.session_id,
         origin=first.origin,
         origin_ref=turn_ref(turn_id) if turn_id else first.origin_ref,
-        title=fallback_title(steps, ask_text(start) if start else first.title),
+        title=fallback_title(steps, ask),
         expert_id=read.session.expert_id,
         start_message_id=start.id if start else None,
         start_sequence=start.sequence if start else None,
@@ -223,11 +225,17 @@ async def _create_task(
     )
     given = await given_draft(read.session, draft, start)
     if given is not None:
-        task = await expert_tasks_db().create_expert_task(given)
+        task = await create_titled(
+            given,
+            ask=work_text(start) if start else ask,
+            create=expert_tasks_db().create_expert_task,
+        )
         # A finished task of that work: this is new work in the chat.
         if task.is_open:
             return task
-    return await expert_tasks_db().create_expert_task(draft)
+    return await create_titled(
+        draft, ask=ask, create=expert_tasks_db().create_expert_task
+    )
 
 
 async def _start_file_task(read: ChatRead, *, turn_id: str | None) -> ExpertTask | None:

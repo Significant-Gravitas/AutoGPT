@@ -276,7 +276,9 @@ async def test_a_new_open_task_has_the_plain_standing_line_after_its_first_turn(
 async def test_an_open_task_s_record_never_carries_the_model_s_words_on_it(
     user_id, small_model, claim
 ):
-    chat_id = await new_chat(user_id)
+    # The chat's title named its first task, so no title is asked either
+    # (a task still on its plain title is named once: keeper_titles_db_test).
+    chat_id = await new_chat(user_id, title="Plan it")
     await _save(chat_id, [*_plan_rows(), assistant_row(3, claim)])
     small_model.return_value = words_reply(title=claim, standing=claim, result=claim)
     await keep_tasks_after_turn(_turn(user_id, chat_id))

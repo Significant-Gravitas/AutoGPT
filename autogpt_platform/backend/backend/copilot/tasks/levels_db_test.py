@@ -179,7 +179,8 @@ async def test_with_both_levels_on_a_task_is_kept_and_finished(
     user_id, jev, small_model
 ):
     small_model.return_value = words_reply(title="Venue emails")
-    chat_id = await new_chat(user_id)
+    # The chat's title named its first task: level 3 has no title to write.
+    chat_id = await new_chat(user_id, title="Email the three venues")
     await _save(chat_id, _emails_sent()[:3])
     await keep_tasks_after_turn(_turn(user_id, chat_id))
     task, _ = await _only_task(chat_id, user_id)

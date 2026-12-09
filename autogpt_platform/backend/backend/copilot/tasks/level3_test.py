@@ -10,7 +10,8 @@ import pytest
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 
 from backend.copilot.inference.context import InferenceError
-from backend.copilot.tasks import level2, level3, levels
+from backend.copilot.tasks import level2, level3, levels, titles
+from backend.copilot.tasks.chat_rows_fixtures import BASE_TIME
 from backend.copilot.tasks.keeper_fixtures import (
     USAGE,
     choice,
@@ -26,7 +27,15 @@ from backend.copilot.tasks.words import RESULT_MAX_CHARS, TITLE_MAX_CHARS
 
 S = ExpertTaskStatus
 MOVED = steps(("Find the venues", "done"), ("Email them", "doing"))
-STARTING = make_task(steps=steps(("Find the venues", "doing")), last_turn_at=None)
+# On its first turn, still titled with what the customer asked (the plain
+# title ``words.fallback_title`` gave it), in the read ``run_levels_on`` uses.
+STARTING = make_task(
+    title="Email the three venues about the 12th",
+    steps=steps(("Find the venues", "doing")),
+    last_turn_at=None,
+)
+# The same task once a title was written for it (the chat's, or a short one).
+NAMED = STARTING.model_copy(update={"title": "Venue emails"})
 # Level 1 closed the task: every step done.
 CLOSED = make_decision(
     status=S.DONE, reason="all_steps_done", steps=steps(("Find the venues", "done"))
@@ -58,16 +67,60 @@ async def test_a_task_closed_on_its_first_turn_gets_the_model_s_title_and_result
     assert "standing" not in system and "- standing:" not in _asked(small_model)
 
 
-async def test_an_open_task_on_its_first_turn_keeps_its_title_and_asks_no_model(
+async def test_an_open_task_on_its_first_turn_whose_title_was_written_asks_nothing(
     small_model,
 ):
     small_model.return_value = words_reply(title="Venue emails for the 12th")
     decision = make_decision(steps=MOVED)
 
-    result = await run_levels_on(task=STARTING, decision=decision)
+    result = await run_levels_on(task=NAMED, decision=decision)
 
     small_model.assert_not_called()
     assert result == levels.LevelsResult(decision=decision)
+
+
+async def test_an_open_task_still_on_its_plain_title_is_named_on_its_first_turn(
+    small_model,
+):
+    """The safety net when neither the chat's title nor a short title
+    reached the task: its title only, never a result or a standing line."""
+    small_model.return_value = words_reply(
+        title="Venue emails for the 12th", result="Emailed all three venues"
+    )
+    decision = make_decision(steps=MOVED)
+
+    result = await run_levels_on(task=STARTING, decision=decision)
+
+    assert result.title == "Venue emails for the 12th"
+    assert result.decision == decision
+    asked = _asked(small_model)
+    assert "- title:" in asked and "- result:" not in asked
+
+
+async def test_a_closed_task_whose_title_was_written_keeps_it(small_model):
+    small_model.return_value = words_reply(title="Something else", result="Sent")
+
+    result = await run_levels_on(task=NAMED, decision=CLOSED)
+
+    assert result.title is None
+    assert "- title:" not in _asked(small_model)
+    assert "- result:" in _asked(small_model)
+
+
+async def test_the_plain_title_is_named_on_the_first_turn_only(small_model):
+    later = STARTING.model_copy(update={"last_turn_at": BASE_TIME, "last_sequence": 1})
+
+    await run_levels_on(task=later, decision=make_decision(steps=MOVED))
+
+    small_model.assert_not_called()
+
+
+async def test_a_short_title_on_its_way_is_not_written_twice(small_model, mocker):
+    mocker.patch.object(titles, "short_title_pending", return_value=True)
+
+    await run_levels_on(task=STARTING, decision=make_decision(steps=MOVED))
+
+    small_model.assert_not_called()
 
 
 async def test_a_starter_task_keeps_the_title_the_person_picked(small_model):

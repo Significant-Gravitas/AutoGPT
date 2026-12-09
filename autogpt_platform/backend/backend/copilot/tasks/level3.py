@@ -1,8 +1,11 @@
 """Level 3 of the keeper: a small model writes a task's words.
 
 Only when words are needed, in one call per task on its packet: the result
-line of a task that level 1 or Jev closed this turn, with its title when that
-was its first turn (never a starter task's, which the person picked), and,
+line of a task that level 1 or Jev closed this turn; the title of a task on
+its first keeping whose title is still the plain one it was created with
+(neither the chat's title nor a short title reached it, and none is on its
+way: ``titles.title_owed``; never a starter task's, which the person
+picked); and,
 when Jev leaned "finished" without being sure, whether it did finish
 ("cannot tell" allowed). With none of these needed, no call is made. The
 call goes through ``copilot/inference`` on the cheap aux tier, after the
@@ -12,12 +15,13 @@ A reply that is too long, empty or off-format gives way to the fallbacks in
 ``words.py``. A model that cannot be asked (the switch off, no platform key,
 found before anything is read, the allowance spent, an error or a timeout)
 changes nothing. The words never set a status: a settled "finished" closes
-the task only when the saved facts allow it, as Jev's does. No line the
-model writes reaches a task the saved facts or Jev did not close: an open
-task keeps its plain title and level 1's standing line, and a task the
+the task only when the saved facts allow it, as Jev's does. Besides that
+first title, no line the model writes reaches a task the saved facts or Jev
+did not close: an open task keeps level 1's standing line, and a task the
 model's own "finished" closed gets the plain result line
 (``words.fallback_result``), so nothing on a card rests on the Expert, or
-the model, saying it is done.
+the model, saying it is done. The title is asked as a name for what was
+asked, never how far it got.
 """
 
 import asyncio
@@ -78,7 +82,8 @@ SYSTEM_PROMPT = (
     'Reply with JSON: {"title": "", "result": "", "finished": ""}'
 )
 _ASKS = {
-    "title": "- title: a name for the task, 2 to 6 words, no full stop.",
+    "title": "- title: a name for what the customer asked for, 2 to 6 words, "
+    "no full stop. Never say how far the work got.",
     "result": "- result: one line on what the finished task produced, under "
     f"{RESULT_MAX_CHARS} characters, only what the actions show.",
     "finished": "- finished: did this turn finish the task? yes, no or "
@@ -118,15 +123,21 @@ def enabled() -> bool:
 
 
 def words_needed(
-    task: ExpertTask, facts: TaskFacts, decision: Level1Decision, *, settle: bool
+    task: ExpertTask,
+    facts: TaskFacts,
+    decision: Level1Decision,
+    *,
+    settle: bool,
+    plain_title: bool = False,
 ) -> WordsNeeded:
     """Which words this turn calls for, given *decision* so far: a task
-    level 1 or Jev closed gets its result line, and its title on its first
-    turn; an open task only the answer to an unsure "finished"."""
+    level 1 or Jev closed gets its result line; a task still on its plain
+    title (*plain_title*, from ``titles.title_owed``) its title on its first
+    turn; and an unsure "finished" its answer."""
     closed = decision.status == S.DONE and facts.status != S.DONE
     starting = task.last_turn_at is None
     return WordsNeeded(
-        title=closed and starting and task.origin != ExpertTaskOrigin.STARTER,
+        title=plain_title and starting and task.origin != ExpertTaskOrigin.STARTER,
         result=closed,
         settle=settle,
     )

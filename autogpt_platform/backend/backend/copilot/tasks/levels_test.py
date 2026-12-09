@@ -39,9 +39,10 @@ async def test_level_3_asks_only_when_its_wait_fits_the_time_left(
         status=ExpertTaskStatus.DONE, reason="r", steps=steps(("Send", "done"))
     )
 
-    result = await run_levels_on(
-        task=make_task(last_turn_at=None), decision=closed, deadline=deadline
-    )
+    # Still on the plain title the read's ask gave it, so a title is owed.
+    task = make_task(title="Email the three venues about the 12th", last_turn_at=None)
+
+    result = await run_levels_on(task=task, decision=closed, deadline=deadline)
 
     assert small_model.called is called
     assert result.title == ("Venue emails" if called else None)

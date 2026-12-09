@@ -30,9 +30,16 @@ async def task_user() -> AsyncIterator[str]:
         await User.prisma().delete_many(where={"id": user_id})
 
 
-async def new_chat(user_id: str, expert_id: str | None = None) -> str:
+async def new_chat(
+    user_id: str, expert_id: str | None = None, *, title: str | None = None
+) -> str:
+    """A chat of the user's; *title* is the one its first message gave it."""
     row = await ChatSession.prisma().create(
-        data={"userId": user_id, **({"expertId": expert_id} if expert_id else {})}
+        data={
+            "userId": user_id,
+            **({"expertId": expert_id} if expert_id else {}),
+            **({"title": title} if title else {}),
+        }
     )
     return row.id
 

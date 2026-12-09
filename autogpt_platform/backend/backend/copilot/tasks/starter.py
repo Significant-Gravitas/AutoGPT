@@ -14,7 +14,7 @@ import logging
 from prisma.enums import ExpertTaskOrigin
 
 from backend.copilot.tasks.gating import tasks_enabled
-from backend.copilot.tasks.given import first_typed_row
+from backend.copilot.tasks.opening import first_typed_row
 from backend.copilot.tasks.signals import ask_text, is_typed_by_customer
 from backend.copilot.tasks.words import TITLE_MAX_CHARS, fallback_title, trim_words
 from backend.data.db_accessors import chat_db, expert_tasks_db

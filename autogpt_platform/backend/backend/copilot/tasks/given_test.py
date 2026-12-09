@@ -3,7 +3,8 @@
 import pytest
 
 from backend.copilot.tasks.chat_rows_fixtures import assistant_row, user_row
-from backend.copilot.tasks.given import sent_from, work_text
+from backend.copilot.tasks.given import sent_from
+from backend.copilot.tasks.opening import work_text
 
 
 def test_work_sent_from_another_chat_is_known_by_its_sender():

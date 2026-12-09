@@ -1666,6 +1666,13 @@ class ChatConfig(BaseSettings):
         description="Hard limit on starting a task during the reply, off the "
         "turn's path; past it the keeper starts it after the turn.",
     )
+    task_title_timeout_s: float = Field(
+        default=8.0,
+        gt=0,
+        description="Hard limit on writing a new task's short title in the "
+        "background, apart from its creation's own limit; past it the task "
+        "keeps the plain title it was created with.",
+    )
     task_keeper_level1_reserve_s: float = Field(
         default=5.0,
         gt=0,

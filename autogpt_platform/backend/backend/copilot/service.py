@@ -24,6 +24,7 @@ from backend.copilot.chat_platform_header import strip_chat_platform_header
 from backend.copilot.onboarding_interview import INTERVIEW_STATE_TAG
 from backend.copilot.prompting import VOICE_TURN_TAG
 from backend.copilot.sandbox_status import SANDBOX_STATUS_TAG
+from backend.copilot.tasks.gating import tasks_may_be_on
 from backend.data.db_accessors import chat_db, understanding_db
 from backend.data.understanding import (
     BusinessUnderstanding,
@@ -1244,6 +1245,9 @@ async def _update_title_async(
     persistence and cost recording are run as independent best-effort
     steps — a failure in one does not cancel the other, so a flaky
     Prisma call on cost recording never costs us the generated title.
+    Where tasks may be on, a saved title then names the chat's first task
+    (``tasks.titles.chat_title_landed``, which asks the user's switch first
+    and never raises).
     """
     title, response = await _generate_session_title(
         strip_chat_platform_header(message, bridge_origin=bridge_origin),
@@ -1251,9 +1255,12 @@ async def _update_title_async(
         session_id,
     )
 
+    saved = False
     if user_id:
         try:
-            await update_session_title(session_id, user_id, title, only_if_empty=True)
+            saved = await update_session_title(
+                session_id, user_id, title, only_if_empty=True
+            )
             logger.debug("Generated title for session %s", session_id)
         except Exception as e:
             logger.warning("Failed to persist session title for %s: %s", session_id, e)
@@ -1267,6 +1274,12 @@ async def _update_title_async(
             logger.warning(
                 "Failed to record title generation cost for %s: %s", session_id, e
             )
+
+    if saved is True and user_id and tasks_may_be_on():
+        # Lazy import: every task module imports this one.
+        from backend.copilot.tasks.titles import chat_title_landed
+
+        await chat_title_landed(session_id, user_id, title)
 
 
 async def assign_user_to_session(
