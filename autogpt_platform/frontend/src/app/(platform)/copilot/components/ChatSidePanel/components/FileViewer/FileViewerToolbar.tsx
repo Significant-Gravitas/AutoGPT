@@ -1,7 +1,10 @@
 "use client";
 
 import {
+  ArrowExpandDiagonal01Icon,
   ArrowLeft02Icon,
+  ArrowShrinkIcon,
+  Cancel01Icon,
   Copy01Icon,
   Download01Icon,
   MinusSignIcon,
@@ -15,8 +18,11 @@ import { SourceToggle } from "../../../ArtifactPanel/components/SourceToggle";
 
 interface Props {
   fileName: string;
-  /** Set when this file was opened from another one. */
-  onBack?: () => void;
+  /** To the file this one was opened from, or the tab it came from. */
+  onBack: () => void;
+  onClosePanel: () => void;
+  isFullscreen: boolean;
+  onToggleFullscreen?: () => void;
   /** The scale an image is drawn at; absent for anything but an image. */
   zoomPercent?: number;
   onZoomIn?: () => void;
@@ -28,11 +34,14 @@ interface Props {
   onDownload: () => void;
 }
 
-/** The open file's own bar: what it is on the left, what can be done with
- *  it on the right. */
+/** The one bar over an open file: back and what the file is on the left;
+ *  what can be done with it, then the panel's own buttons, on the right. */
 export function FileViewerToolbar({
   fileName,
   onBack,
+  onClosePanel,
+  isFullscreen,
+  onToggleFullscreen,
   zoomPercent,
   onZoomIn,
   onZoomOut,
@@ -43,17 +52,15 @@ export function FileViewerToolbar({
 }: Props) {
   return (
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border-base bg-surface px-3">
-      {onBack && (
-        <Button
-          variant="ghost"
-          size="icon-bar"
-          shape="soft"
-          leadingIcon={ArrowLeft02Icon}
-          onClick={onBack}
-          aria-label="Back to the previous file"
-          className="shrink-0"
-        />
-      )}
+      <Button
+        variant="ghost"
+        size="icon-bar"
+        shape="soft"
+        leadingIcon={ArrowLeft02Icon}
+        onClick={onBack}
+        aria-label="Back"
+        className="shrink-0"
+      />
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <FileTypeIcon fileName={fileName} size={20} />
         <OverflowText
@@ -119,6 +126,26 @@ export function FileViewerToolbar({
           leadingIcon={Download01Icon}
           onClick={onDownload}
           aria-label="Download"
+        />
+        {onToggleFullscreen && (
+          <Button
+            variant="ghost"
+            size="icon-bar"
+            shape="soft"
+            leadingIcon={
+              isFullscreen ? ArrowShrinkIcon : ArrowExpandDiagonal01Icon
+            }
+            onClick={onToggleFullscreen}
+            aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+          />
+        )}
+        <Button
+          variant="ghost"
+          size="icon-bar"
+          shape="soft"
+          leadingIcon={Cancel01Icon}
+          onClick={onClosePanel}
+          aria-label="Close panel"
         />
       </div>
     </div>

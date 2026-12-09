@@ -2,7 +2,7 @@
 
 import { RightPanel } from "@/components/layout/RightPanel/RightPanel";
 import { cn } from "@/lib/utils";
-import { PANEL_RESERVED_WIDTH, useCopilotUIStore } from "../../store";
+import { PANEL_RESERVED_WIDTH } from "../../store";
 import { ComputerFace } from "./components/ComputerFace/ComputerFace";
 import { useArtifactFullscreen } from "../ArtifactPanel/useArtifactFullscreen";
 import { WorkspaceFileCards } from "../WorkspaceFileCards/WorkspaceFileCards";
@@ -38,9 +38,6 @@ export function ChatSidePanel({ sessionId }: Props) {
     maxWidth,
   } = useChatSidePanel(sessionId);
   const { closeProfile } = useProfileToggle();
-  const previewName = useCopilotUIStore(
-    (s) => s.artifactPanel.activeArtifact?.title,
-  );
   const {
     fullscreenRef,
     isFullscreen,
@@ -59,7 +56,10 @@ export function ChatSidePanel({ sessionId }: Props) {
   // A view drilled into from the header or a tab takes the tab row's place,
   // with its back control and the panel's own buttons in one top bar.
   const isActivityDetail = face === "activity" && !!activityStack.current;
-  const hidesTabs = face === "profile" || isActivityDetail;
+  // An open file has one bar of its own: its name, what can be done with it
+  // and the panel's buttons.
+  const hidesTabs =
+    face === "profile" || face === "preview" || isActivityDetail;
 
   function runAfterFullscreenExit(action: () => void) {
     if (document.fullscreenElement !== fullscreenRef.current) {
@@ -87,10 +87,7 @@ export function ChatSidePanel({ sessionId }: Props) {
       {!hidesTabs && (
         <SidePanelTabs
           face={face}
-          previewName={previewName}
-          onClosePreview={() =>
-            runAfterFullscreenExit(() => selectFace(previewTab))
-          }
+          previewTab={previewTab}
           showComputer={showComputerTab}
           onSelect={(value) => runAfterFullscreenExit(() => selectFace(value))}
           onClose={() => runAfterFullscreenExit(close)}
@@ -98,7 +95,16 @@ export function ChatSidePanel({ sessionId }: Props) {
           onToggleFullscreen={canExpand ? toggleFullscreen : undefined}
         />
       )}
-      {face === "preview" && <FilePreviewFace />}
+      {face === "preview" && (
+        <FilePreviewFace
+          onBackToTab={() =>
+            runAfterFullscreenExit(() => selectFace(previewTab))
+          }
+          onClosePanel={() => runAfterFullscreenExit(close)}
+          isFullscreen={isFullscreen}
+          onToggleFullscreen={canExpand ? toggleFullscreen : undefined}
+        />
+      )}
       {face === "computer" && (
         <div className="flex min-h-0 flex-1 flex-col">
           <ComputerFace sessionId={sessionId} expert={expert} />

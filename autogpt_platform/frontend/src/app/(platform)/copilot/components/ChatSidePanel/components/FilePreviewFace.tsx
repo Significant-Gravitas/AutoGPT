@@ -8,9 +8,23 @@ import { FileViewerToolbar } from "./FileViewer/FileViewerToolbar";
 import { type ImageMetrics, stepZoom } from "./FileViewer/helpers";
 import { ImageStage } from "./FileViewer/ImageStage";
 
-/** A file opened from a tab, shown inside the panel under its own tab: a
- *  bar naming it, the file on a stage, and a strip saying what it is. */
-export function FilePreviewFace() {
+interface Props {
+  /** Leaves the file for the tab it was opened from. */
+  onBackToTab: () => void;
+  onClosePanel: () => void;
+  isFullscreen: boolean;
+  onToggleFullscreen?: () => void;
+}
+
+/** A file opened from a tab, taking the panel over: one bar naming it and
+ *  holding every button, the file on a stage, and a strip saying what it
+ *  is. Back returns to the file before it, or to the tab. */
+export function FilePreviewFace({
+  onBackToTab,
+  onClosePanel,
+  isFullscreen,
+  onToggleFullscreen,
+}: Props) {
   const {
     activeArtifact,
     history,
@@ -55,7 +69,10 @@ export function FilePreviewFace() {
     <div className="flex min-h-0 flex-1 flex-col bg-surface select-text">
       <FileViewerToolbar
         fileName={artifact.title}
-        onBack={history.length > 0 ? goBackArtifact : undefined}
+        onBack={history.length > 0 ? goBackArtifact : onBackToTab}
+        onClosePanel={onClosePanel}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={onToggleFullscreen}
         zoomPercent={isImage && metrics ? Math.round(scale * 100) : undefined}
         onZoomIn={() => setZoom(stepZoom(scale, "in"))}
         onZoomOut={() => setZoom(stepZoom(scale, "out"))}

@@ -4,7 +4,6 @@ import {
   ArrowExpandDiagonal01Icon,
   ArrowShrinkIcon,
   Cancel01Icon,
-  Attachment01Icon,
   Clock01Icon,
   ComputerIcon,
   File02Icon,
@@ -26,10 +25,8 @@ interface TabOption {
 
 interface Props {
   face: SidePanelFace;
-  /** The name of the file that is open, which gets a tab of its own. */
-  previewName?: string;
-  /** Closes the open file, back to the tab it was opened from. */
-  onClosePreview: () => void;
+  /** The tab an open file was opened from. */
+  previewTab: "files" | "activity";
   showComputer: boolean;
   onSelect: (value: TabValue) => void;
   onClose: () => void;
@@ -51,16 +48,16 @@ const COMPUTER: TabOption = {
 
 export function SidePanelTabs({
   face,
-  previewName,
+  previewTab,
   showComputer,
   onSelect,
-  onClosePreview,
   onClose,
   isFullscreen,
   onToggleFullscreen,
 }: Props) {
   const options = [FILES, ACTIVITY, ...(showComputer ? [COMPUTER] : [])];
-  const isPreview = face === "preview";
+  // A file opened from a list still belongs to that list's tab.
+  const active = face === "preview" ? previewTab : face;
 
   return (
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border-base px-3">
@@ -70,7 +67,7 @@ export function SidePanelTabs({
         className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto"
       >
         {options.map((option) => {
-          const selected = !isPreview && option.value === face;
+          const selected = option.value === active;
           return (
             <button
               key={option.value}
@@ -90,29 +87,6 @@ export function SidePanelTabs({
             </button>
           );
         })}
-        {isPreview && (
-          <div className="flex h-7 min-w-0 items-center rounded-md bg-shell-active pr-0.5 pl-2 text-foreground-strong">
-            <button
-              type="button"
-              role="tab"
-              aria-selected
-              className="flex min-w-0 items-center gap-1.5 rounded-sm text-body-sm font-medium focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
-            >
-              <Icon icon={Attachment01Icon} size={15} className="shrink-0" />
-              <span className="max-w-40 truncate italic">{previewName}</span>
-            </button>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              shape="soft"
-              withTooltip={false}
-              leadingIcon={Cancel01Icon}
-              onClick={onClosePreview}
-              aria-label="Close file"
-              className="size-6 shrink-0"
-            />
-          </div>
-        )}
       </div>
       <div className="flex shrink-0 items-center gap-0.5">
         {onToggleFullscreen && (
