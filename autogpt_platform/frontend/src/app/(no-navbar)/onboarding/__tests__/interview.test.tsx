@@ -2405,6 +2405,9 @@ describe("onboarding interview: the panel beside the chat on a wide screen", () 
 
     render(<OnboardingPage />);
     await sendAnswer("Yes, that's right.");
+    // The panel's own wait: the close, the read and the rows have their
+    // own budget, so the row's button is not raced in one findBy.
+    await screen.findByText("Is this you?");
     await user.click(
       await screen.findByRole("button", { name: "Edit your work" }),
     );
