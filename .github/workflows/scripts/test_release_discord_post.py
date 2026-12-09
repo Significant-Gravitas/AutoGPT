@@ -1739,6 +1739,20 @@ class TeamNotices(unittest.TestCase):
         self.assertEqual(self.ledger_reads(), 1)  # the post records only
         self.assertEqual(self.world.ledger(), [])
 
+    def test_a_failure_for_a_gone_release_named_by_its_id_is_noticed_once(self):
+        old = self.world.add_release()
+        self.world.add_record(TAG, old["id"], "v1 pending")
+        self.world.add_release()  # a new release takes the tag
+        for _ in range(2):  # the failed run, then a re-run of it
+            self.assertEqual(self.run_job(ANNOUNCE_EVENT="deleted", ANNOUNCE_RELEASE_ID=str(old["id"])), 1)
+        self.assertEqual(len(self.world.notices), 1)
+        self.assertIn("Post state unknown", self.texts()[0])
+        [ledger] = [d for d in self.world.deployments if d["task"] == rdp.NOTICE_TASK]
+        self.assertEqual(ledger["payload"], {"release_id": old["id"]})
+        [noticed] = self.world.ledger()
+        self.assertRegex(noticed, r"^v1 noticed failed [0-9a-f]{8}$")
+        self.assertFalse([c for c in self.world.calls if c[1].startswith("github:releases/")])
+
 
 class Records(unittest.TestCase):
     def setUp(self):

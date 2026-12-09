@@ -1386,7 +1386,9 @@ def notify(ctx: Context, notice_url: str, transport: Transport, sleep: Callable[
     else:
         return 0  # quiet: the team was told while the release was fresh
     release_id = (ctx.release or {}).get("id")
-    release_id = release_id if isinstance(release_id, int) else None
+    # Without a release read from GitHub, as when a gone release's run takes
+    # its post down by id, the ledger is the event's release's.
+    release_id = release_id if isinstance(release_id, int) else ctx.release_id
     if kind is None or ctx.event == "manual":
         # Manual runs never send. A clean run, manual or automatic, clears.
         if kind is None and release_id is not None:
