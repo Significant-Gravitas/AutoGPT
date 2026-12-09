@@ -79,7 +79,6 @@ async def world() -> AsyncIterator[World]:
         subs = {
             "work workflow": await _workflow(user, work.id),
             "personal workflow": await _workflow(user, personal),
-            "untagged workflow": await _workflow(user, None),
             "marketplace workflow": await _workflow(creator, orgs[1]),
             "published personal workflow": await _workflow(user, personal),
             "submitted personal workflow": await _workflow(user, personal),
@@ -168,7 +167,6 @@ def queue(mocker) -> AsyncMock:
     [
         ("work workflow", True),
         ("personal workflow", False),
-        ("untagged workflow", True),
         ("marketplace workflow", True),
         ("published personal workflow", True),
         ("submitted personal workflow", False),
@@ -221,7 +219,7 @@ async def _no_outputs(self, **kwargs):
     yield
 
 
-async def _workflow(user_id: str, org_id: str | None) -> graph_db.GraphModel:
+async def _workflow(user_id: str, org_id: str) -> graph_db.GraphModel:
     graph = await graph_db.create_graph(
         graph_db.make_graph_model(
             graph_db.Graph(
@@ -238,11 +236,6 @@ async def _workflow(user_id: str, org_id: str | None) -> graph_db.GraphModel:
         user_id,
         organization_id=org_id,
     )
-    if org_id is None:
-        # A workflow from before organizations; create_graph now tags every new one.
-        await prisma.agentgraph.update_many(
-            where={"id": graph.id}, data={"organizationId": None}
-        )
     return graph
 
 
@@ -265,6 +258,8 @@ async def _publish(
     graph: graph_db.GraphModel,
     status: SubmissionStatus = SubmissionStatus.APPROVED,
 ) -> None:
+    organization_id = graph.organization_id
+    assert organization_id is not None
     if await prisma.profile.find_first(where={"userId": user_id}) is None:
         await prisma.profile.create(
             data={
@@ -280,11 +275,13 @@ async def _publish(
             "slug": f"briefing-{uuid.uuid4().hex[:8]}",
             "agentGraphId": graph.id,
             "owningUserId": user_id,
+            "owningOrgId": organization_id,
         }
     )
     await prisma.storelistingversion.create(
         data={
             "storeListingId": listing.id,
+            "organizationId": organization_id,
             "version": 1,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
