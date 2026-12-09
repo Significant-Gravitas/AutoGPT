@@ -1355,6 +1355,7 @@ describe("onboarding interview: the ending screens", () => {
   }
 
   async function editTheTeam(user: ReturnType<typeof userEvent.setup>) {
+    await screen.findByText("Is this you?");
     await user.click(
       await screen.findByRole("button", { name: "Edit who you work with" }),
     );
@@ -1483,6 +1484,7 @@ describe("onboarding interview: the ending screens", () => {
 
     render(<OnboardingPage />);
     await sendAnswer("Yes, that's right.");
+    await screen.findByText("Is this you?");
     await user.click(
       await screen.findByRole("button", { name: "Edit your customers" }),
     );
@@ -3112,6 +3114,7 @@ describe("onboarding interview: the panel's ending", () => {
 
     render(<OnboardingPage />);
     await sendAnswer("Yes, that's right.");
+    await screen.findByText("Is this you?");
     await user.click(
       await screen.findByRole("button", { name: "Add your tools" }),
     );
@@ -3654,6 +3657,7 @@ describe("onboarding interview: what the typed interview reports", () => {
 
     render(<OnboardingPage />);
     await sendAnswer("A secret answer about my bakery.");
+    await screen.findByText(GOODBYE);
     await screen.findByRole("button", { name: ENDING_WAY_ON });
 
     const properties = JSON.stringify(
