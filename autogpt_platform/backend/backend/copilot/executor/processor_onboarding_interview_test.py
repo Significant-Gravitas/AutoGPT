@@ -76,7 +76,7 @@ class _Turn:
         self.baseline = MagicMock(return_value=MagicMock())
         self.sdk = MagicMock(return_value=MagicMock())
         self.dummy = MagicMock(return_value=MagicMock())
-        self.use_sdk = AsyncMock(return_value=True)
+        self.use_sdk = MagicMock(return_value=True)
 
     async def run(self, *, test_mode: bool = False, **entry_fields) -> None:
         entry = CoPilotExecutionEntry(
@@ -165,7 +165,7 @@ async def test_an_interview_runs_on_the_fast_path_whatever_the_engine_flags_say(
 
     turn.baseline.assert_called_once()
     turn.sdk.assert_not_called()
-    turn.use_sdk.assert_not_awaited()
+    turn.use_sdk.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -178,7 +178,7 @@ async def test_an_ordinary_chat_still_passes_the_allowance_and_the_engine_flags(
     await turn.run()
 
     turn.refusal.assert_awaited_once_with("user-1")
-    turn.use_sdk.assert_awaited_once()
+    turn.use_sdk.assert_called_once()
     turn.sdk.assert_called_once()
     turn.baseline.assert_not_called()
     # Only an interview's stage is read past the cache.

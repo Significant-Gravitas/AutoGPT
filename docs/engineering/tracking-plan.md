@@ -407,7 +407,7 @@ merges the website pageviews into the new user:
 | `tab_intro_shown` | browser | live | `tab` | A tab intro card is shown. |
 | `tab_intro_cta_clicked` | browser | live | `tab`, `cta` | Its primary CTA is used. |
 | `tab_intro_dismissed` | browser | live | `tab` | It is dismissed any other way. |
-| `integration_connected` | backend | live | `provider`, `credential_type`, `method` | A credential is stored (OAuth, key, device code). |
+| `integration_connected` | backend | live | `provider`, `credential_type`, `method` (`oauth`, `manual`, `device_code`, `sign_in`), `surface` (`api` for the external API; unset in the app), `mcp_server_host` (MCP servers: the server's host name) | A credential is stored, from any path: Connect (OAuth, key, device code; a reconnect counts again), a Google or Microsoft sign-in that creates the account's connection (`sign_in`; one that widens or keeps an existing connection sends nothing), an MCP server (OAuth, or a token, new or re-entered), or the external API. |
 | `credential_oauth_started` | backend | live | `provider` | The backend issues an OAuth login URL (`GET /api/integrations/{provider}/login`). Not Codex. |
 | `credential_oauth_exchange_failed` | backend | live | `provider`, `status_code` (unset for an unexpected error), `failure_class` (`invalid_state`, `provider_unavailable`, `token_exchange`, `credential_merge`), `detail` (redacted, at most 200 characters) | `POST /api/integrations/{provider}/callback` returns an error, on any path. Not Codex. |
 | `credential_card_never_rendered` | browser | live | `provider`, `failure_class` | A provider is missing from the provider map. |
@@ -465,8 +465,8 @@ merges the website pageviews into the new user:
 
 | Event | Sender | Status | Required properties | Fires when |
 | --- | --- | --- | --- | --- |
-| `paywall_viewed` | browser | live | `surface` (`onboarding`, `paywall_gate`, `billing`) | A paywall or plan picker is shown (once per tab per surface): the onboarding subscription step, the in-app paywall modal, the billing page's plan card. The pricing arm comes from PostHog's own `$feature/...` properties. |
-| `plan_selected` | browser | live | `subscription_tier` (`PRO`, `MAX`, `BUSINESS` for Team), `billing_cycle`, `surface`; `pricing_variant` on `onboarding`, only when PostHog has assigned an arm (omitted while flags load and for users outside the rollout, who are not in `control`) | A plan is picked: a plan card on either paywall, or Upgrade / Downgrade on the billing page. |
+| `paywall_viewed` | browser | live | `surface` (`onboarding`, `paywall_gate`, `billing`) | A paywall or plan picker is shown (once per tab per surface): the onboarding subscription step, the in-app paywall modal, the billing page's plan card. |
+| `plan_selected` | browser | live | `subscription_tier` (`PRO`, `MAX`, `BUSINESS` for Team), `billing_cycle`, `surface`; `pricing_variant` went with the onboarding pricing experiment (removed December 2026) | A plan is picked: a plan card on either paywall, or Upgrade / Downgrade on the billing page. |
 | `billing_portal_opened` | browser | live | `surface` (`billing` for the plan card, `billing_payment_method` for the payment method card) | The Stripe billing portal is opened. |
 | `checkout_started` | backend | live | `checkout_kind` (`subscription`, `top_up`, `trial`), `subscription_tier`, `billing_cycle`, `surface` (sent by the client; unset for the low-credit top-up dialog and the legacy `/profile/credits` page), `$feature/<experiment>` for every recorded experiment arm | A Stripe Checkout session is created and its URL returned (subscription, credit top-up or trial card setup). A paid plan changed in place opens no Checkout and sends nothing. |
 | `checkout_abandoned` | browser | live | `checkout_kind`, `surface` | The user returns from Stripe Checkout without paying (the cancel URL: `subscription=cancelled`, `topup=cancel`, `trial=cancelled`, or the paywall modal's `paywall_checkout=cancelled` marker). Browser-sent: Stripe only reports the expiry a day later. A trial abandonment is sent once per tab per surface until the next trial checkout starts, so a refresh on the cancel URL does not count twice but a second real abandonment does. |
@@ -724,11 +724,13 @@ acting as a user sends none.
 
 | Event | Sender | Status | Required properties | Fires when |
 | --- | --- | --- | --- | --- |
-| `$feature_flag_called` | browser (posthog-js) | live | set by PostHog | A PostHog flag is read (`useExperiment`). |
+| `$feature_flag_called` | browser (posthog-js), backend (posthog-python) | live | set by PostHog | A PostHog flag is read (`useExperiment`), or the backend evaluates a flag in `EXPERIMENT_FLAGS` through PostHog (not when an override sets it, or with no PostHog client): `chat-connection-upsell`, when it decides whether someone on the hosted app whose plan doesn't include ChatGPT (below Max) sees ChatGPT as a locked connection. |
 | `chunk_reload_triggered` | browser | live | `surface` (`unhandled_rejection`, `error_boundary`), `path` | Ops signal: a tab on an older build could not load a code chunk after a deploy (`ChunkLoadError`), and the page reloaded once to pick up the current build (`lib/chunk-load-reload.ts`). At most one reload a minute per tab. Not a user action; keep out of funnels. |
 
-Arms are also stored in the database (`analytics.experiment_assignment`),
-so an experiment can be read in PostHog and Looker alike.
+The arms of the experiments in `Experiment` (`backend/data/experiments.py`)
+are also stored in the database (`analytics.experiment_assignment`), so those
+can be read in PostHog and Looker alike. A flag in `EXPERIMENT_FLAGS`, such as
+`chat-connection-upsell`, stores no arm: read it in PostHog.
 
 ## Person properties
 
