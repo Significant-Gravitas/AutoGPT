@@ -5,8 +5,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from backend.copilot.gate.headline import gated_tools, headline_for
+from backend.copilot.gate.headline import _ASK, _OBJECT_ID, gated_tools, headline_for
 from backend.copilot.gate.reads import read_headline
+from backend.copilot.gate.references import Reference
 from backend.copilot.tasks.level1 import PAUSED
 from backend.copilot.tasks.words import fallback_title, lower_first
 from backend.copilot.turn_pause import TurnPause
@@ -63,38 +64,103 @@ def test_a_task_paused_for_budget_asks_to_carry_on():
         assert card.why_now.startswith("Nothing more runs")
 
 
-def _parts(count: int) -> list[ApprovalPart]:
+def _parts(count: int, tool: str = "") -> list[ApprovalPart]:
     at = datetime(2026, 12, 1, tzinfo=timezone.utc)
     return [
-        ApprovalPart(review_id=f"r{n}", tool_call_id=f"c{n}", created_at=at)
+        ApprovalPart(review_id=f"r{n}", tool_call_id=f"c{n}", tool=tool, created_at=at)
         for n in range(count)
     ]
 
 
 @pytest.mark.parametrize(
-    "ask, count, line",
+    "tool, ask, count, line",
     [
-        ("Create library folder", 10, "OK to create these 10 library folders?"),
-        ("Post a message", 2, "OK to post these 2 messages?"),
-        ("Delete a schedule", 3, "OK to delete these 3 schedules?"),
-        ("Set up the trigger", 2, "OK to set up these 2 triggers?"),
-        ("Give a teammate a workflow", 3, "OK to give a teammate a workflow, all 3?"),
-        ("Forget memories", 3, "OK to forget memories, all 3?"),
-        ("Let Max read", 3, "OK to let Max read, all 3?"),
-        ("Reply to inquiry", 4, "OK to reply to inquiry, all 4?"),
-        ("Approve", 5, "OK to approve, all 5?"),
+        (
+            "create_folder",
+            "Create library folder",
+            10,
+            "OK to create these 10 library folders?",
+        ),
+        ("post_to_chat_platform", "Post a message", 2, "OK to post these 2 messages?"),
+        ("delete_schedule", "Delete a schedule", 3, "OK to delete these 3 schedules?"),
+        (
+            "setup_agent_webhook_trigger",
+            "Set up the trigger",
+            2,
+            "OK to set up these 2 triggers?",
+        ),
+        ("bash_exec", "Run a command", 2, "OK to run these 2 commands?"),
+        (
+            "install_expert_workflow",
+            "Give an Expert a workflow",
+            3,
+            "OK to give an Expert a workflow, all 3?",
+        ),
+        (
+            "memory_forget_confirm",
+            "Forget memories",
+            3,
+            "OK to forget memories, all 3?",
+        ),
+        ("web_fetch", "Let Max read", 3, "OK to let Max read, all 3?"),
+        ("run_capability", "Reply to inquiry", 4, "OK to reply to inquiry, all 4?"),
+        ("run_capability", "Approve", 5, "OK to approve, all 5?"),
     ],
 )
-def test_a_grouped_ask_names_what_the_approvals_are(ask, count, line):
-    assert approvals_ask(ask, _parts(count)) == line
+def test_a_grouped_ask_names_what_the_approvals_are(tool, ask, count, line):
+    assert approvals_ask(ask, _parts(count, tool)) == line
 
 
 def test_a_group_of_one_thing_asks_for_it_by_name():
-    parts = _parts(3)
+    parts = _parts(3, "run_capability")
     for part in parts:
         part.headline = "Run “Gmail Send”"
 
     assert approvals_ask("Run", parts) == "OK to run “Gmail Send”, all 3?"
+
+
+def test_parts_of_the_task_ask_together_by_what_they_are():
+    titles = [
+        "Find the right person at each studio",
+        "Draft an intro for each person",
+        "Check each studio's recent work",
+    ]
+    parts = _parts(3, "run_sub_session")
+    for part, title in zip(parts, titles):
+        part.headline = headline_for(
+            "run_sub_session", {"prompt": "Do it.", "title": title}
+        ).text
+
+    assert approvals_ask("Start", parts) == "OK to start these 3 parts of the task?"
+
+
+def test_a_group_ask_follows_the_tool_not_words_another_tool_shares():
+    """A block's preview may ask in a tool's own words; it is not that tool."""
+    parts = _parts(3, "run_capability")
+    for n, part in enumerate(parts):
+        part.headline = f"Create library folder “Client {n}”"
+
+    assert approvals_ask("Create library folder", parts) == (
+        "OK to create library folder, all 3?"
+    )
+
+
+def test_named_parts_with_no_group_ask_are_counted_in_the_plain_ask():
+    """“Give a task to” reads only before a name; several names count the
+    ask that stands alone."""
+    parts = _parts(3, "delegate_to_expert")
+    for part, name in zip(parts, ("Ada", "Bo", "Cy")):
+        part.headline = f"Give a task to “{name}”"
+    same = _parts(2, "delegate_to_expert")
+    for part in same:
+        part.headline = "Give a task to “Ada”"
+
+    assert approvals_ask("Give a task to", parts) == (
+        "OK to give a task to an Expert, all 3?"
+    )
+    assert approvals_ask("Give a task to", same) == (
+        "OK to give a task to “Ada”, all 2?"
+    )
 
 
 _ARTICLE_AFTER_COUNT = re.compile(
@@ -102,20 +168,42 @@ _ARTICLE_AFTER_COUNT = re.compile(
 )
 
 
+def _named_parts(tool: str) -> tuple[str, list[ApprovalPart]]:
+    """Three held calls of *tool*, each naming another object, and the ask
+    their headlines open with."""
+    parts = _parts(3, tool)
+    ask = ""
+    for part, name in zip(parts, ("Ada", "Bo", "Cy")):
+        args = {key: name for key in _ASK[tool].keys}
+        refs = (
+            [Reference(key=_OBJECT_ID[tool], entity="chat_session", id="x", name=name)]
+            if tool in _OBJECT_ID
+            else []
+        )
+        headline = headline_for(tool, args, refs)
+        part.headline, ask = headline.text, headline.ask
+    return ask, parts
+
+
 def _grouped_lines() -> list[tuple[str, str]]:
-    asks = [headline_for(tool, {}).ask for tool in sorted(gated_tools())]
-    reads = [
-        read_headline(tool, args, "Max").ask
-        for tool in ("web_fetch", "read_workspace_file", "unknown_tool")
-        for args in ({}, {"url": "https://example.com/a"})
-    ]
-    return [(ask, approvals_ask(ask, _parts(3))) for ask in asks + reads]
+    lines = []
+    for tool in sorted(gated_tools()):
+        alone = headline_for(tool, {}).ask
+        lines.append((alone, approvals_ask(alone, _parts(3, tool))))
+        named, parts = _named_parts(tool)
+        lines.append((alone, approvals_ask(named, parts)))
+    for tool in ("web_fetch", "read_workspace_file", "unknown_tool"):
+        for args in ({}, {"url": "https://example.com/a"}):
+            ask = read_headline(tool, args, "Max").ask
+            lines.append((ask, approvals_ask(ask, _parts(3, tool))))
+    return lines
 
 
 @pytest.mark.parametrize("ask, line", _grouped_lines())
 def test_every_gated_ask_reads_right_as_a_group(ask, line):
-    """Every ask the gate can make, grouped: either it names the things
-    ("these 3 schedules") or it keeps its own words and counts them."""
+    """Every ask the gate can make, grouped, whether its calls name their
+    objects or not: either it names the things ("these 3 schedules") or it
+    keeps its own words, as they read alone, and counts them."""
     assert line.startswith("OK to ") and line.endswith("?")
     assert not _ARTICLE_AFTER_COUNT.search(line), line
     assert not re.search(r"these \d+ .*\b(a|an|another)\b", line), line

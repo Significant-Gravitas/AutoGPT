@@ -1574,7 +1574,7 @@
         "subject": {
           "kind": "tool",
           "key": "bash_exec",
-          "name": "Run a command in the sandbox",
+          "name": "Run a command",
           "effect": "shell",
           "irreversible": false,
           "block_id": null
@@ -1584,7 +1584,7 @@
         "decided_by": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Run a command in the sandbox",
+          "ask": "Run a command",
           "object": null,
           "object_key": null
         },
@@ -1592,7 +1592,7 @@
         "workflow": null,
         "preview": null
       },
-      "instructions": "Run a command in the sandbox",
+      "instructions": "Run a command",
       "editable": false,
       "status": "WAITING"
     },

@@ -110,6 +110,34 @@ _CALLS: list[tuple[str, str, dict[str, Any]]] = [
             "wait_for_result": 180,
         },
     ),
+    *(
+        (
+            f"Part of the task: {story}",
+            "run_sub_session",
+            {"prompt": prompt, "title": title, "wait_for_result": 280},
+        )
+        for story, title, prompt in (
+            (
+                "people",
+                "Find the right person at each studio",
+                "Use block:f8d2f28d-6c1e-4f0a-9b2e-3d4c5b6a7f80 via run_capability "
+                "to find the head of partnerships at Brightwave Studios, Kettle "
+                "Lane and Lumen Works. Return a table with a source for each.",
+            ),
+            (
+                "intros",
+                "Draft a short intro to each of them",
+                "Write a three-sentence intro email to each person in the table, "
+                "naming one recent project of their studio. Do not send anything.",
+            ),
+            (
+                "recent work",
+                "Check what each studio shipped this year",
+                "List the projects each of the three studios launched this year, "
+                "with a link to each, so the intros can name one of them.",
+            ),
+        )
+    ),
 ]
 
 

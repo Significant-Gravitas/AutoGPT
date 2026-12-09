@@ -4,7 +4,7 @@
 from pydantic import BaseModel
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
-from backend.copilot.gate.headline import group_ask
+from backend.copilot.gate.headline import alone_ask, group_ask
 from backend.copilot.tasks.approvals import result_line
 from backend.copilot.tasks.level1 import PAUSED, QUESTION
 from backend.copilot.tasks.words import fallback_result, lower_first
@@ -96,17 +96,25 @@ def review_headline(review: PendingHumanReviewModel) -> CardHeadline:
 
 def approvals_ask(ask: str, parts: list[ApprovalPart]) -> str:
     """One approval asks its own headline. Several name what they are ("OK
-    to create these 10 library folders?") when the gate's table says how;
-    else they ask for the one thing they share, or the ask itself, counted
-    ("OK to run “Gmail Send”, all 3?")."""
+    to create these 10 library folders?") when the gate's table says how
+    for their tool; else they ask for the one thing they share, or the ask
+    as it reads alone, counted ("OK to run “Gmail Send”, all 3?")."""
     if len(parts) == 1:
         return f"OK to {lower_first(parts[0].headline or ask)}?"
-    group = group_ask(ask, len(parts))
+    tool = _tool_of(parts[0])
+    group = group_ask(tool, len(parts))
     if group:
         return f"OK to {group}?"
     headlines = {part.headline for part in parts}
     shared = headlines.pop() if len(headlines) == 1 else None
-    return f"OK to {lower_first(shared or ask)}, all {len(parts)}?"
+    return f"OK to {lower_first(shared or alone_ask(tool, ask))}, all {len(parts)}?"
+
+
+def _tool_of(part: ApprovalPart) -> str:
+    """The tool the part's call was held for: its link's, else its card's."""
+    payload = part.review.payload if part.review is not None else None
+    tool = payload.get("tool") if isinstance(payload, dict) else None
+    return part.tool or (tool if isinstance(tool, str) else "")
 
 
 def result_ask(view: TaskView) -> str:

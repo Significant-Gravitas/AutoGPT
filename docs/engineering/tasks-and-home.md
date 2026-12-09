@@ -655,6 +655,54 @@ the approvals of one kind from one park as one card
 (`tasks/approvals.py::approval_group_key`: same task, same subject, same park
 turn). A card parked in a later turn never joins an older group.
 
+- **The words a card asks in.** Every held call is named from one table,
+  `copilot/gate/headline.py::_ASK`, which the chat's card, its held row and
+  rule chip, Home's approval cards, the old Home attention rows, the
+  channels' cards and the review row all read. The rule: each ask names
+  the outcome for the customer, with no tool words ("subtask", "block",
+  "sandbox", "agent", "graph"); `gate/headline_test.py` fails any entry
+  that uses one. Each entry has two phrasings: `alone`, when nothing names
+  the call's object, and `named`, put before the object's name when an
+  argument or a resolved id names it (the rest read the same both ways):
+
+  | Tool | Alone | Before a name |
+  | --- | --- | --- |
+  | `bash_exec` | Run a command | |
+  | `browser_act` | Use the open web page | |
+  | `desktop_browser` | Use the browser on your computer | |
+  | `run_capability` | Run a step (a block names itself: Run “Gmail Send”) | |
+  | `message_session` | Send a message to another chat | Send a message to “Q3 planning” |
+  | `run_sub_session` | Start a part of the task | Start “Find the right person at each studio” |
+  | `delegate_to_expert` | Give a task to an Expert | Give a task to “Ada” |
+  | `handoff_to_expert` | Hand this chat to an Expert | Hand this chat to “Ada” |
+  | `install_expert_workflow`, `remove_expert_workflow` | Give an Expert a workflow, Take a workflow from an Expert | |
+  | `grant_expert_credential`, `revoke_expert_credential` | Give an Expert an account, Take an account from an Expert | |
+  | `confirm_expert_soul_update` | Confirm the Expert change | |
+
+  Several held calls of one tool on one Home card ask together when the
+  table has a group ask for that tool ("OK to run these 3 commands?",
+  "OK to start these 3 parts of the task?"); it is looked up by the tool's
+  name (`group_ask`), never by the ask's words. Without one they ask for
+  the one thing they share, or the ask as it reads alone, counted ("OK to
+  give a task to an Expert, all 3?"). These cards exist only with Auto
+  mode (`copilot-auto-mode`), so the words change for every such account,
+  tasks on or off.
+- **A part of the task's title.** `run_sub_session` takes a required
+  `title` ("Up to 8 words, what this part does, written for the
+  customer."), and its card is headed by it (`sub_work_title`): the title
+  when it reads as a card line, cut to 8 words and 60 characters. A call
+  can still come without one, since the SDK engine drops `required` from
+  every tool's schema and the baseline engine does not check it; the tool
+  ignores the title and runs the same. Then the card's name is made from
+  the prompt: its first sentence that is not a persona ("You are a..."),
+  without backticked code, `@@agptfile:` references, `block:` and `tool:`
+  references, "via run_..." and UUIDs, and without the words that only led
+  to them ("Use block:... to find" reads "Find"), at most 8 words. When
+  nothing plain is left (a tool name, "block", "sandbox", markup or an
+  address) the card asks "Start a part of the task". This fallback is the
+  only place a prompt's words reach a card's headline. Home's grouped card
+  shows each part as a row named by its title, so three parts no longer
+  read "Start a subtask (1)", "(2)", "(3)".
 - **The call a card names.** A card names its call by the model's own id for
   it, the id the chat saves the call and its result under, so the keeper,
   Home, the email and the chat's alert find it by the chat's call id. The
@@ -999,9 +1047,10 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   stuck task, a new result. One approval asks its own headline ("OK to
   create library folder “Client notes”?"); a group names what it holds when
   the gate's table has a grouped wording for the tool
-  (`gate/headline.group_ask`: "OK to create these 10 library folders?"),
-  else asks for the one thing its cards share or the ask itself, counted
-  ("OK to run “Gmail Send”, all 3?"). Order: what needs the person, the
+  (`gate/headline.group_ask`, looked up by the tool's name: "OK to create
+  these 10 library folders?"), else asks for the one thing its cards share
+  or the ask as it reads alone, counted ("OK to run “Gmail Send”, all
+  3?"; see "The words a card asks in" under Approvals). Order: what needs the person, the
   card holding up the most other waiting items first (approvals behind an
   open question in the same chat; the expert's other tasks waiting on a
   sign-in), then the oldest; then new results, newest first; skipped cards

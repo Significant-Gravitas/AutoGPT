@@ -224,6 +224,42 @@ def mock_model(monkeypatch):
 
 
 class TestRunSubSession:
+    def test_the_model_is_asked_for_a_title_for_the_customer(self):
+        """The approval card names the part by it (gate/headline.py)."""
+        params = RunSubSessionTool().parameters
+
+        assert params["required"] == ["prompt", "title"]
+        assert params["properties"]["title"] == {
+            "type": "string",
+            "description": (
+                "Up to 8 words, what this part does, written for the customer."
+            ),
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "title", [None, "", "   ", "Find the right person at each studio"]
+    )
+    async def test_a_call_runs_the_same_with_or_without_its_title(
+        self, title, mock_queue, mock_waiter, mock_model
+    ):
+        """The SDK drops ``required`` and the baseline engine does not check
+        it, so a call can come without its title; it still runs, and the
+        title never reaches the part's own prompt."""
+        extra = {} if title is None else {"title": title}
+
+        r = await RunSubSessionTool()._execute(
+            user_id="alice",
+            session=_session("alice"),
+            prompt="hi",
+            wait_for_result=0,
+            **extra,
+        )
+
+        assert isinstance(r, SubSessionStatusResponse)
+        mock_waiter.assert_awaited_once()
+        assert mock_waiter.await_args.kwargs["message"] == "hi"
+
     @pytest.mark.asyncio
     async def test_missing_prompt_returns_error(self):
         r = await RunSubSessionTool()._execute(

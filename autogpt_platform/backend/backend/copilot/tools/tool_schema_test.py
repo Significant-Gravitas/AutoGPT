@@ -359,8 +359,14 @@ from ._test_data import make_session
 # end_interview:
 #     merged tree                                 87,037
 #     + headroom                         +300     87,337
+# Raised for run_sub_session's title argument (SECRT-4061): the approval card
+# names each part of a task by it. Declared for every account, since a tool's
+# parameters cannot follow a flag. Measured on this branch at a00561ccc5:
+#     branch before the argument                  87,037
+#     + run_sub_session.title           +118      87,155
+#     + headroom                        +300      87,455
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 87_337
+_CHAR_BUDGET = 87_455
 
 
 @pytest.fixture(scope="module")
@@ -612,8 +618,13 @@ def test_total_schema_char_budget() -> None:
 #     dev 40072102bf                              75,370
 #     + desktop_browser                +1,509     76,879
 #     + headroom                         +300     77,179
+# run_sub_session's title argument, the same as ``_CHAR_BUDGET`` above, is in
+# the largest session. Measured on this branch at a00561ccc5:
+#     branch before the argument                  77,130
+#     + run_sub_session.title           +104      77,234
+#     + headroom                        +300      77,534
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 77_179
+_SESSION_WIRE_BUDGET = 77_534
 
 
 def test_largest_declared_session_wire_budget() -> None:

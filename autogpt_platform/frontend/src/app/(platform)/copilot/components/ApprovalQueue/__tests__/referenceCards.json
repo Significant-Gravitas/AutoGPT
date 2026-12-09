@@ -491,7 +491,7 @@
         "subject": {
           "kind": "tool",
           "key": "message_session",
-          "name": "Message another chat",
+          "name": "Send a message to another chat",
           "effect": "platform",
           "irreversible": false,
           "block_id": null
@@ -501,7 +501,7 @@
         "decided_by": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Message another chat",
+          "ask": "Send a message to",
           "object": "Q3 planning",
           "object_key": "session_id"
         },
@@ -603,7 +603,7 @@
         "subject": {
           "kind": "tool",
           "key": "grant_expert_credential",
-          "name": "Give a teammate an account",
+          "name": "Give an Expert an account",
           "effect": "platform",
           "irreversible": false,
           "block_id": null
@@ -613,7 +613,7 @@
         "decided_by": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Give a teammate an account",
+          "ask": "Give an Expert an account",
           "object": "GitHub (work)",
           "object_key": "credential_id"
         },
@@ -1045,7 +1045,7 @@
         "subject": {
           "kind": "tool",
           "key": "install_expert_workflow",
-          "name": "Give a teammate a workflow",
+          "name": "Give an Expert a workflow",
           "effect": "platform",
           "irreversible": false,
           "block_id": null
@@ -1055,7 +1055,7 @@
         "decided_by": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Give a teammate a workflow",
+          "ask": "Give an Expert a workflow",
           "object": null,
           "object_key": null
         },
@@ -1116,7 +1116,7 @@
         "subject": {
           "kind": "tool",
           "key": "remove_expert_workflow",
-          "name": "Take a workflow from a teammate",
+          "name": "Take a workflow from an Expert",
           "effect": "platform",
           "irreversible": false,
           "block_id": null
@@ -1126,7 +1126,7 @@
         "decided_by": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Take a workflow from a teammate",
+          "ask": "Take a workflow from an Expert",
           "object": "Receipt matcher",
           "object_key": "workflow_id"
         },
@@ -1624,7 +1624,7 @@
         "subject": {
           "kind": "tool",
           "key": "delegate_to_expert",
-          "name": "Hand a task to a teammate",
+          "name": "Give a task to an Expert",
           "effect": "team",
           "irreversible": false,
           "block_id": null
@@ -1634,7 +1634,7 @@
         "decided_by": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Hand a task to a teammate",
+          "ask": "Give a task to",
           "object": "Ada",
           "object_key": "expert_id"
         },
@@ -1643,6 +1643,204 @@
         "preview": null
       },
       "instructions": "delegate_to_expert",
+      "editable": false,
+      "status": "WAITING"
+    }
+  },
+  {
+    "story": "Part of the task: people",
+    "review": {
+      "node_exec_id": "copilot-node-gate-run_sub_session:5672b4e8b21d9553",
+      "node_id": "copilot-node-gate-run_sub_session",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "run_sub_session",
+        "arguments": {
+          "prompt": "Use block:f8d2f28d-6c1e-4f0a-9b2e-3d4c5b6a7f80 via run_capability to find the head of partnerships at Brightwave Studios, Kettle Lane and Lumen Works. Return a table with a source for each.",
+          "title": "Find the right person at each studio",
+          "wait_for_result": 280
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "prompt",
+            "label": "Task",
+            "format": null
+          },
+          {
+            "key": "title",
+            "label": "Title",
+            "format": null
+          },
+          {
+            "key": "wait_for_result",
+            "label": "Waits up to",
+            "format": "seconds"
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-run_sub_session",
+        "turn": 1,
+        "mode": "ask_first",
+        "subject": {
+          "kind": "tool",
+          "key": "run_sub_session",
+          "name": "Start a part of the task",
+          "effect": "platform",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Ask First is on for this chat, so this action needs your approval.",
+        "reason_kind": "mode",
+        "decided_by": null,
+        "chat_rules_allowed": ["allow", "judge"],
+        "headline": {
+          "ask": "Start",
+          "object": "Find the right person at each studio",
+          "object_key": "title"
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": null
+      },
+      "instructions": "run_sub_session",
+      "editable": false,
+      "status": "WAITING"
+    }
+  },
+  {
+    "story": "Part of the task: intros",
+    "review": {
+      "node_exec_id": "copilot-node-gate-run_sub_session:c47a86ac0ef30fee",
+      "node_id": "copilot-node-gate-run_sub_session",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "run_sub_session",
+        "arguments": {
+          "prompt": "Write a three-sentence intro email to each person in the table, naming one recent project of their studio. Do not send anything.",
+          "title": "Draft a short intro to each of them",
+          "wait_for_result": 280
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "prompt",
+            "label": "Task",
+            "format": null
+          },
+          {
+            "key": "title",
+            "label": "Title",
+            "format": null
+          },
+          {
+            "key": "wait_for_result",
+            "label": "Waits up to",
+            "format": "seconds"
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-run_sub_session",
+        "turn": 1,
+        "mode": "ask_first",
+        "subject": {
+          "kind": "tool",
+          "key": "run_sub_session",
+          "name": "Start a part of the task",
+          "effect": "platform",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Ask First is on for this chat, so this action needs your approval.",
+        "reason_kind": "mode",
+        "decided_by": null,
+        "chat_rules_allowed": ["allow", "judge"],
+        "headline": {
+          "ask": "Start",
+          "object": "Draft a short intro to each of them",
+          "object_key": "title"
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": null
+      },
+      "instructions": "run_sub_session",
+      "editable": false,
+      "status": "WAITING"
+    }
+  },
+  {
+    "story": "Part of the task: recent work",
+    "review": {
+      "node_exec_id": "copilot-node-gate-run_sub_session:550c2edd76bf974b",
+      "node_id": "copilot-node-gate-run_sub_session",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "run_sub_session",
+        "arguments": {
+          "prompt": "List the projects each of the three studios launched this year, with a link to each, so the intros can name one of them.",
+          "title": "Check what each studio shipped this year",
+          "wait_for_result": 280
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "prompt",
+            "label": "Task",
+            "format": null
+          },
+          {
+            "key": "title",
+            "label": "Title",
+            "format": null
+          },
+          {
+            "key": "wait_for_result",
+            "label": "Waits up to",
+            "format": "seconds"
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-run_sub_session",
+        "turn": 1,
+        "mode": "ask_first",
+        "subject": {
+          "kind": "tool",
+          "key": "run_sub_session",
+          "name": "Start a part of the task",
+          "effect": "platform",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Ask First is on for this chat, so this action needs your approval.",
+        "reason_kind": "mode",
+        "decided_by": null,
+        "chat_rules_allowed": ["allow", "judge"],
+        "headline": {
+          "ask": "Start",
+          "object": "Check what each studio shipped this year",
+          "object_key": "title"
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": null
+      },
+      "instructions": "run_sub_session",
       "editable": false,
       "status": "WAITING"
     }
