@@ -307,7 +307,8 @@ export default function AuthorizePage() {
                   <Icon
                     icon={CheckmarkBadge01Icon}
                     tone="success"
-                    className="mt-0.5"
+                    className="mt-0.5 shrink-0"
+                    aria-hidden="true"
                   />
                   <Text variant="body">
                     {SCOPE_DESCRIPTIONS[scopeKey as APIKeyPermission] ||
