@@ -34,8 +34,8 @@ interface Props {
   onDownload: () => void;
 }
 
-/** The one bar over an open file: back and what the file is on the left;
- *  what can be done with it, then the panel's own buttons, on the right. */
+/** Two rows over an open file: back, what the file is and the panel's close
+ *  button; then everything that can be done with the file. */
 export function FileViewerToolbar({
   fileName,
   onBack,
@@ -51,94 +51,26 @@ export function FileViewerToolbar({
   onDownload,
 }: Props) {
   return (
-    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border-base bg-surface px-3">
-      <Button
-        variant="ghost"
-        size="icon-bar"
-        shape="soft"
-        leadingIcon={ArrowLeft02Icon}
-        onClick={onBack}
-        aria-label="Back"
-        className="shrink-0"
-      />
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <FileTypeIcon fileName={fileName} size={20} />
-        <OverflowText
-          value={fileName}
-          variant="body"
-          tone="secondary"
-          overflow="middle"
-        />
-      </div>
-      <div className="flex shrink-0 items-center gap-0.5">
-        {zoomPercent !== undefined && (
-          <div className="mr-1 flex items-center gap-0.5">
-            <Button
-              variant="ghost"
-              size="icon-bar"
-              shape="soft"
-              leadingIcon={MinusSignIcon}
-              onClick={onZoomOut}
-              aria-label="Zoom out"
-            />
-            <Text
-              as="span"
-              variant="body-sm"
-              tone="secondary"
-              tabular
-              className="w-11 text-center"
-              aria-live="polite"
-            >
-              {zoomPercent}%
-            </Text>
-            <Button
-              variant="ghost"
-              size="icon-bar"
-              shape="soft"
-              leadingIcon={PlusSignIcon}
-              onClick={onZoomIn}
-              aria-label="Zoom in"
-            />
-          </div>
-        )}
-        {onSourceToggle && (
-          <div className="mr-1">
-            <SourceToggle
-              isSourceView={isSourceView ?? false}
-              onToggle={onSourceToggle}
-            />
-          </div>
-        )}
-        {onCopy && (
-          <Button
-            variant="ghost"
-            size="icon-bar"
-            shape="soft"
-            leadingIcon={Copy01Icon}
-            onClick={onCopy}
-            aria-label="Copy"
-          />
-        )}
+    <div className="shrink-0 border-b border-border-base bg-surface">
+      <div className="flex h-11 items-center gap-2 px-3">
         <Button
           variant="ghost"
           size="icon-bar"
           shape="soft"
-          leadingIcon={Download01Icon}
-          onClick={onDownload}
-          aria-label="Download"
+          leadingIcon={ArrowLeft02Icon}
+          onClick={onBack}
+          aria-label="Back"
+          className="shrink-0"
         />
-        {onToggleFullscreen && (
-          <Button
-            variant="ghost"
-            size="icon-bar"
-            shape="soft"
-            leadingIcon={
-              isFullscreen ? ArrowShrinkIcon : ArrowExpandDiagonal01Icon
-            }
-            onClick={onToggleFullscreen}
-            aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <FileTypeIcon fileName={fileName} size={20} />
+          <OverflowText
+            value={fileName}
+            variant="body"
+            tone="secondary"
+            overflow="middle"
           />
-        )}
+        </div>
         <Button
           variant="ghost"
           size="icon-bar"
@@ -147,6 +79,82 @@ export function FileViewerToolbar({
           onClick={onClosePanel}
           aria-label="Close panel"
         />
+      </div>
+      {/* What can be done with the file: how it is shown on the left, what
+          leaves with it on the right. */}
+      <div className="flex h-10 items-center gap-2 border-t border-border-base px-3">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          {zoomPercent !== undefined && (
+            <div className="flex items-center gap-0.5">
+              <Button
+                variant="ghost"
+                size="icon-bar"
+                shape="soft"
+                leadingIcon={MinusSignIcon}
+                onClick={onZoomOut}
+                aria-label="Zoom out"
+              />
+              <Text
+                as="span"
+                variant="body-sm"
+                tone="secondary"
+                tabular
+                className="w-11 text-center"
+                aria-live="polite"
+              >
+                {zoomPercent}%
+              </Text>
+              <Button
+                variant="ghost"
+                size="icon-bar"
+                shape="soft"
+                leadingIcon={PlusSignIcon}
+                onClick={onZoomIn}
+                aria-label="Zoom in"
+              />
+            </div>
+          )}
+          {onSourceToggle && (
+            <div>
+              <SourceToggle
+                isSourceView={isSourceView ?? false}
+                onToggle={onSourceToggle}
+              />
+            </div>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {onCopy && (
+            <Button
+              variant="ghost"
+              size="icon-bar"
+              shape="soft"
+              leadingIcon={Copy01Icon}
+              onClick={onCopy}
+              aria-label="Copy"
+            />
+          )}
+          <Button
+            variant="ghost"
+            size="icon-bar"
+            shape="soft"
+            leadingIcon={Download01Icon}
+            onClick={onDownload}
+            aria-label="Download"
+          />
+          {onToggleFullscreen && (
+            <Button
+              variant="ghost"
+              size="icon-bar"
+              shape="soft"
+              leadingIcon={
+                isFullscreen ? ArrowShrinkIcon : ArrowExpandDiagonal01Icon
+              }
+              onClick={onToggleFullscreen}
+              aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+            />
+          )}
+        </div>
       </div>
     </div>
   );
