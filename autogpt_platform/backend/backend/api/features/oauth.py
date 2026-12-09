@@ -50,7 +50,20 @@ from PIL import Image
 from prisma.enums import APIKeyPermission
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
+from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.features.local_executor.gating import is_local_executor_enabled
+from backend.api.features.local_executor.oauth_app import is_local_pc_app
+from backend.api.features.oauth_client_metadata import (
+    ClientMetadataError,
+    client_host,
+    find_metadata_document_client,
+    is_metadata_document_client_id,
+    is_verified_client_host,
+    open_client_refusal,
+)
+from backend.api.features.oauth_client_policy import redirect_host_blocked
+from backend.api.features.oauth_metadata import oauth_issuer
+from backend.api.features.oauth_registration import router as registration_router
 from backend.api.utils.validation_errors import bounded_validation_errors
 from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.tools.local_pc_shim import get_shim_manager
@@ -80,13 +93,14 @@ from backend.data.auth.oauth import (
     validate_scopes,
 )
 from backend.util.settings import Settings
-from backend.util.text_limits import MAX_ID_LENGTH, MAX_URL_LENGTH
+from backend.util.text_limits import MAX_URL_LENGTH
 from backend.util.virus_scanner import scan_content_safe
 
 settings = Settings()
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+router.include_router(registration_router)
 
 # The consent page sends the client's state to Approve and Deny alike, so
 # both take the same bound, far above any state a client sends.
@@ -157,6 +171,24 @@ class OAuthApplicationPublicInfo(BaseModel):
     description: Optional[str] = None
     logo_url: Optional[str] = None
     scopes: list[str]
+    self_registered: bool = Field(
+        description="The application registered or described itself; nobody has "
+        "reviewed it"
+    )
+    client_host: Optional[str] = Field(
+        default=None,
+        description="The host of a client identified by a metadata document, "
+        "whose URL is its client ID",
+    )
+    verified: bool = Field(
+        default=False,
+        description="client_host is one the instance lists as verified",
+    )
+    local_pc: bool = Field(
+        default=False,
+        description="The application is this instance's own app for connecting "
+        "a computer as a Local PC, which signs in from that computer",
+    )
 
 
 # ============================================================================
@@ -165,7 +197,8 @@ class OAuthApplicationPublicInfo(BaseModel):
 
 
 @router.get(
-    "/app/{client_id}",
+    # A client ID can be a URL, whose slashes arrive decoded.
+    "/app/{client_id:path}",
     responses={
         400: {"description": "redirect_uri is not registered for the application"},
         404: {"description": "Application not found or disabled"},
@@ -196,8 +229,17 @@ async def get_oauth_app_info(
     - description: Application description (if provided)
     - scopes: List of scopes the application is allowed to request
     """
-    app = await get_oauth_application(client_id)
-    if not app or not app.is_active:
+    try:
+        app = await _find_app(client_id, user_id)
+    except ClientMetadataError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"The application's metadata document can't be used: {e}",
+        ) from e
+    # An app with no owner stops with the setting that admits it, and a blocked
+    # app stops everywhere, so the pages don't offer a sign-in that /authorize
+    # or /token would refuse.
+    if not app or not app.is_active or open_client_refusal(app) or _blocked(app):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Application not found",
@@ -213,7 +255,19 @@ async def get_oauth_app_info(
         description=app.description,
         logo_url=app.logo_url,
         scopes=[s.value for s in app.scopes],
+        self_registered=app.owner_id is None,
+        client_host=(host := client_host(app)),
+        verified=bool(host and is_verified_client_host(host)),
+        local_pc=is_local_pc_app(app.client_id),
     )
+
+
+async def _find_app(client_id: str, user_id: str) -> Optional[OAuthApplicationInfo]:
+    """The app a client ID names, through its metadata document when the ID
+    is one's URL, for the signed-in user."""
+    if is_metadata_document_client_id(client_id):
+        return await find_metadata_document_client(client_id, user_id)
+    return await get_oauth_application(client_id)
 
 
 # ============================================================================
@@ -255,7 +309,8 @@ class AuthorizeResponse(BaseModel):
 class DenyAuthorizeRequest(BaseModel):
     """OAuth 2.0 authorization denial request."""
 
-    client_id: str = Field(description="Client identifier", max_length=MAX_ID_LENGTH)
+    # A metadata document's URL is a client ID too.
+    client_id: str = Field(description="Client identifier", max_length=MAX_URL_LENGTH)
     redirect_uri: str = Field(description="Redirect URI", max_length=MAX_URL_LENGTH)
     # It goes back to the client on the redirect URL. Approve's bound: the
     # consent page sends Deny the same state.
@@ -265,10 +320,16 @@ class DenyAuthorizeRequest(BaseModel):
 
 
 async def _get_valid_authorization_app(
-    client_id: str, redirect_uri: str
+    client_id: str, redirect_uri: str, user_id: str
 ) -> OAuthApplicationInfo:
-    app = await get_oauth_application(client_id)
-    if not app or not app.is_active:
+    try:
+        app = await _find_app(client_id, user_id)
+    except ClientMetadataError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid OAuth client: {e}",
+        ) from e
+    if not app or not app.is_active or _blocked(app):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or inactive OAuth client",
@@ -279,6 +340,15 @@ async def _get_valid_authorization_app(
             detail="Invalid redirect_uri",
         )
     return app
+
+
+def _blocked(app: OAuthApplicationInfo) -> bool:
+    """Whether the blocklist cuts the app off: it sends users to a blocked
+    host, or its metadata document is on one. App info, /authorize and /token
+    all ask, through any of its redirect URIs, so no sign-in starts that
+    /token would refuse."""
+    document = [app.client_id] if client_host(app) else []
+    return any(redirect_host_blocked(uri) for uri in [*app.redirect_uris, *document])
 
 
 @router.post("/authorize")
@@ -318,7 +388,7 @@ async def authorize(
     # a URI no registered, active client vouches for.
     try:
         app = await _get_valid_authorization_app(
-            request.client_id, request.redirect_uri
+            request.client_id, request.redirect_uri, user_id
         )
     except HTTPException:
         raise
@@ -394,6 +464,26 @@ async def authorize(
                 "Application is not authorized for all requested scopes. "
                 f"Allowed: {', '.join(s.value for s in app.scopes)}",
             )
+        # An app with no owner stops with the setting that admits its kind, and
+        # gets only what the MCP tools need, which can be fewer permissions
+        # than its row holds.
+        if refusal := open_client_refusal(app):
+            return _error_redirect_url(
+                request.redirect_uri,
+                request.state,
+                "unauthorized_client",
+                refusal[:1].upper() + refusal[1:],
+            )
+        if app.owner_id is None and (
+            outside := {s.value for s in requested_scopes} - set(mcp_scopes())
+        ):
+            return _error_redirect_url(
+                request.redirect_uri,
+                request.state,
+                "invalid_scope",
+                "A self-registered application can only request the MCP "
+                f"server's permissions, not {', '.join(sorted(outside))}",
+            )
 
         # Linking a computer belongs to the Local PC rollout, like every Local
         # PC route and connection. Checked at sign-in too, so a user outside
@@ -425,6 +515,7 @@ async def authorize(
         params = {
             "code": auth_code.code,
             "state": request.state,
+            "iss": str(oauth_issuer()),
         }
         redirect_url = _redirect_url_with_params(request.redirect_uri, params)
 
@@ -457,9 +548,9 @@ async def authorize(
 )
 async def deny_authorization(
     request: DenyAuthorizeRequest = Body(),
-    _user_id: str = Security(get_user_id),
+    user_id: str = Security(get_user_id),
 ) -> AuthorizeResponse:
-    await _get_valid_authorization_app(request.client_id, request.redirect_uri)
+    await _get_valid_authorization_app(request.client_id, request.redirect_uri, user_id)
     return _error_redirect_url(
         request.redirect_uri,
         request.state,
@@ -478,6 +569,7 @@ def _error_redirect_url(
     params = {
         "error": error,
         "state": state,
+        "iss": str(oauth_issuer()),
     }
     if error_description:
         params["error_description"] = error_description
@@ -637,6 +729,24 @@ async def _issue_tokens(http_request: Request) -> TokenResponse:
             "unauthorized_client: this application is not registered for the "
             f"{request.grant_type} grant",
         )
+    # Turning the setting off stops every self-registered client getting
+    # codes and tokens, not only new registrations. An access token it already
+    # holds works until it expires, within the hour.
+    if refusal := open_client_refusal(app):
+        raise _TokenError(
+            status.HTTP_400_BAD_REQUEST,
+            "unauthorized_client",
+            f"unauthorized_client: {refusal}",
+        )
+    # Blocking a host cuts off the apps that send users there, and a client
+    # identified by a document on it: no new access tokens, so the ones they
+    # hold run out within the hour.
+    if _blocked(app):
+        raise _TokenError(
+            status.HTTP_400_BAD_REQUEST,
+            "unauthorized_client",
+            "unauthorized_client: this application has been blocked",
+        )
 
     # Handle authorization_code grant
     if request.grant_type == "authorization_code":
@@ -686,7 +796,10 @@ async def _issue_tokens(http_request: Request) -> TokenResponse:
         # Refresh access token
         try:
             new_access_token, new_refresh_token = await refresh_tokens(
-                request.refresh_token, app.id
+                request.refresh_token,
+                app.id,
+                # The MCP tools can need less by now than when the token was granted.
+                grantable=set(mcp_scopes()) if app.owner_id is None else None,
             )
         except RefreshTokenFamilyRevokedError as e:
             await _push_shim_revocation(e.user_id, app.client_id)

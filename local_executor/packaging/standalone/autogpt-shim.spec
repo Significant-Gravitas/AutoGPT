@@ -47,6 +47,10 @@ if ON_MACOS:
     hidden += ["keyring.backends.macOS", "AppKit", "ApplicationServices", "Quartz"]
 if ON_WINDOWS:
     hidden += ["keyring.backends.Windows", "win32ctypes.core"]
+    # Velopack's package, which the installed app loads by name and only
+    # where Setup installed it (tray/setup.py), and the compiled module
+    # inside it.
+    hidden += ["velopack", "velopack.velopack"]
 
 # Tcl and Tk, for the consent dialog. The Python uv downloads keeps them as
 # libraries of their own beside it, which `_tkinter` names without saying

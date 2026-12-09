@@ -20,6 +20,7 @@ from prisma.enums import APIKeyPermission
 from starlette.routing import Match
 
 from backend.api.external.v2.mcp_calls import TOOL_LIMITERS, _starts_a_paid_run
+from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_server import (
     EXTERNAL_USE_EXCLUSIONS,
     META_KEY_REQUIRED_SCOPES,
@@ -30,7 +31,6 @@ from backend.api.external.v2.mcp_server import (
     _create_tool_handler,
     acts_on_resources,
     create_mcp_server,
-    mcp_scopes,
     protected_resource_metadata,
 )
 from backend.api.external.v2.mcp_tenancy import TENANTED_ARGS
@@ -619,6 +619,35 @@ async def test_a_refusal_reaches_the_client_as_an_error_and_a_result_does_not(
     assert result.isError is is_error
     reply = json.loads(result.content[0].text)
     assert (reply["type"], reply["message"]) == (response.type, response.message)
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["a result", "a failure"])
+async def test_a_result_leaves_out_the_session_made_for_the_call(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock, fails: bool
+):
+    """Each call runs in a session made for it, so its id would change on every
+    call and mean nothing to the client."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("delete_folder")),
+    )
+
+    async def answer(self, user_id, session, **kwargs):
+        if fails:
+            raise RuntimeError("the folder store is down")
+        return FolderDeletedResponse(
+            message="Folder deleted",
+            folder_id="folder-1",
+            session_id=session.session_id,
+        )
+
+    mocker.patch.object(type(TOOL_REGISTRY["delete_folder"]), "_execute", answer)
+
+    result = await _call("delete_folder", {"folder_id": "folder-1"})
+
+    reply = json.loads(result.content[0].text)
+    assert reply["type"] == ("error" if fails else "folder_deleted"), reply
+    assert "session_id" not in reply
 
 
 async def test_a_tool_called_over_mcp_runs_without_waiting_for_an_approval(
