@@ -133,15 +133,14 @@ Done once, in this order.
    - First move above Contributor any role ranked below it that has permissions or hides channels, and that no bot ranked below Contributor hands out. Move only roles with no colour, icon or separate place in the member list, so nobody's name changes.
    - Then drag the bot's role to sit directly above Contributor. The bot can give, take and edit every role ranked below its own, so keep that list short.
    - Create the five tier roles directly under Contributor, and a "GitHub Linked" role, all with no permissions, no colour and not shown separately.
-   - Give GitHub Linked its requirement: Links → add this app → turn on "GitHub linked".
-   - Put the GitHub Linked role's id in `wrangler.jsonc` as `BADGE_ROLE_ID`.
-9. **Data**:
-   - Insert the five `tiers` rows, as in [Tiers](#tiers), and the Contributor row, as in [Extra roles](#extra-roles).
-   - Register the badge's metadata record:
+   - Register the badge's metadata record. Discord lists "GitHub linked" as a requirement only once it exists:
 
      ```sh
      DISCORD_APPLICATION_ID=<id> DISCORD_BOT_TOKEN=<token> pnpm register-metadata
      ```
+   - Give GitHub Linked its requirement: Links → add this app → turn on "GitHub linked".
+   - Put the GitHub Linked role's id in `wrangler.jsonc` as `BADGE_ROLE_ID`.
+9. **Data**: insert the five `tiers` rows, as in [Tiers](#tiers), and the Contributor row, as in [Extra roles](#extra-roles).
 10. **Check**:
     - Have the bot try to give out a role ranked above its own, and confirm Discord refuses.
     - Link a test account; open and merge a PR from it, and confirm the role changes within about five minutes.
