@@ -18,7 +18,8 @@ from backend.copilot.constants import (
     STREAM_INCOMPLETE_MARKER,
 )
 from backend.copilot.executor.utils import CoPilotExecutionEntry, ScheduledTurnOrigin
-from backend.copilot.model import ChatMessage
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND, ChatMessage, ChatSession
+from backend.copilot.onboarding_interview import analytics_surface
 from backend.copilot.reply_timing import describe_chat
 from backend.copilot.response_model import (
     StreamReasoningDelta,
@@ -366,6 +367,30 @@ def test_a_persons_turn_carries_no_load_test_property(capture: MagicMock):
         turn.set_outcome(None, CANCELLED)
 
     assert "load_test" not in capture.call_args.args[2]
+
+
+def _surface_sent(capture: MagicMock, kind: str | None) -> dict:
+    session = ChatSession.new("user-1", dry_run=False)
+    session.metadata.kind = kind
+    with turn_transaction(_entry()) as turn:
+        turn.set_surface(analytics_surface(session))
+        turn.engine_started("baseline")
+        turn.set_outcome(None, CANCELLED)
+    capture.assert_called_once()
+    assert capture.call_args.args[1] == PostHogEvent.AI_TRACE
+    return capture.call_args.args[2]
+
+
+def test_an_interview_turns_trace_says_it_came_from_the_onboarding_interview(
+    capture: MagicMock,
+):
+    properties = _surface_sent(capture, ONBOARDING_INTERVIEW_KIND)
+
+    assert properties["surface"] == "onboarding_interview"
+
+
+def test_an_ordinary_chat_turns_trace_carries_no_surface(capture: MagicMock):
+    assert "surface" not in _surface_sent(capture, None)
 
 
 def test_marking_a_load_test_account_tags_its_turn():

@@ -1,7 +1,16 @@
+---
+description: Search the web, news, Google, research papers, YouTube and Google Maps through Treg, using your team's own keys first, then the cheapest provider.
+layout:
+  description:
+    visible: false
+---
+
 # Treg Search
 <!-- MANUAL: file_description -->
-Search the web, news, Google, research papers, YouTube and Google Maps through [Treg](https://treg.to), which picks the cheapest working search provider for each call. Needs a Treg API key from treg.to. Every paid call is billed by Treg from your team's prepaid balance at the provider's price, and the block reports the charge as `cost_usd`. Treg blocks run on your own Treg key, and the platform charges no credits for them.
+Search the web, news, Google, research papers, YouTube and Google Maps through [Treg](https://treg.to), which tries your team's own provider keys first, then the cheapest working search provider for each call. Needs a Treg API key from treg.to. Every paid call is billed by Treg from your team's prepaid balance at the provider's price, and the block reports the charge as `cost_usd`. Treg blocks run on your own Treg key, and the platform charges no credits for them.
 <!-- END MANUAL -->
+
+[Treg on AutoGPT](https://agpt.co/integrations/treg/)
 
 ## Treg Google Maps Search
 
