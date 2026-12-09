@@ -16,7 +16,8 @@ interface Props {
 }
 
 /** One next step, asked by the same Expert, with one button that says
- *  what will happen. */
+ *  what will happen. Never a primary button (part 5.2): a secondary yes and
+ *  a quiet "Not now". */
 export function NextStepOffer({
   expert,
   nextStep,
@@ -50,6 +51,7 @@ export function NextStepOffer({
       <div className="flex flex-wrap gap-2 pl-8">
         <Button
           size="small"
+          variant="secondary"
           loading={isAnswering}
           disabled={!onAccept}
           onClick={onAccept}
@@ -58,7 +60,8 @@ export function NextStepOffer({
         </Button>
         <Button
           size="small"
-          variant="secondary"
+          variant="ghost"
+          tone="quiet"
           disabled={isAnswering || !onDecline}
           onClick={onDecline}
         >

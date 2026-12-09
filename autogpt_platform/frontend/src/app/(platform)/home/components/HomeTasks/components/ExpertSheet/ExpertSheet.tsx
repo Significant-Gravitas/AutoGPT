@@ -168,6 +168,8 @@ export function ExpertSheet({
             </div>
             <div className="border-t border-separator pt-4">
               <Button
+                // An ask's first button is the sheet's one primary button.
+                variant={asks.length ? "secondary" : "primary"}
                 className="w-full"
                 leadingIcon={BubbleChatIcon}
                 aria-label={`Message ${expert.name}`}

@@ -99,6 +99,25 @@ describe("ExpertTaskCard when done", () => {
     expect(onDeclineNextStep).toHaveBeenCalledTimes(1);
   });
 
+  test("the next step is never a primary button: a secondary yes and a quiet Not now", () => {
+    renderCard({
+      status: "done",
+      result,
+      nextStep: {
+        ask: "Want me to write a first email?",
+        button: "Yes, write it",
+      },
+      onAcceptNextStep: vi.fn(),
+      onDeclineNextStep: vi.fn(),
+    });
+
+    const yes = screen.getByRole("button", { name: "Yes, write it" });
+    expect(yes.classList.contains("bg-action")).toBe(false);
+    expect(yes.classList.contains("bg-surface")).toBe(true);
+    const notNow = screen.getByRole("button", { name: "Not now" });
+    expect(notNow.classList.contains("bg-surface")).toBe(false);
+  });
+
   test("an answered next step is not offered again", () => {
     renderCard({
       status: "done",

@@ -10,7 +10,9 @@ interface Props {
   onAnswer: (accept: boolean) => void;
 }
 
-/** The one next step a finished task offers, asked by its Expert. */
+/** The one next step a finished task offers, asked by its Expert. Never a
+ *  primary button: the decision that needs the person holds the screen's
+ *  one. */
 export function NextStepOffer({
   ask,
   button,
@@ -26,6 +28,7 @@ export function NextStepOffer({
         </Text>
         <div className="flex flex-wrap gap-2">
           <Button
+            variant="secondary"
             className="flex-auto"
             loading={busyKey === "accept"}
             disabled={busyKey === "decline"}
@@ -34,7 +37,8 @@ export function NextStepOffer({
             {button}
           </Button>
           <Button
-            variant="secondary"
+            variant="ghost"
+            tone="quiet"
             className="flex-auto"
             loading={busyKey === "decline"}
             disabled={busyKey === "accept"}
