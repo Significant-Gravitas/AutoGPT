@@ -823,6 +823,17 @@ class TestSmallCallNativeReasoning:
                 16,
                 ({"output_config": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
             ),
+            # A dated snapshot or a dotted name thinks like the model itself.
+            (
+                "claude-opus-5-5-20270115",
+                16,
+                ({"output_config": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
+            (
+                "anthropic/claude-haiku-5.5",
+                16,
+                ({"thinking": {"type": "disabled"}}, 16),
+            ),
             # A bigger call keeps the model's default thinking and effort.
             (
                 "claude-sonnet-5-5",

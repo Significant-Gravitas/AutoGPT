@@ -1539,7 +1539,8 @@ def small_call_anthropic_thinking(
     at it is also capped at no less than ``SMALL_CALL_REASONING_FLOOR``, or
     ``ceiling`` when that is lower. Any other call goes as it is.
     """
-    least = _ANTHROPIC_LEAST_THINKING.get(strip_anthropic_vendor_prefix(model))
+    native = strip_anthropic_vendor_prefix(model).replace(".", "-")
+    least = _ANTHROPIC_LEAST_THINKING.get(MODEL_DATE_SUFFIX_RE.sub("", native))
     if least is None or max_tokens > NO_REASONING_MAX_TOKENS:
         return {}, max_tokens
     if "output_config" in least:
