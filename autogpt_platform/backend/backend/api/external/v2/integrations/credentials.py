@@ -27,6 +27,7 @@ from backend.integrations.credential_input import (
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import NeedConfirmation
+from backend.util.product_analytics import track_integration_connected
 
 from ..models import CredentialCreateRequest, CredentialInfo
 from ..pagination import Page, PageRequest, page_request
@@ -118,6 +119,13 @@ async def create_credential(
         )
 
     await creds_manager.create(auth.user_id, credentials)
+    track_integration_connected(
+        user_id=auth.user_id,
+        provider=credentials.provider,
+        credential_type=credentials.type,
+        method="manual",
+        surface="api",
+    )
     return CredentialInfo.from_internal(credentials)
 
 

@@ -29,6 +29,7 @@ import csv
 import html
 import os
 import platform as _platform
+import plistlib
 import re
 import shlex
 import shutil
@@ -72,6 +73,9 @@ class AutostartContext:
     # Other global options `install` was given (--platform-url, say), which
     # `start` needs as well.
     global_args: tuple[str, ...] = ()
+    # Options of `start` itself that `install` hands on: the ones that turn
+    # commands and computer use off, or ask for them (--disable-shell).
+    start_args: tuple[str, ...] = ()
     # The account the Windows task belongs to: its SID, or its name. The
     # LaunchAgent and the systemd unit name none, because launchd and
     # systemd keep each account's services apart themselves.
@@ -80,7 +84,7 @@ class AutostartContext:
     @property
     def start_argv(self) -> tuple[str, ...]:
         config = ("--config", self.config_path) if self.config_path is not None else ()
-        return (*self.shim_command, *config, *self.global_args, "start")
+        return (*self.shim_command, *config, *self.global_args, "start", *self.start_args)
 
 
 def _read_template(name: str) -> str:
@@ -99,6 +103,8 @@ def render_template(name: str, ctx: AutostartContext) -> str:
 
 
 _CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
+# The same, but for the tab systemd takes between two words of a line.
+_CONTROL_CHARACTER_IN_A_LINE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 # Characters an ExecStart word may hold without quotes.
 _SYSTEMD_PLAIN = re.compile(r"[\w@+=:,./-]+")
 
@@ -272,7 +278,11 @@ def default_config_path() -> Path:
 
 
 def build_context(
-    config_path: Path | None, *, global_args: tuple[str, ...] = (), user_id: str | None = None
+    config_path: Path | None,
+    *,
+    global_args: tuple[str, ...] = (),
+    start_args: tuple[str, ...] = (),
+    user_id: str | None = None,
 ) -> AutostartContext:
     # A --config that names no file is an error at start, so the default
     # location is named only when a config file is there. The CLI has already
@@ -287,6 +297,7 @@ def build_context(
         stdout_log=str(default_stdout_log()),
         stderr_log=str(default_stderr_log()),
         global_args=global_args,
+        start_args=start_args,
         user_id=user_id,
     )
 
@@ -409,24 +420,173 @@ def autostart_arguments(
     run: CommandRunner | None = None,
 ) -> list[str] | None:
     """What the autostart service starts the shim with, after the program
-    itself: the options `install` was given, then `start`. They say which
-    AutoGPT the service connects this computer to. None where there is no
-    service.
+    itself: the options `install` was given, then `start` and its own. They
+    say which AutoGPT the service connects this computer to, and whether it
+    runs without commands or computer use. None where there is no service.
 
     On Windows this is read from the task that is registered, which is
     what the next login starts, and not from the copy of its XML that
     `install` keeps beside the shim: a task registered for another address
-    whose copy was gone was taken for no service at all.
+    whose copy was gone was taken for no service at all. On macOS and
+    Linux it is read from the entry's file, which is what the next login
+    starts there.
 
     ValueError where the command can't be read: Task Scheduler couldn't be
-    asked, the task is not one `install` wrote, or the OS is one whose
-    entry is not read here yet (only Windows has a program that asks)."""
+    asked, the task or the file is not one `install` wrote, or the file
+    can't be opened. That is never "no service", and never "a service
+    with no options"."""
     plat = platform_name or _current_platform_for_install()
     if plat == "windows":
         return _registered_task_arguments(run or run_command)
-    if not target_path_for(plat, home).is_file():
+    return _entrys_arguments(target_path_for(plat, home), plat)
+
+
+def autostart_command(
+    *, home: Path | None = None, platform_name: str | None = None
+) -> tuple[Path, list[str]] | None:
+    """On a Mac or a Linux computer, the file of the entry a login starts
+    the shim from, and what it starts it with, read as autostart_arguments
+    reads it. None where there is none, and ValueError as there.
+
+    On a Mac that has no entry under this version's label, it is the
+    earlier label's, if one is there (_former_launchagent_entry). That one
+    is what the next login starts until this version's entry takes its
+    place, and `connect`, which writes this version's, is not to lose what
+    it holds. autostart_arguments answers for this version's entry alone,
+    as it did: what else goes by it is not changed here."""
+    plat = platform_name or _current_platform_for_install()
+    if plat == "windows":
+        raise ValueError("on Windows the entry is a registered task, and no file")
+    targets = [target_path_for(plat, home)]
+    if plat == "darwin":
+        targets.append(_former_launchagent_entry(home))
+    for target in targets:
+        arguments = _entrys_arguments(target, plat)
+        if arguments is not None:
+            return target, arguments
+    return None
+
+
+def _entrys_arguments(target: Path, plat: str) -> list[str] | None:
+    """What the entry in the file `target` starts the shim with, or None
+    where there is no such file. ValueError where it can't be opened, or
+    is not as `install` writes it."""
+    try:
+        held = target.read_bytes()
+    except FileNotFoundError:
         return None
-    raise ValueError(f"the autostart entry's command is not read on {plat}")
+    except OSError as exc:
+        raise ValueError(f"{target} can't be opened ({exc.strerror or exc})") from exc
+    try:
+        command = _launchagent_command(held) if plat == "darwin" else _systemd_command(held)
+    except ValueError as exc:
+        raise ValueError(f"{target} is not as `autogpt-shim install` writes it: {exc}") from exc
+    return _after_the_program(command)
+
+
+def _after_the_program(command: list[str]) -> list[str]:
+    """The arguments of the shim in `command`, which starts with whatever
+    runs it: the program itself, or a Python and `-m` with the package's
+    name (resolve_shim_command)."""
+    if not command:
+        raise ValueError("it names no command")
+    module = list(packaged.AS_A_MODULE)
+    if command[1 : 1 + len(module)] == module:
+        return command[1 + len(module) :]
+    return command[1:]
+
+
+def _launchagent_command(held: bytes) -> list[str]:
+    """The ProgramArguments of a LaunchAgent's file."""
+    try:
+        entry = plistlib.loads(held)
+    except Exception as exc:
+        # plistlib raises its own error, expat's, and a ValueError or two.
+        raise ValueError("it is not a property list") from exc
+    command = entry.get("ProgramArguments") if isinstance(entry, dict) else None
+    if not isinstance(command, list) or not all(isinstance(word, str) for word in command):
+        raise ValueError("it has no ProgramArguments that are a list of words")
+    return list(command)
+
+
+def _systemd_command(held: bytes) -> list[str]:
+    """The words of a unit file's ExecStart, read back by the rules
+    `_systemd_word` writes them with, and by no other: systemd's own
+    syntax is wider (single quotes, more escapes, specifiers, variables,
+    a line that goes on in the next), and a line that uses any of it is
+    not one this program wrote, so it is not guessed at."""
+    try:
+        text = held.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("it is not UTF-8 text") from exc
+    # A line ends where `install` ends one, at a line feed, and nowhere
+    # else. str.splitlines() ends one at more: a form feed, U+0085, U+2028,
+    # U+2029. A folder's name may hold the last three and the template
+    # takes them (render_template refuses only what is below a space, and
+    # DEL), so a command written for such a path was cut in two inside it.
+    # A carriage return before the line feed is an editor's line end, and
+    # no part of the command to systemd, which drops it with the rest of a
+    # line's trailing space.
+    lines = [line.removesuffix("\r") for line in text.split("\n")]
+    lines = [line for line in lines if line.startswith("ExecStart=")]
+    if len(lines) != 1:
+        raise ValueError(f"it has {len(lines)} ExecStart lines, where one is expected")
+    line = lines[0][len("ExecStart=") :]
+    if _CONTROL_CHARACTER_IN_A_LINE.search(line):
+        # `install` writes none (render_template). Said here, by what it
+        # is: left to the words below, a second carriage return at the
+        # line's end (line ends put twice onto one file) was said as part
+        # of the line's last word, where nobody sees it, and one inside
+        # quotes was read as part of a path.
+        raise ValueError(
+            "its ExecStart has a control character that `install` would not write (one that "
+            "can't be seen, such as a carriage return)"
+        )
+    if line.endswith("\\"):
+        raise ValueError("its ExecStart goes on in the next line")
+    words: list[str] = []
+    at, end = 0, len(line)
+    while at < end:
+        if line[at] in " \t":
+            at += 1
+            continue
+        if line[at] != '"':
+            stop = at
+            while stop < end and line[stop] not in " \t":
+                stop += 1
+            if not _SYSTEMD_PLAIN.fullmatch(line[at:stop]):
+                raise ValueError(
+                    f"its ExecStart has a word that `install` would not write: {line[at:stop]}"
+                )
+            words.append(line[at:stop])
+            at = stop
+            continue
+        at += 1
+        word: list[str] = []
+        while True:
+            if at >= end:
+                raise ValueError("its ExecStart has a quote that is not closed")
+            character = line[at]
+            if character == '"':
+                at += 1
+                break
+            if character == "\\":
+                if line[at + 1 : at + 2] not in ("\\", '"'):
+                    raise ValueError("its ExecStart has an escape that `install` would not write")
+                word.append(line[at + 1])
+                at += 2
+                continue
+            if character in "%$":
+                # Written doubled, so that systemd puts nothing in its place.
+                if line[at + 1 : at + 2] != character:
+                    raise ValueError(f"its ExecStart has a {character} that systemd would fill in")
+                at += 1
+            word.append(character)
+            at += 1
+        if at < end and line[at] not in " \t":
+            raise ValueError("its ExecStart has a word that goes on after its quote")
+        words.append("".join(word))
+    return words
 
 
 def _registered_task_arguments(run: CommandRunner) -> list[str] | None:
@@ -463,6 +623,14 @@ class AutostartStatus:
     # `systemctl disable` the unit file.
     disable_command: str | None
     notes: tuple[str, ...] = ()
+    # macOS, from `install_autostart`: what is left of a LaunchAgent under
+    # the earlier label (_forget_former_launchagent), which the notes say
+    # in words. A stop that failed with the service perhaps still running,
+    # and why its file is still there. With either, loading this entry
+    # makes two that start for one computer: `connect`, which loads the
+    # entry itself, doesn't where either is set.
+    former_stuck: ServiceStop | None = None
+    former_entry_problem: str | None = None
 
 
 def _current_platform_for_install() -> str:
@@ -499,6 +667,29 @@ def target_path_for(platform_name: str, home: Path | None = None) -> Path:
     raise ValueError(f"Unsupported platform for autostart install: {platform_name!r}")
 
 
+# What `install` prints so that the service runs with what it was just given.
+# A service that is running already keeps the options it was started with
+# (`--disable-shell`, say): written into the entry, they are nothing to the
+# process until it is started again. The steps used to start a service that
+# wasn't running and leave one that was as it was, so a person who set the
+# service up again to turn commands off went on running them. Each OS's
+# steps now say how a running one is started again.
+#
+# What systemd is told, in order, each after `systemctl --user`: read the
+# entry, start the service at each login, and start it now in place of
+# whatever it runs. `install` prints them as one line for a person to run,
+# and `connect` runs them itself (connect.Systemd.start): the one list.
+def systemd_activate_steps(unit: str) -> tuple[tuple[str, ...], ...]:
+    """The steps for the unit of that name."""
+    return (("daemon-reload",), ("enable", unit), ("restart", unit))
+
+
+SYSTEMD_ACTIVATE_STEPS = systemd_activate_steps(SYSTEMD_UNIT_NAME)
+SYSTEMD_ACTIVATE = " && ".join(
+    shlex.join(["systemctl", "--user", *step]) for step in SYSTEMD_ACTIVATE_STEPS
+)
+
+
 def status_for(platform_name: str, home: Path | None = None) -> AutostartStatus:
     target = target_path_for(platform_name, home)
     installed = target.is_file()
@@ -514,12 +705,18 @@ def status_for(platform_name: str, home: Path | None = None) -> AutostartStatus:
             notes=(
                 "RunAtLoad + KeepAlive are set; launchd starts the shim at "
                 "login and restarts it if it dies.",
+                "A service that is loaded already keeps the options it was loaded with "
+                "until it is stopped and loaded again. To start it with the ones this "
+                "`install` was given, stop it first with "
+                f"`launchctl bootout gui/$(id -u)/{LAUNCHD_LABEL}`, and run the command "
+                "above once it has stopped.",
             ),
         )
     if platform_name in ("linux", "wsl2"):
         notes: tuple[str, ...] = (
-            "Enable with: systemctl --user daemon-reload && "
-            "systemctl --user enable --now autogpt-shim.service",
+            "A service that is running keeps the options it was started with. `restart` "
+            "starts it again with the ones this `install` was given, and starts it where "
+            "it wasn't running.",
         )
         if platform_name == "wsl2":
             notes = notes + (
@@ -528,13 +725,15 @@ def status_for(platform_name: str, home: Path | None = None) -> AutostartStatus:
             )
         else:
             notes = notes + (
-                "For start-without-login on headless boxes: `loginctl enable-linger $USER`.",
+                "To keep it running after you log out: `loginctl enable-linger $USER`. After "
+                "a restart it connects once the keychain is unlocked, which a desktop's own "
+                "keychain is when you log in at the desktop.",
             )
         return AutostartStatus(
             platform=platform_name,
             target_path=target,
             installed=installed,
-            enable_command="systemctl --user enable --now autogpt-shim.service",
+            enable_command=SYSTEMD_ACTIVATE,
             disable_command=UNINSTALL_COMMAND,
             notes=notes,
         )
@@ -554,6 +753,11 @@ def status_for(platform_name: str, home: Path | None = None) -> AutostartStatus:
                 "If another account on this computer has registered it, schtasks "
                 "refuses this one, and `autogpt-shim start` is how this account "
                 "runs the shim.",
+                "If this account's task is registered already, schtasks asks before it "
+                "replaces it. What the task has started keeps the options it was started "
+                "with: to start it again with the ones this `install` was given, run "
+                f'`schtasks /End /TN "{TASKSCHED_TASK_NAME}"` and then '
+                f'`schtasks /Run /TN "{TASKSCHED_TASK_NAME}"`.',
             ),
         )
     return AutostartStatus(
@@ -584,6 +788,7 @@ def install_autostart(
     home: Path | None = None,
     platform_name: str | None = None,
     global_args: tuple[str, ...] = (),
+    start_args: tuple[str, ...] = (),
     run: CommandRunner | None = None,
 ) -> AutostartStatus:
     """Write the autostart file for this OS.
@@ -605,12 +810,15 @@ def install_autostart(
         raise ValueError(f"Unsupported platform for autostart install: {plat!r}")
     # Before anything is written: without it there is no task to write.
     user_id = _windows_account_sid(run or run_command) if plat == "windows" else None
-    ctx = build_context(config_path, global_args=global_args, user_id=user_id)
+    ctx = build_context(
+        config_path, global_args=global_args, start_args=start_args, user_id=user_id
+    )
     target = target_path_for(plat, home)
     # Ensure parent log dirs exist; templates reference them.
     Path(ctx.stdout_log).parent.mkdir(parents=True, exist_ok=True)
     writer(ctx, target)
     former_notes: tuple[str, ...] = ()
+    former = _FormerLaunchAgent()
     if plat == "darwin":
         # Once the new entry is written: with the earlier service unloaded
         # first, a write that then failed (a full disk) left the Mac with
@@ -630,7 +838,12 @@ def install_autostart(
                 "start for this computer.",
             )
     status = status_for(plat, home)
-    return replace(status, notes=status.notes + former_notes)
+    return replace(
+        status,
+        notes=status.notes + former_notes,
+        former_stuck=former.stuck,
+        former_entry_problem=former.entry_problem,
+    )
 
 
 # ── Stopping the service ─────────────────────────────────────────────────────
@@ -996,14 +1209,21 @@ def _forget_systemd_unit(
 
 
 # ── The LaunchAgent's earlier label ──────────────────────────────────────────
-# REMOVE this section, the lines that call it in install_autostart and
-# uninstall_autostart, and the tests of it in tests/test_launchd_label.py,
-# once no Mac has a service under the earlier label.
+# REMOVE this section, the lines that call it in install_autostart,
+# uninstall_autostart and autostart_command, and the tests of it in
+# tests/test_launchd_label.py and tests/test_connect.py (the two named for
+# an earlier version's entry), once no Mac has a service under the earlier
+# label.
 
 # The label the LaunchAgent had before it was named for a domain the project
 # owns. This line is the one place the package spells it
 # (tests/test_packaging.py).
 FORMER_LAUNCHD_LABEL = "net.autogpt.shim"
+
+
+def _former_launchagent_entry(home: Path | None, label: str = FORMER_LAUNCHD_LABEL) -> Path:
+    """The file of a LaunchAgent under the earlier label."""
+    return (home or Path.home()) / "Library" / "LaunchAgents" / f"{label}.plist"
 
 
 @dataclass(frozen=True)
@@ -1021,15 +1241,25 @@ class _FormerLaunchAgent:
     entry_problem: str | None = None
 
 
-def _forget_former_launchagent(home: Path | None, run: CommandRunner) -> _FormerLaunchAgent:
+def _forget_former_launchagent(
+    home: Path | None,
+    run: CommandRunner,
+    *,
+    label: str = FORMER_LAUNCHD_LABEL,
+    uid: int | None = None,
+) -> _FormerLaunchAgent:
     """Stop, unload and remove a LaunchAgent left under the earlier label.
 
     Left alone it would start a second shim for the same computer at every
     login, beside the one under LAUNCHD_LABEL, and the platform lets one
-    connection per computer stand."""
-    plist = (home or Path.home()) / "Library" / "LaunchAgents" / f"{FORMER_LAUNCHD_LABEL}.plist"
+    connection per computer stand.
+
+    `label` and `uid` are the earlier label and this account, but for a
+    test that asks the real launchd: it gives a label of its own, so that
+    an earlier version on the computer it runs on is never what is stopped."""
+    plist = _former_launchagent_entry(home, label)
     entry_installed = plist.is_file()
-    service = _stop_launchd(run, label=FORMER_LAUNCHD_LABEL, uid=_user_id())
+    service = _stop_launchd(run, label=label, uid=_user_id() if uid is None else uid)
     notes: list[str] = []
     entry_problem = None
     if service.found and service.problem is None:
