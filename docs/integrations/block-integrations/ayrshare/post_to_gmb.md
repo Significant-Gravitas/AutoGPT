@@ -1,3 +1,10 @@
+---
+description: Post content to Google My Business profiles through the Ayrshare social media management API.
+layout:
+  description:
+    visible: false
+---
+
 # Ayrshare Post To GMB
 <!-- MANUAL: file_description -->
 Blocks for posting content to Google My Business profiles using the Ayrshare social media management API.

@@ -3,29 +3,40 @@ import type { UIMessage } from "ai";
 import { Text, View } from "react-native";
 
 import { Icon } from "@/components/Icon";
+import type { ToastState } from "@/components/useToast";
 import { createStyles, radius, spacing, type, useColors } from "@/lib/theme";
 
 import { messageFiles } from "../attachmentHelpers";
-import { groupParts } from "../steps";
+import { messageNotice } from "../notice";
+import { groupParts, splitLiveTail } from "../steps";
 import { Markdown } from "./Markdown";
+import { NoticeCard } from "./NoticeCard/NoticeCard";
 import { OnboardingCard } from "./OnboardingCard/OnboardingCard";
+import { SetupCard } from "./SetupCard/SetupCard";
 import { StepsBlock } from "./StepsBlock";
 
 interface Props {
   message: UIMessage;
+  sessionID: string;
+  /** Set in an expert's chat. */
+  expertID: string | null;
   isLive?: boolean;
   /** Text of the next message, or null when this one is the last. */
   replyText: string | null;
   isBusy: boolean;
   onSend: (text: string) => boolean;
+  onToast: (toast: ToastState) => void;
 }
 
 export function MessageBubble({
   message,
+  sessionID,
+  expertID,
   isLive = false,
   replyText,
   isBusy,
   onSend,
+  onToast,
 }: Props) {
   const styles = useStyles();
   const colors = useColors();
@@ -53,19 +64,17 @@ export function MessageBubble({
     );
   }
 
-  const blocks = groupParts(message.parts);
+  // A notice has no parts of its own; a stream resumed onto it still shows.
+  const notice = messageNotice(message.metadata);
+  const { visibleBlocks } = splitLiveTail(groupParts(message.parts), isLive);
   return (
     <View style={styles.assistant}>
-      {blocks.map((block, index) => {
+      {notice ? (
+        <NoticeCard notice={notice} sessionID={sessionID} expertID={expertID} onToast={onToast} />
+      ) : null}
+      {visibleBlocks.map((block) => {
         if (block.kind === "text") {
           return <Markdown key={block.key} text={block.text} />;
-        }
-        if (block.kind === "thinking") {
-          return (
-            <Text key={block.key} style={styles.thinking}>
-              Thinking…
-            </Text>
-          );
         }
         if (block.kind === "onboarding") {
           return (
@@ -78,13 +87,23 @@ export function MessageBubble({
             />
           );
         }
-        return (
-          <StepsBlock
-            key={block.key}
-            steps={block.steps}
-            isLive={isLive && index === blocks.length - 1}
-          />
-        );
+        if (block.kind === "setup") {
+          return (
+            <SetupCard
+              key={block.key}
+              sessionID={sessionID}
+              toolCallID={block.key}
+              setup={block.setup}
+              replyText={replyText}
+              isBusy={isBusy}
+              onSend={onSend}
+            />
+          );
+        }
+        if (block.kind === "steps") {
+          return <StepsBlock key={block.key} steps={block.steps} />;
+        }
+        return null;
       })}
     </View>
   );
@@ -113,5 +132,4 @@ const useStyles = createStyles((colors) => ({
   },
   fileName: { ...type.small, color: colors.textSecondary, flexShrink: 1 },
   assistant: { gap: spacing.sm },
-  thinking: { ...type.small, color: colors.textTertiary },
 }));

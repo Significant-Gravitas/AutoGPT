@@ -22,15 +22,11 @@ export function useSelectedScheduleView(graphId: string, scheduleId: string) {
     [schedulesQuery.data, scheduleId],
   );
 
-  const httpError =
-    schedulesQuery.isSuccess && !schedule
-      ? { status: 404, statusText: "Not found" }
-      : undefined;
-
+  // A schedule the list doesn't hold is no error: the page drops it from the
+  // selection (useDropGoneSchedule).
   return {
     schedule,
     unavailable,
-    isLoading: schedulesQuery.isLoading && !unavailable,
-    error: schedulesQuery.error || httpError,
+    error: schedulesQuery.error,
   } as const;
 }

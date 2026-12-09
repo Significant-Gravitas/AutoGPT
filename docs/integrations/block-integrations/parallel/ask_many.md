@@ -1,7 +1,16 @@
+---
+description: Ask several yes/no, choice and score questions about one subject in one Parallel Decisions API request, answered with web sources.
+layout:
+  description:
+    visible: false
+---
+
 # Parallel Ask Many
 <!-- MANUAL: file_description -->
 Answers typed questions about anything on the web using Parallel's Decisions API, with the web sources it used. Needs a Parallel API key from platform.parallel.ai (`PARALLEL_API_KEY`). Parallel charges $0.001 per request, however many questions it carries.
 <!-- END MANUAL -->
+
+[Parallel on AutoGPT](https://agpt.co/integrations/parallel/)
 
 ## Parallel Ask Many Decisions
 

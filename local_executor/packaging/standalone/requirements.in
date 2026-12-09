@@ -1,0 +1,40 @@
+# What the standalone `autogpt-shim` is built from, besides the package's own
+# requirements in pyproject.toml. requirements.txt pins all of it, by hash:
+#
+#     uv pip compile pyproject.toml packaging/standalone/requirements.in \
+#         --universal --python-version 3.12 --generate-hashes \
+#         --output-file packaging/standalone/requirements.txt
+#
+# (run in local_executor/). Everything named here either goes into the
+# download people run or builds it, so a change is reviewed like code.
+
+# The tool that puts the shim, its packages and a Python into one folder.
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+# The package's build backend, so that building it fetches nothing.
+hatchling==1.33.0
+
+# macOS: the frameworks computer use, recording and `doctor` call, as the
+# computer-use extra lists them. A standalone build can't have packages
+# added to it later, so they are part of it, and so is computer use's
+# driver, which driver.in beside this file pins.
+#
+# Two of the wheels these bring (pyobjc-core and
+# pyobjc-framework-ApplicationServices) ship no licence file, and a build
+# stops for a package without its licence text. Theirs is kept in
+# notices/<name>-<version>/, from the same version's source release on
+# PyPI (its License.txt). When requirements.txt moves to another pyobjc,
+# put that version's file under its own name there and take the old one
+# out; tests/test_release_workflow.py holds the two to each other.
+pyobjc-framework-ApplicationServices>=10.0; sys_platform == 'darwin'
+pyobjc-framework-Cocoa>=10.0; sys_platform == 'darwin'
+pyobjc-framework-Quartz>=10.0; sys_platform == 'darwin'
+
+# Windows: Velopack's package (MIT), which the installed app calls to look
+# for a newer version, fetch it and hand it to Velopack's updater
+# (autogpt_local_executor/tray/setup.py). A compiled module with no
+# requirements of its own. vpk.txt pins the packer of the same version.
+#
+# Its wheel ships no licence file: the text is in notices/velopack-<version>/,
+# the LICENSE at the top of velopack/velopack at that version's tag.
+velopack==1.2.161; sys_platform == 'win32'

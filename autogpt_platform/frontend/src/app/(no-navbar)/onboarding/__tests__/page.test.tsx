@@ -22,6 +22,8 @@ import OnboardingPage from "../page";
 import { useOnboardingWizardStore } from "../store";
 import { progressStorageKey } from "../progress";
 import { makeProgress as makeBaseProgress } from "./progress-fixture";
+import { GOOGLE_ACCESS_SCOPES } from "@/lib/google-access";
+import { MICROSOFT_BASE_SCOPES } from "@/lib/microsoft-setup";
 
 // Only the slow-setup report is checked; the rest of Sentry runs as shipped.
 vi.mock("@sentry/nextjs", async (importOriginal) => ({
@@ -61,15 +63,30 @@ vi.mock("../steps/BrainDumpStep/BrainDumpStep", () => ({
 vi.mock("../steps/ConnectStep/ConnectStep", () => ({
   ConnectStep: () => <div data-testid="step-connect" />,
 }));
+vi.mock("../steps/ConnectToolsStep/ConnectToolsStep", () => ({
+  ConnectToolsStep: () => (
+    <button
+      data-testid="step-connect-tools"
+      onClick={() => useOnboardingWizardStore.getState().nextStep()}
+    >
+      Continue
+    </button>
+  ),
+}));
 // Stands in for the plan step: Continue moves on only when there is no
-// paywall, as the real step does; with one, Stripe moves the wizard.
+// paywall, as the real step does; with one, Stripe moves the wizard, unless
+// `planConfirmsInPlace`: the plan is then confirmed without a checkout, and
+// the step moves on once the subscription status reports it.
+let planConfirmsInPlace = false;
 vi.mock("../steps/SubscriptionStep/PlanTrialStep", () => ({
   PlanTrialStep: ({ hasPaywall }: { hasPaywall: boolean }) => (
     <button
       data-testid="step-subscription"
       data-paywall={String(hasPaywall)}
       onClick={() => {
-        if (!hasPaywall) useOnboardingWizardStore.getState().nextStep();
+        if (hasPaywall && !planConfirmsInPlace) return;
+        if (hasPaywall) tier = "PRO";
+        useOnboardingWizardStore.getState().nextStep();
       }}
     >
       Continue
@@ -181,7 +198,11 @@ let flags: Record<string, boolean> = {};
 vi.mock("@/services/feature-flags/use-get-flag", () => ({
   Flag: {},
   useGetFlag: (flag: string) => !!flags[flag],
-  useFlagStatus: (flag: string) => ({ enabled: !!flags[flag], ready: true }),
+  useFlagStatus: (flag: string) => ({
+    enabled: !!flags[flag],
+    ready: true,
+    answered: true,
+  }),
 }));
 vi.mock("@/hooks/usePlatformPayment", () => ({
   usePlatformPayment: () => ({
@@ -215,6 +236,7 @@ beforeEach(() => {
   serverDraft = null;
   trial = { ready: true, active: false, error: undefined, retry: vi.fn() };
   realPreparing = false;
+  planConfirmsInPlace = false;
   localStorage.clear();
   sessionStorage.clear();
   useOnboardingWizardStore.getState().reset();
@@ -294,6 +316,74 @@ describe("onboarding before payment", () => {
     expect(await screen.findByTestId("step-team")).toBeDefined();
   });
 
+  it("starts a Google sign-up on its Gmail, Drive and Calendar connection", async () => {
+    flags = {};
+    server.use(
+      http.get("*/api/auth/sign-in-providers", () =>
+        HttpResponse.json({ providers: ["google"] }),
+      ),
+    );
+    render(<OnboardingPage />);
+    fireEvent.click(await screen.findByTestId("step-access"));
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+  });
+
+  it.each([
+    ["google", GOOGLE_ACCESS_SCOPES],
+    ["microsoft", MICROSOFT_BASE_SCOPES],
+  ])(
+    "leaves the connection step out once a %s sign-in connected everything",
+    async (provider, scopes) => {
+      flags = {};
+      server.use(
+        http.get("*/api/auth/sign-in-providers", () =>
+          HttpResponse.json({ providers: [provider] }),
+        ),
+        http.get(`*/api/integrations/${provider}/credentials`, () =>
+          HttpResponse.json([
+            {
+              id: `${provider}-1`,
+              provider,
+              type: "oauth2",
+              title: null,
+              username: "pat@example.com",
+              scopes: [...scopes],
+            },
+          ]),
+        ),
+      );
+      render(<OnboardingPage />);
+      expect(await screen.findByTestId("step-team")).toBeDefined();
+      expect(screen.queryByTestId("step-access")).toBeNull();
+    },
+  );
+
+  it("keeps the connection step for what a sign-in didn't connect", async () => {
+    flags = {};
+    server.use(
+      http.get("*/api/auth/sign-in-providers", () =>
+        HttpResponse.json({ providers: ["google"] }),
+      ),
+      // Calendar was unticked on Google's screen.
+      http.get("*/api/integrations/google/credentials", () =>
+        HttpResponse.json([
+          {
+            id: "google-1",
+            provider: "google",
+            type: "oauth2",
+            title: null,
+            username: "pat@gmail.com",
+            scopes: GOOGLE_ACCESS_SCOPES.filter(
+              (scope) => !scope.includes("calendar"),
+            ),
+          },
+        ]),
+      ),
+    );
+    render(<OnboardingPage />);
+    expect(await screen.findByTestId("step-access")).toBeDefined();
+  });
+
   it("collects role and pain points before showing the card requirement", async () => {
     render(<OnboardingPage />);
     await completePersonalization();
@@ -302,6 +392,20 @@ describe("onboarding before payment", () => {
     expect(submitProfile).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByTestId("step-braindump")).toBeDefined();
+  });
+
+  it("calls the step's own Back, when it has one, in place of going to the previous step", async () => {
+    render(<OnboardingPage />);
+    await completePersonalization();
+    expect(await screen.findByTestId("step-subscription")).toBeDefined();
+    const stepBack = vi.fn();
+    act(() => useOnboardingWizardStore.getState().setStepBack(stepBack));
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(stepBack).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("step-subscription")).toBeDefined();
+    expect(screen.queryByTestId("step-braindump")).toBeNull();
   });
 
   it("goes from the brain dump straight to the plan and trial, with no hire step", async () => {
@@ -363,13 +467,16 @@ describe("onboarding before payment", () => {
   );
 
   it.each(["subscription", "trial"])(
-    "resumes after a verified %s checkout without replaying onboarding",
+    "resumes after a verified %s checkout at connectTools without replaying onboarding",
     async (kind) => {
       atPaywall();
       params = new URLSearchParams(`${kind}=success&step=preparing`);
       if (kind === "trial") trial.active = true;
       else tier = "PRO";
       render(<OnboardingPage />);
+      const connectTools = await screen.findByTestId("step-connect-tools");
+      expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+      fireEvent.click(connectTools);
       expect(await screen.findByTestId("step-preparing")).toBeDefined();
       await waitFor(() =>
         expect(submitProfile).toHaveBeenCalledWith(
@@ -391,6 +498,27 @@ describe("onboarding before payment", () => {
     },
   );
 
+  it("shows connectTools after a plan confirmed without a checkout", async () => {
+    atPaywall();
+    planConfirmsInPlace = true;
+    render(<OnboardingPage />);
+    fireEvent.click(await screen.findByTestId("step-subscription"));
+    expect(await screen.findByTestId("step-connect-tools")).toBeDefined();
+    expect(screen.queryByTestId("step-preparing")).toBeNull();
+    expect(completeStep).not.toHaveBeenCalled();
+  });
+
+  it("never exposes connectTools before the paywall, even when requested by URL or draft", async () => {
+    serverDraft = makeProgress({
+      currentStep: "connectTools",
+      completedSteps: ["role", "painPoints", "subscription"],
+    });
+    params = new URLSearchParams("step=connectTools");
+    render(<OnboardingPage />);
+    expect(await screen.findByTestId("step-subscription")).toBeDefined();
+    expect(screen.queryByTestId("step-connect-tools")).toBeNull();
+  });
+
   it("waits for trial confirmation before changing its return URL", async () => {
     atPaywall();
     params = new URLSearchParams("trial=success");
@@ -402,7 +530,7 @@ describe("onboarding before payment", () => {
     expect(routerReplace).not.toHaveBeenCalled();
     trial = { ...trial, ready: true, active: true };
     view.rerender(<OnboardingPage />);
-    expect(await screen.findByTestId("step-preparing")).toBeDefined();
+    expect(await screen.findByTestId("step-connect-tools")).toBeDefined();
   });
 
   it("never trusts success query parameters or completed subscription drafts as entitlement", async () => {
@@ -509,6 +637,7 @@ describe("onboarding before payment", () => {
     tier = "PRO";
     completeStep.mockRejectedValue(new Error("offline"));
     render(<OnboardingPage />);
+    fireEvent.click(await screen.findByTestId("step-connect-tools"));
     fireEvent.click(await screen.findByTestId("step-preparing"));
     expect(await screen.findByText(/couldn't finish setting up/)).toBeDefined();
     expect(routerReplace).not.toHaveBeenCalledWith("/home");
@@ -553,6 +682,7 @@ describe("hiring the plan's team", () => {
     trial.active = true;
     render(<OnboardingPage />);
 
+    fireEvent.click(await screen.findByTestId("step-connect-tools"));
     expect(await screen.findByText("Hiring Maria")).toBeDefined();
     await waitFor(() => expect(hires.count).toBe(1));
   });
@@ -697,7 +827,7 @@ it("holds a paid-checkout return until its webhook updates entitlement", async (
   expect(screen.queryByTestId("step-subscription")).toBeNull();
   tier = "PRO";
   view.rerender(<OnboardingPage />);
-  expect(await screen.findByTestId("step-preparing")).toBeDefined();
+  expect(await screen.findByTestId("step-connect-tools")).toBeDefined();
   expect(useOnboardingWizardStore.getState().role).toBe("Engineering");
 });
 
@@ -806,6 +936,7 @@ it("reports onboarding completion to Google Ads once after confirmed completion"
   atPaywall();
   tier = "PRO";
   render(<OnboardingPage />);
+  fireEvent.click(await screen.findByTestId("step-connect-tools"));
   const finish = await screen.findByTestId("step-preparing");
   fireEvent.click(finish);
   fireEvent.click(finish);
@@ -825,6 +956,7 @@ it("reports no Ads completion when the server rejects completion", async () => {
   tier = "PRO";
   completeStep.mockRejectedValue(new Error("offline"));
   render(<OnboardingPage />);
+  fireEvent.click(await screen.findByTestId("step-connect-tools"));
   fireEvent.click(await screen.findByTestId("step-preparing"));
   expect(await screen.findByText(/couldn't finish setting up/)).toBeDefined();
   expect(calls.filter((call) => call[1] === "conversion")).toEqual([]);
@@ -835,7 +967,7 @@ it.each(["", "Other"])(
   async (role) => {
     serverDraft = makeProgress({
       currentStep: "preparing",
-      completedSteps: ["role", "painPoints"],
+      completedSteps: ["role", "painPoints", "connectTools"],
       role,
       otherRole: "   ",
     });
@@ -847,6 +979,7 @@ it.each(["", "Other"])(
     act(() => useOnboardingWizardStore.getState().setRole("Design"));
     fireEvent.click(screen.getByTestId("step-role"));
     fireEvent.click(await screen.findByTestId("step-braindump"));
+    fireEvent.click(await screen.findByTestId("step-connect-tools"));
     fireEvent.click(await screen.findByTestId("step-preparing"));
     await waitFor(() => expect(routerReplace).toHaveBeenCalledWith("/home"));
     expect(submitProfile).toHaveBeenCalledWith(
@@ -886,6 +1019,7 @@ describe("profile saving before completion", () => {
         }),
     );
     render(<OnboardingPage />);
+    fireEvent.click(await screen.findByTestId("step-connect-tools"));
     fireEvent.click(await screen.findByTestId("step-preparing"));
     await act(async () => {
       await useOnboardingWizardStore.getState().flushProgress?.();
@@ -910,6 +1044,7 @@ describe("profile saving before completion", () => {
         submitProfile.mockRejectedValue(new Error("offline"));
       else submitProfile.mockResolvedValue({ status: 503 });
       render(<OnboardingPage />);
+      fireEvent.click(await screen.findByTestId("step-connect-tools"));
       expect(
         await screen.findByText(/couldn't save your profile/i),
       ).toBeDefined();
@@ -937,6 +1072,7 @@ describe("profile saving before completion", () => {
         }),
     );
     const view = render(<OnboardingPage />);
+    fireEvent.click(await screen.findByTestId("step-connect-tools"));
     fireEvent.click(await screen.findByTestId("step-preparing"));
     await act(async () => {
       await useOnboardingWizardStore.getState().flushProgress?.();
@@ -964,6 +1100,7 @@ it("lets a new account finish while the previous account's profile save is outst
       }),
   );
   const view = render(<OnboardingPage />);
+  fireEvent.click(await screen.findByTestId("step-connect-tools"));
   fireEvent.click(await screen.findByTestId("step-preparing"));
   await act(async () => {
     await useOnboardingWizardStore.getState().flushProgress?.();
@@ -971,7 +1108,7 @@ it("lets a new account finish while the previous account's profile save is outst
   user = { id: "u2", email: "other@example.com", user_metadata: {} };
   serverDraft = makeProgress({
     currentStep: "preparing",
-    completedSteps: ["role", "painPoints"],
+    completedSteps: ["role", "painPoints", "connectTools"],
     role: "Design",
   });
   view.rerender(<OnboardingPage />);
@@ -1009,8 +1146,11 @@ describe("a setup that is slow to load (#16965)", () => {
 
     const notice = screen.getByRole("alert");
     expect(notice.textContent).toContain(SLOW);
-    // Focus moves to the notice that replaced the placeholder.
-    expect(document.activeElement).toBe(notice.parentElement);
+    // Focus moves to the notice that replaced the placeholder; it is named by
+    // its title, so focusing it doesn't read the whole alert out again.
+    expect(document.activeElement).toBe(
+      screen.getByRole("group", { name: SLOW }),
+    );
     expect(Sentry.captureMessage).toHaveBeenCalledOnce();
     expect(Sentry.captureMessage).toHaveBeenCalledWith(
       REPORT,
@@ -1075,5 +1215,43 @@ describe("a setup that is slow to load (#16965)", () => {
     expect(screen.getByTestId("onboarding-placeholder")).toBeDefined();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(Sentry.captureMessage).not.toHaveBeenCalled();
+  });
+
+  it("neither shows the notice nor reports when the account arrives in time", async () => {
+    // The account comes in before the deadline; the progress read still hangs.
+    getState.mockImplementation(() => new Promise(() => {}));
+    const account = user;
+    user = null;
+    const view = render(<OnboardingPage />);
+    await act(() => vi.advanceTimersByTimeAsync(SETUP_LOAD_DEADLINE_MS - 1));
+
+    user = account;
+    view.rerender(<OnboardingPage />);
+    await act(() => vi.advanceTimersByTimeAsync(SETUP_LOAD_DEADLINE_MS * 2));
+
+    expect(screen.getByTestId("onboarding-placeholder")).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(Sentry.captureMessage).not.toHaveBeenCalled();
+  });
+
+  it("gives a later wait for the account a full deadline of its own", async () => {
+    getState.mockImplementation(() => new Promise(() => {}));
+    const account = user;
+    user = null;
+    const view = render(<OnboardingPage />);
+    await act(() => vi.advanceTimersByTimeAsync(SETUP_LOAD_DEADLINE_MS));
+    expect(screen.getByRole("alert")).toBeDefined();
+
+    user = account;
+    view.rerender(<OnboardingPage />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    user = null;
+    view.rerender(<OnboardingPage />);
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(SETUP_LOAD_DEADLINE_MS - 1));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(screen.getByRole("alert")).toBeDefined();
   });
 });

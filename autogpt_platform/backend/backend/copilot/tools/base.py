@@ -39,6 +39,7 @@ from .models import (
     NeedLoginResponse,
     ResponseType,
     ToolResponseBase,
+    answering_external_caller,
 )
 
 if TYPE_CHECKING:
@@ -567,6 +568,7 @@ class BaseTool:
             tool_transaction(self.name, tool_call_id, session.session_id) as span,
             tool_call_context(tool_call_id),
             trial_reads_fresh(),
+            answering_external_caller(session.external_caller),
             tool_span(
                 self.name,
                 user_id=user_id,
@@ -622,8 +624,10 @@ class BaseTool:
                 toolName=self.name,
                 output=ErrorResponse(
                     message=(
-                        f"{self.name} is not available in this delegated turn. "
-                        "If the task needs it, say so in your report instead."
+                        f"{self.name} is not available in this delegated turn, "
+                        "so the call did not run and nothing was created or "
+                        "changed. Say so in your report, and never report that "
+                        "it happened."
                     ),
                     session_id=session.session_id,
                 ).model_dump_json(),
