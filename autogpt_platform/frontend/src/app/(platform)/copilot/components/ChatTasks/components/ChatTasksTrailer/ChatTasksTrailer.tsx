@@ -44,7 +44,6 @@ function Trailer({ tasks }: Props) {
           key={view.id}
           view={view}
           chatRunning={tasks.chatRunning}
-          emailReachable={tasks.emailReachable}
           isUnseen={isUnseenResult(view)}
           onSeen={() => results.markSeen(view)}
           onJump={() => tasks.jump(view, false)}

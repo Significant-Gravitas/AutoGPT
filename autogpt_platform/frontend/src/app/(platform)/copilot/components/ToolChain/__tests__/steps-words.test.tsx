@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { ChatCopyContext } from "../../ChatMessagesContainer/ChatCopyContext";
@@ -69,5 +70,37 @@ describe("The to-do list's row calls its items steps while tasks are on", () => 
       screen.getByRole("button", { name: /^Updated tasks, searched the web$/ }),
     ).toBeDefined();
     expect(screen.getAllByText("Updated tasks").length).toBeGreaterThan(0);
+  });
+});
+
+describe("The to-do list's row has no list of its own while tasks are on", () => {
+  it("with tasks on, the to-do row shows no list", async () => {
+    renderChain([todoPart("output-available"), searchPart()], true);
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: /^Updated the steps, searched the web$/,
+      }),
+    );
+
+    expect(screen.getAllByText("Updated the steps").length).toBeGreaterThan(0);
+    // The row says what happened and opens nothing: the task card is the
+    // one place its steps show.
+    expect(
+      screen.queryByRole("button", { name: /^Updated the steps$/ }),
+    ).toBeNull();
+    expect(screen.queryByText("Find the studios")).toBeNull();
+    expect(screen.queryByText("Todos updated")).toBeNull();
+  });
+
+  it("with tasks off the list shows, as it always has", async () => {
+    renderChain([todoPart("output-available"), searchPart()], false);
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Updated tasks, searched the web$/ }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Updated tasks$/ }),
+    );
+
+    expect(screen.getByText("Find the studios")).toBeDefined();
   });
 });

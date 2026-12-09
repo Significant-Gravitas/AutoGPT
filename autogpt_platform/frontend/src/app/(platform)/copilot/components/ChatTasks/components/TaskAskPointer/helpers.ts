@@ -9,7 +9,6 @@ const LEADS: Record<PointerKind, (name: string) => string> = {
   approval: (name) => `${name} needs your OK on `,
   offer: finishedLead,
   finished: finishedLead,
-  working: (name) => `${name} is working on `,
   stuck: (name) => `${name} is stuck on `,
 };
 

@@ -178,20 +178,17 @@ describe("a task whose card is above the loaded messages", () => {
     );
   });
 
-  test("while the chat runs, the open task is worked on and the person can leave", async () => {
+  test("while the chat runs, the open task gets no pointer: the chip above the message box names it", async () => {
     serveChat({ tasks: chatTasks([report()]) });
     renderChat(NEWER, {
       status: "streaming",
       hasMoreMessages: true,
       onLoadMore: vi.fn(),
     });
-    const pointer = await findPointer();
-    expect(pointer.textContent).toContain(`Max is working on “${TITLE}”.`);
-    expect(
-      within(pointer).getByText(
-        "You can leave. You'll get an email when it's ready.",
-      ),
-    ).toBeDefined();
+    await waitFor(() => expect(tasksRequests.length).toBeGreaterThan(0));
+    await screen.findByText("Yes, one short one.");
+    expect(screen.queryByTestId("task-ask-pointer")).toBeNull();
+    expect(screen.queryByText(/is working on/)).toBeNull();
   });
 
   test("an open task with no turn running gets no pointer", async () => {

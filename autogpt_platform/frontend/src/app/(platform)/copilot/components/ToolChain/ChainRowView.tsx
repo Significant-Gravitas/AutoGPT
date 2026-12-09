@@ -15,6 +15,7 @@ import { SwapText } from "./SwapText";
 import { HeldTag } from "./HeldCallRowParts";
 import { heldShowsOwnCall } from "./heldRow";
 import { hidesOutputFromReplay } from "./replayPrivacy";
+import { hasNoStepsBody } from "./stepsWords";
 import { getCatalogLabel } from "./toolCatalog";
 import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
 import { ToolResult } from "./ToolResult";
@@ -131,6 +132,7 @@ export function ChainRowView({ row, isLast, readOnly = false }: Props) {
   const hasContent = isReasoning
     ? !!row.reasoningText
     : !row.supersededSubSession &&
+      !hasNoStepsBody(row, tasksOn) &&
       ((row.output !== undefined && row.output !== "" && !row.emptyResult) ||
         liveSubSession ||
         !!row.held?.card ||

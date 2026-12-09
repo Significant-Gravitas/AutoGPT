@@ -3,11 +3,13 @@ import { useRef, type MutableRefObject } from "react";
 import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages";
 import type { JumpToMessage } from "../ChatMessagesContainer/components/VirtualTranscript/useVirtualTranscript";
 import { approvalsOnCards, asksAboveEnd, hiddenAsks } from "./asks";
+import { chipFacts } from "./chipFacts";
 import { placeTasks } from "./placement";
 import { quoteUpdates } from "./quotes";
 import type { ChatRow } from "./rowFacts";
 import { useChatTasksQuery } from "./useChatTasksQuery";
 import { useLiveTodos } from "./useLiveTodos";
+import { useTaskChipLink } from "./useTaskChipLink";
 import { useTaskHash } from "./useTaskHash";
 import { useTaskJump } from "./useTaskJump";
 import { useTaskTeam } from "./useTaskTeam";
@@ -55,6 +57,14 @@ export function useChatTasksState(args: ChatTasksArgs) {
     tasks,
     chatRunning,
     lastMessage: args.lastMessage,
+  });
+  useTaskChipLink({
+    enabled,
+    compact: args.compact,
+    sessionId,
+    chip: chipFacts({ tasks, live, chatRunning }),
+    tasks,
+    jump,
   });
 
   if (!enabled) return null;

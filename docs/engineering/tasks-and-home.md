@@ -1045,12 +1045,13 @@ chat never shows tasks.
   and offers "Go to the task"; it does the same for a finished task's next
   step until it is answered, naming the result file and quoting the
   Expert's question. A task whose card is on a page of older messages not
-  loaded yet gets the same line at the end when it still matters: worked on
-  in the running turn ("Max is working on “…”.", with the leave line),
-  Stuck, finished with a next step offered, or finished with a result not
-  seen yet ("Max finished “…”. report.md is ready."). "Go to the task"
-  pages the older messages in until the card is there. One waiting for an
-  approval gets no line, as the chat's queue shows that approval. The line
+  loaded yet gets the same line at the end when it still matters: Stuck,
+  finished with a next step offered, or finished with a result not seen
+  yet ("Max finished “…”. report.md is ready."). "Go to the task" pages
+  the older messages in until the card is there. One waiting for an
+  approval gets no line, as the chat's queue shows that approval, and one
+  worked on in the running turn gets none either: the chip above the
+  message box names it (see "One progress surface"). The line
   quotes the title and leaves out the full stop after one that ends in
   "?", "!" or the "…" of a trimmed title.
 - **Seen.** Every chat surface that shows a finished task's result marks it
@@ -1164,9 +1165,24 @@ chat never shows tasks.
   a to-do list reads "Updating the steps…" and "Updated the steps" (and
   "Failed while updating the steps"), and a settled chain's heading says
   "updated the steps" (`ToolChain/stepsWords.ts`, reading `tasksOn` from
-  `ChatCopyContext`). With tasks off they say "tasks" as on dev. The bar
-  above the message box keeps its words for now: part 4 of the second pass
-  replaces it, with tasks on, by a chip naming the task.
+  `ChatCopyContext`). With tasks off they say "tasks" as on dev.
+- **One progress surface.** With tasks on, a task's progress shows in one
+  place, its card. The bar above the message box (`TaskProgressBar`, and
+  its "All tasks complete") never shows, whatever `TASK_PROGRESS_BAR`
+  says; in its place a chip (`ChatTasks/components/TaskChip/`) names the
+  chat's newest open task with the count its card shows ("Follow up on 10
+  open quotes: 1 of 3 done", from the same steps: the record with the
+  running turn's ticks over it), beside the same status dot as the card's
+  mark. With no open task there is no chip. Picking it goes to the card,
+  paging older messages in when the card is not loaded yet, as "Go to the
+  task" does. The chip and the transcript are siblings in `ChatContainer`,
+  so the transcript's tasks hand the chip to the composer through a small
+  store (`ChatTasks/taskChipStore.ts`, by chat), and a pick goes back the
+  same way rather than through the `#task-` hash, which fires nothing when
+  the same chip is picked twice; a side panel's chat never writes one. The
+  reply's own to-do row stays ("Updated the steps") but opens nothing: its
+  list is the card's steps. With tasks off the bar and the row are as on
+  dev.
 - **Tool rows name the outcome.** With tasks on, no row of the tool chain,
   no card under it, and no line around the composer says "subtask",
   "sub-session", "block" or "sandbox", quotes a prompt, or shows an id.

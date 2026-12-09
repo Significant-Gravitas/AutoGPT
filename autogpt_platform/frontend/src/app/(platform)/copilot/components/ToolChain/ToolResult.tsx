@@ -66,6 +66,7 @@ import {
 import { SubSessionPendingCard } from "./SubSessionLive";
 import { builtInCategory } from "./cardWords";
 import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
+import { hasNoStepsBody } from "./stepsWords";
 import {
   FileCard,
   KeyValueList,
@@ -617,6 +618,7 @@ export function ToolResult({ row, readOnly = false }: Props) {
 
 function ToolOutput({ row, readOnly }: Required<Props>) {
   const { tasksOn } = useContext(ChatCopyContext);
+  if (hasNoStepsBody(row, tasksOn)) return null;
   const output = asObject(row.output);
   const target = capabilityTargetRow(row);
   const card =

@@ -13,3 +13,9 @@ export function inStepsWords(row: ChainRow, tasksOn: boolean): ChainRow {
   if (!tasksOn || row.category !== "todo") return row;
   return { ...row, text: row.text.replace(/\btasks\b/, "the steps") };
 }
+
+/** With tasks on, a to-do list's row says what happened and opens nothing:
+ *  the task card is the chat's one place its steps show. */
+export function hasNoStepsBody(row: ChainRow, tasksOn: boolean) {
+  return tasksOn && row.tool === "TodoWrite";
+}

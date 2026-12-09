@@ -39,17 +39,9 @@ const stuck = taskView({
 
 const open = taskView({ id: "task-open" });
 
-function pointerText(
-  view: TaskView,
-  { chatRunning = false, emailReachable = true } = {},
-) {
+function pointerText(view: TaskView, { chatRunning = false } = {}) {
   render(
-    <TaskAskPointer
-      view={view}
-      chatRunning={chatRunning}
-      emailReachable={emailReachable}
-      onJump={vi.fn()}
-    />,
+    <TaskAskPointer view={view} chatRunning={chatRunning} onJump={vi.fn()} />,
   );
   return screen.getByTestId("task-ask-pointer").textContent ?? "";
 }
@@ -153,31 +145,15 @@ describe("the end-of-chat pointer's words", () => {
     );
   });
 
-  test("a task worked on now says so, and that the person can leave, with the email", () => {
-    const text = pointerText(open, { chatRunning: true });
-    expect(text).toContain("Max is working on “Follow up on 10 open quotes”.");
-    expect(
-      screen.getByText("You can leave. You'll get an email when it's ready."),
-    ).toBeDefined();
+  test("a task worked on now has no pointer of its own: the chip names it", () => {
+    render(<TaskAskPointer view={open} chatRunning onJump={vi.fn()} />);
+    expect(screen.queryByTestId("task-ask-pointer")).toBeNull();
   });
 
-  test("without an email that can reach them, the leave line points to Home", () => {
-    pointerText(open, { chatRunning: true, emailReachable: false });
-    expect(
-      screen.getByText("You can leave. It'll be on Home when it's ready."),
-    ).toBeDefined();
-    expect(screen.queryByText(/email/)).toBeNull();
-  });
-
-  test("only a task worked on now has the leave line", () => {
+  test("no pointer has the leave line", () => {
     for (const view of [offered, waiting, stuck]) {
       const { unmount } = render(
-        <TaskAskPointer
-          view={view}
-          chatRunning={false}
-          emailReachable
-          onJump={vi.fn()}
-        />,
+        <TaskAskPointer view={view} chatRunning={false} onJump={vi.fn()} />,
       );
       expect(screen.queryByText(/You can leave/)).toBeNull();
       unmount();
@@ -202,22 +178,22 @@ describe("tasks whose card is above the loaded messages", () => {
     expect(pointerKind(waiting, false)).toBe("approval");
     expect(pointerKind(offered, false)).toBe("offer");
     expect(pointerKind(stuck, false)).toBe("stuck");
-    expect(pointerKind(open, true)).toBe("working");
+    // Work going on has no pointer: the chip above the message box names it.
+    expect(pointerKind(open, true)).toBeNull();
   });
 
-  test("a hidden task still pointed to: an offered next step, Stuck, or worked on now", () => {
+  test("a hidden task still pointed to: an offered next step or Stuck, never one worked on now", () => {
     const tasks = [offered, stuck, open];
     expect(hiddenAsks(tasks, shown(), false).map((view) => view.id)).toEqual([
       "task-report",
       "task-stuck",
     ]);
-    // While a turn runs an open task is worked on, as its card says.
+    // While a turn runs an open task is worked on, as its card says, and
+    // the chip above the message box names it rather than a pointer.
     expect(hiddenAsks(tasks, shown(), true).map((view) => view.id)).toEqual([
       "task-report",
-      "task-stuck",
-      "task-open",
     ]);
-    expect(pointerKind(stuck, true)).toBe("working");
+    expect(pointerKind(stuck, true)).toBeNull();
   });
 
   test("a task on screen, finished and seen with nothing to answer, or cancelled gets none", () => {

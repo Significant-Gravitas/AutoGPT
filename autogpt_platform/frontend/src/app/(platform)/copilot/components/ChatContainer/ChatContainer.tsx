@@ -27,6 +27,7 @@ import { ScheduledSendChip } from "../SendAtReset/ScheduledSendChip";
 import { SESSION_COMPOSER_ID, sessionDraftKey } from "../SendAtReset/helpers";
 import { useComposerBudget } from "./useComposerBudget";
 import type { UsageSnapshot } from "@/services/usageExperience/useUsageExperience";
+import { TaskChip } from "../ChatTasks/components/TaskChip/TaskChip";
 import { TaskProgressBar } from "../TaskProgressBar/TaskProgressBar";
 import { getLatestTaskList } from "../TaskProgressBar/helpers";
 import { ContextPanelToggle } from "../ContextPanel/ContextPanelToggle";
@@ -207,6 +208,9 @@ export const ChatContainer = ({
   isLocalSession = false,
 }: ChatContainerProps) => {
   const isTaskBarEnabled = useGetFlag(Flag.TASK_PROGRESS_BAR);
+  // With tasks on, the task card is the chat's one progress surface: the
+  // bar gives way to a chip naming the task, whatever the bar's flag says.
+  const tasksOn = useGetFlag(Flag.EXPERT_TASKS) === true;
   useAutoOpenArtifacts({
     sessionId,
     messages,
@@ -594,13 +598,17 @@ export const ChatContainer = ({
                 >
                   <SharedChatNotice sessionId={sessionId} />
                   {hasComposerTab && <ComposerPanelTab expert={chatExpert} />}
-                  {isTaskBarEnabled && (
-                    <div className="relative z-raised">
-                      <TaskProgressBar
-                        todos={getLatestTaskList(messages)}
-                        isStreaming={isStreaming}
-                      />
-                    </div>
+                  {tasksOn ? (
+                    <TaskChip sessionId={sessionId} />
+                  ) : (
+                    isTaskBarEnabled && (
+                      <div className="relative z-raised">
+                        <TaskProgressBar
+                          todos={getLatestTaskList(messages)}
+                          isStreaming={isStreaming}
+                        />
+                      </div>
+                    )
                   )}
                   {composer.scheduled.pending && (
                     <ScheduledSendChip
