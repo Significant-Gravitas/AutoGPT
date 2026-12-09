@@ -443,9 +443,11 @@ describe("AuthorizePage", () => {
     expect(permissions).toHaveLength(3);
     for (const permission of permissions) {
       const mark = permission.querySelector('[data-slot="icon"]');
-      // A flex item may shrink: a mark beside two lines of text came out
-      // smaller than the rest.
+      // Flex items shrink by default; the mark must not, or one beside
+      // wrapped text renders smaller than the rest.
       expect(mark?.getAttribute("class")).toContain("shrink-0");
+      // The text beside it names the permission; the mark is decoration.
+      expect(mark?.getAttribute("aria-hidden")).toBe("true");
     }
   });
 
