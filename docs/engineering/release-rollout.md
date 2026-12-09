@@ -28,7 +28,9 @@ history. Feature flags themselves are described in
    last release's tag, such as `autogpt-platform-beta-v0.12.2`, and `to` to
    `dev` (or `master`, or another release tag).
 3. The sheet appears in #eng-general as one or more code blocks, numbered
-   `[sheet 1/2]`, `[sheet 2/2]`. Copy them in order.
+   `[sheet 1/2]`, `[sheet 2/2]`. Copy them in order. The long "Not on for
+   everyone" list comes last, so if a sheet ever passes Discord's 12-message
+   cap, the cut falls there and a final line says how many lines it dropped.
 
 Runs that post to the same channel wait for each other, so a sheet's messages
 never mix with the weekly digest's. A `to` release older than `from_tag` is
@@ -76,9 +78,10 @@ reaches anyone or as 100% while it leaves anyone out.
   an experiment or an early-access feature, it says "since" that day "or
   earlier".
 - **Which pull requests** belong to a flag, strongest first:
-  - **introduced**: the pull request that first added the flag's key, whole:
-    in quotes or as an expert's `access_flag` value, so `new-checkout` is never
-    credited to the pull request that added `new-checkout-v2`;
+  - **introduced**: the pull request that first declared the key, as an enum
+    member set to it or an expert's `access_flag` naming it. A comment that
+    quotes the key doesn't count, nor does a longer key such as
+    `new-checkout-v2`, and a bare `null` names no key;
   - **touched**: a pull request in the range whose diff adds or removes the
     key, its `Flag`, `FrontendFlag` or `Experiment` member, or an expert's
     `access_flag` line naming it;
@@ -122,7 +125,8 @@ what production runs; a test digest reads `dev`'s. Each release's pull
 requests run from the release published before it, so a tag that was never
 published doesn't cut the range short. A flag changed while the job was
 reading PostHog is listed as unknown, and the next week's digest has the
-change.
+change. So is a flag deleted after the week ended: it still existed at the
+week's end, with an audience the deletion doesn't record.
 
 It announces nothing publicly. A feature switched on between releases reaches
 users' notes through the next release's Highlights, which a person reads
@@ -142,7 +146,9 @@ Each environment holds two secrets:
   environment's project.
 - `DISCORD_ROLLOUT_WEBHOOK_URL`: the channel's webhook.
 
-Without either secret the job reads and posts nothing, and passes. The weekly
+Without either secret, the report step reads nothing from PostHog, posts
+nothing and passes. The collect step still runs first: it reads git and, for a
+digest, GitHub's release list, and the job fails if that does. The weekly
 schedule uses `release-rollout`, so it starts posting once those secrets
 exist.
 
@@ -158,7 +164,7 @@ employees-only flag as beta.
 |---|---|
 | PostHog's flag list can't be read | Posts one line saying the sheet or digest couldn't be built, with a link to the run, and fails |
 | The audit trail can't be read | Posts anyway, with a first line saying so, and warns. The sheet says "since unknown" for every date; the digest says changes of audience weren't read, rather than listing none |
-| The trail stops short of the range | Posts, with a first line saying how far back it reaches |
+| The trail stops short of the range | Posts, with a first line saying how far back it reaches. The digest then shows no changes of audience, as each would start the week from the wrong audience |
 | Discord refuses or doesn't answer | Stops and fails; the run's log says how many messages went out |
 
 The job's log and summary hold only fixed text, counts, tags and dates. The

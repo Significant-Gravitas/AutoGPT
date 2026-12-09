@@ -78,6 +78,7 @@ INTRODUCED_PATHS = (
     "autogpt_platform/frontend/src/services/feature-flags",
 )
 ACCESS_FLAG = re.compile(r"^\s*access_flag\s*:\s*(.*?)\s*$")
+BARE_NULLS = ("null", "~")  # YAML's null, as the roster reader takes it
 
 FACTS_VERSION = 1
 SHEET_HORIZON = datetime.timedelta(days=120)
@@ -248,9 +249,7 @@ class Code:
             parts = [
                 r"[\"'`]" + re.escape(key) + r"[\"'`]",
                 # A roster expert's access_flag, whose YAML value needs no quotes.
-                r"access_flag[\"']?\s*:\s*[\"']?"
-                + re.escape(key)
-                + r"(?![A-Za-z0-9_-])",
+                r"access_flag[\"']?\s*:\s*" + _access_value(key) + r"(?![A-Za-z0-9_-])",
             ]
             if members:
                 parts.append(
@@ -392,18 +391,31 @@ def _access_flags(git: Git, ref: str) -> list[str]:
     for name in listing.splitlines():
         if not name.endswith(".yml"):
             continue
-        for line in git.show(ref, f"{CATALOG_EXPERTS}/{name}").splitlines():
+        lines = git.show(ref, f"{CATALOG_EXPERTS}/{name}").splitlines()
+        root = _root_indent(lines)
+        for line in lines:
             match = ACCESS_FLAG.match(line)
-            if not match:
+            # Only the root mapping's access_flag gates the expert, as the
+            # roster loader and the CI flag check read it.
+            if not match or len(line) - len(line.lstrip(" ")) != root:
                 continue
             value = match.group(1).split(" #", 1)[0].strip()
             # Only a bare null gates nothing; a quoted "null" is a key.
-            if value in ("", "null", "~"):
+            if value in ("", *BARE_NULLS):
                 continue
             value = value.strip("\"'")
             if KEY_RE.fullmatch(value):
                 keys.append(value)
     return keys
+
+
+def _root_indent(lines: list[str]) -> int:
+    """How far the root mapping's keys are indented: its first line with content."""
+    for line in lines:
+        content = line.strip()
+        if content and not content.startswith(("#", "---", "%")):
+            return len(line) - len(line.lstrip(" "))
+    return 0
 
 
 def parse_tag(tag: str) -> tuple[int, int, int]:
@@ -471,11 +483,13 @@ def introduced_by(git: Git, code: Code, head: str) -> dict[str, dict]:
             f"[\"'`]{key}[\"'`]"
             f"|access_flag[\"']?[[:space:]]*:[[:space:]]*[\"']?{key}([^A-Za-z0-9_-]|$)"
         )
+        # -G lists every commit whose added or removed lines match, unlike -S,
+        # which misses one that turns a comment quoting the key into its
+        # declaration: the count of matches doesn't change.
         log = git.run(
             "log",
             "--no-merges",
-            "--pickaxe-regex",
-            f"-S{whole}",
+            f"-G{whole}",
             "--format=%H%x00%s",
             head,
             "--",
@@ -507,9 +521,18 @@ def _declaration(key: str) -> re.Pattern:
     quoted = re.escape(key)
     return re.compile(
         r"^\+\s*(?:[A-Za-z_]\w*\s*(?::[^=\n]*)?=\s*[\"'`]" + quoted + r"[\"'`]"
-        r"|access_flag\s*:\s*[\"']?" + quoted + r"[\"']?\s*(?:#.*)?$)",
+        r"|access_flag\s*:\s*" + _access_value(key) + r"\s*(?:#.*)?$)",
         re.M,
     )
+
+
+def _access_value(key: str) -> str:
+    """How an access_flag's YAML value names *key*: quoted or not, except that a
+    bare null is no key at all, so a key spelled like one needs its quotes."""
+    quoted = re.escape(key)
+    if key in BARE_NULLS:
+        return r"[\"']" + quoted + r"[\"']"
+    return r"[\"']?" + quoted + r"[\"']?"
 
 
 def commit_date(git: Git, ref: str) -> str:
@@ -529,13 +552,11 @@ def previous_tag(git: Git, tag: str) -> str | None:
     return max(older)[1] if older else None
 
 
-def published_releases(
-    transport: Transport, sleep, token: str, before: datetime.datetime
-) -> list[dict]:
+def published_releases(transport: Transport, sleep, token: str) -> list[dict]:
     """Published platform releases, oldest first: no drafts, no prereleases, and
-    no tag that was never published as a release. GitHub lists the newest
-    first, and pages are read until one holds a platform release published
-    before *before*, so the release ahead of each newer one is in the list."""
+    no tag that was never published as a release. GitHub doesn't say in what
+    order it lists releases, so every page is read, up to MAX_RELEASE_PAGES,
+    and the list is sorted here."""
     headers = {
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
@@ -555,11 +576,8 @@ def published_releases(
         )
         if not isinstance(data, list):
             raise RolloutError("GitHub's release list was not a list.")
-        found = [release for release in map(_release, data) if release]
-        releases.extend(found)
-        if len(data) < RELEASE_PAGE_SIZE or any(
-            _parse_time(release["published_at"]) < before for release in found
-        ):
+        releases.extend(release for release in map(_release, data) if release)
+        if len(data) < RELEASE_PAGE_SIZE:
             break
     return sorted(releases, key=lambda release: release["published_at"])
 
@@ -640,6 +658,10 @@ def collect(
     facts: dict = {"version": FACTS_VERSION, "mode": mode}
     if mode == "sheet":
         from_tag = env.get("ROLLOUT_FROM_TAG", "")
+        if not from_tag:
+            raise RolloutError(
+                "A sheet needs from_tag, the last release's tag, such as autogpt-platform-beta-v0.12.2."
+            )
         parse_tag(from_tag)
         base = f"refs/tags/{from_tag}"
         git.run("rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")
@@ -666,7 +688,7 @@ def collect(
         introduced = introduced_by(git, code, head)
         end = digest_cutoff(now)
         start = end - DIGEST_WINDOW
-        published = published_releases(transport, sleep, env.get("GH_TOKEN", ""), start)
+        published = published_releases(transport, sleep, env.get("GH_TOKEN", ""))
         releases = []
         for release in published:
             if not start <= _parse_time(release["published_at"]) < end:
@@ -1312,14 +1334,16 @@ def sheet_text(ctx: Context) -> str:
         "whether a change belongs to one of them, list it in your Flag check for the release lead "
         "to confirm instead of calling it live.",
         "",
-        "Not on for everyone:",
-        *(restricted or ["- none"]),
+        # The long list goes last: past the message cap the end is cut, and
+        # the sections the release lead must act on are the short ones.
         f"Turned on for everyone since {facts['from_tag']} ({since_release:%Y-%m-%d}):",
         *(turned_on or ["- none"]),
         "Unknown, check by hand:",
         *(unknown or ["- none"]),
         f"Defined in PostHog, no code reads it: {', '.join(ctx.unread_by_code()) or 'none'}",
         f"Config flags: {config} (not listed). Config changes since {facts['from_tag']}: {config_changes}.",
+        "Not on for everyone:",
+        *(restricted or ["- none"]),
     ]
     return "\n".join(lines)
 
@@ -1367,6 +1391,12 @@ def digest_text(ctx: Context) -> str:
     for key in ctx.declared:
         flag = ctx.flags.get(key)
         if flag is None:
+            if _deleted_in(key, ctx.trail, end):
+                # Deleted after the week ended, so it was still defined then,
+                # with an audience the deletion's entry doesn't hold.
+                undefined.remove(key)
+                unknown.append(key)
+                continue
             deleted = _deleted_in(key, ctx.trail, start, end)
             if deleted:
                 changed.append(
@@ -1398,9 +1428,10 @@ def digest_text(ctx: Context) -> str:
             on.append(
                 f"- {key} on {when} (was {_was(span.start)}{times}). {describe(flag)} Shipped in {shipped}."
             )
-        elif span.end.kind == "off" and span.start is not UNDEFINED:
-            # A flag created off this week turned nothing off that PostHog
-            # knows of: it goes with the other changes, from its code default.
+        elif span.end.kind == "off" and span.moves[0][1] is not UNDEFINED:
+            # Its last change turned it off. A flag created off this week
+            # turned nothing off that PostHog knew of, so it goes with the
+            # other changes, from its code default.
             off.append(
                 f"- {key} on {when} (was {_was(span.start)}{times}). {describe(flag)}"
             )
@@ -1423,7 +1454,11 @@ def digest_text(ctx: Context) -> str:
     which = "this release" if len(releases) == 1 else "these releases"
     unread = ctx.unread_by_code()
     read = ctx.trail.read
-    if read:
+    reaches = ctx.trail.reaches
+    # A trail cut short by the page limit misses the week's first changes, so
+    # its rows would start the week from the wrong audience.
+    full = read and ctx.trail.complete
+    if full:
         changes = [
             "Turned on for everyone:",
             *(on or ["- none"]),
@@ -1434,15 +1469,24 @@ def digest_text(ctx: Context) -> str:
             "Changed and changed back:",
             *(back or ["- none"]),
         ]
-    else:
+    elif not read:
         # Without the trail every week would look quiet, so say so instead.
         changes = [
             "Changes of audience: not shown, as the audit trail could not be read."
         ]
+    else:
+        changes = [
+            "Changes of audience: not shown, as the audit trail reaches back only to "
+            f"{_day(reaches) if reaches else 'an unknown day'}, after the week began."
+        ]
     in_releases = []
     if releases:
-        # Without the trail, the audiences are those read now, not the week's end.
-        when = "" if read else ", as read now"
+        # The week's end is replayed from the trail's newest entries. Without
+        # them, the audiences are those read now.
+        as_read_now = not read or (
+            not ctx.trail.complete and (reaches is None or reaches > end)
+        )
+        when = ", as read now" if as_read_now else ""
         in_releases = [
             f"In {which} but not on for everyone{when}: {len(restricted)} flags, {len(prs_in_releases)} PRs",
             *restricted,
@@ -1454,10 +1498,10 @@ def digest_text(ctx: Context) -> str:
         *in_releases,
         *(
             [f"Targeting edited without a class change: {len(edited)}{_keys(edited)}"]
-            if read
+            if full
             else []
         ),
-        f"Config changes: {config_changes if read else 'not read'}. "
+        f"Config changes: {config_changes if full else 'not counted'}. "
         f"Not defined in PostHog, so on their code default: {len(undefined)}{_keys(undefined)}. "
         f"Unknown: {len(unknown)}{_keys(sorted(set(unknown)))}.",
         f"Defined in PostHog, no code reads it: {len(unread)}{_keys(unread)}",
@@ -1466,15 +1510,22 @@ def digest_text(ctx: Context) -> str:
 
 
 def _deleted_in(
-    key: str, trail: Trail, start: datetime.datetime, end: datetime.datetime
+    key: str,
+    trail: Trail,
+    start: datetime.datetime,
+    end: datetime.datetime | None = None,
 ) -> datetime.datetime | None:
-    """When a flag named *key* was last deleted in the week, if it was. A deleted
-    flag leaves PostHog's list, but its entries keep the key."""
+    """When a flag named *key* was last deleted from *start* on, and before
+    *end* when given. A deleted flag leaves PostHog's list, but its entries
+    keep the key."""
     return max(
         (
             entry.at
             for entry in trail.entries
-            if entry.deleted and entry.name == key and start <= entry.at < end
+            if entry.deleted
+            and entry.name == key
+            and start <= entry.at
+            and (end is None or entry.at < end)
         ),
         default=None,
     )

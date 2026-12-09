@@ -861,11 +861,13 @@ class MatchingRepo(FixtureRepo):
             "2026-12-07T12:00:00+00:00",
             {rr.FLAG_FILE: CHECKOUT_FLAGS},
         )
+        # The comment gives way to the member: the number of quoted keys in
+        # the file stays one, which a count-based history search can't see.
         self.commit(
             "feat(backend): add the checkout flag (#111)",
             "2026-12-08T12:00:00+00:00",
             {
-                rr.FLAG_FILE: CHECKOUT_FLAGS.replace(
+                rr.FLAG_FILE: CHECKOUT_FLAGS.replace(CHECKOUT_NOTE, "").replace(
                     '    CHECKOUT_V2 = "new-checkout-v2"\n',
                     '    CHECKOUT_V2 = "new-checkout-v2"\n    CHECKOUT = "new-checkout"\n',
                 )
@@ -966,6 +968,7 @@ class TestCollect(RepoCase):
                 "ROLLOUT_FROM_TAG": "autogpt-platform-beta-v0.2.0",
                 "ROLLOUT_TO": "autogpt-platform-beta-v0.1.0",
             },
+            "no from_tag": {"ROLLOUT_FROM_TAG": ""},
         }
         for name, env in cases.items():
             with self.subTest(name):
@@ -1019,6 +1022,16 @@ class TestCollect(RepoCase):
         self.assertEqual(facts["window_start"], "2026-12-03T09:17:00Z")
         self.assertEqual(facts["window_end"], "2026-12-10T09:17:00Z")
 
+    def test_a_sheet_without_from_tag_says_what_it_needs(self):
+        code, lines, _ = self.collect(ROLLOUT_FROM_TAG="")
+
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            lines[-1],
+            "::error::A sheet needs from_tag, the last release's tag, "
+            "such as autogpt-platform-beta-v0.12.2.",
+        )
+
     def test_a_range_from_a_tag_to_itself_is_empty_not_refused(self):
         code, _, facts = self.collect(
             ROLLOUT_FROM_TAG="autogpt-platform-beta-v0.2.0",
@@ -1027,9 +1040,10 @@ class TestCollect(RepoCase):
 
         self.assertEqual((code, facts["commits"]), (0, []))
 
-    def test_the_digest_pages_back_to_the_release_before_the_week(self):
-        # v0.1.0 is on the second page. Without it, the range would start at
-        # the unpublished v0.1.5 tag and lose #101 and #102.
+    def test_the_digest_reads_every_page_of_releases_in_any_order(self):
+        # GitHub doesn't promise an order: the week's release sits on page
+        # two, behind an older one. The release before it, v0.1.0, starts its
+        # range, not the unpublished v0.1.5 tag.
         def release(tag, published):
             return {
                 "tag_name": tag,
@@ -1041,9 +1055,9 @@ class TestCollect(RepoCase):
 
         services = FakeServices(
             releases=[
-                release("autogpt-platform-beta-v0.2.0", "2026-12-09T15:00:00Z"),
-                release("preview-seed-fixture", "2026-12-08T15:00:00Z"),
                 release("autogpt-platform-beta-v0.1.0", "2026-12-02T15:00:00Z"),
+                release("preview-seed-fixture", "2026-12-08T15:00:00Z"),
+                release("autogpt-platform-beta-v0.2.0", "2026-12-09T15:00:00Z"),
                 release("classic-v0.5.0", "2026-11-02T15:00:00Z"),
             ]
         )
@@ -1058,10 +1072,11 @@ class TestCollect(RepoCase):
 
         self.assertEqual(code, 0)
         (found,) = facts["releases"]
+        self.assertEqual(found["tag"], "autogpt-platform-beta-v0.2.0")
         self.assertEqual([c["pr"] for c in found["commits"]], [104, 103, 102, 101])
-        # It stops at the page that reaches back past the week.
-        self.assertEqual(len(pages), 2)
-        self.assertTrue(pages[1].endswith("?per_page=2&page=2"))
+        # It reads until a page comes back short.
+        self.assertEqual(len(pages), 3)
+        self.assertTrue(pages[2].endswith("?per_page=2&page=3"))
 
     def test_with_no_release_before_it_the_range_starts_at_the_last_tag(self):
         services = FakeServices(
@@ -1149,6 +1164,50 @@ class TestMatching(RepoCase):
             keys = rr._access_flags(rr.Git(repo.root), "HEAD")
 
         self.assertEqual(sorted(keys), ["null", "staff-expert"])
+
+    def test_only_the_root_access_flag_gates_an_expert(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = GitRepo(pathlib.Path(folder) / "repo")
+            repo.commit(
+                "experts",
+                "2026-12-02T12:00:00+00:00",
+                {
+                    f"{rr.CATALOG_EXPERTS}/nested.yml": (
+                        "# An expert\nname: Nested\ntool:\n  access_flag: tool-flag\n"
+                    ),
+                    f"{rr.CATALOG_EXPERTS}/indented.yml": (
+                        "  name: Indented\n  access_flag: indented-flag\n"
+                    ),
+                },
+            )
+
+            keys = rr._access_flags(rr.Git(repo.root), "HEAD")
+
+        self.assertEqual(keys, ["indented-flag"])
+
+    def test_a_bare_null_neither_introduces_nor_touches_the_key_null(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = GitRepo(pathlib.Path(folder) / "repo")
+            repo.commit(
+                "feat(platform): an expert open to all (#201)",
+                "2026-12-02T12:00:00+00:00",
+                {f"{rr.CATALOG_EXPERTS}/open.yml": "name: Open\naccess_flag: null\n"},
+            )
+            repo.commit(
+                "feat(platform): an expert behind a flag named null (#202)",
+                "2026-12-03T12:00:00+00:00",
+                {
+                    f"{rr.CATALOG_EXPERTS}/quoted.yml": 'name: Quoted\naccess_flag: "null"\n'
+                },
+            )
+            code = rr.Code(names={"null": []}, config=set())
+
+            found = rr.introduced_by(rr.Git(repo.root), code, "HEAD")
+
+        self.assertEqual(found["null"]["pr"], 202)
+        touches = code.patterns()["null"]
+        self.assertIsNone(touches.search("+access_flag: null"))
+        self.assertIsNotNone(touches.search('+access_flag: "null"'))
 
     def sheet(self, services):
         self.sheet_facts()
@@ -1325,8 +1384,18 @@ class TestSheet(RepoCase):
             text,
         )
         self.assertIn(
-            "Config flags: 2 (not listed). Config changes since autogpt-platform-beta-v0.1.0: 1.",
+            "Config flags: 2 (not listed). Config changes since autogpt-platform-beta-v0.1.0: 1.\n"
+            "Not on for everyone:\n",
             text,
+        )
+        # The long list comes last, so the message cap cuts it before the
+        # short sections the release lead acts on.
+        self.assertLess(
+            text.index("Turned on for everyone since"),
+            text.index("Not on for everyone:"),
+        )
+        self.assertLess(
+            text.index("Unknown, check by hand:"), text.index("Not on for everyone:")
         )
         self.assertEqual(services.posts[0]["allowed_mentions"], {"parse": []})
 
@@ -1704,11 +1773,15 @@ class TestDigest(unittest.TestCase):
                 flag(10, "renamed-flag", group(100), name="Renamed"),
                 flag(11, "late-flag", group(100), name="Late"),
                 flag(12, "quiet-flag", group(100), active=False, name="Quiet"),
+                flag(13, "flip-flag", group(100), active=False, name="Flip"),
             ],
             activity=[
                 entry("r9", 10, "2026-12-10T10:00:30Z", ("active", False, True)),
                 # Created off: nothing PostHog knew of was turned off.
                 entry("r11", 12, "2026-12-08T11:00:00Z", activity="created"),
+                # Created on, then turned off: that is a turning off.
+                entry("r12", 13, "2026-12-09T08:00:00Z", ("active", True, False)),
+                entry("r13", 13, "2026-12-07T08:00:00Z", activity="created"),
                 # After collect closed the window, before the report read.
                 entry("r10", 11, "2026-12-10T09:59:30Z", activity="created"),
                 entry("r1", 1, "2026-12-09T09:00:00Z", ("filters", EVERYONE, BETA)),
@@ -1724,7 +1797,7 @@ class TestDigest(unittest.TestCase):
 
         facts = digest_facts([])
         facts["window_end"] = "2026-12-10T09:59:00Z"
-        facts["declared"] += ["late-flag", "quiet-flag"]
+        facts["declared"] += ["late-flag", "quiet-flag", "flip-flag"]
 
         code, _ = self.report(facts, services)
         text = "\n".join(services.texts)
@@ -1737,6 +1810,8 @@ class TestDigest(unittest.TestCase):
             "- edit-flag on Fri 4 Dec (was off). Edited Shipped in none.\n"
             "Turned off:\n"
             "- beta-flag on Mon 7 Dec (was everyone, 3 changes of audience). Beta cards\n"
+            "- flip-flag on Wed 9 Dec (was not defined in PostHog, so on its code default, "
+            "2 changes of audience). Flip\n"
             "Audience changed:\n"
             "- quiet-flag: not defined in PostHog, so on its code default to off on Tue 8 Dec. Quiet\n"
             "Changed and changed back:\n"
@@ -1754,7 +1829,17 @@ class TestDigest(unittest.TestCase):
     def test_deletions_and_the_audience_when_the_week_ended(self):
         services = FakeServices(
             flags=[flag(1, "alpha-flag", group(100), name="Alpha cards")],
+            # Newest first, as PostHog lists them.
             activity=[
+                # Deleted after the week ended: it still existed at its end,
+                # with an audience no entry holds.
+                entry(
+                    "w5",
+                    43,
+                    "2026-12-10T09:59:30Z",
+                    activity="deleted",
+                    name="renamed-flag",
+                ),
                 # Opened after collect closed the week, before the report read.
                 entry("w1", 1, "2026-12-10T09:59:30Z", ("filters", BETA, EVERYONE)),
                 # Two ways PostHog records a deletion; each names the key.
@@ -1806,6 +1891,51 @@ class TestDigest(unittest.TestCase):
             text,
         )
         # Beta when the week ended, though everyone by the time it was read.
+        self.assertIn(
+            "In this release but not on for everyone: 1 flags, 1 PRs\n"
+            "- alpha-flag | beta: selected users only | #101",
+            text,
+        )
+        self.assertIn(
+            "Not defined in PostHog, so on their code default: 5 "
+            "(beta-flag, price-map, staff-expert, edit-flag, missing-flag). "
+            "Unknown: 1 (renamed-flag).",
+            text,
+        )
+
+    def test_a_trail_cut_short_shows_no_changes_of_audience(self):
+        services = FakeServices(
+            flags=[flag(1, "alpha-flag", filters=BETA, name="Alpha cards")],
+            activity=[
+                entry("p1", 1, "2026-12-09T09:00:00Z", ("filters", EVERYONE, BETA)),
+                entry("p2", 1, "2026-12-08T09:00:00Z", ("filters", BETA, EVERYONE)),
+                entry("p3", 1, "2026-12-05T09:00:00Z", ("active", False, True)),
+            ],
+        )
+        release = {
+            "tag": "autogpt-platform-beta-v0.12.3",
+            "published_at": "2026-12-09T15:00:00Z",
+            "highlights": [],
+            "commits": [
+                {"pr": 101, "title": "x", "touched": ["alpha-flag"], "introduced": []}
+            ],
+        }
+
+        # One page holds the two newest entries: the trail stops on Tue 8 Dec.
+        with mock.patch.object(rr, "MAX_ACTIVITY_PAGES", 1):
+            code, _ = self.report(digest_facts([release]), services)
+        text = "\n".join(services.texts)
+
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "\nChanges of audience: not shown, as the audit trail reaches back only to "
+            "2026-12-08, after the week began.\n",
+            text,
+        )
+        self.assertNotIn("Changed and changed back", text)
+        self.assertNotIn("Targeting edited", text)
+        self.assertIn("Config changes: not counted.", text)
+        # The week's end is within the trail, so its audience still stands.
         self.assertIn(
             "In this release but not on for everyone: 1 flags, 1 PRs\n"
             "- alpha-flag | beta: selected users only | #101",
@@ -1864,7 +1994,7 @@ class TestDigest(unittest.TestCase):
             "- beta-flag | beta: selected users only | #101",
             text,
         )
-        self.assertIn("Config changes: not read.", text)
+        self.assertIn("Config changes: not counted.", text)
 
 
 # --- Discord messages ---------------------------------------------------------------
@@ -2044,13 +2174,9 @@ class TestWorkflow(unittest.TestCase):
         self.assertEqual(inputs["target"]["default"], "test")
 
 
-# --- Part one's check reads the same flags ---------------------------------------------
+# --- The CI flag check (feature_flag_check.py) reads the same flags ---------------------
 
 
-@unittest.skipUnless(
-    (SCRIPTS / "feature_flag_check.py").exists(),
-    "the CI flag check isn't on this branch",
-)
 class TestSameFlagsAsTheCheck(unittest.TestCase):
     def test_both_readers_find_the_same_keys(self):
         spec = importlib.util.spec_from_file_location(
@@ -2060,8 +2186,10 @@ class TestSameFlagsAsTheCheck(unittest.TestCase):
         sys.modules[spec.name] = check
         spec.loader.exec_module(check)
 
-        # Both read HEAD's files, so an edit not yet committed can't set them
-        # apart: the rollout reader reads git, the check reads a folder.
+        # Both read one commit's files, so neither an edit not yet committed
+        # nor a commit made meanwhile can set them apart: the rollout reader
+        # reads git, the check reads a folder.
+        commit = rr.Git(REPO).run("rev-parse", "--verify", "HEAD^{commit}").strip()
         archive = subprocess.run(
             [
                 "git",
@@ -2069,7 +2197,7 @@ class TestSameFlagsAsTheCheck(unittest.TestCase):
                 str(REPO),
                 "archive",
                 "--format=tar",
-                "HEAD",
+                commit,
                 "--",
                 rr.FLAG_FILE,
                 rr.FRONTEND_FILE,
@@ -2088,7 +2216,7 @@ class TestSameFlagsAsTheCheck(unittest.TestCase):
                         target.parent.mkdir(parents=True, exist_ok=True)
                         target.write_bytes(tar.extractfile(member).read())
             theirs = {declared.key for declared in check.declared_flags(root).flags}
-        ours = set(rr.read_code(rr.Git(REPO), "HEAD").names)
+        ours = set(rr.read_code(rr.Git(REPO), commit).names)
 
         self.assertTrue(ours)
         self.assertEqual(ours, theirs)
