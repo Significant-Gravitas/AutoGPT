@@ -1485,6 +1485,11 @@ and asks for no tasks.
   on" and "Finished this week" (this week's only, as its count), each row
   opening its chat at the task, and says they are free only when every list
   is empty.
+- **Hire an Expert.** While the team has room, the team row's last cell
+  reads "Hire an Expert" with "Opens the hiring list" and links to the
+  Marketplace's Experts list (`MARKETPLACE_EXPERTS_HREF`, where the Team
+  page's own "Hire expert" goes), not to the Team page, which shows the same
+  Experts again.
 - **Every decision card says what it is for.** An approvals card (one part
   or a group), a question (with choices or without), a sign-in and a stuck
   card, on Home and in an Expert's sheet, show a calm grey pill under the

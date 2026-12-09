@@ -3,6 +3,7 @@ import NextLink from "next/link";
 import { useId } from "react";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
+import { MARKETPLACE_EXPERTS_HREF } from "@/lib/constants";
 import { expertKey } from "../../helpers";
 import { getTeamSummary, sortTeam } from "../../teamHelpers";
 import type { HomeTaskExpertView, HomeTeamMemberView } from "../../types";
@@ -58,7 +59,7 @@ export function TeamRow({ team, onOpenMember }: Props) {
           {team.length < ROOM_FOR_ADD ? (
             <li className={CELL_ITEM_CLASS}>
               <NextLink
-                href="/team"
+                href={MARKETPLACE_EXPERTS_HREF}
                 onFocus={revealCell}
                 className={TEAM_CELL_CLASS}
               >
@@ -71,10 +72,10 @@ export function TeamRow({ team, onOpenMember }: Props) {
                   />
                 </span>
                 <Text as="span" variant="body" weight="medium" tone="secondary">
-                  Add an Expert
+                  Hire an Expert
                 </Text>
                 <Text as="span" variant="body-sm" tone="secondary">
-                  From the Team page
+                  Opens the hiring list
                 </Text>
               </NextLink>
             </li>

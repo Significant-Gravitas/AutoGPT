@@ -1,3 +1,4 @@
+import { MARKETPLACE_EXPERTS_HREF } from "@/lib/constants";
 import { screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -81,14 +82,14 @@ describe("Your team", () => {
 
     expect(memberNames()).toContain("Frankie, Next tomorrow 9:00 AM");
     expect(memberNames()).toContain("Remy, Next Friday 10:00 AM");
-    expect(within(teamRow()).queryByText("Add an Expert")).toBeNull();
+    expect(within(teamRow()).queryByText("Hire an Expert")).toBeNull();
   });
 
-  test("offers to add an Expert when there is room", () => {
+  test("offers to hire an Expert when there is room", () => {
     renderHomeTasks(firstVisit);
 
-    const add = within(teamRow()).getByRole("link", { name: /Add an Expert/ });
-    expect(add.getAttribute("href")).toBe("/team");
+    const add = within(teamRow()).getByRole("link", { name: /Hire an Expert/ });
+    expect(add.getAttribute("href")).toBe(MARKETPLACE_EXPERTS_HREF);
   });
 
   test("a teammate reached by Tab is brought whole into view", async () => {
@@ -106,7 +107,7 @@ describe("Your team", () => {
     await user.tab();
     await user.tab();
 
-    const add = within(teamRow()).getByRole("link", { name: /Add an Expert/ });
+    const add = within(teamRow()).getByRole("link", { name: /Hire an Expert/ });
     expect(document.activeElement).toBe(add);
     const revealed = reveal.mock.contexts;
     expect(revealed).toEqual([

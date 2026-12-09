@@ -1,6 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { TaskExpert } from "@/app/api/__generated__/models/taskExpert";
+import { MARKETPLACE_EXPERTS_HREF } from "@/lib/constants";
 import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 import { fakeSuggestions, renderTasksFeed } from "./renderTasksFeed";
 import {
@@ -103,6 +104,18 @@ describe("Your team", () => {
       "Jules, Next tomorrow 9:00 AM",
       "Otto, Ready",
     ]);
+  });
+
+  test("the add tile hires an Expert from the hiring list", async () => {
+    serveFeeds(morning);
+    renderTasksFeed();
+
+    await screen.findByRole("article", { name: "OK to send this email?" });
+    const hire = within(teamRow()).getByRole("link", {
+      name: "Hire an Expert Opens the hiring list",
+    });
+    expect(hire.getAttribute("href")).toBe(MARKETPLACE_EXPERTS_HREF);
+    expect(within(teamRow()).queryByText("Add an Expert")).toBeNull();
   });
 
   test("a working teammate says what they are doing, in at most two lines", async () => {
