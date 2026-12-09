@@ -1603,7 +1603,7 @@ describe("onboarding interview: starting over", () => {
     // No call is on offer while voice is off for the person.
     expect(screen.queryByRole("button", { name: "Call again" })).toBeNull();
     expect(
-      screen.getByRole("button", { name: "Meet your team" }),
+      await screen.findByRole("button", { name: "Meet your team" }),
     ).toBeDefined();
 
     await user.click(screen.getByRole("button", { name: "Never mind" }));
@@ -2105,7 +2105,7 @@ describe("onboarding interview: the meter on a phone", () => {
     expect(screen.getByRole("group", { name: "Start over" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
     expect(
-      screen.getByRole("button", { name: "Meet your team" }),
+      await screen.findByRole("button", { name: "Meet your team" }),
     ).toBeDefined();
 
     await user.click(screen.getByRole("button", { name: "Never mind" }));
