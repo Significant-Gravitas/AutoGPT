@@ -27,7 +27,7 @@ from backend.util.posthog_events import PostHogEvent
 
 from . import jev
 from .classifier import ACTION_RUBRIC, JUDGED_ACTION_RUBRIC, Judgement
-from .policy import Effect
+from .policy import POLICY_VERSION, Effect
 from .review import ReasonKind
 from .subject import Subject
 
@@ -224,6 +224,8 @@ def _record(
             "llm_calls": llm_calls,
             "jev_model": config.gate_jev_model if jev_calls else None,
             "llm_model": config.gate_model if llm_calls else None,
+            # Every decision, a failed one included, ran under the policy.
+            "policy_version": POLICY_VERSION,
             "rubric_version": RUBRIC_VERSION if judgement else None,
             "latency_ms": latency_ms,
         },

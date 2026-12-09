@@ -31,6 +31,7 @@ from backend.copilot.gate import review as review_store
 from backend.copilot.gate.chat_rules import RuleHit
 from backend.copilot.gate.headline import Headline
 from backend.copilot.gate.jev_test import _jev, _response, _result
+from backend.copilot.gate.policy import POLICY_VERSION
 from backend.copilot.gate.reads_test import _Fetch
 from backend.copilot.model import ChatMessage, ChatSession, ChatSessionMetadata
 from backend.copilot.trial_cost_context import TrialCostContext
@@ -68,6 +69,7 @@ _EVENT_KEYS = {
     "llm_calls",
     "jev_model",
     "llm_model",
+    "policy_version",
     "rubric_version",
     "latency_ms",
 }
@@ -352,6 +354,30 @@ async def test_a_judge_that_fails_is_recorded_as_judge_error(
         event["jev_calls"],
         event["llm_calls"],
     ) == recorded
+
+
+@pytest.mark.parametrize(
+    "tool_name, judged, verdict",
+    [
+        ("web_search", False, "run"),
+        ("bash_exec", True, "run"),
+        (None, False, "error"),
+    ],
+    ids=["policy", "supervisor", "shadow-failed"],
+)
+async def test_every_decision_names_the_policy_it_was_reached_under(
+    stores, events, tool_name, judged, verdict
+):
+    tool = _Action(tool_name) if tool_name else _UnresolvableSubject()
+    with _flags("shadow"), _judges("allow", "allow"):
+        await _call(tool)
+        await _settled()
+
+    (event,) = _recorded(events)
+    assert event["verdict"] == verdict
+    assert event["policy_version"] == POLICY_VERSION
+    # Only a decision the supervisor reached has a rubric to name.
+    assert (event["rubric_version"] is not None) is judged
 
 
 @pytest.mark.parametrize("rate, judged", [(0.0, 0), (1.0, 1)])
