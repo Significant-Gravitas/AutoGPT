@@ -91,7 +91,7 @@ def team():
     _hireable_roster.cache_clear()
     with (
         patch(f"{_SR}.experts_db", MagicMock(return_value=db)),
-        patch(f"{_SR}.is_skills_feature_enabled", AsyncMock(return_value=False)),
+        patch(f"{_SR}.list_all_skills", AsyncMock(return_value=[])),
         patch(
             "backend.copilot.tools.find_capability.load_connection_state",
             AsyncMock(return_value=ConnectionState()),

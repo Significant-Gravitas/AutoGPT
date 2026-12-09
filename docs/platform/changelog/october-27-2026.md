@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates for 27 October 2026: a brain dump step that helps you answer, a guided first run and one-click Hire and start for Experts."
+layout:
+  description:
+    visible: false
+---
+
 # A brain dump that helps you answer, a calmer trial welcome, and a guided first run
 
 *October 27, 2026*

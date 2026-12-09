@@ -11,6 +11,11 @@ import httpx
 import pytest
 import pytest_mock
 
+from backend.api.features import (
+    oauth_client_metadata,
+    oauth_client_policy,
+    oauth_registration,
+)
 from backend.api.rest_api import app
 from backend.data.auth.oauth import InvalidClientError, InvalidGrantError
 
@@ -189,7 +194,9 @@ async def test_a_refused_refresh_is_an_invalid_grant(
             id="app-1",
             client_id="some-client",
             name="Some client",
+            owner_id="the-owner",
             grant_types=["authorization_code", "refresh_token"],
+            redirect_uris=[CODE_GRANT["redirect_uri"]],
         ),
     )
     mocker.patch(
@@ -212,6 +219,160 @@ async def test_a_refused_refresh_is_an_invalid_grant(
         "error_description": "Invalid grant: Refresh token has expired",
         "detail": "Invalid grant: Refresh token has expired",
     }
+
+
+@pytest.mark.parametrize(
+    "registration_on, error, detail",
+    [
+        pytest.param(
+            False,
+            "unauthorized_client",
+            "unauthorized_client: this server no longer accepts",
+            id="registration off",
+        ),
+        pytest.param(True, "invalid_grant", "Invalid grant:", id="registration on"),
+    ],
+)
+async def test_a_self_registered_client_stops_when_registration_is_off(
+    mocker: pytest_mock.MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    registration_on: bool,
+    error: str,
+    detail: str,
+):
+    """Turning registration off stops the clients that registered while it
+    was on, with the code that says this client may not use the grant."""
+    monkeypatch.setattr(
+        oauth_registration.settings.config,
+        "oauth_dynamic_client_registration",
+        registration_on,
+    )
+    mocker.patch(
+        "backend.api.features.oauth.validate_client_credentials",
+        new_callable=AsyncMock,
+        return_value=SimpleNamespace(
+            id="app-2",
+            client_id="self-registered",
+            name="MCP client",
+            owner_id=None,
+            grant_types=["authorization_code", "refresh_token"],
+            redirect_uris=[CODE_GRANT["redirect_uri"]],
+        ),
+    )
+    mocker.patch(
+        "backend.api.features.oauth.refresh_tokens",
+        new_callable=AsyncMock,
+        side_effect=InvalidGrantError("Refresh token has expired"),
+    )
+
+    response = await _post_token(
+        {
+            "grant_type": "refresh_token",
+            "refresh_token": "the-refresh-token",
+            "client_id": "self-registered",
+        }
+    )
+
+    assert response.status_code == 400, response.text
+    assert response.json()["error"] == error
+    # The text `detail` had before `error` existed, which callers match on.
+    assert response.json()["detail"].startswith(detail)
+
+
+async def test_an_app_that_sends_users_to_a_blocked_host_gets_no_token(
+    mocker: pytest_mock.MockerFixture, monkeypatch: pytest.MonkeyPatch
+):
+    """Blocking a host cuts off the apps registered with it: no new access
+    token, so the ones they hold run out within the hour."""
+    monkeypatch.setattr(
+        oauth_client_policy.settings.config,
+        "oauth_blocked_client_hosts",
+        ["evil.example"],
+    )
+    mocker.patch(
+        "backend.api.features.oauth.validate_client_credentials",
+        new_callable=AsyncMock,
+        return_value=SimpleNamespace(
+            id="app-3",
+            client_id="some-client",
+            name="Some client",
+            owner_id="the-owner",
+            grant_types=["authorization_code", "refresh_token"],
+            redirect_uris=["https://app.evil.example/callback"],
+        ),
+    )
+    refresh = mocker.patch(
+        "backend.api.features.oauth.refresh_tokens", new_callable=AsyncMock
+    )
+
+    response = await _post_token(
+        {
+            "grant_type": "refresh_token",
+            "refresh_token": "the-refresh-token",
+            "client_id": "some-client",
+        }
+    )
+
+    assert response.status_code == 400, response.text
+    assert response.json()["error"] == "unauthorized_client"
+    refresh.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "documents_on, blocked, error",
+    [
+        pytest.param(False, [], "unauthorized_client", id="metadata documents off"),
+        pytest.param(
+            True, ["agents.example"], "unauthorized_client", id="host blocked"
+        ),
+        pytest.param(True, [], "invalid_grant", id="allowed"),
+    ],
+)
+async def test_a_client_identified_by_a_metadata_document_gets_tokens_while_allowed(
+    mocker: pytest_mock.MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    documents_on: bool,
+    blocked: list[str],
+    error: str,
+):
+    """It stops with its own setting, and blocking the host its document is
+    on cuts it off, whatever its redirect URIs."""
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_client_id_metadata_documents",
+        documents_on,
+    )
+    monkeypatch.setattr(
+        oauth_client_policy.settings.config, "oauth_blocked_client_hosts", blocked
+    )
+    mocker.patch(
+        "backend.api.features.oauth.validate_client_credentials",
+        new_callable=AsyncMock,
+        return_value=SimpleNamespace(
+            id="app-4",
+            client_id="https://agents.example/oauth/client.json",
+            name="Agents",
+            owner_id=None,
+            grant_types=["authorization_code", "refresh_token"],
+            redirect_uris=["http://localhost/callback"],
+        ),
+    )
+    mocker.patch(
+        "backend.api.features.oauth.refresh_tokens",
+        new_callable=AsyncMock,
+        side_effect=InvalidGrantError("Refresh token has expired"),
+    )
+
+    response = await _post_token(
+        {
+            "grant_type": "refresh_token",
+            "refresh_token": "the-refresh-token",
+            "client_id": "https://agents.example/oauth/client.json",
+        }
+    )
+
+    assert response.status_code == 400, response.text
+    assert response.json()["error"] == error
 
 
 async def _post_token(

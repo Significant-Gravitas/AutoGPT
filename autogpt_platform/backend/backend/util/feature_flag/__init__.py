@@ -29,23 +29,17 @@ T = TypeVar("T")
 ANONYMOUS_USER = "anonymous"
 
 
-# Flags that run a PostHog experiment read only here. Only a read of one of these
-# sends the billed `$feature_flag_called` event, which is how an experiment counts
-# exposure. A server-assigned arm (`data/experiments.py`) is not listed: the
-# browser reports its exposure, consent-gated.
-EXPERIMENT_FLAGS: frozenset[str] = frozenset()
-
-
 class Flag(str, Enum):
     """
     Centralized enum for all feature flags.
 
-    Add new flags here to ensure consistency across the codebase.
+    Add new flags here to ensure consistency across the codebase, and create
+    each one in both PostHog projects: CI fails a flag either one lacks
+    (docs/engineering/feature-flags.md, "Adding a flag").
     """
 
     AUTOMOD = "AutoMod"
     CHAT_MODE_OPTION = "chat-mode-option"
-    COPILOT_SDK = "copilot-sdk"
     COPILOT_BACKGROUND_SUBTASKS = "copilot-background-subtasks"
     COPILOT_COST_LIMITS = "copilot-cost-limits"
     # AutoPilot auto mode: the permission gate in ``copilot/gate``.
@@ -57,20 +51,6 @@ class Flag(str, Enum):
     # true or "enforce" holds a flagged read for the user; "shadow" judges every
     # read and records the verdict, holding nothing. Off when missing.
     COPILOT_READ_SCREEN = "copilot-read-screen"
-    # The gate answers the review pauses of workflows AutoPilot started, and
-    # its yes satisfies a direct block call's own review. A rollout control
-    # that defaults ON by decision; off restores the two approval layers.
-    COPILOT_UNIFIED_APPROVALS = "copilot-unified-approvals"
-    # Self-distilled skills registry (store_skill / read_skill /
-    # delete_skill / list_skills + the per-turn <available_skills>
-    # context block).  Default-on — flip off in PostHog to disable
-    # the feature without a redeploy.
-    COPILOT_SKILLS = "copilot-skills"
-    # Scheduled copilot turn followups (schedule_followup MCP tool +
-    # the pending_followups awareness inside <session_context>).  The
-    # current_session_id line stays regardless — only the followup
-    # surface is gated.  Default-on.
-    COPILOT_SCHEDULED_FOLLOWUPS = "copilot-scheduled-followups"
     COPILOT_TIER_MULTIPLIERS = "copilot-tier-multipliers"
     COPILOT_TIER_WORKSPACE_STORAGE_LIMITS = "copilot-tier-workspace-storage-limits"
     COPILOT_TIER_STRIPE_PRICES = "copilot-tier-stripe-prices"
@@ -105,6 +85,18 @@ class Flag(str, Enum):
     # Gates Otto voice mode end-to-end. The speech endpoint 404s when
     # off so a stale frontend cannot spend TTS budget. Fail-closed.
     COPILOT_VOICE_MODE = "copilot-voice-mode"
+
+    # The onboarding wizard's typed interview with Otto, in place of the brain
+    # dump step. Off, the routes that open or read it, its typed turns and
+    # the call start 404, while finishing what is under way stays open.
+    # Fail-closed.
+    ONBOARDING_INTERVIEW = "onboarding-interview"
+
+    # The onboarding voice interview: the step offers a call with Otto, and
+    # the call start route mints calls. The start 404s when this or the
+    # interview's flag is off, so a stale frontend cannot start a call; a call
+    # under way can still be read, ended and finished. Fail-closed.
+    ONBOARDING_INTERVIEW_VOICE = "onboarding-interview-voice"
 
     # Offers Otto the render_ui tool. The chat draws stored cards either way,
     # so turning this off never breaks an old conversation.
@@ -191,9 +183,20 @@ class Flag(str, Enum):
     # Shows a connection the user's plan does not include as a locked entry
     # in the connection list, rather than omitting it.  Merchandising, not
     # access: the entitlement still decides what may actually run, and a
-    # locked offer is never routable.  Off by default so the upsell reaches
-    # a cohort before it reaches everyone.
+    # locked offer is never routable.  An experiment: its ``upsell`` arm
+    # sees the entry, and ``control`` keeps today's list.
     CHAT_CONNECTION_UPSELL = "chat-connection-upsell"
+
+    # Shows roster experts the catalog ships as `status: draft`, so the team
+    # can hire and try one before it launches. Default off; target it at staff.
+    EXPERT_DRAFTS = "expert-drafts"
+
+
+# Flags that run a PostHog experiment read only here. Only a read of one of these
+# sends the billed `$feature_flag_called` event, which is how an experiment counts
+# exposure. A server-assigned arm (`data/experiments.py`) is not listed: the
+# browser reports its exposure, consent-gated.
+EXPERIMENT_FLAGS: frozenset[str] = frozenset({Flag.CHAT_CONNECTION_UPSELL.value})
 
 
 def initialize_feature_flags() -> None:
@@ -661,6 +664,16 @@ async def evaluate_feature_flag(
     value alone.
     """
     return await _evaluate_boolean_flag(flag_key.value, user_id, default)
+
+
+async def is_flag_key_enabled(flag_key: str, user_id: str) -> bool:
+    """:func:`is_feature_enabled` for a key that comes from data rather than
+    from ``Flag``, such as a roster expert's access flag; off unless PostHog
+    serves it as true for this user or an override sets it. A read made
+    without the user's details, after a failed lookup, is off too: a flag
+    served to everyone but some users would otherwise let them in."""
+    enabled, authoritative = await _evaluate_boolean_flag(flag_key, user_id)
+    return enabled and authoritative
 
 
 async def _evaluate_boolean_flag(

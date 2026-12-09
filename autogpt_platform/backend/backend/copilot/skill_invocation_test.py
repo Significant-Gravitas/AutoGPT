@@ -195,7 +195,6 @@ def owned(mocker: pytest_mock.MockFixture) -> dict[str, ParsedSkill]:
         ),
     )
 
-    mocker.patch.object(si, "is_skills_feature_enabled", AsyncMock(return_value=True))
     mocker.patch.object(
         si,
         "persist_current_user_message",
@@ -325,19 +324,6 @@ async def test_nothing_is_expanded_unless_the_message_runs_a_skill(
         is None
     )
     si.persist_current_user_message.assert_not_awaited()  # type: ignore[attr-defined]
-
-
-async def test_commands_do_nothing_when_skills_are_turned_off(
-    owned: dict[str, ParsedSkill], mocker: pytest_mock.MockFixture
-):
-    owned["fix-issue"] = _skill()
-    mocker.patch.object(si, "is_skills_feature_enabled", AsyncMock(return_value=False))
-    assert (
-        await inject_skill_invocation(
-            "/fix-issue 42", "session", [], user_id="user", expert_id=None
-        )
-        is None
-    )
 
 
 def test_a_typed_skill_block_is_stripped_before_the_model_sees_it():
