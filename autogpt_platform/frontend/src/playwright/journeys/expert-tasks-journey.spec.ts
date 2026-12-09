@@ -55,6 +55,7 @@ import ottoTodo from "./model-scripts/task-otto-todo.json";
 import todoStart from "./model-scripts/task-todo-start.json";
 import todoFinish from "./model-scripts/task-todo-finish.json";
 import todoHeld from "./model-scripts/task-todo-held.json";
+import todoFirstReply from "./model-scripts/task-todo-first-reply.json";
 import unrelatedQuestion from "./model-scripts/task-unrelated-question.json";
 import approvalAside from "./model-scripts/task-approval-aside.json";
 import approvalFails from "./model-scripts/task-approval-fails.json";
@@ -1055,6 +1056,85 @@ test.describe("tasks, flag on", () => {
         [chat.nonce, question.nonce],
         { followUps: [question.nonce] },
       );
+    });
+  });
+
+  test("J17. work shows on Home during the first reply", async ({
+    page,
+    journeyUser,
+    heldReplies,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const run = scriptedRun("task-todo-first-reply");
+    const ask = `Plan the team offsite. ${run.marker}`;
+    let expert = {} as Expert;
+    let sessionID = "";
+    let taskID = "";
+
+    await test.step("J17.1 tasks are on and an expert is hired", async () => {
+      await expectTasksOn(page);
+      expert = await hireExpert(page);
+    });
+
+    await test.step("J17.2 while the first reply is still held, the chat shows the task its to-do list started", async () => {
+      sessionID = await createChat(page, { expertID: expert.id });
+      await openChat(page, sessionID);
+      heldReplies.hold(run.nonce);
+      await sendMessage(page, ask);
+      await expect(
+        page.getByText(/^Working through/),
+        "the held reply should have started",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      const task = await waitForTask(
+        page,
+        sessionID,
+        (t) => t.status === "WORKING" && t.steps_total === 3,
+        "the to-do list should start a working task during the reply",
+        KEEPER_TIMEOUT,
+      );
+      taskID = task.id;
+      expect(task.origin).toBe("TODO_LIST");
+      expect(task.expert?.id, "the task is the expert's").toBe(expert.id);
+      expect(task.start_text).toBe(ask);
+      await expect(
+        taskCard(page, taskID),
+        "the chat should show the task's card during the reply",
+      ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+      await expect(taskCards(page), "one task card").toHaveCount(1);
+      await expect(
+        page.getByText(todoFirstReply.turns[1].text!, { exact: true }),
+        "the reply is still held",
+      ).toHaveCount(0);
+    });
+
+    await test.step("J17.3 Home shows the expert working while the reply is held, never Ready", async () => {
+      const feed = await homeFeed(page);
+      const row = feed.team.find((member) => member.expert?.id === expert.id);
+      expect(row?.state, "the team row has the expert working").toBe("working");
+      expect(feed.summary.working, "one task in motion").toBe(1);
+      await openTasksHome(page);
+      const line = await teamMemberLine(page, expert.name);
+      expect(line, "Home's team row never says Ready").not.toBe("Ready");
+      expect(line, "Home's team row says what the expert works on").toBe(
+        row?.line ?? "Working",
+      );
+    });
+
+    await test.step("J17.4 once the reply ends, the chat still has the one task", async () => {
+      await heldReplies.release(run.nonce);
+      await expectChatSettled(page, sessionID);
+      await waitForKeeper(taskID, "the keeper should keep the same task");
+      const { tasks } = await chatTasks(page, sessionID);
+      expect(
+        tasks.map((t) => t.id),
+        "one task in the chat",
+      ).toEqual([taskID]);
+      expect(await taskRows(journeyUser.id!), "one task row").toHaveLength(1);
+    });
+
+    await test.step("J17.5 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(run.nonce), todoFirstReply);
+      await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce]);
     });
   });
 });
