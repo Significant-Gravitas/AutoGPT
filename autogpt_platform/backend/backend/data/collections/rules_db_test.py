@@ -9,16 +9,20 @@ import pytest
 from prisma.models import (
     AgentGraph,
     AgentGraphExecution,
+    ChatMessage,
+    ChatSession,
     Collection,
     CollectionRowChange,
     LibraryAgent,
 )
 
 from backend.data.user import get_or_create_user
+from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
 from . import db, rule_dispatch, rule_store
 from .model import (
+    OTTO,
     CollectionError,
     CollectionNotFoundError,
     FieldSpec,
@@ -26,7 +30,7 @@ from .model import (
     workflow_writer,
 )
 from .rule_model import RuleSpec, RuleStart, RuleUpdate, RuleWorkflow
-from .rules import RULE_TRIGGER
+from .rules import RULE_TRIGGER, TURN_RUN_KEY
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -92,6 +96,67 @@ async def test_a_rules_own_run_never_fires_it_again(
     await _update(user_id, "Annual plan", run=run, stage="Lead", score=80)
 
     assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+
+
+async def test_an_autopilot_step_in_a_rules_run_never_fires_it_again(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    """Otto in the run writes with its chat and no run; its turn names the run."""
+    await _add(user_id, "Annual plan", stage="Lead")
+    await _rule(
+        user_id,
+        workflow,
+        "Score it",
+        "field_changed",
+        field="stage",
+        inputs={},
+        hourly_cap=3,
+    )
+    await _update(user_id, "Annual plan", stage="Closed won")
+
+    fired, stage = 0, "Closed won"
+    while found := await rule_dispatch.claim_rule_starts(now=NOW):
+        (start,) = found
+        fired += 1
+        chat = await _chat(user_id, run=await _start(start))
+        stage = _next(stage)
+        await db.update_row(
+            user_id,
+            "Deals",
+            {"stage": stage},
+            writer=OTTO,
+            key="Annual plan",
+            session=chat,
+        )
+
+    assert fired == 1
+
+
+async def test_a_chats_write_with_no_run_behind_it_fires_rules_as_before(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    await _add(user_id, "Annual plan", stage="Lead")
+    await _rule(
+        user_id, workflow, "Score it", "field_changed", field="stage", inputs={}
+    )
+    plain = await _chat(user_id, run=None)
+    # Another chat's newer turn runs inside a run; it is not this chat's.
+    await _chat(user_id, run=(await _run(user_id, workflow))[0], sequence=1)
+
+    await db.update_row(
+        user_id,
+        "Deals",
+        {"stage": "Closed won"},
+        writer=OTTO,
+        key="Annual plan",
+        session=plain,
+    )
+
+    assert len(await rule_dispatch.claim_rule_starts(now=NOW)) == 1
+    (change,) = await CollectionRowChange.prisma().find_many(
+        where={"collectionId": deals, "kind": "changed"}
+    )
+    assert (change.runId, change.sessionId, change.depth) == (None, plain, 0)
 
 
 async def test_every_change_a_run_makes_names_the_run(
@@ -406,6 +471,21 @@ async def _start(start: RuleStart) -> str:
     )
     await rule_dispatch.rule_started(start.fire_id, run.id)
     return run.id
+
+
+async def _chat(user_id: str, *, run: str | None, sequence: int = 0) -> str:
+    """A chat whose latest turn runs inside *run*, as an AutoPilot step's does."""
+    chat = await ChatSession.prisma().create(data={"userId": user_id})
+    await ChatMessage.prisma().create(
+        data={
+            "sessionId": chat.id,
+            "role": "user",
+            "sequence": sequence,
+            "content": "Keep the deals moving.",
+            **({"metadata": SafeJson({TURN_RUN_KEY: run})} if run else {}),
+        }
+    )
+    return chat.id
 
 
 async def _rule_name(start: RuleStart) -> str:

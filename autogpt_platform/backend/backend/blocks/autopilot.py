@@ -41,6 +41,7 @@ from backend.copilot.permissions import (
     validate_block_identifiers,
 )
 from backend.copilot.providers import SUPPORTED_PROVIDERS
+from backend.data.collections.rules import TURN_RUN_KEY
 from backend.data.model import CredentialsField, CredentialsMetaInput, SchemaField
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import BlockExecutionError
@@ -467,6 +468,7 @@ class AutoPilotBlock(Block):
         max_recursion_depth: int,
         user_id: str,
         permissions: "CopilotPermissions | None" = None,
+        run_id: str | None = None,
     ) -> tuple[str, list[ToolCallEntry], str, str, TokenUsage]:
         """Invoke the copilot on the copilot_executor queue and aggregate the
         result.
@@ -525,6 +527,7 @@ class AutoPilotBlock(Block):
                 # THAT turn's envelope and permissions, dropping this block's
                 # own filter. Same hole the three spawn tools close.
                 allow_queue=False,
+                message_metadata=_inside(run_id),
             )
             if outcome == "rejected_concurrent_turn_cap":
                 # No session record / transcript was created — the slot
@@ -751,6 +754,7 @@ class AutoPilotBlock(Block):
                 max_recursion_depth=input_data.max_recursion_depth,
                 user_id=execution_context.user_id,
                 permissions=permissions,
+                run_id=execution_context.root_execution_id,
             )
 
             yield "response", response
@@ -790,6 +794,7 @@ class AutoPilotBlock(Block):
                     effective_prompt,
                     input_data.dry_run or execution_context.dry_run,
                     permissions=_with_inherited_permissions(permissions),
+                    run_id=execution_context.root_execution_id,
                 )
             except asyncio.CancelledError:
                 # Task cancelled during recovery — still yield the error
@@ -982,6 +987,7 @@ async def _enqueue_for_recovery(
     dry_run: bool,
     *,
     permissions: "CopilotPermissions | None",
+    run_id: str | None = None,
 ) -> None:
     """Re-run an orphaned sub-agent session so a fresh executor picks it up.
 
@@ -1034,6 +1040,7 @@ async def _enqueue_for_recovery(
                     llm_credential_id=session.metadata.llm_credential_id,
                     # The same filter ``execute_copilot`` gave the first run.
                     permissions=without_render_ui(permissions),
+                    message_metadata=_inside(run_id),
                 ),
                 timeout=10,
             )
@@ -1050,3 +1057,8 @@ async def _enqueue_for_recovery(
             session_id[:12],
             exc_info=True,
         )
+
+
+def _inside(run_id: str | None) -> dict[str, str] | None:
+    """The turn's metadata naming the run it runs inside, for the collection store."""
+    return {TURN_RUN_KEY: run_id} if run_id else None
