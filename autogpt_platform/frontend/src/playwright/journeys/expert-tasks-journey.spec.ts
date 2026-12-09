@@ -2,9 +2,12 @@ import type { Page } from "@playwright/test";
 import { currentSessionID, expectChatSettled, startChat } from "./copilot-chat";
 import {
   type Expert,
+  expectQuestion,
   hireThroughAPI,
   listTemplates,
   MODEL_TURN_TIMEOUT,
+  onboardingCard,
+  pickOption,
   waitForSetup,
 } from "./experts";
 import {
@@ -51,6 +54,7 @@ import delegateExpert from "./model-scripts/task-delegate-expert.json";
 import delegateOtto from "./model-scripts/task-delegate-otto.json";
 import handoffExpert from "./model-scripts/task-handoff-expert.json";
 import handoffOtto from "./model-scripts/task-handoff-otto.json";
+import kickoffQuestion from "./model-scripts/task-kickoff-question.json";
 import quickAnswer from "./model-scripts/task-quick-answer.json";
 import starterOn from "./model-scripts/task-starter-on.json";
 import ottoTodo from "./model-scripts/task-otto-todo.json";
@@ -1279,6 +1283,120 @@ test.describe("tasks, flag on", () => {
       );
     });
   });
+
+  test("J19. an expert's opening question needs you", async ({
+    page,
+    journeyUser,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const run = scriptedRun("task-kickoff-question");
+    const script = kickoffQuestion as ModelScript;
+    const [outcome, calendar] = script.turns[0].tool_calls![0].input.steps as {
+      question: string;
+      options: string[];
+    }[];
+    let expert = {} as Expert;
+    let sessionID = "";
+    let task = {} as Task;
+
+    await test.step("J19.1 tasks are on and an expert is hired that nobody has talked to yet", async () => {
+      await expectTasksOn(page);
+      expert = await hireExpert(page);
+      // The platform writes the kickoff message itself, so the script's
+      // marker rides in the expert's voice, which the system prompt carries.
+      await addToVoice(page, expert.id, run.marker);
+    });
+
+    await test.step("J19.2 opening their first chat sends the kickoff, whose card asks which outcome to start with", async () => {
+      await page.goto(`/copilot?expertId=${expert.id}&kickoff=1`);
+      const card = onboardingCard(page.getByRole("log"));
+      await expect(
+        card.getByRole("progressbar", { name: "Setup progress" }),
+        "the kickoff should open the onboarding card",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectQuestion(card, "Question 1 of 2", outcome.question);
+      sessionID = await currentSessionID(page);
+      await expectChatSettled(page, sessionID);
+    });
+
+    await test.step("J19.3 the card is the expert's task, waiting on your answer, titled Getting started", async () => {
+      task = await waitForTask(
+        page,
+        sessionID,
+        (t) => t.status === "NEEDS_YOU",
+        "the opening question should start a task that needs you",
+        KEEPER_TIMEOUT,
+      );
+      expect(task.origin).toBe("WAITING");
+      expect(task.title).toBe("Getting started");
+      expect(task.waiting_on).toBe("Your answer");
+      expect(task.expert?.id, "the task is the expert's").toBe(expert.id);
+      expect((await chatTasks(page, sessionID)).tasks, "one task").toHaveLength(
+        1,
+      );
+    });
+
+    await test.step("J19.4 Home's team row says the expert needs you, never Ready, and a card names them", async () => {
+      const feed = await homeFeed(page);
+      const row = feed.team.find((member) => member.expert?.id === expert.id);
+      expect(row?.state, "the team row has the expert needing you").toBe(
+        "needs_you",
+      );
+      const card = feed.cards.find((c) => c.task.id === task.id);
+      expect(card?.kind, "a card asks for the answer").toBe("question");
+      expect(card?.task.expert?.id, "the card is the expert's").toBe(expert.id);
+      const region = await openTasksHome(page);
+      await expect
+        .poll(() => teamMemberLine(page, expert.name), {
+          message: "Home's team row should say the expert needs you",
+          timeout: KEEPER_TIMEOUT,
+        })
+        .toBe("Needs you");
+      await expect(
+        region.getByRole("article", { name: card!.ask }),
+        "Home's card names the expert",
+      ).toContainText(expert.name);
+    });
+
+    await test.step("J19.5 answering the card in the chat clears it: the task ends and Home asks nothing", async () => {
+      await openChat(page, sessionID);
+      const card = onboardingCard(page.getByRole("log"));
+      await expectQuestion(card, "Question 1 of 2", outcome.question);
+      await pickOption(card, outcome.options[0]);
+      await expectQuestion(card, "Question 2 of 2", calendar.question);
+      await pickOption(card, calendar.options[0]);
+      await card.getByRole("button", { name: "Send answers" }).click();
+      await expect(
+        page.getByText(script.turns[2].text!, { exact: true }),
+        "the expert should reply to the answers",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectChatSettled(page, sessionID);
+      const done = await waitForTask(
+        page,
+        sessionID,
+        (t) => t.id === task.id && t.status === "DONE",
+        "a reply that starts nothing should close the opening question",
+        KEEPER_TIMEOUT,
+      );
+      expect(done.seen, "closed with nothing to show, it is not news").toBe(
+        true,
+      );
+      const feed = await homeFeed(page);
+      expect(
+        feed.cards.filter((c) => c.task.id === task.id),
+        "Home has no card for it",
+      ).toEqual([]);
+      const row = feed.team.find((member) => member.expert?.id === expert.id);
+      expect(row?.state, "the expert no longer needs you").not.toBe(
+        "needs_you",
+      );
+    });
+
+    await test.step("J19.6 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(run.nonce), script);
+      await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce]);
+    });
+  });
 });
 
 test.describe("onboarding with tasks on", () => {
@@ -2039,6 +2157,31 @@ async function expectTasksOn(page: Page) {
   expect(flags["expert-tasks"], "the backend should serve tasks on").toBe(true);
   const home = await page.request.get("/api/proxy/api/tasks/home");
   expect(home.status(), "the tasks API should answer").toBe(200);
+}
+
+/** Adds *text* to the expert's voice, which their system prompt carries:
+ *  where a journey's marker rides when the platform writes the message. */
+async function addToVoice(page: Page, expertID: string, text: string) {
+  const read = await page.request.get(`/api/proxy/api/experts/${expertID}`);
+  expect(read.ok(), `reading expert ${expertID}: ${read.status()}`).toBe(true);
+  const soul = (await read.json()) as {
+    name: string;
+    identity: string;
+    voice_preferences: string;
+    boundaries: string;
+  };
+  const saved = await page.request.patch(
+    `/api/proxy/api/experts/${expertID}/soul`,
+    {
+      data: {
+        name: soul.name,
+        identity: soul.identity,
+        voice_preferences: `${soul.voice_preferences}\n\n${text}`.trim(),
+        boundaries: soul.boundaries,
+      },
+    },
+  );
+  expect(saved.ok(), `saving the voice: ${saved.status()}`).toBe(true);
 }
 
 /** Hires the first roster expert by name, through the API, set up. */

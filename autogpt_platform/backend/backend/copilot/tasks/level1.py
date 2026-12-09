@@ -3,9 +3,10 @@
 Rules, first match wins (``docs/engineering/tasks-and-home.md``, "The keeper"):
 
 1. the chat was archived (expert reset) -> CANCELLED;
-2. a question is open, an approval of the task waits, or a sign-in is asked
-   for -> NEEDS_YOU. The question comes first: answered approvals wait behind
-   it, so it is the one thing the customer is asked;
+2. a question is open (the chat's, or an Expert's opening question card),
+   an approval of the task waits, or a sign-in is asked for -> NEEDS_YOU.
+   The question comes first: answered approvals wait behind it, so it is
+   the one thing the customer is asked;
 3. an approved action "may have run" and the customer has not written in
    the chat since (``result.to_check``, kept across runs) -> NEEDS_YOU,
    never DONE by a guess;
@@ -21,14 +22,19 @@ Rules, first match wins (``docs/engineering/tasks-and-home.md``, "The keeper"):
    (``result.not_sent``, kept across runs) -> DONE: a declined part is
    closed, and the open steps are kept as to do, never in progress;
 7c. a task with no steps whose completed turn took at least one of its own
-   answers -> DONE;
+   answers -> DONE; the person's reply to the question the task waited on
+   is one of its answers;
 7d. work another chat delegated to a teammate's thread whose turn completed
    with no step open -> DONE: the thread reports in its final message;
 8. otherwise WORKING ("is it finished?" is level 2's to answer).
 
 An answer in 7b and 7c is one the person gave, approved or declined; a card
 that expired or closed ran nothing and decided nothing, so it settles no
-task.
+task. A task that closes as DONE with nothing to show (no file, no count,
+no step done, no next step) is marked seen in the same write, so no result
+card or email says only that it finished. The title an opening question
+gives its task (``words.GETTING_STARTED``) gives way to the first item of
+the task's first to-do list.
 
 With nothing new in the chat, nothing changes: a second run of the same turn
 writes nothing. Steps take the Expert's to-do ticks forward only. An open
@@ -50,7 +56,7 @@ from typing import Any
 from prisma.enums import ExpertTaskStatus
 
 from backend.copilot.tasks.facts import TaskFacts
-from backend.copilot.tasks.level1_answers import answered_events
+from backend.copilot.tasks.level1_answers import answered_events, question_answered
 from backend.copilot.tasks.level1_asks import UNCONFIRMED_ASK
 from backend.copilot.tasks.level1_events import status_events, task_event
 from backend.copilot.tasks.level1_models import Level1Decision, LinkState
@@ -62,6 +68,7 @@ from backend.copilot.tasks.words import (
     SIGN_IN,
     approvals_line,
     fallback_standing,
+    fallback_title,
     unconfirmed_line,
 )
 from backend.data.expert_task_models import (
@@ -138,6 +145,10 @@ def task_changes(
     result = finished_result(decision.status, decision.result)
     if result != facts.result:
         fields["result"] = result
+    if facts.placeholder_title and decision.steps:
+        fields["title"] = fallback_title(decision.steps, "")
+    if fields.get("status") == S.DONE and not _shows(facts, decision.steps, result):
+        fields["seen_at"] = now
     events += answered_events(facts, decision.answered, turn_id)
     if events:
         events.append(
@@ -169,7 +180,7 @@ def _status(
 ) -> tuple[ExpertTaskStatus, str, str | None]:
     to_check = result.to_check if result is not None else 0
     failed = any(link_state(a) == "failed" for a in facts.rows.held)
-    if facts.question_open:
+    if facts.question_open or facts.rows.card_open:
         return S.NEEDS_YOU, QUESTION_ASK, QUESTION
     if facts.waiting_approvals:
         return S.NEEDS_YOU, APPROVAL_ASK, approvals_line(facts.waiting_approvals)
@@ -209,6 +220,8 @@ def _answers_settle(
     it, often renamed; the count of declines is the saved fact that holds."""
     if facts.outcome != "completed":
         return False
+    if not steps and question_answered(facts):
+        return True
     if not any(answer.outcome in _GIVEN for answer in facts.rows.held):
         return False
     if not steps:
@@ -218,6 +231,25 @@ def _answers_settle(
     still_open = sum(step.state in ("todo", "doing") for step in steps)
     declined = result.not_sent if result is not None else 0
     return 1 <= still_open <= declined
+
+
+def _shows(
+    facts: TaskFacts,
+    steps: Sequence[ExpertTaskStep],
+    result: ExpertTaskResult | None,
+) -> bool:
+    """Whether a closed task has anything to show besides having finished:
+    a file, a count of what its answered actions did, a step done or a next
+    step it offers."""
+    counted = result is not None and bool(
+        result.files
+        or result.sent
+        or result.not_sent
+        or result.failed
+        or result.unconfirmed
+    )
+    done = any(step.state == "done" for step in steps)
+    return counted or done or facts.next_step_offered
 
 
 def _doing_becomes(

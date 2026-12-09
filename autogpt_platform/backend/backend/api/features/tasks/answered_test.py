@@ -30,9 +30,10 @@ def _in_flight(
     chat_status="idle",
     updated_at=_AT,
     now=NOW,
+    read_at=NOW - timedelta(hours=1),
     **chat_fields,
 ):
-    task = task_row("t", status, waiting_on=waiting_on)
+    task = task_row("t", status, waiting_on=waiting_on, last_turn_at=read_at)
     links = [approval_link("t", "r1"), approval_link("t", "r2")]
     if reviews is None:
         reviews = [
@@ -123,3 +124,15 @@ def test_a_question_answered_since_the_keeper_read_is_in_flight():
     assert answered is not None and answered.question
     assert (answered.approved, answered.declined) == (0, 0)
     assert _in_flight(waiting_on=QUESTION, reviews=[], updated_at=None) is None
+
+
+def test_a_wait_on_an_answer_with_no_change_since_the_keeper_read_carries_none():
+    """An Expert's opening question card leaves no question open on the
+    chat, so a chat with none cannot tell an answer came: the chat changed
+    since the keeper read it (the answer, the turn it started) or nothing
+    was answered. Approvals are read from their cards and need no change."""
+    for read_at in (_AT, _AT + timedelta(seconds=1)):
+        assert _in_flight(waiting_on=QUESTION, reviews=[], read_at=read_at) is None
+    later = _in_flight(waiting_on=QUESTION, reviews=[], read_at=_AT - timedelta(1))
+    assert later is not None and later.question
+    assert _in_flight(read_at=_AT + timedelta(seconds=1)) is not None

@@ -46,7 +46,8 @@ def answers_in_flight(
     """The answer *task* carries, when its record waits on the person for
     approvals or the chat's question, nothing of it still waits (*waiting*:
     its links still on a waiting card), and the chat asks nothing now:
-    approvals answered for the links' own calls, or the question closed.
+    approvals answered for the links' own calls, or the question closed
+    since the keeper read the chat.
     Only while its chat runs, or within ``ANSWER_GRACE`` of the later of
     the newest answer and the chat's last change; None otherwise."""
     if task.status != ExpertTaskStatus.NEEDS_YOU or waiting:
@@ -54,6 +55,8 @@ def answers_in_flight(
     if chat is None or chat.archived or chat.question:
         return None
     if task.waiting_on == QUESTION:
+        if not _changed_since_read(task, chat):
+            return None
         answered, newest = TaskAnswered(question=True, at=now), None
     elif count_in(task.waiting_on, approvals_line) is not None:
         found = _answered_approvals(links, answered_reviews)
@@ -72,6 +75,16 @@ def answers_in_flight(
     if not chat.busy and (not marks or now - max(marks) > ANSWER_GRACE):
         return None
     return answered.model_copy(update={"at": newest or chat.updated_at or now})
+
+
+def _changed_since_read(task: ExpertTask, chat: TaskChat) -> bool:
+    """Whether the chat changed after the keeper last read it. A question
+    closed on the chat means an answer only then: an Expert's opening
+    question card never opens one, so a chat with none may simply not have
+    been answered yet."""
+    if chat.updated_at is None or task.last_turn_at is None:
+        return True
+    return chat.updated_at > task.last_turn_at
 
 
 def _answered_approvals(

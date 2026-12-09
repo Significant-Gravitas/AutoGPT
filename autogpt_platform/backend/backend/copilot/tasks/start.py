@@ -201,7 +201,7 @@ async def _create_task(
         session_id=read.session.session_id,
         origin=first.origin,
         origin_ref=turn_ref(turn_id) if turn_id else first.origin_ref,
-        title=fallback_title(steps, ask_text(start) if start else ""),
+        title=fallback_title(steps, ask_text(start) if start else first.title),
         expert_id=read.session.expert_id,
         start_message_id=start.id if start else None,
         start_sequence=start.sequence if start else None,

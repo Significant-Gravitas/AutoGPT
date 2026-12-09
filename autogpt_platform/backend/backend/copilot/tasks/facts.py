@@ -27,15 +27,16 @@ from pydantic import BaseModel, Field
 
 from backend.copilot.model import ChatMessage
 from backend.copilot.tasks.delegation import is_teammate_thread
-from backend.copilot.tasks.rows import SIGN_IN_TYPES, ToolCall, tool_calls
-from backend.copilot.tasks.signals import (
-    FILE_TOOL,
-    FILE_WRITTEN_TYPE,
-    HOME_ANSWER_KEY,
-    is_typed_by_customer,
-    latest_todo,
+from backend.copilot.tasks.row_reads import (
+    card_open,
+    files_written,
+    picked_on_home,
+    sign_in_needed,
 )
+from backend.copilot.tasks.rows import tool_calls
+from backend.copilot.tasks.signals import is_typed_by_customer, latest_todo
 from backend.copilot.tasks.start import ChatRead
+from backend.copilot.tasks.words import GETTING_STARTED
 from backend.copilot.turn_pause import pause_of
 from backend.data.db_accessors import expert_tasks_db, experts_db
 from backend.data.expert_task_asks import TaskAsks
@@ -85,6 +86,9 @@ class RowFacts(BaseModel):
     held: list[HeldAnswer] = Field(default_factory=list)
     files: list[ExpertTaskFile] = Field(default_factory=list)
     sign_in_needed: bool = False
+    card_open: bool = False
+    """The Expert's opening question card is waiting: it went through and
+    the customer has not written since."""
     customer_wrote_at: int | None = None
     """The sequence of the newest row the customer typed, if any."""
     answered_on_home: bool = False
@@ -114,6 +118,11 @@ class TaskFacts(BaseModel):
     given_work: bool = False
     """Work another chat delegated to this teammate's thread, which reports
     back in its final message (``delegation.is_teammate_thread``)."""
+    placeholder_title: bool = False
+    """The task is still titled as an opening question's task is, with no
+    ask behind it (``words.GETTING_STARTED``)."""
+    next_step_offered: bool = False
+    """The task offers the person a next step (``offer_next_step``)."""
 
 
 async def gather_facts(
@@ -147,6 +156,10 @@ async def gather_facts(
         asks=await _asks(task, read.last_sequence),
         given_work=task.from_session_id is not None
         and is_teammate_thread(read.session),
+        placeholder_title=task.title == GETTING_STARTED
+        and task.start_message_id is None,
+        next_step_offered=task.next_step is not None
+        and task.next_step.state == "offered",
     )
 
 
@@ -164,10 +177,11 @@ def row_facts(rows: Sequence[ChatMessage], *, after_sequence: int) -> RowFacts:
         fresh=True,
         latest_todo=latest_todo(calls),
         held=[answer for row in new if (answer := _held_answer(row)) is not None],
-        files=_files(calls),
-        sign_in_needed=_sign_in_needed(new, calls),
+        files=files_written(calls),
+        sign_in_needed=sign_in_needed(new, calls),
+        card_open=card_open(new, calls),
         customer_wrote_at=(typed[-1].sequence or 0) if typed else None,
-        answered_on_home=bool(typed) and _picked_on_home(typed[0]),
+        answered_on_home=bool(typed) and picked_on_home(typed[0]),
         pause=pauses[-1].summary if pauses else None,
     )
 
@@ -258,32 +272,6 @@ def _held_answer(row: ChatMessage) -> HeldAnswer | None:
         outcome=held["outcome"],
         succeeded=succeeded if isinstance(succeeded, bool) else None,
         sequence=row.sequence or 0,
-    )
-
-
-def _picked_on_home(row: ChatMessage) -> bool:
-    return (row.metadata or {}).get(HOME_ANSWER_KEY) is True
-
-
-def _files(calls: Sequence[ToolCall]) -> list[ExpertTaskFile]:
-    files: dict[str, ExpertTaskFile] = {}
-    for call in calls:
-        result = call.result or {}
-        file_id = result.get("file_id")
-        if call.answered(FILE_TOOL, FILE_WRITTEN_TYPE) and isinstance(file_id, str):
-            files[file_id] = ExpertTaskFile(
-                id=file_id, name=str(result.get("name") or file_id)
-            )
-    return list(files.values())
-
-
-def _sign_in_needed(rows: Sequence[ChatMessage], calls: Sequence[ToolCall]) -> bool:
-    """A sign-in was asked for and the customer has not written since."""
-    asked = [call.sequence for call in calls if call.result_type in SIGN_IN_TYPES]
-    if not asked:
-        return False
-    return not any(
-        (row.sequence or 0) > max(asked) and is_typed_by_customer(row) for row in rows
     )
 
 

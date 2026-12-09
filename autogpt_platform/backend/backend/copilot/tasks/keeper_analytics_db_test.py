@@ -90,9 +90,12 @@ async def test_a_question_asked_then_answered_in_the_chat(user_id, capture):
     [answered] = sent(capture, "expert_task_answered")
     assert (waiting["waiting_for"], waiting["new_ask"]) == ("question", False)
     assert (answered["answer_kind"], answered["surface"]) == ("question", "chat")
+    # The reply left nothing open, so the answer settled the task (rule 7c);
+    # one write logs the finish, then the answer.
     assert task_events(capture) == [
         "expert_task_created",
         "expert_task_waiting_started",
+        "expert_task_finished",
         "expert_task_answered",
     ]
 

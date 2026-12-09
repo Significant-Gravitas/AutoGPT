@@ -22,7 +22,10 @@ time it first appeared:
   has it open: the record has caught up with the question the chat asks.
 
 A task that finished with a result the person has not seen on Home since
-holds one item, ``done:<entry id>``: the entry into DONE.
+holds one item, ``done:<entry id>``: the entry into DONE. A task the keeper
+marked seen as it closed (nothing to show) holds none: its ``seenAt`` is its
+``finishedAt``, read off the keeper's clock just before the database stamps
+the entry.
 
 Each ``email_sent`` event records the keys it told. An item is untold when
 no ``email_sent`` of the task recorded it and it appeared after the task's
@@ -101,7 +104,8 @@ UNION ALL
 SELECT 'done:' || coalesce(entered.id, t.id), 'done',
   coalesce(entered.at, t."createdAt"), NULL
 WHERE t.status = 'DONE' AND jsonb_typeof(t.result) = 'object'
-  AND (t."seenAt" IS NULL OR t."seenAt" < coalesce(entered.at, t."createdAt"))"""
+  AND (t."seenAt" IS NULL OR (t."seenAt" < coalesce(entered.at, t."createdAt")
+    AND t."seenAt" IS DISTINCT FROM t."finishedAt"))"""
 
 
 def _latest(name: str, kind: str, status: str) -> str:

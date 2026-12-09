@@ -26,6 +26,9 @@ TITLE_MAX_CHARS = 60
 STANDING_MAX_CHARS = 140
 RESULT_MAX_CHARS = 200
 UNTITLED = "New task"
+# The title of the task an Expert's opening question starts: nobody asked
+# anything yet, so it has no ask to name it. Its first to-do list renames it.
+GETTING_STARTED = "Getting started"
 FINISHED = "Finished"
 # What a task that needs the person waits on, in words, besides approvals.
 QUESTION = "Your answer"

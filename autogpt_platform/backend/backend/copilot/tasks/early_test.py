@@ -198,6 +198,21 @@ _WAITS = {
         _output("call-run", "run_agent", {"type": "setup_requirements"}),
         ExpertTaskOrigin.WAITING,
     ),
+    "opening question card": (
+        _output(
+            "call-o",
+            "expert_onboarding",
+            json.dumps(
+                {
+                    "type": "expert_onboarding",
+                    "expert_id": "expert-1",
+                    "greeting": "Hi, I'm Riley.",
+                    "steps": [],
+                }
+            ),
+        ),
+        ExpertTaskOrigin.WAITING,
+    ),
     "routine": (
         _output(
             "call-r",

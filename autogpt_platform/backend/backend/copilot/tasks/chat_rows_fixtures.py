@@ -13,6 +13,10 @@ from typing import Any
 
 from prisma.models import ChatMessage as PrismaChatMessage
 
+from backend.copilot.expert_kickoff import (
+    EXPERT_KICKOFF_PROMPT,
+    expert_kickoff_metadata,
+)
 from backend.copilot.model import ChatMessage
 from backend.util.json import SafeJson
 
@@ -101,6 +105,40 @@ def todo_call(
             {"type": "todo_write", "message": "Task list updated.", "todos": []},
         ),
     ]
+
+
+def kickoff_row(sequence: int, expert_id: str = "expert-1") -> ChatMessage:
+    """The hidden instruction the server sends a new hire's chat first."""
+    return user_row(
+        sequence, EXPERT_KICKOFF_PROMPT, **expert_kickoff_metadata(expert_id)
+    )
+
+
+def onboarding_card(
+    sequence: int, call_id: str, *, refused: bool = False
+) -> list[ChatMessage]:
+    """A new hire's opening question card (``expert_onboarding``) and its
+    answer: the card, or the tool's refusal."""
+    question = {"question": "Which outcome should I start with?", "keyword": "start"}
+    card = {
+        "type": "expert_onboarding",
+        "message": question["question"],
+        "expert_id": "expert-1",
+        "greeting": "Hi, I'm Riley.",
+        "steps": [question | {"options": ["Weekly digest", "Churn report"]}],
+    }
+    answer = {"type": "error", "message": "Already opened."} if refused else card
+    return [
+        call_row(sequence, call_id, "expert_onboarding", {"greeting": "Hi"}),
+        tool_row(sequence + 1, call_id, answer),
+    ]
+
+
+# What the onboarding card sends when the person answers on it.
+ONBOARDING_ANSWER = (
+    "**Here are my answers:**\n\n> Which outcome should I start with?\n\n"
+    "Weekly digest\n\nPlease proceed."
+)
 
 
 def held_result(

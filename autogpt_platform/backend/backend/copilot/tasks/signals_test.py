@@ -8,6 +8,8 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     assistant_row,
     call_row,
     held_result,
+    kickoff_row,
+    onboarding_card,
     todo_call,
     tool_row,
     user_row,
@@ -229,6 +231,25 @@ def test_a_sign_in_the_expert_waits_for_starts_a_task(kind):
     [signal] = detect_signals(rows, question_open=False)
 
     assert (signal.origin, signal.origin_ref) == (ExpertTaskOrigin.WAITING, "call-run")
+
+
+def test_an_experts_opening_question_card_starts_a_task_that_waits_on_the_person():
+    """A new hire's first turn opens its onboarding card ("Which outcome
+    should I start with?"), which waits on the person's answer like a
+    question, though it leaves no open question on the chat."""
+    rows = [kickoff_row(0), *onboarding_card(1, "call-o")]
+
+    [signal] = detect_signals(rows, question_open=False)
+
+    assert (signal.origin, signal.origin_ref) == (ExpertTaskOrigin.WAITING, "call-o")
+    assert signal.link is None
+    assert start_message(rows, signal.sequence) is None
+
+
+def test_an_opening_question_card_the_tool_refused_starts_nothing():
+    rows = [*onboarding_card(1, "call-o", refused=True)]
+
+    assert detect_signals(rows, question_open=False) == []
 
 
 def test_a_handoff_names_the_chat_that_now_holds_the_work():

@@ -127,6 +127,21 @@ async def test_a_seen_result_is_not_due_unless_it_was_seen_before_it_came(
     assert [d.task_id for d in await _due(user_id)] == [task_id]
 
 
+async def test_a_result_seen_as_it_closed_is_never_due(user_id):
+    """The keeper marks a task that closed with nothing to show seen in the
+    write that closes it, at its finish time, while the entry into DONE is
+    stamped by the database a moment later: seen all the same."""
+    task_id = await _task(user_id, S.DONE, result=ExpertTaskResult(summary="Done"))
+    # The fixture's entry into DONE is 30 minutes back; the keeper's clock
+    # read just before its write.
+    finished = _NOW - timedelta(minutes=30, milliseconds=5)
+    await ExpertTask.prisma().update(
+        where={"id": task_id}, data={"finishedAt": finished, "seenAt": finished}
+    )
+
+    assert await _due(user_id) == []
+
+
 async def test_a_task_skipped_since_it_entered_its_state_is_not_due(user_id):
     task_id = await _task(user_id, S.NEEDS_YOU, entered_minutes_ago=30)
     skipped = _NOW - timedelta(minutes=20)

@@ -11,7 +11,8 @@ task only when one of these recorded things happens in it:
 
 1. The expert writes a to-do list (`TodoWrite`).
 2. The expert sets something to run later or to repeat.
-3. The expert stops to wait for the person (an approval or a question).
+3. The expert stops to wait for the person (an approval, a question, or a
+   new hire's opening question card).
 4. The expert gives the work to another expert.
 5. The person starts a starter task, or asks to track a chat.
 
@@ -120,8 +121,9 @@ never touch these tables.
 `backend/copilot/tasks/signals.py` says what starts a task (`signal_of`). A
 signal is a tool call with a non-error answer: `TodoWrite`; `schedule_routine`
 switching a routine on or `schedule_followup` creating a schedule; an approval
-card, an open question or a sign-in the expert waits on; `handoff_to_expert`
-or `delegate_to_expert`. The SDK engine's `TodoWrite` never runs our tool, so
+card, an open question or a sign-in the expert waits on; a new hire's opening
+question card (`expert_onboarding`, "Which outcome should I start with?");
+`handoff_to_expert` or `delegate_to_expert`. The SDK engine's `TodoWrite` never runs our tool, so
 signals are read where both engines show every call: the turn's stream while
 it runs, and the chat's saved rows after it.
 
@@ -140,7 +142,8 @@ be on), and hands it every chunk beside `turn.observe(chunk)`:
   that message is the start.
 - `observe` never parses and never raises. It keeps the input of the signal
   tools (`TodoWrite`, `handoff_to_expert`, `delegate_to_expert`,
-  `ask_question`, `schedule_routine`, `schedule_followup`; at most 32). An
+  `ask_question`, `schedule_routine`, `schedule_followup`,
+  `expert_onboarding`; at most 32). An
   answer is a candidate only when it went through from a signal tool, or it
   waits on the person: a dict whose type is `approval_required`,
   `agent_builder_clarification_needed`, `need_login` or
@@ -173,6 +176,13 @@ chat's reading point (`detect_signals`). Both paths act through
   and its first title is what they asked there, else the first to-do item,
   trimmed to 60 characters and without a closing full stop
   (`words.fallback_title`).
+- **An Expert's opening question.** A new hire's kickoff turn opens the
+  onboarding card (`copilot/expert_kickoff.py`), which sets no open question
+  on the chat but waits on the person all the same, so it starts a WAITING
+  task. Nobody asked anything yet (the kickoff row is hidden), so the task is
+  titled "Getting started" (`words.GETTING_STARTED`), and the first item of
+  its first to-do list renames it while it still has that title and no start
+  message. The account's onboarding screens are unchanged.
 - `start_for_signal` creates: the task of work given to another Expert in
   the chat it was given to; in this chat a task only when none is open and
   the chat is not a subtask thread. The keeper then ties the run's signals
@@ -310,6 +320,14 @@ Levels 2 and 3 never cost level 1's write:
   answer when the other writer changed nothing the levels read (marking the
   task seen, say), else writes level 1 alone.
 
+Level 1 treats an Expert's opening question card as an open question (rule
+2): while the card went through and the person has not written since
+(`RowFacts.card_open`, read from the turn's rows like a sign-in), the task
+needs the person and waits on "Your answer"; their answer is logged like a
+question's (`level1_answers.question_answered`). Otto's email does not tell
+it: the item of a question is the chat's open question, which the card
+never opens.
+
 Level 1 closes a task as Done when every step is done and nothing is open or
 scheduled (rule 7). Two more rules close a task on its answers
 (`level1._answers_settle`). They come after the schedule checks, so a waiting
@@ -334,9 +352,22 @@ or a schedule still wins:
   closes open steps.
 - **No to-do list (rule 7c, reason `answers_settled`).** A task with no steps
   whose completed turn took at least one of its own answers is Done. An
-  approvals-only task otherwise never finished.
-An answer in these rules is one the person gave, approved or declined; a card
-that expired or closed ran nothing and decided nothing, so it settles no task.
+  approvals-only task otherwise never finished. The person's reply to the
+  question the task waited on (the chat's, or the opening question card's)
+  is one of its answers, so a question whose answer's reply starts nothing
+  (no to-do list, card, schedule or open question) closes too.
+An answer to a card in these rules is one the person gave, approved or
+declined; a card that expired or closed ran nothing and decided nothing, so
+it settles no task.
+
+A task that closes as Done with nothing to show (no file, no count of what
+its answered actions did, no step done and no next step offered) is marked
+seen in the write that closes it, with `seenAt` equal to its `finishedAt`.
+Home shows no result card for it and Otto's email tells no finish
+(`expert_task_email_sql`: a result seen at its finish is no item, which
+holds although the database stamps the entry into DONE a moment after the
+keeper reads its clock). An opening question answered with a reply that
+starts nothing so ends quietly, never as "Getting started: Finished".
 
 One more rule closes delegated work (rule 7d, reason `delegation_answered`):
 work another chat delegated to a teammate's thread (a task with
@@ -864,7 +895,10 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   has at least one approval link the keeper has not read an answer for whose
   card was approved or declined for the link's own call, carries those
   answers; so does one that waits on the chat's question once the question
-  is closed. It reads WORKING, and `TaskView.answered` holds the counts and
+  is closed and the chat has changed since the keeper last read it
+  (`TaskChat.updated_at` after the task's `last_turn_at`): an Expert's
+  opening question card never opens a question on the chat, so a chat with
+  none may simply not be answered yet. It reads WORKING, and `TaskView.answered` holds the counts and
   the line its `standing` shows meanwhile (`card_copy.answered_line`): "3
   approved. Nadia is on it.", "None approved. Nadia is carrying on without
   them." ("without it" for one), or "Nadia has your answer." for a question;

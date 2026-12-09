@@ -9,9 +9,11 @@ import pytest
 
 from backend.copilot.tasks import facts
 from backend.copilot.tasks.chat_rows_fixtures import (
+    ONBOARDING_ANSWER,
     assistant_row,
     call_row,
     held_result,
+    onboarding_card,
     tool_row,
     user_row,
 )
@@ -161,3 +163,21 @@ def test_only_the_file_tool_attaches_a_file():
     assert row_facts(rows, after_sequence=0).files == [
         ExpertTaskFile(id="f-1", name="a.csv")
     ]
+
+
+def test_the_opening_question_card_is_open_until_the_customer_types():
+    """The card waits on the person until they write in the chat (an answer
+    on the card, a skip or anything else, as the chat reads it); rows the
+    platform writes do not answer it, and a card the tool refused never
+    opened."""
+    card = onboarding_card(1, "o")
+    platform = held_result(4, review_id="r", tool_call_id="c", outcome="approved")
+
+    assert row_facts(card, after_sequence=0).card_open is True
+    others = [*card, assistant_row(3, "Hi"), platform]
+    assert row_facts(others, after_sequence=0).card_open is True
+    answered = [*card, user_row(3, ONBOARDING_ANSWER)]
+    assert row_facts(answered, after_sequence=0).card_open is False
+    refused = onboarding_card(1, "o", refused=True)
+    assert row_facts(refused, after_sequence=0).card_open is False
+    assert row_facts([user_row(1, "Hello")], after_sequence=0).card_open is False

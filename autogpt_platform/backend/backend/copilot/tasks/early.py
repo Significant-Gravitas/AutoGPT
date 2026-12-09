@@ -5,8 +5,8 @@ SDK engine saves rows only every few messages, so a task the keeper starts
 shows only once the first reply ends. The processor's chunk loop sees every
 tool call live in both engines: ``EarlyTaskStart`` watches it for the signals
 the keeper reads from rows (``signals.signal_of``) and starts the task the
-moment a to-do list, a question, an approval, a sign-in, a schedule, a handoff
-or a delegation appears.
+moment a to-do list, a question (an Expert's opening question card too), an
+approval, a sign-in, a schedule, a handoff or a delegation appears.
 
 Nothing here holds or fails the turn. On the turn's path ``observe`` checks a
 tool's name, or looks for a waiting type's name in its output, and drops
@@ -44,6 +44,7 @@ from backend.copilot.tasks.signals import (
     DELEGATE_TOOL,
     FOLLOWUP_TOOL,
     HANDOFF_TOOL,
+    ONBOARDING_TOOL,
     QUESTION_TYPE,
     ROUTINE_TOOL,
     TODO_TOOL,
@@ -63,7 +64,15 @@ config = ChatConfig()
 QUESTION_TOOL = "ask_question"
 # Tools whose call can start a task by itself: their input is kept for it.
 _SIGNAL_TOOLS = frozenset(
-    {TODO_TOOL, HANDOFF_TOOL, DELEGATE_TOOL, QUESTION_TOOL, ROUTINE_TOOL, FOLLOWUP_TOOL}
+    {
+        TODO_TOOL,
+        HANDOFF_TOOL,
+        DELEGATE_TOOL,
+        QUESTION_TOOL,
+        ROUTINE_TOOL,
+        FOLLOWUP_TOOL,
+        ONBOARDING_TOOL,
+    }
 )
 # Work given to another Expert: each starts a task, past the turn's first.
 _GIVEN_AWAY = frozenset({HANDOFF_TOOL, DELEGATE_TOOL})

@@ -386,3 +386,25 @@ def test_an_open_question_still_asks_though_approvals_were_answered():
     [card] = feed.cards
     assert card.kind == "question" and card.ask == "Which folder first?"
     assert feed.summary.carrying_on == 0
+
+
+def test_an_experts_opening_question_needs_the_person_and_names_them():
+    """A new hire's onboarding card leaves no question open on the chat; its
+    task waits on the answer all the same, so the Expert's row says they
+    need the person (never Ready), and the card names them, right after
+    the kickoff turn ended and the keeper read it."""
+    task = task_row(
+        "k",
+        S.NEEDS_YOU,
+        waiting_on=QUESTION,
+        title="Getting started",
+        last_turn_at=NOW - timedelta(seconds=20),
+    )
+    ended = chat_row("chat-k", updated_at=NOW - timedelta(seconds=30))
+
+    feed = compose([task], chats={"chat-k": ended})
+
+    [card] = feed.cards
+    assert card.kind == "question" and card.expert == MAX
+    assert card.ask == "I need your answer in the chat."
+    assert (_max_row(feed).state, _max_row(feed).needs_you) == ("needs_you", 1)

@@ -62,6 +62,11 @@ TABLE = {
     "approval waiting": ({"waiting_approvals": 2}, S.NEEDS_YOU, "Your OK on 2 actions"),
     "one approval": ({"waiting_approvals": 1}, S.NEEDS_YOU, "Your OK on 1 action"),
     "question open": ({"question_open": True}, S.NEEDS_YOU, "Your answer"),
+    "opening question card": (
+        {"rows": {"card_open": True}},
+        S.NEEDS_YOU,
+        "Your answer",
+    ),
     "sign-in": (
         {"rows": {"sign_in_needed": True}},
         S.NEEDS_YOU,

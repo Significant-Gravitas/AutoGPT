@@ -10,7 +10,8 @@ call with an answer proving it went through:
 1. ``TodoWrite`` (its items become the steps);
 2. ``schedule_routine`` switching a routine on, or ``schedule_followup``
    creating a schedule;
-3. a wait on the customer: an approval card, an open question, a sign-in;
+3. a wait on the customer: an approval card, an open question, a sign-in,
+   a new hire's opening question card (``expert_onboarding``);
 4. ``handoff_to_expert`` (the work moves to the child chat for good) or
    ``delegate_to_expert`` (the work is the teammate's task in their thread,
    with a pointer here), whether or not the teammate answered within the
@@ -32,6 +33,7 @@ from backend.copilot.hidden_rows import is_hidden_from_model
 from backend.copilot.model import ChatMessage
 from backend.copilot.service import strip_injected_context_for_display
 from backend.copilot.tasks.rows import SIGN_IN_TYPES, ToolCall, tool_calls
+from backend.copilot.tasks.words import GETTING_STARTED
 from backend.data.expert_task_models import (
     ExpertTaskLinkDraft,
     ExpertTaskStep,
@@ -44,6 +46,9 @@ DELEGATE_TOOL = "delegate_to_expert"
 ROUTINE_TOOL = "schedule_routine"
 FOLLOWUP_TOOL = "schedule_followup"
 FILE_TOOL = "write_workspace_file"
+# A new hire's opening question card: its answer is a card of this type.
+ONBOARDING_TOOL = "expert_onboarding"
+ONBOARDING_TYPE = "expert_onboarding"
 APPROVAL_TYPE = "approval_required"
 QUESTION_TYPE = "agent_builder_clarification_needed"
 FILE_WRITTEN_TYPE = "workspace_file_written"
@@ -86,6 +91,8 @@ class TaskSignal(BaseModel):
     chat the work lives in, which holds its task."""
     prompt: str = ""
     """The work as it was handed over, for the new task's title."""
+    title: str = ""
+    """The new task's title when no typed row came before the signal."""
 
 
 def detect_signals(
@@ -205,6 +212,10 @@ def signal_of(call: ToolCall, question_open: bool) -> TaskSignal | None:
         return _signal(ExpertTaskOrigin.WAITING, call, approval)
     if kind in SIGN_IN_TYPES or (kind == QUESTION_TYPE and question_open):
         return _signal(ExpertTaskOrigin.WAITING, call, None)
+    if call.answered(ONBOARDING_TOOL, ONBOARDING_TYPE):
+        # The card leaves no open question on the chat; it waits all the same.
+        signal = _signal(ExpertTaskOrigin.WAITING, call, None)
+        return signal.model_copy(update={"title": GETTING_STARTED})
     return None
 
 
