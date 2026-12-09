@@ -54,6 +54,7 @@ from backend.notifications.lifecycle_plan import (
     plan_from_subscription,
     tier_and_cycle_from_subscription,
 )
+from backend.notifications.payment_failure_analytics import track_renewal_failed
 from backend.notifications.queue import queue_audience_change, queue_notification_async
 from backend.notifications.recipient import first_name
 from backend.notifications.subscriber_fields import audience_event
@@ -184,7 +185,8 @@ async def on_checkout_completed(session: dict, subscription: dict) -> None:
 async def on_payment_failed(invoice: dict, *, attempted_at: int | None = None) -> None:
     """First failed charge → a calm heads-up. Retries exhausted → the final
     notice. Nothing at all during Stripe's automatic retries, which re-fire
-    this same event."""
+    this same event. The first failed charge also tells PostHog why it
+    failed, whichever email it sends."""
     final = False
     if not invoice.get("next_payment_attempt"):
         sub_id = _invoice_subscription_id(invoice)
@@ -231,6 +233,7 @@ async def on_payment_failed(invoice: dict, *, attempted_at: int | None = None) -
             ),
             claim_key,
         )
+        await track_renewal_failed(user.id, invoice)
         return
 
     claim_key = f"final_notice:{invoice_id}"
@@ -254,6 +257,9 @@ async def on_payment_failed(invoice: dict, *, attempted_at: int | None = None) -
         ),
         claim_key,
     )
+    if int(invoice.get("attempt_count") or 0) == 1:
+        # A charge Stripe will not retry fails for good on its first attempt.
+        await track_renewal_failed(user.id, invoice)
 
 
 async def on_subscription_updated(subscription: dict, previous: dict) -> None:

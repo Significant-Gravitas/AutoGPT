@@ -18,18 +18,22 @@ from prisma.models import Expert
 from pytest_mock import MockerFixture
 
 from backend.copilot import model as chat_model
-from backend.copilot.constants import COPILOT_SYSTEM_PREFIX
+from backend.copilot.constants import COPILOT_ERROR_PREFIX, COPILOT_SYSTEM_PREFIX
 from backend.copilot.continuation import KEEP_GOING_NOTE
 from backend.data.redis_client import get_redis_async
 from backend.util.exceptions import NotFoundError, RedisError
 
+from .db import add_chat_messages_batch
 from .model import (
+    INTERVIEW_STAGE_CLOSED,
+    ONBOARDING_INTERVIEW_KIND,
     ChatMessage,
     ChatSession,
     ChatSessionMetadata,
     LocalExecutionTargetMetadata,
     PublicChatSessionMetadata,
     Usage,
+    _get_session_from_db,
     _save_session_to_db,
     append_and_save_message,
     create_chat_session,
@@ -126,6 +130,18 @@ def test_public_local_session_metadata_redacts_restore_credentials() -> None:
     assert "root_grant" not in serialized
     assert "root_fingerprint" not in serialized
     assert "directory_ref" not in serialized
+
+
+def test_public_session_metadata_carries_the_interview_stage() -> None:
+    metadata = ChatSessionMetadata(
+        kind=ONBOARDING_INTERVIEW_KIND,
+        onboarding_interview_stage=INTERVIEW_STAGE_CLOSED,
+    )
+
+    public = PublicChatSessionMetadata.from_internal(metadata)
+
+    assert public.kind == ONBOARDING_INTERVIEW_KIND
+    assert public.onboarding_interview_stage == INTERVIEW_STAGE_CLOSED
 
 
 @pytest.mark.asyncio
@@ -399,6 +415,58 @@ async def test_chatsession_db_storage(setup_test_user, test_user_id):
                 loaded.tool_calls is not None
             ), f"Tool calls missing for {orig.role} message"
             assert len(orig.tool_calls) == len(loaded.tool_calls)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_chats_messages_sent_one_at_a_time_are_all_saved(
+    setup_test_user, test_user_id
+):
+    """The first message and every follow-up reach the database, in order."""
+    session = await create_chat_session(test_user_id, dry_run=False)
+    sent = [("user", "first"), ("assistant", "reply"), ("user", "second")]
+    for role, content in sent:
+        appended = await append_and_save_message(
+            session.session_id, ChatMessage(role=role, content=content)
+        )
+        assert appended is not None
+
+    saved = await _get_session_from_db(session.session_id)
+
+    assert saved is not None
+    assert [(m.role, m.content, m.sequence) for m in saved.messages] == [
+        (role, content, sequence) for sequence, (role, content) in enumerate(sent)
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_follow_up_after_a_save_its_session_missed_lands_after_it(
+    setup_test_user, test_user_id
+):
+    """Another writer saves a reply straight to the database, so the cached
+    session the next send reads is one message behind. Its sequence collides
+    with the reply, and the insert lands after it instead."""
+    session = await create_chat_session(test_user_id, dry_run=False)
+    await append_and_save_message(
+        session.session_id, ChatMessage(role="user", content="first")
+    )
+    await add_chat_messages_batch(
+        session.session_id,
+        [{"role": "assistant", "content": "reply"}],
+        start_sequence=1,
+    )
+
+    appended = await append_and_save_message(
+        session.session_id, ChatMessage(role="user", content="second")
+    )
+
+    assert appended is not None
+    saved = await _get_session_from_db(session.session_id)
+    assert saved is not None
+    assert [(m.role, m.content, m.sequence) for m in saved.messages] == [
+        ("user", "first", 0),
+        ("assistant", "reply", 1),
+        ("user", "second", 2),
+    ]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -866,6 +934,42 @@ def test_maybe_append_user_message_skips_duplicate():
     assert len(session.messages) == 2
 
 
+def test_maybe_append_user_message_never_stores_a_hidden_row_twice():
+    """A kickoff dispatched again after its turn failed: the error row that
+    turn wrote ends the pending turn, but the hidden kickoff is already
+    stored, its text since prefixed with the first turn's context, so no
+    second copy is added."""
+    hidden = {"hidden": True, "kind": "onboarding_interview_kickoff"}
+    session = ChatSession.new(user_id="u", dry_run=False)
+    session.messages = [
+        ChatMessage(
+            role="user",
+            content="<session_context>\nNew chat.\n</session_context>\n\n"
+            "Start the interview.",
+            metadata=hidden,
+        ),
+        ChatMessage(role="assistant", content=f"{COPILOT_ERROR_PREFIX} Key refused."),
+    ]
+
+    assert (
+        maybe_append_user_message(session, "Start the interview.", True, hidden)
+        is False
+    )
+    assert len(session.messages) == 2
+
+
+def test_maybe_append_user_message_takes_a_message_sent_again_after_a_failed_turn():
+    """The person's own message sent again once a turn failed is a new turn."""
+    session = ChatSession.new(user_id="u", dry_run=False)
+    session.messages = [
+        ChatMessage(role="user", content="hello"),
+        ChatMessage(role="assistant", content=f"{COPILOT_ERROR_PREFIX} Key refused."),
+    ]
+
+    assert maybe_append_user_message(session, "hello", is_user_message=True) is True
+    assert [m.content for m in session.messages][-1] == "hello"
+
+
 def test_maybe_append_user_message_none_message():
     """None/empty message returns False without appending."""
     session = ChatSession.new(user_id="u", dry_run=False)
@@ -1089,6 +1193,170 @@ async def test_append_and_save_message_appends_new_message(
     result = await append_and_save_message(session.session_id, new_msg)
     assert result is not None
     assert result.messages[-1].content == "second message"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("saved", [1, 2])
+@pytest.mark.parametrize("local", [True, False])
+async def test_a_follow_up_message_is_saved_without_rereading_the_session(
+    mocker: MockerFixture, saved: int, local: bool
+) -> None:
+    """Existing chats keep local atomic saves and the older RPC contract."""
+    session = _make_session_with_messages(
+        *(
+            ChatMessage(role=role, content=f"message {n}", sequence=n)
+            for n, role in zip(range(saved), ["user", "assistant"])
+        )
+    )
+    db = _stub_save_path(mocker, session, next_sequence=saved, local=local)
+
+    result = await append_and_save_message(
+        session.session_id, ChatMessage(role="user", content="second message")
+    )
+
+    assert result is not None
+    db.get_chat_session_metadata.assert_not_awaited()
+    db.create_chat_session.assert_not_awaited()
+    [insert] = db.add_chat_messages_batch.await_args_list
+    if local:
+        db.update_chat_session.assert_not_awaited()
+        fields = insert.kwargs["session_fields"]
+        assert fields.credentials == session.credentials
+        assert fields.successful_agent_runs == session.successful_agent_runs
+    else:
+        db.update_chat_session.assert_awaited_once()
+        assert insert.kwargs["session_fields"] is None
+    assert insert.kwargs["start_sequence"] == saved
+    assert [m["content"] for m in insert.kwargs["messages"]] == ["second message"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("row_exists", [True, False])
+async def test_a_chats_first_message_checks_the_session_row_first(
+    mocker: MockerFixture, row_exists: bool
+) -> None:
+    """With no messages saved yet, the save checks for the session row and
+    creates it if it is missing, before inserting the message."""
+    session = _make_session_with_messages()
+    db = _stub_save_path(mocker, session, next_sequence=0, row_exists=row_exists)
+
+    result = await append_and_save_message(
+        session.session_id, ChatMessage(role="user", content="first message")
+    )
+
+    assert result is not None
+    db.get_chat_session_metadata.assert_awaited_once_with(session.session_id)
+    assert db.create_chat_session.await_count == (0 if row_exists else 1)
+    [insert] = db.add_chat_messages_batch.await_args_list
+    assert insert.kwargs["start_sequence"] == 0
+    assert [m["content"] for m in insert.kwargs["messages"]] == ["first message"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_follow_up_takes_its_sequence_from_the_session_it_read(
+    mocker: MockerFixture,
+) -> None:
+    """Every message the locked session holds is saved, so the follow-up's
+    sequence comes from them, not from another database read."""
+    session = _make_session_with_messages(
+        ChatMessage(role="user", content="first", sequence=0),
+        ChatMessage(role="assistant", content="reply", sequence=1),
+    )
+    db = _stub_save_path(mocker, session, next_sequence=2)
+
+    result = await append_and_save_message(
+        session.session_id, ChatMessage(role="user", content="second")
+    )
+
+    assert result is not None
+    db.get_next_sequence.assert_not_awaited()
+    [insert] = db.add_chat_messages_batch.await_args_list
+    assert insert.kwargs["start_sequence"] == 2
+    assert [m["content"] for m in insert.kwargs["messages"]] == ["second"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_session_holding_an_unsaved_message_asks_the_database(
+    mocker: MockerFixture,
+) -> None:
+    """A message not saved yet has no sequence, so the session can't say
+    which comes next: the database does."""
+    session = _make_session_with_messages(
+        ChatMessage(role="user", content="first", sequence=0),
+        ChatMessage(role="assistant", content="streaming", sequence=None),
+    )
+    db = _stub_save_path(mocker, session, next_sequence=2)
+
+    result = await append_and_save_message(
+        session.session_id, ChatMessage(role="user", content="next")
+    )
+
+    assert result is not None
+    db.get_next_sequence.assert_awaited_once_with(session.session_id)
+    [insert] = db.add_chat_messages_batch.await_args_list
+    assert insert.kwargs["start_sequence"] == 2
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_new_chats_first_message_starts_at_zero_without_reading_it(
+    mocker: MockerFixture,
+) -> None:
+    """A new chat holds no messages, so its first one is sequence 0. The save
+    still checks for the session row first (a chat's first message does)."""
+    session = _make_session_with_messages()
+    db = _stub_save_path(mocker, session, next_sequence=0)
+
+    result = await append_and_save_message(
+        session.session_id, ChatMessage(role="user", content="first")
+    )
+
+    assert result is not None
+    db.get_next_sequence.assert_not_awaited()
+    db.get_chat_session_metadata.assert_awaited_once_with(session.session_id)
+    [insert] = db.add_chat_messages_batch.await_args_list
+    assert insert.kwargs["start_sequence"] == 0
+
+
+def _stub_save_path(
+    mocker: MockerFixture,
+    session: ChatSession,
+    *,
+    next_sequence: int,
+    row_exists: bool = True,
+    local: bool = True,
+):
+    """The session lock, cache and database behind ``append_and_save_message``;
+    its ``_save_session_to_db`` runs for real against the returned database."""
+    lock = mocker.AsyncMock()
+    lock.acquire = mocker.AsyncMock(return_value=True)
+    lock.release = mocker.AsyncMock()
+    redis = mocker.MagicMock()
+    redis.lock = mocker.MagicMock(return_value=lock)
+    mocker.patch(
+        "backend.copilot.model.get_redis_async",
+        new_callable=mocker.AsyncMock,
+        return_value=redis,
+    )
+    mocker.patch(
+        "backend.copilot.model.get_chat_session",
+        new_callable=mocker.AsyncMock,
+        return_value=session,
+    )
+    mocker.patch(
+        "backend.copilot.model.cache_chat_session", new_callable=mocker.AsyncMock
+    )
+    db = mocker.MagicMock(
+        get_next_sequence=mocker.AsyncMock(return_value=next_sequence),
+        get_chat_session_metadata=mocker.AsyncMock(
+            return_value=mocker.MagicMock() if row_exists else None
+        ),
+        create_chat_session=mocker.AsyncMock(),
+        update_chat_session=mocker.AsyncMock(),
+        add_chat_messages_batch=mocker.AsyncMock(return_value=next_sequence),
+    )
+    mocker.patch("backend.copilot.model.chat_db", return_value=db)
+    mocker.patch("backend.copilot.model.chat_db_is_local", return_value=local)
+    return db
 
 
 @pytest.mark.asyncio(loop_scope="session")

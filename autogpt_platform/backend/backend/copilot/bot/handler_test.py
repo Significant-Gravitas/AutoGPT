@@ -1013,7 +1013,7 @@ class TestBatching:
                 new=AsyncMock(return_value=redis),
             ),
             patch(
-                "backend.copilot.bot.handler.asyncio.sleep",
+                "backend.copilot.bot.turn_stream.sleep",
                 new=AsyncMock(),
             ),
             _capture_handler_tasks() as captured,
@@ -1053,7 +1053,7 @@ class TestBatching:
                 new=AsyncMock(return_value=redis),
             ),
             patch(
-                "backend.copilot.bot.handler.asyncio.sleep",
+                "backend.copilot.bot.turn_stream.sleep",
                 new=AsyncMock(),
             ),
             _capture_handler_tasks() as captured,
@@ -1093,7 +1093,7 @@ class TestBatching:
                 new=AsyncMock(return_value=redis),
             ),
             patch(
-                "backend.copilot.bot.handler.asyncio.sleep",
+                "backend.copilot.bot.turn_stream.sleep",
                 new=AsyncMock(),
             ),
             _capture_handler_tasks() as captured,
@@ -1270,6 +1270,26 @@ class TestDeliverArtifact:
         assert sent_file.filename == "chart.png"
         assert sent_file.content == b"\x89PNG\r\n"
         adapter.send_link.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_posted_text_still_names_the_saved_files(self):
+        handler = MessageHandler(_api())
+        adapter = _adapter()
+        handler._api.fetch_workspace_artifact = AsyncMock(return_value=None)
+        text = (
+            "I saved the evidence and raw dates: "
+            "[evidence.md](workspace://a) · [raw-dates.csv](workspace://b)."
+        )
+
+        await handler._streamer._send_text_and_artifacts(
+            adapter, "target-1", text, _ctx(), None
+        )
+
+        posted = [call.args[1] for call in adapter.send_message.await_args_list]
+        assert posted[0] == (
+            "I saved the evidence and raw dates: `evidence.md` · `raw-dates.csv`."
+        )
+        assert len(posted) == 3
 
     @pytest.mark.asyncio
     async def test_too_large_falls_back_to_link_button(self):

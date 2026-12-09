@@ -1,7 +1,16 @@
+---
+description: Create a Conductor cloud workspace for a project or repository, optionally start its agent with a prompt and wait for the reply.
+layout:
+  description:
+    visible: false
+---
+
 # Conductor Create Workspace
 <!-- MANUAL: file_description -->
 Creates a Conductor cloud workspace for a project or repository, optionally starts its agent with a prompt and waits for the reply. Requires your own Conductor API key, created at [app.conductor.build/users/api-keys](https://app.conductor.build/users/api-keys) and added through AutoGPT’s credentials UI. Select that credential for each Conductor block; no server-wide default key is used.
 <!-- END MANUAL -->
+
+[Conductor on AutoGPT](https://agpt.co/integrations/conductor/)
 
 ## Conductor Create Workspace
 
