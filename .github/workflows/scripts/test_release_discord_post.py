@@ -93,6 +93,8 @@ class FakeWorld:
         self.rate_limits = 0  # how many 429s before an answer
         self.retry_after = 0.5
         self.status_write_failures = 0
+        self.status_write_failure_re = re.compile(r"v1 posted ")  # which status writes fail
+        self.status_write_lost = 0  # writes that land, but whose answer is lost
         self.force_mentions: dict | None = None
         self.read_mode = "ok"  # ok, 500, 403, unknown_webhook: answers to reading a post
         # What Discord answered to each post and edit, oldest first.
@@ -200,7 +202,7 @@ class FakeWorld:
             return self._json(201, {"id": deployment_id})
         if method == "POST" and match:
             assert payload["auto_inactive"] is False, "every status must send auto_inactive: false"
-            if self.status_write_failures and payload["description"].startswith("v1 posted"):
+            if self.status_write_failures and self.status_write_failure_re.match(payload["description"]):
                 self.status_write_failures -= 1
                 return self._json(502, {"message": "Bad Gateway"})
             if self.ledger_write_failures and payload["description"].startswith("v1 noticed"):
@@ -210,6 +212,9 @@ class FakeWorld:
                 "description": payload["description"], "state": payload["state"],
                 "environment_url": payload.get("environment_url"), "creator": {"login": rdp.BOT_LOGIN},
             })
+            if self.status_write_lost and payload["description"].startswith("v1 posted"):
+                self.status_write_lost -= 1
+                return self._json(502, {"message": "Bad Gateway"})  # stored, but the answer is lost
             return self._json(201, {})
         raise AssertionError(f"unexpected GitHub call {method} {path}")
 
@@ -400,6 +405,17 @@ class RenderFixtures(unittest.TestCase):
             rendered = rdp.render(TAG, body)
             self.assertFalse(rendered.has_highlights, body)
             self.assertTrue(rendered.found, body)
+
+    def test_a_code_block_closes_only_on_its_own_fence(self):
+        for body in (
+            "~~~\n```\n## Highlights\n- **Sample.** Text.\n~~~\n",
+            "````\n```\n## Highlights\n- **Sample.** Text.\n````\n",
+            "```\n```js\n## Highlights\n- **Sample.** Text.\n```\n",
+        ):
+            rendered = rdp.render(TAG, body)
+            self.assertFalse(rendered.found, body)
+        rendered = rdp.render(TAG, "~~~\n```\n~~~\n## Highlights\n- **Real.** Text.\n")
+        self.assertIn("Real.", rendered.highlights)
 
     def test_a_comment_opened_on_the_heading_line_hides_its_lines(self):
         body = "## Highlights <!-- draft\n- not ready to announce\n-->\n- **Real.** Highlight.\n"
@@ -991,6 +1007,34 @@ class Sync(unittest.TestCase):
         self.assertEqual(self.world.messages, {})
         [record] = self.records()
         self.assertEqual(self.world.newest_state(record["id"]), "v1 pending")
+
+    def test_a_record_write_whose_answer_is_lost_is_read_back_and_the_post_kept(self):
+        self.world.add_release()
+        self.world.status_write_lost = rdp.GITHUB_TRIES  # every try lands, and every answer is lost
+        self.assertEqual(self.runner.run(), 0)
+        [message_id] = self.world.messages
+        [record] = self.records()
+        self.assertTrue(self.world.newest_state(record["id"]).startswith(f"v1 posted {message_id} sha256:"))
+        self.assertIn(f"Posted message {message_id}.", self.runner.out.getvalue())
+        self.assertNotIn(("DELETE", "discord:/messages/<id>"), self.world.calls)
+
+    def test_an_edit_whose_record_write_fails_is_edited_again_when_the_notes_go_back(self):
+        release = self.world.add_release()
+        self.runner.run()
+        [message_id] = self.world.messages
+        original = self.world.messages[message_id]["content"]
+        release["body"] = HIGHLIGHTS_BODY.replace("Fewer steps", "Far fewer steps")
+        # Discord takes the edit, but writing the edit's record fails on every try.
+        self.world.status_write_failure_re = re.compile(r"v1 posted [0-9]+ sha256:(?!0{64})")
+        self.world.status_write_failures = rdp.GITHUB_TRIES
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="edited"), 1)
+        self.assertIn("Far fewer steps", self.world.messages[message_id]["content"])
+        release["body"] = HIGHLIGHTS_BODY  # the notes go back to what the record last held
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="edited"), 0)
+        self.assertEqual(self.world.messages[message_id]["content"], original)
+        [record] = self.records()
+        digest = rdp.render(TAG, HIGHLIGHTS_BODY).digest
+        self.assertEqual(self.world.newest_state(record["id"]), f"v1 posted {message_id} sha256:{digest}")
 
     def test_a_record_write_that_landed_late_is_kept(self):
         self.world.add_release()
@@ -1863,6 +1907,12 @@ class Workflow(unittest.TestCase):
         self.assertEqual(post["permissions"], {"contents": "read", "deployments": "write"})
         expression = "${{ inputs.target == 'production' && 'discord-announcements' || 'discord-announcements-test' }}"
         self.assertEqual(post["environment"], expression)
+        # Runs for one release and target go one at a time, and a waiting run is never replaced.
+        self.assertEqual(
+            post["concurrency"],
+            {"group": "release-announce-${{ inputs.target }}-${{ inputs.tag }}", "cancel-in-progress": False,
+             "queue": "max"},
+        )
         checkout, script = post["steps"]
         self.assertEqual(checkout["with"]["persist-credentials"], False)
         self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")

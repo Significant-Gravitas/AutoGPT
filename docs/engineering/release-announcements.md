@@ -13,7 +13,7 @@ Nobody approves each post. A person writes the release notes, and the post copie
 A level-2 heading with "Highlights" in it, such as `## ✨ Highlights`, with the highlights under it, written for users. The post copies that section up to the next level-2 heading or `---`.
 
 - **Without it, the release isn't announced.** Not every release needs highlights, so leaving the section out is fine when there's nothing worth announcing. The release's own workflow run then fails on "Release notes have a Highlights section", and a line goes to a team channel, so a section that was forgotten gets noticed.
-- **Add the section within 24 hours of publishing** and the post goes out by itself.
+- **Add the section within 24 hours of publishing** and the post goes out by itself. The 24 hours are counted when the `post` job runs, usually a minute or two after the edit, so an edit made right at the end can miss them. Then run a `sync` by hand (below).
 - **After 24 hours,** add the section, then run a `sync` by hand (below).
 - **Removing the section** from a posted release cuts its post down to the headline and link. Putting it back restores the post.
 - **A prerelease** is announced when it's promoted to a full release. Promotion keeps the time it was first published, so one promoted more than 24 hours after that needs a `sync` by hand.
@@ -47,8 +47,8 @@ The code:
 ## How it runs
 
 - **`relay`** runs on each release event for an `autogpt-platform-*` tag. It holds no secret. It dispatches the same workflow on `master`.
-- **`check`** runs on the same events, in the release's own run. It holds no secret and only reads. It fails when the release needs a person, such as notes with no Highlights section.
-- **`post`** runs on `master` only. It reads the release fresh from GitHub, renders the message, and posts, edits or removes it through the channel's webhook.
+- **`check`** runs on a release's `released` and `edited` events, in the release's own run. It holds no secret and only reads. It checks the release notes and fails when they need a person, such as notes with no Highlights section. A passing check says nothing about the Discord post itself: the `post` run's summary says what happened there.
+- **`post`** runs on `master` only. It reads the release fresh from GitHub, renders the message, and posts, edits or removes it through the channel's webhook. Runs for the same release and target go one at a time; the others wait their turn.
 
 The `post` job keeps a record of which Discord message belongs to which release as a GitHub deployment on the release's tag, in the `discord-announcements-record` environment. Each record's "View deployment" link on the repository's Deployments page opens its post.
 
@@ -61,7 +61,7 @@ When a release needs a person, the `post` job also posts one line in a team chan
 - **Cut to its headline:** the Highlights section was removed from a posted release. Put it back.
 - **Needs a person:** the post run failed. The line links the run.
 
-The same line isn't sent twice in a row for one release. Manual runs send none. The job keeps which line it sent last as a GitHub deployment in the same record environment.
+The same line isn't sent twice in a row for one release, as long as the job can record which line it sent. If that record can't be written, the next run may send the line again. Manual runs send none. The job keeps which line it sent last as a GitHub deployment in the same record environment.
 
 #announcements is an Announcement channel. The job doesn't send its posts on to servers that follow the channel. Pressing Publish on a post does, and the job's later edits then change those copies too.
 
@@ -101,7 +101,6 @@ A `sync` of a release with no Highlights section fails and says so. Releases old
 - **"Post state unknown":** look in #announcements. If a post for that release is there, delete it, then run a `sync`.
 - **A post a moderator deleted** stays deleted until someone runs a `sync`.
 - **A release moved back to draft** starts no run, so its post stays. Run a `remove` for its tag.
-- **A manual run that shows as cancelled** was displaced by a release event for the same tag. Run it again.
 - **A release deleted together with its tag** may not start the workflow. Run a `remove` for that tag.
 
 ## The webhook secret

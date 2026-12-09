@@ -114,9 +114,12 @@ jobs:
     # Both environments allow branch master only. The same expression names
     # the record environment in the script's step below.
     environment: ${{ inputs.target == 'production' && 'discord-announcements' || 'discord-announcements-test' }}
+    # One run per release and target at a time. The others wait their turn,
+    # so no waiting run is replaced by a newer one.
     concurrency:
       group: release-announce-${{ inputs.target }}-${{ inputs.tag }}
       cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:

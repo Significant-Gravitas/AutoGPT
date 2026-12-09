@@ -82,6 +82,9 @@ BREAKING_LINE = "**Self-hosting?** This release has a breaking change. See the n
 SUPPRESS_EMBEDS = 1 << 2
 # Discord's error code for a message that no longer exists.
 UNKNOWN_MESSAGE = 10008
+# The digest a record carries while an edit is under way. It matches no
+# render, so if the edit isn't recorded, the next run edits again.
+UNKNOWN_DIGEST = "0" * 64
 SUMMARY_ITEM_CHARS = 200
 MAX_BYTES = 2 * 1024 * 1024
 HTTP_TIMEOUT = 20
@@ -163,6 +166,9 @@ HTML_TAG_RE = re.compile(r"</?[A-Za-z][^>\n]*>")
 HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*)$")
 THEMATIC_BREAK_RE = re.compile(r"^[ \t]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
 FENCE_RE = re.compile(r"^[ \t]*(?:```|~~~)")
+# A fence's marker: a code block closes only on the same character, at least
+# as many times, with nothing after it.
+FENCE_MARK_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 TABLE_RULE_RE = re.compile(r"^[ \t]*\|?[ \t]*:?-{3,}")
 TABLE_ROW_RE = re.compile(r"^[ \t]*\|(.*)\|[ \t]*$")
 MASS_MENTION_RE = re.compile(r"(?i)@(everyone|here)\b")
@@ -421,15 +427,24 @@ def hidden_lines(lines: list[str]) -> list[bool]:
     """For each line, whether it is a code fence, inside one, or inside an
     HTML comment. Such a line never starts or ends a section."""
     hidden = []
-    fenced = commented = False
+    fence = None  # the open code block's marker, such as "```" or "~~~~"
+    commented = False
     for line in lines:
+        mark = FENCE_MARK_RE.match(line)
         if commented:
             hidden.append(True)
             commented = _comment_open_after(line, True)
-        elif FENCE_RE.match(line):
-            fenced = not fenced
+        elif fence is not None:
             hidden.append(True)
-        elif fenced:
+            if (
+                mark
+                and mark.group(1)[0] == fence[0]
+                and len(mark.group(1)) >= len(fence)
+                and not line[mark.end():].strip()
+            ):
+                fence = None
+        elif mark:
+            fence = mark.group(1)
             hidden.append(True)
         else:
             hidden.append(False)
@@ -1086,6 +1101,15 @@ def edit(ctx: Context, release: dict, rendered: Rendered, record: Record) -> Non
         if not rendered.has_highlights:
             ctx.outcome = "lost"  # still cut to its headline; the ledger stops repeats
         return
+    link_base = ctx.discord.channel_link_base()
+    link = link_base + record.message_id if link_base else None
+    # Recorded before Discord changes: if the status after the edit can't be
+    # written, the record must not keep the old digest, or notes changed back
+    # to it would read as unchanged while the post shows the edit.
+    ctx.github.add_status(
+        record.deployment_id, "in_progress", f"v1 posted {record.message_id} sha256:{UNKNOWN_DIGEST}",
+        link, ctx.log_url,
+    )
     message = ctx.discord.edit(record.message_id, payload_for_edit(rendered))
     if message is None:
         deleted_in_discord(ctx, release, rendered, record)
@@ -1098,12 +1122,11 @@ def edit(ctx: Context, release: dict, rendered: Rendered, record: Record) -> Non
             f"Mentions: everyone={bool(message.get('mention_everyone'))}, "
             f"users={len(message.get('mentions') or [])}, roles={len(message.get('mention_roles') or [])}."
         )
-    link_base = ctx.discord.channel_link_base()
     ctx.github.add_status(
         record.deployment_id,
         "success",
         f"v1 posted {record.message_id} sha256:{rendered.digest}",
-        link_base + record.message_id if link_base else None,
+        link,
         ctx.log_url,
     )
     if not rendered.has_highlights:
