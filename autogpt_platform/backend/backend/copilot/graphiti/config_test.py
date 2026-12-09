@@ -334,3 +334,39 @@ class TestRetiredGraphitiModels:
         cfg = GraphitiConfig()
         assert cfg.llm_model == "gpt-6-luna"
         assert cfg.reranker_model == "gpt-6-luna"
+
+    def test_a_retired_reranker_keeps_its_openrouter_variant(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        monkeypatch.setenv("GRAPHITI_RERANKER_MODEL", "openai/gpt-4o:floor")
+        with caplog.at_level("WARNING"):
+            cfg = GraphitiConfig(llm_base_url="")
+        assert cfg.reranker_model == "gpt-6-luna"
+        assert cfg.resolve_reranker_model() == "gpt-6-luna:floor"
+        assert "with its OpenRouter variant floor" in caplog.text
+
+    def test_a_retired_reranker_variant_is_not_sent_to_a_custom_endpoint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GRAPHITI_RERANKER_MODEL", "gpt-4.1-mini:floor")
+        cfg = GraphitiConfig(llm_base_url="https://api.openai.com/v1")
+        assert cfg.resolve_reranker_model() == "gpt-6-luna"
+
+    def test_a_retired_reranker_with_a_variant_runs_local_under_local(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_chat_cfg(monkeypatch, _local_chat_cfg())
+        monkeypatch.setenv("GRAPHITI_RERANKER_MODEL", "openai/gpt-4o:floor")
+        cfg = GraphitiConfig(llm_base_url="")
+        assert cfg.resolve_reranker_model() == (
+            "hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"
+        )
+
+    def test_a_retired_extraction_model_logs_its_dropped_variant(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        monkeypatch.setenv("GRAPHITI_LLM_MODEL", "openai/gpt-4o-mini:floor")
+        with caplog.at_level("WARNING"):
+            cfg = GraphitiConfig()
+        assert cfg.llm_model == "gpt-6-luna"
+        assert "running gpt-6-luna without the variant floor" in caplog.text

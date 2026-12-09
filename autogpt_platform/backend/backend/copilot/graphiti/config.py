@@ -357,20 +357,49 @@ class GraphitiConfig(BaseSettings):
         """A ``GRAPHITI_*_MODEL`` setting that names a model OpenAI shuts
         down (``RETIRED_LLM_MODEL_PREFIXES``) runs the cloud default, on
         every transport; under local transport that default is rewritten
-        next."""
+        next.
+
+        An OpenRouter variant on a retired reranker model
+        (``openai/gpt-4o:floor``) carries over: it becomes
+        ``reranker_openrouter_variant``, which ``resolve_reranker_model``
+        appends only when the calls go through OpenRouter. The extraction
+        model has no variant setting, so its variant is dropped, and the
+        warning says so."""
         for field, default in (
             ("llm_model", _DEFAULT_LLM_MODEL),
             ("reranker_model", _DEFAULT_RERANKER_MODEL),
         ):
             model = getattr(self, field)
-            if is_retired_model(model):
+            if not is_retired_model(model):
+                continue
+            variant = model.partition(":")[2]
+            if not variant:
                 logger.warning(
                     "Graphiti %s %s is a model OpenAI shuts down; running %s",
                     field,
                     model,
                     default,
                 )
-                object.__setattr__(self, field, default)
+            elif field == "reranker_model":
+                logger.warning(
+                    "Graphiti %s %s is a model OpenAI shuts down; running %s "
+                    "with its OpenRouter variant %s",
+                    field,
+                    model,
+                    default,
+                    variant,
+                )
+                object.__setattr__(self, "reranker_openrouter_variant", variant)
+            else:
+                logger.warning(
+                    "Graphiti %s %s is a model OpenAI shuts down; running %s "
+                    "without the variant %s",
+                    field,
+                    model,
+                    default,
+                    variant,
+                )
+            object.__setattr__(self, field, default)
         return self
 
     @model_validator(mode="after")
