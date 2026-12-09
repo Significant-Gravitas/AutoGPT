@@ -235,6 +235,8 @@ export class FakeDiscord {
   roleChangeFailure: { status: number; code: number } | null = null;
   // Roles Discord refuses to add or remove, as it does for a role ranked above the bot.
   refusedRoles = new Set<string>();
+  // Roles Discord refuses to add, while it still lets the bot remove them.
+  refusedAdds = new Set<string>();
   refuseBadgeRemoval = false;
   // An HTTP status for Discord to answer every role-connection write with.
   connectionFailure: number | null = null;
@@ -345,6 +347,7 @@ export class FakeDiscord {
     const userId = parts.pop() ?? "";
     if (this.roleChangeFailure) return json({ code: this.roleChangeFailure.code }, this.roleChangeFailure.status);
     if (this.refusedRoles.has(roleId)) return json({ message: "Missing Permissions", code: 50013 }, 403);
+    if (change === "add" && this.refusedAdds.has(roleId)) return json({ message: "Missing Permissions", code: 50013 }, 403);
     if (change === "remove" && roleId === BADGE_ROLE && this.refuseBadgeRemoval) {
       return json({ message: "Invalid Role", code: 50028 }, 400);
     }

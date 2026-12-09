@@ -90,6 +90,9 @@ export interface NewLink {
   now: number;
   // True when the PRs couldn't be counted, so the cron counts them first.
   dirty: boolean;
+  // On a relink to a different GitHub account, the roles the member holds now,
+  // or null if they couldn't be read.
+  heldRoles?: readonly string[] | null;
 }
 
 // One GitHub account per Discord account, and the link follows GitHub: any
@@ -112,9 +115,12 @@ export async function saveLink(env: Env, link: NewLink): Promise<LinkRow> {
          -- A different GitHub account starts a new link, so removals by a person
          -- under the old one are forgotten. Who gave each role is kept, so the
          -- next apply can take off what the bot gave and the new account doesn't earn.
+         -- Only roles the member still holds keep an entry, so a removal the cron
+         -- hasn't seen yet is forgotten too.
          extra_state = CASE WHEN links.github_id = excluded.github_id THEN links.extra_state
                             ELSE (SELECT json_group_array(json(entry.value)) FROM json_each(links.extra_state) AS entry
-                                  WHERE json_extract(entry.value, '$.off') = 0) END,
+                                  WHERE json_extract(entry.value, '$.off') = 0
+                                    AND (?8 IS NULL OR json_extract(entry.value, '$.role_id') IN (SELECT value FROM json_each(?8)))) END,
          github_id = excluded.github_id,
          github_login = excluded.github_login,
          dirty_since = excluded.dirty_since,
@@ -123,7 +129,16 @@ export async function saveLink(env: Env, link: NewLink): Promise<LinkRow> {
          linked_at = excluded.linked_at,
          synced_at = excluded.synced_at
        RETURNING *`,
-    ).bind(link.discordId, link.githubId, link.githubLogin, link.opened, link.merged, link.now, link.dirty ? 1 : 0),
+    ).bind(
+      link.discordId,
+      link.githubId,
+      link.githubLogin,
+      link.opened,
+      link.merged,
+      link.now,
+      link.dirty ? 1 : 0,
+      link.heldRoles ? JSON.stringify(link.heldRoles) : null,
+    ),
   ]);
   const row = upserted.results[0];
   if (!row) throw new Error("saving the link returned no row");
@@ -227,6 +242,25 @@ export async function recordGivenExtra(env: Env, discordId: string, entry: Extra
      WHERE discord_id = ?1`,
   )
     .bind(discordId, entry.role_id, JSON.stringify(entry))
+    .run();
+}
+
+// Drops the entries for these roles, so the next apply treats each as not yet
+// given and gives it again, as the bot's, if it's still earned.
+export async function dropExtraEntries(
+  env: Env,
+  discordId: string,
+  githubId: number,
+  roleIds: readonly string[],
+): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE links SET extra_state = (
+       SELECT json_group_array(json(entry.value))
+         FROM json_each(CASE WHEN json_valid(links.extra_state) THEN links.extra_state ELSE '[]' END) AS entry
+        WHERE json_extract(entry.value, '$.role_id') NOT IN (SELECT value FROM json_each(?3)))
+     WHERE discord_id = ?1 AND github_id = ?2`,
+  )
+    .bind(discordId, githubId, JSON.stringify(roleIds))
     .run();
 }
 

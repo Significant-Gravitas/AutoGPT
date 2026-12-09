@@ -155,6 +155,60 @@ describe("extra roles beside the tiers", () => {
     expect((await allLinks()).map((row) => row.discord_id)).toEqual(["dB"]);
   });
 
+  it("gives the old account back what a refused move already took off, and makes its link due", async () => {
+    world.github.users.set(320, { login: "mover", opened: 8, merged: 7 });
+    world.discord.members.set("dA", { roles: [], pending: false });
+    world.discord.members.set("dB", { roles: [], pending: false });
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dA", githubUserId: 320 });
+    expect(world.discord.roles("dA")).toEqual(["role-contributor", "role-merged-5"]);
+
+    // The move takes the tier role off, then Discord won't take Contributor off.
+    world.discord.refusedRoles.add(ROLE);
+    const refused = await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dB", githubUserId: 320 });
+
+    expect(refused.response.status).toBe(500);
+    expect(world.discord.roles("dA")).toEqual(["role-contributor", "role-merged-5"]);
+    expect(await link("dA")).toMatchObject({ github_id: 320, apply_due_at: world.clock.now });
+    expect(world.discord.roles("dB")).toEqual([]);
+  });
+
+  it("has the next run give back what a refused move couldn't return, Contributor as the bot's", async () => {
+    world.github.users.set(321, { login: "mover", opened: 8, merged: 7 });
+    world.discord.members.set("dA", { roles: [], pending: false });
+    world.discord.members.set("dB", { roles: [], pending: false });
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dA", githubUserId: 321 });
+    // Contributor comes off first; then Discord refuses the tier role, and
+    // won't let Contributor be given back.
+    const member = world.discord.members.get("dA");
+    if (member) member.roles = [ROLE, "role-merged-5"];
+    world.discord.refusedRoles.add("role-merged-5");
+    world.discord.refusedAdds.add(ROLE);
+
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dB", githubUserId: 321 });
+    expect(world.discord.roles("dA")).toEqual(["role-merged-5"]);
+
+    world.discord.refusedRoles.clear();
+    world.discord.refusedAdds.clear();
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("dA")).toEqual(["role-contributor", "role-merged-5"]);
+    expect(await entries("dA")).toEqual([{ role_id: ROLE, by: "bot", at: world.clock.now, off: false }]);
+  });
+
+  it("forgets a removal by a person the cron hasn't seen yet when the account links another GitHub account", async () => {
+    world.github.users.set(322, { login: "first", opened: 8, merged: 7 });
+    world.github.users.set(323, { login: "second", opened: 8, merged: 7 });
+    world.discord.members.set("d1", { roles: [], pending: false });
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "d1", githubUserId: 322 });
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-5"]);
+
+    removeByHand("d1", ROLE);
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "d1", githubUserId: 323 });
+
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-5"]);
+    expect(await entries("d1")).toEqual([{ role_id: ROLE, by: "bot", at: world.clock.now, off: false }]);
+  });
+
   it("31. a Discord account that links a GitHub account with no merged PRs loses only a bot-given Contributor", async () => {
     world.github.users.set(305, { login: "first", opened: 8, merged: 7 });
     world.github.users.set(306, { login: "second", opened: 1, merged: 0 });
