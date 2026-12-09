@@ -1123,15 +1123,15 @@ def test_qwen3_8_flash_bills_at_authored_rates():
 
 
 def test_deepseek_v4_1_flash_bills_at_authored_rates():
-    """DeepSeek V4.1 Flash (OpenRouter, median of 27 providers on
-    2026-12-05: $0.2117/$0.876 per 1M, $0.075/1M cached input; DeepSeek
+    """DeepSeek V4.1 Flash (OpenRouter, median of 28 providers on
+    2026-12-09: $0.225/$0.90 per 1M, $0.075/1M cached input; DeepSeek
     does not serve it there itself) — flat tier and per-1M projections
     must match the authored catalog entry."""
     flash = LLMModel("deepseek/deepseek-v4.1-flash")
     assert MODEL_COST[flash] == 1
     assert TOKEN_COST[flash].model_dump() == {
-        "input": 31.755,
-        "output": 131.4,
+        "input": 33.75,
+        "output": 135.0,
         "cache_read": 11.25,
         "cache_creation": 0.0,
     }
