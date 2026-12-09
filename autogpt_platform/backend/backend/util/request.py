@@ -96,7 +96,6 @@ CREDENTIAL_REJECTED_STATUS_CODES: set[int] = {401}
 
 # List of IP networks to block
 BLOCKED_IP_NETWORKS = [
-    # --8<-- [start:BLOCKED_IP_NETWORKS]
     # IPv4 Ranges
     ipaddress.ip_network("0.0.0.0/8"),  # "This" Network
     ipaddress.ip_network("10.0.0.0/8"),  # Private-Use
@@ -118,7 +117,6 @@ BLOCKED_IP_NETWORKS = [
     ipaddress.ip_network("fc00::/7"),  # Unique local addresses (ULA)
     ipaddress.ip_network("fe80::/10"),  # Link-local
     ipaddress.ip_network("ff00::/8"),  # Multicast
-    # --8<-- [end:BLOCKED_IP_NETWORKS]
 ]
 
 ALLOWED_SCHEMES = ["http", "https"]

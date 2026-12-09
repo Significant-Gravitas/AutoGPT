@@ -17,6 +17,15 @@ PASSING_CONCLUSIONS = {"success", "skipped", "neutral"}
 # that does not.
 ADVISORY_CHECK_RUNS = {
     "copilot-pull-request-reviewer",
+    # platform-release-announce.yml's jobs report on a release's notes and its
+    # Discord post, and run on the release's tagged commit or on master's
+    # head. A failure there would otherwise hold any pull request opened from
+    # that commit, such as a merge of master back into dev. Older tags' runs
+    # keep the job names they were tagged with: if a job is renamed, keep its
+    # old name here too.
+    "Ask master to post",
+    "Release notes have a Highlights section",
+    "Post, edit or remove the release's message",
     # The rollout sheet and digest run on master's head on a schedule; a
     # failed post must not hold a pull request opened from that commit.
     "Build and send the rollout sheet or digest",
@@ -28,7 +37,10 @@ ADVISORY_CHECK_RUNS = {
 # base branch's copy, so a list of exact names would leave a renamed leg
 # blocking until the rename reached the base. Drop this once they have proven
 # stable.
-ADVISORY_CHECK_RUN_PREFIXES = ("end-to-end tests (journeys",)
+ADVISORY_CHECK_RUN_PREFIXES = (
+    "end-to-end tests (journeys",
+    "journeys / end-to-end tests (journeys",
+)
 
 
 def is_advisory(check_run: Dict) -> bool:
