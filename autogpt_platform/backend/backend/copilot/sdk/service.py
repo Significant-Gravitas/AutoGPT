@@ -2050,10 +2050,8 @@ async def _apply_building_mode_restart(
         organization_id=session.organization_id,
         team_id=session.team_id,
     )
-    # The delegation and chat-reading tools stay registered across a restart
-    # (registration happens once, before it), so dropping their disclosure
-    # rules here would leave the model able to delegate, or read a teammate's
-    # chats, silently for the rest of the turn.
+    # The delegation and chat-reading tools stay registered across a restart, so
+    # without their disclosure rules the model would use them silently.
     system_prompt = assemble_system_prompt(
         base_system_prompt,
         # Carries the ceiling note, which a Local PC turn leaves out.

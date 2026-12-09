@@ -17,10 +17,8 @@ if TYPE_CHECKING:
 
 from backend.blocks.desktop._api import DISPLAY
 
-# Which seat this session occupies on the user's team: Otto is the head of
-# staff, an expert session is one hired employee. The role only changes
-# wording in the role-aware supplements — tool availability is gated
-# separately in tools/__init__.py.
+# Otto heads the user's team; an expert session is one hire. The role changes
+# wording only: tool availability is gated separately in tools/__init__.py.
 CopilotRole = Literal["autopilot", "expert"]
 
 

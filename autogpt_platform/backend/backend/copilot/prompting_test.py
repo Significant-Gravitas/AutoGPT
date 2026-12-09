@@ -458,14 +458,6 @@ class TestRoleSplitLeavesNoTraceWhenOff:
     the text that shipped before the split, so the flag can be turned off
     (or deleted) without changing a single prompt."""
 
-    def _sections(self, expert_id, *, role_split_enabled):
-        role = prompting.copilot_role(expert_id, role_split_enabled=role_split_enabled)
-        return (
-            prompting.get_delegation_supplement(role),
-            prompting.get_graphiti_supplement(role),
-            prompting.get_role_charter(role) if role_split_enabled else "",
-        )
-
     def test_an_expert_session_reads_exactly_like_autopilot(self):
         assert self._sections("expert-a", role_split_enabled=False) == self._sections(
             None, role_split_enabled=False
@@ -485,6 +477,14 @@ class TestRoleSplitLeavesNoTraceWhenOff:
             prompting.copilot_role(None, role_split_enabled=False)
         )
 
+    def _sections(self, expert_id, *, role_split_enabled):
+        role = prompting.copilot_role(expert_id, role_split_enabled=role_split_enabled)
+        return (
+            prompting.get_delegation_supplement(role),
+            prompting.get_graphiti_supplement(role),
+            prompting.get_role_charter(role) if role_split_enabled else "",
+        )
+
 
 class TestRoleCharter:
     """Otto is told it heads the team; an expert is told it is one member.
@@ -502,9 +502,8 @@ class TestRoleCharter:
         assert "handoff_to_expert" in charter
 
     def test_no_charter_tells_an_expert_to_hire(self):
-        # hire_expert / raise_expert are expert_admin tools, refused in an
-        # expert session; get_team_building_supplement already owns that
-        # rule for Otto, so neither charter may restate it.
+        # hire_expert / raise_expert are refused in an expert session, and Otto's
+        # rule for them lives in get_team_building_supplement; no charter restates it.
         for role in ("autopilot", "expert"):
             charter = prompting.get_role_charter(role)
             assert "hire_expert" not in charter
@@ -528,24 +527,6 @@ class TestExpertDelegationRules:
 
 class TestAssembleSystemPrompt:
     """One ordering for both engines and the building-mode restart."""
-
-    def _assemble(self, **overrides):
-        sections = dict(
-            engine_supplement="ENGINE",
-            provider_supplement="PROVIDER",
-            delegation_supplement="DELEGATION",
-            oversight_supplement="OVERSIGHT",
-            team_building_supplement="TEAMBUILD",
-            chat_platform_supplement="PLATFORM",
-            onboarding_interview_supplement="INTERVIEW",
-            graphiti_supplement="MEMORY",
-            role_charter="CHARTER",
-            auto_mode_supplement="AUTOMODE",
-            builder_session_suffix="BUILDER",
-            expert_session_suffix="IDENTITY",
-        )
-        sections.update(overrides)
-        return prompting.assemble_system_prompt("BASE", **sections)
 
     def test_static_sections_precede_the_per_session_suffixes(self):
         prompt = self._assemble()
@@ -574,6 +555,24 @@ class TestAssembleSystemPrompt:
             "BASEENGINEPROVIDERDELEGATIONOVERSIGHTTEAMBUILDPLATFORMINTERVIEWMEMORY"
             "AUTOMODEBUILDERIDENTITY"
         )
+
+    def _assemble(self, **overrides):
+        sections = dict(
+            engine_supplement="ENGINE",
+            provider_supplement="PROVIDER",
+            delegation_supplement="DELEGATION",
+            oversight_supplement="OVERSIGHT",
+            team_building_supplement="TEAMBUILD",
+            chat_platform_supplement="PLATFORM",
+            onboarding_interview_supplement="INTERVIEW",
+            graphiti_supplement="MEMORY",
+            role_charter="CHARTER",
+            auto_mode_supplement="AUTOMODE",
+            builder_session_suffix="BUILDER",
+            expert_session_suffix="IDENTITY",
+        )
+        sections.update(overrides)
+        return prompting.assemble_system_prompt("BASE", **sections)
 
 
 class TestReplyStyle:

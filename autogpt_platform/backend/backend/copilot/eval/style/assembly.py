@@ -57,10 +57,8 @@ HARNESS_MODULES = ("generation.py", "runner.py", "scorer.py")
 # Historical score files record this field; authenticated expert sessions
 # always have delegation available.
 DELEGATION_ENABLED = True
-# The role split (expert-task-management) is off in production, so the
-# baseline measures the undifferentiated prompt. Flip it to score the
-# role-first wording against that baseline; it is in the fingerprint, so a
-# flipped run cannot be mistaken for the old one.
+# Off in production, so the baseline scores the undifferentiated prompt. It is in
+# the fingerprint, so a run scored with it flipped cannot pass for the old one.
 ROLE_SPLIT_ENABLED = False
 
 
