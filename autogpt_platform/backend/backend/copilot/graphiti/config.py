@@ -28,6 +28,9 @@ _BACKEND_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_LLM_MODEL = DEFAULT_LLM_MODEL
 _DEFAULT_RERANKER_MODEL = DEFAULT_LLM_MODEL
 _DEFAULT_EMBEDDER_MODEL = "text-embedding-3-small"
+# OpenRouter variants that sort any model's providers (by throughput or by
+# price), so one set on a retired model means the same on its replacement.
+_PORTABLE_OPENROUTER_VARIANTS = frozenset({"nitro", "floor"})
 
 # Local-transport defaults. Mirrors dev's chat-side ``--with-ollama``
 # default (``hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M``, per
@@ -359,12 +362,13 @@ class GraphitiConfig(BaseSettings):
         every transport; under local transport that default is rewritten
         next.
 
-        An OpenRouter variant on a retired reranker model
-        (``openai/gpt-4o:floor``) carries over: it becomes
-        ``reranker_openrouter_variant``, which ``resolve_reranker_model``
-        appends only when the calls go through OpenRouter. The extraction
-        model has no variant setting, so its variant is dropped, and the
-        warning says so."""
+        An OpenRouter sorting variant (``_PORTABLE_OPENROUTER_VARIANTS``) on a
+        retired reranker model (``openai/gpt-4o:floor``) carries over: it
+        becomes ``reranker_openrouter_variant``, which
+        ``resolve_reranker_model`` appends only when the calls go through
+        OpenRouter. Any other variant (``:extended``, ``:free``) belongs to
+        the retired model's own endpoints, and the extraction model has no
+        variant setting, so those are dropped, and the warning says so."""
         for field, default in (
             ("llm_model", _DEFAULT_LLM_MODEL),
             ("reranker_model", _DEFAULT_RERANKER_MODEL),
@@ -380,10 +384,10 @@ class GraphitiConfig(BaseSettings):
                     model,
                     default,
                 )
-            elif field == "reranker_model":
+            elif field == "reranker_model" and variant in _PORTABLE_OPENROUTER_VARIANTS:
                 logger.warning(
-                    "Graphiti %s %s is a model OpenAI shuts down; running %s "
-                    "with its OpenRouter variant %s",
+                    "Graphiti %s %s is a model OpenAI shuts down; running %s, "
+                    "with the variant %s on OpenRouter calls",
                     field,
                     model,
                     default,
