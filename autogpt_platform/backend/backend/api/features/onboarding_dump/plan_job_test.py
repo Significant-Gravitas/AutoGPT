@@ -29,6 +29,7 @@ from backend.api.features.onboarding_dump.models import (
     RecommendedExpert,
     SuggestedPrompt,
 )
+from backend.api.features.onboarding_dump.plan_context import PlanContext
 
 USER_ID = "test-user-id"
 RECORDING_ID = "rec-1"
@@ -188,7 +189,7 @@ async def test_without_jev_the_greeting_order_is_kept_with_hinted_owners(
     await _run("Founder/CEO", ["Orders"])
 
     judge.assert_awaited_once_with(
-        TRANSCRIPT, "Founder/CEO", ["Orders"], GREETING_PROMPTS, TEAM
+        TRANSCRIPT, "Founder/CEO", ["Orders"], GREETING_PROMPTS, TEAM, context=None
     )
     assert rows.writes == 1
     assert [
@@ -534,3 +535,78 @@ async def test_the_log_line_says_jev_was_not_asked_for_a_role_set(
     assert "source=role set" in line
     assert "jev not asked" in line
     assert not re.search(r"jev \d+ms", line)
+
+
+AGREED = PlanContext(
+    conversation="Otto: Shall we start on your Etsy listings?\nPerson: Yes",
+    first_task="Rewrite the Etsy listings",
+)
+
+
+async def test_the_task_agreed_in_the_interview_starts_the_plan_whatever_jev_scores_it(
+    rows: RowStore, judge: AsyncMock
+):
+    rows.put(GREETING_ROWS)
+    judge.return_value = _judged([1, 3, 0, 2], [MAX, None, MARIA, MINA])
+
+    await plan_job.store_ranked_plan(
+        USER_ID, RECORDING_ID, TRANSCRIPT, None, [], context=AGREED
+    )
+
+    assert judge.await_args.kwargs["context"] == AGREED
+    tasks = suggested_tasks.stored_tasks(rows.prompts)
+    # The greeting's first prompt is the agreed task: it leads, still under
+    # its own id and owner, and the rest keep Jev's order.
+    assert [(t.id, t.title, t.expert_template_id) for t in tasks] == [
+        ("0", TITLES[0], "tpl-maria"),
+        ("1", TITLES[1], "tpl-max"),
+        ("3", TITLES[3], None),
+        ("2", TITLES[2], "tpl-mina"),
+    ]
+
+
+async def test_an_interview_with_no_agreed_task_keeps_jev_s_order(
+    rows: RowStore, judge: AsyncMock
+):
+    rows.put(GREETING_ROWS)
+    judge.return_value = _judged([1, 3, 0, 2], [MAX, None, MARIA, MINA])
+
+    await plan_job.store_ranked_plan(
+        USER_ID,
+        RECORDING_ID,
+        TRANSCRIPT,
+        None,
+        [],
+        context=PlanContext(conversation=AGREED.conversation),
+    )
+
+    assert [t.id for t in suggested_tasks.stored_tasks(rows.prompts)] == [
+        "1",
+        "3",
+        "0",
+        "2",
+    ]
+
+
+async def test_the_generic_starters_are_not_led_by_an_agreed_task_they_do_not_hold(
+    rows: RowStore, judge: AsyncMock
+):
+    generic = [p.model_dump(mode="json") for p in intro.fallback_prompts()][:4]
+    rows.put(generic)
+    judge.return_value = plan.JudgedPlan(
+        prompts=[SuggestedPrompt.model_validate(generic[i]) for i in [2, 0, 1, 3]],
+        order=[2, 0, 1, 3],
+        scores=[4.0, 3.0, 2.0, 1.0],
+        owner_probabilities=[0.9] * 4,
+    )
+
+    await plan_job.store_ranked_plan(
+        USER_ID, RECORDING_ID, TRANSCRIPT, None, [], context=AGREED
+    )
+
+    assert [t.id for t in suggested_tasks.stored_tasks(rows.prompts)] == [
+        "2",
+        "0",
+        "1",
+        "3",
+    ]

@@ -16,10 +16,12 @@ from backend.util.prompt import (
     _truncate_middle_tokens,
     _truncate_tool_message_content,
     compress_context,
+    estimate_file_tokens,
     estimate_token_count,
     estimate_token_count_str,
     get_compression_target,
     get_context_window,
+    without_estimate_keys,
 )
 
 
@@ -1263,3 +1265,155 @@ class TestClaude5FactorOnMessagePaths:
         )
         assert r5.was_compacted is True
         assert r5.original_token_count > target
+
+
+class TestFileParts:
+    """Images and PDFs a block sends with its prompt (OPEN-2502)."""
+
+    PDF_TWO_PAGES = (
+        "data:application/pdf;base64,"
+        + __import__("base64")
+        .b64encode(
+            b"%PDF-1.4\n1 0 obj<</Type /Pages/Count 2>>endobj\n"
+            b"2 0 obj<</Type /Page>>endobj\n3 0 obj<</Type/Page>>endobj\n%%EOF"
+        )
+        .decode()
+    )
+    IMAGE = {
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64," + "QUFB" * 5000},
+    }
+
+    @pytest.mark.parametrize(
+        "part",
+        [
+            {"type": "input_file", "filename": "a.pdf", "file_data": PDF_TWO_PAGES},
+            {"type": "file", "file": {"filename": "a.pdf", "file_data": PDF_TWO_PAGES}},
+            {
+                "type": "document",
+                "source": {
+                    "type": "base64",
+                    "media_type": "application/pdf",
+                    "data": PDF_TWO_PAGES.split(",", 1)[1],
+                },
+            },
+        ],
+    )
+    def test_a_pdf_counts_its_pages(self, part):
+        with_pdf = [{"role": "user", "content": [part]}]
+        empty = [{"role": "user", "content": []}]
+
+        added = estimate_token_count(with_pdf) - estimate_token_count(empty)
+
+        assert added == 2 * 3000
+
+    def test_a_pdf_whose_pages_dont_show_counts_one_page(self):
+        part = {"type": "input_file", "file_data": "data:application/pdf;base64,QUFB"}
+
+        added = estimate_token_count(
+            [{"role": "user", "content": [part]}]
+        ) - estimate_token_count([{"role": "user", "content": []}])
+
+        assert added == 3000
+
+    @pytest.mark.asyncio
+    async def test_compaction_keeps_file_parts_whole(self):
+        """A prompt over budget keeps the image message as parts, in the middle
+        of a retry conversation and at its end alike."""
+        image_message = {
+            "role": "user",
+            "content": [{"type": "text", "text": "What is it?"}, self.IMAGE],
+        }
+        messages = [
+            {"role": "system", "content": "Be brief."},
+            image_message,
+            {"role": "assistant", "content": "word " * 2000},
+            {"role": "user", "content": "Try again. " + "word " * 2000},
+        ]
+
+        result = await compress_context(
+            messages, target_tokens=7000, client=None, reserve=0
+        )
+
+        assert result.was_compacted
+        assert result.messages[1] == image_message
+
+        last = await compress_context(
+            [{"role": "system", "content": "word " * 3000}, image_message],
+            target_tokens=4500,
+            client=None,
+            reserve=0,
+        )
+        assert last.messages[-1] == image_message
+
+    def test_a_counted_page_count_wins_over_the_bytes(self):
+        payload = "JVBERi0xLjQKJSVFT0YK"  # "%PDF-1.4\n%%EOF\n": no page objects
+        part = {
+            "type": "input_file",
+            "file_data": f"data:application/pdf;base64,{payload}",
+            "_pdf_pages": 12,
+        }
+
+        assert estimate_file_tokens([{"role": "user", "content": [part]}]) == 12 * 3000
+
+    def test_the_page_count_key_is_taken_off_a_copy(self):
+        part = {"type": "document", "source": {"data": "x"}, "_pdf_pages": 3}
+        system = {"role": "system", "content": "hi"}
+        messages = [system, {"role": "user", "content": [part, {"type": "text"}]}]
+
+        sent = without_estimate_keys(messages)
+
+        assert sent[1]["content"][0] == {"type": "document", "source": {"data": "x"}}
+        assert sent[0] is system
+        assert "_pdf_pages" in messages[1]["content"][0]
+        assert without_estimate_keys([system]) == [system]
+
+    def test_file_tokens_count_only_the_files(self):
+        messages = [
+            {"role": "system", "content": "word " * 500},
+            {"role": "user", "content": [{"type": "text", "text": "hi"}, self.IMAGE]},
+        ]
+
+        assert estimate_file_tokens(messages) == 4096
+
+    @pytest.mark.asyncio
+    async def test_a_retry_keeps_the_question_with_its_files(self):
+        """On a retry the question and its files sit mid-conversation; with
+        keep_file_messages, compaction deletes the failed reply and leaves
+        the question, even when the request still doesn't fit."""
+        question = {
+            "role": "user",
+            "content": [{"type": "text", "text": "What is it?"}, self.IMAGE],
+        }
+        messages = [
+            {"role": "system", "content": "Answer in JSON."},
+            question,
+            {"role": "assistant", "content": "word " * 3000},
+            {"role": "user", "content": "That was not JSON. Try again."},
+        ]
+
+        dropped = await compress_context(
+            messages, target_tokens=4100, client=None, reserve=0
+        )
+        kept = await compress_context(
+            messages,
+            target_tokens=4100,
+            client=None,
+            reserve=0,
+            keep_file_messages=True,
+        )
+
+        assert question not in dropped.messages
+        assert question in kept.messages
+
+    def test_files_inside_tool_results_count_as_files(self):
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "t", "content": [self.IMAGE]}
+                ],
+            }
+        ]
+
+        assert estimate_file_tokens(messages) == 4096
