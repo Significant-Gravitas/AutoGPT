@@ -177,6 +177,7 @@ from backend.monitoring import (
 from backend.monitoring.instrumentation import SCHEDULER_JOBS
 from backend.monitoring.no_plan_activity_monitor import report_no_plan_api_activity
 from backend.notifications.alert_causes import ScheduleSkippedAlertRef
+from backend.notifications.push.expo_sender import check_receipts
 from backend.util import product_analytics, tracing
 from backend.util.clients import (
     get_database_manager_async_client,
@@ -212,6 +213,7 @@ from backend.util.service import (
     expose,
 )
 from backend.util.settings import Config
+from backend.util.timezone_utils import check_timezone_length
 
 if TYPE_CHECKING:
     from backend.copilot.dream.nightly_batch import NightlyBatchResult
@@ -2422,6 +2424,11 @@ def cleanup_failed_push_subscriptions():
     run_async(_cleanup())
 
 
+def check_expo_push_receipts():
+    """Remove phones whose Expo delivery receipts say they are gone."""
+    run_async(check_receipts())
+
+
 def cleanup_platform_link_tokens():
     """Delete PlatformLinkToken rows expired beyond the retention window."""
 
@@ -3031,6 +3038,7 @@ def _build_trigger(
 ) -> Union[CronTrigger, DateTrigger]:
     if (cron is None) == (run_at is None):
         raise ValueError("Exactly one of `cron` or `run_at` must be provided")
+    check_timezone_length(user_timezone)
     try:
         if cron is not None:
             return validate_cron(cron, user_timezone)
@@ -3425,6 +3433,17 @@ class Scheduler(AppService):
                 trigger="interval",
                 replace_existing=True,
                 seconds=config.push_subscription_cleanup_interval_hours * 3600,
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
+            # Expo push receipts - every 15 minutes
+            system_jobs.add_job(
+                check_expo_push_receipts,
+                id="check_expo_push_receipts",
+                trigger="interval",
+                minutes=15,
+                replace_existing=True,
+                max_instances=1,
                 jobstore=Jobstores.EXECUTION.value,
             )
 

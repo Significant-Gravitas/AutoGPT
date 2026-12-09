@@ -5,10 +5,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { FLOATING_HEADER_HEIGHT } from "@/components/FloatingHeader";
 import { Toast } from "@/components/Toast";
 import { useToast } from "@/components/useToast";
+import { PushPrimer } from "@/features/push/PushPrimer";
+import { usePushPrimer } from "@/features/push/usePushPrimer";
 import type { SessionDetail } from "@/lib/api/chat";
 import { tapSend, tapStop } from "@/lib/haptics";
 import { createStyles, spacing, type } from "@/lib/theme";
 
+import { composerPlaceholder } from "../composerPlaceholder";
 import { groupTurns } from "../turns";
 import { useAttachments } from "../useAttachments";
 import { useChatThread } from "../useChatThread";
@@ -22,9 +25,17 @@ interface Props {
   detail: SessionDetail;
   /** The detail came from the cache, so the thread checks the server on mount. */
   isCached: boolean;
+  /** Who the chat is with; null until their name has loaded. */
+  recipientName: string | null;
 }
 
-export function ChatThread({ sessionID, detail, isCached }: Props) {
+export function ChatThread({
+  sessionID,
+  detail,
+  isCached,
+  recipientName,
+}: Props) {
+  const primer = usePushPrimer();
   const {
     messages,
     status,
@@ -35,7 +46,12 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
     hasEarlier,
     isLoadingEarlier,
     loadEarlier,
-  } = useChatThread({ sessionID, detail, isCached });
+  } = useChatThread({
+    sessionID,
+    detail,
+    isCached,
+    onFirstSend: handleFirstSend,
+  });
   const files = useAttachments(sessionID);
   const { toast, show: showToast } = useToast();
   const insets = useSafeAreaInsets();
@@ -63,6 +79,10 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
     const isSent = sendAndAnchor(text, false);
     if (isSent) tapSend();
     return isSent;
+  }
+
+  function handleFirstSend() {
+    void primer.offer();
   }
 
   function handleAttach() {
@@ -111,6 +131,7 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
           ) : null}
           {line ? <Text style={styles.error}>{line}</Text> : null}
           <Composer
+            placeholder={composerPlaceholder(recipientName)}
             onSend={handleSend}
             onStop={handleStop}
             isBusy={isBusy}
@@ -122,6 +143,7 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
         </View>
       </KeyboardStickyView>
       {toast ? <Toast toast={toast} /> : null}
+      <PushPrimer isVisible={primer.isVisible} onDone={primer.close} />
     </View>
   );
 }

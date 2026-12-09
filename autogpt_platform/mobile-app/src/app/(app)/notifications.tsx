@@ -6,6 +6,7 @@ import { Button } from "@/components/Button";
 import { IconButton } from "@/components/IconButton";
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { BriefingPicker } from "@/features/settings/components/BriefingPicker";
+import { PushGroup } from "@/features/settings/components/PushGroup";
 import { SettingsGroup } from "@/features/settings/components/SettingsGroup";
 import { SettingsRow } from "@/features/settings/components/SettingsRow";
 import { SwitchRow } from "@/features/settings/components/SwitchRow";
@@ -13,7 +14,7 @@ import { timezoneLabel } from "@/features/settings/notificationHelpers";
 import { useNotificationsScreen } from "@/features/settings/useNotificationsScreen";
 import { createStyles, spacing, type, useColors } from "@/lib/theme";
 
-/** What email the account gets, and the time zone briefings and routines keep. */
+/** Push on this phone, what email the account gets, and the time zone briefings and routines keep. */
 export default function NotificationsScreen() {
   const screen = useNotificationsScreen();
   const { preferences, zone, zoneOffer } = screen;
@@ -21,20 +22,12 @@ export default function NotificationsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
 
-  function renderBody() {
+  // The Push group reads only this phone, so it shows whether or not the
+  // account's settings load.
+  function renderAccountSettings() {
     if (preferences && zone !== null) {
       return (
-        <ScrollView
-          contentContainerStyle={[
-            styles.content,
-            { paddingBottom: insets.bottom + spacing.xxl },
-          ]}
-        >
-          {screen.saveError ? (
-            <Text accessibilityLiveRegion="polite" style={styles.error}>
-              {screen.saveError}
-            </Text>
-          ) : null}
+        <>
           <SettingsGroup
             title="Email"
             note="Billing and account messages are always sent — they are about your account, not a promotion."
@@ -71,7 +64,7 @@ export default function NotificationsScreen() {
               </Pressable>
             ) : null}
           </SettingsGroup>
-        </ScrollView>
+        </>
       );
     }
     if (screen.isLoadError) {
@@ -97,7 +90,20 @@ export default function NotificationsScreen() {
         title="Notifications"
         left={<IconButton icon={ArrowLeft01Icon} label="Back" onPress={screen.goBack} />}
       />
-      {renderBody()}
+      <ScrollView
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: insets.bottom + spacing.xxl },
+        ]}
+      >
+        {screen.saveError ? (
+          <Text accessibilityLiveRegion="polite" style={styles.error}>
+            {screen.saveError}
+          </Text>
+        ) : null}
+        <PushGroup />
+        {renderAccountSettings()}
+      </ScrollView>
     </View>
   );
 }

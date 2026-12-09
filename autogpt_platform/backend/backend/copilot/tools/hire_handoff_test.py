@@ -112,6 +112,7 @@ def _env(
     hired = _hired(paused=paused)
     db = MagicMock()
     db.list_templates = AsyncMock(return_value=[_template()])
+    db.get_held_template = AsyncMock(return_value=None)
     db.count_active_experts = AsyncMock(return_value=0)
     db.hire_expert = AsyncMock(return_value=SimpleNamespace(expert=hired))
     db.get_expert = AsyncMock(return_value=hired)
