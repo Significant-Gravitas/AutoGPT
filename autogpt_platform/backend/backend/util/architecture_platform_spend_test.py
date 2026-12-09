@@ -49,6 +49,11 @@ _PLATFORM_KEY_MODEL_CALLS = {
         "it as for the greeting, and it is on the platform cost log"
     ),
     "api/features/onboarding_dump/intro.py generate_intro": _OUTSIDE_TURNS,
+    "api/features/onboarding_dump/intro.py generate_role_tools_prompts": (
+        "a skipped take's plan from its role and inbox-detected tools: one call "
+        "per take, queued only once the onboarding personalization budget "
+        "admits it (service.finalize_skipped_dump)"
+    ),
     "api/features/onboarding_dump/quality.py _semantic_verdict": _OUTSIDE_TURNS,
     "api/features/onboarding_dump/recommend.py generate_recommendations": (
         _OUTSIDE_TURNS

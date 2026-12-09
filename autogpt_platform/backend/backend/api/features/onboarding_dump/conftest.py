@@ -98,3 +98,16 @@ def idea_asks_not_run(mocker: MockerFixture) -> MagicMock:
         return MagicMock()
 
     return mocker.patch.object(idea_asks, "spawn_background_task", side_effect=drop)
+
+
+@pytest.fixture(autouse=True)
+def inbox_detected_tools(mocker: MockerFixture) -> AsyncMock:
+    """No inbox-detected tools unless a test provides them.
+
+    The real lookup reads the user's cached inbox scan from Redis; stubbing
+    it here keeps the suite offline and deterministic.
+    """
+    return mocker.patch(
+        "backend.api.features.onboarding_dump.service.get_detected_tools",
+        new=AsyncMock(return_value=(None, [])),
+    )

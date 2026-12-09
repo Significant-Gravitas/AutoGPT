@@ -5,9 +5,11 @@ import { getAuthMock } from "@/app/api/__generated__/endpoints/auth/auth.msw";
 import { getBlocksMock } from "@/app/api/__generated__/endpoints/blocks/blocks.msw";
 import {
   getCompleteBrainDumpGreetingMockHandler200,
+  getDismissOnboardingDetectedToolMockHandler200,
   getGetBrainDumpIntroMockHandler200,
   getGetBrainDumpRecommendedProvidersMockHandler200,
   getGetBrainDumpSuggestedTasksMockHandler200,
+  getGetOnboardingDetectedToolsMockHandler200,
 } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump.msw";
 import { getBriefingsMock } from "@/app/api/__generated__/endpoints/briefings/briefings.msw";
 import {
@@ -89,6 +91,16 @@ export const mockHandlers = [
   getGetBrainDumpRecommendedProvidersMockHandler200({
     ready: true,
     providers: [],
+  }),
+  // No inbox-detected tools unless a test explicitly provides them.
+  getGetOnboardingDetectedToolsMockHandler200({
+    ready: false,
+    mail_provider: null,
+    tools: [],
+  }),
+  getDismissOnboardingDetectedToolMockHandler200({
+    slug: "github",
+    dismissed: true,
   }),
   ...getBriefingsMock(),
   // Nothing set to send at a budget reset unless a test sets it up; random
