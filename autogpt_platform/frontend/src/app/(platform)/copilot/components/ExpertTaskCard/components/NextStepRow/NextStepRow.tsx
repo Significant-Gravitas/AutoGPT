@@ -23,7 +23,8 @@ interface Props {
  *  a tinted box: the decision that needs the person holds the screen's
  *  one. The row is named by its question, so each "Not now" says which
  *  offer it turns down. Its question takes the row's width below 440 px
- *  of the nearest size container. */
+ *  of the nearest size container, and the two buttons wrap together under
+ *  it when they do not fit beside it. */
 export function NextStepRow({
   ask,
   button,
@@ -52,25 +53,27 @@ export function NextStepRow({
         >
           {ask}
         </Text>
-        <Button
-          variant="secondary"
-          size="row"
-          loading={busy === "accept"}
-          disabled={busy === "decline" || !onAccept}
-          onClick={onAccept}
-        >
-          {button}
-        </Button>
-        <Button
-          variant="ghost"
-          size="row"
-          tone="quiet"
-          loading={busy === "decline"}
-          disabled={busy === "accept" || !onDecline}
-          onClick={onDecline}
-        >
-          Not now
-        </Button>
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-2">
+          <Button
+            variant="secondary"
+            size="row"
+            loading={busy === "accept"}
+            disabled={busy === "decline" || !onAccept}
+            onClick={onAccept}
+          >
+            {button}
+          </Button>
+          <Button
+            variant="ghost"
+            size="row"
+            tone="quiet"
+            loading={busy === "decline"}
+            disabled={busy === "accept" || !onDecline}
+            onClick={onDecline}
+          >
+            Not now
+          </Button>
+        </div>
       </div>
       {footer}
     </div>

@@ -266,6 +266,31 @@ describe("Ready for you: a result card", () => {
     expect(offer.className).not.toMatch(/bg-/);
   });
 
+  // A server-worded button ("Yes, every Monday at 8:00 AM") can be too long
+  // to sit beside the question in a half-width card or on a phone. The row
+  // then wraps the two buttons together under the question, never Not now
+  // alone on a line of its own.
+  test("the next step's two buttons wrap as one, under the question", async () => {
+    const task = finished("t-tools", { found: FOUND, files: [] }, FOUND);
+    serveFeeds(homeFeed({ cards: [resultCardFor(task)] }));
+    capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
+    renderTasksFeed();
+
+    const card = await readyCard(FOUND);
+    const offer = within(card).getByRole("group", {
+      name: "Re-check these prices?",
+    });
+    const question = within(offer).getByText("Re-check these prices?");
+    const yes = within(offer).getByRole("button", {
+      name: "Yes, every quarter",
+    });
+    const notNow = within(offer).getByRole("button", { name: "Not now" });
+    const pair = yes.parentElement!;
+    expect(notNow.parentElement).toBe(pair);
+    expect(pair.contains(question)).toBe(false);
+    expect(pair.className).toMatch(/(^|\s)flex(\s|$)/);
+  });
+
   test("What I did opens the steps in place", async () => {
     const task = finished("t-tools", { found: FOUND, files: [] }, FOUND);
     serveFeeds(homeFeed({ cards: [resultCardFor(task)] }));
