@@ -1,6 +1,6 @@
-import asyncio
 import logging
 import time
+from asyncio import sleep
 from datetime import datetime, timedelta
 from typing import Any, Literal, Union
 from zoneinfo import ZoneInfo
@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from backend.blocks._base import (
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
@@ -185,6 +186,7 @@ class GetCurrentTimeBlock(Block):
                     lambda t: "T" in t and ("+" in t or "Z" in t),
                 ),  # Check for ISO format with timezone
             ],
+            effect=BlockEffect.NONE,
         )
 
     async def run(
@@ -295,6 +297,7 @@ class GetCurrentDateBlock(Block):
                     and t[7] == "-",  # ISO date format YYYY-MM-DD
                 ),
             ],
+            effect=BlockEffect.NONE,
         )
 
     async def run(
@@ -309,7 +312,10 @@ class GetCurrentDateBlock(Block):
 
         # Get the appropriate timezone
         tz = _get_timezone(input_data.format_type, effective_timezone)
-        current_date = datetime.now(tz=tz) - timedelta(days=offset)
+        try:
+            current_date = datetime.now(tz=tz) - timedelta(days=offset)
+        except OverflowError as exc:
+            raise ValueError("Days Offset is out of range") from exc
 
         if isinstance(input_data.format_type, DateISO8601Format):
             # ISO 8601 date format is YYYY-MM-DD
@@ -401,6 +407,7 @@ class GetCurrentDateAndTimeBlock(Block):
                     < timedelta(seconds=10),  # 10 seconds error margin for ISO format.
                 ),
             ],
+            effect=BlockEffect.NONE,
         )
 
     async def run(
@@ -476,6 +483,7 @@ class CountdownTimerBlock(Block):
                 ("output_message", "timer finished"),
                 ("output_message", "Custom message"),
             ],
+            effect=BlockEffect.NONE,
         )
 
     @staticmethod
@@ -516,5 +524,5 @@ class CountdownTimerBlock(Block):
 
         for _ in range(repeat):
             if total_seconds > 0:
-                await asyncio.sleep(total_seconds)
+                await sleep(total_seconds)
             yield "output_message", input_data.input_message

@@ -15,6 +15,19 @@ from backend.executor.simulator import (
     simulate_block,
 )
 
+
+@pytest.fixture(autouse=True)
+def _no_default_team(mocker):
+    """A chat without an org reads the user's default one; these tests have none,
+    and without a database the lookup waits on the database manager."""
+    mocker.patch(
+        "backend.copilot.tools.utils.orgs_db",
+        return_value=MagicMock(
+            get_user_default_team=AsyncMock(return_value=(None, None))
+        ),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -754,7 +767,7 @@ async def test_run_agent_session_dry_run_overrides_kwargs():
 
     captured_params = {}
 
-    async def capture_prerequisites(graph, user_id, params, session_id):
+    async def capture_prerequisites(graph, user_id, params, session_id, expert_id=None):
         captured_params["dry_run"] = params.dry_run
         return {}, None
 
@@ -796,7 +809,7 @@ async def test_run_agent_session_dry_run_false_allows_scheduling():
 
     captured_params = {}
 
-    async def capture_prerequisites(graph, user_id, params, session_id):
+    async def capture_prerequisites(graph, user_id, params, session_id, expert_id=None):
         captured_params["dry_run"] = params.dry_run
         return {}, None
 
@@ -840,7 +853,7 @@ async def test_run_agent_session_dry_run_false_allows_llm_dry_run_true():
 
     captured_params = {}
 
-    async def capture_prerequisites(graph, user_id, params, session_id):
+    async def capture_prerequisites(graph, user_id, params, session_id, expert_id=None):
         captured_params["dry_run"] = params.dry_run
         return {}, None
 

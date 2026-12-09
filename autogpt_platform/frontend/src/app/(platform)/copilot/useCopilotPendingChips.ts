@@ -1,8 +1,15 @@
 import { getV2GetPendingMessages } from "@/app/api/__generated__/endpoints/chat/chat";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { isTransientRequestError } from "@/lib/transient-errors";
 import type { UIMessage } from "ai";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useInsertionEffect, useRef, useState } from "react";
 
-import { makePromotedUserBubble } from "./helpers/makePromotedBubble";
+import {
+  makePromotedUserBubble,
+  promotedBubbleId,
+} from "./helpers/makePromotedBubble";
+import { v4 as uuidv4 } from "uuid";
+import { PENDING_DRAINED_PART_TYPE } from "./messageParts";
 
 // Backstop only. Promotion is normally driven instantly by the backend's
 // ``data-pending-drained`` SSE hint (see ``useMidTurnDrainPromotion``); this
@@ -22,10 +29,16 @@ interface Args {
   sessionId: string | null;
   status: ChatStatus;
   messages: UIMessage[];
-  setMessages: (
+  setMessages?: (
     updater: UIMessage[] | ((prev: UIMessage[]) => UIMessage[]),
   ) => void;
+  /** The stream runtime's promotion; its turn's drained rows stand in for the bubbles. */
+  appendLocalUserRows?: (entries: readonly QueuedMessage[]) => void;
+  /** Drained follow-ups the runtime has rendered; replaces counting drain hints. */
+  drainedCount?: number;
 }
+
+type Promote = (drained: QueuedMessage[], flavour?: PromotionFlavour) => void;
 
 /**
  * Owns the chip lifecycle: keep the local chip list in sync with Redis,
@@ -56,40 +69,105 @@ export function useCopilotPendingChips({
   status,
   messages,
   setMessages,
+  appendLocalUserRows,
+  drainedCount,
 }: Args) {
+  const promote: Promote = (drained, flavour) => {
+    if (appendLocalUserRows) appendLocalUserRows(drained);
+    else if (setMessages)
+      promoteChipsToTrailingBubbles(setMessages, drained, flavour);
+  };
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
-  // Stable string view for consumers that only need the texts. Memoised so
-  // downstream components don't re-render on identity churn alone.
-  const queuedMessages = useMemo(
-    () => queue.map((entry) => entry.text),
-    [queue],
-  );
+  // Stable string view for consumers that only need the texts. The compiler
+  // caches it on `queue`, so downstream components don't re-render on
+  // identity churn alone.
+  const queuedMessages = queue.map((entry) => entry.text);
+  // Live view of the strip for the peek effect, which needs the queue at the
+  // moment it issues a GET without re-running on every enqueue.
+  const queueRef = useRef(queue);
+  useEffect(() => {
+    queueRef.current = queue;
+  }, [queue]);
+  // Peeks overlap: Strict Mode mounts the peek effect twice, and two idle
+  // edges can land within one round trip. Only the newest peek's answer is
+  // applied, or an older one resolving later would rebase over fresher
+  // server truth and double a buffered message in the strip.
+  const latestPeekSeqRef = useRef(0);
+  const stopsInFlightRef = useRef(0);
 
-  usePeekOnBoundary({ sessionId, status, setMessages, setQueue });
+  usePeekOnBoundary({
+    sessionId,
+    status,
+    queueRef,
+    latestPeekSeqRef,
+    stopsInFlightRef,
+    promote,
+    setQueue,
+  });
 
   useAutoContinuePromotion({
     sessionId,
     status,
     messages,
     queue,
-    setMessages,
+    promote,
     setQueue,
   });
 
   useMidTurnDrainPromotion({
     sessionId,
     status,
-    messages,
+    drainHintCount: drainedCount ?? countPendingDrainedHints(messages),
     queue,
-    setMessages,
+    promote,
     setQueue,
   });
 
-  const queueMessage = useCallback((text: string) => {
-    setQueue((prev) => [...prev, { id: crypto.randomUUID(), text }]);
-  }, []);
+  /** Returns the chip's id, for `unqueueMessage`. */
+  function queueMessage(text: string) {
+    // Options force uuid's getRandomValues path: crypto.randomUUID does not
+    // exist on a plain-HTTP LAN origin.
+    const id = uuidv4({});
+    setQueue((prev) => [...prev, { id, text }]);
+    return id;
+  }
 
-  return { queuedMessages, queueMessage };
+  /**
+   * Keeps buffer re-reads off the strip until the returned call drops what the
+   * Stop discarded: a re-read mid-Stop can restore a follow-up its send then adds.
+   */
+  function holdForStop() {
+    stopsInFlightRef.current += 1;
+    return function settle(texts: readonly string[]) {
+      stopsInFlightRef.current -= 1;
+      latestPeekSeqRef.current += 1;
+      setQueue((prev) => withoutTexts(prev, texts));
+    };
+  }
+
+  /**
+   * Takes back a chip whose message the backend did not accept, with the
+   * bubble a drain may have promoted it to while the request was out.
+   */
+  function unqueueMessage(id: string) {
+    setQueue((prev) => prev.filter((entry) => entry.id !== id));
+    setMessages?.((prev) => {
+      const kept = prev.filter((message) => !isPromotedBubbleFor(message, id));
+      return kept.length === prev.length ? prev : kept;
+    });
+  }
+
+  return { queuedMessages, queueMessage, unqueueMessage, holdForStop };
+}
+
+function withoutTexts(queue: QueuedMessage[], texts: readonly string[]) {
+  const left = [...texts];
+  return queue.filter((entry) => {
+    const index = left.indexOf(entry.text);
+    if (index === -1) return true;
+    left.splice(index, 1);
+    return false;
+  });
 }
 
 // ── 1. Peek sync ───────────────────────────────────────────────────────
@@ -101,23 +179,26 @@ export function useCopilotPendingChips({
 function usePeekOnBoundary({
   sessionId,
   status,
-  setMessages,
+  queueRef,
+  latestPeekSeqRef,
+  stopsInFlightRef,
+  promote,
   setQueue,
 }: {
   sessionId: string | null;
   status: ChatStatus;
-  setMessages: (updater: (prev: UIMessage[]) => UIMessage[]) => void;
+  queueRef: { current: QueuedMessage[] };
+  latestPeekSeqRef: { current: number };
+  stopsInFlightRef: { current: number };
+  promote: Promote;
   setQueue: (updater: QueueUpdater) => void;
 }) {
+  const promoteRef = useRef(promote);
+  useInsertionEffect(() => {
+    promoteRef.current = promote;
+  });
   const prevSessionIdRef = useRef<string | null>(sessionId);
   const prevStatusRef = useRef<ChatStatus>(status);
-  // Snapshot of chip ids known to be in-flight to the server at the
-  // moment a peek GET is issued.  Anything NOT in this set when the GET
-  // resolves was appended after the request — preserve it so a
-  // concurrently-queued chip isn't wiped by the server's now-stale
-  // truth.  Set inside the effect (closes over the current chips
-  // value), read inside the ``.then`` handler.
-  const inFlightSnapshotIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const prevStatus = prevStatusRef.current;
@@ -149,19 +230,22 @@ function usePeekOnBoundary({
     // we don't want chip-appends in another effect to invalidate this
     // peek's result.
     const requestSessionId = sessionId;
-    // Capture the id-set of queue entries currently in local state so
-    // the resolve handler can preserve any entry the user queues during
-    // the GET window.
-    setQueue((current) => {
-      inFlightSnapshotIdsRef.current = new Set(
-        current.map((entry) => entry.id),
-      );
-      return current;
-    });
-    void getV2GetPendingMessages(sessionId).then((res) => {
+    const peekSeq = ++latestPeekSeqRef.current;
+    // Snapshot of chip ids known to be in-flight to the server at the
+    // moment this GET is issued.  Anything NOT in this set when it
+    // resolves was appended after the request — preserve it so a
+    // concurrently-queued chip isn't wiped by the server's now-stale
+    // truth.  Captured per request: a shared snapshot let a later peek
+    // overwrite an earlier one's, and the earlier answer then dropped a
+    // chip typed between the two as if the server already had it.
+    const inFlightIds = new Set(
+      (sessionChanged ? [] : queueRef.current).map((entry) => entry.id),
+    );
+    const peek = getV2GetPendingMessages(sessionId).then((res) => {
       if (prevSessionIdRef.current !== requestSessionId) return;
+      if (peekSeq !== latestPeekSeqRef.current) return;
+      if (stopsInFlightRef.current > 0) return;
       if (res.status !== 200) return;
-      const inFlightIds = inFlightSnapshotIdsRef.current;
       // Turn-start drain path: when the backend has drained everything
       // it had at GET time, promote those drained entries to user
       // bubbles BEFORE removing them from local state.  Without the
@@ -178,11 +262,24 @@ function usePeekOnBoundary({
             const drained = current.filter((entry) =>
               inFlightIds.has(entry.id),
             );
-            if (drained.length > 0) {
-              promoteChipsToTrailingBubbles(setMessages, drained);
-            }
+            if (drained.length > 0) promoteRef.current(drained);
             return current.filter((entry) => !inFlightIds.has(entry.id));
           });
+          return;
+        }
+        // The backend holds more than the strip knows about: a session-load
+        // peek this one superseded would have restored them, and the
+        // mid-turn polls only run once the strip is non-empty.  Prepend the
+        // surplus (the buffer is FIFO, so the unknown ones are the oldest).
+        // Local entries keep their ids: a turn-start drain hint can already
+        // have a promotion in flight for them, and rebasing them to fresh
+        // ids would leave that promotion's copy stuck in the strip.
+        const unknownCount = res.data.count - inFlightIds.size;
+        if (unknownCount > 0) {
+          const restored = res.data.messages
+            .slice(0, unknownCount)
+            .map((text) => ({ id: uuidv4({}), text }));
+          setQueue((current) => [...restored, ...current]);
         }
         return;
       }
@@ -194,7 +291,7 @@ function usePeekOnBoundary({
       // disappears.
       setQueue((current) => {
         const fromServer = res.data.messages.map((text) => ({
-          id: crypto.randomUUID(),
+          id: uuidv4({}),
           text,
         }));
         const queuedDuringWindow = current.filter(
@@ -203,7 +300,26 @@ function usePeekOnBoundary({
         return [...fromServer, ...queuedDuringWindow];
       });
     });
-  }, [sessionId, status, setQueue]);
+    void peek.catch(ignoreExpectedPeekFailure);
+  }, [
+    sessionId,
+    status,
+    queueRef,
+    latestPeekSeqRef,
+    stopsInFlightRef,
+    setQueue,
+  ]);
+}
+
+// A deleted chat, or another account's, answers 404: nothing is pending. A
+// backend outage or a dropped connection ends the peek too, and the next
+// boundary peeks again. The mutator reports each 5xx to Sentry by route; a
+// network drop or an abort is left unreported on purpose. Any other failure
+// is rethrown so it reaches Sentry.
+function ignoreExpectedPeekFailure(error: unknown) {
+  if (error instanceof ApiError && error.status === 404) return;
+  if (isTransientRequestError(error)) return;
+  throw error;
 }
 
 // ── 2. Auto-continue promotion ─────────────────────────────────────────
@@ -215,28 +331,44 @@ function usePeekOnBoundary({
 // `submitted → streaming` (that's Turn 1's opener).  Any later new
 // assistant id in the same chain is the auto-continue.  Reset on every
 // turn boundary.
+//
+// A new id is only a *cue* to reconcile, never proof of a drain: the
+// backend emits `data-status` before `start`, so `useChat` parks the turn
+// in a placeholder under its own id and then pushes the real message once
+// `start` carries the server's id — the same "new assistant id" shape, with
+// the follow-up still sitting in the buffer. Promoting on the cue alone
+// drew the chip as a plain user bubble above the live tool chain (twice
+// after a mid-turn reload, once per peek). The buffer re-read decides.
 
 function useAutoContinuePromotion({
   sessionId,
   status,
   messages,
   queue,
-  setMessages,
+  promote,
   setQueue,
 }: {
   sessionId: string | null;
   status: ChatStatus;
   messages: UIMessage[];
   queue: QueuedMessage[];
-  setMessages: (updater: (prev: UIMessage[]) => UIMessage[]) => void;
+  promote: Promote;
   setQueue: (updater: QueueUpdater) => void;
 }) {
+  const promoteRef = useRef(promote);
+  useInsertionEffect(() => {
+    promoteRef.current = promote;
+  });
   const prevStatusRef = useRef(status);
   // The opener is the first assistant id observed after a turn starts.
   // Any LATER assistant id in the same chain is the auto-continue.
   // Reset to null on every turn boundary (turn-start or becameIdle) so
   // the next chain starts fresh.
   const openerAssistantIdRef = useRef<string | null>(null);
+  const latestSessionIdRef = useRef<string | null>(sessionId);
+  useEffect(() => {
+    latestSessionIdRef.current = sessionId;
+  }, [sessionId]);
 
   useEffect(() => {
     const prevStatus = prevStatusRef.current;
@@ -267,41 +399,55 @@ function useAutoContinuePromotion({
     }
     // Same id as opener — no new assistant yet, wait.
     if (latest === openerAssistantIdRef.current) return;
-    // A different id means the backend auto-continued.
+    // A different id: reconcile once against the buffer, then treat this
+    // id as the current opener so later deltas into it stay quiet.
+    openerAssistantIdRef.current = latest;
     if (queue.length === 0) return;
 
-    const promotedIds = new Set(queue.map((entry) => entry.id));
-    promoteBeforeAssistant(setMessages, latest, queue);
-    // Drop only the entries we promoted; entries appended after the
-    // snapshot (during the React commit) survive.
-    setQueue((current) =>
-      current.filter((entry) => !promotedIds.has(entry.id)),
+    const requestSessionId = sessionId;
+    const isCurrentSession = () =>
+      latestSessionIdRef.current === requestSessionId;
+    void pollBackendAndPromote(
+      sessionId,
+      queue,
+      (drained) => promoteRef.current(drained, "auto-continue"),
+      setQueue,
+      isCurrentSession,
     );
-  }, [messages, status, sessionId, queue, setMessages, setQueue]);
+  }, [messages, status, sessionId, queue, setQueue]);
 }
+
+type PromotionFlavour = Parameters<typeof makePromotedUserBubble>[1];
+
+const PROMOTION_FLAVOURS: PromotionFlavour[] = ["auto-continue", "midturn"];
 
 /**
  * Splice promoted user bubbles for *drained* in just before the trailing
- * streaming assistant message — same insertion shape as the mid-turn poll
- * promotion so AI SDK's streaming continues into the right slot.
+ * streaming assistant message, so AI SDK's streaming continues into the
+ * right slot.  Every promotion path funnels through here: the turn-start
+ * drain in ``usePeekOnBoundary`` (the backend drained chips before the
+ * first peek resolved, and the bubble would otherwise only appear via
+ * hydration after the turn ends), the auto-continue reconciliation, and
+ * the mid-turn hint / backstop poll.
  *
- * Used by the turn-start drain path in ``usePeekOnBoundary``: when the
- * backend has already drained chips before the frontend's first peek
- * resolves, we'd otherwise just remove them from local state and the
- * bubble would only appear via hydration after the turn ends.  This
- * helper makes the bubble visible immediately so the user can see what
- * the model is responding to.
+ * An entry that already has a bubble under *either* flavour is skipped.
+ * Two reconciliations of the same chip can be in flight at once — a new
+ * assistant id and a drain hint (or the backstop) each issue their own
+ * GET — and both see the drained buffer; keyed on the exact id, each
+ * flavour would store its own copy and the transcript would draw the
+ * follow-up twice.
  */
 function promoteChipsToTrailingBubbles(
   setMessages: (updater: (prev: UIMessage[]) => UIMessage[]) => void,
   drained: QueuedMessage[],
+  flavour: PromotionFlavour = "midturn",
 ): void {
   setMessages((prev) => {
     const newBubbles = drained
+      .filter((entry) => !prev.some((m) => isPromotedBubbleFor(m, entry.id)))
       .map((entry) =>
-        makePromotedUserBubble(entry.text, "midturn", bubbleIdFor(entry)),
-      )
-      .filter((bubble) => !prev.some((m) => m.id === bubble.id));
+        makePromotedUserBubble(entry.text, flavour, bubbleIdFor(entry.id)),
+      );
     if (newBubbles.length === 0) return prev;
     const lastIdx = prev.length - 1;
     if (lastIdx >= 0 && prev[lastIdx].role === "assistant") {
@@ -315,27 +461,19 @@ function promoteChipsToTrailingBubbles(
 // and mid-turn promotion paths.  Without this, a poll resolving after
 // auto-continue already promoted the same entry would render the bubble
 // twice (different ids → dedup misses).
-function bubbleIdFor(entry: QueuedMessage): string {
-  return `pending-chip-${entry.id}`;
+function bubbleIdFor(entryId: string): string {
+  return `pending-chip-${entryId}`;
 }
 
-function promoteBeforeAssistant(
-  setMessages: (updater: (prev: UIMessage[]) => UIMessage[]) => void,
-  assistantId: string,
-  queue: QueuedMessage[],
-): void {
-  setMessages((prev) => {
-    const idx = prev.findIndex((m) => m.id === assistantId);
-    const insertAt = idx === -1 ? prev.length : idx;
-    const newBubbles = queue
-      .map((entry) =>
-        makePromotedUserBubble(entry.text, "auto-continue", bubbleIdFor(entry)),
-      )
-      // Skip bubbles that are already in the array (effect re-run safety).
-      .filter((bubble) => !prev.some((m) => m.id === bubble.id));
-    if (newBubbles.length === 0) return prev;
-    return [...prev.slice(0, insertAt), ...newBubbles, ...prev.slice(insertAt)];
-  });
+// Whether *message* is the promoted bubble for the chip *entryId*, whichever
+// path promoted it.  The queue id is the chip's identity; the flavour prefix
+// only records which path got there first.  Repeated user messages carry
+// distinct queue ids, so they still each get a bubble.
+function isPromotedBubbleFor(message: UIMessage, entryId: string): boolean {
+  const suffix = bubbleIdFor(entryId);
+  return PROMOTION_FLAVOURS.some(
+    (flavour) => message.id === promotedBubbleId(flavour, suffix),
+  );
 }
 
 // ── 3. Mid-turn drain promotion ────────────────────────────────────────
@@ -353,18 +491,22 @@ function promoteBeforeAssistant(
 function useMidTurnDrainPromotion({
   sessionId,
   status,
-  messages,
+  drainHintCount,
   queue,
-  setMessages,
+  promote,
   setQueue,
 }: {
   sessionId: string | null;
   status: ChatStatus;
-  messages: UIMessage[];
+  drainHintCount: number;
   queue: QueuedMessage[];
-  setMessages: (updater: (prev: UIMessage[]) => UIMessage[]) => void;
+  promote: Promote;
   setQueue: (updater: QueueUpdater) => void;
 }) {
+  const promoteRef = useRef(promote);
+  useInsertionEffect(() => {
+    promoteRef.current = promote;
+  });
   // Live ref tracks the latest sessionId so a poll captured at request
   // time can detect a session switch on resolve.  A cancellation flag
   // would also fire on enqueue (this effect re-runs on every queue
@@ -380,7 +522,6 @@ function useMidTurnDrainPromotion({
   // increasing — replays (AI SDK resume re-emits the parts) leave the
   // count unchanged on a stable render, and the GET re-read keeps a
   // replayed hint idempotent regardless.
-  const drainHintCount = countPendingDrainedHints(messages);
   // Baseline is tracked per session: on a session switch the old session's
   // chips can still be in `queue` for the current commit, so a higher hint
   // count in the new session must not promote stale chips into the new chat.
@@ -406,11 +547,11 @@ function useMidTurnDrainPromotion({
     void pollBackendAndPromote(
       sessionId,
       queue,
-      setMessages,
+      (drained) => promoteRef.current(drained),
       setQueue,
       isCurrentSession,
     );
-  }, [drainHintCount, sessionId, status, queue, setMessages, setQueue]);
+  }, [drainHintCount, sessionId, status, queue, setQueue]);
 
   // Backstop: a slow poll that catches a dropped hint.
   useEffect(() => {
@@ -425,13 +566,13 @@ function useMidTurnDrainPromotion({
       void pollBackendAndPromote(
         sessionId,
         queue,
-        setMessages,
+        (drained) => promoteRef.current(drained),
         setQueue,
         isCurrentSession,
       );
     }, MID_TURN_BACKSTOP_POLL_MS);
     return () => clearInterval(interval);
-  }, [sessionId, status, queue, setMessages, setQueue]);
+  }, [sessionId, status, queue, setQueue]);
 }
 
 // Count ``data-pending-drained`` hint parts the backend emits at each
@@ -441,7 +582,7 @@ function countPendingDrainedHints(messages: UIMessage[]): number {
   let count = 0;
   for (const message of messages) {
     for (const part of message.parts) {
-      if (part.type === "data-pending-drained") count++;
+      if (part.type === PENDING_DRAINED_PART_TYPE) count++;
     }
   }
   return count;
@@ -450,7 +591,7 @@ function countPendingDrainedHints(messages: UIMessage[]): number {
 async function pollBackendAndPromote(
   sessionId: string,
   snapshotQueue: QueuedMessage[],
-  setMessages: (updater: (prev: UIMessage[]) => UIMessage[]) => void,
+  promote: (drained: QueuedMessage[]) => void,
   setQueue: (updater: QueueUpdater) => void,
   isCurrentSession: () => boolean,
 ): Promise<void> {
@@ -473,35 +614,23 @@ async function pollBackendAndPromote(
   const drained = snapshotQueue.slice(0, drainedCount);
   const drainedIds = new Set(drained.map((entry) => entry.id));
 
-  // Splice the promoted bubble at ``len-1`` so the trailing streaming
-  // assistant stays at ``messages[-1]``.  AI SDK's ``useChat`` streams
-  // every SSE text/tool delta into the last message; pushing the user
-  // bubble onto the tail makes ``[-1]`` the user bubble and every
-  // subsequent chunk lands in the wrong slot (silently) until a page
-  // refresh.  Inserting before the assistant keeps the stream flowing.
+  // Every drained chip becomes a fallback bubble, whether or not the
+  // ``data-pending-drained`` hint carried its text. A backend that ships the
+  // text lets the transcript draw the bubble at the drain point instead
+  // (``splitMessagesAtDrainHints``), and the render-time split then drops
+  // the fallback row it matches — so deciding here from the transcript's
+  // hints is unnecessary, and unsafe: the poll cannot tell which hint was
+  // this drain's, so an earlier drain's text would suppress a later chip
+  // with the same words (count-only hint, dropped hint) and lose its bubble.
   //
-  // The one tradeoff: during streaming the promoted bubbles cluster
-  // just above the current streaming assistant — which is earlier in
-  // the chronological order than the DB-canonical spot (between the
-  // tool result they rode in on and the continuing assistant).  AI SDK's
-  // single-message-per-turn model can't represent that mid-turn split
-  // client-side.  ``useHydrateOnStreamEnd`` replaces the in-memory
-  // messages with the DB-canonical order once the stream ends, so the
-  // bubbles snap to the correct position.
-  setMessages((prev) => {
-    const newBubbles = drained
-      .map((entry) =>
-        makePromotedUserBubble(entry.text, "midturn", bubbleIdFor(entry)),
-      )
-      // Skip bubbles that are already there (effect re-run safety).
-      .filter((bubble) => !prev.some((m) => m.id === bubble.id));
-    if (newBubbles.length === 0) return prev;
-    const lastIdx = prev.length - 1;
-    if (lastIdx >= 0 && prev[lastIdx].role === "assistant") {
-      return [...prev.slice(0, lastIdx), ...newBubbles, prev[lastIdx]];
-    }
-    return [...prev, ...newBubbles];
-  });
+  // Why not simply append the bubble? ``useChat`` streams every SSE delta
+  // into ``messages[-1]``; pushing the user bubble onto the tail makes
+  // ``[-1]`` the user bubble and every subsequent chunk lands in the wrong
+  // slot (silently) until a page refresh. Inserting before the assistant
+  // keeps the stream flowing, at the cost of showing a count-only follow-up
+  // above the work that preceded it until ``useHydrateOnStreamEnd`` snaps
+  // the list to the DB order at the end of the turn.
+  promote(drained);
   // Drop only the drained entries by id; entries appended after the
   // snapshot survive the in-flight poll race.
   setQueue((current) => current.filter((entry) => !drainedIds.has(entry.id)));

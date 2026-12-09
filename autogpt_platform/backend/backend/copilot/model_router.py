@@ -1,8 +1,8 @@
-"""Model selection for the copilot: LaunchDarkly → registry cell → env.
+"""Model selection for the copilot: feature flag → registry cell → env.
 
 Each cell of the ``(mode, tier)`` matrix resolves through three layers:
 
-1. The JSON-valued LaunchDarkly flag ``copilot-model-routing`` (per-user —
+1. The JSON-valued PostHog flag ``copilot-model-routing`` (per-user —
    cohort experiments and rollouts live here, and the flag returns model
    slugs directly).
 2. The catalog's routing cell (``catalog.py`` ``routing`` section, surface
@@ -38,6 +38,11 @@ LD payload shape::
 
 Missing mode, missing tier-within-mode, non-string cell value, non-dict
 payload, or LD failure all fall through to the next layer.
+
+Otto's onboarding interview has a surface of its own
+(``copilot_onboarding_interview``), resolved catalog cell → env by
+:func:`resolve_onboarding_interview_model`: no LD layer and no tier, since
+the interview runs before anyone has picked either.
 """
 
 from __future__ import annotations
@@ -53,7 +58,7 @@ from backend.copilot.model import RoutingSource
 from backend.data.llm_registry.llm_models import LLMModel, transport_slug_candidates
 from backend.integrations.codex.models import CodexModelInfo, CodexReasoningEffort
 from backend.integrations.codex.transport import (
-    PooledCodexRuntimeLease,
+    CodexCredentialLease,
     get_codex_transport,
 )
 from backend.integrations.credential_lease import CredentialLease
@@ -74,6 +79,9 @@ CodexRoutingSource = Literal[
 
 ROUTE_SURFACE_COPILOT = "copilot"
 ROUTE_SURFACE_CODEX = "copilot_codex"
+# Otto's onboarding interview: one cell, ``(fast, standard)``, since an
+# interview always runs on the baseline path and has no tier to pick.
+ROUTE_SURFACE_ONBOARDING_INTERVIEW = "copilot_onboarding_interview"
 
 
 class ResolvedModel(NamedTuple):
@@ -88,10 +96,14 @@ class ResolvedCodexModel(NamedTuple):
 
 
 _CODEX_PREFERRED_MODELS: dict[tuple[ModelMode, ModelTier], str] = {
-    ("fast", "standard"): LLMModel.GPT5_6_LUNA.value,
-    ("fast", "advanced"): LLMModel.GPT5_6_TERRA.value,
+    # gpt-6-luna supersedes gpt-5.6-luna as the fast/standard bootstrap
+    # default (2026-09); gpt-5.6-luna remains a selectable catalog model,
+    # it's just no longer the default fallback here or in catalog.py's
+    # routing cell.
+    ("fast", "standard"): LLMModel.GPT6_LUNA.value,
+    ("fast", "advanced"): LLMModel.GPT6_ASTRA.value,
     ("thinking", "standard"): LLMModel.GPT5_6_TERRA.value,
-    ("thinking", "advanced"): LLMModel.GPT5_6_SOL.value,
+    ("thinking", "advanced"): LLMModel.GPT6_ASTRA.value,
 }
 
 _CODEX_PREFERRED_EFFORTS: dict[tuple[ModelMode, ModelTier], CodexReasoningEffort] = {
@@ -102,11 +114,11 @@ _CODEX_PREFERRED_EFFORTS: dict[tuple[ModelMode, ModelTier], CodexReasoningEffort
 }
 
 
-def _catalog_lookup(slug: str) -> llm_registry.RegistryModel | None:
+def catalog_lookup(slug: str) -> llm_registry.RegistryModel | None:
     """Look up *slug* in the catalog, tolerating transport spellings.
 
     The catalog registers Claude models under bare canonical enum slugs
-    (``claude-opus-4-7``) while LaunchDarkly payloads and env defaults use
+    (``claude-opus-4-7``) while flag payloads and env defaults use
     OpenRouter forms (``anthropic/claude-opus-4.6``). Gate on the model,
     not the spelling: try the exact slug, then the ``anthropic/``-stripped
     tail, then its dots→dashes form.
@@ -161,7 +173,7 @@ async def _registry_refuses(slug: str, layer: RoutingSource) -> str | None:
                 "gating are inactive"
             )
         return None
-    model = _catalog_lookup(slug)
+    model = catalog_lookup(slug)
     if model is None:
         reason = "unknown to the model registry"
     elif not model.is_enabled:
@@ -327,10 +339,45 @@ async def resolve_model_route(
     return await _env_floor(config, mode, tier)
 
 
+async def resolve_onboarding_interview_model(*, config: ChatConfig) -> ResolvedModel:
+    """The model an onboarding interview runs on: catalog cell → env.
+
+    Its own surface, so the interview's model can change in the catalog
+    without touching the copilot's cells, and the per-user
+    ``copilot-model-routing`` flag (the copilot's cells) never reaches it.
+    The same gating as :func:`resolve_model_route`: on our cloud's hosted
+    transports the cell is checked against the registry, and a refused or
+    unset cell falls through to ``ChatConfig.onboarding_interview_model``.
+    Self-hosted installs and local transports read the env value only.
+    """
+    gated = (
+        settings.config.behave_as == BehaveAs.CLOUD
+        and config.baseline_provider != "local"
+    )
+    env_slug = config.onboarding_interview_model.strip()
+    if not gated:
+        return ResolvedModel(env_slug, "env")
+
+    cell_slug = llm_registry.get_route(
+        ROUTE_SURFACE_ONBOARDING_INTERVIEW, "fast", "standard"
+    )
+    if cell_slug and await _registry_refuses(cell_slug, "catalog") is None:
+        return ResolvedModel(cell_slug, "catalog")
+
+    if await _registry_refuses(env_slug, "env") is not None:
+        logger.error(
+            "[model_router] onboarding interview env default %r is refused by "
+            "the catalog but served anyway (last-resort floor) — change "
+            "CHAT_ONBOARDING_INTERVIEW_MODEL or the routing cell",
+            env_slug,
+        )
+    return ResolvedModel(env_slug, "env")
+
+
 async def resolve_codex_model_route(
     mode: ModelMode,
     tier: ModelTier,
-    credential_lease: CredentialLease | PooledCodexRuntimeLease,
+    credential_lease: CredentialLease | CodexCredentialLease,
 ) -> ResolvedCodexModel:
     """Resolve a Codex model against both the catalog and the account."""
     advertised = await _advertised_codex_models(credential_lease)
@@ -348,9 +395,9 @@ async def resolve_codex_model_route(
 
 
 async def _advertised_codex_models(
-    credential_lease: CredentialLease | PooledCodexRuntimeLease,
+    credential_lease: CredentialLease | CodexCredentialLease,
 ) -> list[CodexModelInfo]:
-    if isinstance(credential_lease, PooledCodexRuntimeLease):
+    if isinstance(credential_lease, CodexCredentialLease):
         return await credential_lease.models()
     return await get_codex_transport().models(credential_lease)
 
@@ -434,7 +481,7 @@ def _resolved_codex_model(
 def _codex_catalog_allows(slug: str) -> bool:
     if not llm_registry.has_models():
         return True
-    model = _catalog_lookup(slug)
+    model = catalog_lookup(slug)
     return bool(
         model is not None and model.is_enabled and model.metadata.provider == "openai"
     )
@@ -443,7 +490,7 @@ def _codex_catalog_allows(slug: str) -> bool:
 def _codex_account_fallback_allowed(slug: str) -> bool:
     if not llm_registry.has_models():
         return True
-    model = _catalog_lookup(slug)
+    model = catalog_lookup(slug)
     if model is None:
         return True
     return model.is_enabled and model.metadata.provider == "openai"

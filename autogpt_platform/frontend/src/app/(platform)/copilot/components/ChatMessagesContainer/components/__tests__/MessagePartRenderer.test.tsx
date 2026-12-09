@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import type { UIDataTypes, UIMessage, UITools } from "ai";
+import { InterviewSurfaceContext } from "../../InterviewSurfaceContext";
 import { MessagePartRenderer } from "../MessagePartRenderer";
 
 type Part = UIMessage<unknown, UIDataTypes, UITools>["parts"][number];
@@ -17,7 +18,7 @@ vi.mock("../ReasoningCollapse", () => ({
 type ImgComponent = (
   props: React.JSX.IntrinsicElements["img"],
 ) => React.ReactNode;
-vi.mock("@/components/ai-elements/message", () => ({
+vi.mock("@/components/organisms/Message/Message", () => ({
   MessageResponse: ({
     children,
     components,
@@ -45,14 +46,19 @@ vi.mock("@/components/molecules/ErrorCard/ErrorCard", () => ({
   ErrorCard: () => null,
 }));
 
-vi.mock("@/services/feature-flags/use-get-flag", () => ({
-  Flag: { ARTIFACTS: "artifacts" },
-  useGetFlag: () => false,
-}));
-
 vi.mock("../StoppedTaskCard", () => ({
   StoppedTaskCard: () => <div data-testid="stopped-task-card" />,
 }));
+
+const extractWorkspaceArtifactsSpy = vi.hoisted(() => vi.fn());
+
+vi.mock("../../helpers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../helpers")>();
+  extractWorkspaceArtifactsSpy.mockImplementation(
+    actual.extractWorkspaceArtifacts,
+  );
+  return { ...actual, extractWorkspaceArtifacts: extractWorkspaceArtifactsSpy };
+});
 
 function stubTool(name: string, testid: string) {
   return { [name]: () => <div data-testid={testid} /> };
@@ -223,20 +229,56 @@ describe("MessagePartRenderer text branch", () => {
     expect(container.querySelectorAll("img")).toHaveLength(1);
   });
 
-  it("renders inline ArtifactCards when artifacts are forced on", () => {
+  it("shows an onboarding interview's words without the markdown renderer", () => {
+    const part = { type: "text", text: "![logo](/p.png)" } as unknown as Part;
+    const { container } = render(
+      <InterviewSurfaceContext value={true}>
+        <MessagePartRenderer part={part} messageID="m1" partIndex={0} />
+      </InterviewSurfaceContext>,
+    );
+    expect(screen.queryByTestId("message-response")).toBeNull();
+    expect(container.textContent).toBe("![logo](/p.png)");
+    expect(container.querySelector("img, video")).toBeNull();
+  });
+
+  it("renders inline ArtifactCards without a feature flag", () => {
     const fileId = "550e8400-e29b-41d4-a716-446655440000";
     const part = {
       type: "text",
       text: `Here is [report](workspace://${fileId}).`,
     } as unknown as Part;
-    render(
+    render(<MessagePartRenderer part={part} messageID="m1" partIndex={0} />);
+    expect(screen.getByTestId("artifact-card")).toBeDefined();
+  });
+
+  it("does not re-extract artifacts when the part re-renders with the same text", () => {
+    const fileId = "550e8400-e29b-41d4-a716-446655440000";
+    const text = `Here is [report](workspace://${fileId}).`;
+    extractWorkspaceArtifactsSpy.mockClear();
+    const { rerender } = render(
       <MessagePartRenderer
-        part={part}
+        part={{ type: "text", text } as unknown as Part}
         messageID="m1"
         partIndex={0}
-        forceArtifacts
       />,
     );
+    rerender(
+      <MessagePartRenderer
+        part={{ type: "text", text } as unknown as Part}
+        messageID="m1"
+        partIndex={0}
+      />,
+    );
+    expect(extractWorkspaceArtifactsSpy).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <MessagePartRenderer
+        part={{ type: "text", text: `${text} More.` } as unknown as Part}
+        messageID="m1"
+        partIndex={0}
+      />,
+    );
+    expect(extractWorkspaceArtifactsSpy).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId("artifact-card")).toBeDefined();
   });
 

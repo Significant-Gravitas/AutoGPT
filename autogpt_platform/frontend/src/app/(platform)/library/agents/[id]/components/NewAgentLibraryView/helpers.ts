@@ -1,5 +1,15 @@
+import {
+  getGetV2ListPresetsQueryKey,
+  type getV2ListPresetsResponse,
+} from "@/app/api/__generated__/endpoints/presets/presets";
+import {
+  getGetV1ListExecutionSchedulesForAGraphQueryKey,
+  type getV1ListExecutionSchedulesForAGraphResponse,
+} from "@/app/api/__generated__/endpoints/schedules/schedules";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
+import { unpaginate } from "@/app/api/helpers";
+import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 
 export const AGENT_LIBRARY_SECTION_PADDING_X = "px-4";
 
@@ -10,6 +20,18 @@ export type SelectedTriggerKind =
   | "loading"
   | "error"
   | "not-found";
+
+export function isNewAgentTaskDisabled(args: {
+  sidebarLoading: boolean;
+  sidebarHasError?: boolean;
+  isTemplateLoading: boolean;
+  activeTab: string;
+}): boolean {
+  return (
+    (args.sidebarLoading && !args.sidebarHasError) ||
+    (args.isTemplateLoading && args.activeTab === "templates")
+  );
+}
 
 // Optional type-hint prefixes for `activeItem` values on the Triggers tab,
 // so the right detail view can render without waiting for the item lists.
@@ -46,6 +68,49 @@ export function activeItemParamFor(kind: TriggerKind, id: string): string {
 /** Presets with a webhook show under "Triggers"; the rest are templates. */
 export function isWebhookPreset(preset: LibraryAgentPreset): boolean {
   return !!preset.webhook_id;
+}
+
+/**
+ * Refetch the workflow's presets and return them, so that a delete acts on
+ * what is left. The list is an infinite query whose key also holds its page
+ * params, so it is read by the key's prefix.
+ */
+export async function refetchPresets(args: {
+  queryClient: QueryClient;
+  graphID: string;
+}) {
+  const queryKey = getGetV2ListPresetsQueryKey({ graph_id: args.graphID });
+  await args.queryClient.refetchQueries({ queryKey });
+  return args.queryClient
+    .getQueriesData<InfiniteData<getV2ListPresetsResponse>>({ queryKey })
+    .flatMap(([, data]) => (data?.pages ? unpaginate(data, "presets") : []));
+}
+
+/**
+ * Read the workflow's schedules again after a delete, so the selection is
+ * handed on from a list without the deleted schedule: the sidebar opens the
+ * first schedule listed when nothing is selected. A read that fails leaves the
+ * list it had, so the deleted schedule is taken out of that one.
+ */
+export async function refetchSchedulesAfterDelete(args: {
+  queryClient: QueryClient;
+  graphID: string;
+  deletedScheduleID: string;
+}) {
+  const queryKey = getGetV1ListExecutionSchedulesForAGraphQueryKey(
+    args.graphID,
+  );
+  await args.queryClient.refetchQueries({ queryKey });
+  const list =
+    args.queryClient.getQueryData<getV1ListExecutionSchedulesForAGraphResponse>(
+      queryKey,
+    );
+  if (list?.status !== 200) return;
+  if (!list.data.some(({ id }) => id === args.deletedScheduleID)) return;
+  args.queryClient.setQueryData(queryKey, {
+    ...list,
+    data: list.data.filter(({ id }) => id !== args.deletedScheduleID),
+  });
 }
 
 /**

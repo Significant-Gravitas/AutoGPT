@@ -1,4 +1,5 @@
 import {
+  BrainIcon,
   ChartIncreaseIcon,
   CreditCardIcon,
   Key01Icon,
@@ -21,6 +22,11 @@ export const settingsNavItems: SettingsNavItem[] = [
     label: "Account",
     href: "/settings/account",
     Icon: SlidersHorizontalIcon,
+  },
+  {
+    label: "Memory",
+    href: "/settings/memory",
+    Icon: BrainIcon,
   },
   { label: "Billing", href: "/settings/billing", Icon: CreditCardIcon },
   {

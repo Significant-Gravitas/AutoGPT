@@ -8,17 +8,22 @@ import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecu
 import { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import { okData } from "@/app/api/helpers";
+import { useStableCallback } from "@/hooks/useStableCallback";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
+import { useSchedulerOutage } from "@/services/schedules/useSchedulerOutage";
+import { useSchedulerRetryOptions } from "@/services/schedules/useSchedulerQueryOptions";
 import { useParams } from "next/navigation";
 import { parseAsString, useQueryStates } from "nuqs";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  activeItemParamFor,
   deriveSelectedTriggerKind,
   parseActiveItemParam,
   retryUnlessClientError,
   SelectedTriggerKind,
 } from "./helpers";
 import { useAgentPresetsQuery } from "./hooks/useAgentPresetsQuery";
+import { useDropGoneSchedule } from "./hooks/useDropGoneSchedule";
 
 function parseTab(
   value: string | null,
@@ -108,6 +113,7 @@ export function useNewAgentLibraryView() {
   });
 
   const [sidebarLoading, setSidebarLoading] = useState(true);
+  const [sidebarHasError, setSidebarHasError] = useState(false);
 
   const hasAnyItems = useMemo(
     () =>
@@ -121,12 +127,6 @@ export function useNewAgentLibraryView() {
   // Show sidebar layout while loading or when there are items or settings is selected
   const showSidebarLayout =
     sidebarLoading || hasAnyItems || activeItem === "settings";
-
-  useEffect(() => {
-    if (agent) {
-      document.title = `${agent.name} - Library - AutoGPT Platform`;
-    }
-  }, [agent]);
 
   // Leave the Triggers tab when it becomes empty — but never while an item
   // is still selected: a stale selection must keep its detail pane (showing
@@ -166,36 +166,38 @@ export function useNewAgentLibraryView() {
     });
   }
 
-  const { data: schedules } = useGetV1ListExecutionSchedulesForAGraph(
+  // A trigger's selection carries a kind prefix, so compare the parsed ID.
+  // Stable, so a delete that finishes after the selection changed checks the
+  // current selection, not the one from when it started.
+  const handleItemDeleted = useStableCallback((deletedID: string) => {
+    if (activeItemId === deletedID) handleClearSelectedRun();
+  });
+
+  const schedulerRetryOptions = useSchedulerRetryOptions();
+  const schedulesQuery = useGetV1ListExecutionSchedulesForAGraph(
     agent?.graph_id || "",
     {
       query: {
         enabled: !!agent?.graph_id,
         select: okData,
+        ...schedulerRetryOptions,
       },
     },
   );
+  const schedules = schedulesQuery.data;
+  // Unknown, not none: a workflow with schedules but no runs yet isn't empty.
+  const schedulesUnavailable = useSchedulerOutage(schedulesQuery);
 
-  function handleScheduleDeleted(deletedScheduleId: string) {
-    if (activeItem !== deletedScheduleId) {
-      return;
-    }
-
-    if (!schedules) {
-      handleClearSelectedRun();
-      return;
-    }
-
-    const remainingSchedules = schedules.filter(
-      (s) => s.id !== deletedScheduleId,
-    );
-
-    if (remainingSchedules.length > 0) {
-      handleSelectRun(remainingSchedules[0].id, "scheduled");
-    } else {
-      handleClearSelectedRun();
-    }
-  }
+  useDropGoneSchedule({
+    scheduleID: activeTab === "scheduled" ? activeItemId : null,
+    schedules,
+    // A read in flight, such as the one a schedule's creation starts, may
+    // hold the schedule: wait for it rather than read the list again.
+    listSettled: schedulesQuery.isSuccess && !schedulesQuery.isFetching,
+    listReadAt: schedulesQuery.dataUpdatedAt,
+    readList: schedulesQuery.refetch,
+    onGone: handleClearSelectedRun,
+  });
 
   function handleSetActiveTab(
     tab: "runs" | "scheduled" | "templates" | "triggers",
@@ -219,6 +221,7 @@ export function useNewAgentLibraryView() {
       templatesCount: number;
       triggersCount: number;
       loading?: boolean;
+      hasError?: boolean;
     }) => {
       setSidebarCounts({
         runsCount: counts.runsCount,
@@ -228,6 +231,9 @@ export function useNewAgentLibraryView() {
       });
       if (counts.loading !== undefined) {
         setSidebarLoading(counts.loading);
+      }
+      if (counts.hasError !== undefined) {
+        setSidebarHasError(counts.hasError);
       }
     },
     [],
@@ -239,16 +245,12 @@ export function useNewAgentLibraryView() {
       | { type: "triggers"; item: LibraryAgentPreset }
       | { type: "scheduled"; item: GraphExecutionJobInfo },
   ) {
-    if (!hasAnyItems) {
-      // Manually increment item count to flip hasAnyItems and showSidebarLayout
-      const counts = {
-        runsCount: createEvent.type === "runs" ? 1 : 0,
-        triggersCount: createEvent.type === "triggers" ? 1 : 0,
-        schedulesCount: createEvent.type === "scheduled" ? 1 : 0,
-        templatesCount: 0,
-      };
-      handleCountsChange(counts);
-    }
+    handleSelectRun(
+      createEvent.type === "triggers"
+        ? activeItemParamFor("webhook-trigger", createEvent.item.id)
+        : createEvent.item.id,
+      createEvent.type,
+    );
   }
 
   function onRunInitiated(newRun: GraphExecutionMeta) {
@@ -294,16 +296,21 @@ export function useNewAgentLibraryView() {
     activeTemplate,
     isTemplateLoading,
     error: error || templateError,
-    hasAnyItems,
+    // The sidebar reports its counts after it renders; the page's own read
+    // already has the schedules, so a schedule-only workflow that comes back
+    // from an outage never drops to the first-run screen meanwhile.
+    hasAnyItems: hasAnyItems || (schedules?.length ?? 0) > 0,
+    schedulesUnavailable,
     showSidebarLayout,
     activeItemId,
     selectedTriggerKind,
     retryTriggerLists,
     sidebarLoading,
     activeTab,
+    sidebarHasError,
     setActiveTab: handleSetActiveTab,
     handleClearSelectedRun,
-    handleScheduleDeleted,
+    handleItemDeleted,
     handleCountsChange,
     handleSelectRun,
     handleSelectSettings,

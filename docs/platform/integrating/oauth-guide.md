@@ -1,8 +1,15 @@
+---
+description: Use OAuth 2.0 with PKCE to call the AutoGPT Platform API for your users, add Sign in with AutoGPT, or send users through the Integration Setup Wizard.
+layout:
+  description:
+    visible: false
+---
+
 # AutoGPT Platform OAuth Integration Guide
 
 This guide explains how to integrate your application with AutoGPT Platform using OAuth 2.0. OAuth can be used for API access, Single Sign-On (SSO), or both.
 
-For general API information and endpoint documentation, see the [API Guide](api-guide.md) and the [Swagger documentation](https://backend.agpt.co/external-api/docs).
+For general API information and endpoint documentation, see the [AutoGPT Platform API](api-guide.md) guide and the [API reference](api-reference.md).
 
 ## Overview
 
@@ -36,11 +43,19 @@ A separate flow that guides users through connecting third-party services (GitHu
 
 ## Prerequisites
 
-Before integrating, you need an OAuth application registered with AutoGPT Platform. Contact the platform administrator to obtain:
+Before integrating, you need an OAuth application registered with AutoGPT Platform. For AutoGPT Cloud, contact the AutoGPT team. On a self-hosted instance, an administrator registers one under **Admin › OAuth Apps** (`/admin/oauth-apps`), choosing a confidential client for a server that can keep a secret or a public one for an app that can't. Without the admin area, `poetry run oauth-tool generate-app` in `autogpt_platform/backend` prompts for the details and prints the SQL to add the app. Either way you get:
 
 - **Client ID** - Public identifier for your application
-- **Client Secret** - Secret key for authenticating your application (keep this secure!)
+- **Client Secret** - Secret key for authenticating your application (keep this secure!). Only a confidential client gets one; a public client has no secret and authenticates with PKCE alone
 - **Registered Redirect URIs** - URLs where users will be redirected after authorization
+
+A client can also register itself at `POST /api/oauth/register` ([RFC 7591](https://www.rfc-editor.org/rfc/rfc7591)), as MCP clients do. Such a client is public: it gets no secret, omits `client_secret` when it redeems a code, and must use `S256` PKCE. Its redirect URIs can be `https` on any host but the instance's own, `http` on the loopback interface on any port, or a desktop app's private-use scheme: one with a dot, such as `com.example.app:`, or Cursor's `cursor:`. A scheme the browser handles itself, such as `javascript:` or `data:`, is never a redirect URI, for any app, and neither is one of the operating system's, such as `x-apple.systempreferences:` or `microsoft.windows.camera:`. An `https` or `http` redirect's host, for any app, must be written as a browser writes it: lowercase, with no trailing dot or percent-encoding, and an IP address in its usual form, so not `2130706433` or `[::ffff:7f00:1]`. On a self-hosted instance, an app registered with a host written another way before this rule, such as one with a trailing dot, no longer matches that redirect URI: register it again in its usual form. A `client_name` that claims Claude, Anthropic, ChatGPT, OpenAI, AutoGPT or Otto, even spelled with lookalike letters from other alphabets, is refused (`invalid_client_metadata`) when a redirect URI goes to a website that isn't that name's own; for AutoGPT and Otto, any website. The check errs toward refusing: `I`, `l` and `1` read alike, so "OpenAL" counts as OpenAI, and a word that starts with one of the longer names counts as it, so "Claudette" counts as Claude. The client can request only the permissions the [MCP server's tools](mcp-server.md#tools) need: a `scope` with any other is refused, and a client that names none gets all of those. A registration that goes 30 days without an authorization or a token is deleted, and the client registers again. The instance's `/.well-known/oauth-authorization-server` document lists the registration endpoint when it is on. A self-hosted instance can turn self-registration off with `OAUTH_DYNAMIC_CLIENT_REGISTRATION=false`; clients that registered themselves then can't sign in.
+
+A client can instead use an https URL as its `client_id` ([Client ID Metadata Document](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-00)), and the authorization server metadata says so with `client_id_metadata_document_supported`. AutoGPT fetches the JSON document at that URL when a sign-in starts. It reads at most 10 KB, follows no redirect, never reaches a private address, and reuses the document for its `Cache-Control` max-age, between 5 minutes and a day. If fetching it again times out, can't find the host, or gets a server error or a 401, 403, 408 or 429, the stored copy stands in for 5 minutes, however long the error page. A client ID AutoGPT hasn't seen before counts toward a [limit](../rate-limits.md#mcp-clients-identified-by-a-metadata-document) of 10 an hour for each user. The document's `client_id` must equal the URL, and `none` must be its `token_endpoint_auth_method` or one of its `token_endpoint_auth_methods_supported`. ChatGPT's document prefers `private_key_jwt`, which AutoGPT doesn't offer, and also lists `none`, so ChatGPT signs in as a public client. The document's `grant_types` must include `authorization_code`; any the token endpoint doesn't support, such as `urn:ietf:params:oauth:grant-type:jwt-bearer`, are ignored. Its `redirect_uris` follow the rules for a self-registered client, and so does a `client_name` that claims Claude, Anthropic, ChatGPT, OpenAI, AutoGPT or Otto, with the URL's host as the site that must back it. The client is public and gets only the MCP server's permissions. An app registered under the same URL comes first. The consent page shows the URL's host, marked Verified for `OAUTH_VERIFIED_CLIENT_HOSTS`. A self-hosted instance can turn this off with `OAUTH_CLIENT_ID_METADATA_DOCUMENTS=false`; such clients then can't sign in.
+
+An `http` redirect URI on the loopback interface matches on any port (RFC 8252 §7.3), for every app, so a client can register `http://localhost/callback` and listen wherever it can. An `https` one matches only as registered. Every authorization response, a code or an error, carries `iss`, the issuer (RFC 9207), which the metadata states with `authorization_response_iss_parameter_supported`.
+
+`OAUTH_BLOCKED_CLIENT_HOSTS`, a JSON list of hosts and desktop apps' link schemes (such as `com.example.app`; the server won't start with a URL or a port in it), cuts off any app, however it was registered, that sends users to one of those hosts or a subdomain, or to a link with one of those schemes. It also cuts off a client whose metadata document is on one of those hosts. An app an admin registered with such a URL as its client ID isn't identified by a document, so only its redirect URIs count. A registration for an app that's cut off is refused, the consent page won't open for it, and it gets no new tokens, so the access tokens it holds run out within the hour.
 
 ## OAuth Flow
 
@@ -54,7 +69,7 @@ Redirect the user to the AutoGPT authorization page with the required parameters
 https://platform.agpt.co/auth/authorize?
   client_id={YOUR_CLIENT_ID}&
   redirect_uri=https://yourapp.com/callback&
-  scope=EXECUTE_GRAPH READ_GRAPH&
+  scope=IDENTITY READ_LIBRARY RUN_AGENT READ_RUN&
   state={RANDOM_STATE_TOKEN}&
   code_challenge={PKCE_CHALLENGE}&
   code_challenge_method=S256&
@@ -67,7 +82,7 @@ https://platform.agpt.co/auth/authorize?
 |-----------|----------|-------------|
 | `client_id` | Yes | Your OAuth application's client ID |
 | `redirect_uri` | Yes | URL to redirect after authorization (must match registered URI) |
-| `scope` | Yes | Space-separated list of permissions (see [Available Scopes](api-guide.md#available-scopes)) |
+| `scope` | Yes | Space-separated list of permissions (see [Permissions](authentication.md#permissions)) |
 | `state` | Yes | Random string to prevent CSRF attacks (store and verify on callback) |
 | `code_challenge` | Yes | PKCE code challenge (see [PKCE](#pkce-implementation)) |
 | `code_challenge_method` | Yes | Must be `S256` |
@@ -91,9 +106,11 @@ https://yourapp.com/callback?error=access_denied&error_description=User%20denied
 
 Always verify the `state` parameter matches what you sent in Step 1.
 
+If the `client_id` is unknown or the `redirect_uri` is not one of your app's registered redirect URIs, the platform shows the user an error instead and sends them nowhere, so your app gets no callback.
+
 ### Step 3: Exchange Code for Tokens
 
-Exchange the authorization code for access and refresh tokens:
+Exchange the authorization code for access and refresh tokens. The token endpoint takes the request form-encoded (`application/x-www-form-urlencoded`), as OAuth 2.0 specifies, or as JSON. Send the client ID and secret in the body, as below, or as HTTP Basic credentials in an `Authorization` header, but not both:
 
 ```http
 POST /api/oauth/token
@@ -116,25 +133,29 @@ Content-Type: application/json
   "token_type": "Bearer",
   "access_token": "agpt_xt_...",
   "access_token_expires_at": "2025-01-15T12:00:00Z",
+  "expires_in": 3600,
   "refresh_token": "agpt_rt_...",
   "refresh_token_expires_at": "2025-02-14T12:00:00Z",
-  "scopes": ["EXECUTE_GRAPH", "READ_GRAPH"]
+  "scope": "IDENTITY READ_LIBRARY RUN_AGENT READ_RUN",
+  "scopes": ["IDENTITY", "READ_LIBRARY", "RUN_AGENT", "READ_RUN"]
 }
 ```
+
+`scope` and `scopes` hold the same permissions: `scope` space-separated, as OAuth 2.0 has it, and `scopes` as a list.
 
 ### Step 4: Use the Access Token
 
 Include the access token in API requests:
 
 ```http
-GET /external-api/v1/blocks
+GET /api/v2/library/agents
 Authorization: Bearer agpt_xt_...
 ```
 
 **For SSO:** If you requested the `IDENTITY` scope, fetch user info to identify the user:
 
 ```http
-GET /external-api/v1/me
+GET /api/v2/me
 Authorization: Bearer agpt_xt_...
 ```
 
@@ -142,14 +163,20 @@ Authorization: Bearer agpt_xt_...
 
 ```json
 {
-  "id": "user-uuid",
-  "name": "John Doe",
+  "user_id": "user-uuid",
   "email": "john@example.com",
-  "timezone": "Europe/Amsterdam"
+  "name": "John Doe",
+  "timezone": "Europe/Amsterdam",
+  "organization": { "id": "org-uuid", "name": "John's workspace", "is_personal": true },
+  "team": null,
+  "scopes": ["IDENTITY", "READ_LIBRARY", "RUN_AGENT", "READ_RUN"],
+  "credential_type": "oauth"
 }
 ```
 
-See the [Swagger documentation](https://backend.agpt.co/external-api/docs) for all available endpoints.
+`user_id` is stable, so use it to identify the user in your app.
+
+See the [API reference](api-reference.md) for all available endpoints.
 
 ### Step 5: Refresh Tokens
 
@@ -174,9 +201,11 @@ Content-Type: application/json
   "token_type": "Bearer",
   "access_token": "agpt_xt_...",
   "access_token_expires_at": "2025-01-15T13:00:00Z",
+  "expires_in": 3600,
   "refresh_token": "agpt_rt_...",
   "refresh_token_expires_at": "2025-02-14T12:00:00Z",
-  "scopes": ["EXECUTE_GRAPH", "READ_GRAPH"]
+  "scope": "IDENTITY READ_LIBRARY RUN_AGENT READ_RUN",
+  "scopes": ["IDENTITY", "READ_LIBRARY", "RUN_AGENT", "READ_RUN"]
 }
 ```
 
@@ -200,7 +229,7 @@ https://platform.agpt.co/auth/integrations/setup-wizard?
 |-----------|----------|-------------|
 | `client_id` | Yes | Your OAuth application's client ID |
 | `providers` | Yes | Base64-encoded JSON array of provider configurations |
-| `redirect_uri` | Yes | URL to redirect after setup completes |
+| `redirect_uri` | Yes | URL to redirect after setup completes; must be one of your app's registered redirect URIs |
 | `state` | Yes | Random string to prevent CSRF attacks |
 
 #### Provider Configuration
@@ -227,11 +256,13 @@ After setup completes:
 https://yourapp.com/callback?success=true&state=RANDOM_STATE_TOKEN
 ```
 
-**Failure/Cancelled:**
+**Cancelled:**
 
 ```url
-https://yourapp.com/callback?success=false&state=RANDOM_STATE_TOKEN
+https://yourapp.com/callback?error=user_cancelled&error_description=User+cancelled+the+integration+setup&state=RANDOM_STATE_TOKEN
 ```
+
+As with authorization, an unknown `client_id` or unregistered `redirect_uri` gets the user an error page and your app no callback.
 
 ## Provider Scopes Reference
 
@@ -375,7 +406,7 @@ Content-Type: application/json
 ```json
 {
   "active": true,
-  "scopes": ["EXECUTE_GRAPH", "READ_GRAPH"],
+  "scopes": ["IDENTITY", "READ_LIBRARY", "RUN_AGENT", "READ_RUN"],
   "client_id": "agpt_client_...",
   "user_id": "user-uuid",
   "exp": 1705320000,
@@ -416,10 +447,14 @@ Content-Type: application/json
 | Error | Description | Solution |
 |-------|-------------|----------|
 | `invalid_client` | Client ID not found or inactive | Verify client ID is correct |
-| `invalid_redirect_uri` | Redirect URI not registered | Register URI with platform admin |
+| `invalid_redirect_uri` | Redirect URI not registered | Register URI with platform admin. The user sees an error and is not redirected, so no callback arrives |
 | `invalid_scope` | Requested scope not allowed | Check allowed scopes for your app |
-| `invalid_grant` | Code expired or already used | Authorization codes are single-use |
+| `invalid_grant` | Code expired or already used, or a refresh token expired or revoked | Authorization codes are single-use. On a refused refresh, sign the user in again |
+| `unauthorized_client` | The app isn't registered for that grant type, it registered itself and the instance has since turned registration off, or the instance has blocked a host it sends users to (`this application has been blocked`) | Use a grant the app was registered for. A self-registered client can't sign in again until registration is back on. For a blocked app, contact the instance's operator |
+| `invalid_request` | The client authenticated both with HTTP Basic and in the body | Send the credentials one way |
 | `access_denied` | User denied authorization | Handle gracefully in your UI |
+
+The token endpoint answers a refused request with these codes as OAuth 2.0 specifies (RFC 6749 §5.2): a JSON body with `error` and `error_description`, plus `detail`, which repeats the description as the platform's other errors do. An `invalid_client` is a 401; if your app sent its credentials with HTTP Basic, the response also carries a `WWW-Authenticate: Basic` challenge.
 
 ### HTTP Status Codes
 
@@ -436,5 +471,5 @@ Content-Type: application/json
 For issues or questions about OAuth integration:
 
 - Open an issue on [GitHub](https://github.com/Significant-Gravitas/AutoGPT)
-- See the [API Guide](api-guide.md) for general API information
-- Check the [Swagger documentation](https://backend.agpt.co/external-api/docs) for endpoint details
+- See the [AutoGPT Platform API](api-guide.md) guide for general API information
+- Check the [API reference](api-reference.md) for endpoint details

@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 
 import {
+  formatProviderList,
   filterProviders,
   formatMaskedValue,
   formatProviderName,
@@ -36,6 +37,8 @@ function makeView(overrides: Partial<CredentialView> = {}): CredentialView {
     username: null,
     host: null,
     isManaged: false,
+    isSignIn: false,
+    blocksNote: null,
     ...overrides,
   };
 }
@@ -45,9 +48,8 @@ describe("formatProviderName", () => {
     expect(formatProviderName("github")).toBe("GitHub");
     expect(formatProviderName("d_id")).toBe("D-ID");
     expect(formatProviderName("twitter")).toBe("X");
-    // "MCP" is an acronym — without an override the title-caser would
-    // emit the awkward "Mcp" we shipped before; keep the override.
-    expect(formatProviderName("mcp")).toBe("MCP");
+    expect(formatProviderName("aiml_api")).toBe("AI/ML API");
+    expect(formatProviderName("anysearch")).toBe("AnySearch");
   });
 
   test("title-cases unknown snake_case slugs", () => {
@@ -55,11 +57,33 @@ describe("formatProviderName", () => {
     expect(formatProviderName("hello-world")).toBe("Hello World");
   });
 
+  // scripts/integration-logos.test.ts checks every MCP catalog entry.
+  test("names an MCP catalog server without its mcp_ prefix", () => {
+    expect(formatProviderName("mcp_amplitude")).toBe("Amplitude");
+    expect(formatProviderName("mcp_apollo_io")).toBe("Apollo.io");
+    expect(formatProviderName("mcp_hubspot")).toBe("HubSpot");
+    expect(formatProviderName("mcp")).toBe("Mcp");
+    expect(formatProviderName("mcp_")).toBe("Mcp");
+  });
+
+  test("reads no name off Object.prototype", () => {
+    expect(formatProviderName("constructor")).toBe("Constructor");
+    expect(formatProviderName("mcp_constructor")).toBe("Constructor");
+  });
+
   test("returns empty string for non-string input — guards against provider.split TypeError", () => {
     expect(formatProviderName(undefined)).toBe("");
     expect(formatProviderName(null)).toBe("");
     expect(formatProviderName(42)).toBe("");
     expect(formatProviderName("")).toBe("");
+  });
+});
+
+describe("formatProviderList", () => {
+  test("names each service once, even when a skill lists its block and its MCP server", () => {
+    expect(formatProviderList(["linear", "mcp_linear", "mcp_amplitude"])).toBe(
+      "Linear and Amplitude",
+    );
   });
 });
 
@@ -131,8 +155,37 @@ describe("groupCredentialsByProvider", () => {
     expect(groups[0].credentials[0].title).toBe("GitHub");
   });
 
+  test("files a credential under the service the backend names", () => {
+    const groups = groupCredentialsByProvider([
+      makeCred({
+        id: "key",
+        provider: "linear",
+        title: "Linear key",
+        service: "linear",
+        service_icon: "linear",
+      }),
+      makeCred({
+        id: "server",
+        provider: "mcp",
+        type: "oauth2",
+        title: "MCP: mcp.linear.app",
+        service: "linear",
+        service_name: "Linear",
+        service_icon: "linear",
+      }),
+    ]);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({
+      id: "linear",
+      name: "Linear",
+      logoUrl: "/integrations/linear.png",
+    });
+    expect(groups[0].credentials.map((c) => c.id)).toEqual(["key", "server"]);
+  });
+
   test("strips redundant '<ProviderName>: ' prefix from per-credential titles", () => {
-    // The row already lives under the provider group, so a title like
+    // The row already lives under the service group, so a title like
     // ``"MCP: <hostname>"`` or ``"GitHub: octocat"`` duplicates the
     // group label.  Strip generically using the formatted provider name.
     const groups = groupCredentialsByProvider([
@@ -140,6 +193,9 @@ describe("groupCredentialsByProvider", () => {
         id: "1",
         provider: "mcp",
         title: "MCP: mcp.sentry.dev",
+        service: "sentry",
+        service_name: "Sentry",
+        service_icon: "sentry",
       }),
       makeCred({
         id: "2",
@@ -152,9 +208,10 @@ describe("groupCredentialsByProvider", () => {
         title: "Personal",
       }),
     ]);
-    const mcp = groups.find((g) => g.id === "mcp");
+    const sentry = groups.find((g) => g.id === "sentry");
     const github = groups.find((g) => g.id === "github");
-    expect(mcp?.credentials[0].title).toBe("mcp.sentry.dev");
+    expect(sentry?.name).toBe("Sentry");
+    expect(sentry?.credentials[0].title).toBe("mcp.sentry.dev");
     expect(github?.credentials.find((c) => c.id === "2")?.title).toBe(
       "octocat",
     );

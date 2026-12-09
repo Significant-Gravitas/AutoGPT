@@ -14,6 +14,8 @@ from fastapi import FastAPI
 from .adapters.base import WebhookAdapter
 from .adapters.slack import config as slack_config
 from .adapters.slack.adapter import SlackAdapter
+from .adapters.teams import config as teams_config
+from .adapters.teams.adapter import TeamsAdapter
 from .adapters.telegram import config as telegram_config
 from .adapters.telegram.adapter import TelegramAdapter
 from .bot_backend import BotBackend
@@ -22,11 +24,14 @@ from .handler import MessageHandler
 logger = logging.getLogger(__name__)
 
 
-def register_webhook_adapters(app: FastAPI, api: BotBackend) -> None:
+def register_webhook_adapters(app: FastAPI, api: BotBackend) -> list[WebhookAdapter]:
     """Wire every configured webhook adapter's routes onto ``app``.
 
     The caller owns the ``api`` lifecycle (close it in the app's lifespan
     cleanup) — matching the pattern used by the socket bridge in ``app.py``.
+    It also runs the returned adapters' startup hooks from that lifespan, via
+    :func:`run_webhook_adapter_startup`: an app with a lifespan never fires
+    Starlette ``on_startup`` handlers.
     """
     handler = MessageHandler(api)
     adapters = build_webhook_adapters(api)
@@ -34,6 +39,19 @@ def register_webhook_adapters(app: FastAPI, api: BotBackend) -> None:
         adapter.on_message(handler.handle)
         adapter.register_routes(app)
     logger.info(f"Mounted {len(adapters)} webhook adapter(s) on the main backend API")
+    return adapters
+
+
+async def run_webhook_adapter_startup(adapters: list[WebhookAdapter]) -> None:
+    """Run each adapter's startup hook; one failing never stops the others."""
+    for adapter in adapters:
+        try:
+            await adapter.on_startup()
+        except Exception:
+            logger.warning(
+                f"Startup of the {adapter.platform_name} webhook adapter failed",
+                exc_info=True,
+            )
 
 
 def build_webhook_adapters(api: BotBackend) -> list[WebhookAdapter]:
@@ -64,4 +82,10 @@ def build_webhook_adapters(api: BotBackend) -> list[WebhookAdapter]:
     if telegram_config.get_bot_token() and telegram_config.get_webhook_secret():
         adapters.append(TelegramAdapter(api))
         logger.info("Telegram adapter enabled")
+    # Teams: the tenant id is part of the credential, not optional — a
+    # single-tenant registration mints its outbound token against its own
+    # tenant authority.
+    if teams_config.is_configured():
+        adapters.append(TeamsAdapter(api))
+        logger.info("Teams adapter enabled")
     return adapters

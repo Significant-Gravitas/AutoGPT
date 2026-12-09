@@ -42,11 +42,27 @@ describe("formatToolName", () => {
     expect(formatToolName("WebSearch")).toBe("WebSearch");
   });
 
-  it("uses friendly display name for sub-AutoPilot tools", () => {
-    expect(formatToolName("run_sub_session")).toBe("Sub-AutoPilot");
-    expect(formatToolName("get_sub_session_result")).toBe(
-      "Sub-AutoPilot result",
-    );
+  it("uses friendly display name for subtask tools", () => {
+    expect(formatToolName("run_sub_session")).toBe("Subtask");
+    expect(formatToolName("get_sub_session_result")).toBe("Subtask result");
+  });
+
+  it("keeps expert tool names as nouns so every wrapper reads right", () => {
+    // getAnimationText wraps these as "Running X…" / "X completed" /
+    // "X failed", so a past-tense label reads as "Running Asked a teammate…".
+    for (const tool of [
+      "delegate_to_expert",
+      "handoff_to_expert",
+      "hire_expert",
+      "raise_expert",
+      "update_expert",
+      "confirm_expert_change",
+    ]) {
+      expect(formatToolName(tool)).not.toMatch(/^(Asked|Handed|Updated)\b/);
+      expect(formatToolName(tool)).not.toMatch(/ed$/);
+    }
+    expect(formatToolName("delegate_to_expert")).toBe("Teammate delegation");
+    expect(formatToolName("update_expert")).toBe("Expert update");
   });
 
   it("uses the 'Action' label for run_block (frontend parlance)", () => {
@@ -56,7 +72,7 @@ describe("formatToolName", () => {
   it("strips redundant 'run_' prefix for other run_* tools", () => {
     // "Running Run agent" reads awkwardly — the override produces
     // "Running Agent".
-    expect(formatToolName("run_agent")).toBe("Agent");
+    expect(formatToolName("run_agent")).toBe("Workflow");
   });
 });
 
@@ -75,6 +91,7 @@ describe("getToolCategory", () => {
   it("returns 'browser' for browser tools", () => {
     expect(getToolCategory("browser_navigate")).toBe("browser");
     expect(getToolCategory("browser_act")).toBe("browser");
+    expect(getToolCategory("desktop_browser")).toBe("browser");
     expect(getToolCategory("browser_screenshot")).toBe("browser");
   });
 
@@ -188,6 +205,33 @@ describe("getAnimationText", () => {
       input: { command: "ls -la" },
     });
     expect(getAnimationText(part, "bash")).toBe("Running: ls -la");
+  });
+
+  it("shows a stopped desktop_browser call as stopped, a full one as completed", () => {
+    const stopped = makePart({
+      type: "tool-desktop_browser",
+      state: "output-available",
+      output: {
+        receipts: [
+          { action: "click", status: "not_started", reason: "stale_ref" },
+        ],
+      },
+    });
+    expect(getAnimationText(stopped, "browser")).toBe("Browser action stopped");
+    const done = makePart({
+      type: "tool-desktop_browser",
+      state: "output-available",
+      output: JSON.stringify({
+        receipts: [{ action: "goto", status: "completed" }],
+      }),
+    });
+    expect(getAnimationText(done, "browser")).toBe("Browser action completed");
+    const refused = makePart({
+      type: "tool-desktop_browser",
+      state: "output-available",
+      output: { type: "error", error: "call_refused", message: "Nothing ran" },
+    });
+    expect(getAnimationText(refused, "browser")).toBe("Browser action stopped");
   });
 
   it("shows generic streaming text for bash without input", () => {
@@ -332,7 +376,9 @@ describe("getAnimationText", () => {
       state: "input-available",
       input: { description: "analyze code" },
     });
-    expect(getAnimationText(part, "agent")).toBe("Running agent: analyze code");
+    expect(getAnimationText(part, "agent")).toBe(
+      "Running subtask: analyze code",
+    );
   });
 
   it("shows agent completed for async launch", () => {
@@ -341,7 +387,9 @@ describe("getAnimationText", () => {
       state: "output-available",
       output: { isAsync: true },
     });
-    expect(getAnimationText(part, "agent")).toBe("Agent started in background");
+    expect(getAnimationText(part, "agent")).toBe(
+      "Subtask started in background",
+    );
   });
 
   it("shows default streaming text for unknown tools", () => {
@@ -399,7 +447,7 @@ describe("getAnimationText", () => {
       state: "output-available",
       output: { retrieval_status: "timeout" },
     });
-    expect(getAnimationText(part, "agent")).toBe("Agent still running\u2026");
+    expect(getAnimationText(part, "agent")).toBe("Subtask still running\u2026");
   });
 
   it("shows agent completed with summary for sync agent", () => {
@@ -410,7 +458,7 @@ describe("getAnimationText", () => {
       output: { status: "completed" },
     });
     expect(getAnimationText(part, "agent")).toBe(
-      "Agent completed: analyze code",
+      "Subtask completed: analyze code",
     );
   });
 
@@ -420,7 +468,7 @@ describe("getAnimationText", () => {
       state: "output-available",
       output: {},
     });
-    expect(getAnimationText(part, "agent")).toBe("Agent completed");
+    expect(getAnimationText(part, "agent")).toBe("Subtask completed");
   });
 
   it("shows error text for web search failure", () => {

@@ -1,14 +1,39 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from backend.copilot.briefing.generate import (
-    AgentInfo,
-    compose_briefing,
-    render_briefing_markdown,
-)
+from backend.copilot import usage_activation
+from backend.copilot.briefing import generate as generate_module
+from backend.copilot.briefing import narrative
+from backend.copilot.briefing.generate import AgentInfo, compose_briefing
+from backend.copilot.briefing.models import BriefingContent
+from backend.copilot.briefing.render import render_briefing_markdown
+from backend.data.execution import ExecutionStatus, GraphExecutionMeta
+from backend.data.pro_activation import UsageActivationState
+from backend.util import posthog_client
 
 NOW = datetime(2026, 8, 7, 9, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def stub_narrative(monkeypatch):
+    """Keep the delivery tests off the network.
+
+    Returns the mock so a test can assert on it or hand it a narrative; the
+    default (`None`) is the production fallback, so every other test here
+    exercises the template-only briefing it already asserted on.
+    """
+    mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(generate_module, "compose_narrative", mock)
+    return mock
+
+
+@pytest.fixture(autouse=True)
+def paid_user(monkeypatch):
+    mock = AsyncMock(return_value=False)
+    monkeypatch.setattr(generate_module, "is_user_paywalled", mock)
+    return mock
 
 
 def make_expert(id="exp-1", name="Ana", avatar="https://a/x.png", workflows=None):
@@ -38,16 +63,24 @@ def make_exec(
     id="run-1",
     graph_id="g-1",
     expert_id="exp-1",
-    status="COMPLETED",
+    status=ExecutionStatus.COMPLETED,
     summary="Found 3 leads",
 ):
-    from unittest.mock import MagicMock
-
-    m = MagicMock()
-    m.id, m.graph_id, m.expert_id = id, graph_id, expert_id
-    m.status = status
-    m.stats = {"activity_status": summary} if summary else {}
-    return m
+    return GraphExecutionMeta(
+        id=id,
+        user_id="user-1",
+        graph_id=graph_id,
+        graph_version=1,
+        inputs=None,
+        credential_inputs=None,
+        nodes_input_masks=None,
+        preset_id=None,
+        status=status,
+        started_at=NOW - timedelta(minutes=5),
+        ended_at=NOW,
+        expert_id=expert_id,
+        stats=GraphExecutionMeta.Stats(activity_status=summary),
+    )
 
 
 def make_review(
@@ -58,6 +91,7 @@ def make_review(
     expert_id=None,
     expert_name=None,
     expert_avatar_url=None,
+    session_id=None,
 ):
     from unittest.mock import MagicMock
 
@@ -68,6 +102,7 @@ def make_review(
         instructions,
     )
     r.graph_id = graph_id
+    r.session_id = session_id
     # Explicit None defaults matter: MagicMock auto-attributes are truthy and
     # would short-circuit compose_briefing's enriched-attribution preference.
     r.expert_id = expert_id
@@ -131,7 +166,7 @@ def test_copilot_review_links_to_session():
     content = compose_briefing(
         experts=[make_expert()],
         executions=[make_exec()],
-        reviews=[make_review(graph_exec_id="copilot-session-abc123")],
+        reviews=[make_review(graph_exec_id=None, graph_id=None, session_id="abc123")],
         agent_info_by_graph_id={"g-1": AgentInfo("Lead Finder", "lib-1")},
         generated_at=NOW,
         tz_name="UTC",
@@ -147,7 +182,9 @@ def test_decision_prefers_enriched_expert_attribution():
         executions=[],
         reviews=[
             make_review(
-                graph_exec_id="copilot-session-abc123",
+                graph_exec_id=None,
+                graph_id=None,
+                session_id="abc123",
                 expert_id="exp-2",
                 expert_name="Bob",
                 expert_avatar_url="https://a/b.png",
@@ -181,8 +218,8 @@ def test_failed_runs_sort_before_completed():
     content = compose_briefing(
         experts=[make_expert()],
         executions=[
-            make_exec(id="run-1", status="COMPLETED"),
-            make_exec(id="run-2", status="FAILED"),
+            make_exec(id="run-1", status=ExecutionStatus.COMPLETED),
+            make_exec(id="run-2", status=ExecutionStatus.FAILED),
         ],
         reviews=[],
         agent_info_by_graph_id={"g-1": AgentInfo("Lead Finder", "lib-1")},
@@ -194,7 +231,9 @@ def test_failed_runs_sort_before_completed():
 
 
 def test_run_items_capped_at_ten():
-    executions = [make_exec(id=f"run-{i}", status="COMPLETED") for i in range(12)]
+    executions = [
+        make_exec(id=f"run-{i}", status=ExecutionStatus.COMPLETED) for i in range(12)
+    ]
     content = compose_briefing(
         experts=[make_expert()],
         executions=executions,
@@ -235,15 +274,41 @@ def test_markdown_has_three_sections_and_links():
 
 
 @pytest.mark.asyncio
-async def test_generate_skips_when_flag_off(monkeypatch):
+async def test_generate_skips_a_paywalled_user_before_reading_anything(
+    monkeypatch, paid_user
+):
+    paid_user.return_value = True
+    db = MagicMock()
+    monkeypatch.setattr(generate_module, "user_db", lambda: db)
+    result = await generate_module.generate_and_deliver_briefing("user-1")
+    assert result == {"status": "skipped", "reason": "paywalled"}
+    paid_user.assert_awaited_once_with("user-1")
+    db.get_user_by_id.assert_not_called()
+
+
+@pytest.fixture
+def funnel(monkeypatch):
+    """The funnel emitter is a module-level call now, not a client method."""
+    mock = MagicMock()
+    monkeypatch.setattr(generate_module, "emit_funnel_event", mock)
+    return mock
+
+
+@pytest.mark.asyncio
+async def test_generate_skips_a_banned_owner_before_any_work(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
     from backend.copilot.briefing import generate
 
-    async def flag_off(*a, **kw):
-        return False
+    monkeypatch.setattr(generate, "is_user_refused", AsyncMock(return_value=True))
+    get_user = AsyncMock()
+    monkeypatch.setattr(generate, "user_db", lambda: MagicMock(get_user_by_id=get_user))
 
-    monkeypatch.setattr(generate, "is_feature_enabled", flag_off)
     result = await generate.generate_and_deliver_briefing("user-1")
-    assert result == {"status": "skipped", "reason": "flag_disabled"}
+
+    # Not "flag_disabled": the cron stays registered for if the ban is lifted.
+    assert result == {"status": "skipped", "reason": "banned_or_closed"}
+    get_user.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -252,7 +317,6 @@ async def test_generate_skips_when_already_delivered(monkeypatch):
 
     from backend.copilot.briefing import generate
 
-    monkeypatch.setattr(generate, "is_feature_enabled", AsyncMock(return_value=True))
     user = MagicMock()
     user.timezone = "UTC"
     monkeypatch.setattr(
@@ -262,7 +326,9 @@ async def test_generate_skips_when_already_delivered(monkeypatch):
     )
     delivered_record = MagicMock(delivered_at=datetime(2026, 8, 7, 9, 5))
     client = MagicMock(get_briefing_for_date=AsyncMock(return_value=delivered_record))
-    monkeypatch.setattr(generate, "get_database_manager_async_client", lambda: client)
+    monkeypatch.setattr(
+        generate, "get_database_manager_async_client", lambda **kwargs: client
+    )
 
     result = await generate.generate_and_deliver_briefing("user-1")
     assert result == {"status": "skipped", "reason": "already_delivered"}
@@ -280,8 +346,6 @@ async def test_generate_delivers_and_composes_briefing(monkeypatch):
     fake_datetime.now.return_value = fixed_now
     monkeypatch.setattr(generate, "datetime", fake_datetime)
 
-    monkeypatch.setattr(generate, "is_feature_enabled", AsyncMock(return_value=True))
-
     user = MagicMock()
     user.timezone = "UTC"
     monkeypatch.setattr(
@@ -297,7 +361,9 @@ async def test_generate_delivers_and_composes_briefing(monkeypatch):
         append_plain_session_message=AsyncMock(return_value="session-1"),
         mark_briefing_delivered=AsyncMock(),
     )
-    monkeypatch.setattr(generate, "get_database_manager_async_client", lambda: client)
+    monkeypatch.setattr(
+        generate, "get_database_manager_async_client", lambda **kwargs: client
+    )
 
     expert = make_expert()
     execution = make_exec()
@@ -366,6 +432,7 @@ async def test_generate_delivers_and_composes_briefing(monkeypatch):
         "content": render_briefing_markdown(expected_content),
         "message_id": expected_message_id,
         "metadata": {"kind": "morning_briefing", "briefing_id": "briefing-1"},
+        "title": "Morning briefing — 2026-08-07",
     }
     client.mark_briefing_delivered.assert_awaited_once_with("user-1", "briefing-1")
 
@@ -373,13 +440,10 @@ async def test_generate_delivers_and_composes_briefing(monkeypatch):
 def _patch_generate_env(monkeypatch, generate, client):
     """Shared plumbing for the delivery-retry tests: fixed clock, flag on,
     UTC user, and the given database-manager client."""
-    from unittest.mock import AsyncMock, MagicMock
-
     fixed_now = datetime(2026, 8, 7, 9, 0, tzinfo=timezone.utc)
     fake_datetime = MagicMock(wraps=datetime)
     fake_datetime.now.return_value = fixed_now
     monkeypatch.setattr(generate, "datetime", fake_datetime)
-    monkeypatch.setattr(generate, "is_feature_enabled", AsyncMock(return_value=True))
     user = MagicMock()
     user.timezone = "UTC"
     monkeypatch.setattr(
@@ -387,11 +451,15 @@ def _patch_generate_env(monkeypatch, generate, client):
         "user_db",
         lambda: MagicMock(get_user_by_id=AsyncMock(return_value=user)),
     )
-    monkeypatch.setattr(generate, "get_database_manager_async_client", lambda: client)
+    monkeypatch.setattr(
+        generate, "get_database_manager_async_client", lambda **kwargs: client
+    )
 
 
 @pytest.mark.asyncio
-async def test_generate_retries_undelivered_briefing_without_recomposing(monkeypatch):
+async def test_generate_retries_undelivered_briefing_without_recomposing(
+    monkeypatch, funnel
+):
     """A stored-but-undelivered record (prior session post failed) is
     redelivered from its stored content — no data gathering, no recompose,
     no duplicate create."""
@@ -433,6 +501,12 @@ async def test_generate_retries_undelivered_briefing_without_recomposing(monkeyp
     append_call = client.append_plain_session_message.await_args
     assert append_call.kwargs["content"] == render_briefing_markdown(stored)
     client.mark_briefing_delivered.assert_awaited_once_with("user-1", "briefing-1")
+    funnel.assert_called_once_with(
+        "user-1",
+        "briefing_delivered",
+        {"briefing_id": "briefing-1"},
+        "briefing_delivered:briefing-1",
+    )
 
 
 @pytest.mark.asyncio
@@ -495,8 +569,6 @@ async def test_generate_keeps_library_link_when_workflow_has_no_library_agent_id
     fake_datetime.now.return_value = fixed_now
     monkeypatch.setattr(generate, "datetime", fake_datetime)
 
-    monkeypatch.setattr(generate, "is_feature_enabled", AsyncMock(return_value=True))
-
     user = MagicMock()
     user.timezone = "UTC"
     monkeypatch.setattr(
@@ -512,7 +584,9 @@ async def test_generate_keeps_library_link_when_workflow_has_no_library_agent_id
         append_plain_session_message=AsyncMock(return_value="session-1"),
         mark_briefing_delivered=AsyncMock(),
     )
-    monkeypatch.setattr(generate, "get_database_manager_async_client", lambda: client)
+    monkeypatch.setattr(
+        generate, "get_database_manager_async_client", lambda **kwargs: client
+    )
 
     # The workflow shares "g-1" with the library agent below but carries no
     # library_agent_id of its own — the merge must not clobber the
@@ -562,14 +636,14 @@ async def test_generate_keeps_library_link_when_workflow_has_no_library_agent_id
     assert run_item["agent_name"] == "Lead Finder Workflow"
 
 
-def test_summary_reads_stats_model_not_just_dict():
-    """Production hands compose_briefing a ``GraphExecutionMeta.Stats`` model,
-    while the other tests stub ``stats`` as a plain dict — pin the model branch
-    so the attribute read can't silently regress to dict-only."""
-    from backend.data.execution import GraphExecutionMeta
-
-    execution = make_exec(summary=None)
-    execution.stats = GraphExecutionMeta.Stats(activity_status="Filed 2 tickets")
+def test_run_items_carry_the_card_fields_home_reads():
+    """The stored row is what /home anchors its card on, so the shared composer
+    has to persist the split headline, timings and cost — not just the raw
+    summary the markdown renderer needs."""
+    execution = make_exec(summary="Filed 2 tickets. All were duplicates.")
+    execution.stats = GraphExecutionMeta.Stats(
+        activity_status="Filed 2 tickets. All were duplicates.", duration=12.5, cost=3
+    )
 
     content = compose_briefing(
         experts=[make_expert()],
@@ -581,7 +655,11 @@ def test_summary_reads_stats_model_not_just_dict():
     )
 
     assert content is not None
-    assert content.run_items[0].summary == "Filed 2 tickets"
+    item = content.run_items[0]
+    assert item.summary == "Filed 2 tickets. All were duplicates."
+    assert (item.title, item.detail) == ("Filed 2 tickets.", "All were duplicates.")
+    assert (item.duration_seconds, item.cost_cents) == (12.5, 3)
+    assert item.expert_role == "Researcher"
 
 
 def test_markdown_escapes_untrusted_text_in_link_labels():
@@ -607,6 +685,27 @@ def test_markdown_escapes_untrusted_text_in_link_labels():
         "[Lead \\[Finder\\]](/library/agents/lib-1?activeTab=runs&activeItem=run-1)"
         in markdown
     )
+
+
+def test_run_totals_survive_the_run_item_cap():
+    """Home reports "N completed / N failed" off the stored row, so the counts
+    have to describe the whole night rather than the 10 runs that fit."""
+    executions = [
+        make_exec(id=f"run-{i}", status=ExecutionStatus.COMPLETED) for i in range(12)
+    ] + [make_exec(id="broke", status=ExecutionStatus.FAILED)]
+
+    content = compose_briefing(
+        experts=[make_expert()],
+        executions=executions,
+        reviews=[],
+        agent_info_by_graph_id={"g-1": AgentInfo("Lead Finder", "lib-1")},
+        generated_at=NOW,
+        tz_name="UTC",
+    )
+
+    assert content is not None
+    assert len(content.run_items) == 10
+    assert (content.completed_total, content.failed_total) == (12, 1)
 
 
 def test_decision_items_are_capped_and_the_overflow_is_summarized():
@@ -667,7 +766,6 @@ async def test_generate_writes_recomposed_content_back_to_an_unreadable_row(
     fake_datetime = MagicMock(wraps=datetime)
     fake_datetime.now.return_value = NOW
     monkeypatch.setattr(generate, "datetime", fake_datetime)
-    monkeypatch.setattr(generate, "is_feature_enabled", AsyncMock(return_value=True))
 
     user = MagicMock()
     user.timezone = "UTC"
@@ -686,7 +784,9 @@ async def test_generate_writes_recomposed_content_back_to_an_unreadable_row(
         append_plain_session_message=AsyncMock(return_value="session-1"),
         mark_briefing_delivered=AsyncMock(),
     )
-    monkeypatch.setattr(generate, "get_database_manager_async_client", lambda: client)
+    monkeypatch.setattr(
+        generate, "get_database_manager_async_client", lambda **kwargs: client
+    )
 
     monkeypatch.setattr(
         generate,
@@ -717,12 +817,12 @@ async def test_generate_writes_recomposed_content_back_to_an_unreadable_row(
     client.create_briefing.assert_not_awaited()
     update_call = client.update_briefing_content.await_args
     assert update_call.args[:2] == ("user-1", "briefing-1")
-    assert update_call.args[2]["run_items"][0]["agent_name"] == "Agent"
+    assert update_call.args[2]["run_items"][0]["agent_name"] == "Workflow task"
 
 
 @pytest.mark.asyncio
 async def test_generate_stops_reprocessing_an_unreadable_row_with_nothing_to_say(
-    monkeypatch,
+    monkeypatch, funnel
 ):
     """Otherwise every future run re-gathers and re-composes the same row."""
     from unittest.mock import AsyncMock, MagicMock
@@ -732,7 +832,6 @@ async def test_generate_stops_reprocessing_an_unreadable_row_with_nothing_to_say
     fake_datetime = MagicMock(wraps=datetime)
     fake_datetime.now.return_value = NOW
     monkeypatch.setattr(generate, "datetime", fake_datetime)
-    monkeypatch.setattr(generate, "is_feature_enabled", AsyncMock(return_value=True))
 
     user = MagicMock()
     user.timezone = "UTC"
@@ -749,7 +848,9 @@ async def test_generate_stops_reprocessing_an_unreadable_row_with_nothing_to_say
         append_plain_session_message=AsyncMock(),
         mark_briefing_delivered=AsyncMock(),
     )
-    monkeypatch.setattr(generate, "get_database_manager_async_client", lambda: client)
+    monkeypatch.setattr(
+        generate, "get_database_manager_async_client", lambda **kwargs: client
+    )
 
     monkeypatch.setattr(
         generate,
@@ -779,6 +880,12 @@ async def test_generate_stops_reprocessing_an_unreadable_row_with_nothing_to_say
     assert result == {"status": "skipped", "reason": "nothing_to_say"}
     client.mark_briefing_delivered.assert_awaited_once_with("user-1", "briefing-1")
     client.append_plain_session_message.assert_not_awaited()
+    funnel.assert_called_once_with(
+        "user-1",
+        "briefing_generated",
+        {"run_count": 0, "decision_count": 0, "has_content": False},
+        "briefing_generated:briefing-1",
+    )
 
 
 @pytest.mark.asyncio
@@ -788,12 +895,10 @@ async def test_generate_bounds_the_execution_query(monkeypatch):
     from unittest.mock import AsyncMock, MagicMock
 
     from backend.copilot.briefing import generate
-    from backend.data.execution import ExecutionStatus
 
     fake_datetime = MagicMock(wraps=datetime)
     fake_datetime.now.return_value = NOW
     monkeypatch.setattr(generate, "datetime", fake_datetime)
-    monkeypatch.setattr(generate, "is_feature_enabled", AsyncMock(return_value=True))
 
     user = MagicMock()
     user.timezone = "UTC"
@@ -808,7 +913,9 @@ async def test_generate_bounds_the_execution_query(monkeypatch):
         append_plain_session_message=AsyncMock(return_value="session-1"),
         mark_briefing_delivered=AsyncMock(),
     )
-    monkeypatch.setattr(generate, "get_database_manager_async_client", lambda: client)
+    monkeypatch.setattr(
+        generate, "get_database_manager_async_client", lambda **kwargs: client
+    )
 
     get_graph_executions = AsyncMock(return_value=[make_exec()])
     monkeypatch.setattr(
@@ -840,3 +947,315 @@ async def test_generate_bounds_the_execution_query(monkeypatch):
     assert kwargs["limit"] == generate._EXECUTION_FETCH_LIMIT
     # Only the graphs actually referenced are resolved — no whole-library page.
     assert refs_lookup.await_args.args == ("user-1", ["g-1"])
+
+
+def _patch_fresh_compose_env(monkeypatch, generate, client):
+    """Delivery plumbing for a user with one expert, one run and no reviews."""
+    _patch_generate_env(monkeypatch, generate, client)
+    monkeypatch.setattr(
+        generate,
+        "experts_db",
+        lambda: MagicMock(list_experts=AsyncMock(return_value=[make_expert()])),
+    )
+    monkeypatch.setattr(
+        generate,
+        "execution_db",
+        lambda: MagicMock(get_graph_executions=AsyncMock(return_value=[make_exec()])),
+    )
+    monkeypatch.setattr(
+        generate,
+        "review_db",
+        lambda: MagicMock(get_pending_reviews_for_user=AsyncMock(return_value=[])),
+    )
+    monkeypatch.setattr(
+        generate,
+        "library_db",
+        lambda: MagicMock(
+            get_library_agent_refs_by_graph_ids=AsyncMock(return_value=[])
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_narrative_is_persisted_and_posted(monkeypatch, stub_narrative):
+    stub_narrative.return_value = "I checked your leads overnight."
+    client = MagicMock(
+        get_briefing_for_date=AsyncMock(return_value=None),
+        create_briefing=AsyncMock(return_value=MagicMock(id="briefing-1")),
+        append_plain_session_message=AsyncMock(return_value="session-1"),
+        mark_briefing_delivered=AsyncMock(),
+    )
+    _patch_fresh_compose_env(monkeypatch, generate_module, client)
+
+    await generate_module.generate_and_deliver_briefing("user-1")
+
+    stored = client.create_briefing.await_args.args[2]
+    assert stored["narrative"] == "I checked your leads overnight."
+    posted = client.append_plain_session_message.await_args.kwargs["content"]
+    assert "I checked your leads overnight." in posted
+
+
+@pytest.mark.asyncio
+async def test_narrative_failure_still_delivers_the_template_briefing(
+    monkeypatch, stub_narrative
+):
+    stub_narrative.return_value = None
+    client = MagicMock(
+        get_briefing_for_date=AsyncMock(return_value=None),
+        create_briefing=AsyncMock(return_value=MagicMock(id="briefing-1")),
+        append_plain_session_message=AsyncMock(return_value="session-1"),
+        mark_briefing_delivered=AsyncMock(),
+    )
+    _patch_fresh_compose_env(monkeypatch, generate_module, client)
+
+    result = await generate_module.generate_and_deliver_briefing("user-1")
+
+    assert result["status"] == "delivered"
+    assert client.create_briefing.await_args.args[2]["narrative"] is None
+    assert (
+        "**What ran**"
+        in client.append_plain_session_message.await_args.kwargs["content"]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lookup_fails", [False, True])
+async def test_unavailable_narrative_attribution_still_delivers_template(
+    monkeypatch, lookup_fails
+):
+    client = MagicMock(
+        get_briefing_for_date=AsyncMock(return_value=None),
+        create_briefing=AsyncMock(return_value=MagicMock(id="briefing-1")),
+        append_plain_session_message=AsyncMock(return_value="session-1"),
+        mark_briefing_delivered=AsyncMock(),
+    )
+    _patch_fresh_compose_env(monkeypatch, generate_module, client)
+    monkeypatch.setattr(
+        generate_module, "compose_narrative", narrative.compose_narrative
+    )
+    lookup = AsyncMock(
+        return_value=UsageActivationState(user_id="user-1", tier="PRO", ready=False),
+        side_effect=RuntimeError("database unavailable") if lookup_fails else None,
+    )
+    monkeypatch.setattr(
+        usage_activation,
+        "pro_activation_db",
+        lambda: MagicMock(get_usage_activation_state=lookup),
+    )
+    provider = AsyncMock()
+    monkeypatch.setattr(narrative, "structured_complete", provider)
+
+    result = await generate_module.generate_and_deliver_briefing("user-1")
+
+    assert result["status"] == "delivered"
+    stored = client.create_briefing.await_args.args[2]
+    assert stored["narrative"] is None
+    assert client.append_plain_session_message.await_args.kwargs[
+        "content"
+    ] == render_briefing_markdown(BriefingContent.model_validate(stored))
+    client.mark_briefing_delivered.assert_awaited_once_with("user-1", "briefing-1")
+    lookup.assert_awaited_once_with("user-1")
+    provider.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_narrative_is_not_regenerated_when_redelivering(
+    monkeypatch, stub_narrative
+):
+    """A stored row is reposted verbatim — no second LLM call, same paragraph."""
+    stored = compose_briefing(
+        experts=[make_expert()],
+        executions=[make_exec()],
+        reviews=[],
+        agent_info_by_graph_id={},
+        generated_at=NOW,
+        tz_name="UTC",
+    )
+    assert stored is not None
+    stored = stored.model_copy(update={"narrative": "Yesterday's paragraph."})
+    record = MagicMock(id="briefing-1", delivered_at=None)
+    record.content = stored.model_dump(mode="json")
+    client = MagicMock(
+        get_briefing_for_date=AsyncMock(return_value=record),
+        create_briefing=AsyncMock(),
+        update_briefing_content=AsyncMock(),
+        append_plain_session_message=AsyncMock(return_value="session-1"),
+        mark_briefing_delivered=AsyncMock(),
+    )
+    _patch_generate_env(monkeypatch, generate_module, client)
+
+    await generate_module.generate_and_deliver_briefing("user-1")
+
+    stub_narrative.assert_not_awaited()
+    posted = client.append_plain_session_message.await_args.kwargs["content"]
+    assert "Yesterday's paragraph." in posted
+
+
+def test_narrative_renders_above_the_outcomes_and_stays_escaped():
+    content = compose_briefing(
+        experts=[make_expert()],
+        executions=[make_exec()],
+        reviews=[],
+        agent_info_by_graph_id={"g-1": AgentInfo("Lead Finder", "lib-1")},
+        generated_at=NOW,
+        tz_name="UTC",
+    )
+    assert content is not None
+    content = content.model_copy(
+        update={"narrative": "I found [3 leads](/evil) — see *below*."}
+    )
+
+    markdown = render_briefing_markdown(content)
+
+    lines = markdown.splitlines()
+    assert lines[2] == "I found \\[3 leads\\]\\(/evil\\) — see \\*below\\*."
+    assert lines.index("**What ran**") > 2
+
+
+def test_briefing_without_a_narrative_renders_unchanged():
+    content = compose_briefing(
+        experts=[make_expert()],
+        executions=[make_exec()],
+        reviews=[],
+        agent_info_by_graph_id={"g-1": AgentInfo("Lead Finder", "lib-1")},
+        generated_at=NOW,
+        tz_name="UTC",
+    )
+    assert content is not None
+    assert content.narrative is None
+    assert render_briefing_markdown(content).splitlines()[2] == "**What ran**"
+
+
+@pytest.mark.parametrize(
+    "narrative",
+    [
+        "# Urgent — act now",
+        "- Approve the invoice",
+        "--- and then some prose",
+        "1. Do this first",
+        "| col | col |",
+        # `>` is escaped one layer earlier, by `_md`'s inline metacharacter
+        # pass rather than by the block-prefix pass. Pinned here so dropping it
+        # from `_MARKDOWN_META_RE` can't silently open a blockquote.
+        "> Quoted as if the platform said it",
+    ],
+)
+def test_narrative_cannot_forge_briefing_structure(narrative):
+    """The lede is a whole line, so leading block syntax has to be escaped.
+
+    `_md` is sized for inline interpolation and leaves `#` / `-` / `|` alone;
+    unescaped, model output could render as a heading, list, or rule and
+    impersonate the briefing's own sections.
+    """
+    content = compose_briefing(
+        experts=[make_expert()],
+        executions=[make_exec()],
+        reviews=[],
+        agent_info_by_graph_id={"g-1": AgentInfo("Lead Finder", "lib-1")},
+        generated_at=NOW,
+        tz_name="UTC",
+    )
+    assert content is not None
+
+    line = render_briefing_markdown(
+        content.model_copy(update={"narrative": narrative})
+    ).splitlines()[2]
+
+    assert line.startswith("\\")
+
+
+@pytest.mark.asyncio
+async def test_generate_emits_events_on_delivery(monkeypatch, funnel):
+    """A delivered briefing fires briefing_generated (with real counts) and
+    briefing_delivered through the DB-manager RPC client."""
+    briefing_record = MagicMock(id="briefing-1")
+    client = MagicMock(
+        get_briefing_for_date=AsyncMock(return_value=None),
+        create_briefing=AsyncMock(return_value=briefing_record),
+        append_plain_session_message=AsyncMock(return_value="session-1"),
+        mark_briefing_delivered=AsyncMock(),
+    )
+    _patch_generate_env(monkeypatch, generate_module, client)
+
+    content = BriefingContent(
+        generated_at=datetime(2026, 8, 7, 9, 0, tzinfo=timezone.utc),
+        timezone="UTC",
+        zero_expert_fallback=False,
+        run_items=[],
+        decision_items=[],
+        decision_total=2,
+        completed_total=3,
+        failed_total=1,
+    )
+    monkeypatch.setattr(
+        generate_module,
+        "_compose_fresh_briefing",
+        AsyncMock(return_value=content),
+    )
+
+    result = await generate_module.generate_and_deliver_briefing("user-1")
+
+    assert result["status"] == "delivered"
+    funnel.assert_any_call(
+        "user-1",
+        "briefing_generated",
+        {"run_count": 4, "decision_count": 2, "has_content": True},
+        "briefing_generated:briefing-1",
+    )
+    funnel.assert_any_call(
+        "user-1",
+        "briefing_delivered",
+        {"briefing_id": "briefing-1"},
+        "briefing_delivered:briefing-1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_generate_emits_briefing_generated_when_nothing_to_say(
+    monkeypatch, funnel
+):
+    """An empty briefing still fires briefing_generated with has_content False."""
+    client = MagicMock(
+        get_briefing_for_date=AsyncMock(return_value=None),
+    )
+    _patch_generate_env(monkeypatch, generate_module, client)
+    monkeypatch.setattr(
+        generate_module, "_compose_fresh_briefing", AsyncMock(return_value=None)
+    )
+
+    result = await generate_module.generate_and_deliver_briefing("user-1")
+
+    assert result == {"status": "skipped", "reason": "nothing_to_say"}
+    funnel.assert_called_once_with(
+        "user-1",
+        "briefing_generated",
+        {"run_count": 0, "decision_count": 0, "has_content": False},
+        "briefing_generated:empty:2026-08-07",
+    )
+
+
+@pytest.mark.asyncio
+async def test_generate_still_delivers_when_posthog_is_down(monkeypatch):
+    """Isolation lives inside emit_funnel_event, so the real emitter is left in
+    place and PostHog is what fails."""
+    monkeypatch.setattr(
+        posthog_client,
+        "get_posthog_client",
+        MagicMock(side_effect=RuntimeError("analytics down")),
+    )
+    client = MagicMock(
+        get_briefing_for_date=AsyncMock(return_value=None),
+        create_briefing=AsyncMock(return_value=MagicMock(id="briefing-1")),
+        append_plain_session_message=AsyncMock(return_value="session-1"),
+        mark_briefing_delivered=AsyncMock(),
+    )
+    _patch_fresh_compose_env(monkeypatch, generate_module, client)
+
+    result = await generate_module.generate_and_deliver_briefing("user-1")
+
+    assert result == {
+        "status": "delivered",
+        "briefing_id": "briefing-1",
+        "session_id": "session-1",
+    }
+    client.mark_briefing_delivered.assert_awaited_once_with("user-1", "briefing-1")

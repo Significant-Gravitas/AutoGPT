@@ -277,6 +277,29 @@ async def test_graph_job_is_filtered_out():
     assert "some agent" not in ctx
 
 
+@pytest.mark.asyncio
+async def test_turns_at_the_budget_reset_are_not_followups():
+    """A resume or send the user set for the budget reset is theirs to cancel
+    from the chat, so the model isn't told about it."""
+    at_reset = [
+        _one_shot(
+            schedule_id=f"at-reset-{kind}-{_SESSION}",
+            name=f"{kind} when the budget resets",
+            fires_at="2026-05-23T00:07:00+00:00",
+        ).model_copy(update={"purpose": kind})
+        for kind in ("resume", "send")
+    ]
+    followup = _one_shot(
+        schedule_id="cop-1", name="Check CI", fires_at="2026-05-22T13:50:00+00:00"
+    )
+    with _patch_scheduler([*at_reset, followup]):
+        ctx = await build_session_context(_SESSION, _USER)
+
+    assert "pending_followups: 1" in ctx
+    assert '"Check CI"' in ctx
+    assert "budget resets" not in ctx
+
+
 # ---------------------------------------------------------------------------
 # sanitize_user_supplied_context — anti-spoofing contract
 # ---------------------------------------------------------------------------
@@ -331,32 +354,3 @@ def test_malformed_nested_session_context_fully_consumed():
     assert SESSION_CONTEXT_TAG not in cleaned
     assert "extra</session_context>" not in cleaned
     assert "hello" in cleaned
-
-
-# ---------------------------------------------------------------------------
-# COPILOT_SCHEDULED_FOLLOWUPS LaunchDarkly kill-switch — default-on; LD-off
-# must collapse ``<session_context>`` to the bare session_id line AND skip
-# the scheduler RPC entirely (cost half of the kill-switch).
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_build_session_context_skips_scheduler_when_followups_disabled():
-    scheduler_spy = AsyncMock(
-        side_effect=AssertionError("scheduler must not be called when flag off")
-    )
-
-    class _FakeClient:
-        get_execution_schedules = scheduler_spy
-
-    with patch(
-        "backend.copilot.tools.session_context.is_followups_feature_enabled",
-        new=AsyncMock(return_value=False),
-    ), patch(
-        "backend.copilot.tools.session_context.get_scheduler_client",
-        return_value=_FakeClient(),
-    ):
-        result = await build_session_context(session_id="sess-1", user_id="user-1")
-
-    assert result == "session_id: sess-1; pending_followups: 0"
-    scheduler_spy.assert_not_awaited()

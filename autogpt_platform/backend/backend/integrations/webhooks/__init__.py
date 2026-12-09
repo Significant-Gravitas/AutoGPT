@@ -7,7 +7,6 @@ if TYPE_CHECKING:
     from ._base import BaseWebhooksManager
 
 
-# --8<-- [start:load_webhook_managers]
 @cached(ttl_seconds=3600)
 def load_webhook_managers() -> dict["ProviderName", type["BaseWebhooksManager"]]:
     webhook_managers = {}
@@ -15,6 +14,7 @@ def load_webhook_managers() -> dict["ProviderName", type["BaseWebhooksManager"]]
     from .compass import CompassWebhookManager
     from .github import GithubWebhooksManager
     from .slant3d import Slant3DWebhooksManager
+    from .stripe import StripeWebhooksManager
     from .telegram import TelegramWebhooksManager
 
     webhook_managers.update(
@@ -24,14 +24,12 @@ def load_webhook_managers() -> dict["ProviderName", type["BaseWebhooksManager"]]
                 CompassWebhookManager,
                 GithubWebhooksManager,
                 Slant3DWebhooksManager,
+                StripeWebhooksManager,
                 TelegramWebhooksManager,
             ]
         }
     )
     return webhook_managers
-
-
-# --8<-- [end:load_webhook_managers]
 
 
 def get_webhook_manager(provider_name: "ProviderName") -> "BaseWebhooksManager":

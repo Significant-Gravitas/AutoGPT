@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const signJWTMock = vi.fn();
-vi.mock("better-auth/plugins/jwt", () => ({
+vi.mock("better-auth/plugins/jwt", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("better-auth/plugins/jwt")>()),
   signJWT: (...args: unknown[]) => signJWTMock(...args),
 }));
 
@@ -15,9 +16,10 @@ import {
   mintServiceToken,
   SERVICE_TOKEN_AUDIENCE,
 } from "../service-token";
+import { SIGNING_KEY_OPTIONS } from "../signing-keys";
 
 interface CapturedSignArgs {
-  options: { jwks: { keyPairConfig: { alg: string } } };
+  options: unknown;
   payload: {
     sub: string;
     aud: string;
@@ -52,10 +54,28 @@ describe("mintServiceToken", () => {
     expect(config.payload.exp - config.payload.iat).toBe(60);
   });
 
-  it("pins the key algorithm to ES256 to match the jwt plugin config", async () => {
+  it("signs with the jwt plugin's own key options, so it uses the user tokens' key", async () => {
     await mintServiceToken("auth-email:send");
 
     const [, config] = signJWTMock.mock.calls[0] as [unknown, CapturedSignArgs];
-    expect(config.options.jwks.keyPairConfig.alg).toBe("ES256");
+    expect(config.options).toBe(SIGNING_KEY_OPTIONS);
+  });
+
+  it("adds vouched claims without letting them override the token's identity", async () => {
+    await mintServiceToken("client-country", {
+      country: "DE",
+      sub: "user-1",
+      aud: "authenticated",
+      scope: "admin",
+    });
+
+    const [, config] = signJWTMock.mock.calls[0] as [
+      unknown,
+      CapturedSignArgs & { payload: { country: string } },
+    ];
+    expect(config.payload.country).toBe("DE");
+    expect(config.payload.sub).toBe(FRONTEND_SERVICE_SUBJECT);
+    expect(config.payload.aud).toBe(SERVICE_TOKEN_AUDIENCE);
+    expect(config.payload.scope).toBe("client-country");
   });
 });

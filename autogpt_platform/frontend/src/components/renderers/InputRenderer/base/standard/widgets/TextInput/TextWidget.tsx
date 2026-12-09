@@ -1,5 +1,7 @@
 "use client";
 
+import { useFieldAccessibility } from "../../../../field-accessibility";
+
 import { useState } from "react";
 import { WidgetProps } from "@rjsf/utils";
 import {
@@ -14,6 +16,7 @@ import {
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { BlockUIType } from "@/lib/autogpt-server-api/types";
+import { parseIntegerInput } from "@/lib/integer-input";
 import { InputExpanderModal } from "./TextInputExpanderModal";
 import { ArrowExpandIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -21,6 +24,12 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 export default function TextWidget(props: WidgetProps) {
   const { schema, placeholder, registry } = props;
   const { size, uiType } = registry.formContext;
+  const accessibility = useFieldAccessibility(
+    props.id,
+    schema.title || props.label,
+    registry.formContext,
+    props["aria-describedby"],
+  );
 
   const [isModalOpen, setIsModalOpen] = useState(false);
 
@@ -55,11 +64,7 @@ export default function TextWidget(props: WidgetProps) {
     [InputType.INTEGER]: {
       htmlType: "number",
       placeholder: "Enter integer value...",
-      handleChange: (v: string) => {
-        if (v === "") return undefined;
-        const n = Number(v);
-        return Number.isFinite(n) ? Math.trunc(n) : undefined;
-      },
+      handleChange: parseIntegerInput,
     },
   };
 
@@ -105,14 +110,14 @@ export default function TextWidget(props: WidgetProps) {
   if (uiType === BlockUIType.NOTE) {
     return (
       <Input
-        id={props.id}
+        {...accessibility}
         hideLabel={true}
         type={"textarea"}
-        label={""}
+        label={schema.title || props.label || "Note"}
         size="small"
         wrapperClassName="mb-0"
         value={displayValue}
-        className="!h-[230px] resize-none rounded-none border-none bg-transparent p-0 placeholder:text-black/60 focus:ring-0"
+        className="!h-[230px] resize-none rounded-none border-none bg-transparent p-0 placeholder:text-foreground-base/60 focus:ring-0"
         onChange={handleChange}
         placeholder={"Write your note here..."}
         required={props.required}
@@ -125,10 +130,10 @@ export default function TextWidget(props: WidgetProps) {
     <>
       <div className="nodrag relative flex items-center gap-2">
         <Input
-          id={props.id}
+          {...accessibility}
           hideLabel={true}
           type={config.htmlType as any}
-          label={""}
+          label={schema.title || props.label || ""}
           size={inputSize as any}
           wrapperClassName="mb-0 flex-1"
           value={displayValue}
@@ -143,10 +148,12 @@ export default function TextWidget(props: WidgetProps) {
             <TooltipTrigger asChild>
               <Button
                 variant="ghost"
-                size="icon"
+                size="icon-2xs"
+                shape="pill"
                 onClick={handleModalOpen}
                 type="button"
-                className="p-1"
+                withTooltip={false}
+                aria-label="Expand input"
               >
                 <Icon icon={ArrowExpandIcon} className="size-4" />
               </Button>

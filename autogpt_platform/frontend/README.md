@@ -81,6 +81,7 @@ Every time a new Front-end dependency is added by you or others, you will need t
 - `pnpm lint` - Run ESLint and Prettier checks
 - `pnpm format` - Format code with Prettier
 - `pnpm types` - Run TypeScript type checking
+- `pnpm knip` - Report unused files, exports and dependencies (run `pnpm generate:api` first)
 - `pnpm test:unit` - Run the Vitest integration and unit suite with coverage
 - `pnpm test` - Run the Playwright E2E suite used in CI
 - `pnpm test-ui` - Run the same Playwright E2E suite with UI
@@ -101,7 +102,22 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for feature flag usage patterns, local 
 
 ## 🚚 Deploy
 
-TODO
+The frontend runs as the `frontend` service of the platform's Docker Compose stack, on port 3000. To rebuild and restart only the frontend:
+
+```bash
+# on `autogpt_platform`
+docker compose build frontend
+docker compose up -d --no-deps frontend
+```
+
+To build the image without Compose, run `docker build` from the repository root, because the Dockerfile copies files from `autogpt_platform/`:
+
+```bash
+# on the repository root
+docker build -f autogpt_platform/frontend/Dockerfile --target prod -t autogpt-frontend .
+```
+
+For the other Docker Compose commands, see the [platform README](../README.md#docker-compose-commands). To serve the platform to other machines, see [Deployment Environment Variables](https://agpt.co/docs/platform/self-hosting/deployment-environment-variables).
 
 ## 📙 Storybook
 
@@ -166,6 +182,7 @@ By integrating Storybook into our development workflow, we can streamline UI dev
 - [**Playwright**](https://playwright.dev/) - End-to-end testing framework
 - [**ESLint**](https://eslint.org/) - JavaScript/TypeScript linting
 - [**Prettier**](https://prettier.io/) - Code formatting
+- [**Knip**](https://knip.dev/) - Finds unused files, exports and dependencies
 
 ### Backend & Services
 

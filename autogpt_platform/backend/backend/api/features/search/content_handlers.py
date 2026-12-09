@@ -19,7 +19,10 @@ from prisma.enums import ContentType
 
 from backend.blocks import get_blocks
 from backend.blocks.llm import LLMModel
-from backend.copilot.db import exclude_dream_sessions_sql
+from backend.copilot.db import (
+    exclude_dream_sessions_sql,
+    exclude_onboarding_interview_sql,
+)
 from backend.data.db import query_raw_with_schema
 from backend.util.docs import get_docs_root
 from backend.util.text import split_camelcase
@@ -334,13 +337,15 @@ def _build_block_content_item(block_id: str, block: AnyBlockSchema) -> ContentIt
     if not block.name:
         logger.warning(f"Block {block_id} has no name — using block_id as fallback")
     display_name = split_camelcase(block.name) if block.name else ""
+    # Sorted: a set iterates in hash-seed order, and the stale check compares text.
+    categories = sorted(str(cat.value) for cat in block.categories)
     parts = []
     if display_name:
         parts.append(display_name)
     if block.description:
         parts.append(block.description)
-    if block.categories:
-        parts.append(" ".join(str(cat.value) for cat in block.categories))
+    if categories:
+        parts.append(" ".join(categories))
 
     # Add input schema field descriptions
     parts += [
@@ -350,10 +355,6 @@ def _build_block_content_item(block_id: str, block: AnyBlockSchema) -> ContentIt
     ]
 
     searchable_text = " ".join(parts)
-
-    categories_list = (
-        [cat.value for cat in block.categories] if block.categories else []
-    )
 
     # Extract provider names from credentials fields
     credentials_info = block.input_schema.get_credentials_fields_info()
@@ -376,7 +377,7 @@ def _build_block_content_item(block_id: str, block: AnyBlockSchema) -> ContentIt
         searchable_text=searchable_text,
         metadata={
             "name": display_name or block.name or block_id,
-            "categories": categories_list,
+            "categories": categories,
             "providers": provider_names,
             "has_llm_model_field": has_llm_model_field,
             "is_integration": is_integration,
@@ -576,7 +577,7 @@ class DocumentationHandler(ContentHandler):
             return []
 
         # Find all .md and .mdx files
-        all_docs = list(docs_root.rglob("*.md")) + list(docs_root.rglob("*.mdx"))
+        all_docs = _list_doc_files(docs_root)
 
         if not all_docs:
             return []
@@ -658,7 +659,7 @@ class DocumentationHandler(ContentHandler):
 
         Used for stats and cleanup to know what sections should exist.
         """
-        all_docs = list(docs_root.rglob("*.md")) + list(docs_root.rglob("*.mdx"))
+        all_docs = _list_doc_files(docs_root)
         content_ids = set()
 
         for doc_file in all_docs:
@@ -686,13 +687,16 @@ class DocumentationHandler(ContentHandler):
         if total_sections == 0:
             return {"total": 0, "with_embeddings": 0, "without_embeddings": 0}
 
-        # Count embeddings in database for DOCUMENTATION type
+        # Count current sections only: a removed page's embeddings stay until cleanup.
+        placeholders = ",".join([f"${i+1}" for i in range(total_sections)])
         embedded_result = await query_raw_with_schema(
-            """
+            f"""
             SELECT COUNT(*) as count
-            FROM {schema_prefix}"UnifiedContentEmbedding"
-            WHERE "contentType" = 'DOCUMENTATION'::{schema_prefix}"ContentType"
-            """
+            FROM {{schema_prefix}}"UnifiedContentEmbedding"
+            WHERE "contentType" = 'DOCUMENTATION'::{{schema_prefix}}"ContentType"
+            AND "contentId" = ANY(ARRAY[{placeholders}])
+            """,
+            *all_section_ids,
         )
 
         with_embeddings = embedded_result[0]["count"] if embedded_result else 0
@@ -712,6 +716,18 @@ class DocumentationHandler(ContentHandler):
             return set()
         # Filesystem walk is sync; keep it off the event loop.
         return await asyncio.to_thread(self._get_all_section_content_ids, docs_root)
+
+
+def _list_doc_files(docs_root: Path) -> list[Path]:
+    # A link out of docs/ dangles in the image, which copies docs/ alone, and
+    # get_doc_page refuses to serve one anyway.
+    real_root = docs_root.resolve()
+    return [
+        path
+        for pattern in ("*.md", "*.mdx")
+        for path in docs_root.rglob(pattern)
+        if path.is_file() and path.resolve().is_relative_to(real_root)
+    ]
 
 
 class LibraryAgentHandler(ContentHandler):
@@ -870,6 +886,7 @@ class WorkspaceFileHandler(ContentHandler):
               AND uce."contentType" = 'WORKSPACE_FILE'::{schema_prefix}"ContentType"
               AND uce."userId" = uw."userId"
             WHERE uwf."isDeleted" = false
+              AND uwf."isInternal" = false
               AND uce."contentId" IS NULL
             LIMIT $1
             """,
@@ -901,7 +918,7 @@ class WorkspaceFileHandler(ContentHandler):
             """
             SELECT COUNT(*) as count
             FROM {schema_prefix}"UserWorkspaceFile"
-            WHERE "isDeleted" = false
+            WHERE "isDeleted" = false AND "isInternal" = false
             """
         )
         total = total_result[0]["count"] if total_result else 0
@@ -915,7 +932,7 @@ class WorkspaceFileHandler(ContentHandler):
               ON uce."contentId" = uwf.id
               AND uce."contentType" = 'WORKSPACE_FILE'::{schema_prefix}"ContentType"
               AND uce."userId" = uw."userId"
-            WHERE uwf."isDeleted" = false
+            WHERE uwf."isDeleted" = false AND uwf."isInternal" = false
             """
         )
         with_embeddings = with_result[0]["count"] if with_result else 0
@@ -927,13 +944,14 @@ class WorkspaceFileHandler(ContentHandler):
         }
 
     async def get_valid_content_ids(self) -> set[str]:
-        # Mirrors ``get_missing_items``: a soft-deleted file's embedding
-        # is orphaned and should be cleaned up.
+        # Mirrors ``get_missing_items``: a soft-deleted file's embedding is
+        # orphaned and should be cleaned up, and so is an internal file's,
+        # embedded before Otto's working files were marked.
         rows = await query_raw_with_schema(
             """
             SELECT id
             FROM {schema_prefix}"UserWorkspaceFile"
-            WHERE "isDeleted" = false
+            WHERE "isDeleted" = false AND "isInternal" = false
             """,
         )
         return {row["id"] for row in rows}
@@ -953,8 +971,9 @@ class ChatSessionHandler(ContentHandler):
 
     async def get_missing_items(self, batch_size: int) -> list[ContentItem]:
         # Dream-pass sessions are titled but are pipeline artifacts, not
-        # user chats — keep them out of the embedding backfill (same
-        # null-safe predicate as the sidebar list in copilot/db.py).
+        # user chats, and the onboarding interview is the sign-up
+        # conversation — keep both out of the embedding backfill (same
+        # null-safe predicates as the sidebar list in copilot/db.py).
         missing = await query_raw_with_schema(
             """
             SELECT
@@ -970,7 +989,10 @@ class ChatSessionHandler(ContentHandler):
               AND btrim(cs.title) <> ''
               AND """
             + exclude_dream_sessions_sql("cs.metadata")
+            + " AND "
+            + exclude_onboarding_interview_sql("cs.metadata")
             + """
+              AND cs."archivedAt" IS NULL
               AND uce."contentId" IS NULL
             LIMIT $1
             """,
@@ -999,8 +1021,11 @@ class ChatSessionHandler(ContentHandler):
             SELECT COUNT(*) as count
             FROM {schema_prefix}"ChatSession"
             WHERE title IS NOT NULL AND btrim(title) <> ''
+              AND "archivedAt" IS NULL
               AND """
             + exclude_dream_sessions_sql()
+            + " AND "
+            + exclude_onboarding_interview_sql()
         )
         total = total_result[0]["count"] if total_result else 0
 
@@ -1013,8 +1038,11 @@ class ChatSessionHandler(ContentHandler):
               AND uce."contentType" = 'CHAT_SESSION'::{schema_prefix}"ContentType"
               AND uce."userId" = cs."userId"
             WHERE cs.title IS NOT NULL AND btrim(cs.title) <> ''
+              AND cs."archivedAt" IS NULL
               AND """
             + exclude_dream_sessions_sql("cs.metadata")
+            + " AND "
+            + exclude_onboarding_interview_sql("cs.metadata")
         )
         with_embeddings = with_result[0]["count"] if with_result else 0
 
@@ -1028,15 +1056,20 @@ class ChatSessionHandler(ContentHandler):
         # Mirrors ``get_missing_items``: sessions without a non-empty
         # title aren't embedded; a session that was deleted or had its
         # title cleared should have its embedding cleaned up. Excluding
-        # dream sessions here also makes the cleanup sweep delete any
-        # dream-session embeddings that were created before the filter.
+        # dream sessions and the onboarding interview here also makes the
+        # cleanup sweep delete any of their embeddings created before the
+        # filter, and excluding archived ones takes a reset expert's chats
+        # out of search.
         rows = await query_raw_with_schema(
             """
             SELECT id
             FROM {schema_prefix}"ChatSession"
             WHERE title IS NOT NULL AND btrim(title) <> ''
+              AND "archivedAt" IS NULL
               AND """
-            + exclude_dream_sessions_sql(),
+            + exclude_dream_sessions_sql()
+            + " AND "
+            + exclude_onboarding_interview_sql(),
         )
         return {row["id"] for row in rows}
 

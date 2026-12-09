@@ -3,6 +3,7 @@ from backend.sdk import (
     APIKeyCredentials,
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaOutput,
     BlockType,
@@ -16,7 +17,18 @@ from ._util import BaseAyrshareInput, create_ayrshare_client
 
 @cost(*AYRSHARE_POST_COSTS)
 class PostToXBlock(Block):
-    """Block for posting to X / Twitter with Twitter-specific options."""
+    """Block for posting to X / Twitter with Twitter-specific options.
+
+    Switched off: posting to X through Ayrshare needs our own X API keys,
+    which we don't send, so every post fails. The native X block
+    (``TwitterPostTweetBlock``) covers posting to X. Saved workflows that
+    have this block still load; running them stops with ``disabled_hint``.
+    """
+
+    disabled_hint = (
+        "Posting to X through Ayrshare no longer works. Replace it with the "
+        '"Twitter Post Tweet" step, which posts from the X account you connect.'
+    )
 
     class Input(BaseAyrshareInput):
         """Input schema for X / Twitter posts."""
@@ -107,12 +119,18 @@ class PostToXBlock(Block):
 
     def __init__(self):
         super().__init__(
+            disabled=True,
             id="9e8f844e-b4a5-4b25-80f2-9e1dd7d67625",
             description="Post to X / Twitter using Ayrshare",
+            # The builder's title for it; read off the class name it would be
+            # "Post To XBlock" in messages.
+            display_name="Post To X",
             categories={BlockCategory.SOCIAL},
             block_type=BlockType.AYRSHARE,
             input_schema=PostToXBlock.Input,
             output_schema=PostToXBlock.Output,
+            is_irreversible_action=True,
+            effect=BlockEffect.EXTERNAL,
         )
 
     async def run(

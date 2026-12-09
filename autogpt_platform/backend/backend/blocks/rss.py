@@ -9,12 +9,15 @@ import pydantic
 from backend.blocks._base import (
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
 )
 from backend.data.model import SchemaField
 from backend.util.request import Requests
+
+MAX_FEED_SIZE = 10 * 1024 * 1024
 
 
 class RSSEntry(pydantic.BaseModel):
@@ -105,35 +108,23 @@ class ReadRSSFeedBlock(Block):
                     ]
                 }
             },
+            effect=BlockEffect.READ,
         )
 
     @staticmethod
     async def parse_feed(url: str) -> dict[str, Any]:
-        # Security fix: Add protection against memory exhaustion attacks
-        MAX_FEED_SIZE = 10 * 1024 * 1024  # 10MB limit for RSS feeds
-
-        # Download feed content with size limit
         try:
-            response = await Requests(raise_for_status=True).get(url)
-
-            # Check content length if available
-            content_length = response.headers.get("Content-Length")
-            if content_length and int(content_length) > MAX_FEED_SIZE:
-                raise ValueError(
-                    f"Feed too large: {content_length} bytes exceeds {MAX_FEED_SIZE} limit"
-                )
-
-            # Get content with size limit
-            content = response.content
-            if len(content) > MAX_FEED_SIZE:
-                raise ValueError(f"Feed too large: exceeds {MAX_FEED_SIZE} byte limit")
-
-            # Parse with feedparser using the validated content
+            # The client holds the download to the feed limit while it reads,
+            # error responses included, so nothing over it is kept or logged.
+            response = await Requests(
+                raise_for_status=True, max_response_bytes=MAX_FEED_SIZE
+            ).get(url)
             # feedparser has built-in protection against XML attacks
-            return feedparser.parse(content)  # type: ignore
+            return feedparser.parse(response.content)  # type: ignore
         except Exception as e:
-            # Log error and return empty feed
-            logging.warning(f"Failed to parse RSS feed from {url}: {e}")
+            # Both are the feed server's to fill, so they go in as reprs:
+            # plain-text logs take a line break in either as a new line.
+            logging.warning(f"Failed to parse RSS feed from {url!r}: {e!r}")
             return {"entries": []}
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
@@ -146,21 +137,38 @@ class ReadRSSFeedBlock(Block):
 
             feed = await self.parse_feed(input_data.rss_url)
             all_entries = []
+            undated_count = 0
 
             for entry in feed["entries"]:
-                pub_date = datetime(*entry["published_parsed"][:6], tzinfo=timezone.utc)
+                parsed_date = entry.get("published_parsed") or entry.get(
+                    "updated_parsed"
+                )
+                if not parsed_date:
+                    undated_count += 1
+                    continue
+                pub_date = datetime(*parsed_date[:6], tzinfo=timezone.utc)
 
                 if pub_date > start_time:
                     rss_entry = RSSEntry(
-                        title=entry["title"],
-                        link=entry["link"],
+                        title=entry.get("title", ""),
+                        link=entry.get("link", ""),
                         description=entry.get("summary", ""),
                         pub_date=pub_date,
                         author=entry.get("author", ""),
-                        categories=[tag["term"] for tag in entry.get("tags", [])],
+                        categories=[
+                            tag["term"]
+                            for tag in entry.get("tags", [])
+                            if tag.get("term")
+                        ],
                     )
                     all_entries.append(rss_entry)
                     yield "entry", rss_entry
 
+            if undated_count:
+                logging.warning(
+                    f"Skipped {undated_count} RSS feed entries without a date"
+                )
+
             yield "entries", all_entries
-            await asyncio.sleep(input_data.polling_rate)
+            if input_data.run_continuously:
+                await asyncio.sleep(input_data.polling_rate)

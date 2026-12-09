@@ -5,8 +5,98 @@ setup_test_user, and setup_admin_user are defined in the parent conftest.py
 (backend/conftest.py) and are available here automatically.
 """
 
+import asyncio
+import pickle
+import uuid
+from types import ModuleType, SimpleNamespace
+
 import pytest
+from prisma.enums import SubscriptionTier
 from pytest_snapshot.plugin import Snapshot
+
+from backend.api.features import oauth_client_metadata, oauth_registration
+from backend.api.utils.rate_limit import RateLimiter
+from backend.copilot.rate_limit import is_user_paywalled as _REAL_IS_USER_PAYWALLED
+from backend.data.pro_activation import UsageActivationState
+from backend.data.user import is_user_account_closed as _REAL_IS_USER_ACCOUNT_CLOSED
+from backend.data.user import is_user_banned as _REAL_IS_USER_BANNED
+from backend.data.user import is_user_refused as _REAL_IS_USER_REFUSED
+from backend.executor import direct_block_execution, direct_block_run_parent
+
+# Every module that imports the check by name.
+_PAYWALL_CHECK_SITES = (
+    "backend.copilot.rate_limit.is_user_paywalled",
+    "backend.api.features.chat.routes.is_user_paywalled",
+    "backend.executor.utils.is_user_paywalled",
+    "backend.api.features.integrations.router.is_user_paywalled",
+    "backend.api.external.v2.mcp_calls.is_user_paywalled",
+    "backend.copilot.gate.workflow.is_user_paywalled",
+)
+_BAN_CHECK_SITES = (
+    "backend.data.user.is_user_banned",
+    "backend.api.external.middleware.is_user_banned",
+    "backend.api.ws_api.is_user_banned",
+    "backend.data.auth.oauth.is_user_banned",
+    "backend.api.features.account_deletion.restore.is_user_banned",
+)
+# Background work is refused for a banned or a closed account.
+_REFUSAL_CHECK_SITES = (
+    "backend.api.features.integrations.router.is_user_refused",
+    "backend.executor.utils.is_user_refused",
+)
+# A WebSocket's per-message check reads the ban, then the closure.
+_CLOSURE_CHECK_SITES = ("backend.api.ws_api.is_user_account_closed",)
+
+
+@pytest.fixture
+def blocks_run_in_process(monkeypatch):
+    """Direct block runs run on the test's own loop, so a route test can see what
+    its stub block was called with; what they are given and return still crosses
+    the boundary a run's process does. Runs in their own process are tested in
+    ``executor/direct_block_execution_test.py``."""
+    monkeypatch.setattr(direct_block_execution, "_run_parent", _RunsInProcess())
+
+
+class _RunsInProcess:
+    def running(self) -> bool:
+        return True
+
+    async def run(self, block, input_data, execute_kwargs, timeout):
+        input_data, execute_kwargs = pickle.loads(
+            pickle.dumps((input_data, execute_kwargs))
+        )
+        async with asyncio.timeout(timeout):
+            outputs = await direct_block_run_parent._collect(
+                block.execute(input_data, **execute_kwargs)
+            )
+        return direct_block_run_parent.encode_outputs(outputs)
+
+
+@pytest.fixture
+def fresh_registration_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OAuth client registrations count per address for an hour; limits of the
+    test's own keep reruns from reaching the cap."""
+    _fresh_limiters(monkeypatch, oauth_registration, "_per_ip_limiter")
+
+
+@pytest.fixture
+def fresh_metadata_document_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """New metadata-document clients count per user for an hour, likewise."""
+    _fresh_limiters(monkeypatch, oauth_client_metadata, "_per_user_limiter")
+
+
+def _fresh_limiters(
+    monkeypatch: pytest.MonkeyPatch, module: ModuleType, per_caller: str
+) -> None:
+    run = uuid.uuid4().hex
+    for name in (per_caller, "_overall_limiter"):
+        limiter: RateLimiter = getattr(module, name)
+        fresh = RateLimiter(
+            f"{limiter.name}:test:{run}",
+            max_requests=limiter.max_requests,
+            window_seconds=limiter.window_seconds,
+        )
+        monkeypatch.setattr(module, name, fresh)
 
 
 @pytest.fixture
@@ -92,5 +182,150 @@ def _bypass_paywall(mocker):
     bypassing this helper.
     """
     paywall_off = mocker.AsyncMock(return_value=False)
-    mocker.patch("backend.copilot.rate_limit.is_user_paywalled", new=paywall_off)
-    mocker.patch("backend.executor.utils.is_user_paywalled", new=paywall_off)
+    for site in _PAYWALL_CHECK_SITES:
+        mocker.patch(site, new=paywall_off)
+
+
+@pytest.fixture
+def paywalled_user(mocker, set_platform_payment, test_user_id):
+    """Make the signed-in test user one without a plan, judged by the real check.
+
+    Undoes ``_bypass_paywall``, stubs the stored tier and turns payment on, so a
+    402 comes from the same ``is_user_paywalled`` production runs.
+    """
+
+    async def no_plan(user_id: str) -> UsageActivationState:
+        return UsageActivationState(
+            user_id=user_id, tier=SubscriptionTier.NO_TIER, ready=True
+        )
+
+    for site in _PAYWALL_CHECK_SITES:
+        mocker.patch(site, new=_REAL_IS_USER_PAYWALLED)
+    mocker.patch(
+        "backend.copilot.usage_activation.pro_activation_db",
+        return_value=SimpleNamespace(get_usage_activation_state=no_plan),
+    )
+    set_platform_payment(True)
+    return test_user_id
+
+
+@pytest.fixture(autouse=True)
+def _no_bans(mocker):
+    """No account is banned unless a test asks for ``real_ban_lookup``. Once a
+    session test has connected Prisma, the real lookup would query it from
+    TestClient's own event loop."""
+    ban_off = mocker.AsyncMock(return_value=False)
+    for site in _BAN_CHECK_SITES + _REFUSAL_CHECK_SITES + _CLOSURE_CHECK_SITES:
+        mocker.patch(site, new=ban_off)
+
+
+@pytest.fixture(autouse=True)
+def onboarding_interview_flag(mocker):
+    """The onboarding interview's flag reads on in every API test, as no flag
+    service runs here; the tests of the flag set it off themselves."""
+    return mocker.patch(
+        "backend.api.features.onboarding_dump.interview.evaluate_feature_flag",
+        new=mocker.AsyncMock(return_value=(True, True)),
+    )
+
+
+@pytest.fixture(autouse=True)
+def onboarding_interview_arm(mocker):
+    """Nobody is enrolled in the onboarding interview experiment in an API
+    test, so the flag alone decides, as with no experiment configured; the
+    tests of the arm serve one themselves."""
+    return mocker.patch(
+        "backend.api.features.onboarding_dump.interview.assign_experiment",
+        new=mocker.AsyncMock(return_value=None),
+    )
+
+
+@pytest.fixture(autouse=True)
+def interview_takes(mocker):
+    """The onboarding interview's takes are recorded on fakes in every API
+    test, so no test writes their rows; the tests of the takes read what was
+    written from here."""
+    from types import SimpleNamespace
+
+    from backend.data import onboarding_interview_takes as real
+
+    fake = SimpleNamespace(
+        open_take=mocker.AsyncMock(),
+        set_take_counts=mocker.AsyncMock(),
+        end_take=mocker.AsyncMock(),
+        confirm_take_profile=mocker.AsyncMock(),
+        take_end_reason=real.take_end_reason,
+    )
+    mocker.patch("backend.api.features.onboarding_dump.interview.takes", new=fake)
+    # Counting reads the interview back, which these tests' sessions are not.
+    fake.count_typed_take = mocker.patch(
+        "backend.api.features.onboarding_dump.interview._count_typed_take",
+        new=mocker.AsyncMock(),
+    )
+    mocker.patch(
+        "backend.api.features.onboarding_dump.routes.confirm_take_profile",
+        new=fake.confirm_take_profile,
+    )
+    return fake
+
+
+@pytest.fixture
+def real_ban_lookup(mocker):
+    """Undoes ``_no_bans``."""
+    for site in _BAN_CHECK_SITES:
+        mocker.patch(site, new=_REAL_IS_USER_BANNED)
+    for site in _REFUSAL_CHECK_SITES:
+        mocker.patch(site, new=_REAL_IS_USER_REFUSED)
+    for site in _CLOSURE_CHECK_SITES:
+        mocker.patch(site, new=_REAL_IS_USER_ACCOUNT_CLOSED)
+
+
+@pytest.fixture
+def auth_row(mocker, real_ban_lookup):
+    """Give a fresh user id an auth row in one ban state, read by the real
+    ``is_user_banned``: ``auth_row("banned" | "until_tomorrow" | "lapsed" |
+    "unbanned") -> user_id``."""
+    import uuid
+    from datetime import datetime, timedelta, timezone
+
+    from prisma.models import AuthUser
+
+    from backend.data import db
+    from backend.data import user as user_module
+
+    now = datetime.now(timezone.utc)
+    states = {
+        "banned": (True, None),
+        "until_tomorrow": (True, now + timedelta(days=1)),
+        "lapsed": (True, now - timedelta(minutes=1)),
+        "unbanned": (None, None),
+    }
+    rows: dict[str, AuthUser] = {}
+
+    async def find_unique(where):
+        return rows.get(where["id"])
+
+    # Connected, so the lookup reads the row here rather than over the RPC.
+    mocker.patch.object(db, "is_connected", return_value=True)
+    mocker.patch.object(user_module, "AuthUser").prisma.return_value.find_unique = (
+        find_unique
+    )
+
+    def make(state: str) -> str:
+        user_id = str(uuid.uuid4())
+        banned, ban_expires = states[state]
+        rows[user_id] = AuthUser(
+            id=user_id,
+            name="Test",
+            email=f"{user_id}@example.com",
+            emailVerified=True,
+            banned=banned,
+            banExpires=ban_expires,
+            createdAt=now,
+            updatedAt=now,
+        )
+        return user_id
+
+    yield make
+    for user_id in rows:
+        _REAL_IS_USER_BANNED.cache_delete(user_id)
