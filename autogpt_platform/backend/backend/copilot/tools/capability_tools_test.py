@@ -88,16 +88,10 @@ def skills():
     """The session's skill list is per user and read through Redis and the
     workspace; stub it empty so no test here reaches either.  A test that
     wants skills sets ``skills.return_value``."""
-    with (
-        patch(
-            "backend.copilot.tools.session_registry.is_skills_feature_enabled",
-            AsyncMock(return_value=True),
-        ),
-        patch(
-            "backend.copilot.tools.session_registry.list_all_skills",
-            AsyncMock(return_value=[]),
-        ) as listed,
-    ):
+    with patch(
+        "backend.copilot.tools.session_registry.list_all_skills",
+        AsyncMock(return_value=[]),
+    ) as listed:
         yield listed
 
 

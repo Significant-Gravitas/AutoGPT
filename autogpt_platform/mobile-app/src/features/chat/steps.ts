@@ -181,3 +181,51 @@ export function groupParts(parts: UIMessage["parts"]): Block[] {
   closeRun();
   return blocks;
 }
+
+export interface LiveTail {
+  visibleBlocks: Block[];
+  isThinking: boolean;
+  activeKind: VisibleStepKind | null;
+}
+
+/**
+ * While a reply is streaming, collapses any trailing steps and reasoning blocks
+ * into one live thinking line rather than stacking a step rail.
+ */
+export function splitLiveTail(blocks: Block[], isLive: boolean): LiveTail {
+  if (!isLive) {
+    return {
+      visibleBlocks: blocks.filter((block) => block.kind !== "thinking"),
+      isThinking: false,
+      activeKind: null,
+    };
+  }
+  let cut = blocks.length;
+  while (
+    cut > 0 &&
+    (blocks[cut - 1].kind === "steps" || blocks[cut - 1].kind === "thinking")
+  ) {
+    cut -= 1;
+  }
+  if (blocks.length > 0 && cut === blocks.length) {
+    return { visibleBlocks: blocks, isThinking: false, activeKind: null };
+  }
+  return {
+    visibleBlocks: blocks.slice(0, cut),
+    isThinking: true,
+    activeKind: activeStepKind(blocks.slice(cut)),
+  };
+}
+
+function activeStepKind(blocks: Block[]): VisibleStepKind | null {
+  for (let blockIndex = blocks.length - 1; blockIndex >= 0; blockIndex -= 1) {
+    const block = blocks[blockIndex];
+    if (block.kind !== "steps") continue;
+    for (let stepIndex = block.steps.length - 1; stepIndex >= 0; stepIndex -= 1) {
+      if (block.steps[stepIndex].state === "running") {
+        return block.steps[stepIndex].kind;
+      }
+    }
+  }
+  return null;
+}
