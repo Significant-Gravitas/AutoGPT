@@ -35,6 +35,10 @@ from backend.data.model import (
     is_sdk_default,
 )
 from backend.integrations.codex.access import has_codex_access_for_discovery
+from backend.integrations.credential_input import (
+    InvalidCredentialInputError,
+    normalize_user_supplied_credentials,
+)
 from backend.integrations.credentials_store import (
     is_system_credential,
     provider_matches,
@@ -44,6 +48,7 @@ from backend.integrations.oauth import CREDENTIALS_BY_PROVIDER, HANDLERS_BY_NAME
 from backend.integrations.oauth.microsoft_identity import MICROSOFT_PROVIDERS
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import InvalidInputError
+from backend.util.product_analytics import track_integration_connected
 from backend.util.settings import Settings
 
 if TYPE_CHECKING:
@@ -484,6 +489,13 @@ async def complete_oauth(
 
     # Store credentials
     await creds_manager.create(auth.user_id, credentials)
+    track_integration_connected(
+        user_id=auth.user_id,
+        provider=credentials.provider,
+        credential_type=credentials.type,
+        method="oauth",
+        surface="api",
+    )
 
     logger.info(f"Successfully completed external OAuth for provider {provider}")
 
@@ -620,6 +632,11 @@ async def create_credential(
             detail=f"Unsupported credential type: {request.type}",
         )
 
+    try:
+        normalize_user_supplied_credentials(credentials)
+    except InvalidCredentialInputError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
     # Store credentials
     try:
         await creds_manager.create(auth.user_id, credentials)
@@ -631,6 +648,13 @@ async def create_credential(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to store credentials",
         )
+    track_integration_connected(
+        user_id=auth.user_id,
+        provider=provider,
+        credential_type=credentials.type,
+        method="manual",
+        surface="api",
+    )
 
     logger.info(f"Created {request.type} credentials for provider {provider}")
 
