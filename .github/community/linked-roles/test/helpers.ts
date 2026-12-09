@@ -237,6 +237,8 @@ export class FakeDiscord {
   refusedRoles = new Set<string>();
   // Roles Discord refuses to add, while it still lets the bot remove them.
   refusedAdds = new Set<string>();
+  // An HTTP status for Discord to answer every member read with.
+  memberReadFailure: number | null = null;
   refuseBadgeRemoval = false;
   // An HTTP status for Discord to answer every role-connection write with.
   connectionFailure: number | null = null;
@@ -292,6 +294,7 @@ export class FakeDiscord {
 
     net.on("GET", new RegExp(`^${api}/guilds/${GUILD_ID}/members/([^/]+)$`), (request, url) => {
       if (!isBot(request)) return json({ code: 0 }, 401);
+      if (this.memberReadFailure !== null) return json({ code: 0 }, this.memberReadFailure);
       const userId = url.pathname.split("/").pop() ?? "";
       const member = this.members.get(userId);
       if (!member) return json({ message: "Unknown Member", code: 10007 }, 404);

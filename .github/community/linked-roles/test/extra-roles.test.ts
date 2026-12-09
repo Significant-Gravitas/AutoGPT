@@ -412,6 +412,23 @@ describe("extra roles beside the tiers", () => {
     expect(await entries("dA")).toEqual([{ role_id: ROLE, by: "bot", at: world.clock.now, off: false }]);
   });
 
+  it("still forgets a removal by a person on a relink when the member's roles can't be read", async () => {
+    world.github.users.set(324, { login: "first", opened: 8, merged: 7 });
+    world.github.users.set(325, { login: "second", opened: 9, merged: 8 });
+    world.discord.members.set("dA", { roles: [], pending: false });
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dA", githubUserId: 324 });
+    removeByHand("dA", ROLE);
+    world.clock.advance(HOUR);
+    await makeDue();
+    await runCron(world.env, world.deps);
+    expect(await entries("dA")).toEqual([expect.objectContaining({ off: true })]);
+
+    world.discord.memberReadFailure = 503;
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dA", githubUserId: 325 });
+
+    expect(await entries("dA")).toEqual([]);
+  });
+
   it("keeps who gave an extra role when a later one fails part way, and takes both off on unlink", async () => {
     await env.DB.prepare(
       "INSERT INTO extra_roles (role_id, name, min_opened, min_merged) VALUES ('role-veteran', 'Veteran', 1, 20)",
