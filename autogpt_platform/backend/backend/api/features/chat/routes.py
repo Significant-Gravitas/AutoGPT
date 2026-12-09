@@ -36,6 +36,12 @@ from backend.api.features.chat.removed_chat import (
 from backend.api.features.experts import experts_db
 from backend.api.features.experts.models import Expert
 from backend.api.features.local_executor.gating import is_local_executor_enabled
+from backend.api.features.onboarding_dump.interview import (
+    admit_onboarding_interview_turn,
+    enforce_onboarding_interview_allowance,
+    record_onboarding_interview_turn_started,
+    typed_message_accepted,
+)
 from backend.blocks.desktop._api import DesktopStream
 from backend.copilot import active_turns
 from backend.copilot import service as chat_service
@@ -105,6 +111,12 @@ from backend.copilot.offers import (
     EntitlementUnavailable,
     advanced_tier_entitled,
     get_connection_offers,
+)
+from backend.copilot.onboarding_interview import (
+    INTERVIEW_NO_CONNECTION_CHANGE,
+    InterviewTurnPlan,
+    analytics_surface,
+    is_onboarding_interview,
 )
 from backend.copilot.pending_message_helpers import (
     QueuePendingMessageResponse,
@@ -321,6 +333,16 @@ async def enforce_platform_allowance(user_id: str) -> None:
             detail="Rate limit service degraded, retry shortly",
             headers={"Retry-After": "30"},
         ) from e
+
+
+async def _record_interview_turn_started(
+    user_id: str, session_id: str, plan: InterviewTurnPlan
+) -> None:
+    # The person's message is in the interview now, so it outranks a voice
+    # call of theirs that ended before it; a message refused before this
+    # point, at the budget or the queue, outranks nothing.
+    await typed_message_accepted(user_id)
+    await record_onboarding_interview_turn_started(user_id, session_id, plan)
 
 
 async def _chat_message_reply_status_for_http(
@@ -1798,6 +1820,9 @@ async def change_session_connection_route(
     History is not rewritten. Turns already stamped keep the connection they
     ran on, so a chat that hit a limit and carried on elsewhere reads as
     exactly that.
+
+    An onboarding interview is refused with 409: it owns its route, and on
+    any other one its turns would not end at Otto's end signal.
     """
     auth_provider = request.llm_auth_provider
     credential_id = request.llm_credential_id
@@ -1809,6 +1834,10 @@ async def change_session_connection_route(
             status_code=422,
             detail=f"{auth_provider}_credential_required",
         )
+
+    session = await get_chat_session_metadata(session_id, user_id)
+    if session is not None and is_onboarding_interview(session):
+        raise HTTPException(status_code=409, detail=INTERVIEW_NO_CONNECTION_CHANGE)
 
     transports = await get_chat_transports(user_id)
     target = next(
@@ -2529,6 +2558,30 @@ async def stream_chat_post(
                 message = normalise_user_message(message)
             except EmptyUserMessage as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
+        # An onboarding interview admits its own turns, in place of the paywall
+        # and allowance checks below, and charges its own budget when the turn
+        # is dispatched.
+        interview_plan = None
+        if is_onboarding_interview(session):
+            interview_plan = await admit_onboarding_interview_turn(
+                session,
+                user_id,
+                is_user_message=request.is_user_message,
+                expert_kickoff=request.expert_kickoff,
+                has_attachments=bool(request.file_ids or request.folder_ids),
+            )
+            # The interview runs on its own fast route and in its own typed
+            # style, before anyone has a plan: the request's model tier, voice
+            # mode and approval mode are not the interview's to change, and
+            # its turns carry no page context.
+            request = request.model_copy(
+                update={
+                    "model": None,
+                    "voice": False,
+                    "autopilot_mode": None,
+                    "context": None,
+                }
+            )
         await _apply_autopilot_mode(session, user_id, request.autopilot_mode)
 
         await enforce_model_entitlement(request.model, session, user_id)
@@ -2550,7 +2603,7 @@ async def stream_chat_post(
         )
 
         is_platform_route = session.metadata.llm_auth_provider == "platform"
-        if is_platform_route:
+        if is_platform_route and interview_plan is None:
             await enforce_payment_paywall(user_id)
         elif session.metadata.llm_auth_provider == "codex":
             await enforce_codex_access_http(user_id)
@@ -2651,6 +2704,12 @@ async def stream_chat_post(
                 folder_ids=request.folder_ids,
                 expert_id=session.expert_id,
                 client_message_id=client_message_id,
+                # Queued, the message is in the interview all the same.
+                on_queued=(
+                    (lambda: typed_message_accepted(user_id))
+                    if interview_plan is not None
+                    else None
+                ),
             )
         except HTTPException as exc:
             if exc.status_code != 409:
@@ -2706,7 +2765,7 @@ async def stream_chat_post(
     # neither the platform paywall nor its USD usage windows apply. Admission,
     # pending-message frequency, and concurrent-turn caps remain enforced by
     # the shared scheduling path below.
-    if user_id and is_platform_route:
+    if user_id and is_platform_route and interview_plan is None:
         await enforce_platform_allowance(user_id)
 
     # Enrich message with file metadata if file_ids are provided.
@@ -2765,10 +2824,15 @@ async def stream_chat_post(
         if claim == "claimed" and client_message_id is not None:
             await accept_client_message(session_id, client_message_id, claim_owner)
 
+    turn_id: str | None = None
+    queued_behind_cap = False
     try:
-        if claim == "accepted":
-            turn_id = None
-        else:
+        if claim != "accepted":
+            if interview_plan is not None:
+                # Charged once the key is this request's, so a retransmit the
+                # claim turned away costs nothing, and a refusal here releases
+                # the key below.
+                await enforce_onboarding_interview_allowance(user_id)
             turn_id = await schedule_chat_turn(
                 session_id=session_id,
                 user_id=user_id,
@@ -2783,6 +2847,7 @@ async def stream_chat_post(
                 expert_id=session.expert_id,
                 session_origin=session.metadata.origin,
                 session_source_platform=session.metadata.source_platform,
+                session_surface=analytics_surface(session),
                 context=request.context,
                 voice=request.voice,
                 file_ids=sanitized_file_ids,
@@ -2863,10 +2928,14 @@ async def stream_chat_post(
             f"[STREAM] Queued turn for session={session_id} "
             f"(running cap reached; inflight cap={inflight_cap})"
         )
-        return _empty_ui_message_stream_response()
+        queued_behind_cap = True
     except BaseException:
         await release_client_message_claim()
         raise
+    if queued_behind_cap:
+        if interview_plan is not None:
+            await _record_interview_turn_started(user_id, session_id, interview_plan)
+        return _empty_ui_message_stream_response()
     await accept_client_message_claim()
 
     if turn_id is None:
@@ -2893,6 +2962,8 @@ async def stream_chat_post(
             # The user carried the chat on, so a pending "Resume at reset"
             # would repeat their turn.
             cancel_resume_at_reset_in_background(session_id, user_id)
+        if interview_plan is not None:
+            await _record_interview_turn_started(user_id, session_id, interview_plan)
 
     setup_time = (time.perf_counter() - stream_start_time) * 1000
     logger.info(
@@ -3094,7 +3165,15 @@ async def queue_pending_message(
 ):
     """Queue a follow-up message while the session has an active turn."""
     session = await _validate_and_get_writable_session(session_id, user_id)
-    if session.metadata.llm_auth_provider == "platform":
+    if is_onboarding_interview(session):
+        await admit_onboarding_interview_turn(
+            session,
+            user_id,
+            has_attachments=bool(request.file_ids or request.folder_ids),
+        )
+        # An interview's turns carry no page context.
+        request = request.model_copy(update={"context": None})
+    elif session.metadata.llm_auth_provider == "platform":
         await enforce_payment_paywall(user_id)
     elif session.metadata.llm_auth_provider == "codex":
         await enforce_codex_access_http(user_id)
@@ -3131,7 +3210,7 @@ async def queue_pending_message(
             status_code=409,
             detail="Session has no active turn. Start a new turn with POST /stream.",
         )
-    return await queue_pending_for_http(
+    queued = await queue_pending_for_http(
         session_id=session_id,
         user_id=user_id,
         message=request.message,
@@ -3140,7 +3219,13 @@ async def queue_pending_message(
         folder_ids=request.folder_ids,
         expert_id=session.expert_id,
         client_message_id=client_message_id,
+        on_queued=(
+            (lambda: typed_message_accepted(user_id))
+            if is_onboarding_interview(session)
+            else None
+        ),
     )
+    return queued
 
 
 @router.get(

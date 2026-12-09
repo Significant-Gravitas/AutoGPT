@@ -14,6 +14,38 @@ import autogpt_local_executor.config as config_module
 from autogpt_local_executor.config import ShimConfig, load_config
 
 
+def test_what_a_config_file_sets_is_read_apart_from_what_it_comes_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`connect` asks what the file a run names says, to know what the
+    run said itself: the settings the file names, and none it leaves to
+    their defaults or to the environment."""
+    monkeypatch.setenv("AUTOGPT_SHIM_ENABLE_SHELL", "false")
+    mine = tmp_path / "mine.toml"
+    mine.write_text(
+        f"platform_url = \"https://autogpt.example\"\nallowed_root = '{tmp_path}'\n",
+        encoding="utf-8",
+    )
+
+    assert config_module.file_settings(mine) == {
+        "platform_url": "https://autogpt.example",
+        "allowed_root": tmp_path,
+    }
+    # It is what a load is made from.
+    loaded = load_config(config_path=mine)
+    assert (loaded.platform_url, loaded.allowed_root, loaded.enable_shell) == (
+        "https://autogpt.example",
+        tmp_path,
+        False,
+    )
+    # No file at the default place sets nothing, and a file that was named
+    # and is not there is no file that sets nothing.
+    monkeypatch.setattr(config_module, "_default_config_path", lambda: tmp_path / "none.toml")
+    assert config_module.file_settings() == {}
+    with pytest.raises(config_module.ConfigFileError, match="no such config file"):
+        config_module.file_settings(tmp_path / "none.toml")
+
+
 def test_default_values_present() -> None:
     cfg = ShimConfig()
     assert cfg.oauth_client_id == "autogpt-local-executor"
