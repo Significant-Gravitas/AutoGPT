@@ -3,8 +3,12 @@
 import { useGetExperimentalListLocalExecutors } from "@/app/api/__generated__/endpoints/copilot/copilot";
 import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
+// Asked for only while the person is looking at the list (the menu, the
+// folder dialog or the setup steps), where a computer that connects or goes
+// shows up within 3 s. A choice that goes stale while nobody looks is caught
+// when the menu next opens, or when the chat is created.
 const EXECUTOR_POLL_INTERVAL_MS = 3_000;
 const NO_MACHINES: ExecutorMachine[] = [];
 
@@ -50,12 +54,14 @@ export function useExecutionTargetPicker() {
   );
   const error = useCopilotUIStore((state) => state.executionTargetError);
   const setError = useCopilotUIStore((state) => state.setExecutionTargetError);
+  const [isMenuOpen, setMenuOpen] = useState(false);
+  const [isSetupOpen, setSetupOpen] = useState(false);
+  const isLocal = target.kind === "local";
+  const isLooking = isMenuOpen || isSetupOpen || (isLocal && isOpen);
 
   const machinesQuery = useGetExperimentalListLocalExecutors({
     query: {
-      // Asked for only while the folder dialog is open. A choice that goes
-      // stale after it closes is caught when the chat is created.
-      enabled: target.kind === "local" && isOpen,
+      enabled: isLooking,
       refetchInterval: EXECUTOR_POLL_INTERVAL_MS,
       staleTime: 2_000,
     },
@@ -69,45 +75,34 @@ export function useExecutionTargetPicker() {
   useEffect(
     function reconcileSelectedMachine() {
       if (target.kind !== "local" || !machinesQuery.isSuccess) return;
+      if (!target.machineID) return;
 
-      if (machines.length === 0) {
-        if (target.machineID || target.connectionID || target.directoryRef) {
+      const connectedMachine = machines.find(
+        (machine) => machine.machine_id === target.machineID,
+      );
+      // Gone: the chat stays on that computer, which can come back, rather
+      // than moving to another one the person did not choose.
+      if (!connectedMachine) {
+        if (target.connectionID || target.directoryRef) {
           setTarget({
-            kind: "local",
-            machineID: null,
-            machineLabel: null,
+            ...target,
             connectionID: null,
             browseID: null,
             directoryRef: null,
             displayPath: null,
           });
           setError(
-            `${target.machineLabel ?? "The selected computer"} is offline. Reconnect it before starting this chat.`,
+            `${target.machineLabel ?? "The chosen computer"} is offline. Reconnect it, or choose another computer under Run on.`,
           );
         }
         return;
       }
 
-      if (!target.machineID) {
-        setTarget(localTargetForMachine(machines[0]));
-        return;
-      }
-
-      const connectedMachine = machines.find(
-        (machine) => machine.machine_id === target.machineID,
-      );
-      if (!connectedMachine) {
-        const replacement = machines[0];
-        setTarget(localTargetForMachine(replacement));
-        setError(
-          `${target.machineLabel ?? "The selected computer"} is offline. Choose a folder on ${replacement.display_name} instead.`,
-        );
-        return;
-      }
-
       if (connectedMachine.connection_id !== target.connectionID) {
         setTarget(localTargetForMachine(connectedMachine));
-        setError("Your Local PC reconnected. Choose the folder again.");
+        setError(
+          `${connectedMachine.display_name} reconnected. Choose the folder again.`,
+        );
       }
     },
     [machines, machinesQuery.isSuccess, setError, setTarget, target],
@@ -119,32 +114,19 @@ export function useExecutionTargetPicker() {
     setOpen(false);
   }
 
-  function selectLocal() {
-    setError(null);
-    if (target.kind !== "local") {
-      const firstMachine = machines[0];
-      setTarget(
-        firstMachine
-          ? localTargetForMachine(firstMachine)
-          : {
-              kind: "local",
-              machineID: null,
-              machineLabel: null,
-              connectionID: null,
-              browseID: null,
-              directoryRef: null,
-              displayPath: null,
-            },
-      );
-    }
-    setOpen(true);
-  }
-
+  // A chat on a computer needs a folder on it, so choosing one goes straight
+  // on to its folders. Choosing the computer already in use keeps its folder.
   function selectMachine(machineID: string) {
     const machine = machines.find((item) => item.machine_id === machineID);
     if (!machine) return;
-    setTarget(localTargetForMachine(machine));
+    const isSame =
+      target.kind === "local" &&
+      target.machineID === machine.machine_id &&
+      target.connectionID === machine.connection_id;
+    if (isSame && target.directoryRef) return;
+    if (!isSame) setTarget(localTargetForMachine(machine));
     setError(null);
+    setOpen(true);
   }
 
   function selectDirectory(
@@ -170,16 +152,19 @@ export function useExecutionTargetPicker() {
     target,
     isOpen,
     setOpen,
+    isMenuOpen,
+    setMenuOpen,
+    isSetupOpen,
+    setSetupOpen,
     error,
-    setError,
     invalidateDirectorySelection,
     machines,
+    hasCheckedMachines: machinesQuery.isSuccess,
     isLoadingMachines: machinesQuery.isLoading,
     isRefreshingMachines: machinesQuery.isFetching,
     isMachinesError: machinesQuery.isError,
     retryMachines: machinesQuery.refetch,
     selectCloud,
-    selectLocal,
     selectMachine,
     selectDirectory,
   };

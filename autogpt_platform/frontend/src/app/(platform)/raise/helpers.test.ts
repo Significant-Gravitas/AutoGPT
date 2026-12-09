@@ -123,21 +123,25 @@ describe("restoring a persisted draft", () => {
   });
 
   test("backfills the skipped-voice label when the draft is past the voice beat", () => {
-    saveDraft({ ...EMPTY_DRAFT, step: "budget", voiceLabel: null });
+    saveDraft("user-1", { ...EMPTY_DRAFT, step: "budget", voiceLabel: null });
 
-    expect(loadDraft().voiceLabel).toBe(VOICE_SKIPPED_LABEL);
+    expect(loadDraft("user-1").voiceLabel).toBe(VOICE_SKIPPED_LABEL);
   });
 
   test("leaves the voice beat unanswered when the draft has not reached it", () => {
-    saveDraft({ ...EMPTY_DRAFT, step: "about", voiceLabel: null });
+    saveDraft("user-1", { ...EMPTY_DRAFT, step: "about", voiceLabel: null });
 
-    expect(loadDraft().voiceLabel).toBeNull();
+    expect(loadDraft("user-1").voiceLabel).toBeNull();
   });
 
   test("keeps an explicitly picked voice label", () => {
-    saveDraft({ ...EMPTY_DRAFT, step: "budget", voiceLabel: "Direct" });
+    saveDraft("user-1", {
+      ...EMPTY_DRAFT,
+      step: "budget",
+      voiceLabel: "Direct",
+    });
 
-    expect(loadDraft().voiceLabel).toBe("Direct");
+    expect(loadDraft("user-1").voiceLabel).toBe("Direct");
   });
 
   test("answers the area from the role an earlier draft was started with", () => {
@@ -151,7 +155,7 @@ describe("restoring a persisted draft", () => {
       step: "about",
     });
 
-    const draft = loadDraft();
+    const draft = loadDraft("user-1");
     expect(draft).toMatchObject({
       category: "marketing",
       color: "rose-300",
@@ -168,7 +172,7 @@ describe("restoring a persisted draft", () => {
       step: "name",
     });
 
-    expect(loadDraft()).toMatchObject({
+    expect(loadDraft("user-1")).toMatchObject({
       category: "finance",
       color: colorForCategory("finance"),
       step: "name",
@@ -178,14 +182,14 @@ describe("restoring a persisted draft", () => {
   test("keeps a custom role when reopening a draft without a job title", () => {
     saveDraftFromEarlierBuild({ role: "Invoice chaser", step: "avatar" });
 
-    const draft = loadDraft();
+    const draft = loadDraft("user-1");
     expect(draft).toMatchObject({
       step: "jobTitle",
       category: "finance",
       legacyRole: "Invoice chaser",
     });
-    saveDraft(draft);
-    expect(loadDraft()).toEqual(draft);
+    saveDraft("user-1", draft);
+    expect(loadDraft("user-1")).toEqual(draft);
   });
 
   test("moves a draft parked on the old area beat on to the avatar", () => {
@@ -197,7 +201,7 @@ describe("restoring a persisted draft", () => {
       step: "category",
     });
 
-    expect(loadDraft()).toMatchObject({
+    expect(loadDraft("user-1")).toMatchObject({
       category: "marketing",
       step: "avatar",
     });
@@ -206,13 +210,16 @@ describe("restoring a persisted draft", () => {
   test("opens a draft still on the retired role question at the area beat", () => {
     saveDraftFromEarlierBuild({ hasStarted: true, role: null, step: "role" });
 
-    expect(loadDraft()).toMatchObject({ category: null, step: "category" });
+    expect(loadDraft("user-1")).toMatchObject({
+      category: null,
+      step: "category",
+    });
   });
 
   test("moves a draft parked on the retired kit step onto budget", () => {
     saveDraftFromEarlierBuild({ step: "kit" });
 
-    expect(loadDraft().step).toBe("budget");
+    expect(loadDraft("user-1").step).toBe("budget");
   });
 
   test("sends a draft from before the job title beat back to that beat", () => {
@@ -223,7 +230,7 @@ describe("restoring a persisted draft", () => {
       step: "avatar",
     });
 
-    expect(loadDraft()).toEqual({
+    expect(loadDraft("user-1")).toEqual({
       ...EMPTY_DRAFT,
       hasStarted: true,
       category: "marketing",
@@ -235,10 +242,47 @@ describe("restoring a persisted draft", () => {
   test("restarts the flow when the stored step is not a known step", () => {
     saveDraftFromEarlierBuild({ step: "space-invaders" });
 
-    expect(loadDraft().step).toBe(EMPTY_DRAFT.step);
+    expect(loadDraft("user-1").step).toBe(EMPTY_DRAFT.step);
+  });
+});
+
+describe("a persisted draft's owner", () => {
+  const started: RaiseDraft = {
+    ...EMPTY_DRAFT,
+    hasStarted: true,
+    step: "voice",
+    name: "Tally",
+    about: "Private notes about my clients",
+  };
+
+  beforeEach(() => {
+    window.sessionStorage.clear();
+  });
+
+  test("restores it for the account that saved it", () => {
+    saveDraft("user-1", started);
+
+    expect(loadDraft("user-1")).toEqual(started);
+  });
+
+  test("starts another account over and drops the draft", () => {
+    saveDraft("user-1", started);
+
+    expect(loadDraft("user-2")).toEqual(EMPTY_DRAFT);
+    expect(window.sessionStorage.getItem("raise-expert-draft")).toBeNull();
+  });
+
+  test("drops a draft saved before drafts recorded their owner", () => {
+    window.sessionStorage.setItem(
+      "raise-expert-draft",
+      JSON.stringify(started),
+    );
+
+    expect(loadDraft("user-1")).toEqual(EMPTY_DRAFT);
+    expect(window.sessionStorage.getItem("raise-expert-draft")).toBeNull();
   });
 });
 
 function saveDraftFromEarlierBuild(fields: object) {
-  saveDraft({ ...EMPTY_DRAFT, ...fields } as RaiseDraft);
+  saveDraft("user-1", { ...EMPTY_DRAFT, ...fields } as RaiseDraft);
 }

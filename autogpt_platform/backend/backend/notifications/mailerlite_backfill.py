@@ -18,9 +18,9 @@ Idempotent by construction: current membership is read first, so a second run
 finds nothing to do and a failed call is simply picked up by the next run.
 """
 
-import asyncio
 import logging
 import re
+from asyncio import sleep
 from datetime import datetime
 from enum import Enum
 from typing import Any
@@ -255,7 +255,7 @@ async def apply(
     ]
     for index, (decision, chunk) in enumerate(batches):
         if index:
-            await asyncio.sleep(_interval_before(decision))
+            await sleep(_interval_before(decision))
         if kept_out:
             chunk = await _writable(chunk, decision, result, kept_out)
         if not chunk:

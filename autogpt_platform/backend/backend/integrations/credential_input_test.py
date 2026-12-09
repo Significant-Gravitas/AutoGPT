@@ -1,3 +1,4 @@
+import gc
 import time
 
 import pytest
@@ -105,12 +106,22 @@ def test_checking_many_headers_stays_linear():
     event loop; comparing each name with every earlier one took about 6 s
     for 16,000 headers."""
     submitted = _host_scoped({f"X-Header-{i}": "v" for i in range(20_000)})
-    started = time.thread_time()
+    # A full garbage collection of everything earlier tests left behind can
+    # land inside the check and take over a second, depending on which tests
+    # ran before; it isn't the check's own time.
+    gc.collect()
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        started = time.thread_time()
+        normalize_user_supplied_credentials(submitted)
+        # CPU time on this thread, so a runner that pauses the test doesn't count.
+        elapsed = time.thread_time() - started
+    finally:
+        if was_enabled:
+            gc.enable()
 
-    normalize_user_supplied_credentials(submitted)
-
-    # CPU time on this thread, so a runner that pauses the test doesn't count.
-    assert time.thread_time() - started < 1
+    assert elapsed < 1
     assert len(submitted.headers) == 20_000
 
 
