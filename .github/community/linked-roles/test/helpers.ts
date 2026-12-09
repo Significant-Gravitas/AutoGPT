@@ -127,6 +127,7 @@ export async function insertLink(row: Partial<LinkRow> & Pick<LinkRow, "discord_
     applied_role_id: null,
     extra_state: "[]",
     dirty_since: null,
+    dirty_merge: 0,
     apply_due_at: null,
     linked_at: now,
     synced_at: now,
@@ -134,8 +135,8 @@ export async function insertLink(row: Partial<LinkRow> & Pick<LinkRow, "discord_
   };
   await testEnv.DB.prepare(
     `INSERT INTO links (discord_id, github_id, github_login, opened_prs, merged_prs, applied_role_id,
-                        extra_state, dirty_since, apply_due_at, linked_at, synced_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        extra_state, dirty_since, dirty_merge, apply_due_at, linked_at, synced_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       full.discord_id,
@@ -146,6 +147,7 @@ export async function insertLink(row: Partial<LinkRow> & Pick<LinkRow, "discord_
       full.applied_role_id,
       full.extra_state,
       full.dirty_since,
+      full.dirty_merge,
       full.apply_due_at,
       full.linked_at,
       full.synced_at,

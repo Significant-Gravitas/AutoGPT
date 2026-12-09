@@ -189,6 +189,35 @@ describe("recounts", () => {
     expect(world.discord.roles("d1")).toEqual(["role-merged"]);
   });
 
+  it("keeps a merge's mark when only the opened count rises, until the merge shows up in search", async () => {
+    const now = world.clock.now;
+    await linked("d1", 404, { opened: 3, merged: 1 }, { dirty_since: now, dirty_merge: 1, applied_role_id: "role-merged" }, [
+      "role-merged",
+    ]);
+    // Search shows another PR the member opened, but not the merge yet.
+    world.github.users.set(404, { login: "user404", opened: 4, merged: 1 });
+
+    await runCron(world.env, world.deps);
+    expect(await link("d1")).toMatchObject({ opened_prs: 4, merged_prs: 1, dirty_since: now, dirty_merge: 1 });
+
+    world.github.users.set(404, { login: "user404", opened: 4, merged: 5 });
+    world.clock.advance(5 * MINUTE);
+    await runCron(world.env, world.deps);
+
+    expect(await link("d1")).toMatchObject({ merged_prs: 5, dirty_since: null, dirty_merge: 0 });
+    expect(world.discord.roles("d1")).toEqual(["role-merged-5"]);
+  });
+
+  it("clears an opened PR's mark once the opened count rises", async () => {
+    const now = world.clock.now;
+    await linked("d1", 405, { opened: 3, merged: 1 }, { dirty_since: now });
+    world.github.users.set(405, { login: "user405", opened: 4, merged: 1 });
+
+    await runCron(world.env, world.deps);
+
+    expect(await link("d1")).toMatchObject({ opened_prs: 4, dirty_since: null, dirty_merge: 0 });
+  });
+
   it("drops a dirty mark after an hour even if the count never rises", async () => {
     const now = world.clock.now;
     await linked("d1", 403, { opened: 1, merged: 0 }, { dirty_since: now - HOUR - MINUTE });

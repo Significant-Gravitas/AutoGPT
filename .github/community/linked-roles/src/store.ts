@@ -11,6 +11,8 @@ export interface LinkRow {
   // JSON: a list of ExtraEntry.
   extra_state: string;
   dirty_since: number | null;
+  // 1 when a merge set dirty_since, so only a higher merged count clears it.
+  dirty_merge: number;
   apply_due_at: number | null;
   linked_at: number;
   synced_at: number;
@@ -116,6 +118,7 @@ export async function saveLink(env: Env, link: NewLink): Promise<LinkRow> {
          github_id = excluded.github_id,
          github_login = excluded.github_login,
          dirty_since = excluded.dirty_since,
+         dirty_merge = 0,
          apply_due_at = excluded.apply_due_at,
          linked_at = excluded.linked_at,
          synced_at = excluded.synced_at
@@ -132,9 +135,12 @@ export async function deleteLink(env: Env, discordId: string): Promise<void> {
 }
 
 // Returns whether a linked member was marked. An unlinked author writes nothing.
-export async function markDirty(env: Env, githubId: number, now: number): Promise<boolean> {
-  const result = await env.DB.prepare("UPDATE links SET dirty_since = COALESCE(dirty_since, ?) WHERE github_id = ?")
-    .bind(now, githubId)
+// A merge also sets dirty_merge, so the mark waits for the merged count.
+export async function markDirty(env: Env, githubId: number, now: number, merge: boolean): Promise<boolean> {
+  const result = await env.DB.prepare(
+    "UPDATE links SET dirty_since = COALESCE(dirty_since, ?), dirty_merge = MAX(dirty_merge, ?) WHERE github_id = ?",
+  )
+    .bind(now, merge ? 1 : 0, githubId)
     .run();
   return result.meta.changes > 0;
 }
@@ -162,7 +168,8 @@ export async function saveCounts(
 ): Promise<{ opened: number; merged: number } | null> {
   const stored = await env.DB.prepare(
     `UPDATE links SET github_login = ?, opened_prs = MAX(opened_prs, ?), merged_prs = MAX(merged_prs, ?),
-       synced_at = ?, dirty_since = CASE WHEN ? THEN NULL ELSE dirty_since END
+       synced_at = ?, dirty_since = CASE WHEN ?5 THEN NULL ELSE dirty_since END,
+       dirty_merge = CASE WHEN ?5 THEN 0 ELSE dirty_merge END
      WHERE discord_id = ? AND github_id = ?
      RETURNING opened_prs, merged_prs`,
   )
@@ -181,8 +188,9 @@ export async function deferRecount(
   clearDirty: boolean,
 ): Promise<void> {
   await env.DB.prepare(
-    `UPDATE links SET synced_at = ?, dirty_since = CASE WHEN ? THEN NULL ELSE dirty_since END
-     WHERE discord_id = ? AND github_id = ?`,
+    `UPDATE links SET synced_at = ?1, dirty_since = CASE WHEN ?2 THEN NULL ELSE dirty_since END,
+       dirty_merge = CASE WHEN ?2 THEN 0 ELSE dirty_merge END
+     WHERE discord_id = ?3 AND github_id = ?4`,
   )
     .bind(now, clearDirty ? 1 : 0, discordId, githubId)
     .run();

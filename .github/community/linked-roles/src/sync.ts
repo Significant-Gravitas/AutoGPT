@@ -39,8 +39,10 @@ async function recount(env: Env, deps: Deps, token: string, row: LinkRow, now: n
     opened = Math.max(opened, counts.opened);
     merged = Math.max(merged, counts.merged);
   }
-  const rose = opened > row.opened_prs || merged > row.merged_prs;
-  const clearDirty = row.dirty_since !== null && (rose || dirtyLapsed(row, now));
+  // A mark a merge set waits for the merged count. One an opened PR set waits
+  // for either count, since the opened PR may also have merged by now.
+  const awaited = row.dirty_merge ? merged > row.merged_prs : opened > row.opened_prs || merged > row.merged_prs;
+  const clearDirty = row.dirty_since !== null && (awaited || dirtyLapsed(row, now));
   const stored = await saveCounts(env, row.discord_id, row.github_id, { login, opened, merged, syncedAt: now, clearDirty });
   if (stored === null) return false;
   row.github_login = login;
@@ -48,7 +50,10 @@ async function recount(env: Env, deps: Deps, token: string, row: LinkRow, now: n
   row.opened_prs = stored.opened;
   row.merged_prs = stored.merged;
   row.synced_at = now;
-  if (clearDirty) row.dirty_since = null;
+  if (clearDirty) {
+    row.dirty_since = null;
+    row.dirty_merge = 0;
+  }
   return true;
 }
 
