@@ -8,6 +8,7 @@ manager's RPC (message only). The ``server`` tests insert real rows, so a
 Prisma upgrade that changes the error format fails here.
 """
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
@@ -15,6 +16,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from prisma.actions import ChatMessageActions, ChatSessionActions
 from prisma.errors import UniqueViolationError
 from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
@@ -288,6 +290,60 @@ async def test_a_real_duplicate_id_in_a_batch_is_not_retried(database: None):
                 start_sequence=1,
             )
         next_sequence.assert_not_awaited()
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_batch_reports_its_duplicate_id_whichever_statement_fails_first(
+    database: None, monkeypatch: pytest.MonkeyPatch
+):
+    user_id = f"duplicate-id-{uuid4()}"
+    await _create_user(user_id)
+    try:
+        session_id = await _new_session(user_id)
+        message_id = str(uuid4())
+        await _insert(session_id, message_id, sequence=0)
+
+        # Any session update is held until the insert has failed and aborted the
+        # transaction; the insert's error is then held until that update fails too.
+        insert_failed = asyncio.Event()
+        update_done = asyncio.Event()
+        update_sent = False
+        create_many = ChatMessageActions.create_many
+        update = ChatSessionActions.update
+
+        async def create_many_reporting_last(self, *args, **kwargs):
+            try:
+                return await create_many(self, *args, **kwargs)
+            except UniqueViolationError:
+                insert_failed.set()
+                if update_sent:
+                    await update_done.wait()
+                raise
+
+        async def update_after_the_insert_fails(self, *args, **kwargs):
+            nonlocal update_sent
+            update_sent = True
+            await insert_failed.wait()
+            try:
+                return await update(self, *args, **kwargs)
+            finally:
+                update_done.set()
+
+        monkeypatch.setattr(
+            ChatMessageActions, "create_many", create_many_reporting_last
+        )
+        monkeypatch.setattr(ChatSessionActions, "update", update_after_the_insert_fails)
+        with pytest.raises(UniqueViolationError):
+            await asyncio.wait_for(
+                copilot_db.add_chat_messages_batch(
+                    session_id=session_id,
+                    messages=[{"id": message_id, "role": "user", "content": "hi"}],
+                    start_sequence=1,
+                ),
+                timeout=30,
+            )
     finally:
         await _cleanup(user_id)
 
