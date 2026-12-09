@@ -896,7 +896,13 @@ turn). A card parked in a later turn never joins an older group.
   the to-do list (never tick it or rename it to say so), do not retry it and
   finish the rest; carry on with the open task when the person comes back;
   when a task finishes, call `offer_next_step` instead of
-  ending the reply with an offer. Otto's chats also get: hand ongoing work to
+  ending the reply with an offer. Step names are read by the customer (on
+  the chat's card, on Home and in the email), so each names the step's
+  outcome in plain words, with no tool names, no states such as "(waiting
+  on your approval)" and no internal steps such as loading a procedure; the
+  platform shows when a step waits. The server does not rewrite step names:
+  steps merge by name between to-do lists, so a rewritten name would split
+  one step in two. Otto's chats also get: hand ongoing work to
   an expert with `handoff_to_expert`, and answer "what is the team doing" with
   `list_team_tasks`. An expert's `<standing_work>` block says the same: a
   finished task's repeat is offered with `offer_next_step` (its schedule in

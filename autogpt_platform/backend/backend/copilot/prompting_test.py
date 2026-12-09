@@ -822,6 +822,22 @@ class TestTaskNotes:
             "counts what was not done." in notes
         )
 
+    def test_the_notes_say_how_to_name_steps(self):
+        """Step names are what the customer reads on the task card, on Home
+        and in the email; the platform shows the waiting state itself."""
+        notes = prompting.get_task_supplement(True)
+
+        assert (
+            "Step names are read by the customer: name each step's outcome in "
+            "plain words, with no tool names, no states such as (waiting on "
+            "your approval) and no internal steps such as loading a procedure. "
+            "The platform shows when a step waits." in notes
+        )
+
+    def test_the_step_name_rule_never_reaches_a_prompt_with_tasks_off(self):
+        assert "Step names are read" not in prompting.SHARED_TOOL_NOTES
+        assert prompting.get_task_supplement(False) == ""
+
     def test_the_decline_rule_never_reaches_a_prompt_with_tasks_off(self):
         assert "declines a part" not in prompting.SHARED_TOOL_NOTES
         assert prompting.get_task_supplement(False, otto=True) == ""
