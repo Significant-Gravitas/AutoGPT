@@ -612,7 +612,17 @@ class TestCompressMessages:
         opened: list[httpx.AsyncClient] = []
 
         def client_on_fake_endpoint(**kwargs) -> openai.AsyncOpenAI:
-            opened.append(httpx.AsyncClient(transport=httpx.MockTransport(endpoint)))
+            # Keep the factory's own hooks (its same-loop guard) on the fake transport.
+            factory_client = kwargs.pop("http_client")
+            opened.extend(
+                [
+                    factory_client,
+                    httpx.AsyncClient(
+                        transport=httpx.MockTransport(endpoint),
+                        event_hooks=factory_client.event_hooks,
+                    ),
+                ]
+            )
             return real_client(**kwargs, http_client=opened[-1])
 
         secrets = MagicMock(
