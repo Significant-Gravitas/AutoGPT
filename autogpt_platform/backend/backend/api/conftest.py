@@ -219,6 +219,56 @@ def _no_bans(mocker):
         mocker.patch(site, new=ban_off)
 
 
+@pytest.fixture(autouse=True)
+def onboarding_interview_flag(mocker):
+    """The onboarding interview's flag reads on in every API test, as no flag
+    service runs here; the tests of the flag set it off themselves."""
+    return mocker.patch(
+        "backend.api.features.onboarding_dump.interview.evaluate_feature_flag",
+        new=mocker.AsyncMock(return_value=(True, True)),
+    )
+
+
+@pytest.fixture(autouse=True)
+def onboarding_interview_arm(mocker):
+    """Nobody is enrolled in the onboarding interview experiment in an API
+    test, so the flag alone decides, as with no experiment configured; the
+    tests of the arm serve one themselves."""
+    return mocker.patch(
+        "backend.api.features.onboarding_dump.interview.assign_experiment",
+        new=mocker.AsyncMock(return_value=None),
+    )
+
+
+@pytest.fixture(autouse=True)
+def interview_takes(mocker):
+    """The onboarding interview's takes are recorded on fakes in every API
+    test, so no test writes their rows; the tests of the takes read what was
+    written from here."""
+    from types import SimpleNamespace
+
+    from backend.data import onboarding_interview_takes as real
+
+    fake = SimpleNamespace(
+        open_take=mocker.AsyncMock(),
+        set_take_counts=mocker.AsyncMock(),
+        end_take=mocker.AsyncMock(),
+        confirm_take_profile=mocker.AsyncMock(),
+        take_end_reason=real.take_end_reason,
+    )
+    mocker.patch("backend.api.features.onboarding_dump.interview.takes", new=fake)
+    # Counting reads the interview back, which these tests' sessions are not.
+    fake.count_typed_take = mocker.patch(
+        "backend.api.features.onboarding_dump.interview._count_typed_take",
+        new=mocker.AsyncMock(),
+    )
+    mocker.patch(
+        "backend.api.features.onboarding_dump.routes.confirm_take_profile",
+        new=fake.confirm_take_profile,
+    )
+    return fake
+
+
 @pytest.fixture
 def real_ban_lookup(mocker):
     """Undoes ``_no_bans``."""

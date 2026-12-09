@@ -2,9 +2,8 @@
 
 Nothing outside the server can name an engine, so the decision is one
 chain: the SDK kill switch, then a Claude Code subscription, then the
-``COPILOT_SDK`` flag, then the config default. The tests import the real
-production helper from ``processor.py`` so that chain has meaningful
-coverage.
+config default. The tests import the real production helper from
+``processor.py`` so that chain has meaningful coverage.
 """
 
 import asyncio
@@ -121,106 +120,48 @@ def allowance_admits_every_turn(mocker):
 class TestResolveUseSdk:
     """Which engine runs a turn — entirely the server's call."""
 
-    @pytest.mark.asyncio
-    async def test_subscription_override_routes_to_sdk(self):
-        with patch(
-            "backend.copilot.engine.is_feature_enabled",
-            new=AsyncMock(return_value=False),
-        ):
-            assert (
-                await resolve_use_sdk(
-                    "user-1",
-                    use_claude_code_subscription=True,
-                    config_default=False,
-                )
-                is True
+    def test_subscription_override_routes_to_sdk(self):
+        assert (
+            resolve_use_sdk(
+                use_claude_code_subscription=True,
+                config_default=False,
             )
+            is True
+        )
 
-    @pytest.mark.asyncio
-    async def test_feature_flag_routes_to_sdk(self):
-        with patch(
-            "backend.copilot.engine.is_feature_enabled",
-            new=AsyncMock(return_value=True),
-        ):
-            assert (
-                await resolve_use_sdk(
-                    "user-1",
-                    use_claude_code_subscription=False,
-                    config_default=False,
-                )
-                is True
+    def test_config_default_routes_to_sdk(self):
+        assert (
+            resolve_use_sdk(
+                use_claude_code_subscription=False,
+                config_default=True,
             )
+            is True
+        )
 
-    @pytest.mark.asyncio
-    async def test_config_default_is_the_flag_fallback(self):
-        captured: dict[str, object] = {}
-
-        async def _flag(_flag_name, _user, default=False):
-            captured["default"] = default
-            return default
-
-        with patch("backend.copilot.engine.is_feature_enabled", new=_flag):
-            assert (
-                await resolve_use_sdk(
-                    "user-1",
-                    use_claude_code_subscription=False,
-                    config_default=True,
-                )
-                is True
+    def test_everything_disabled_routes_to_baseline(self):
+        assert (
+            resolve_use_sdk(
+                use_claude_code_subscription=False,
+                config_default=False,
             )
-        assert captured["default"] is True
+            is False
+        )
 
-    @pytest.mark.asyncio
-    async def test_everything_disabled_routes_to_baseline(self):
-        with patch(
-            "backend.copilot.engine.is_feature_enabled",
-            new=AsyncMock(return_value=False),
-        ):
-            assert (
-                await resolve_use_sdk(
-                    "user-1",
-                    use_claude_code_subscription=False,
-                    config_default=False,
-                )
-                is False
-            )
-
-    @pytest.mark.asyncio
-    async def test_thinking_unavailable_forces_baseline(self):
-        """The kill switch wins over subscription and flag alike.
+    def test_thinking_unavailable_forces_baseline(self):
+        """The kill switch wins over subscription and config alike.
 
         Set where the SDK transport simply cannot run — today
         ``CHAT_USE_LOCAL=true``, since Ollama does not speak Anthropic's
         wire protocol.
         """
-        with patch(
-            "backend.copilot.engine.is_feature_enabled",
-            new=AsyncMock(return_value=True),
-        ):
-            assert (
-                await resolve_use_sdk(
-                    "user-1",
-                    use_claude_code_subscription=True,
-                    config_default=True,
-                    thinking_available=False,
-                )
-                is False
+        assert (
+            resolve_use_sdk(
+                use_claude_code_subscription=True,
+                config_default=True,
+                thinking_available=False,
             )
-
-    @pytest.mark.asyncio
-    async def test_anonymous_user_is_routable(self):
-        with patch(
-            "backend.copilot.engine.is_feature_enabled",
-            new=AsyncMock(return_value=False),
-        ):
-            assert (
-                await resolve_use_sdk(
-                    None,
-                    use_claude_code_subscription=False,
-                    config_default=False,
-                )
-                is False
-            )
+            is False
+        )
 
 
 class _TrackedStream:
@@ -3145,7 +3086,7 @@ class TestExecuteAsyncLoadTestAccounts:
             ),
             patch(
                 "backend.copilot.executor.processor.resolve_use_sdk",
-                AsyncMock(return_value=True),
+                MagicMock(return_value=True),
             ),
             patch(
                 "backend.copilot.executor.processor.stream_chat_completion_dummy",
