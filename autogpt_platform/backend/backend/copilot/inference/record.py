@@ -46,6 +46,9 @@ class _KindAccounting(BaseModel):
     # read ``sync_baseline`` (the admin view's "(dream)" path filter); every
     # other job's reads ``sync``, like a chat turn's.
     sync_path_label: Literal["sync_baseline", "sync"] = "sync"
+    # Whether the spend comes out of the user's plan, or only goes on the
+    # cost log because the platform pays it (onboarding, before any plan).
+    charges_plan: bool = True
 
 
 _ACCOUNTING: dict[InferenceKind, _KindAccounting] = {
@@ -79,6 +82,14 @@ _ACCOUNTING: dict[InferenceKind, _KindAccounting] = {
     # ask for, joined to the chat it keeps.
     "task_keeper": _KindAccounting(
         source="task_keeper", charges_daily=False, correlation_column="chat_session"
+    ),
+    # Onboarding's idea asks, written once the plan lands: before any plan,
+    # so the platform pays, as it does for the greeting.
+    "idea_asks": _KindAccounting(
+        source="onboarding_idea_asks",
+        charges_daily=False,
+        correlation_column="none",
+        charges_plan=False,
     ),
 }
 
@@ -131,6 +142,7 @@ async def record(
         credential_id_override=ctx.route.credential_id,
         skip_daily=not accounting.charges_daily,
         expert_id=ctx.scope.expert_id,
+        charge_plan=accounting.charges_plan,
     )
     return priced
 

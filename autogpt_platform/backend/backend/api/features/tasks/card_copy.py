@@ -48,9 +48,16 @@ _PAUSE_ASKS: dict[str, str] = {
         for reason, line in _PAUSED_FOR.items()
     },
 }
-# A title starting with one of these is not something to do ("A digest of...").
-_NOT_VERBS = frozenset(
-    {"a", "an", "the", "your", "my", "our", "this", "these", "daily", "weekly"}
+# A title starting with one of these is something to do ("Build a list of..."):
+# the usual ones, and the first word of every role set's and generic
+# starter's title (card_copy_test checks they all are).
+_VERBS = frozenset(
+    {
+        *"build draft set write research turn find watch gather track send".split(),
+        *"create summarize plan review check monitor compile prepare".split(),
+        *"answer clean get keep prep pull schedule screen".split(),
+        *"have put".split(),
+    }
 )
 
 
@@ -162,13 +169,17 @@ def holds_why(kind: HomeCardKind, holds: int) -> str:
     return f"Holding up {holds} {what}{'s' * (holds != 1)}"
 
 
-def idea_ask(title: str) -> str:
-    """A suggested task asked by the Expert who would do it: "Want me to find
-    20 agencies?" when the title starts with something to do, else the title
-    quoted."""
+def idea_ask(title: str, ask: str | None = None) -> str:
+    """A suggested task asked by the Expert who would do it: the finished
+    question stored with it when the plan was made, as written. An idea
+    stored before has none: "Want me to find 20 agencies?" when its title
+    starts with a known thing to do, else the title quoted ("Want me to
+    start “every Monday, a digest”?")."""
+    if ask and ask.strip():
+        return ask.strip()
     text = title.strip().rstrip(".")
     first = text.split(" ", 1)[0]
-    if first.isalpha() and first[1:].islower() and first.lower() not in _NOT_VERBS:
+    if first.lower() in _VERBS and first[1:].islower():
         return f"Want me to {lower_first(text)}?"
     return f"Want me to start “{text}”?"
 

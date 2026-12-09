@@ -145,8 +145,25 @@ async def test_each_kind_lands_where_the_cost_views_read_it(
         kwargs["chat_session_id_override"],
     ) == columns
     assert kwargs["skip_daily"] is skip_daily
+    assert kwargs["charge_plan"] is True
     assert kwargs["extra_metadata"]["source"] == source
     assert kwargs["extra_metadata"]["execution_path"] == path
+
+
+@pytest.mark.asyncio
+async def test_an_onboarding_idea_asks_call_is_the_platforms_spend_not_the_plans(
+    persist,
+):
+    await record(_ctx("idea_asks", None, expert_id=None), _usage(0.01), block_name="b")
+
+    kwargs = persist.await_args.kwargs
+    assert kwargs["charge_plan"] is False
+    assert kwargs["skip_daily"] is True
+    assert kwargs["extra_metadata"]["source"] == "onboarding_idea_asks"
+    assert (
+        kwargs["graph_exec_id_override"],
+        kwargs["chat_session_id_override"],
+    ) == (None, None)
 
 
 @pytest.mark.asyncio

@@ -312,6 +312,36 @@ starter task, the same task on every call. Tasks must be on for the user: with
 tasks off it reads and writes nothing and answers None, so onboarding stays
 exactly as it was.
 
+Each idea Home offers asks with a finished sentence ("Want a churn and
+trial-to-paid digest every Monday, in Slack?") and, for the first visit's
+card, says what the customer will get. Both are stored on the suggested task
+(`SuggestedPrompt.ask`, and `gets`, up to four `IdeaGet` lines of a label and
+a detail) by `onboarding_dump/idea_asks.py`. Once the plan job's
+`replace_plan` lands, `write_soon` starts one background call that the plan
+and the onboarding screens never wait on, and only with tasks on for the user
+(`run_task_hook`; the switch's first read enrols an account the flag leaves
+off, as at any other decision point). The greeting cannot write them: its
+instructions come from Langfuse in production. The call is a structured one
+on the cheap aux tier (`copilot/inference`, kind `idea_asks`), 20 seconds for
+the call and 30 for the whole write; it comes before any plan, so the platform
+pays for it as for the greeting (its cost row is on the platform cost log and
+charges the person nothing). An ask is kept only when it is one card line
+(`words.card_line`: no links, no markup, never "agent" or "job"), one
+sentence ending in "?", at most 120 characters; a line on what they get only
+with a label of at most 30 characters and a detail of at most 60, and no
+digit, amount or share in either, since nothing is known yet that a number
+could come from. What fails is dropped. The write is conditional on the row's
+`updatedAt` and merges into the rows by id and title, re-reading on a lost
+write, so a dismiss or a send made since stays, and a new take gets none of
+the old take's words. A failure is logged and swallowed. Rows stored before,
+written another way (the plan step settling on a plan, a reader storing the
+role set) or for an account with tasks off carry neither: such a row is
+stored and served exactly as before (`SuggestedPrompt` leaves both keys out
+when empty), and Home words it from the title (`card_copy.idea_ask`): "Want
+me to ..." before a known verb (the usual ones, and the first word of every
+role set's and generic starter's title), else the title quoted ("Want me to
+start “every Monday, a digest”?").
+
 ## The keeper
 
 `keep_tasks_after_turn(TurnEnd)` in `backend/copilot/tasks/keeper.py` is
@@ -1283,7 +1313,10 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   Each Expert carries the `job_title` the rest of the product shows.
 - **Quiet day.** With no card and no "Needs you" row, the feed carries one
   idea (the first open suggested task, asked in the expert's voice) and up to
-  three more behind "Another idea".
+  three more behind "Another idea". `HomeIdea.ask` is the sentence stored with
+  the idea, as written, else one worded from its title; `HomeIdea.gets` is
+  what the customer will get, empty when none was stored (see Starter
+  tasks).
 - **Acts.** `skip`, `seen`, `stop-tracking` (cancelled, reason "untracked"),
   `track` (a chat becomes a TRACKED task; with `from_session_id`, another of
   the person's chats that is not archived and not the chat itself, the task
@@ -1593,7 +1626,10 @@ and asks for no tasks.
 - **The first visit's starter** shows "What Max will do" only when the
   starter has steps. Suggested tasks (`onboarding_dump/suggested_tasks.py`)
   carry a title, a prompt, why and an owner, but no plan, so today the pane
-  is not shown rather than made up. It needs suggested tasks to carry their
+  is not shown rather than made up. Those the plan job stored with tasks on
+  may also carry what the customer will get (`gets`, see Starter tasks),
+  which the starter's view holds (`rowHelpers.toStarterView`) but does not
+  show yet. It needs suggested tasks to carry their
   steps first. Without the pane the card stops at 35rem, as the quiet day's
   idea card does, so it lines up with the "Or start with" list, and its
   button says "Yes, start" as the idea card's does.

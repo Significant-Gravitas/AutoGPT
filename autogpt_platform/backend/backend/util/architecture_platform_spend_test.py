@@ -43,6 +43,11 @@ _PLATFORM_KEY_MODEL_CALLS = {
         "budget bounds their turns across every interview they hold; each "
         "call is on the platform cost log"
     ),
+    "api/features/onboarding_dump/idea_asks.py ask_model": (
+        "one aux call per plan the plan job stores, only with tasks on, to "
+        "word its ideas; onboarding's, before any plan, so the platform pays "
+        "it as for the greeting, and it is on the platform cost log"
+    ),
     "api/features/onboarding_dump/intro.py generate_intro": _OUTSIDE_TURNS,
     "api/features/onboarding_dump/quality.py _semantic_verdict": _OUTSIDE_TURNS,
     "api/features/onboarding_dump/recommend.py generate_recommendations": (

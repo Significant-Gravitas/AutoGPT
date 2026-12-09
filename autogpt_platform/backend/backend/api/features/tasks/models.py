@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.api.features.home.models import HomeAttentionItem
+from backend.api.features.onboarding_dump.models import IdeaGet
 from backend.copilot.tasks.gating import TasksGroup
 from backend.data.expert_task_models import (
     ExpertTaskNextStep,
@@ -247,6 +248,9 @@ class HomeIdea(BaseModel):
     icon: str = "sparkle"
     expert: TaskExpert | None = Field(description="Who would do it; null is Otto.")
     expert_template_id: str | None = None
+    gets: list[IdeaGet] = Field(
+        default=[], description="What the customer will get; empty when unknown."
+    )
 
 
 class TrialReceiptPlan(BaseModel):

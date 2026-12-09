@@ -2147,6 +2147,35 @@ async def test_intro_card_keeps_a_why_up_to_its_cap_and_drops_a_longer_one(
 
 
 @pytest.mark.asyncio
+async def test_intro_card_keeps_each_idea_s_ask_and_what_you_get(dumps: DumpStore):
+    gets = [{"label": "Who churned", "detail": "accounts that cancelled"}]
+    await dumps.start_dump(USER_ID, RECORDING_ID, BrainDumpInputMode.voice)
+    await dumps.update_dump(
+        USER_ID,
+        RECORDING_ID,
+        status=BrainDumpStatus.completed,
+        transcript=TRANSCRIPT,
+        greeting="You mentioned the weekly churn numbers.",
+        suggestedPrompts=[
+            {
+                "title": "every Monday, a churn digest",
+                "prompt": "Send it.",
+                "ask": "Want a churn digest every Monday?",
+                "gets": gets,
+            },
+            {"title": "Chase invoices", "prompt": "Do it."},
+        ],
+    )
+
+    card = await service.get_intro_card(USER_ID)
+
+    assert [(p.ask, [g.model_dump() for g in p.gets]) for p in card.prompts] == [
+        ("Want a churn digest every Monday?", gets),
+        (None, []),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_intro_card_carries_each_task_s_owner_and_their_name(
     dumps: DumpStore,
 ):

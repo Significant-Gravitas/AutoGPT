@@ -25,6 +25,7 @@ InferenceKind = Literal[
     "eval_judge",
     "skill_learning",
     "task_keeper",
+    "idea_asks",
 ]
 LatencyClass = Literal["deferred", "bounded"]
 # The deployment's fast standard or fast advanced model, or ``aux``: the cheap

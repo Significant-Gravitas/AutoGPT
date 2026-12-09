@@ -76,12 +76,13 @@ def to_ideas(
             suggested_task_id=task.id,
             title=task.title,
             prompt=task.prompt,
-            ask=idea_ask(task.title),
+            ask=idea_ask(task.title, task.ask),
             why=task.why,
             icon=task.icon,
             # An idea's Expert may have left the team: then Otto offers it.
             expert=experts.get(task.expert_id) if task.expert_id else None,
             expert_template_id=task.expert_template_id,
+            gets=task.gets,
         )
         for task in suggested
         if task.state == "open"

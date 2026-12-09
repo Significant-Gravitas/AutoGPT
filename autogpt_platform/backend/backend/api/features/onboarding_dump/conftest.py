@@ -1,11 +1,12 @@
 """Shared fixtures for the onboarding brain dump tests."""
 
-from unittest.mock import AsyncMock
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pytest_mock import MockerFixture
 
-from backend.api.features.onboarding_dump import otto_reply, plan
+from backend.api.features.onboarding_dump import idea_asks, otto_reply, plan
 from backend.copilot.tasks import gating
 
 
@@ -80,3 +81,20 @@ def interview_context(mocker: MockerFixture) -> AsyncMock:
         "backend.api.features.onboarding_dump.plan_context.read_plan_context",
         new=AsyncMock(return_value=None),
     )
+
+
+@pytest.fixture(autouse=True)
+def idea_asks_not_run(mocker: MockerFixture) -> MagicMock:
+    """The plan job's background asks write, dropped unstarted.
+
+    Run, it would outlive the test that started the plan job, and read the
+    tasks switch after that test's stubs are gone; a test that awaits it
+    patches ``idea_asks.spawn_background_task`` itself
+    (``idea_asks_db_test.py``).
+    """
+
+    def drop(coro: Any, *, name: str) -> MagicMock:
+        coro.close()
+        return MagicMock()
+
+    return mocker.patch.object(idea_asks, "spawn_background_task", side_effect=drop)

@@ -5,11 +5,13 @@ from datetime import timedelta
 
 import pytest
 
+from backend.api.features.onboarding_dump.models import IdeaGet, SuggestedTask
 from backend.copilot.tasks.words import QUESTION, approvals_line
 from backend.data.expert_task_models import ExpertTaskResult, ExpertTaskStep
 from backend.data.expert_task_reads import AskingText
 
 from . import card_copy
+from .feed import to_ideas
 from .feed_fixtures import (
     MAX,
     NOW,
@@ -155,6 +157,30 @@ def test_a_quiet_day_offers_one_idea_and_three_more():
     feed = compose([], ideas=ideas)
     assert feed.idea == ideas[0]
     assert feed.other_ideas == ideas[1:4]
+
+
+def test_an_idea_serves_the_ask_and_what_you_get_stored_with_it():
+    gets = [
+        IdeaGet(label="Who churned", detail="accounts that cancelled, with their plan"),
+        IdeaGet(label="What moved", detail="the change since last week, and why"),
+    ]
+    planned = SuggestedTask(
+        id="0",
+        title="every Monday, a churn and trial-to-paid digest, in Slack",
+        prompt="Send me the digest.",
+        ask="Want a churn and trial-to-paid digest every Monday, in Slack?",
+        gets=gets,
+    )
+    stored_before = SuggestedTask(
+        id="1", title="every Monday, a churn digest", prompt="Send it."
+    )
+
+    [new, old] = to_ideas([planned, stored_before], {})
+
+    assert new.ask == "Want a churn and trial-to-paid digest every Monday, in Slack?"
+    assert new.gets == gets
+    assert old.ask == "Want me to start “every Monday, a churn digest”?"
+    assert old.gets == []
 
 
 def test_a_day_with_a_card_offers_no_idea():

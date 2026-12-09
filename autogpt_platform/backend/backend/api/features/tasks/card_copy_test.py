@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from backend.api.features.onboarding_dump import intro, role_task_sets
 from backend.copilot.gate.headline import _ASK, _OBJECT_ID, gated_tools, headline_for
 from backend.copilot.gate.reads import read_headline
 from backend.copilot.gate.references import Reference
@@ -30,6 +31,37 @@ def test_idea_asks_in_first_person():
     assert idea_ask("A digest of yesterday's orders") == (
         "Want me to start “A digest of yesterday's orders”?"
     )
+
+
+def test_an_idea_whose_title_is_no_verb_is_quoted_not_asked_as_one():
+    title = (
+        "every Monday, a churn and trial-to-paid digest with what moved and "
+        "why, in Slack"
+    )
+    assert idea_ask(title) == f"Want me to start “{title}”?"
+    assert idea_ask("Weekly numbers in one place") == (
+        "Want me to start “Weekly numbers in one place”?"
+    )
+
+
+def test_an_idea_asks_its_stored_sentence_as_written():
+    ask = "Want a churn and trial-to-paid digest every Monday, in Slack?"
+    assert idea_ask("every Monday, a churn digest", ask) == ask
+    assert idea_ask("Find 20 agencies", "  ") == "Want me to find 20 agencies?"
+
+
+def test_every_role_set_and_generic_starter_title_is_asked_as_something_to_do():
+    assert idea_ask(
+        "Build a list of 25 companies that look like your best customers"
+    ) == ("Want me to build a list of 25 companies that look like your best customers?")
+    titles = [
+        task.title
+        for tasks in role_task_sets.ROLE_FALLBACK_TASKS.values()
+        for task in tasks
+    ]
+    titles += [prompt.title for prompt in intro.fallback_prompts()]
+    for title in titles:
+        assert idea_ask(title) == f"Want me to {lower_first(title)}?", title
 
 
 def test_stuck_names_the_step_that_failed():

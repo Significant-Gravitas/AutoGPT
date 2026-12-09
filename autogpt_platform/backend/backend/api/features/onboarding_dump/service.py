@@ -1185,6 +1185,8 @@ def _stored_prompts(raw: object) -> list[SuggestedPrompt]:
             expert_template_id=_optional_text(item.get("expert_template_id")),
             why=intro.parse_why(item.get("why")),
             expert_name=_optional_text(item.get("expert_name")),
+            ask=item.get("ask"),
+            gets=item.get("gets", []),
         )
         for item in raw
         if isinstance(item, dict)

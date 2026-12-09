@@ -32100,6 +32100,13 @@
           "expert_template_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Expert Template Id"
+          },
+          "gets": {
+            "items": { "$ref": "#/components/schemas/IdeaGet" },
+            "type": "array",
+            "title": "Gets",
+            "description": "What the customer will get; empty when unknown.",
+            "default": []
           }
         },
         "type": "object",
@@ -32465,6 +32472,16 @@
         "type": "object",
         "required": ["kind", "user_agent", "created_at"],
         "title": "IPEventEntry"
+      },
+      "IdeaGet": {
+        "properties": {
+          "label": { "type": "string", "title": "Label" },
+          "detail": { "type": "string", "title": "Detail" }
+        },
+        "type": "object",
+        "required": ["label", "detail"],
+        "title": "IdeaGet",
+        "description": "One thing the customer will get from an idea's task: a short label and\nwhat it is (\"Who churned\", \"accounts that cancelled, with their plan\"),\nnever a number or a sample value."
       },
       "ImageURLResponse": {
         "properties": {
@@ -41890,6 +41907,16 @@
           "expert_name": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Expert Name"
+          },
+          "ask": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Ask"
+          },
+          "gets": {
+            "items": { "$ref": "#/components/schemas/IdeaGet" },
+            "type": "array",
+            "title": "Gets",
+            "default": []
           }
         },
         "type": "object",
@@ -41926,6 +41953,16 @@
           "expert_name": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Expert Name"
+          },
+          "ask": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Ask"
+          },
+          "gets": {
+            "items": { "$ref": "#/components/schemas/IdeaGet" },
+            "type": "array",
+            "title": "Gets",
+            "default": []
           },
           "id": { "type": "string", "title": "Id" },
           "state": {
