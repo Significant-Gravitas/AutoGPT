@@ -452,7 +452,7 @@ class TestFixAiModelParameter:
                 None,
                 {"type": "string", "llm_model": True},
                 {},
-                "gpt-4o",
+                "gpt-6-luna",
                 id="missing_model_gets_default",
             ),
             pytest.param(
@@ -475,11 +475,11 @@ class TestFixAiModelParameter:
                 None,
                 {
                     "type": "string",
-                    "enum": ["gpt-4o", "claude-opus-5"],
+                    "enum": ["gpt-6-luna", "claude-opus-5"],
                     "default": "claude-opus-5",
                 },
-                {"model": "openai/gpt-4o"},
-                "gpt-4o",
+                {"model": "openai/gpt-6-luna"},
+                "gpt-6-luna",
                 id="block_specific_enum_respells_a_prefixed_spelling",
             ),
             pytest.param(

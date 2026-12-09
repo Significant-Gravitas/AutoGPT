@@ -64,6 +64,11 @@ from backend.util.llm.conversions import (
     extract_openrouter_cost,
     sanitize_messages_for_utf8,
 )
+from backend.util.llm.http_attempts import (
+    attempt_logging_http_client,
+    record_http_request,
+    record_http_response,
+)
 from backend.util.openai_responses import (
     convert_tools_to_responses_format,
     extract_responses_content,
@@ -71,6 +76,7 @@ from backend.util.openai_responses import (
     extract_responses_tool_calls,
     extract_responses_usage,
 )
+from backend.util.prompt import without_estimate_keys
 from backend.util.request import parse_url, validate_url_host
 from backend.util.settings import Settings
 
@@ -146,6 +152,21 @@ _OPENAI_LEAST_REASONING_EFFORT: dict[str, str] = {
 # A small call on a model that still reasons at its least effort is capped at
 # no less than this, so the reasoning leaves room for the answer.
 SMALL_CALL_REASONING_FLOOR = 2048
+# OpenRouter models that reason by default, and the least reasoning effort a
+# small call asks each for. Start from the model's ``reasoning.supported_efforts``
+# in OpenRouter's models API, then confirm it with a live call: that list can
+# name an effort the provider rejects. Their reasoning counts against
+# ``max_tokens``, so a short call can spend its whole cap on it and answer
+# nothing. At any effort but ``none`` the model still reasons, so a small call
+# on it is also capped at no less than ``SMALL_CALL_REASONING_FLOOR``.
+# Claude 5 is handled by its family prefix instead (reasoning off).
+_OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
+    # Reasons at ``high`` by default. OpenRouter lists [high, none], but
+    # ``none`` and ``enabled: false`` get a 400 from Mistral, which takes only
+    # high, medium and low; at ``low`` a 16-token call still reasons its whole
+    # cap away, hence the floor (live, 2026-12-03).
+    "mistralai/mistral-large-4-0": "low",
+}
 # Claude Sonnet 5.5 thinks before it answers unless sent this, and its thinking
 # counts against ``max_tokens``; ``{"type": "disabled"}`` returns a 400 on it.
 _ANTHROPIC_NO_UPFRONT_THINKING: dict[str, dict[str, str]] = {
@@ -307,8 +328,13 @@ async def call_provider(
     ollama_host: str = "localhost:11434",
     custom_id: str | None = None,
     timeout_seconds: float | None = None,
+    max_tokens_ceiling: int | None = None,
 ) -> ProviderResponse | BatchSubmissionRef:
     """Dispatch a single LLM call to the correct provider SDK.
+
+    ``max_tokens_ceiling`` is the most output the context window has room for
+    after the prompt. The reasoning floor for small calls never lifts
+    ``max_tokens`` above it, so a near-full prompt stays inside the window.
 
     Sync mode (``execution_mode="sync"``) returns a ``ProviderResponse``
     with content + token counts + optional cost. Batch mode (Step 4)
@@ -325,6 +351,8 @@ async def call_provider(
     """
     if timeout_seconds is None:
         timeout_seconds = DEFAULT_REQUEST_TIMEOUT_SECONDS
+    # Keys the token estimate reads are not part of any provider's API.
+    messages = without_estimate_keys(messages)
     if execution_mode == "batch":
         if not custom_id:
             raise ValueError(
@@ -379,6 +407,7 @@ async def call_provider(
                 ollama_host=ollama_host,
                 timeout_seconds=timeout_seconds,
                 service_tier=service_tier,
+                max_tokens_ceiling=max_tokens_ceiling,
             ),
             timeout=timeout_seconds,
         )
@@ -406,6 +435,7 @@ async def _dispatch_sync(
     ollama_host: str,
     timeout_seconds: float,
     service_tier: str | None = None,
+    max_tokens_ceiling: int | None = None,
 ) -> ProviderResponse:
     if provider == "openai":
         return await _call_openai_responses(
@@ -419,6 +449,7 @@ async def _dispatch_sync(
             parallel_tool_calls=parallel_tool_calls,
             timeout_seconds=timeout_seconds,
             service_tier=service_tier,
+            max_tokens_ceiling=max_tokens_ceiling,
         )
     if provider == "anthropic":
         return await _call_anthropic_messages(
@@ -467,6 +498,7 @@ async def _dispatch_sync(
             timeout_seconds=timeout_seconds,
             include_openrouter_extras=True,
             service_tier=service_tier,
+            max_tokens_ceiling=max_tokens_ceiling,
         )
     if provider == "llama_api":
         return await _call_openai_compat(
@@ -539,9 +571,11 @@ async def _call_openai_responses(
     parallel_tool_calls: bool | openai.Omit,
     timeout_seconds: float,
     service_tier: str | None = None,
+    max_tokens_ceiling: int | None = None,
 ) -> ProviderResponse:
-    client = openai.AsyncOpenAI(api_key=api_key)
-    reasoning, max_tokens = small_call_openai_reasoning(model, max_tokens)
+    reasoning, max_tokens = small_call_openai_reasoning(
+        model, max_tokens, max_tokens_ceiling
+    )
     tools_param = convert_tools_to_responses_format(tools) if tools else openai.omit
     text_config: Any = openai.omit
     if force_json_output:
@@ -555,39 +589,44 @@ async def _call_openai_responses(
     if service_tier:
         extra_body["service_tier"] = service_tier
 
-    response = await client.responses.create(
-        model=model,
-        input=messages,  # type: ignore[arg-type]
-        tools=tools_param,  # type: ignore[arg-type]
-        max_output_tokens=max_tokens,
-        reasoning=reasoning if reasoning is not None else openai.omit,
-        # Reasoning models (o-series) reject ``temperature`` — same guard
-        # as the Anthropic path: only send the field when the caller set
-        # one, never a default.
-        temperature=temperature if temperature is not None else openai.omit,
-        parallel_tool_calls=parallel_tool_calls,
-        text=text_config,  # type: ignore[arg-type]
-        # ``store=False`` keeps conversation state out of OpenAI's servers —
-        # we replay the full input on every turn instead. The cost is that a
-        # reasoning item (gpt-5*, o3*) emitted on turn N can't be referenced
-        # by its ``rs_...`` id on turn N+1 (nothing was persisted to look up;
-        # OpenAI 404s with "Item with id 'rs_...' not found"). Asking for
-        # ``reasoning.encrypted_content`` makes OpenAI return the reasoning
-        # item with an opaque encrypted blob the orchestrator re-inlines
-        # verbatim next turn, so the model gets its prior reasoning back
-        # without server-side state. Harmless for non-reasoning models
-        # (gpt-4.1/4o) — they emit no reasoning items, so nothing comes back.
-        # See OPEN-3187.
-        store=False,
-        include=["reasoning.encrypted_content"],
-        timeout=request_timeout(timeout_seconds),
-        # ``omit`` is only valid for TYPED params — the SDK strips it
-        # there. ``extra_body`` flows raw into ``options.extra_json``
-        # (``make_request_options`` checks ``is not None``), and
-        # ``_merge_mappings`` raises ``TypeError: 'Omit' object is not a
-        # mapping`` on the sentinel. Absent extra_body must be ``None``.
-        extra_body=extra_body or None,
-    )
+    http_client = attempt_logging_http_client(openai.DefaultAsyncHttpxClient)
+    try:
+        client = openai.AsyncOpenAI(api_key=api_key, http_client=http_client)
+        response = await client.responses.create(
+            model=model,
+            input=messages,  # type: ignore[arg-type]
+            tools=tools_param,  # type: ignore[arg-type]
+            max_output_tokens=max_tokens,
+            reasoning=reasoning if reasoning is not None else openai.omit,
+            # Reasoning models (o-series) reject ``temperature`` — same guard
+            # as the Anthropic path: only send the field when the caller set
+            # one, never a default.
+            temperature=temperature if temperature is not None else openai.omit,
+            parallel_tool_calls=parallel_tool_calls,
+            text=text_config,  # type: ignore[arg-type]
+            # ``store=False`` keeps conversation state out of OpenAI's servers —
+            # we replay the full input on every turn instead. The cost is that a
+            # reasoning item (gpt-5*, o3*) emitted on turn N can't be referenced
+            # by its ``rs_...`` id on turn N+1 (nothing was persisted to look up;
+            # OpenAI 404s with "Item with id 'rs_...' not found"). Asking for
+            # ``reasoning.encrypted_content`` makes OpenAI return the reasoning
+            # item with an opaque encrypted blob the orchestrator re-inlines
+            # verbatim next turn, so the model gets its prior reasoning back
+            # without server-side state. Harmless for non-reasoning models
+            # (gpt-4.1/4o) — they emit no reasoning items, so nothing comes back.
+            # See OPEN-3187.
+            store=False,
+            include=["reasoning.encrypted_content"],
+            timeout=request_timeout(timeout_seconds),
+            # ``omit`` is only valid for TYPED params — the SDK strips it
+            # there. ``extra_body`` flows raw into ``options.extra_json``
+            # (``make_request_options`` checks ``is not None``), and
+            # ``_merge_mappings`` raises ``TypeError: 'Omit' object is not a
+            # mapping`` on the sentinel. Absent extra_body must be ``None``.
+            extra_body=extra_body or None,
+        )
+    finally:
+        await http_client.aclose()
 
     raw_tool_calls = extract_responses_tool_calls(response)
     tool_calls = None
@@ -658,7 +697,6 @@ async def _call_anthropic_messages(
                 anth_messages.append({"role": p["role"], "content": p["content"]})
                 last_role = p["role"]
 
-    client = anthropic.AsyncAnthropic(api_key=api_key)
     create_kwargs: dict[str, Any] = dict(
         model=model,
         messages=anth_messages,
@@ -683,21 +721,26 @@ async def _call_anthropic_messages(
             }
         ]
 
+    http_client = attempt_logging_http_client(anthropic.DefaultAsyncHttpxClient)
     try:
-        resp = await client.messages.create(**create_kwargs)
-    except anthropic.BadRequestError as exc:
-        # Self-heal for models the deny-list doesn't know yet.
-        if "temperature" not in create_kwargs or not (
-            _is_temperature_deprecation_error(exc)
-        ):
-            raise
-        logger.warning(
-            "Anthropic model %s rejected temperature — retrying without it. "
-            "Add the model to _ANTHROPIC_TEMPERATURE_DEPRECATED_PREFIXES.",
-            model,
-        )
-        create_kwargs.pop("temperature")
-        resp = await client.messages.create(**create_kwargs)
+        client = anthropic.AsyncAnthropic(api_key=api_key, http_client=http_client)
+        try:
+            resp = await client.messages.create(**create_kwargs)
+        except anthropic.BadRequestError as exc:
+            # Self-heal for models the deny-list doesn't know yet.
+            if "temperature" not in create_kwargs or not (
+                _is_temperature_deprecation_error(exc)
+            ):
+                raise
+            logger.warning(
+                "Anthropic model %s rejected temperature — retrying without it. "
+                "Add the model to _ANTHROPIC_TEMPERATURE_DEPRECATED_PREFIXES.",
+                model,
+            )
+            create_kwargs.pop("temperature")
+            resp = await client.messages.create(**create_kwargs)
+    finally:
+        await http_client.aclose()
     if not resp.content:
         raise ValueError("No content returned from Anthropic.")
 
@@ -769,9 +812,8 @@ async def _call_groq(
     if tools:
         raise ValueError("Groq does not support tools.")
 
-    from groq import AsyncGroq  # local import — heavy SDK
+    import groq  # local import — heavy SDK
 
-    client = AsyncGroq(api_key=api_key)
     response_format = {"type": "json_object"} if force_json_output else None
     create_kwargs: dict[str, Any] = dict(
         model=model,
@@ -784,7 +826,12 @@ async def _call_groq(
     # the caller set one, so models that reject it never see the field.
     if temperature is not None:
         create_kwargs["temperature"] = temperature
-    response = await client.chat.completions.create(**create_kwargs)
+    http_client = attempt_logging_http_client(groq.DefaultAsyncHttpxClient)
+    try:
+        client = groq.AsyncGroq(api_key=api_key, http_client=http_client)
+        response = await client.chat.completions.create(**create_kwargs)
+    finally:
+        await http_client.aclose()
     if not response.choices:
         raise ValueError("Groq returned empty choices in response")
     return ProviderResponse(
@@ -941,7 +988,10 @@ async def _send_ollama_chat(
     client_kwargs: dict[str, Any] = {
         "host": host,
         "timeout": request_timeout(timeout_seconds),
-        "event_hooks": {"request": [_scope_ollama_key]},
+        "event_hooks": {
+            "request": [_scope_ollama_key, record_http_request],
+            "response": [record_http_response],
+        },
     }
     if not is_trusted:
         # The host passed the address check, but ollama.AsyncClient hands the
@@ -1053,11 +1103,11 @@ async def _call_openai_compat(
     extra_headers: dict[str, str] | None = None,
     default_headers: dict[str, str] | None = None,
     service_tier: str | None = None,
+    max_tokens_ceiling: int | None = None,
 ) -> ProviderResponse:
     client_kwargs: dict[str, Any] = {"base_url": base_url, "api_key": api_key}
     if default_headers:
         client_kwargs["default_headers"] = default_headers
-    client = openai.AsyncOpenAI(**client_kwargs)
 
     call_kwargs: dict[str, Any] = dict(
         model=model,
@@ -1082,7 +1132,10 @@ async def _call_openai_compat(
         # Ask OpenRouter to surface per-request USD cost on `usage.cost`.
         # Same shape used by backend/executor/simulator.py — keep aligned.
         extra_body["usage"] = {"include": True}
-        extra_body.update(small_call_reasoning(model, max_tokens))
+        reasoning, call_kwargs["max_tokens"] = small_call_reasoning(
+            model, max_tokens, max_tokens_ceiling
+        )
+        extra_body.update(reasoning)
         call_kwargs["extra_headers"] = {
             "HTTP-Referer": "https://agpt.co",
             "X-Title": "AutoGPT",
@@ -1097,7 +1150,12 @@ async def _call_openai_compat(
     if extra_body:
         call_kwargs["extra_body"] = extra_body
 
-    response = await client.chat.completions.create(**call_kwargs)
+    http_client = attempt_logging_http_client(openai.DefaultAsyncHttpxClient)
+    try:
+        client = openai.AsyncOpenAI(**client_kwargs, http_client=http_client)
+        response = await client.chat.completions.create(**call_kwargs)
+    finally:
+        await http_client.aclose()
     if not response.choices:
         raise ValueError(f"{base_url} returned empty choices in response")
 
@@ -1296,7 +1354,8 @@ async def call_provider_openai_compat_sync(
     if temperature is not None:
         create_kwargs["temperature"] = temperature
     if client.base_url.host == httpx.URL(OPENROUTER_BASE_URL).host:
-        extra_body = {**(extra_body or {}), **small_call_reasoning(model, max_tokens)}
+        reasoning, create_kwargs["max_tokens"] = small_call_reasoning(model, max_tokens)
+        extra_body = {**(extra_body or {}), **reasoning}
     if extra_body:
         create_kwargs["extra_body"] = extra_body
     if extra_headers:
@@ -1312,33 +1371,54 @@ async def call_provider_openai_compat_sync(
         raise timeout_error(model, timeout_seconds) from exc
 
 
-def small_call_reasoning(model: str, max_tokens: int) -> dict[str, Any]:
-    """OpenRouter ``extra_body`` turning reasoning off for a small Claude 5 call.
+def small_call_reasoning(
+    model: str, max_tokens: int, ceiling: int | None = None
+) -> tuple[dict[str, Any], int]:
+    """OpenRouter ``extra_body`` reasoning and ``max_tokens`` for a small call.
 
-    Empty for a bigger cap or any other model, whose thinking the caller keeps.
+    A call capped at ``NO_REASONING_MAX_TOKENS`` or less turns reasoning off on
+    Claude 5. On a model in ``_OPENROUTER_LEAST_REASONING_EFFORT`` it asks for
+    that model's least effort, and a model that still reasons at it is also
+    capped at no less than ``SMALL_CALL_REASONING_FLOOR``, or ``ceiling`` (the
+    room left in the context window) when that is lower. Any other call goes
+    as it is, keeping the model's own reasoning.
     """
     if max_tokens > NO_REASONING_MAX_TOKENS:
-        return {}
-    if not strip_anthropic_vendor_prefix(model).startswith(CLAUDE_5_FAMILY_PREFIXES):
-        return {}
-    return {"reasoning": {"enabled": False}}
+        return {}, max_tokens
+    if strip_anthropic_vendor_prefix(model).startswith(CLAUDE_5_FAMILY_PREFIXES):
+        return {"reasoning": {"enabled": False}}, max_tokens
+    # A routing variant (``:nitro``, ``:free``) reasons like the model itself.
+    effort = _OPENROUTER_LEAST_REASONING_EFFORT.get(model.split(":", 1)[0])
+    if effort is None:
+        return {}, max_tokens
+    if effort != "none":
+        max_tokens = max(max_tokens, _reasoning_floor(ceiling))
+    return {"reasoning": {"effort": effort}}, max_tokens
+
+
+def _reasoning_floor(ceiling: int | None) -> int:
+    """``SMALL_CALL_REASONING_FLOOR``, but never past the room in the window."""
+    if ceiling is None:
+        return SMALL_CALL_REASONING_FLOOR
+    return min(SMALL_CALL_REASONING_FLOOR, ceiling)
 
 
 def small_call_openai_reasoning(
-    model: str, max_tokens: int
+    model: str, max_tokens: int, ceiling: int | None = None
 ) -> tuple[Reasoning | None, int]:
     """``reasoning`` and ``max_output_tokens`` for a native OpenAI call.
 
     A call capped at ``NO_REASONING_MAX_TOKENS`` or less, on a model in
     ``_OPENAI_LEAST_REASONING_EFFORT``, asks for that model's least effort. A
     model that still reasons at it is also capped at no less than
-    ``SMALL_CALL_REASONING_FLOOR``. Any other call goes as it is.
+    ``SMALL_CALL_REASONING_FLOOR``, or ``ceiling`` when that is lower. Any
+    other call goes as it is.
     """
     effort = _OPENAI_LEAST_REASONING_EFFORT.get(model)
     if effort is None or max_tokens > NO_REASONING_MAX_TOKENS:
         return None, max_tokens
     if effort != "none":
-        max_tokens = max(max_tokens, SMALL_CALL_REASONING_FLOOR)
+        max_tokens = max(max_tokens, _reasoning_floor(ceiling))
     # The API takes ``none``; this SDK's ``ReasoningEffort`` predates it.
     return cast(Reasoning, {"effort": effort}), max_tokens
 

@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from "react";
+import { memo, type ReactNode, useContext } from "react";
 import type { ToolUIPart, UIDataTypes, UIMessage, UITools } from "ai";
 import {
   Message,
@@ -15,6 +15,7 @@ import type { ExpertIdentity } from "../../../../useExpertMap";
 import { TurnStatsBar } from "../../../JobStatsBar/TurnStatsBar";
 import { ScheduledChatNoticeCard } from "../../../ScheduledChatNoticeCard/ScheduledChatNoticeCard";
 import { WorkCard } from "../../../WorkCard/WorkCard";
+import { MessageFootersContext } from "../../MessageFootersContext";
 import { ChainMessageParts } from "../ChainMessageParts";
 import { MessageAttachments } from "../MessageAttachments";
 import { MessagePartRenderer } from "../MessagePartRenderer";
@@ -44,6 +45,10 @@ interface Props {
   /** Last rendered row and an assistant one. Only this row gets `onRetry`
    *  and keeps its actions visible without hover. */
   isLastAssistant: boolean;
+  /** Rendered from the newest message, an assistant one: only its cards
+   *  can send. True for every row a mid-turn follow-up split it into, not
+   *  just the last one. */
+  isLatestAnswer: boolean;
   /** `isLastAssistant` while the chat status is streaming or submitted. */
   isCurrentlyStreaming: boolean;
   /** Assistant row that closes its turn: shows the stats bar and actions. */
@@ -84,6 +89,7 @@ interface Props {
 export const MessageRow = memo(function MessageRow({
   message,
   isLastAssistant,
+  isLatestAnswer,
   isCurrentlyStreaming,
   isLastInTurn,
   isLatestTurn,
@@ -123,17 +129,14 @@ export const MessageRow = memo(function MessageRow({
     readOnly,
     sessionSentFrom,
   });
+  const showsFooters = useContext(MessageFootersContext);
 
   // A run-post rides structured metadata — render a compact WorkCard
   // instead of the raw markdown wall (legacy posts have no metadata and
   // fall through to normal rendering).
   if (runMetadata) {
     return (
-      <Message
-        from={message.role}
-        data-message-id={message.id}
-        className="duration-300 animate-in fade-in fill-mode-both slide-in-from-bottom-2"
-      >
+      <Message from={message.role} data-message-id={message.id} entrance="rise">
         <MessageContent className="group-[.is-assistant]:bg-transparent">
           <WorkCard metadata={runMetadata} preview={runPreview} />
         </MessageContent>
@@ -147,11 +150,7 @@ export const MessageRow = memo(function MessageRow({
   if (notice) {
     if (readOnly) return null;
     return (
-      <Message
-        from={message.role}
-        data-message-id={message.id}
-        className="duration-300 animate-in fade-in fill-mode-both slide-in-from-bottom-2"
-      >
+      <Message from={message.role} data-message-id={message.id} entrance="rise">
         <MessageContent className="group-[.is-assistant]:bg-transparent">
           <ScheduledChatNoticeCard notice={notice} sessionID={sessionID} />
         </MessageContent>
@@ -176,17 +175,14 @@ export const MessageRow = memo(function MessageRow({
       )
     : undefined;
   const showActions =
+    showsFooters &&
     isLastInTurn &&
     !isCurrentlyStreaming &&
     textParts.length > 0 &&
     !hasErrorMarker;
 
   return (
-    <Message
-      from={message.role}
-      data-message-id={message.id}
-      className="duration-300 animate-in fade-in fill-mode-both slide-in-from-bottom-2"
-    >
+    <Message from={message.role} data-message-id={message.id} entrance="rise">
       <MessageContent className={getMessageContentClassName(compact)}>
         {isAssistant ? (
           <ChainMessageParts
@@ -194,6 +190,7 @@ export const MessageRow = memo(function MessageRow({
             messageID={message.id}
             isCurrentlyStreaming={isCurrentlyStreaming}
             canActOnCards={isLastAssistant && !isTurnSettling}
+            isLatestAnswer={isLatestAnswer}
             onRetry={isLastAssistant ? onRetry : undefined}
             fileUrlBuilder={fileUrlBuilder}
             readOnly={readOnly}
@@ -222,7 +219,7 @@ export const MessageRow = memo(function MessageRow({
             ))}
           </UserMessageClamp>
         )}
-        {isLastInTurn && !isCurrentlyStreaming && (
+        {showsFooters && isLastInTurn && !isCurrentlyStreaming && (
           <TurnStatsBar
             turnMessages={turnMessages ?? [message]}
             elapsedSeconds={elapsedSeconds}
@@ -239,7 +236,7 @@ export const MessageRow = memo(function MessageRow({
           showQueueBadge={
             !readOnly && isSessionQueued && !!turnStat?.isLatestUserMessage
           }
-          showCopy={textParts.length > 0}
+          showCopy={showsFooters && textParts.length > 0}
           createdAt={turnStat?.createdAt}
           copyText={copyText}
           sessionID={sessionID}

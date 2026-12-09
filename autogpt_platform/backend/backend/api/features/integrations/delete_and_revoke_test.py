@@ -82,12 +82,13 @@ async def test_oauth2_tokens_are_revoked_after_the_local_delete():
 @pytest.mark.asyncio
 async def test_webhooks_in_use_need_confirmation_and_nothing_is_deleted():
     creds = _oauth2_cred()
-    in_use = MagicMock(triggered_nodes=[MagicMock()], triggered_presets=[])
+    in_use = MagicMock(id="hook-1")
     with (
         patch(
             f"{ROUTER}.get_all_webhooks_by_creds",
             new=AsyncMock(return_value=[in_use]),
         ),
+        patch(f"{ROUTER}.webhooks_have_triggers", new=AsyncMock(return_value=True)),
         patch(f"{ROUTER}.creds_manager") as manager,
         patch(f"{ROUTER}._get_provider_oauth_handler") as get_handler,
     ):
@@ -114,13 +115,15 @@ def _hook_the_provider_refuses_to_delete() -> MagicMock:
 @pytest.mark.asyncio
 async def test_skipping_failed_prunes_still_deletes_and_revokes():
     creds = _oauth2_cred()
-    hook = MagicMock(id="hook-1", triggered_nodes=[], triggered_presets=[])
+    hook = MagicMock(id="hook-1")
     handler = MagicMock()
     handler.revoke_tokens = AsyncMock(return_value=True)
     with (
         patch(
             f"{ROUTER}.get_all_webhooks_by_creds", new=AsyncMock(return_value=[hook])
         ),
+        patch(f"{ROUTER}.webhooks_have_triggers", new=AsyncMock(return_value=False)),
+        patch(f"{ROUTER}.unlink_webhook_triggers", new=AsyncMock()),
         patch(
             f"{ROUTER}.get_webhook_manager",
             return_value=_hook_the_provider_refuses_to_delete(),
@@ -143,11 +146,13 @@ async def test_skipping_failed_prunes_still_deletes_and_revokes():
 @pytest.mark.asyncio
 async def test_the_disconnect_route_still_stops_on_a_prune_error(force: bool):
     creds = _oauth2_cred()
-    hook = MagicMock(id="hook-1", triggered_nodes=[], triggered_presets=[])
+    hook = MagicMock(id="hook-1")
     with (
         patch(
             f"{ROUTER}.get_all_webhooks_by_creds", new=AsyncMock(return_value=[hook])
         ),
+        patch(f"{ROUTER}.webhooks_have_triggers", new=AsyncMock(return_value=False)),
+        patch(f"{ROUTER}.unlink_webhook_triggers", new=AsyncMock()),
         patch(
             f"{ROUTER}.get_webhook_manager",
             return_value=_hook_the_provider_refuses_to_delete(),
@@ -237,12 +242,13 @@ async def test_mcp_credentials_are_revoked_with_a_handler_from_their_metadata():
 def test_route_still_asks_for_confirmation_when_webhooks_are_in_use(
     authenticated: None,
 ):
-    in_use = MagicMock(triggered_nodes=[MagicMock()], triggered_presets=[])
+    in_use = MagicMock(id="hook-1")
     with (
         patch(
             f"{ROUTER}.get_all_webhooks_by_creds",
             new=AsyncMock(return_value=[in_use]),
         ),
+        patch(f"{ROUTER}.webhooks_have_triggers", new=AsyncMock(return_value=True)),
         patch(f"{ROUTER}.creds_manager") as manager,
     ):
         manager.store.get_creds_by_id = AsyncMock(return_value=_oauth2_cred())
@@ -287,4 +293,81 @@ def test_route_reports_the_provider_revocation_result(
     )
     manager.delete.assert_awaited_once_with(test_user_id, "cred-oauth")
     get_handler.assert_called_once_with(ProviderName.GITHUB)
+    handler.revoke_tokens.assert_awaited_once_with(creds)
+
+
+def _pasted_mcp_token(metadata: dict) -> OAuth2Credentials:
+    """An MCP credential the user pasted (POST /api/mcp/token): stored like an
+    OAuth grant, with no refresh token and no OAuth endpoints."""
+    return OAuth2Credentials(
+        id="cred-mcp",
+        provider="mcp",
+        title="MCP: api.example.com",
+        access_token=SecretStr("Bearer pasted-secret"),
+        scopes=[],
+        metadata=metadata,
+    )
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"mcp_server_url": "https://api.example.com/mcp", "mcp_auth_scheme": "bearer"},
+        {"mcp_server_url": "https://api.example.com/mcp", "mcp_auth_scheme": "basic"},
+        # Stored before the scheme was recorded: a bare token, sent as Bearer.
+        {"mcp_server_url": "https://api.example.com/mcp"},
+    ],
+)
+def test_route_deletes_a_pasted_mcp_token_with_nothing_to_revoke(
+    authenticated: None, test_user_id: str, metadata: dict
+):
+    # The real handler factory stays in place: it can't build an OAuth handler
+    # for a pasted token, and the delete must not need one.
+    creds = _pasted_mcp_token(metadata)
+    with (
+        patch(f"{ROUTER}.remove_all_webhooks_for_credentials", new=AsyncMock()),
+        patch(f"{ROUTER}.creds_manager") as manager,
+    ):
+        manager.store.get_creds_by_id = AsyncMock(return_value=creds)
+        manager.delete = AsyncMock()
+
+        resp = client.delete("/mcp/credentials/cred-mcp")
+
+    assert resp.status_code == 200
+    assert resp.json() == {"deleted": True, "revoked": None}
+    manager.delete.assert_awaited_once_with(test_user_id, "cred-mcp")
+
+
+@pytest.mark.parametrize(
+    "oauth_metadata",
+    [
+        {"mcp_token_url": "https://auth.example.com/token"},
+        {"mcp_client_id": "client-1"},
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_mcp_oauth_grant_without_a_refresh_token_is_still_revoked(
+    oauth_metadata: dict,
+):
+    # Some servers grant no refresh token: the OAuth metadata, not the refresh
+    # token, is what tells the grant apart from a pasted token.
+    creds = _pasted_mcp_token(
+        {"mcp_server_url": "https://api.example.com/mcp", **oauth_metadata}
+    )
+    handler = MagicMock()
+    handler.revoke_tokens = AsyncMock(return_value=True)
+    with (
+        patch(f"{ROUTER}.remove_all_webhooks_for_credentials", new=AsyncMock()),
+        patch(f"{ROUTER}.creds_manager") as manager,
+        patch(f"{ROUTER}.create_mcp_oauth_handler", return_value=handler) as create_mcp,
+    ):
+        manager.delete = AsyncMock()
+
+        revoked = await delete_and_revoke_credentials(
+            USER_ID, creds, ProviderName.MCP, force=True
+        )
+
+    assert revoked is True
+    manager.delete.assert_awaited_once_with(USER_ID, "cred-mcp")
+    create_mcp.assert_called_once_with(creds)
     handler.revoke_tokens.assert_awaited_once_with(creds)

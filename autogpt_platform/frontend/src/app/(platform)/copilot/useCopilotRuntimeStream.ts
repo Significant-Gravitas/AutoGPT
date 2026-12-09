@@ -49,6 +49,7 @@ import {
 } from "./stream/turnRuntime";
 import type { PersistedRow } from "./stream/turnLog";
 import { useCopilotStop } from "./useCopilotStop";
+import { useRereadOnTurnEnd } from "./useRereadOnTurnEnd";
 
 const NOTICE_TEXT = {
   "catching-up": "Catching up…",
@@ -75,7 +76,8 @@ interface Args {
   rawSessionMessages?: unknown[];
   sessionAuthProvider?: string | null;
   sessionCredentialId?: string | null;
-  refetchSession: () => Promise<{ data?: unknown }>;
+  /** A failed refetch still answers, with the last good `data`. */
+  refetchSession: () => Promise<{ data?: unknown; isError: boolean }>;
   copilotModel: CopilotLlmModel | undefined;
 }
 
@@ -119,6 +121,7 @@ export function useCopilotRuntimeStream({
     runtime?.getSnapshot ?? emptySnapshot,
     runtime?.getSnapshot ?? emptySnapshot,
   );
+  useRereadOnTurnEnd(runtime);
   const isUserStoppingRef = useRef(snapshot.stopped);
   useInsertionEffect(() => {
     isUserStoppingRef.current = snapshot.stopped;
@@ -192,7 +195,11 @@ export function useCopilotRuntimeStream({
           }
         },
       },
-      async () => viewOf((await refetchSession()).data),
+      async () => {
+        const read = await refetchSession();
+        // The cached view is no news: the runtime reads again later.
+        return read.isError ? null : viewOf(read.data);
+      },
     );
   });
 
@@ -228,6 +235,20 @@ export function useCopilotRuntimeStream({
   useInsertionEffect(() => {
     messagesRef.current = messages;
   });
+  // The side panel reads the chat from this snapshot (its files, runs and
+  // schedules), as it does on the AI SDK path. An empty list is published
+  // only after this mount published messages for the session (a refused
+  // first send dropped its row): before history loads, an earlier visit's
+  // snapshot stays.
+  const publishedSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!sessionId) return;
+    if (messages.length === 0 && publishedSessionRef.current !== sessionId) {
+      return;
+    }
+    publishedSessionRef.current = messages.length > 0 ? sessionId : null;
+    useCopilotStreamStore.getState().setMessageSnapshot(sessionId, messages);
+  }, [sessionId, messages]);
   const turnStats = withLatestUser(
     messages,
     statsOfAssistantRuns(

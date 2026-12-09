@@ -73,7 +73,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/memory/overview",
     "DELETE /api/memory/understanding",
     "GET /api/memory/understanding",
-    "GET /api/oauth/app/{client_id}",
+    "GET /api/oauth/app/{client_id:path}",
     "PATCH /api/oauth/apps/{app_id}/logo",
     "PATCH /api/oauth/apps/{app_id}/status",
     "GET /api/oauth/apps/mine",
@@ -113,6 +113,9 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/platform-linking/user-links",
     "DELETE /api/platform-linking/user-links/{link_id}",
     "POST /api/platform-linking/user-tokens/{token}/confirm",
+    # A phone registers and leaves like a browser's Web Push subscription.
+    "DELETE /api/push/devices",
+    "POST /api/push/devices",
     "POST /api/push/subscribe",
     "POST /api/push/unsubscribe",
     "GET /api/store/profile",
@@ -154,6 +157,8 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/onboarding",
     "PATCH /api/onboarding",
     "GET /api/onboarding/agents",
+    "GET /api/onboarding/brain-dump/detected-tools",
+    "POST /api/onboarding/brain-dump/detected-tools/{slug}/dismiss",
     "DELETE /api/onboarding/brain-dump",
     "POST /api/onboarding/brain-dump/finalize",
     "GET /api/onboarding/brain-dump/intro",
@@ -171,6 +176,33 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/onboarding/profile",
     "POST /api/onboarding/reset",
     "POST /api/onboarding/step",
+    # The onboarding interview: a chat with Otto that runs before the plan
+    # step, so before anything can be paid for. The person's own turn budget
+    # (onboarding_dump.rate_limit.enforce_interview_turn_budget), counted
+    # across all their interviews, one started over included, and each
+    # interview's reply cap bound it instead.
+    "POST /api/onboarding/brain-dump/interview",
+    "POST /api/onboarding/brain-dump/interview/finish",
+    # Reading the interview as it stands, for the step's talk-or-type choice:
+    # it starts, greets and charges nothing.
+    "GET /api/onboarding/brain-dump/interview",
+    # What the interview has heard, for its ending screen: the model is asked
+    # at most twice per turn of the person's, whatever reads arrive, and every
+    # result is kept, so the person's turn budget, across their interviews,
+    # bounds it.
+    "GET /api/onboarding/brain-dump/interview/details",
+    # The onboarding voice call starts before the plan step, so before anything
+    # is paid for. The account's own voice budget and the platform's daily
+    # voice budget bound it.
+    "POST /api/onboarding/brain-dump/interview/voice",
+    # The person's own call after it starts, still before the plan step:
+    # reading its state, ending it from another device, and confirming or
+    # retrying its hand-off, which the person's personalization budget and
+    # one take per call bound.
+    "GET /api/onboarding/brain-dump/interview/voice",
+    "GET /api/onboarding/brain-dump/interview/voice/{call_id}",
+    "POST /api/onboarding/brain-dump/interview/voice/{call_id}/end",
+    "POST /api/onboarding/brain-dump/interview/voice/{call_id}/finish",
     # Reading the account's own data, or the catalog.
     "GET /api/blocks",
     "GET /api/briefings/latest",
@@ -255,6 +287,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/store/my-unpublished-agents",
     "GET /api/store/skills/submissions",
     "GET /api/store/submissions",
+    "GET /api/store/submissions/live/{graph_id}",
     "GET /api/store/submissions/media/{owner_user_id}/{media_type}/{filename}",
     "GET /api/workspace/files",
     "GET /api/workspace/files/{file_id}/download",
@@ -319,6 +352,7 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/workspace/folders/{folder_id}",
     # No signed-in user to check: public pages, provider webhooks and token
     # endpoints. A webhook's runs check their owner (add_graph_execution).
+    "GET /.well-known/oauth-authorization-server",
     "GET /.well-known/oauth-protected-resource/api/v2/mcp",
     "POST /api/auth/email/ban-record",
     "POST /api/auth/email/send",
@@ -337,6 +371,8 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/email/mailerlite/webhook",
     "GET /api/email/unsubscribe",
     "POST /api/email/unsubscribe",
+    # A read-only preview of marketplace skills. Creating the expert checks the paywall.
+    "GET /api/experts/starter-skills",
     "GET /api/experts/templates",
     "GET /api/feature-flags",
     "GET /api/integrations/providers",
@@ -345,8 +381,13 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/integrations/providers/names",
     "GET /api/integrations/providers/system",
     "POST /api/integrations/{provider}/webhooks/{webhook_id}/ingress",
+    # A Claude Code block run's model calls, on the user's own Anthropic key and
+    # authenticated by the run's relay token; the run was admitted when it started.
+    "POST /api/anthropic-relay/v1/messages",
+    "POST /api/anthropic-relay/v1/messages/count_tokens",
     "POST /api/oauth/introspect",
     "POST /api/oauth/revoke",
+    "POST /api/oauth/register",
     "POST /api/oauth/token",
     "GET /api/platform-config",
     "GET /api/public/shared/chats/{share_token}",
@@ -368,6 +409,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/store/skills/{slug}",
     "GET /api/store/skills/{slug}/files/{path:path}",
     "GET /health",
+    "GET /health/ready",
 }
 
 # One closed route per router, as the client calls it.

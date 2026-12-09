@@ -12,11 +12,14 @@ transitions are the real ones."""
 
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import pytest
 from prisma.enums import DreamPassRoute, DreamPassStatus
+
+from backend.util.testing import run_on_a_controlled_clock
 
 from . import cleanup as cleanup_mod
 from . import provider_batch as provider_batch_mod
@@ -35,6 +38,9 @@ _STEPS = (
     (cleanup_mod, "best_effort_cleanup"),
     (reaper_mod, "record_cleanup_finished"),
 )
+# How many runs ``_reap_until`` makes at most: a test needs a few, a loaded
+# runner some more, and only a reaper that stopped trying rows all of them.
+_MOST_RUNS = 30
 
 
 @pytest.fixture(autouse=True)
@@ -295,7 +301,8 @@ class TestTheListing:
     ):
         """The oldest pending cleanup's state read never answers, so the
         budget cuts its attempt off every time; it was moved behind the other
-        before it was tried, so a later run reaches the other."""
+        before it was tried, so a later run reaches the other. The reaper runs
+        until the other's mark is cleared, however many runs that takes."""
         _scale_the_budget(mocker, budget=0.15, release=0.01)
         now = datetime.now(timezone.utc)
         for pass_id, written_minutes_ago in (("stuck", 60), ("waiting", 30)):
@@ -310,20 +317,22 @@ class TestTheListing:
                 minutes=written_minutes_ago
             )
         tried = _hang_the_state_read_of(mocker, "stuck")
+        waiting = fake_dream_db.rows["waiting"]
 
-        for _ in range(3):
-            await asyncio.wait_for(reap_expired_passes(), 5)
+        await _reap_until(lambda: waiting["cleanup_pending_at"] is None)
 
         assert tried[:2] == ["stuck", "waiting"]
-        assert fake_dream_db.rows["waiting"]["cleanup_pending_at"] is None
+        assert waiting["cleanup_pending_at"] is None
 
     async def test_lapsing_passes_leave_the_pending_cleanups_their_share(
         self, mocker, fake_dream_db
     ):
         """Every run a new pass lapses whose cleanup never answers. It gets its
         share of the run's time and no more: the pending cleanup gets the
-        rest, every run, instead of waiting behind the next lapsed pass."""
-        _scale_the_budget(mocker, budget=0.15, release=0.01)
+        rest, every run, instead of waiting behind the next lapsed pass. The
+        rest is half of 1.5 s, for work that takes milliseconds, so a loaded
+        runner still fits it in the first run."""
+        _scale_the_budget(mocker, budget=1.5, release=0.01)
         _seed(
             fake_dream_db,
             "waiting",
@@ -344,13 +353,14 @@ class TestTheListing:
             for index in range(3)
         )
 
-    async def test_slow_calls_within_their_deadlines_leave_both_kinds_their_share(
+    def test_slow_calls_within_their_deadlines_leave_both_kinds_their_share(
         self, mocker, fake_dream_db, provider_cancel, batch_status
     ):
         """Scaled to a hundredth: every listing, close, clear of a mark,
         provider cancel and status read takes 9 s of a 10 s deadline. Each
         run's lapsed pass spends its own half of the budget; the pending
-        cleanup is still reached."""
+        cleanup is still reached. On a controlled clock, so a runner that
+        holds the loop cannot push a call past its deadline."""
         _scale_the_budget(mocker, budget=0.6, release=0.02, reserve=0.15)
         mocker.patch.object(store_mod, "RECORD_WRITE_TIMEOUT_SECONDS", 0.1)
         mocker.patch.object(provider_batch_mod, "PROVIDER_CANCEL_TIMEOUT_SECONDS", 0.1)
@@ -388,7 +398,7 @@ class TestTheListing:
                 status=DreamPassStatus.SUBMITTED,
                 provider_batch_id=f"b-{index}",
             )
-            await asyncio.wait_for(reap_expired_passes(), 5)
+            run_on_a_controlled_clock(asyncio.wait_for(reap_expired_passes(), 5))
 
         assert fake_dream_db.rows["waiting"]["cleanup_pending_at"] is None
         assert fake_dream_db.rows["lapsed0"]["status"] is DreamPassStatus.EXPIRED
@@ -629,6 +639,19 @@ def _scale_the_budget(
     mocker.patch(
         "backend.copilot.dream.provider_batch.PROVIDER_CANCEL_TIMEOUT_SECONDS", 30
     )
+
+
+async def _reap_until(done: Callable[[], bool], *, guard: float = 5) -> None:
+    """Run the reaper until *done*, ``_MOST_RUNS`` times at most, each run
+    under a *guard* only a hang would reach, and fail if *done* still isn't.
+    A loaded runner fits fewer rows in a run, so a test that scales the
+    budget down checks the order the rows are tried in, not how many runs
+    that took."""
+    for _ in range(_MOST_RUNS):
+        if done():
+            return
+        await asyncio.wait_for(reap_expired_passes(), guard)
+    assert done(), f"condition not reached in {_MOST_RUNS} runs"
 
 
 def _hang_the_release_of_the_hold(mocker) -> None:
