@@ -66,12 +66,20 @@ PING_EVENTS = ("published", "released", "edited")
 FRESH_WINDOW = datetime.timedelta(hours=24)
 STATUS_PAGES = 10
 
-DESCRIPTION_BUDGET = 3500
-# How much of a Highlights section is read. A post holds DESCRIPTION_BUDGET
-# at most; reading more would only cost time.
+# Discord's cap on a message's text.
+CONTENT_LIMIT = 2000
+# Room kept for the longest role ping line, so the highlights are cut at the
+# same place whether or not the post pings.
+PING_RESERVE = len("\n<@&" + "0" * 20 + ">")
+# How much of a Highlights section is read. A post holds under CONTENT_LIMIT;
+# reading more would only cost time.
 SECTION_CHARS = 20000
-MORE_LINE = "More in the full release notes."
-BREAKING_FOOTER = "Self-hosting? This release has a breaking change. See the notes."
+FULL_NOTES = "Full release notes"
+# The last line's link text when highlights were left out to fit.
+MORE_NOTES = "More in the full release notes"
+BREAKING_LINE = "**Self-hosting?** This release has a breaking change. See the notes."
+# Asks Discord not to add link previews under the post.
+SUPPRESS_EMBEDS = 1 << 2
 SUMMARY_ITEM_CHARS = 200
 MAX_BYTES = 2 * 1024 * 1024
 HTTP_TIMEOUT = 20
@@ -232,12 +240,19 @@ def version_text(version: tuple[int, int, int]) -> str:
 
 @dataclasses.dataclass
 class Rendered:
-    content: str
-    embed: dict | None  # None when the notes have no usable highlights
+    content: str  # the whole message, without the role ping
+    highlights: str  # the highlights as the message shows them; "" when there are none
     digest: str
-    source: str  # "highlights" or "none"
     found: bool  # the notes have a Highlights heading, usable or not
     removed: list[str]
+
+    @property
+    def has_highlights(self) -> bool:
+        return bool(self.highlights)
+
+    @property
+    def source(self) -> str:
+        return "highlights" if self.highlights else "none"
 
 
 def utf16_len(text: str) -> int:
@@ -344,7 +359,7 @@ def _plain_table_row(line: str) -> str | None:
 
 
 def convert_section(lines: list[str]) -> tuple[str, _Links]:
-    """A Highlights section as Discord embed text: bullets and emphasis pass
+    """A Highlights section as Discord message text: bullets and emphasis pass
     through; headings become bold lines; HTML, images, tables and code fences
     become plain text; links are kept only when allowed."""
     links = _Links()
@@ -454,11 +469,12 @@ def section_after(lines: list[str], start: int, stop_level: int) -> list[str]:
     return body
 
 
-def blocks_within(text: str, budget: int) -> str:
+def blocks_within(text: str, budget: int) -> tuple[str, bool]:
     """Whole bullets (and paragraphs) from the top that fit in `budget`
-    UTF-16 units, with the "more" line when anything was dropped."""
+    UTF-16 units, and whether any were left out. Empty when not even the
+    first one fits."""
     if utf16_len(text) <= budget:
-        return text
+        return text, False
     # A block is one unindented line (a bullet or a paragraph line) with the
     # indented and blank lines after it, so a bullet is never cut in half.
     blocks: list[str] = []
@@ -467,21 +483,18 @@ def blocks_within(text: str, budget: int) -> str:
             blocks.append(line)
         else:
             blocks[-1] += "\n" + line
-    room = budget - utf16_len("\n\n" + MORE_LINE)
     kept: list[str] = []
     for block in blocks:
         candidate = "\n".join(kept + [block])
-        if utf16_len(candidate) > room:
+        if utf16_len(candidate) > budget:
             break
         kept.append(block)
-    if not tidy("\n".join(kept)):
-        return ""  # not even the first item fits
-    return (tidy("\n".join(kept)) + "\n\n" + MORE_LINE).strip()
+    return tidy("\n".join(kept)), True
 
 
 def output_is_clean(text: str, links: _Links) -> bool:
     """Every `://` and `](` left in the final text belongs to a link the
-    renderer kept. Discord links any bare URL in an embed, so this is checked
+    renderer kept. Discord links any bare URL in a message, so this is checked
     on the output, not trusted from the input."""
     rest = text
     for segment in sorted(set(links.segments), key=len, reverse=True):
@@ -489,52 +502,62 @@ def output_is_clean(text: str, links: _Links) -> bool:
     return "://" not in rest and "](" not in rest
 
 
+def message_text(version: str, url: str, highlights: str, breaking: bool, cut: bool) -> str:
+    """The post: a heading, the highlights, then a link to the full notes.
+    With no highlights, the heading and the link only. Only `highlights`
+    comes from the notes; the rest is the tag and fixed text."""
+    heading = f"## AutoGPT Platform {version} is out"
+    if not highlights:
+        return f"{heading}\n[{FULL_NOTES}]({url})"
+    link = f"[{MORE_NOTES if cut else FULL_NOTES}]({url})"
+    tail = f"{BREAKING_LINE}\n{link}" if breaking else link
+    return f"{heading}\n{highlights}\n\n{tail}"
+
+
 def render(tag: str, body: str | None) -> Rendered:
     version = version_text(parse_tag(tag))
     url = RELEASE_URL + tag
-    content = f"**AutoGPT Platform {version} is out.** Full release notes: <{url}>"
     lines = (body or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     found = headings(lines)
     breaking = any(
         level in (2, 3) and "breaking" in text.lower() for _, level, text in found
     )
-    description = ""
+    highlights = ""
+    cut = False
     links = _Links()
 
-    # The highlights come from this section only. Without it there is no
-    # embed, and a release with no embed is never posted (see sync).
-    highlights = next(
+    # The highlights come from this section only. Without it there are no
+    # highlights, and a release without them is never posted (see sync).
+    start = next(
         (index for index, level, text in found if level == 2 and "highlights" in text.lower()),
         None,
     )
-    if highlights is not None:
-        description, links = convert_section(section_after(lines, highlights, 2))
-        if description:
-            description = blocks_within(description, DESCRIPTION_BUDGET)
-            if not description:
+    if start is not None:
+        highlights, links = convert_section(section_after(lines, start, 2))
+        if highlights:
+            # The rest of the message at its longest: the "more" link, and room for the ping.
+            rest = utf16_len(message_text(version, url, "x", breaking, cut=True)) - 1 + PING_RESERVE
+            highlights, cut = blocks_within(highlights, CONTENT_LIMIT - rest)
+            if not highlights:
                 links.removed.append("the whole highlights text: its first item is too long for Discord")
 
-    if description and not output_is_clean(description, links):
+    if highlights and not output_is_clean(highlights, links):
         links.removed.append("the whole highlights text: a link could not be checked")
-        description = ""
+        highlights = ""
 
-    embed = None
-    if description:
-        embed = {"title": f"What's new in {version}", "url": url, "description": description}
-        if breaking:
-            embed["footer"] = {"text": BREAKING_FOOTER}
-        if not embed_fits(embed):
-            links.removed.append("the whole highlights text: too long for Discord")
-            embed = None
+    content = message_text(version, url, highlights, breaking, cut)
+    if highlights and not content_fits(content):
+        links.removed.append("the whole highlights text: too long for Discord")
+        highlights = ""
+        content = message_text(version, url, "", breaking, False)
     digest = hashlib.sha256(
-        json.dumps({"v": 1, "embed": embed}, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+        json.dumps({"v": 2, "content": content}, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
     ).hexdigest()
     return Rendered(
         content=content,
-        embed=embed,
+        highlights=highlights,
         digest=digest,
-        source="highlights" if embed else "none",
-        found=highlights is not None,
+        found=start is not None,
         removed=links.removed,
     )
 
@@ -557,16 +580,10 @@ def highlights_problem(rendered: Rendered, fresh: bool) -> str:
     return f"{NO_HIGHLIGHTS} {then}"
 
 
-def embed_fits(embed: dict) -> bool:
-    title = utf16_len(embed.get("title", ""))
-    description = utf16_len(embed.get("description", ""))
-    footer = utf16_len(embed.get("footer", {}).get("text", ""))
-    return (
-        title <= 256
-        and description <= 4096
-        and footer <= 2048
-        and title + description + footer <= 6000
-    )
+def content_fits(content: str) -> bool:
+    """Whether the post, with the longest ping line, is inside Discord's cap.
+    Counted in UTF-16 units, the larger of the ways Discord might count."""
+    return utf16_len(content) + PING_RESERVE <= CONTENT_LIMIT
 
 
 # --- HTTP --------------------------------------------------------------------
@@ -930,34 +947,36 @@ class Context:
         self.summary.append(text)
 
 
-def check_mentions(message: dict, allowed_role: str | None, first_post: bool) -> bool:
+def check_mentions(message: dict, allowed_role: str | None) -> bool:
+    """The message Discord returned mentions nobody, or only the role this
+    call was allowed to ping."""
     if message.get("mention_everyone"):
         return False
     if message.get("mentions"):
         return False
-    if first_post:
-        roles = [str(role) for role in message.get("mention_roles") or []]
-        return roles == ([allowed_role] if allowed_role else [])
-    return True
+    roles = [str(role) for role in message.get("mention_roles") or []]
+    return roles == ([allowed_role] if allowed_role else [])
 
 
 def payload_for_create(rendered: Rendered, ping_role: str | None) -> dict:
     content = rendered.content
     allowed = {"parse": []}
     if ping_role:
-        content += f" <@&{ping_role}>"
+        content += f"\n<@&{ping_role}>"
         allowed = {"parse": [], "roles": [ping_role]}
-    return {
-        "content": content,
-        "embeds": [rendered.embed] if rendered.embed else [],
-        "allowed_mentions": allowed,
-    }
+    return {"content": content, "allowed_mentions": allowed, "flags": SUPPRESS_EMBEDS}
 
 
 def payload_for_edit(rendered: Rendered) -> dict:
-    # Edits never touch `content`, and carry their own allowed_mentions:
-    # without it Discord rebuilds mentions from its defaults.
-    return {"embeds": [rendered.embed] if rendered.embed else [], "allowed_mentions": {"parse": []}}
+    # An edit sends the whole message again, never the ping, and carries its
+    # own allowed_mentions: without it Discord rebuilds mentions from its
+    # defaults. `embeds: []` leaves no card on the message.
+    return {
+        "content": rendered.content,
+        "embeds": [],
+        "allowed_mentions": {"parse": []},
+        "flags": SUPPRESS_EMBEDS,
+    }
 
 
 def may_ping(ctx: Context, release: dict, record: Record | None) -> bool:
@@ -972,7 +991,7 @@ def may_ping(ctx: Context, release: dict, record: Record | None) -> bool:
 def post(ctx: Context, release: dict, rendered: Rendered, record: Record | None) -> None:
     """A first post, or a post again. The record is written before Discord is
     called, so a post can never exist without one."""
-    if rendered.embed is None:
+    if not rendered.has_highlights:
         raise AnnounceError("Refused to post a release with no highlights.")
     ping = ctx.ping_role if may_ping(ctx, release, record) else None
     deployment_id = (
@@ -989,7 +1008,7 @@ def post(ctx: Context, release: dict, rendered: Rendered, record: Record | None)
     except DiscordUnclear:
         raise AnnounceError(UNKNOWN_STATE) from None
     message_id = str(message["id"])
-    if not check_mentions(message, ping, first_post=True):
+    if not check_mentions(message, ping):
         ctx.discord.delete(message_id)
         ctx.github.add_status(deployment_id, "inactive", "v1 removed", None, ctx.log_url)
         raise AnnounceError(
@@ -1027,13 +1046,13 @@ def post(ctx: Context, release: dict, rendered: Rendered, record: Record | None)
 def edit(ctx: Context, release: dict, rendered: Rendered, record: Record) -> None:
     if record.digest == rendered.digest:
         ctx.say("Unchanged: the post already matches the release notes.")
-        if rendered.embed is None:
+        if not rendered.has_highlights:
             ctx.outcome = "lost"  # still cut to its headline; the ledger stops repeats
         return
     message = ctx.discord.edit(record.message_id, payload_for_edit(rendered))
     if message is None:
         manual = ctx.event == "manual" and ctx.action == "sync"
-        if manual and rendered.embed is not None:
+        if manual and rendered.has_highlights:
             ctx.say("The post was deleted in Discord; posting it again.")
             post(ctx, release, rendered, record)
             return
@@ -1045,13 +1064,13 @@ def edit(ctx: Context, release: dict, rendered: Rendered, record: Record) -> Non
             )
         ctx.say("The post was deleted in Discord, so it stays deleted. Run a sync to post it again.")
         return
-    if not check_mentions(message, None, first_post=False):
+    if not check_mentions(message, None):
         ctx.discord.delete(record.message_id)
         ctx.github.add_status(record.deployment_id, "inactive", "v1 removed", None, ctx.log_url)
         raise AnnounceError(
             "The edited post mentioned someone it should not have, so it was deleted. "
             f"Mentions: everyone={bool(message.get('mention_everyone'))}, "
-            f"users={len(message.get('mentions') or [])}."
+            f"users={len(message.get('mentions') or [])}, roles={len(message.get('mention_roles') or [])}."
         )
     link_base = ctx.discord.channel_link_base()
     ctx.github.add_status(
@@ -1061,7 +1080,7 @@ def edit(ctx: Context, release: dict, rendered: Rendered, record: Record) -> Non
         link_base + record.message_id if link_base else None,
         ctx.log_url,
     )
-    if rendered.embed is None:
+    if not rendered.has_highlights:
         ctx.outcome = "lost"
         ctx.say(f"Edited message {record.message_id} down to its headline: the notes have no usable highlights.")
     else:
@@ -1122,7 +1141,7 @@ def sync(ctx: Context) -> None:
     record = records[0] if records else None
     manual = ctx.event == "manual"
     fresh = published_recently(release, ctx.now)
-    has_highlights = rendered.embed is not None
+    has_highlights = rendered.has_highlights
 
     if record is not None and record.state == "posted":
         edit(ctx, release, rendered, record)
@@ -1176,7 +1195,7 @@ def check_release(github: GitHub, tag: str, record_environment: str, now: dateti
     rendered = render(tag, release.get("body"))
     summary.extend(_summary_of_render(rendered))
     fresh = published_recently(release, now)
-    if rendered.embed is None:
+    if not rendered.has_highlights:
         records = read_records(github, tag, record_environment, release["id"])
         if records and records[0].state == "posted":
             raise AnnounceError(LOST_HIGHLIGHTS)

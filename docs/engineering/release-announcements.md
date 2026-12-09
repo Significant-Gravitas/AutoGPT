@@ -17,8 +17,26 @@ A level-2 heading with "Highlights" in it, such as `## ✨ Highlights`, with the
 - **After 24 hours,** add the section, then run a `sync` by hand (below).
 - **Removing the section** from a posted release cuts its post down to the headline and link. Putting it back restores the post.
 - **A prerelease** is announced when it's promoted to a full release. Promotion keeps the time it was first published, so one promoted more than 24 hours after that needs a `sync` by hand.
+- **Keep the section under about 1,700 characters** to have all of it in the post. A Discord message holds 2,000, and the heading, the link and the ping take the rest. Past that, whole bullets are left out from the end, and the link at the bottom reads "More in the full release notes".
 
 GitHub emails you about the failed run only if your notification settings include failed workflow runs: on github.com, open Settings, then Notifications, then Actions under System.
+
+## What the post looks like
+
+One plain Discord message, in Markdown:
+
+```
+## AutoGPT Platform v0.12.1 is out
+- **First highlight.** Its text.
+- **Second highlight.** Its text.
+
+[Full release notes](https://github.com/Significant-Gravitas/AutoGPT/releases/tag/autogpt-platform-beta-v0.12.1)
+```
+
+- The highlights are copied as written. Headings inside the section become bold lines. Images, HTML and code fences are dropped, and links are kept only when they point at the places listed in `ALLOWED_LINKS`.
+- When the notes have a level-2 or level-3 heading with "Breaking" in it, the line "**Self-hosting?** This release has a breaking change. See the notes." goes above the link.
+- The first automatic post ends with a line that pings the role in `DISCORD_PING_ROLE_ID`. Edits send the message again without that line.
+- Link previews are off, so links show as links and no preview cards appear under the post.
 
 The code:
 

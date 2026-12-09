@@ -69,7 +69,12 @@ def body_with_highlights(*bullets: str) -> str:
 
 
 def description(rendered: rdp.Rendered) -> str:
-    return (rendered.embed or {}).get("description", "")
+    return rendered.highlights
+
+
+utf16 = rdp.utf16_len
+RELEASE_LINK = f"https://github.com/Significant-Gravitas/AutoGPT/releases/tag/{TAG}"
+HEADING = "## AutoGPT Platform v0.12.1 is out"
 
 
 class FakeWorld:
@@ -89,6 +94,8 @@ class FakeWorld:
         self.retry_after = 0.5
         self.status_write_failures = 0
         self.force_mentions: dict | None = None
+        # What Discord answered to each post and edit, oldest first.
+        self.replies: list[dict] = []
         # The team notice webhook.
         self.notices: list[dict] = []
         self.notice_mode = "ok"  # ok, refuse, timeout, 500
@@ -129,10 +136,10 @@ class FakeWorld:
         ]
         return deployment_id
 
-    def add_message(self, content: str = "old", embeds=None) -> str:
+    def add_message(self, content: str = "old", embeds=None, flags: int = 0) -> str:
         message_id = str(self.next_message)
         self.next_message += 1
-        self.messages[message_id] = {"content": content, "embeds": embeds or []}
+        self.messages[message_id] = {"content": content, "embeds": embeds or [], "flags": flags}
         return message_id
 
     def newest_state(self, deployment_id: int) -> str:
@@ -227,14 +234,21 @@ class FakeWorld:
                 raise rdp.TransportError()
             if self.create_mode == "500":
                 return self._json(500, {"message": "oops"})
-            message_id = self.add_message(payload["content"], payload["embeds"])
+            assert utf16(payload["content"]) <= rdp.CONTENT_LIMIT, "Discord refuses longer text"
+            message_id = self.add_message(payload["content"], payload.get("embeds"), payload.get("flags", 0))
             return self._json(200, self._message(message_id, payload))
         match = re.fullmatch(r"/messages/([0-9]+)", rest)
         if match and match[1] not in self.messages:
             return self._json(404, {"message": "Unknown Message"})
         if method == "PATCH" and match:
-            assert "content" not in payload, "edits must never send content"
-            self.messages[match[1]]["embeds"] = payload["embeds"]
+            assert not re.search(r"<@&[0-9]+>", payload["content"]), "edits never carry the ping"
+            assert utf16(payload["content"]) <= rdp.CONTENT_LIMIT, "Discord refuses longer text"
+            message = self.messages[match[1]]
+            message["content"] = payload["content"]
+            if "embeds" in payload:
+                message["embeds"] = payload["embeds"]
+            if "flags" in payload:
+                message["flags"] = payload["flags"]
             return self._json(200, self._message(match[1], payload))
         if method == "DELETE" and match:
             del self.messages[match[1]]
@@ -267,12 +281,23 @@ class FakeWorld:
         ]
 
     def _message(self, message_id, payload):
-        allowed = payload.get("allowed_mentions", {})
+        """Discord's answer, with the mentions it would parse from the text:
+        only what allowed_mentions lets through, or everything without it."""
+        allowed = payload.get("allowed_mentions")
+        parse = set(allowed.get("parse", [])) if allowed is not None else {"users", "roles", "everyone"}
         content = self.messages[message_id]["content"]
-        roles = [r for r in re.findall(r"<@&([0-9]+)>", content) if r in allowed.get("roles", [])]
-        message = {"id": message_id, "mention_everyone": False, "mentions": [], "mention_roles": roles}
+        users = [u for u in re.findall(r"<@!?([0-9]+)>", content)
+                 if "users" in parse or u in (allowed or {}).get("users", [])]
+        roles = [r for r in re.findall(r"<@&([0-9]+)>", content)
+                 if "roles" in parse or r in (allowed or {}).get("roles", [])]
+        everyone = "everyone" in parse and bool(re.search(r"@(everyone|here)", content))
+        message = {
+            "id": message_id, "mention_everyone": everyone, "mentions": [{"id": u} for u in users],
+            "mention_roles": roles, "flags": self.messages[message_id]["flags"],
+        }
         if self.force_mentions:
             message.update(self.force_mentions)
+        self.replies.append(message)
         return message
 
 
@@ -333,19 +358,20 @@ class RenderFixtures(unittest.TestCase):
     def test_every_fixture_fits_discord(self):
         for version in self.VERSIONS:
             rendered = rdp.render(f"autogpt-platform-beta-{version}", fixture(version))
-            self.assertLess(rdp.utf16_len(rendered.content), 200, version)
-            if version in self.WITH_HIGHLIGHTS:
-                self.assertTrue(rdp.embed_fits(rendered.embed), version)
-                self.assertLessEqual(rdp.utf16_len(description(rendered)), rdp.DESCRIPTION_BUDGET, version)
+            self.assertTrue(rdp.content_fits(rendered.content), version)
+            pinged = rdp.payload_for_create(rendered, ALERT_ROLE)["content"]
+            self.assertLessEqual(utf16(pinged), rdp.CONTENT_LIMIT, version)
+            if version not in self.WITH_HIGHLIGHTS:
+                self.assertLess(utf16(rendered.content), 200, version)
 
     def test_only_the_highlights_section_is_used(self):
         for version in self.VERSIONS:
             rendered = rdp.render(f"autogpt-platform-beta-{version}", fixture(version))
             has = version in self.WITH_HIGHLIGHTS
-            self.assertEqual(rendered.embed is not None, has, version)
+            self.assertEqual(rendered.has_highlights, has, version)
             self.assertEqual(rendered.source, "highlights" if has else "none", version)
             self.assertEqual(rendered.found, has, version)
-        self.assertIsNone(rdp.render(TAG, "## Notes\n\nJust text.\n").embed)
+        self.assertFalse(rdp.render(TAG, "## Notes\n\nJust text.\n").has_highlights)
 
     def test_heading_forms(self):
         for heading in ("## Highlights", "## ✨ Highlights", "## highlights", "##  ✨ Highlights ##"):
@@ -358,11 +384,11 @@ class RenderFixtures(unittest.TestCase):
             "Intro <!-- a note\n## Highlights\n- **Kept.** Text.\n-->\n",
         ):
             rendered = rdp.render(TAG, body)
-            self.assertIsNone(rendered.embed, body)
+            self.assertFalse(rendered.has_highlights, body)
             self.assertFalse(rendered.found, body)
         for body in ("## Highlights\n\n## Next\n\nText.\n", body_with_highlights("odd ](x) text")):
             rendered = rdp.render(TAG, body)
-            self.assertIsNone(rendered.embed, body)
+            self.assertFalse(rendered.has_highlights, body)
             self.assertTrue(rendered.found, body)
 
     def test_a_comment_opened_on_the_heading_line_hides_its_lines(self):
@@ -373,10 +399,12 @@ class RenderFixtures(unittest.TestCase):
         self.assertNotIn("-->", text)
 
     def test_a_first_item_too_long_for_discord_is_not_posted(self):
-        rendered = rdp.render(TAG, body_with_highlights("x" * 5000))
-        self.assertIsNone(rendered.embed)
-        self.assertTrue(rendered.found)
-        self.assertTrue(any("too long" in item for item in rendered.removed))
+        for size in (1900, 5000):
+            rendered = rdp.render(TAG, body_with_highlights("x" * size))
+            self.assertFalse(rendered.has_highlights, size)
+            self.assertTrue(rendered.found, size)
+            self.assertTrue(any("too long" in item for item in rendered.removed), size)
+            self.assertEqual(rendered.content, f"{HEADING}\n[{rdp.FULL_NOTES}]({RELEASE_LINK})", size)
 
     def test_the_section_cut_never_splits_a_link(self):
         head = "- **Kept.** Text.\n"
@@ -399,26 +427,49 @@ class RenderFixtures(unittest.TestCase):
         self.assertNotIn("Hidden", text)
 
     def test_highlights_stop_at_the_rule_and_keep_work_in_progress(self):
-        text = description(rdp.render("autogpt-platform-beta-v0.12.0", fixture("v0.12.0")))
-        self.assertIn("Work in progress:", text)
-        self.assertNotIn("Security", text)
-        self.assertNotIn("TRUST_X_FORWARDED_FOR", text)  # the breaking change stays in the notes
+        lines = fixture("v0.12.0").split("\n")
+        [start] = [index for index, level, text in rdp.headings(lines) if level == 2 and "highlights" in text.lower()]
+        section, _ = rdp.convert_section(rdp.section_after(lines, start, 2))
+        self.assertIn("Work in progress:", section)
+        self.assertNotIn("Security", section)
+        self.assertNotIn("TRUST_X_FORWARDED_FOR", section)  # the breaking change stays in the notes
+        # v0.12.0's section is longer than a message holds: the post keeps whole bullets from the top.
+        rendered = rdp.render("autogpt-platform-beta-v0.12.0", fixture("v0.12.0"))
+        self.assertTrue(section.startswith(rendered.highlights))
+        self.assertLess(utf16(rendered.highlights), utf16(section))
+        self.assertIn(f"\n[{rdp.MORE_NOTES}](", rendered.content)
 
-    def test_breaking_change_footer(self):
+    def test_breaking_change_line(self):
         for body, expected in (
             (fixture("v0.12.0"), True), (fixture("v0.12.1"), False),
             (HIGHLIGHTS_BODY + "\n### ⚠️ Breaking Changes\n- Set a new variable.\n", True),
         ):
-            self.assertEqual("footer" in rdp.render(TAG, body).embed, expected)
+            content = rdp.render(TAG, body).content
+            self.assertEqual(f"\n\n{rdp.BREAKING_LINE}\n[" in content, expected)
+        # A post cut to its headline drops the line with the highlights.
+        self.assertNotIn(rdp.BREAKING_LINE, rdp.render(TAG, "## ⚠️ Breaking Changes\n- Set it.\n").content)
 
     def test_long_highlights_are_cut_at_a_bullet(self):
         bullets = [f"**Item {i}.** " + "word " * 40 for i in range(60)]
-        text = description(rdp.render(TAG, body_with_highlights(*bullets)))
-        self.assertLessEqual(rdp.utf16_len(text), rdp.DESCRIPTION_BUDGET)
-        self.assertTrue(text.endswith(rdp.MORE_LINE))
-        for line in text.split("\n"):
-            if line.startswith("- "):
-                self.assertTrue(line.rstrip().endswith("word"), line[-30:])
+        for body in (body_with_highlights(*bullets), body_with_highlights(*bullets) + "## Breaking changes\n"):
+            rendered = rdp.render(TAG, body)
+            self.assertTrue(rdp.content_fits(rendered.content))
+            self.assertLessEqual(utf16(rdp.payload_for_create(rendered, ALERT_ROLE)["content"]), rdp.CONTENT_LIMIT)
+            self.assertTrue(rendered.content.endswith(f"\n[{rdp.MORE_NOTES}]({RELEASE_LINK})"))
+            self.assertIn("Item 0.", rendered.highlights)
+            self.assertNotIn("Item 59.", rendered.highlights)
+            for line in rendered.highlights.split("\n"):
+                self.assertTrue(line.startswith("- ") and line.rstrip().endswith("word"), line[-30:])
+        # Room for one more bullet is used: the cut leaves less than a bullet free.
+        rendered = rdp.render(TAG, body_with_highlights(*bullets))
+        bullet = utf16("\n- " + bullets[0])
+        self.assertGreater(utf16(rendered.content) + rdp.PING_RESERVE + bullet, rdp.CONTENT_LIMIT)
+
+    def test_highlights_that_fit_are_kept_whole(self):
+        bullets = [f"**Item {i}.** " + "word " * 40 for i in range(6)]
+        rendered = rdp.render(TAG, body_with_highlights(*bullets))
+        self.assertIn("Item 5.", rendered.highlights)
+        self.assertTrue(rendered.content.endswith(f"\n[{rdp.FULL_NOTES}]({RELEASE_LINK})"))
 
     def test_digest_follows_only_the_post(self):
         base = rdp.render(TAG, HIGHLIGHTS_BODY).digest
@@ -428,49 +479,115 @@ class RenderFixtures(unittest.TestCase):
         self.assertRegex(base, r"^[0-9a-f]{64}$")
 
 
-class ContentRule(unittest.TestCase):
-    def test_content_comes_from_the_tag_alone(self):
-        expected = (
-            "**AutoGPT Platform v0.12.1 is out.** Full release notes: "
-            "<https://github.com/Significant-Gravitas/AutoGPT/releases/tag/autogpt-platform-beta-v0.12.1>"
+class MessageText(unittest.TestCase):
+    def test_heading_then_highlights_then_the_link(self):
+        self.assertEqual(
+            rdp.render(TAG, HIGHLIGHTS_BODY).content,
+            f"{HEADING}\n"
+            "- **Faster sign-up.** Fewer steps. (#1)\n"
+            "- **More tools.** Otto connects to more services. (#2)\n\n"
+            f"[{rdp.FULL_NOTES}]({RELEASE_LINK})",
         )
-        for body in (HIGHLIGHTS_BODY, fixture("v0.12.2"), "@everyone <@&1> **x**", None):
-            self.assertEqual(rdp.render(TAG, body).content, expected)
 
-    def test_edit_payload_has_no_content(self):
+    def test_without_highlights_it_is_the_heading_and_link_from_the_tag(self):
+        for body in (fixture("v0.12.2"), "@everyone <@&1> **x**", None, "## Highlights\n\n## Next\n"):
+            self.assertEqual(rdp.render(TAG, body).content, f"{HEADING}\n[{rdp.FULL_NOTES}]({RELEASE_LINK})", body)
+
+    def test_only_the_highlights_come_from_the_notes(self):
+        for version in ("v0.12.0", "v0.12.1"):
+            tag = f"autogpt-platform-beta-{version}"
+            rendered = rdp.render(tag, fixture(version))
+            head, _, tail = rendered.content.partition(rendered.highlights)
+            self.assertEqual(head, f"## AutoGPT Platform {version} is out\n", version)
+            self.assertRegex(
+                tail,
+                rf"^\n\n(?:{re.escape(rdp.BREAKING_LINE)}\n)?\[(?:{rdp.FULL_NOTES}|{rdp.MORE_NOTES})\]"
+                rf"\({re.escape(rdp.RELEASE_URL + tag)}\)$",
+                version,
+            )
+
+    def test_payloads(self):
         rendered = rdp.render(TAG, HIGHLIGHTS_BODY)
-        self.assertNotIn("content", rdp.payload_for_edit(rendered))
-        self.assertEqual(rdp.payload_for_edit(rendered)["allowed_mentions"], {"parse": []})
+        self.assertEqual(
+            rdp.payload_for_create(rendered, None),
+            {"content": rendered.content, "allowed_mentions": {"parse": []}, "flags": rdp.SUPPRESS_EMBEDS},
+        )
+        self.assertEqual(
+            rdp.payload_for_create(rendered, ALERT_ROLE),
+            {
+                "content": f"{rendered.content}\n<@&{ALERT_ROLE}>",
+                "allowed_mentions": {"parse": [], "roles": [ALERT_ROLE]},
+                "flags": rdp.SUPPRESS_EMBEDS,
+            },
+        )
+        # An edit sends the whole message again: no ping, no card, no previews.
+        self.assertEqual(
+            rdp.payload_for_edit(rendered),
+            {"content": rendered.content, "embeds": [], "allowed_mentions": {"parse": []}, "flags": rdp.SUPPRESS_EMBEDS},
+        )
+        self.assertEqual(rdp.SUPPRESS_EMBEDS, 4)
 
 
 class Mentions(unittest.TestCase):
+    MENTIONS = (
+        "Hi @everyone and @here and @Everyone",
+        "user <@123456789012345678> and <@!123456789012345678>",
+        f"role <@&123456789012345678> and <@&{ALERT_ROLE}>",
+        "channel <#123456789012345678> at <t:0> and <https://x.example> and </cmd:1> and <:e:1>",
+        "[<@&123456789012345678> @everyone](https://agpt.co/x)",
+    )
+
     def test_mention_syntax_is_broken(self):
-        text = description(rdp.render(TAG, body_with_highlights(
-            "Hi @everyone and @here", "user <@123456789012345678>", "role <@&123456789012345678>",
-            "channel <#123456789012345678> at <t:0> and <https://x.example>",
-        )))
-        self.assertNotIn("@everyone", text)
-        self.assertNotIn("@here", text)
-        self.assertNotRegex(text, r"<[@#t]")
-        self.assertNotIn("x.example", text)
+        rendered = rdp.render(TAG, body_with_highlights(*self.MENTIONS))
+        self.assertTrue(rendered.has_highlights)
+        for text in (rendered.highlights, rendered.content):
+            self.assertNotRegex(text, r"(?i)@(everyone|here)")
+            self.assertNotRegex(text, r"<[@#t/:a]")
+            self.assertNotIn("x.example", text)
+        zwsp = rdp.ZWSP
+        self.assertIn(f"[<{zwsp}@&123456789012345678> @{zwsp}everyone](https://agpt.co/x)", rendered.highlights)
 
     def test_allowed_mentions_on_every_call(self):
         rendered = rdp.render(TAG, HIGHLIGHTS_BODY)
         self.assertEqual(rdp.payload_for_create(rendered, None)["allowed_mentions"], {"parse": []})
         with_ping = rdp.payload_for_create(rendered, ALERT_ROLE)
         self.assertEqual(with_ping["allowed_mentions"], {"parse": [], "roles": [ALERT_ROLE]})
-        self.assertTrue(with_ping["content"].endswith(f"<@&{ALERT_ROLE}>"))
+        self.assertTrue(with_ping["content"].endswith(f"\n<@&{ALERT_ROLE}>"))
         self.assertEqual(rdp.payload_for_edit(rendered)["allowed_mentions"], {"parse": []})
+
+    def test_notes_with_mention_text_ping_nobody_on_a_post_or_an_edit(self):
+        world = FakeWorld()
+        release = world.add_release(body=body_with_highlights(*self.MENTIONS))
+        runner = Runner(world)
+        self.assertEqual(runner.run(**PING), 0)
+        [message] = world.messages.values()
+        # The only live mention in the text is the ping, and it is the only one Discord parsed.
+        self.assertEqual(re.findall(r"<@[&!]?[0-9]+>", message["content"]), [f"<@&{ALERT_ROLE}>"])
+        self.assertEqual(
+            world.replies[-1],
+            {**world.replies[-1], "mention_everyone": False, "mentions": [], "mention_roles": [ALERT_ROLE]},
+        )
+        release["body"] = body_with_highlights(*self.MENTIONS, "**One more.** Item.")
+        self.assertEqual(runner.run(ANNOUNCE_EVENT="edited", **PING), 0)
+        [message] = world.messages.values()
+        self.assertIn("One more.", message["content"])
+        self.assertEqual(re.findall(r"<@[&!]?[0-9]+>", message["content"]), [])
+        self.assertEqual(
+            world.replies[-1],
+            {**world.replies[-1], "mention_everyone": False, "mentions": [], "mention_roles": []},
+        )
 
     def test_post_check(self):
         clean = {"mention_everyone": False, "mentions": [], "mention_roles": []}
-        self.assertTrue(rdp.check_mentions(clean, None, first_post=True))
-        self.assertFalse(rdp.check_mentions({**clean, "mention_everyone": True}, None, first_post=True))
-        self.assertFalse(rdp.check_mentions({**clean, "mentions": [{"id": "1"}]}, None, first_post=False))
-        self.assertTrue(rdp.check_mentions({**clean, "mention_roles": [ALERT_ROLE]}, ALERT_ROLE, first_post=True))
-        self.assertFalse(rdp.check_mentions({**clean, "mention_roles": ["1"]}, None, first_post=True))
-        # An edit leaves the first post's role mention in content: not a failure.
-        self.assertTrue(rdp.check_mentions({**clean, "mention_roles": [ALERT_ROLE]}, None, first_post=False))
+        self.assertTrue(rdp.check_mentions(clean, None))
+        self.assertFalse(rdp.check_mentions({**clean, "mention_everyone": True}, None))
+        self.assertFalse(rdp.check_mentions({**clean, "mentions": [{"id": "1"}]}, None))
+        self.assertTrue(rdp.check_mentions({**clean, "mention_roles": [ALERT_ROLE]}, ALERT_ROLE))
+        self.assertFalse(rdp.check_mentions({**clean, "mention_roles": ["1"]}, None))
+        self.assertFalse(rdp.check_mentions({**clean, "mention_roles": [ALERT_ROLE, "1"]}, ALERT_ROLE))
+        self.assertFalse(rdp.check_mentions({**clean, "mention_everyone": True}, ALERT_ROLE))
+        # Edits send the text without the ping, so an edit mentions no role at all.
+        self.assertFalse(rdp.check_mentions({**clean, "mention_roles": [ALERT_ROLE]}, None))
 
 
 class Links(unittest.TestCase):
@@ -633,7 +750,9 @@ class Sync(unittest.TestCase):
         self.assertEqual(order[1][1], f"github:deployments/{record['id']}/statuses")  # pending
         self.assertEqual(order[2], ("POST", "discord:?wait=true"))
         [message] = self.world.messages.values()
-        self.assertTrue(message["content"].startswith("**AutoGPT Platform v0.12.1 is out.**"))
+        self.assertTrue(message["content"].startswith(HEADING + "\n- **Faster sign-up.**"))
+        self.assertEqual(message["flags"], rdp.SUPPRESS_EMBEDS)
+        self.assertEqual(message["embeds"], [])
 
     def test_a_second_event_for_the_same_post_does_nothing(self):
         self.world.add_release()
@@ -651,8 +770,17 @@ class Sync(unittest.TestCase):
         release["body"] = HIGHLIGHTS_BODY.replace("Fewer steps", "Far fewer steps")
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="edited"), 0)
         self.assertEqual(list(self.world.messages), [message_id])
-        self.assertIn("Far fewer steps", self.world.messages[message_id]["embeds"][0]["description"])
-        self.assertTrue(self.world.messages[message_id]["content"].startswith("**AutoGPT Platform"))
+        self.assertIn("Far fewer steps", self.world.messages[message_id]["content"])
+        self.assertTrue(self.world.messages[message_id]["content"].startswith(HEADING + "\n"))
+
+    def test_a_post_made_as_a_card_becomes_text_on_its_next_edit(self):
+        release = self.world.add_release()
+        message_id = self.world.add_message("**AutoGPT Platform v0.12.1 is out.**", embeds=[{"description": "old"}])
+        self.world.add_record(TAG, release["id"], "v1 pending", f"v1 posted {message_id} sha256:{'a' * 64}")
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="edited"), 0)
+        message = self.world.messages[message_id]
+        self.assertEqual(message["content"], rdp.render(TAG, HIGHLIGHTS_BODY).content)
+        self.assertEqual((message["embeds"], message["flags"]), ([], rdp.SUPPRESS_EMBEDS))
 
     def test_an_edit_elsewhere_changes_nothing(self):
         release = self.world.add_release()
@@ -672,7 +800,7 @@ class Sync(unittest.TestCase):
         b["body"] = body_with_highlights("**Otto now drives.** It does.")
         self.assertEqual(self.runner.run(ANNOUNCE_TAG=b["tag_name"], ANNOUNCE_EVENT="edited"), 0)
         self.assertEqual(len(self.world.messages), 2)
-        descriptions = [m["embeds"][0]["description"] for m in self.world.messages.values()]
+        descriptions = [m["content"] for m in self.world.messages.values()]
         self.assertTrue(any("Far fewer steps" in d for d in descriptions))
         self.assertTrue(any("Otto now drives" in d for d in descriptions))
 
@@ -847,6 +975,18 @@ class Sync(unittest.TestCase):
         [message] = self.world.messages.values()
         self.assertNotIn("<@&", message["content"])
 
+    def test_an_edit_drops_the_ping_line(self):
+        release = self.world.add_release()
+        self.assertEqual(self.runner.run(**PING), 0)
+        [message_id] = self.world.messages
+        pinged = self.world.messages[message_id]["content"]
+        self.assertEqual(pinged, rdp.render(TAG, HIGHLIGHTS_BODY).content + f"\n<@&{ALERT_ROLE}>")
+        release["body"] = HIGHLIGHTS_BODY.replace("Fewer steps", "Far fewer steps")
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="edited", **PING), 0)
+        edited = self.world.messages[message_id]["content"]
+        self.assertEqual(edited, rdp.render(TAG, release["body"]).content)
+        self.assertEqual(self.world.replies[-1]["mention_roles"], [])
+
     def test_a_manual_post_never_pings(self):
         self.world.add_release()
         self.runner.run(ANNOUNCE_EVENT="manual", ANNOUNCE_ENVIRONMENT="discord-announcements", DISCORD_PING_ROLE_ID=ALERT_ROLE)
@@ -1011,12 +1151,13 @@ class LosingTheSection(unittest.TestCase):
         calls = len(self.world.calls)
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="edited"), 0)
         self.assertEqual([c for c in self.world.calls[calls:] if c[0] == "PATCH"], [("PATCH", "discord:/messages/<id>")])
-        self.assertEqual(self.world.messages[self.message_id]["embeds"], [])
+        self.assertEqual(
+            self.world.messages[self.message_id]["content"], f"{HEADING}\n[{rdp.FULL_NOTES}]({RELEASE_LINK})"
+        )
         self.assertNotEqual(self.world.newest_state(self.record["id"]), before)
         self.release["body"] = HIGHLIGHTS_BODY
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="edited"), 0)
         self.assertEqual(list(self.world.messages), [self.message_id])
-        self.assertEqual(len(self.world.messages[self.message_id]["embeds"]), 1)
         self.assertEqual(self.world.newest_state(self.record["id"]), before)
         self.assertEqual(self.world.messages[self.message_id]["content"], content)
 
@@ -1343,7 +1484,7 @@ class TeamNotices(unittest.TestCase):
             world.notice_mode = mode
             self.assertEqual(runner.run(ANNOUNCE_EVENT="edited", **NOTIFY), 1, mode)
             [message] = world.messages.values()
-            self.assertEqual(message["embeds"], [], mode)  # the edit still happened
+            self.assertNotIn("Faster sign-up", message["content"], mode)  # the edit still happened
             self.assertTrue(world.newest_state(record["id"]).startswith("v1 posted"), mode)
             self.assertEqual(world.ledger(), [], mode)
 
