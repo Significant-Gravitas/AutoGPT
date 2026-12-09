@@ -1107,6 +1107,43 @@ describe("resync", () => {
     await advance(1_000);
     expect(textsOf(render())).toEqual([`${FIRST_TEXT}${SECOND_TEXT}`]);
   });
+
+  // A chat another chat opened (Otto's hand-over) runs its first turn on a
+  // prompt the server writes as the turn starts. A view of it read before
+  // that row was written (a cached read from the chat that opened it) shows
+  // the turn running over no rows, so the tail is claimed from the prompt's
+  // own sequence. The turn's checkpoint names where its rows begin: the
+  // prompt before it is history, which the view draws.
+  it("a turn attached before its prompt row was written leaves the prompt to history once a trimmed stream names its checkpoint", async () => {
+    backend.beginRunning();
+    runtime.observe(backend.view([]));
+    expect(snapshot().ownedFrom).toBe(0);
+    backend.publish();
+    const checkpoint = backend.lastCheckpoint();
+    expect(checkpoint?.sequence).toBe(1);
+    backend.respond(({ url }) =>
+      url.searchParams.get("after") === "0-0"
+        ? { status: 409, body: { reason: "trimmed", checkpoint } }
+        : "stream",
+    );
+    await advance(2_000);
+
+    expect(snapshot().phase).toBe("finished");
+    expect(snapshot().ownedFrom).toBe(1);
+    expect(textsOf(render())).toEqual([`${FIRST_TEXT}${SECOND_TEXT}`]);
+  });
+
+  it("a turn attached before its prompt row was written leaves the prompt to history once its stream names a checkpoint", async () => {
+    backend.beginRunning();
+    runtime.observe(backend.view([]));
+    expect(snapshot().ownedFrom).toBe(0);
+    backend.publish();
+    await advance(1_000);
+
+    expect(snapshot().phase).toBe("finished");
+    expect(snapshot().ownedFrom).toBe(1);
+    expect(textsOf(render())).toEqual([`${FIRST_TEXT}${SECOND_TEXT}`]);
+  });
 });
 
 describe("the end-of-turn reconcile", () => {
