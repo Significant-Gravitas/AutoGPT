@@ -118,5 +118,11 @@ def _queries(write: Exception, ownership: Exception | None = None):
     with (
         patch.object(prisma.models.LibraryFolder, "prisma", return_value=client),
         patch.object(library_db, "get_folder", AsyncMock(side_effect=ownership)),
+        # The write tags the row with the user's org, which this user does not have.
+        patch.object(
+            library_db,
+            "tenancy_for_new_row",
+            AsyncMock(return_value=("org-1", "team-1")),
+        ),
     ):
         yield

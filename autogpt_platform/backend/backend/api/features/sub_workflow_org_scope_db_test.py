@@ -79,7 +79,6 @@ async def world() -> AsyncIterator[World]:
         subs = {
             "work workflow": await _workflow(user, work.id),
             "personal workflow": await _workflow(user, personal),
-            # From before org tagging, or a web-app copy, which isn't tagged.
             "untagged workflow": await _workflow(user, None),
             "marketplace workflow": await _workflow(creator, orgs[1]),
             "published personal workflow": await _workflow(user, personal),
@@ -223,7 +222,7 @@ async def _no_outputs(self, **kwargs):
 
 
 async def _workflow(user_id: str, org_id: str | None) -> graph_db.GraphModel:
-    return await graph_db.create_graph(
+    graph = await graph_db.create_graph(
         graph_db.make_graph_model(
             graph_db.Graph(
                 name="Briefing",
@@ -239,6 +238,12 @@ async def _workflow(user_id: str, org_id: str | None) -> graph_db.GraphModel:
         user_id,
         organization_id=org_id,
     )
+    if org_id is None:
+        # A workflow from before organizations; create_graph now tags every new one.
+        await prisma.agentgraph.update_many(
+            where={"id": graph.id}, data={"organizationId": None}
+        )
+    return graph
 
 
 def _sub_workflow_node(sub: graph_db.GraphModel) -> graph_db.Node:

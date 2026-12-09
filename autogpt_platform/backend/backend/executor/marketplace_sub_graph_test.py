@@ -227,7 +227,8 @@ async def test_a_copy_of_a_listing_runs_none_of_its_copiers_own_workflows(
     fail and say why, and the rest runs."""
     listing = await _a_listing_naming_the_installers_workflows()
 
-    # Copied in the org test_execute_graph runs in, as the app copies in the active one.
+    # Copied in the org the run belongs to, as the app copies in the active one.
+    await _the_org_the_request_names(listing.installer)
     copy = await library_db.fork_library_agent(
         listing.library_agent_id,
         listing.installer,
@@ -475,6 +476,21 @@ async def _a_listing_naming_the_installers_workflows() -> _Listing:
         graph=graph,
         version_id=version_id,
         library_agent_id=library_agent.id,
+    )
+
+
+async def _the_org_the_request_names(user_id: str) -> None:
+    """Make `test_execute_graph`'s org one the user is in.
+
+    Without the membership `resolve_member_tenancy` drops it and the run lands in
+    the user's personal org, which the copy's sub-workflows are not in.
+    """
+    org_id = f"test-org-{user_id}"
+    await prisma.models.Organization.prisma().create(
+        data={"id": org_id, "name": "Test", "slug": f"test-org-{uuid4().hex[:8]}"}
+    )
+    await prisma.models.OrgMember.prisma().create(
+        data={"orgId": org_id, "userId": user_id, "isOwner": True, "isAdmin": True}
     )
 
 
