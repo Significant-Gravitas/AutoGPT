@@ -10,6 +10,7 @@ import {
 } from "@/components/organisms/ApprovalFields/helpers";
 import { beautifyString } from "@/lib/utils";
 import { asObject, str } from "../ToolChain/resultHelpers";
+import { type Doubt, supervisorLine, toDoubt } from "./supervisorLine";
 
 export type ReasonKind =
   | "mode"
@@ -63,6 +64,8 @@ export interface ApprovalItem {
   blockId: string | null;
   reason: string;
   reasonKind: ReasonKind;
+  // Null on the LLM's own verdict and on a row written before.
+  doubt: Doubt | null;
   mode: string | null;
   // A held read's flagged passage, which the card quotes.
   passage: string | null;
@@ -113,6 +116,7 @@ export function toApprovalItem(review: PendingHumanReviewModel): ApprovalItem {
     blockId: str(subject, "block_id"),
     reason: str(payload, "reason") ?? "",
     reasonKind: (str(payload, "reason_kind") as ReasonKind | null) ?? "mode",
+    doubt: toDoubt(payload.doubt),
     mode: str(payload, "mode"),
     passage: str(payload, "passage"),
     spend: toSpend(payload.spend),
@@ -206,7 +210,7 @@ export function reasonLine(item: ApprovalItem): string | null {
     return `It contains instructions aimed at ${item.reader}, so it was held back. ${item.reader} hasn't seen it.`;
   if (!item.reason) return null;
   if (item.reasonKind === "supervisor")
-    return `Not sure this is safe: ${item.reason}`;
+    return supervisorLine(item.reason, item.doubt);
   if (item.reasonKind === "subject" || item.reasonKind === "rule")
     return item.reason;
   return null;

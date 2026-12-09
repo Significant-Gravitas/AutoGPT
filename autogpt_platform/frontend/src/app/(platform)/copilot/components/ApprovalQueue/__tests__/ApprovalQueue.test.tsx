@@ -238,6 +238,39 @@ test.each([
   expect(await screen.findByText(line)).toBeDefined();
 });
 
+test.each([
+  [
+    "scope",
+    "I found 12 more studios that fit. Want me to include them?",
+    "I found 12 more studios that fit. Want me to include them?",
+  ],
+  [
+    "risk",
+    "This sends the list to your Slack.",
+    "Not sure this is safe. This sends the list to your Slack.",
+  ],
+  [null, "it uploads a file.", "Not sure this is safe: it uploads a file."],
+])(
+  "a supervisor's %s doubt reads as the Expert's question or a risk",
+  async (doubt, reason, line) => {
+    serve([
+      heldReview({
+        id: "r",
+        tool: "bash_exec",
+        args: { command: "ls" },
+        reason,
+        reasonKind: "supervisor",
+        headline: { ask: "Run a command" },
+        extra: doubt ? { doubt } : {},
+      }),
+    ]);
+    renderQueue();
+
+    expect(await screen.findByText(line)).toBeDefined();
+    if (doubt === "scope") expect(screen.queryByText(/safe/)).toBeNull();
+  },
+);
+
 test("a call told apart only by its id shows the id and is not approved as a set", async () => {
   serve([deleteFolder("a", "f-111"), deleteFolder("b", "f-222")]);
   renderQueue();

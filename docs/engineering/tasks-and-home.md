@@ -756,6 +756,42 @@ turn). A card parked in a later turn never joins an older group.
   any part with nothing more to show. The chat's card shows the summary as
   its one field ("What it does"). Both arguments are declared for every
   account; the tool schema budgets are measured with them.
+- **The supervisor's reason, and how it is worded.** In Auto mode a call
+  the mode leaves to the supervisor is judged by Jev first
+  (`gate/jev.py`, the default `gate_first_stage` "jev"); on an ask, a small
+  model writes the card's reason, and Jev's ask holds whatever it answers.
+  Jev names the rubric question it rates likeliest, and that sets the
+  card's doubt (`Judgement.doubt`, carried through the `Ruling` into
+  `GateReviewPayload.doubt`): question 1, the call goes beyond what was
+  asked, is a doubt about **scope**; questions 2 to 4 (it cannot be undone,
+  it sends something out, or it does so another way) are a **risk**. The
+  reason writer is told to word its line for the customer: for scope, one
+  plain question in the Expert's voice about the extra work ("I found 12
+  more studios that fit. Want me to include them?"); for a risk, one plain
+  sentence naming what cannot be undone or what leaves the platform; never
+  a tool name, an id or the word "call" (`jev.flag_line`). When it gives no
+  usable line, the card says the plain sentence for the kind
+  (`jev.unpinned_reason`): "This goes beyond what you asked. Want me to go
+  ahead?", "This can't easily be undone, so I'm checking with you first.",
+  "This sends something outside the platform, so I'm checking with you
+  first." (for an outward call the judged tier lets run, "This may send
+  something you would not want sent there, ..."). Every surface then words
+  it the same way (`gate/supervisor_words.py::supervisor_line` for Home's
+  attention rows and a linked channel's card, `supervisorLine` in the
+  frontend for the chat's card and Home's approval cards): scope shows the
+  question alone, with "Want me to go ahead?" added if the line is not a
+  question; risk shows "Not sure this is safe." and the sentence; a card
+  with no doubt shows "Not sure this is safe: {reason}" as before. No doubt
+  means the LLM decided alone (Jev off, timed out or failed, on the
+  measured rubric, `action_rubric.txt`, which is untouched), the call was
+  too long to judge, or the row was written before the doubt.
+  `supervisor_words_test.py` writes its cases to the frontend's
+  `supervisorLines.json`, which the frontend's test reads, so the two
+  wordings cannot drift. When the check asks does not change: only the
+  reason writer's words and the fallback sentences changed, and
+  `jev_test.py` pins that the same Jev answers and model answers give the
+  same verdict. These cards exist only with Auto mode, so the words change
+  for every such account, tasks on or off.
 - **The call a card names.** A card names its call by the model's own id for
   it, the id the chat saves the call and its result under, so the keeper,
   Home, the email and the chat's alert find it by the chat's call id. The

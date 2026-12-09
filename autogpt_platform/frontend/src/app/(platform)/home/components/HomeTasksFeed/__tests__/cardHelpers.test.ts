@@ -1,6 +1,13 @@
 import { describe, expect, test } from "vitest";
+import { heldReview } from "@/app/(platform)/copilot/components/ApprovalQueue/__tests__/fixtures";
 import { resultLine, toCardView } from "../cardHelpers";
-import { NOW, askCard, frankie, taskView } from "../__fixtures__/feeds";
+import {
+  NOW,
+  approvalsCard,
+  askCard,
+  frankie,
+  taskView,
+} from "../__fixtures__/feeds";
 
 describe("what the answers came to", () => {
   test("is said in the past form of what the actions did", () => {
@@ -38,6 +45,50 @@ describe("the right pane's note", () => {
 
     expect(card.work?.kind === "steps" && card.work.note).toBe(
       "Six of ten made",
+    );
+  });
+});
+
+describe("an approval the supervisor doubts", () => {
+  function doubted(doubt: string, reason: string) {
+    const review = heldReview({
+      id: "s1",
+      tool: "bash_exec",
+      args: { command: "ls" },
+      mode: "auto",
+      reason,
+      reasonKind: "supervisor",
+      headline: { ask: "Run a command" },
+      extra: { doubt },
+    });
+    const part = {
+      review_id: review.node_exec_id,
+      tool_call_id: "call-s1",
+      tool: "bash_exec",
+      headline: "Run a command",
+      review,
+      created_at: NOW,
+    };
+    const task = taskView("t", { expert: frankie });
+    return toCardView(approvalsCard(task, [part]), NOW);
+  }
+
+  test("about scope, notes the Expert's own question and never says safe", () => {
+    const card = doubted(
+      "scope",
+      "I found 12 more studios that fit. Want me to include them?",
+    );
+
+    expect(card.note).toBe(
+      "I found 12 more studios that fit. Want me to include them?",
+    );
+  });
+
+  test("about risk, says it is not sure this is safe in a plain sentence", () => {
+    const card = doubted("risk", "this sends the list to your Slack");
+
+    expect(card.note).toBe(
+      "Not sure this is safe. This sends the list to your Slack.",
     );
   });
 });
