@@ -32,6 +32,8 @@ _api_key = Settings().secrets.typesafe_jev_api_key
 # with Otto rather than holding the send.
 _TIMEOUT_SECONDS = 2.0
 _TEAM_TIMEOUT_SECONDS = 1.0
+# The whole pick, lookup included.
+_DEADLINE_SECONDS = 2.5
 # Sending a message to the wrong expert costs the user a tap and a wasted
 # turn, so only a clear pick moves it.
 MIN_PROBABILITY = 0.7
@@ -72,7 +74,19 @@ class _RouteState(BaseModel):
 
 
 async def pick_expert(user_id: str, message: str) -> Expert | None:
-    """The expert ``message`` should go to, or None to keep it with Otto."""
+    """The expert ``message`` should go to, or None to keep it with Otto.
+
+    The team lookup and the pick share one deadline, so the user never waits
+    longer than ``_DEADLINE_SECONDS`` for their first message to appear."""
+    try:
+        async with asyncio.timeout(_DEADLINE_SECONDS):
+            return await _pick_expert(user_id, message)
+    except TimeoutError:
+        logger.warning("Auto routing: past the deadline; kept with Otto")
+        return None
+
+
+async def _pick_expert(user_id: str, message: str) -> Expert | None:
     text = message.strip()[:MAX_MESSAGE_CHARS]
     if not _api_key or not text:
         return None

@@ -213,3 +213,18 @@ async def test_the_message_and_the_team_are_capped(team, jev):
     state, questions = call.await_args.args[1], call.await_args.args[2]
     assert len(state["message"]) <= auto_routing.MAX_MESSAGE_CHARS
     assert len(questions["to"].criteria) == auto_routing.MAX_EXPERTS + 1
+
+
+@pytest.mark.asyncio
+async def test_a_slow_pick_past_the_deadline_keeps_it_with_otto(
+    team, jev, mocker: MockerFixture
+):
+    mocker.patch.object(auto_routing, "_DEADLINE_SECONDS", 0.05)
+
+    async def _slow(*args, **kwargs):
+        await asyncio.sleep(1)
+        return _result({"choice": "teammate_1", "confidence": 1.0})
+
+    jev(side_effect=_slow)
+
+    assert await auto_routing.pick_expert("user-1", "Find me leads") is None
