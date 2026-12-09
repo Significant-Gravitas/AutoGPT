@@ -1,5 +1,5 @@
 {
-  "description": "Asked for a report, the expert saves report.md and says where it is, in one reply: no to-do list, nothing to wait on, no schedule. A reply that ends with a saved file in a chat with no task becomes a finished task with that file. expert-tasks-journey.spec.ts follows it (journey 20).",
+  "description": "Asked for a report, the expert saves report.md and says where it is, in one reply: no to-do list, nothing to wait on, no schedule. The closing text holds after three words until the journey releases it, so the person can leave the chat first. A reply that ends with a saved file in a chat with no task becomes a finished task with that file. expert-tasks-journey.spec.ts follows it (journey 20).",
   "title": "The weekly numbers",
   "turns": [
     {
@@ -34,6 +34,9 @@
         "output_tokens": 20,
         "cache_read_input_tokens": 25000,
         "cache_creation_input_tokens": 0
+      },
+      "stream": {
+        "hold_after_words": 3
       }
     }
   ]

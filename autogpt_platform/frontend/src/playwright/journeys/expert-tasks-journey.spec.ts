@@ -1395,13 +1395,18 @@ test.describe("tasks, flag on", () => {
 
     await test.step("J19.6 each model turn ran once and was charged as billed", async () => {
       expectEachTurnOnce(await readJournal(run.nonce), script);
-      await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce]);
+      // The kickoff message is the platform's, hidden, with no marker of its
+      // own (the marker rides in the voice), so no title request names the run.
+      await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce], {
+        followUps: [run.nonce],
+      });
     });
   });
 
   test("J20. a reply that saves a file becomes a finished task", async ({
     page,
     journeyUser,
+    heldReplies,
   }) => {
     test.setTimeout(JOURNEY_TIMEOUT);
     const run = scriptedRun("task-file-reply");
@@ -1415,14 +1420,22 @@ test.describe("tasks, flag on", () => {
       expert = await hireExpert(page);
     });
 
-    await test.step("J20.2 asked for a report, the expert saves report.md in one reply, with no to-do list", async () => {
+    await test.step("J20.2 asked for a report, the expert saves report.md in one reply, with no to-do list, while the person is elsewhere", async () => {
       sessionID = await createChat(page, { expertID: expert.id });
       await openChat(page, sessionID);
+      heldReplies.hold(run.nonce);
       await sendMessage(page, ask);
       await expect(
-        page.getByText(fileReply.turns[1].text!, { exact: true }),
-        "the expert should say where the report is",
+        page.getByText(/^This week's/),
+        "the closing words should have started",
       ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      expect(
+        (await chatTasks(page, sessionID)).tasks,
+        "a saved file starts nothing during the reply",
+      ).toEqual([]);
+      // Away from the chat and Home, so nothing marks the result seen.
+      await page.goto("/library");
+      await heldReplies.release(run.nonce);
       await expectChatSettled(page, sessionID);
     });
 
@@ -1430,8 +1443,8 @@ test.describe("tasks, flag on", () => {
       task = await waitForTask(
         page,
         sessionID,
-        (t) => t.status === "DONE",
-        "the reply that saved a file should be a finished task",
+        (t) => t.status === "DONE" && !t.seen,
+        "the reply that saved a file should be a finished task, unseen",
         KEEPER_TIMEOUT,
       );
       expect(task.origin).toBe("FILE");
@@ -1446,20 +1459,7 @@ test.describe("tasks, flag on", () => {
       expect(await taskRows(journeyUser.id!), "one task row").toHaveLength(1);
     });
 
-    await test.step("J20.4 the chat's card is done and has the file", async () => {
-      const card = taskCard(page, task.id);
-      await expect(card, "the card should say Done").toHaveAttribute(
-        "data-status",
-        "done",
-        { timeout: KEEPER_TIMEOUT },
-      );
-      await expect(
-        taskResult(card).getByRole("button", { name: "Open report.md" }),
-        "the card's result lists report.md",
-      ).toBeVisible();
-    });
-
-    await test.step("J20.5 Home shows the result with report.md", async () => {
+    await test.step("J20.4 Home shows the result with report.md", async () => {
       const card = (await homeFeed(page)).cards.find(
         (c) => c.task.id === task.id,
       );
@@ -1472,6 +1472,20 @@ test.describe("tasks, flag on", () => {
         region.getByRole("button", { name: "Open report.md" }),
         "Home's result card lists the file",
       ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+    });
+
+    await test.step("J20.5 the chat's card is done and has the file", async () => {
+      await openChat(page, sessionID);
+      const card = taskCard(page, task.id);
+      await expect(card, "the card should say Done").toHaveAttribute(
+        "data-status",
+        "done",
+        { timeout: KEEPER_TIMEOUT },
+      );
+      await expect(
+        taskResult(card).getByRole("button", { name: "Open report.md" }),
+        "the card's result lists report.md",
+      ).toBeVisible();
     });
 
     await test.step("J20.6 each model turn ran once and was charged as billed", async () => {
