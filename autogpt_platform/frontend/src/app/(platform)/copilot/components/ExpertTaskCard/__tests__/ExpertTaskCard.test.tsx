@@ -559,6 +559,28 @@ describe("ExpertTaskCard result", () => {
     expect(within(result).queryByText("Saved to Files")).toBeNull();
   });
 
+  test("a done card leads with the result, then what the answers came to, then the points", () => {
+    renderCard({
+      status: "done",
+      steps: steps(4),
+      decided: { verb: "created", sent: 3, notSent: 2 },
+      result: {
+        lead: "I finished “Create five folders”.",
+        points: ["Client notes is the first one"],
+        files: [],
+      },
+    });
+
+    const text = screen.getByTestId("expert-task-card").textContent ?? "";
+    const order = [
+      "I finished “Create five folders”.",
+      "3 created, 2 not created.",
+      "Client notes is the first one",
+    ].map((part) => text.indexOf(part));
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
   test("no points, no list", () => {
     renderCard({
       status: "done",

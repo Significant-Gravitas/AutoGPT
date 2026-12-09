@@ -1108,7 +1108,8 @@ chat never shows tasks.
   in medium weight; up to three points as Home lists them ("What I found",
   none given, no list); the files as Home's quiet `surface-muted` rows with
   a secondary "Open" (`FileRow`); the counts of the answered actions
-  ("Decided") above it. A view without a lead leads with its result line,
+  ("Decided") under the lead and before the points, where Home puts its
+  count line. A view without a lead leads with its result line,
   unless that is the plain one (`plain_result`: "Finished" and the files).
   The one next step closes the card, after the to-do list: Home's quiet
   row (`NextStepRow`) under a hairline, named by its question, a secondary

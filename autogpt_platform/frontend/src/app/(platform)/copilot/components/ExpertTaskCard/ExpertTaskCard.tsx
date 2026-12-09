@@ -166,9 +166,12 @@ export function ExpertTaskCard({
         />
       ) : null}
       {card.showAsk ? <div data-slot="expert-task-ask">{ask}</div> : null}
-      {decided ? <DecidedSummary decision={decided} /> : null}
       {status === "done" && result ? (
-        <TaskResult result={result} onOpenFile={onOpenFile} />
+        <TaskResult result={result} onOpenFile={onOpenFile}>
+          {decided ? <DecidedSummary decision={decided} /> : null}
+        </TaskResult>
+      ) : decided ? (
+        <DecidedSummary decision={decided} />
       ) : null}
       {card.showLeaveLine ? <LeaveLine emailOn={emailOn} /> : null}
       <StepList
