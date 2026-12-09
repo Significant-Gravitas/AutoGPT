@@ -338,7 +338,11 @@ function ArtifactRenderer({
     const csvMeta = { mimeType: csvMimeType, filename: artifact.title };
     const csvRenderer = globalRegistry.getRenderer(content, csvMeta);
     if (csvRenderer) {
-      return <div className="p-4">{csvRenderer.render(content, csvMeta)}</div>;
+      // No padding and a height to fill: the table scrolls inside the page,
+      // under its own pinned header.
+      return (
+        <div className="h-full">{csvRenderer.render(content, csvMeta)}</div>
+      );
     }
   }
 

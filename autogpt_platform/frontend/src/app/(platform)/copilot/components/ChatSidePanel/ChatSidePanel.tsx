@@ -41,12 +41,13 @@ export function ChatSidePanel({ sessionId }: Props) {
   const { backToTabs } = useProfileToggle();
   // An open file can grow over the whole window and back.
   const {
-    dockRef,
     isExpanded,
     isOpen: isExpandedOpen,
     toggle: toggleExpanded,
+    collapse: collapseExpanded,
     reset: resetExpanded,
-    motionProps,
+    viewMotion,
+    scrimMotion,
   } = useExpandInPlace();
   if (face !== "preview" && isExpanded) resetExpanded();
   // A run opened from Activity; leaving the tab drops it.
@@ -94,12 +95,21 @@ export function ChatSidePanel({ sessionId }: Props) {
         />
       )}
       {face === "preview" && (
-        <div ref={dockRef} className="flex min-h-0 flex-1 flex-col">
+        <div className="flex min-h-0 flex-1 flex-col">
+          {isExpanded && (
+            <motion.div
+              {...scrimMotion}
+              aria-hidden
+              onClick={collapseExpanded}
+              className="fixed inset-0 z-overlay bg-scrim/80"
+            />
+          )}
           <motion.div
-            {...motionProps}
+            {...viewMotion}
             className={cn(
               "flex min-h-0 flex-1 flex-col",
-              isExpanded && "fixed inset-0 z-overlay",
+              isExpanded &&
+                "fixed inset-6 z-overlay overflow-hidden rounded-xl border border-border-base shadow-lg",
             )}
           >
             <FilePreviewFace

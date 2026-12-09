@@ -1,4 +1,6 @@
-import { Text } from "@/components/atoms/Text/Text";
+import { ArrowDown02Icon, ArrowUp02Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@/components/atoms/Icon/Icon";
+import { cn } from "@/lib/utils";
 import React, { useMemo, useState } from "react";
 import {
   OutputRenderer,
@@ -121,26 +123,48 @@ function CSVTable({
     return <p className="p-4 text-body text-foreground-tertiary">Empty CSV</p>;
   }
 
+  // A column of numbers reads down its right edge, so the digits line up.
+  const isNumeric = headers.map((_, col) => isNumericColumn(rows, col));
+
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full border-collapse text-body">
+    // Scrolls both ways itself, which is what lets the header row and the
+    // first columns stay put; it only scrolls down where its parent has a
+    // height to fill.
+    <div className="scrollbar-thin max-h-full scrollbar-thumb-surface-active scrollbar-track-transparent overflow-auto">
+      <table className="w-full border-separate border-spacing-0 text-body-sm">
         <thead>
-          <tr className="border-b border-border-base bg-surface-muted">
+          <tr>
+            <th
+              aria-label="Row"
+              className="sticky top-0 left-0 z-sticky w-10 min-w-10 border-b border-border-base bg-surface-muted"
+            />
             {headers.map((header, i) => (
               <th
                 key={i}
-                className="px-3 py-2 text-left font-medium text-foreground-body"
+                aria-sort={
+                  sortCol !== i ? "none" : sortAsc ? "ascending" : "descending"
+                }
+                className={cn(
+                  "sticky top-0 border-b border-border-base bg-surface-muted p-0 font-medium whitespace-nowrap text-foreground-subtle",
+                  i === 0
+                    ? "left-10 z-sticky border-r border-r-separator"
+                    : "z-raised",
+                )}
               >
                 <button
                   type="button"
-                  className="flex w-full cursor-pointer items-center gap-1 select-none hover:bg-surface-hover"
+                  className={cn(
+                    "flex w-full cursor-pointer items-center gap-1 px-3 py-2 transition-colors duration-fast ease-out select-none hover:text-foreground-base focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none focus-visible:ring-inset",
+                    isNumeric[i] && "justify-end",
+                  )}
                   onClick={() => handleSort(i)}
                 >
                   {header}
                   {sortCol === i && (
-                    <Text variant="small" leading="4" as="span" tone="inherit">
-                      {sortAsc ? "\u25B2" : "\u25BC"}
-                    </Text>
+                    <Icon
+                      icon={sortAsc ? ArrowUp02Icon : ArrowDown02Icon}
+                      size={12}
+                    />
                   )}
                 </button>
               </th>
@@ -149,18 +173,21 @@ function CSVTable({
         </thead>
         <tbody>
           {sortedRows.map((row, rowIdx) => (
-            <tr
-              key={rowIdx}
-              className="border-b border-separator even:bg-surface-muted/50"
-              style={{
-                contentVisibility: "auto",
-                containIntrinsicSize: "0 36px",
-              }}
-            >
+            <tr key={rowIdx} className="group">
+              <td className="sticky left-0 z-raised w-10 min-w-10 border-b border-separator bg-surface px-2 py-1.5 text-right text-caption text-foreground-tertiary tabular-nums transition-colors duration-fast ease-out group-hover:bg-surface-muted">
+                {rowIdx + 1}
+              </td>
               {row.map((cell, cellIdx) => (
                 <td
                   key={cellIdx}
-                  className="px-3 py-1.5 text-foreground-secondary"
+                  title={cell}
+                  className={cn(
+                    "max-w-xs truncate border-b border-separator px-3 py-1.5 whitespace-nowrap transition-colors duration-fast ease-out group-hover:bg-surface-muted",
+                    cellIdx === 0
+                      ? "sticky left-10 z-raised border-r border-r-separator bg-surface font-medium text-foreground-base"
+                      : "text-foreground-secondary",
+                    isNumeric[cellIdx] && "text-right tabular-nums",
+                  )}
                 >
                   {cell}
                 </td>
@@ -171,6 +198,17 @@ function CSVTable({
       </table>
     </div>
   );
+}
+
+const NUMBER = /^[-+]?[$€£₹]?\d[\d,]*(\.\d+)?%?$/;
+
+/** True when every filled cell of the column is a number (plain, with
+ *  thousands separators, a currency sign or a percent). */
+function isNumericColumn(rows: string[][], col: number) {
+  const filled = rows
+    .map((row) => (row[col] ?? "").trim())
+    .filter((cell) => cell !== "");
+  return filled.length > 0 && filled.every((cell) => NUMBER.test(cell));
 }
 
 function canRenderCSV(value: unknown, metadata?: OutputMetadata): boolean {
