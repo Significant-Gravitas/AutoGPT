@@ -221,6 +221,17 @@ async def test_sends_the_v3_avatar_request_with_the_users_key():
 
 
 @pytest.mark.asyncio
+async def test_4k_asks_for_the_engine_that_renders_it():
+    fake = FakeHeyGen(polls=[video("completed", video_url="https://x/v.mp4")])
+
+    await run_block(fake, resolution="4k")
+
+    payload = fake.posts[0][1]["json"]
+    assert payload["resolution"] == "4k"
+    assert payload["engine"] == {"type": "avatar_iii"}
+
+
+@pytest.mark.asyncio
 async def test_leaves_optional_fields_out_when_unset():
     fake = FakeHeyGen(polls=[video("completed", video_url="https://x/v.mp4")])
 
@@ -229,6 +240,7 @@ async def test_leaves_optional_fields_out_when_unset():
     payload = fake.posts[0][1]["json"]
     assert "voice_id" not in payload
     assert "title" not in payload
+    assert "engine" not in payload
 
 
 @pytest.mark.asyncio

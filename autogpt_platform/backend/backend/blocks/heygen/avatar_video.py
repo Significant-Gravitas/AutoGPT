@@ -121,7 +121,8 @@ class CreateHeyGenAvatarVideoBlock(Block):
             advanced=True,
         )
         resolution: Literal["4k", "1080p", "720p"] = SchemaField(
-            description="Output video resolution. 4k works only with some avatars.",
+            description="Output video resolution. 4k works only with digital "
+            "twin and studio avatars.",
             default="1080p",
         )
         aspect_ratio: Literal["auto", "16:9", "9:16", "4:5", "5:4", "1:1"] = (
@@ -273,6 +274,10 @@ class CreateHeyGenAvatarVideoBlock(Block):
             payload["voice_id"] = input_data.voice_id
         if input_data.title:
             payload["title"] = input_data.title
+        if input_data.resolution == "4k":
+            # HeyGen renders 4k only on the Avatar III engine; its default is
+            # Avatar IV.
+            payload["engine"] = {"type": "avatar_iii"}
 
         started = monotonic()
         deadline = started + MAX_POLLING_SECONDS

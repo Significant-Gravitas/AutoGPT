@@ -23,7 +23,7 @@ It runs on your own HeyGen API key, which you create at [platform.heygen.com/api
 | script | The script the avatar will speak | str | Yes |
 | voice_id | The ID of a voice from HeyGen's voice library. Leave empty to use the avatar's default voice. | str | No |
 | title | A title for the video in your HeyGen account | str | No |
-| resolution | Output video resolution. 4k works only with some avatars. | "4k" \| "1080p" \| "720p" | No |
+| resolution | Output video resolution. 4k works only with digital twin and studio avatars. | "4k" \| "1080p" \| "720p" | No |
 | aspect_ratio | Output video aspect ratio. Auto keeps the avatar's own. | "auto" \| "16:9" \| "9:16" \| "4:5" \| "5:4" \| "1:1" | No |
 | output_format | Output file format. webm gives a transparent background and needs an avatar that supports it. | "mp4" \| "webm" | No |
 | max_polling_attempts | How many times to check whether the video is ready before giving up. The block waits 23 minutes at most. | int | No |
