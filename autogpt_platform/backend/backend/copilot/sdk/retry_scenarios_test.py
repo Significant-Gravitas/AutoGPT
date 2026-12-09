@@ -41,12 +41,13 @@ from graphiti_core.edges import EntityEdge
 
 from backend.copilot.budget_gate import AutoContinueGate
 from backend.copilot.constants import COMPACTION_TOOL_NAME
-from backend.copilot.graphiti import context_refresh
+from backend.copilot.graphiti import context_refresh, forget_marker
 from backend.copilot.graphiti.context_marker import (
     INJECTED_MEMORY_BLOCK_RE,
     INJECTED_MEMORY_MARKER,
     strip_injected_memory_text,
 )
+from backend.copilot.graphiti.recall_fake_redis import FakeRedis
 from backend.copilot.legacy_first_turn_memory_test_data import (
     BUDGET_BLOCK,
     bucket_storage,
@@ -992,6 +993,8 @@ class TestTranscriptEdgeCases:
 # ---------------------------------------------------------------------------
 
 _SVC = "backend.copilot.sdk.service"
+_STORAGE = "backend.copilot.transcript.get_workspace_storage"
+_NOTE_REDIS = "backend.copilot.graphiti.forget_marker.get_redis_async"
 
 
 def _make_lock_mock():
@@ -1949,6 +1952,8 @@ class TestFirstTurnWarmContextIsEphemeral:
         session kept the block for the prompt cache; the forget's note is
         what drops it."""
         forgotten: list[bool] = []
+        redis = FakeRedis()
+        note_redis = (_NOTE_REDIS, dict(new=AsyncMock(return_value=redis)))
 
         async def _refresh(user_id, message, *, expert_id=None, force=False):
             return _nova_block(forgotten=bool(forgotten))
@@ -1974,6 +1979,8 @@ class TestFirstTurnWarmContextIsEphemeral:
         uploaded_one = upload_one.await_args.kwargs["content"]
 
         forgotten.append(True)
+        with patch(_NOTE_REDIS, new=AsyncMock(return_value=redis)):
+            await forget_marker.note_forget("test-user")
 
         turn_two = self._second_turn(
             turn_one.messages[0].content or "", "what do you know about Nova now"
@@ -1985,10 +1992,18 @@ class TestFirstTurnWarmContextIsEphemeral:
             resumed_from.append(content)
             return content, True
 
-        download = (
-            TranscriptDownload(content=uploaded_one, message_count=2, mode="sdk")
+        restore = (
+            [
+                (f"{_SVC}.download_transcript", dict(new=download_transcript)),
+                (
+                    _STORAGE,
+                    dict(new=AsyncMock(return_value=bucket_storage(uploaded_one))),
+                ),
+            ]
             if resume
-            else None
+            else [
+                (f"{_SVC}.download_transcript", dict(new=AsyncMock(return_value=None)))
+            ]
         )
         queries_two: list[str] = []
         upload_two = AsyncMock()
@@ -1998,17 +2013,14 @@ class TestFirstTurnWarmContextIsEphemeral:
             first_block=None,
             refresh=_refresh,
             extra=[
-                (
-                    f"{_SVC}.download_transcript",
-                    dict(new=AsyncMock(return_value=download)),
-                ),
+                *restore,
+                note_redis,
                 (f"{_SVC}.process_cli_restore", dict(new=_restore)),
                 (
                     f"{_SVC}.read_cli_session_from_disk",
                     dict(new=self._cli_file(queries_two, resumed_from)),
                 ),
                 (f"{_SVC}.upload_transcript", dict(new=upload_two)),
-                (f"{_SVC}.forgot_recently", dict(new=AsyncMock(return_value=True))),
             ],
         )
 
@@ -2079,18 +2091,13 @@ class TestFirstTurnWarmContextIsEphemeral:
             first_block=None,
             refresh=self._no_refresh,
             extra=[
+                (f"{_SVC}.download_transcript", dict(new=download_transcript)),
                 (
-                    f"{_SVC}.download_transcript",
-                    dict(
-                        new=AsyncMock(
-                            return_value=TranscriptDownload(
-                                content=uploaded_one, message_count=2, mode="sdk"
-                            )
-                        )
-                    ),
+                    _STORAGE,
+                    dict(new=AsyncMock(return_value=bucket_storage(uploaded_one))),
                 ),
+                (_NOTE_REDIS, dict(new=AsyncMock(return_value=FakeRedis()))),
                 (f"{_SVC}.process_cli_restore", dict(new=_restore)),
-                (f"{_SVC}.forgot_recently", dict(new=AsyncMock(return_value=False))),
             ],
         )
 
@@ -2116,10 +2123,8 @@ class TestFirstTurnWarmContextIsEphemeral:
             refresh=self._no_refresh,
             extra=[
                 (f"{_SVC}.download_transcript", dict(new=download_transcript)),
-                (
-                    "backend.copilot.transcript.get_workspace_storage",
-                    dict(new=AsyncMock(return_value=bucket_storage(stored))),
-                ),
+                (_STORAGE, dict(new=AsyncMock(return_value=bucket_storage(stored)))),
+                (_NOTE_REDIS, dict(new=AsyncMock(return_value=FakeRedis()))),
                 (f"{_SVC}.process_cli_restore", dict(new=turn.restore)),
                 (f"{_SVC}.read_cli_session_from_disk", dict(new=turn.read_back)),
                 (f"{_SVC}.upload_transcript", dict(new=turn.upload)),

@@ -4,11 +4,9 @@ Warm context (``context.py`` on a session's first turn, ``context_refresh.py``
 on later ones) is shown to the model and never stored: both engines append the
 block to the current turn's model input only, never to the stored user message
 nor to the transcript they record. The SDK engine's CLI, though, records the
-query exactly as it is sent. Its session file keeps the block while the
-provider caches that query, so the next request begins with it (SECRT-4108);
-the next turn's restore drops every block once that cache is cold or the user
-forgot memory since (``forget_marker.py``), and a transient retry drops the
-failed send's. Those scrubs have to tell a block the platform put there from a
+query exactly as it is sent, and its session file keeps the block for the
+prompt cache until a restore drops it (``copilot/session_hints.py``, SECRT-4108).
+Those restores have to tell a block the platform put there from a
 ``<temporal_context>`` tag the user typed, so every block carries this mark:
 ``append_injected_memory_block`` stamps it and appends the block, and
 ``strip_injected_memory_text`` removes exactly what it appended.
@@ -41,13 +39,8 @@ INJECTED_MEMORY_NONCE = secrets.token_hex(16)
 INJECTED_MEMORY_ATTRIBUTE = "data-agpt-injected"
 INJECTED_MEMORY_MARKER = f'{INJECTED_MEMORY_ATTRIBUTE}="{INJECTED_MEMORY_NONCE}"'
 
-# Matches a block any process stamped, since a later turn, perhaps on another
-# pod, drops the blocks a session kept: a tag the user typed is left alone
-# unless it carries a 32-hex stamp (the limit the module docstring describes).
-# The optional leading ``\n\n`` is the exact separator
-# ``append_injected_memory_block`` inserts before the block: removing it with
-# the block leaves the user's own text (its leading and trailing whitespace
-# and any intentional blank-line runs) byte for byte intact.
+# Any process's stamp: a later restore can run on another pod. The leading
+# ``\n\n`` is the separator the append adds, so the user's text stays intact.
 INJECTED_MEMORY_BLOCK_RE = re.compile(
     r"(?:\n\n)?<"
     + CONTEXT_TAG_NAME

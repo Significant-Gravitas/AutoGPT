@@ -1,50 +1,72 @@
-"""Whether a user forgot memory in the last few minutes.
+"""When a user last forgot or erased memory, for the chats that keep recalled
+blocks.
 
-A chat's CLI session keeps the recalled ``<temporal_context>`` block each query
-was sent with while the provider still caches that query, so the next request
-begins with it (``sdk/service.py``). A fact forgotten since must not come back
-through such a block: ``retract`` notes every forget here, and the next turn
-drops the blocks it would resume with while the note lasts.
+A chat's CLI session keeps the ``<temporal_context>`` block each query was
+sent with while the provider caches that query, so the next request begins
+with it (``copilot/session_hints.py``). A block recalled before a forget can
+hold the forgotten fact, so every forget (``retract``) and erase
+(``erase_scope``) notes when it started, and goes ahead only once noted; a
+restore keeps only blocks sent well after the last note.
 """
 
 import asyncio
 import logging
+from datetime import UTC, datetime, timedelta
+
+from pydantic import TypeAdapter
 
 from backend.data.redis_client import get_redis_async
 
 logger = logging.getLogger(__name__)
 
-# Outlasts the prompt cache's 5 minutes, past which a turn drops the blocks
-# whatever this says.
-_NOTE_SECONDS = 15 * 60
+# Longer than any turn: a block older than this is dropped whatever the note
+# says, so a note that has expired has nothing left to protect.
+NOTE_LIFETIME = timedelta(days=1)
+# A block recalled while a forget runs (its lock wait and cascade) can still
+# hold the fact; this outlasts the forget and the recall's write to the session.
+_FORGET_SPAN = timedelta(minutes=10)
 _REDIS_TIMEOUT_SECONDS = 2.0
 
 
+class ForgetNoteError(Exception):
+    """The forget could not be noted, so it must not be made."""
+
+
 async def note_forget(user_id: str) -> None:
+    """Note that *user_id* forgets memory now; raises ``ForgetNoteError``
+    when the note cannot be written."""
     try:
         redis = await asyncio.wait_for(get_redis_async(), _REDIS_TIMEOUT_SECONDS)
         await asyncio.wait_for(
-            redis.set(_key(user_id), "1", ex=_NOTE_SECONDS), _REDIS_TIMEOUT_SECONDS
+            redis.set(
+                _key(user_id),
+                datetime.now(UTC).isoformat(),
+                ex=int(NOTE_LIFETIME.total_seconds()),
+            ),
+            _REDIS_TIMEOUT_SECONDS,
         )
-    except Exception:
-        logger.warning(
-            "Could not note a memory forget; a chat resumed in the next minutes "
-            "can still show the model a block recalled before it",
-            exc_info=True,
-        )
+    except Exception as exc:
+        raise ForgetNoteError("could not note the memory forget") from exc
 
 
-async def forgot_recently(user_id: str) -> bool:
-    """True when *user_id* forgot memory in the last ``_NOTE_SECONDS``, and
-    when that cannot be read."""
+async def keep_blocks_sent_after(user_id: str) -> datetime | None:
+    """The time after which a block a session kept must have been sent for
+    *user_id*'s next turn to keep it: a day ago, or ``_FORGET_SPAN`` after
+    their last forget started, whichever is later. ``None`` when the note
+    cannot be read, and then no block is kept."""
     try:
         redis = await asyncio.wait_for(get_redis_async(), _REDIS_TIMEOUT_SECONDS)
         note = await asyncio.wait_for(redis.get(_key(user_id)), _REDIS_TIMEOUT_SECONDS)
-        return note is not None
+        forgot_at = _TIME.validate_python(note) if note is not None else None
     except Exception:
         logger.warning("Could not read the memory forget note", exc_info=True)
-        return True
+        return None
+    oldest = datetime.now(UTC) - NOTE_LIFETIME
+    return oldest if forgot_at is None else max(oldest, forgot_at + _FORGET_SPAN)
 
 
 def _key(user_id: str) -> str:
     return f"copilot:memory-forgot:{user_id}"
+
+
+_TIME = TypeAdapter(datetime)

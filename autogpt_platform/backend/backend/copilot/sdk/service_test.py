@@ -9,7 +9,7 @@ import os
 import stat
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -31,7 +31,6 @@ from backend.copilot.model_router import ResolvedModel
 from backend.copilot.permissions import CopilotPermissions, all_known_tool_names
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
 from backend.copilot.tools.local_pc_shim import ComputerUseDriver, LocalPCShim
-from backend.copilot.transcript import TranscriptDownload
 from backend.copilot.turn_tracing import TurnTrace
 from backend.data.sharing.workspace_refs import extract_workspace_file_ids
 
@@ -70,7 +69,6 @@ from .service import (
     _strip_hints_from_failed_send,
     _strip_synthetic_reprompt_from_cli_jsonl,
     _TokenUsage,
-    _without_hints_once_stale,
 )
 from .usage_meter import UsageMeter
 
@@ -3102,43 +3100,6 @@ def test_local_pc_shell_tools_follow_hello_capabilities(
     assert _hidden_short_names_for_local_pc(shim) == expected
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("minutes_ago", "forgot", "kept"),
-    [(1, False, True), (1, True, False), (6, False, False), (None, False, False)],
-    ids=["cached", "forgotten", "cache-cold", "no-timestamp"],
-)
-async def test_a_resumed_session_keeps_its_hints_only_while_they_are_cached(
-    minutes_ago: int | None, forgot: bool, kept: bool
-) -> None:
-    """The memory block and skill hint stay while the provider caches the
-    previous request and nothing was forgotten (SECRT-4108); otherwise the
-    restore drops them."""
-    block = mark_injected_memory_block("<temporal_context>a fact</temporal_context>")
-    hint = (
-        "\n\n<matched_skills>\nPossible procedures for this request, selected "
-        "from your current skills.\n- skill:x: y\n</matched_skills>"
-    )
-    sent = f"the question{hint}\n\n{block}"
-    entry: dict = {
-        "type": "user",
-        "message": {"role": "user", "content": [{"type": "text", "text": sent}]},
-    }
-    if minutes_ago is not None:
-        sent_at = datetime.now(UTC) - timedelta(minutes=minutes_ago)
-        entry["timestamp"] = sent_at.isoformat()
-    restore = TranscriptDownload(content=json.dumps(entry).encode() + b"\n")
-
-    with patch(
-        "backend.copilot.sdk.service.forgot_recently",
-        AsyncMock(return_value=forgot),
-    ):
-        result = await _without_hints_once_stale(restore, "user-1")
-
-    resumed = json.loads(result.content.splitlines()[0])["message"]["content"]
-    assert resumed == [{"type": "text", "text": sent if kept else "the question"}]
-
-
 # A transient retry sends the failed query again with a fresh memory block.
 class TestStripHintsFromFailedSend:
     def _user_line(self, text: str) -> bytes:
@@ -3178,9 +3139,9 @@ class TestStripHintsFromFailedSend:
         line = self._user_line(f"remember this\n\n{forged}")
         assert _strip_hints_from_failed_send(line) == line
 
-    def test_preserves_block_marked_with_a_foreign_nonce(self):
-        # Only THIS process's nonce is scrubbed — a stamp from anywhere else
-        # (another process, a replayed transcript) is treated as user content.
+    def test_preserves_a_block_whose_stamp_is_not_32_hex(self):
+        # Any process's stamp is 32 hex characters; a shorter value is the
+        # user's own text.
         foreign = INJECTED_MEMORY_MARKER.replace(INJECTED_MEMORY_NONCE, "deadbeef")
         block = f"<temporal_context {foreign}>stale</temporal_context>"
         line = self._user_line(f"the user turn\n\n{block}")
@@ -3216,9 +3177,8 @@ class TestStripHintsFromFailedSend:
         assert "temporal_context" in caplog.text
 
     def test_a_user_block_carrying_this_process_nonce_is_scrubbed(self):
-        # The nonce is not a proof of authorship: the model reads it in the
-        # prompt, and a block carrying it is removed whoever wrote it. The
-        # documented limit of the scrub (``INJECTED_MEMORY_NONCE``).
+        # The stamp is not a proof of authorship: a block carrying one is
+        # removed whoever wrote it, the limit ``context_marker.py`` documents.
         pasted = f"<temporal_context {INJECTED_MEMORY_MARKER}>mine</temporal_context>"
         line = self._user_line(f"my notes\n\n{pasted}")
         result = _strip_hints_from_failed_send(line)
@@ -3392,10 +3352,9 @@ class TestStripHintsFromFailedSend:
         assert _strip_hints_from_failed_send(b"") == b""
 
     def test_rewrites_only_the_marked_line_of_a_long_transcript(self):
-        """The ``marker not in line`` fast path is what keeps the scrub from
-        re-validating every prior line on every turn. Pin that the other lines
-        come back byte-identical, not merely semantically equal — a reformat
-        would rewrite the whole transcript each turn."""
+        """Only the failed send's line is rewritten: the other lines come back
+        byte-identical, not merely semantically equal, or the next request
+        would no longer begin with what the previous ones sent."""
         block = mark_injected_memory_block(
             "<temporal_context>\n  - stale fact\n</temporal_context>"
         )

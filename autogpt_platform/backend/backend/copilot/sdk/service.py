@@ -17,13 +17,11 @@ import shutil
 import stat
 import sys
 import time
-from datetime import UTC, datetime, timedelta
 import uuid
 from asyncio import sleep
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from dataclasses import replace as dataclass_replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, cast
 
@@ -64,16 +62,12 @@ from backend.copilot.budget_signal import build_turn_budget_block
 from backend.copilot.sandbox_status import build_sandbox_replaced_notice
 from backend.copilot.continuation import as_model_prompt
 from backend.copilot.expert_check import forget_expert_checks
-from backend.copilot.cli_session_entry import rewrite_user_entry, user_entry_texts
+from backend.copilot.cli_session_entry import user_entry_texts
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.graphiti.context import fetch_warm_context
-from backend.copilot.graphiti.context_marker import (
-    INJECTED_MEMORY_ATTRIBUTE,
-    append_injected_memory_block,
-    strip_injected_memory_text,
-)
-from backend.copilot.graphiti.forget_marker import forgot_recently
+from backend.copilot.graphiti.context_marker import append_injected_memory_block
 from backend.copilot.host_fs import cli_tmpdir, save_new_file
+from backend.copilot.session_hints import without_send_hints_in_line
 from backend.copilot.markers import append_error_marker
 from backend.copilot.pending_message_recovery import (
     recover_pending_on_failure,
@@ -284,7 +278,6 @@ from ..transcript import (
     read_compacted_entries,
     reconnect_entry,
     strip_for_upload,
-    strip_matched_skills_text,
     upload_transcript,
     validate_transcript,
 )
@@ -2688,13 +2681,12 @@ def _strip_hints_from_failed_send(content: bytes) -> bytes:
             entry = json.loads(lines[index])
         except ValueError:
             continue
-        if not user_entry_texts(entry):
-            continue
-        rewritten = rewrite_user_entry(entry, _without_any_hints)
-        if rewritten is not None:
-            suffix = b"\n" if lines[index].endswith(b"\n") else b""
-            lines[index] = json.dumps(rewritten, ensure_ascii=False).encode() + suffix
-        break
+        if user_entry_texts(entry):
+            line = lines[index].decode("utf-8", "surrogateescape")
+            body = line.rstrip("\r\n")
+            line = without_send_hints_in_line(body) + line[len(body) :]
+            lines[index] = line.encode("utf-8", "surrogateescape")
+            break
     return b"".join(lines)
 
 
@@ -4749,7 +4741,7 @@ async def _restore_cli_session_for_turn(
 
     try:
         cli_restore = await download_transcript(
-            user_id, session_id, log_prefix=log_prefix
+            user_id, session_id, log_prefix=log_prefix, keep_cached_hints=True
         )
     except Exception as restore_err:
         logger.warning(
@@ -4779,7 +4771,6 @@ async def _restore_cli_session_for_turn(
     # session path, so we validate BEFORE any disk write.
     stripped = ""
     if cli_restore is not None and sdk_cwd:
-        cli_restore = await _without_hints_once_stale(cli_restore, user_id)
         stripped, ok = process_cli_restore(cli_restore, sdk_cwd, session_id, log_prefix)
         if not ok:
             result.transcript_covers_prefix = False
@@ -4855,64 +4846,6 @@ async def _restore_cli_session_for_turn(
             )
 
     return result
-
-
-# The CLI's cache breakpoints are ``ephemeral``: the provider keeps a prefix
-# for 5 minutes after it was last read.
-_PROMPT_CACHE_LIFETIME = timedelta(minutes=5)
-
-
-async def _without_hints_once_stale(
-    restore: TranscriptDownload, user_id: str
-) -> TranscriptDownload:
-    """*restore* without the memory blocks and skill hints its queries were
-    sent with, once keeping them buys nothing.
-
-    They stay while the provider still caches the previous request, so the
-    next one begins with it (SECRT-4108). Past that the cache is cold anyway,
-    and after a forget a recalled fact must not come back through a block.
-    """
-    content = (
-        restore.content.decode()
-        if isinstance(restore.content, bytes)
-        else restore.content
-    )
-    last_sent = _last_entry_time(content)
-    if (
-        last_sent is not None
-        and datetime.now(UTC) - last_sent < _PROMPT_CACHE_LIFETIME
-        and not await forgot_recently(user_id)
-    ):
-        return restore
-    lines = [_without_hints_in_line(line) for line in content.split("\n")]
-    return dataclass_replace(restore, content="\n".join(lines).encode())
-
-
-def _last_entry_time(content: str) -> datetime | None:
-    """When the CLI last wrote an entry with a time, the previous request's
-    answer; ``None`` when no entry carries one."""
-    for line in reversed(content.splitlines()):
-        try:
-            stamp = datetime.fromisoformat(json.loads(line)["timestamp"])
-        except (ValueError, KeyError, TypeError):
-            continue
-        return stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)
-    return None
-
-
-def _without_hints_in_line(line: str) -> str:
-    if INJECTED_MEMORY_ATTRIBUTE not in line and "<matched_skills>" not in line:
-        return line
-    try:
-        entry = json.loads(line)
-    except ValueError:
-        return line
-    rewritten = rewrite_user_entry(entry, _without_any_hints)
-    return line if rewritten is None else json.dumps(rewritten, ensure_ascii=False)
-
-
-def _without_any_hints(text: str) -> str:
-    return strip_matched_skills_text(strip_injected_memory_text(text))
 
 
 async def _maybe_prepend_builder_context(

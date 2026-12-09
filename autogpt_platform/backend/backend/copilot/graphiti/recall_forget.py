@@ -22,7 +22,7 @@ from graphiti_core.driver.driver import GraphDriver
 from backend.copilot.dream.forget_copies import blank_dream_copies
 
 from .falkordb_driver import open_driver
-from .forget_marker import note_forget
+from .forget_marker import ForgetNoteError, note_forget
 from .memory_model import (
     ForgetResult,
     MemoryForgetFailure,
@@ -111,7 +111,11 @@ async def retract(
     if not requested:
         return ForgetResult()
     # Before the forget lands, so no chat resumes a block holding the fact.
-    await note_forget(scope.owner_user_id)
+    try:
+        await note_forget(scope.owner_user_id)
+    except ForgetNoteError:
+        logger.warning("Memory forget refused: its note could not be written")
+        return ForgetResult(failures=[MemoryForgetFailure.busy(u) for u in requested])
     wait = FORGET_LOCK_WAIT_SECONDS
     async with graph_write_lock(scope.group_id, wait_seconds=wait) as lock:
         if lock is LockState.BUSY:

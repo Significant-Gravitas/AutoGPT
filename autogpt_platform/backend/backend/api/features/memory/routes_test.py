@@ -1,5 +1,6 @@
 """Tests for the user-facing memory routes (Settings → Memory)."""
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import fastapi
@@ -10,12 +11,14 @@ from redis.exceptions import ResponseError
 
 from backend.api.features.experts.models import PROTECTED_SOUL_RULES, Expert
 from backend.copilot.graphiti.client import derive_memory_group_id
+from backend.copilot.graphiti.forget_marker import ForgetNoteError
 from backend.copilot.graphiti.memory_model import (
     FORGET_BUSY_REASON,
     ForgetResult,
     MemoryForgetFailure,
 )
 from backend.copilot.graphiti.recall import live_fact_predicate
+from backend.copilot.graphiti.recall_fake_redis import FakeRedis
 from backend.copilot.graphiti.scope import MemoryScope
 
 from .routes import router as memory_router
@@ -27,9 +30,18 @@ client = fastapi.testclient.TestClient(app)
 
 # The erase runs in the shared graphiti helper, which opens its own driver.
 _ERASE_OPEN_DRIVER = "backend.copilot.graphiti.erase.open_driver"
+_NOTE_REDIS = "backend.copilot.graphiti.forget_marker.get_redis_async"
 _MOCK_MODULE = "backend.api.features.memory.routes"
 
 _EXPERT_ID = "11111111-2222-3333-4444-555555555555"
+
+
+@pytest.fixture(autouse=True)
+def note_redis():
+    """The Redis an erase notes the forget in (``forget_marker.py``)."""
+    redis = FakeRedis()
+    with patch(_NOTE_REDIS, new=AsyncMock(return_value=redis)):
+        yield redis
 
 
 @pytest.fixture(autouse=True)
@@ -341,3 +353,35 @@ class TestEraseScope:
         get_expert.assert_awaited_once_with(
             test_user_id, _EXPERT_ID, include_workflows=False
         )
+
+    @pytest.mark.parametrize(
+        "path", ["/memory", f"/memory/experts/{_EXPERT_ID}"], ids=["account", "expert"]
+    )
+    def test_an_erase_notes_the_forget_for_every_chat_of_the_user(
+        self, path, test_user_id, note_redis
+    ) -> None:
+        """A chat keeps its recalled blocks only when they were sent well
+        after the user's last forget, so the erase must note one."""
+        driver = _driver_returning([{"c": 2}], [])
+        with (
+            patch(_ERASE_OPEN_DRIVER, return_value=driver),
+            patch(
+                f"{_MOCK_MODULE}.experts_db.get_expert",
+                new=AsyncMock(return_value=_expert()),
+            ),
+        ):
+            resp = client.delete(path)
+        assert resp.status_code == 200
+        noted = note_redis.values[f"copilot:memory-forgot:{test_user_id}"]
+        assert datetime.now(UTC) - datetime.fromisoformat(noted) < timedelta(minutes=1)
+
+    def test_an_erase_whose_forget_cannot_be_noted_erases_nothing(self) -> None:
+        driver = _driver_returning([{"c": 2}], [])
+        down = AsyncMock(side_effect=ConnectionError("redis down"))
+        with (
+            patch(_ERASE_OPEN_DRIVER, return_value=driver),
+            patch(_NOTE_REDIS, new=down),
+            pytest.raises(ForgetNoteError),
+        ):
+            client.delete("/memory")
+        driver.execute_query.assert_not_awaited()

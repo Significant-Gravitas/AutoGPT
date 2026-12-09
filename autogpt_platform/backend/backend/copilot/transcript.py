@@ -36,17 +36,12 @@ from .legacy_first_turn_memory import without_stored_first_turn_memory
 from .legacy_session_file import restore_session_file
 from .model import ChatMessage
 from .sandbox_status_transcript import rewrite_sandbox_status_entry
+from .session_hints import SessionHintsError, without_stale_send_hints
 
 logger = logging.getLogger(__name__)
 
 # UUIDs are hex + hyphens; strip everything else to prevent path injection.
 _SAFE_ID_RE = re.compile(r"[^0-9a-fA-F-]")
-_MATCHED_SKILLS_RE = re.compile(
-    r"(?:\n\n)?<matched_skills>\n"
-    r"Possible procedures for this request, selected from your current skills\."
-    r"(?:(?!<matched_skills>).)*?</matched_skills>",
-    re.DOTALL,
-)
 
 # Entry types that can be safely removed from the transcript without breaking
 # the parentUuid conversation tree that ``--resume`` relies on.
@@ -395,11 +390,6 @@ def strip_for_upload(content: str) -> str:
         )
 
     return "\n".join(result_lines) + "\n"
-
-
-def strip_matched_skills_text(text: str) -> str:
-    """*text* without the ``<matched_skills>`` hint a send appended to it."""
-    return _MATCHED_SKILLS_RE.sub("", text)
 
 
 def _is_dropped_entry(entry: dict) -> bool:
@@ -927,6 +917,8 @@ async def download_transcript(
     user_id: str,
     session_id: str,
     log_prefix: str = "[Transcript]",
+    *,
+    keep_cached_hints: bool = False,
 ) -> TranscriptDownload | None:
     """Download CLI session from GCS. Returns content + message_count + mode, or None if not found.
 
@@ -941,6 +933,9 @@ async def download_transcript(
     block is taken out of the first user entry, or, when the file holds a
     copy that cannot be taken out, None is returned as if there were no
     file, so the turn rebuilds from the database and its upload replaces it.
+    It also drops the memory blocks and skill hints earlier queries were sent
+    with, except, with ``keep_cached_hints``, those the prompt cache still
+    holds (``session_hints.py``).
     """
     storage = await get_workspace_storage()
     path = _build_path_from_parts(
@@ -1009,9 +1004,14 @@ async def download_transcript(
         logger.info(
             "%s Removed the first-turn memory block the session stored", log_prefix
         )
-    return TranscriptDownload(
-        content=restored.content, message_count=message_count, mode=mode
-    )
+    try:
+        content = await without_stale_send_hints(
+            restored.content, user_id, keep_cached=keep_cached_hints
+        )
+    except SessionHintsError as exc:
+        logger.warning(f"{log_prefix} Not resuming from the stored CLI session: {exc}")
+        return None
+    return TranscriptDownload(content=content, message_count=message_count, mode=mode)
 
 
 def next_uncovered_sequence(session_messages: list[ChatMessage]) -> int:

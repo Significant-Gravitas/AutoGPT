@@ -16,11 +16,15 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from backend.copilot.capabilities.models import CapabilityEntry
+from backend.copilot.graphiti import forget_marker
+from backend.copilot.graphiti.recall_fake_redis import FakeRedis
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.sdk import service as sdk_service
 from backend.copilot.sdk.chat_text_e2e_test import _RecordingProvider
 from backend.copilot.sdk.cli_openrouter_compat_test import _resolve_cli_path
+from backend.copilot.session_hints import without_stale_send_hints
 from backend.copilot.tools import skill_matching
+from backend.copilot.transcript import TranscriptDownload
 
 from .ledger import PlatformLedger
 from .scenarios import SCENARIOS
@@ -49,7 +53,9 @@ def no_memory_services(monkeypatch: pytest.MonkeyPatch) -> None:
         AsyncMock(return_value=RECALLED),
     )
     monkeypatch.setattr(sdk_service, "_enqueue_graphiti_turn", AsyncMock())
-    monkeypatch.setattr(sdk_service, "forgot_recently", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        forget_marker, "get_redis_async", AsyncMock(return_value=FakeRedis())
+    )
     hint = skill_matching._render_matches(
         [
             CapabilityEntry(
@@ -101,6 +107,26 @@ class _RecallingTurns(SdkTurns):
             **super()._stubs(session),
             "_graphiti_enabled": MagicMock(return_value=True),
         }
+
+    async def _download(
+        self,
+        user_id: str,
+        session_id: str,
+        *args: Any,
+        keep_cached_hints: bool = False,
+        **kwargs: Any,
+    ) -> TranscriptDownload | None:
+        """The stored file with the hints a restore drops, as the real
+        ``download_transcript`` returns it."""
+        stored = await super()._download(user_id, session_id, *args, **kwargs)
+        if stored is None:
+            return None
+        content = await without_stale_send_hints(
+            stored.content, user_id, keep_cached=keep_cached_hints
+        )
+        return TranscriptDownload(
+            content=content, message_count=stored.message_count, mode=stored.mode
+        )
 
 
 def _as_the_cache_reads_it(node: Any) -> Any:
