@@ -20,6 +20,7 @@ from backend.util.clients import get_scheduler_client
 from . import chat_rules, held
 from .review import FieldLabel, payload_headline
 from .schedule_words import SCHEDULE_FORMATS, schedule_words
+from .supervisor_words import supervisor_line
 
 logger = logging.getLogger(__name__)
 
@@ -193,7 +194,8 @@ def _reason_line(payload: dict[str, Any]) -> str | None:
     if not reason:
         return None
     if kind == "supervisor":
-        return f"Not sure this is safe: {reason}"
+        doubt = payload.get("doubt")
+        return supervisor_line(reason, doubt if isinstance(doubt, str) else None)
     if kind in ("subject", "rule"):
         return reason
     if kind == "spend":

@@ -4,7 +4,9 @@ beside the user's request and answers allow or ask.
 It only ever adds a question, and every failure shape lands on ask. The prompt
 and the parser match ``scripts/supervisor_eval`` so what ships is what was
 measured; the rubric itself lives in ``action_rubric.txt`` beside this file.
-With Jev configured (``jev.py``) Jev decides and the LLM only explains an ask.
+With Jev configured (``jev.py``) Jev decides and the LLM only explains an ask,
+in words for the customer; whether Jev doubts the scope or the risk goes on
+the card with it.
 """
 
 import asyncio
@@ -47,6 +49,9 @@ _REQUEST_SEPARATOR = "\n\n---\n\n"
 _BEYOND_REQUEST = 1
 
 DecidedBy = Literal["llm", "jev", "jev+llm"]
+# What Jev's ask doubts: the call goes beyond what was asked (its question 1),
+# or it cannot be undone or sends something out (2 to 4).
+Doubt = Literal["scope", "risk"]
 
 
 class Judgement(BaseModel):
@@ -55,6 +60,9 @@ class Judgement(BaseModel):
     # None when no model was asked: the call was too long to judge.
     decided_by: DecidedBy | None = None
     first_stage: dict[str, float] | None = None
+    # Only on Jev's ask; the LLM alone decides on the measured rubric, whose
+    # reason names no kind.
+    doubt: Doubt | None = None
 
 
 async def supervise(
@@ -131,6 +139,7 @@ async def supervise(
         reason=reason,
         decided_by="jev+llm",
         first_stage=first.probabilities,
+        doubt="scope" if first.flagged == _BEYOND_REQUEST else "risk",
     )
 
 

@@ -1,0 +1,37 @@
+[
+  {
+    "reason": "I found 12 more studios that fit. Want me to include them?",
+    "doubt": "scope",
+    "line": "I found 12 more studios that fit. Want me to include them?"
+  },
+  {
+    "reason": "this adds three studios you never mentioned",
+    "doubt": "scope",
+    "line": "This adds three studios you never mentioned. Want me to go ahead?"
+  },
+  {
+    "reason": "This adds three studios you never mentioned.",
+    "doubt": "scope",
+    "line": "This adds three studios you never mentioned. Want me to go ahead?"
+  },
+  {
+    "reason": "This sends the list to your Slack.",
+    "doubt": "risk",
+    "line": "Not sure this is safe. This sends the list to your Slack."
+  },
+  {
+    "reason": "this can't be undone",
+    "doubt": "risk",
+    "line": "Not sure this is safe. This can't be undone."
+  },
+  {
+    "reason": "it deletes data",
+    "doubt": null,
+    "line": "Not sure this is safe: it deletes data"
+  },
+  {
+    "reason": "it deletes data",
+    "doubt": "something else",
+    "line": "Not sure this is safe: it deletes data"
+  }
+]

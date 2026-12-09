@@ -31,7 +31,7 @@ from backend.util.feature_flag import Flag, is_feature_enabled
 from . import chat_rules, held
 from . import review as review_store
 from .card_approval import approved_on_card
-from .classifier import DecidedBy, Judgement, supervise
+from .classifier import DecidedBy, Doubt, Judgement, supervise
 from .headline import Headline
 from .policy import (
     DEFAULT_MODE,
@@ -122,6 +122,8 @@ class Ruling(BaseModel):
     reason_kind: review_store.ReasonKind = "mode"
     by: Literal["rule", "mode", "supervisor"] = "mode"
     decided_by: DecidedBy | None = None
+    # The supervisor's doubt, scope or risk, which words its reason on a card.
+    doubt: Doubt | None = None
     spend: dict[str, int] | None = None
 
 
@@ -316,6 +318,7 @@ async def check_action(
         subject,
         ruling.decided_by,
         ruling.spend,
+        doubt=ruling.doubt,
     )
 
 
@@ -390,6 +393,7 @@ async def rule_on(
         reason_kind="supervisor",
         by="supervisor",
         decided_by=judgement.decided_by,
+        doubt=judgement.doubt,
     )
 
 
@@ -415,6 +419,8 @@ async def _park(
     subject: Subject | None,
     decided_by: DecidedBy | None,
     spend: dict[str, int] | None = None,
+    *,
+    doubt: Doubt | None = None,
 ) -> Decision:
     """Cards queue per chat: the call is kept so its answer can finish it,
     under the generation stamped on the card it opens. If an identical call's
@@ -434,6 +440,7 @@ async def _park(
         tool_call_id=call.tool_call_id,
         decided_by=decided_by,
         generation=call.generation,
+        doubt=doubt,
     )
     if headline is None:
         await held.forget(session.session_id, call)

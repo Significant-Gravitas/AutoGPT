@@ -31,7 +31,7 @@ from backend.copilot.sharing.redaction import _redact_secret_keys
 from backend.data.db_accessors import review_db
 
 from .card_fields import card_keys
-from .classifier import DecidedBy
+from .classifier import DecidedBy, Doubt
 from .headline import Headline, headline_for
 from .policy import DEFAULT_MODE, PARKABLE, effect_for, is_irreversible
 from .references import Reference, listed_ids, resolve_references
@@ -104,6 +104,10 @@ class GateReviewPayload(BaseModel):
     reason_kind: ReasonKind = "mode"
     # Which supervisor stage decided a ``supervisor`` card.
     decided_by: DecidedBy | None = None
+    # Whether Jev's ask on a ``supervisor`` card doubts the scope or the risk,
+    # which words its reason (``supervisor_words``); None on the LLM's own
+    # verdict and on a row written before.
+    doubt: Doubt | None = None
     # The rules this card can set on its subject, a bare tool included.
     chat_rules_allowed: list[Literal["allow", "judge"]] = []
     headline: Headline
@@ -156,6 +160,7 @@ def review_payload(
     reason: str = "",
     reason_kind: ReasonKind = "mode",
     decided_by: DecidedBy | None = None,
+    doubt: Doubt | None = None,
     mode: str | None = None,
     tool_call_id: str = "",
     turn: int = 0,
@@ -191,6 +196,7 @@ def review_payload(
         reason=" ".join(reason.split())[:300],
         reason_kind=reason_kind,
         decided_by=decided_by,
+        doubt=doubt,
         chat_rules_allowed=_rules_offered(tool_name, subject, spend, reason_kind),
         headline=headline,
         spend=spend,
@@ -305,6 +311,7 @@ async def open_review(
     tool_call_id: str = "",
     decided_by: DecidedBy | None = None,
     generation: str | None = None,
+    doubt: Doubt | None = None,
 ) -> Headline | None:
     """Park the call for approval; the card's headline, or None if nothing was
     recorded. ``generation`` is stamped on a new card, as its held call has it."""
@@ -318,6 +325,7 @@ async def open_review(
             reason=reason,
             reason_kind=reason_kind,
             decided_by=decided_by,
+            doubt=doubt,
             mode=session.metadata.autopilot_mode or DEFAULT_MODE,
             tool_call_id=tool_call_id,
             turn=turn_of(session),

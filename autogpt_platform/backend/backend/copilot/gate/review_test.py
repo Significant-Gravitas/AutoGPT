@@ -200,6 +200,25 @@ def test_the_reason_and_its_kind_travel_together(kind):
     assert payload["reason_kind"] == kind
 
 
+@pytest.mark.parametrize("doubt", ["scope", "risk"])
+def test_a_supervisor_card_keeps_whether_it_doubts_the_scope_or_the_risk(doubt):
+    payload = review_payload(
+        "create_folder",
+        {},
+        reason="I found 12 more studios that fit. Want me to include them?",
+        reason_kind="supervisor",
+        doubt=doubt,
+    )
+    assert payload["doubt"] == doubt
+    assert GateReviewPayload.model_validate(payload).doubt == doubt
+
+
+def test_a_card_written_before_the_doubt_reads_as_having_none():
+    payload = review_payload("create_folder", {}, reason_kind="supervisor")
+    del payload["doubt"]
+    assert GateReviewPayload.model_validate(payload).doubt is None
+
+
 def test_a_bare_tool_is_its_own_subject():
     payload = review_payload("post_to_chat_platform", {}, mode="auto")
     assert payload["subject"] == {

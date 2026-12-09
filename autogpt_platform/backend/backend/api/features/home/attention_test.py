@@ -620,6 +620,37 @@ def test_home_shows_a_reason_only_when_it_is_about_the_call(kind, expected) -> N
     assert item.description == expected
 
 
+@pytest.mark.parametrize(
+    "reason, doubt, expected",
+    [
+        (
+            "I found 12 more studios that fit. Want me to include them?",
+            "scope",
+            "I found 12 more studios that fit. Want me to include them?",
+        ),
+        (
+            "This deletes the old schedule, which can't be brought back.",
+            "risk",
+            "Not sure this is safe. This deletes the old schedule, which can't "
+            "be brought back.",
+        ),
+        # A row written before the doubt, or by the LLM alone.
+        (
+            "Call researches companies the user never mentioned",
+            None,
+            "Not sure this is safe: Call researches companies the user never "
+            "mentioned",
+        ),
+    ],
+    ids=["scope", "risk", "no-doubt"],
+)
+def test_a_supervisor_doubt_about_scope_is_the_experts_own_question(
+    reason, doubt, expected
+) -> None:
+    item = _one(_gate_review(reason=reason, reason_kind="supervisor", doubt=doubt))
+    assert item.description == expected
+
+
 def test_a_graph_row_keeps_its_workflow_copy() -> None:
     item = _one(_review(NOW - timedelta(hours=1)))
 

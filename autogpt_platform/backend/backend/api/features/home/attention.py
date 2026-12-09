@@ -15,6 +15,7 @@ from backend.copilot.gate.review import (
     GateReviewPayload,
 )
 from backend.copilot.gate.schedule_words import SCHEDULE_FORMATS, schedule_words
+from backend.copilot.gate.supervisor_words import supervisor_line
 from backend.copilot.model import ChatSessionInfo, PendingQuestion
 from backend.copilot.scheduled_chats.service import PausedScheduledChat
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
@@ -141,7 +142,7 @@ def _gate_payload(review: PendingHumanReviewModel) -> GateReviewPayload | None:
 
 def _gate_reason(gate: GateReviewPayload, review: PendingHumanReviewModel) -> str:
     if gate.reason_kind == "supervisor" and gate.reason:
-        return f"Not sure this is safe: {gate.reason}"
+        return supervisor_line(gate.reason, gate.doubt)
     if gate.reason_kind in ("subject", "rule", "content") and gate.reason:
         return gate.reason
     return f"{review.expert_name or AUTOPILOT_NAME} is waiting for your approval."

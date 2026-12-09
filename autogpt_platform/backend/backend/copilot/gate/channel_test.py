@@ -92,3 +92,41 @@ def test_a_card_lists_no_setting_or_prompt():
     assert text.splitlines()[0] == "⏸️ **Start “Find the right person at each studio”**"
     assert "Waits up to" not in text
     assert "block:" not in text
+
+
+@pytest.mark.parametrize(
+    "reason, doubt, line",
+    [
+        (
+            "I found 12 more studios that fit. Want me to include them?",
+            "scope",
+            "I found 12 more studios that fit. Want me to include them?",
+        ),
+        (
+            "This posts the list in your team's channel.",
+            "risk",
+            "Not sure this is safe. This posts the list in your team's channel.",
+        ),
+        # A card written before the doubt, or by the LLM alone.
+        (
+            "Call posts to a channel the user never named",
+            None,
+            "Not sure this is safe: Call posts to a channel the user never named",
+        ),
+    ],
+    ids=["scope", "risk", "no-doubt"],
+)
+def test_a_supervisor_doubt_about_scope_is_the_experts_own_question(
+    reason, doubt, line
+):
+    row = _row("bash_exec", {"command": "ls"})
+    payload = {**row.payload, "reason": reason, "reason_kind": "supervisor"}
+    if doubt is None:
+        payload.pop("doubt", None)
+    else:
+        payload["doubt"] = doubt
+    text = card_for(row.model_copy(update={"payload": payload})).text
+
+    assert line in text.splitlines()
+    if doubt == "scope":
+        assert "safe" not in text
