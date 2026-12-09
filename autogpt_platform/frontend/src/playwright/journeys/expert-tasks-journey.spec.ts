@@ -1184,6 +1184,8 @@ test.describe("tasks, flag on", () => {
           },
         )
         .toEqual([todoFirstReply.title, todoFirstReply.title]);
+      // Home has been open since J17.3; the card is in the chat.
+      await openChat(page, sessionID);
       await expect(
         taskCard(page, taskID).getByText(todoFirstReply.title!, {
           exact: true,
