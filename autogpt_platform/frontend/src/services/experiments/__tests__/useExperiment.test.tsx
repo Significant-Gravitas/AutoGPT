@@ -11,6 +11,7 @@ import {
 } from "@/tests/integrations/cookiebot";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useExperiment } from "../useExperiment";
@@ -57,6 +58,7 @@ describe("useExperiment", () => {
       expect(result.current).toEqual({
         variant: "yearly-pro",
         isResolved: true,
+        isError: false,
       }),
     );
     expect(posthogJS.capture).toHaveBeenCalledWith("$feature_flag_called", {
@@ -127,6 +129,46 @@ describe("useExperiment", () => {
 
     await waitFor(() => expect(result.current.isResolved).toBe(true));
     expect(result.current.variant).toBeNull();
+    expect(result.current.isError).toBe(false);
+    expect(posthogJS.capture).not.toHaveBeenCalled();
+  });
+
+  it("asks nothing, and resolves to nothing, while the read is held", async () => {
+    const requests = serveArms(["yearly-pro"]);
+
+    const { result, rerender } = renderHook(
+      ({ enabled }) => useExperiment(PRICING, { enabled }),
+      { wrapper: withQueryClient(), initialProps: { enabled: false } },
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(requests.count).toBe(0);
+    expect(result.current).toEqual({
+      variant: null,
+      isResolved: false,
+      isError: false,
+    });
+
+    rerender({ enabled: true });
+
+    await waitFor(() => expect(result.current.variant).toBe("yearly-pro"));
+    expect(requests.count).toBe(1);
+  });
+
+  it("tells a read that failed from a user it did not enrol", async () => {
+    server.use(
+      http.get("*/api/internal/experiments/assignments/:experiment", () =>
+        HttpResponse.json({ detail: "unavailable" }, { status: 500 }),
+      ),
+    );
+
+    const { result } = renderHook(() => useExperiment(PRICING), {
+      wrapper: withQueryClient(),
+    });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.variant).toBeNull();
+    expect(result.current.isResolved).toBe(true);
     expect(posthogJS.capture).not.toHaveBeenCalled();
   });
 
@@ -138,7 +180,11 @@ describe("useExperiment", () => {
       wrapper: withQueryClient(),
     });
 
-    expect(result.current).toEqual({ variant: null, isResolved: true });
+    expect(result.current).toEqual({
+      variant: null,
+      isResolved: true,
+      isError: false,
+    });
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(requests.count).toBe(0);
   });
