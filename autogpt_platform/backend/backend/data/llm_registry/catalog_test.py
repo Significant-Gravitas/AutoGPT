@@ -1185,12 +1185,12 @@ def test_deepseek_v4_1_flash_bills_at_authored_rates():
 @pytest.mark.parametrize(
     "slug, member, run_credits, rates, max_output, tier, window",
     [
-        # DeepSeek's own endpoint, $1.32/$3.96 per 1M, $0.044 cached read.
+        # DeepSeek's own endpoint, $0.66/$1.98 per 1M, $0.022 cached read.
         (
             "deepseek/deepseek-v4-pro-0813",
             LLMModel.DEEPSEEK_V4_PRO_0813,
-            4,
-            (198.0, 594.0, 6.6),
+            2,
+            (99.0, 297.0, 3.3),
             393216,
             2,
             1048576,

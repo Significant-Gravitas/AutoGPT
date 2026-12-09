@@ -839,14 +839,15 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
-                # Live OpenRouter listing 2026-12-03: DeepSeek's own endpoint
-                # (and the median of 20) is $1.32/$3.96 per 1M, cache read
-                # $0.044/1M. The headline price is one outlier provider's.
+                # Live OpenRouter listing 2026-12-09: DeepSeek's own endpoint
+                # is $0.66/$1.98 per 1M, cache read $0.022/1M; double that
+                # on weekdays 01:00-04:00 and 06:00-10:00 UTC. The headline
+                # price is one outlier provider's.
                 cost=CatalogModelCost(
-                    run_credits=4,
-                    input_credits_per_1m=198.0,
-                    output_credits_per_1m=594.0,
-                    cache_read_credits_per_1m=6.6,
+                    run_credits=2,
+                    input_credits_per_1m=99.0,
+                    output_credits_per_1m=297.0,
+                    cache_read_credits_per_1m=3.3,
                 ),
             ),
             CatalogModel(
