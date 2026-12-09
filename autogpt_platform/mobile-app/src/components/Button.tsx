@@ -1,4 +1,5 @@
 import type { IconSvgElement } from "@hugeicons/react-native";
+import type { ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text } from "react-native";
 
 import {
@@ -20,6 +21,8 @@ interface Props {
   variant?: Variant;
   size?: Size;
   leadingIcon?: IconSvgElement;
+  /** Artwork to show instead of an icon, such as a sign-in provider's logo. */
+  leading?: ReactNode;
   isLoading?: boolean;
   disabled?: boolean;
   fullWidth?: boolean;
@@ -34,6 +37,7 @@ export function Button({
   variant = "primary",
   size = "large",
   leadingIcon,
+  leading,
   isLoading,
   disabled,
   fullWidth,
@@ -47,6 +51,7 @@ export function Button({
 
   function renderLeading() {
     if (isLoading) return <ActivityIndicator size="small" color={labelColor} />;
+    if (leading) return leading;
     if (!leadingIcon) return null;
     return <Icon icon={leadingIcon} size={ICON_SIZE[size]} color={labelColor} />;
   }

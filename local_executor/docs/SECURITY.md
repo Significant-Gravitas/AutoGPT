@@ -2,7 +2,74 @@
 
 The executor is experimental software running as your OS user. Its safeguards
 limit accepted requests; they do not isolate agent work from that user account.
-Use a dedicated workspace and enable only the capabilities you need.
+Use a dedicated workspace and turn off the capabilities you don't need.
+
+## What a connected computer allows
+
+**A connected computer lets AutoGPT chats run commands with your own
+permissions, and see and control the screen (computer use).** Both are on from the moment
+the computer is connected, on every OS, for the Windows app and for
+`autogpt-shim start` alike. Nothing on the computer asks first: not when it
+is connected, and not when a chat first uses either. (The platform grants
+computer use to a chat by rules of its own and asks for consent in the
+chat, and the shim refuses a request for a capability its session was not
+granted. That gate is the platform's, and it is the platform that keeps
+it.)
+
+- **Commands.** A chat can run any command, as shell text or as a program
+  with arguments, as your OS user. Commands are not kept to the folder the
+  chat was given: one can read, change or delete any file you can, start
+  any program you can, and reach the network. There is no allow list, no
+  deny list and no confirmation on this computer.
+- **Computer use.** A chat can see what is on the screen,
+  windows it didn't open included, and operate any app with the mouse and
+  the keyboard, with the access you have in that app: a browser where you
+  are signed in, a terminal, a file manager. What it sees goes to the
+  platform and the model. A few calls wait for your approval in the chat
+  ([COMPUTER_USE.md](COMPUTER_USE.md#files-on-the-disk)); looking at the
+  screen, clicking and typing do not.
+- **Files.** A chat reads and writes files in the folder chosen for it,
+  and nowhere else through the file operations. This is the one of the
+  three that is kept to a folder.
+
+Whoever can direct a chat that reaches this computer can do these things:
+you, anyone who has your AutoGPT account, and anything a chat reads that
+talks the model into it (a web page, a file, a command's output). Treat
+connecting a computer as giving that much of it away, and do not connect
+one whose contents you could not afford to lose or to have read.
+
+### Turning each off
+
+Each of these turns one off without the other:
+
+| | Commands | Computer use |
+|---|---|---|
+| Config file | `enable_shell = false` | `enable_computer_use = false` |
+| Environment | `AUTOGPT_SHIM_ENABLE_SHELL=false` | `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=false` |
+| `autogpt-shim start`, and `connect` or `install` for the service | `--disable-shell` | `--disable-computer-use` |
+| The Windows app's menu | **Commands** | **Computer use** |
+
+Turned off, the shim does not offer the capability to the platform, and
+refuses a request for it that arrives all the same: the platform cannot
+turn on what this computer turned off. **Pause** (in the menu, or
+`autogpt-shim pause`) closes the connection altogether, files included,
+until it is resumed.
+
+The command line outranks the environment, which outranks the config
+file, and where an option that turns one off is given together with the
+one that asks for it, off wins. An autostart service gets the options
+`install` was given, and what the shell `install` ran in set for these
+two, written into its command: it never sees that shell's environment,
+and would otherwise run with both on.
+
+They were off unless asked for until 2026-12 (`--enable-shell`,
+`--enable-computer-use`, and a question in the Windows app's menu). They
+are on now because off was a setting nobody had been shown: a person who
+had installed the app and connected their computer asked what was on the
+screen and was told no. An install made before the change gets both when it is updated,
+with nothing asked, unless it had turned one off: the Windows app keeps a
+choice a person made in its menu, and a config file or a variable that
+names a setting still decides it.
 
 ---
 
@@ -12,14 +79,14 @@ Use a dedicated workspace and enable only the capabilities you need.
 
 | Threat | Severity | Mitigation |
 |--------|----------|------------|
-| Prompt injection causing arbitrary command execution | Critical | Shell disabled by default; explicit local opt-in; command audit log |
+| Prompt injection causing arbitrary command execution | Critical | None by default: commands are on for a connected computer. Turning commands off on the computer (`--disable-shell`, `enable_shell = false`, the Windows app's menu); command audit log |
 | Shim token stolen → attacker controls machine | Critical | OS keychain storage; platform ownership/client checks; OAuth uses the dedicated `CONNECT_LOCAL_EXECUTOR` scope |
 | Path traversal outside allowed_root | High | Shim enforces path jail; platform validates paths before sending |
-| Platform compromise → misuse of paired machines | High | Locally disabled capabilities remain disabled; no per-operation local confirmation is implemented |
+| Platform compromise → misuse of paired machines | High | A capability turned off on the computer stays off; commands and computer use are on unless turned off, and no per-operation local confirmation is implemented |
 | Man-in-the-middle on WebSocket | High | TLS required except explicit loopback development URLs; certificate verification, no pinning |
 | Runaway agent loops (infinite commands) | Medium | Machine-wide rate and concurrency limits |
 | Accidental file deletion/overwrite | Medium | Selected-root restriction only; no recycle bin, backup, or rollback |
-| Screen capture leaking sensitive info | High | Local computer-use opt-in plus platform grant; no sensitive-region masking |
+| Screen capture leaking sensitive info | High | None by default: computer use is on for a connected computer, subject to the platform's grant for the chat. Turning it off on the computer (`--disable-computer-use`, `enable_computer_use = false`, the Windows app's menu); no sensitive-region masking |
 
 ### What We Are NOT Protecting Against
 
@@ -29,7 +96,8 @@ Use a dedicated workspace and enable only the capabilities you need.
 - Concurrent local processes replacing files or ancestors after path validation.
 - Same-user code accessing the account's credentials or executor configuration.
 - Elevated operations — the shim does not drop privileges. Do not run it as root
-  or an administrator; enabled shell/computer access can request elevation.
+  or an administrator; commands and computer use, which are on unless turned
+  off, can request elevation.
 
 ---
 
@@ -38,10 +106,11 @@ Use a dedicated workspace and enable only the capabilities you need.
 ### Layer 1: OAuth and Local Capability Gates
 The public shim client receives only the `CONNECT_LOCAL_EXECUTOR` OAuth permission,
 which grants this connection and nothing else.
-Individual local capabilities are a separate, shim-enforced boundary: shell,
-computer use and clipboard access are only advertised when their local
-configuration gates are enabled and their runtime dependencies are
-available. Local models and hardware aren't built, and are never advertised:
+Individual local capabilities are a separate, shim-enforced boundary. Shell
+and computer use are advertised unless their local settings turn them off
+(`enable_shell`, `enable_computer_use`), computer use only where its driver
+and a desktop are there; clipboard access is advertised only when its
+setting turns it on. Local models and hardware aren't built, and are never advertised:
 turning local models on fails startup, and `enable_hardware` has no effect
 yet. Recording remains a design preview, is never advertised, and causes
 startup to fail closed if enabled. The platform's grant cannot turn on a
@@ -69,11 +138,12 @@ must use the prescribed algorithm. Violation → `PATH_OUTSIDE_ALLOWED_ROOT`
 error, no execution. Complete destinations are checked even when the file or
 its parent directories do not exist yet.
 
-**This jail is not a shell sandbox.** When the user explicitly enables shell
-execution, both shell strings and direct `argv` processes run with the shim
-user's normal OS permissions. Validating the subprocess working directory does
-not stop a command from reading, writing, executing, or making network requests
-outside `allowed_root`. Treat `--enable-shell` as user-account-level access.
+**This jail is not a shell sandbox.** Shell execution is on unless the user
+turns it off, and both shell strings and direct `argv` processes run with the
+shim user's normal OS permissions. Validating the subprocess working directory
+does not stop a command from reading, writing, executing, or making network
+requests outside `allowed_root`. A connected computer with commands on gives
+user-account-level access.
 Filtering inherited environment variables and storing tokens in keyring do
 not isolate credentials from arbitrary code running as that same user.
 Computer use can operate applications, browsers, and terminals outside the
@@ -188,16 +258,16 @@ normal network access. OS isolation and destination approval are future work.
 |-----------|---------|----------|
 | Read files in allowed_root | ✅ | — |
 | Write files in allowed_root | ✅ | — |
-| Execute shell commands | ❌ | `start --enable-shell` (unrestricted user-level access) |
-| Access files outside allowed_root | ❌ | Expand allowed_root (explicit) |
-| Take screenshots | ❌ | Local `enable_computer_use` configuration plus platform capability grant |
-| Inject mouse/keyboard | ❌ | Local `enable_computer_use` configuration plus platform capability grant |
-| Launch programs with arguments | ❌ | Part of computer use (same configuration and grant). Like `--enable-shell`, this is user-account-level access: a launched program, or a terminal driven by keyboard input, runs whatever it is given. A launch with a command line, a program's path, extra arguments, links or an inspector port waits for the person's approval in the chat, unless the chat runs Unsupervised or the person set a standing rule on an earlier approval card ("from now on"), which approves later launches of that kind whatever their arguments. A launch by an app's name alone needs no approval and starts only an installed app: on Linux, where cua-driver would run a name as a command line or open a file of that name, the shim sends it the matched app's own launch command instead, and no name ([CUA_DRIVER.md](CUA_DRIVER.md#residual-risk)). The computer-use handler audits each launch it takes with its arguments kept whole, as a command's record keeps its command line, so an `audit export` holds them too ([AUDIT_LOG.md](AUDIT_LOG.md#reading-and-exporting)); best effort (a launch goes ahead if its record can't be written). |
-| Open an address in the driver's browser | ❌ | Part of computer use (same configuration and grant). Web addresses only: `browser_navigate` takes an `http://` or `https://` address, or `about:blank`. A `file:` address, which would load a file from outside the shared folders for `get_browser_state` to read back, the browser's own pages and every other scheme are refused before the call runs, and the refusal is recorded. A file or another kind of link is opened with `launch_app`'s `urls`, which waits for the person's approval. A script (`run_script`), which runs only with the person's approval, calls the driver's browser tools where the shim can't see the address; there cua-driver's own rule applies, which takes no `file:` address either ([CUA_DRIVER.md](CUA_DRIVER.md#enforcement)). |
+| Execute shell commands | ✅ unrestricted user-level access | `start --disable-shell`, `enable_shell = false`, or **Commands** in the Windows app's menu turns it off |
+| Access files outside allowed_root through `FILE_*` operations | ❌ | Expand allowed_root (explicit). The jail is the file operations' alone: commands and computer use, both on unless turned off, reach files outside it with the person's own access |
+| Take screenshots | ✅ where the platform grants the chat computer use | `start --disable-computer-use`, `enable_computer_use = false`, or **Computer use** in the Windows app's menu turns it off |
+| Inject mouse/keyboard | ✅ where the platform grants the chat computer use | The same setting as screenshots |
+| Launch programs with arguments | ✅ with computer use | Part of computer use (same setting and grant). Like commands, this is user-account-level access: a launched program, or a terminal driven by keyboard input, runs whatever it is given. A launch with a command line, a program's path, extra arguments, links or an inspector port waits for the person's approval in the chat, unless the chat runs Unsupervised or the person set a standing rule on an earlier approval card ("from now on"), which approves later launches of that kind whatever their arguments. A launch by an app's name alone needs no approval and starts only an installed app: on Linux, where cua-driver would run a name as a command line or open a file of that name, the shim sends it the matched app's own launch command instead, and no name ([CUA_DRIVER.md](CUA_DRIVER.md#residual-risk)). The computer-use handler audits each launch it takes with its arguments kept whole, as a command's record keeps its command line, so an `audit export` holds them too ([AUDIT_LOG.md](AUDIT_LOG.md#reading-and-exporting)); best effort (a launch goes ahead if its record can't be written). |
+| Open an address in the driver's browser | ✅ with computer use | Part of computer use (same setting and grant). Web addresses only: `browser_navigate` takes an `http://` or `https://` address, or `about:blank`. A `file:` address, which would load a file from outside the shared folders for `get_browser_state` to read back, the browser's own pages and every other scheme are refused before the call runs, and the refusal is recorded. A file or another kind of link is opened with `launch_app`'s `urls`, which waits for the person's approval. A script (`run_script`), which runs only with the person's approval, calls the driver's browser tools where the shim can't see the address; there cua-driver's own rule applies, which takes no `file:` address either ([CUA_DRIVER.md](CUA_DRIVER.md#enforcement)). |
 | Access serial/USB/GPIO | ❌ | Operation dispatch is not implemented |
 | Run elevated operations | Uses executor user's privileges | No privilege-dropping or elevation sandbox |
 | Background tasks when user absent | Available while daemon is running | No separate background-work permission |
-| Access the internet via commands | ❌ (shell is off) | Shell commands may use the network after `--enable-shell` |
+| Access the internet via commands | ✅ | Shell commands use the host's network access; `--disable-shell` turns commands off |
 
 ### What identifies this computer to the platform
 
@@ -230,27 +300,240 @@ and what gives a computer a new one.
 For `autogpt-shim status` and the tray program, the daemon keeps a file in
 its own folder
 ([CROSS_PLATFORM.md](CROSS_PLATFORM.md#the-daemons-state-on-this-computer)).
-It holds the daemon's process ID, whether the computer is signed in,
-connected or paused, since when and why not, whether computer use is on,
-and whether a chat's request is being handled. It holds no token, no
+It holds the daemon's process ID and a random name the daemon makes up
+for each run of itself, whether the computer is signed in, connected or
+paused, since when and why not, whether computer use and commands are on,
+why computer use is not working where it is on and can't, and whether
+a chat's request is being handled. It holds no token, no
 folder or file name, nothing a chat said or did, and no ID the platform
 knows the computer or the account by. The file and its folder are made
 readable by their owner only (on Windows they take the profile folder's
 permissions). Nothing listens for it: there is no socket or port.
 
-A program that runs as the same account can write the `paused` and `stop`
-files beside it, and so disconnect the daemon or end it. Such a program
-can already end the daemon's process. Neither file can turn a capability
-on.
+A program that runs as the same account can write the `paused`, `stop` and
+`stop-if-idle` files beside it, and so disconnect the daemon or end it.
+Such a program can already end the daemon's process. None of the files can
+turn a capability on.
 
-The tray program keeps its own setting for computer use beside them
-(`tray.json`), and starts the daemon with `--enable-computer-use` when it
-is on. That file is trusted as the config file is: a program that can
-write it can turn computer use on for the tray program's next start,
-without the question the menu asks, as it could by writing
-`enable_computer_use` into `config.toml`.
+The tray program keeps its own settings for computer use and commands
+beside them (`tray.json`): which of the two a person turned off in the
+menu. It starts the daemon with `--disable-computer-use` or
+`--disable-shell` for one that is off. That file is trusted as the config
+file is: a program that can write it can turn back on, for the tray
+program's next start, what a person turned off in the menu, as it could
+by writing `enable_computer_use` or `enable_shell` into `config.toml`.
+
+### What keeps an off, and where one can still be lost
+
+With both on unless turned off, whatever loses a person's "off" turns it
+back on. The tray program holds a switch off when a person turned it off
+in its menu, when a service it took the place of ran without it, and, for
+both switches, when its `tray.json` is there and can't be read. What it
+holds off it starts the daemon without (`--disable-shell`,
+`--disable-computer-use`), whatever the config file or the environment
+says: the option outranks them, so a setting that turns one on takes
+nothing back. Only choosing the entry in the menu turns it on again.
+
+- **`tray.json`.** A file that can't be opened is tried five times. One
+  that still can't be read, or is not what the tray program writes (not
+  JSON, not an object), may hold a choice to turn one off: both are held
+  off, and the tray program says so. In a file it can read, each switch is
+  read by itself: `true` is on, anything else that is written for it is
+  off, and a switch the file doesn't name is on, which is what a file from
+  before there was a switch for commands looks like. Only a computer that
+  has kept nothing starts with both on.
+- **A service.** One that `autogpt-shim install` set up for the same
+  address without one of them (`--disable-shell`, `--disable-computer-use`,
+  a variable in the shell `install` ran in, or the config file the service
+  names) hands that on to the tray program that takes its place, also
+  where the tray program's own config file turns that switch on. The
+  switch is written to `tray.json` and read back before the service is
+  removed, and the service is not removed until the file says it. While
+  the service is still there (it could not be removed, or the file could
+  not be written) the menu greys the switch, since the service says it
+  again at every start.
+- **macOS.** A permission check that finds Accessibility or Screen
+  Recording gone takes back the yes an earlier check gave, so computer use
+  stops being offered.
+- **`autogpt-shim connect`**, which the setup card's one command runs on a
+  Mac and on Linux. It writes `--disable-shell` and
+  `--disable-computer-use` into the start-at-login entry, where it is
+  given one or the terminal turns one off, and it reads the entry that is
+  in place before it writes: a run that names neither option for a switch
+  leaves it as that entry has it. It takes the rest of that entry's
+  command as its own too, wherever the run does not say otherwise, and
+  first of all the config file the entry names (`--config`). The card's
+  command names no config file, and an entry written without the one that
+  was there would start AutoGPT with whatever that file turned off. Where
+  it can't take the entry over (the file is gone or can't be opened, or
+  the entry is for one chat) it changes nothing and says why. A run that
+  names another config file leaves the first one's lines behind, so each
+  off among them is written into the new entry as an option. A config
+  file the run names is the run's own word, as an option or a setting of
+  its terminal is, and nothing of the entry's is put over it: not the
+  entry's addresses (the run connects to the AutoGPT its file names), not
+  its folder, and not an `--enable-...` or `--enable-clipboard` it held
+  where that file has the same thing off. On a Mac all
+  of this holds for an earlier version's LaunchAgent as well, which this
+  version's entry replaces. So the card's command, pasted again to
+  update, keeps an off, where `install` run again would not. Only
+  `--enable-shell` and `--enable-computer-use` turn one on again. A
+  variable that asks for one (`AUTOGPT_SHIM_ENABLE_SHELL=true`) in the
+  terminal `connect` runs in is never written into the entry, where it
+  would outrank an off the config file holds: it changes nothing, and
+  `connect` says so where that leaves the switch off. An entry it can't
+  read (a unit or a LaunchAgent that is not as this program writes it) is
+  not taken for one that turns nothing off: `connect` changes nothing
+  until it is given the options that say. The commands it prints for a
+  person to start AutoGPT by hand carry the entry's options, since a
+  start by hand reads no entry.
+
+An off can still be lost in these ways, which this version does not close:
+
+- `tray.json` is deleted. A file that is gone is a computer that has kept
+  nothing, and starts with both on. Removing the Windows app deletes it, so
+  an app that is installed again starts with both on, and its first window
+  says so.
+- A switch is turned off in the menu while `tray.json` can't be written.
+  It is off for that run, and the tray program says at once that it may be
+  back at the next start. It writes the file once more as it quits; where
+  that fails too, the switch is on at the next start.
+- A service's command can't be read (Task Scheduler can't be asked, or the
+  task is not one `install` wrote). The service is left in place and tells
+  the tray program nothing, so the tray program's own daemon runs with its
+  own settings. Where that daemon, and not the service's, has the
+  connection, what the service was set up without is on.
+- `autogpt-shim install` is run again without the option. It writes the
+  service's command from what it is given this time, and does not read
+  what the service had: set up with `--disable-shell` and set up again
+  without it, the service runs commands. It does not read the tray
+  program's `tray.json` either, so going back from the app to the service
+  with a plain `install` leaves behind what was turned off in the menu.
+  The option, given to `install` each time, always holds: off wins over
+  everything else. The config file (`enable_shell = false`), which every
+  start reads, keeps an off across every `install` only where nothing
+  above it turns the same setting on. The environment outranks the file:
+  with `AUTOGPT_SHIM_ENABLE_SHELL=true` set for the account the service
+  runs in, or in the shell `install` ran in (which it writes into the
+  service's command), the file's off does not hold.
+- `autogpt-shim install` is given the option, and the service that is
+  already running is not started again. A running service keeps the
+  options it was started with, so it goes on running what was just
+  turned off until it restarts. What `install` prints restarts it
+  (Linux), or says how to stop it and start it again (macOS, Windows).
+- `autogpt-shim uninstall` removes the start-at-login entry, and with it
+  an off that only the entry held (`connect --disable-shell`). The card's
+  command run after that finds no entry, and sets the computer up with
+  both on. An off in the config file at the default place is kept across
+  it. One in a file that only the entry named (`--config`) goes with the
+  entry, unless the next command names that file again.
+- A program that runs as the same account writes `tray.json`, the config
+  file or the start-at-login entry, as above.
+- An install from before 2026-12 had both off unless asked for, and
+  nothing written down said so. Updated, it has both on
+  ([What a connected computer allows](#what-a-connected-computer-allows)).
 
 ---
+
+## How the Windows app is installed and updated
+
+On Windows the shim can be installed as an app, by a Setup file from a
+platform release, and that app replaces itself with newer versions
+([README](../README.md#the-windows-app)). Velopack (MIT) does both, as
+released and unchanged. What that means for trust:
+
+- **Setup and the app are not signed.** Windows warns a person who
+  downloaded Setup with a browser, and shows no publisher. The release's
+  `autogpt-shim-SHA256SUMS` gives Setup's SHA-256.
+- **An update is as trustworthy as the release it comes from.** The app
+  asks `https://github.com/Significant-Gravitas/AutoGPT/releases/latest/download/`
+  for the newest platform release's feed, and then for the package the
+  feed names. What is checked, and by which side:
+  - *The app, before anything is fetched* (`tray/updates.py`,
+    `unlike_ours`): the feed's entry for the whole package has a version
+    above the installed one; a file name that is exactly
+    `AutoGPTLocalPC-<that version>-win-x64-full.nupkg`; a SHA-256 of 64
+    hex digits; and a size above zero. Velopack takes each of these from
+    the feed as it finds it: it joins the name to the feed's address and
+    to the app's `packages` folder, so a name that is an address or a
+    path of its own would take the fetch, or the file, somewhere else,
+    and with no SHA-256 it holds the file to the feed's SHA-1 alone. An
+    entry that fails one of them is not fetched, which is one line in
+    `tray.log`.
+  - *Velopack, on the file it fetched*
+    (`manager.rs`, `verify_package_checksum`): its size and its SHA-256
+    are the feed's. A file that is not is not kept.
+  - *Nothing else.* The feed is not signed, and the package carries no
+    signature of ours. The app sets no rule for the redirects Velopack is
+    answered with (GitHub answers each of these addresses with one), so
+    nothing here holds them to https or to a host.
+
+  So whoever can publish a platform release, or replace a release's
+  files, decides what every installed app becomes at its next look: the
+  same people whose release the install scripts already install from,
+  now without a person running a command first.
+- **Only a newer version, and only a whole package.** The app refuses a
+  version that is not above its own, whatever a feed offers, so a feed
+  can't send it back to an older build. It asks for the whole package
+  alone: that is the file the feed's SHA-256 covers.
+- **It installs for one account, with no administrator.** The app's
+  folder is `%LOCALAPPDATA%\AutoGPTLocalPC`, which that account can
+  write, as it can the folder the install script uses. Another program
+  running as the same account can change either.
+- **What a look sends.** One request to github.com for the feed, whose
+  address carries the installed version, the app's ID and a random ID
+  that Velopack makes for each install. Nothing else leaves the computer
+  for an update.
+- **The `update_source` setting** names another place to look, for
+  testing. Whoever can write this account's config file or environment
+  can point the app at a feed of their own, and so replace the app: as
+  they can by replacing the app's files, which the same account owns. An
+  address must start with `https://`. Anything else that begins as an
+  address does (a scheme and a colon, with two slashes, one or none:
+  `http:/host/feed/`, `https:host/`) is refused as a setting, and so is a
+  value with a control character in it: what is not an https address is
+  handed to Velopack as a folder, and Velopack would fetch from any of
+  those as from an address. A single letter before the colon is a drive.
+- **Removing the app** ends the sign-in for each AutoGPT address the app
+  was started for: it reads what the keychain holds for that address,
+  asks the address to revoke it, within 25 seconds for all of them, and
+  deletes the keychain's entry whether or not an answer came. So removal
+  tries to end the sign-in at AutoGPT, and can't promise it: with no
+  network, or an address that does not answer, this computer's copy is
+  gone and AutoGPT may go on accepting that sign-in until it runs out.
+  `tray.log` says what removal saw, an answer or none, which is not the
+  same as what AutoGPT did: a request can have been taken with its answer
+  lost on the way. Each address has an equal share of the
+  time, so that one that does not answer takes none of the others', and a
+  sign-in is always asked about for a few seconds before its entry goes.
+  Each of the two tokens is sent by itself, so that one request that
+  fails or gets no answer does not keep the other from being sent. It goes by
+  a list the tray program adds to each time it starts
+  (`~/.autogpt-local-executor/tray/sign-ins.json`: the entry's name, the
+  address that revokes and the client ID, and no token), so a config file
+  that was moved, deleted or changed since changes nothing. A start that
+  can't read that list leaves it as it is, and writes its own entry into
+  a file beside it (`sign-ins.<name>.json`), which removal reads with the
+  list. Where removal can't read them, it ends no sign-in, takes nothing
+  of the app's own state away and keeps them, and `tray.log` says so. The tokens are
+  sent only to the address the stored sign-in itself names: a list that
+  names another gets the entry deleted and nothing sent. The sign-in is
+  the account's one for that address on this computer, so an install the
+  command made, for the same account, is signed out of it too.
+
+  Removal ends the app's own programs, and not a shim that runs from
+  another folder. Such a one can be in the middle of a refresh, with the
+  stored sign-in's turn, and write its new pair a moment later. Removal
+  writes nothing to the keychain outside that turn: a pair stored between
+  its look and its delete would go unread, with nobody having asked
+  AutoGPT to end it. So where it does not have the turn within three
+  seconds, it asks AutoGPT at once to revoke what it read, leaves the
+  entry, and waits for the turn with what is left of the 25 seconds. It
+  then reads the keychain again, and what is there is revoked and
+  deleted. Where the turn stays the other program's for all of that
+  time, the entry stays in the keychain, as that program's, and
+  `tray.log` says so and how to end it (`autogpt-shim revoke`, once that
+  program is stopped).
 
 ## Token Security
 
@@ -329,9 +612,11 @@ If you believe your shim was compromised:
 
 ## Known Limitations of v0 (MVP)
 
-- No command allow/deny lists yet (after opt-in, shell commands have the shim
-  user's normal access and are not confined to `allowed_root`)
-- No local confirmation prompts yet
+- No command allow/deny lists yet (shell commands, which are on unless turned
+  off, have the shim user's normal access and are not confined to
+  `allowed_root`)
+- No local confirmation prompts yet: nothing on the computer asks before a
+  command runs or before the screen is seen or controlled
 - No network isolation
 - No separate read-only file capability, recycle-bin deletion, or write rollback
 - No protection against concurrent same-user path replacement

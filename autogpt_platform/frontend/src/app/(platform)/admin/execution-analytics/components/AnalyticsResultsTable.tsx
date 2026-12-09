@@ -12,6 +12,7 @@ import {
   EyeIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { csvCell } from "@/lib/csv";
 
 interface Props {
   results: ExecutionAnalyticsResponse;
@@ -73,13 +74,13 @@ export function AnalyticsResultsTable({ results }: Props) {
       result.score?.toString() || "",
       result.started_at ? new Date(result.started_at).toLocaleString() : "",
       result.ended_at ? new Date(result.ended_at).toLocaleString() : "",
-      `"${(result.summary_text || "").replace(/"/g, '""')}"`, // Escape quotes in summary
-      `"${(result.error_message || "").replace(/"/g, '""')}"`, // Escape quotes in error
+      result.summary_text,
+      result.error_message,
     ]);
 
     const csvContent = [
-      headers.join(","),
-      ...csvData.map((row) => row.join(",")),
+      headers.map(csvCell).join(","),
+      ...csvData.map((row) => row.map(csvCell).join(",")),
     ].join("\n");
 
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });

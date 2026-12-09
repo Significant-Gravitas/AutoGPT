@@ -9,26 +9,28 @@ import type { CustomEdge } from "@/app/(platform)/build/components/FlowEditor/ed
 import { cleanNodes, cleanEdges } from "../../lib/dexie/draft-utils";
 import isEqual from "lodash/isEqual";
 import { environment } from "@/services/environment";
+import {
+  BUILDER_TEMP_FLOW_ID_KEY,
+  isDraftOwner,
+} from "@/services/account-drafts/account-drafts";
 import { v4 as uuidv4 } from "uuid";
-
-const SESSION_TEMP_ID_KEY = "builder_temp_flow_id";
 
 export function getOrCreateTempFlowId(): string {
   if (environment.isServerSide()) {
     return `temp_${uuidv4({})}`;
   }
 
-  let tempId = sessionStorage.getItem(SESSION_TEMP_ID_KEY);
+  let tempId = sessionStorage.getItem(BUILDER_TEMP_FLOW_ID_KEY);
   if (!tempId) {
     tempId = `temp_${uuidv4({})}`;
-    sessionStorage.setItem(SESSION_TEMP_ID_KEY, tempId);
+    sessionStorage.setItem(BUILDER_TEMP_FLOW_ID_KEY, tempId);
   }
   return tempId;
 }
 
 export function clearTempFlowId(): void {
   if (environment.isClientSide()) {
-    sessionStorage.removeItem(SESSION_TEMP_ID_KEY);
+    sessionStorage.removeItem(BUILDER_TEMP_FLOW_ID_KEY);
   }
 }
 
@@ -36,7 +38,7 @@ export function getTempFlowId(): string | null {
   if (environment.isServerSide()) {
     return null;
   }
-  return sessionStorage.getItem(SESSION_TEMP_ID_KEY);
+  return sessionStorage.getItem(BUILDER_TEMP_FLOW_ID_KEY);
 }
 
 export interface DraftData {
@@ -52,9 +54,14 @@ export interface DraftData {
 }
 
 export const draftService = {
-  async saveDraft(flowId: string, data: DraftData): Promise<void> {
+  async saveDraft(
+    flowId: string,
+    data: DraftData,
+    ownerId: string,
+  ): Promise<void> {
     const draft: BuilderDraft = {
       id: flowId,
+      ownerId,
       nodes: data.nodes,
       edges: data.edges,
       graphSchemas: data.graphSchemas,
@@ -66,10 +73,19 @@ export const draftService = {
     await db.drafts.put(draft);
   },
 
-  async loadDraft(flowId: string): Promise<BuilderDraft | null> {
+  // Another account's draft, or one saved before drafts recorded their
+  // owner, is discarded rather than offered.
+  async loadDraft(
+    flowId: string,
+    ownerId: string,
+  ): Promise<BuilderDraft | null> {
     const draft = await db.drafts.get(flowId);
 
     if (!draft) {
+      return null;
+    }
+    if (!isDraftOwner(draft.ownerId, ownerId)) {
+      await this.deleteDraft(flowId);
       return null;
     }
     const age = Date.now() - draft.savedAt;
