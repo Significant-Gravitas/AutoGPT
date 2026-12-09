@@ -19,7 +19,10 @@ on:
       - ".github/scripts/backend-allowed-skips.json"
       - "autogpt_platform/backend/**"
       - "autogpt_platform/autogpt_libs/**"
+      - "autogpt_platform/catalog/**"
       - "autogpt_platform/frontend/public/integrations/**"
+      # blocks/test/test_docs_minimal_block.py runs the block on this page.
+      - "docs/platform/new_blocks.md"
   pull_request:
     branches: [master, dev, release-*]
     paths:
@@ -38,7 +41,10 @@ on:
       - ".github/scripts/backend-allowed-skips.json"
       - "autogpt_platform/backend/**"
       - "autogpt_platform/autogpt_libs/**"
+      - "autogpt_platform/catalog/**"
       - "autogpt_platform/frontend/public/integrations/**"
+      # blocks/test/test_docs_minimal_block.py runs the block on this page.
+      - "docs/platform/new_blocks.md"
   merge_group:
   # On-demand run of the full backend test + coverage suite for any branch.
   # Useful when a branch's changes don't match the paths filter above (so the
@@ -62,6 +68,9 @@ defaults:
   run:
     shell: bash
     working-directory: autogpt_platform/backend
+
+env:
+  POETRY_REQUESTS_MAX_RETRIES: "2"
 
 jobs:
   lint:
@@ -441,17 +450,6 @@ jobs:
           submodules: true
           persist-credentials: false
 
-      - name: Checkout skills catalog
-        # The expert roster and the marketplace skills live in a separate
-        # repo. The shards read it from SKILLS_CATALOG_PATH so no test
-        # resolves `main` through the GitHub API: runners share one
-        # unauthenticated rate limit and hit 403s under load.
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          repository: Significant-Gravitas/skills-catalog
-          path: skills-catalog
-          persist-credentials: false
-
       - name: Configure test shard
         shell: bash
         env:
@@ -779,8 +777,6 @@ jobs:
       RUN_ENV: local
       PORT: 8080
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      SKILLS_CATALOG_PATH: ${{ github.workspace }}/skills-catalog
-      SKILLS_CATALOG_TOKEN: ${{ github.token }}
       # The job's own broker login and FalkorDB password. Service containers
       # start before any step can generate a value, so both are derived from
       # the run instead, with the same expression the services above use.

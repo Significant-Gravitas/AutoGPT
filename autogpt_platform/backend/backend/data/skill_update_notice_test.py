@@ -23,9 +23,6 @@ async def test_a_cold_turn_that_updates_a_copy_announces_the_update_once(
     chat = str(uuid4())
     await _create_user(user)
     monkeypatch.setattr("backend.util.workspace.scan_content_safe", AsyncMock())
-    monkeypatch.setattr(
-        skills, "is_skills_feature_enabled", AsyncMock(return_value=True)
-    )
     marketplace = MagicMock(
         get_active_versions=AsyncMock(return_value={}),
         get_version_packages=AsyncMock(return_value={}),
