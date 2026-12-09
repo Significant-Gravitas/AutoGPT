@@ -94,6 +94,7 @@ class FakeWorld:
         self.retry_after = 0.5
         self.status_write_failures = 0
         self.force_mentions: dict | None = None
+        self.read_mode = "ok"  # ok, 500, 403, unknown_webhook: answers to reading a post
         # What Discord answered to each post and edit, oldest first.
         self.replies: list[dict] = []
         # The team notice webhook.
@@ -238,8 +239,17 @@ class FakeWorld:
             message_id = self.add_message(payload["content"], payload.get("embeds"), payload.get("flags", 0))
             return self._json(200, self._message(message_id, payload))
         match = re.fullmatch(r"/messages/([0-9]+)", rest)
+        if method == "GET" and match and self.read_mode != "ok":
+            return {
+                "500": self._json(500, {"message": "oops"}),
+                "403": self._json(403, {"message": "Missing Access", "code": 50001}),
+                "unknown_webhook": self._json(404, {"message": "Unknown Webhook", "code": 10015}),
+            }[self.read_mode]
         if match and match[1] not in self.messages:
-            return self._json(404, {"message": "Unknown Message"})
+            return self._json(404, {"message": "Unknown Message", "code": 10008})
+        if method == "GET" and match:
+            message = self.messages[match[1]]
+            return self._json(200, {"id": match[1], "content": message["content"], "flags": message["flags"]})
         if method == "PATCH" and match:
             assert not re.search(r"<@&[0-9]+>", payload["content"]), "edits never carry the ping"
             assert utf16(payload["content"]) <= rdp.CONTENT_LIMIT, "Discord refuses longer text"
@@ -760,8 +770,46 @@ class Sync(unittest.TestCase):
         calls = len(self.world.calls)
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="released"), 0)
         self.assertEqual(len(self.world.messages), 1)
-        self.assertNotIn(("PATCH", "discord:/messages/<id>"), self.world.calls[calls:])
+        # An automatic run with nothing to change makes no Discord call, not even a read.
+        self.assertFalse([c for c in self.world.calls[calls:] if c[1].startswith("discord:/messages")])
         self.assertIn("Unchanged", self.runner.out.getvalue())
+
+    def test_a_manual_sync_brings_back_a_post_deleted_with_the_notes_unchanged(self):
+        self.world.add_release()
+        self.assertEqual(self.runner.run(**PING), 0)
+        [old] = self.world.messages
+        self.world.messages.clear()  # a moderator deletes the post; the notes stay as they are
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", **PING), 0)
+        [new] = self.world.messages
+        self.assertNotEqual(new, old)
+        self.assertEqual(self.world.messages[new]["content"], rdp.render(TAG, HIGHLIGHTS_BODY).content)  # no ping
+        [record] = [d for d in self.world.deployments if d["environment"] == PRODUCTION_RECORDS]
+        self.assertTrue(self.world.newest_state(record["id"]).startswith(f"v1 posted {new} sha256:"))
+        self.assertNotIn(("PATCH", "discord:/messages/<id>"), self.world.calls)
+        self.assertIn("posting it again", self.runner.summary)
+
+    def test_a_manual_sync_reads_the_post_and_leaves_it_unedited(self):
+        self.world.add_release()
+        self.runner.run()
+        calls = len(self.world.calls)
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual"), 0)
+        self.assertIn("Unchanged", self.runner.out.getvalue())
+        discord = [c for c in self.world.calls[calls:] if c[1].startswith("discord:")]
+        self.assertEqual(discord, [("GET", "discord:/messages/<id>")])
+
+    def test_a_read_that_fails_fails_the_run_and_changes_nothing(self):
+        for mode in ("500", "403", "unknown_webhook"):
+            world = FakeWorld()
+            world.add_release()
+            runner = Runner(world)
+            runner.run()
+            [record] = [d for d in world.deployments if d["task"] == rdp.TASK]
+            before, calls = world.newest_state(record["id"]), len(world.calls)
+            world.read_mode = mode
+            self.assertEqual(runner.run(ANNOUNCE_EVENT="manual"), 1, mode)
+            self.assertEqual(world.newest_state(record["id"]), before, mode)
+            self.assertEqual(len(world.messages), 1, mode)
+            self.assertEqual([c for c in world.calls[calls:] if c[0] != "GET"], [], mode)  # it only read
 
     def test_an_edit_to_the_highlights_edits_the_same_message(self):
         release = self.world.add_release()
@@ -1160,6 +1208,15 @@ class LosingTheSection(unittest.TestCase):
         self.assertEqual(list(self.world.messages), [self.message_id])
         self.assertEqual(self.world.newest_state(self.record["id"]), before)
         self.assertEqual(self.world.messages[self.message_id]["content"], content)
+
+    def test_a_post_cut_to_its_headline_then_deleted_is_recorded_removed_by_a_manual_sync(self):
+        self.release["body"] = fixture("v0.12.2")
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="edited"), 0)  # cut to its headline
+        self.world.messages.clear()  # then deleted in Discord
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual"), 1)
+        self.assertIn(rdp.NO_HIGHLIGHTS, self.runner.out.getvalue())
+        self.assertEqual(self.world.newest_state(self.record["id"]), "v1 removed")
+        self.assertEqual(self.world.messages, {})
 
     def test_a_manual_sync_of_a_deleted_post_without_highlights_fails(self):
         self.world.messages.clear()

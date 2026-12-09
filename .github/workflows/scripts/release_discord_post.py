@@ -80,6 +80,8 @@ MORE_NOTES = "More in the full release notes"
 BREAKING_LINE = "**Self-hosting?** This release has a breaking change. See the notes."
 # Asks Discord not to add link previews under the post.
 SUPPRESS_EMBEDS = 1 << 2
+# Discord's error code for a message that no longer exists.
+UNKNOWN_MESSAGE = 10008
 SUMMARY_ITEM_CHARS = 200
 MAX_BYTES = 2 * 1024 * 1024
 HTTP_TIMEOUT = 20
@@ -823,6 +825,19 @@ class Discord(_Webhook):
             raise DiscordRefused("Discord refused the post.")
         raise DiscordUnclear("Discord's answer to the post was not understood.")
 
+    def exists(self, message_id: str) -> bool:
+        """Whether the post is still in the channel. This only reads, so
+        Discord never marks the post as edited."""
+        response = self._call("GET", f"/messages/{message_id}")
+        if response.status == 200:
+            return True
+        data = response.json()
+        if response.status == 404 and isinstance(data, dict) and data.get("code") == UNKNOWN_MESSAGE:
+            return False
+        if 400 <= response.status < 500:
+            raise DiscordRefused("Discord refused to read the post.")
+        raise DiscordUnclear("Discord's answer to reading the post was not understood.")
+
     def edit(self, message_id: str, payload: dict) -> dict | None:
         response = self._call("PATCH", f"/messages/{message_id}", payload)
         if response.status == 404:
@@ -1043,26 +1058,37 @@ def post(ctx: Context, release: dict, rendered: Rendered, record: Record | None)
     ctx.say(f"Posted message {message_id}{' with the role ping' if ping else ''}.")
 
 
+def deleted_in_discord(ctx: Context, release: dict, rendered: Rendered, record: Record) -> None:
+    """The post is gone from Discord. A manual sync posts it again, without
+    the ping; any other run records it removed."""
+    manual = ctx.event == "manual" and ctx.action == "sync"
+    if manual and rendered.has_highlights:
+        ctx.say("The post was deleted in Discord; posting it again.")
+        post(ctx, release, rendered, record)
+        return
+    ctx.github.add_status(record.deployment_id, "inactive", "v1 removed", None, ctx.log_url)
+    if manual:
+        raise AnnounceError(
+            "The post was deleted in Discord. "
+            + highlights_problem(rendered, published_recently(release, ctx.now))
+        )
+    ctx.say("The post was deleted in Discord, so it stays deleted. Run a sync to post it again.")
+
+
 def edit(ctx: Context, release: dict, rendered: Rendered, record: Record) -> None:
     if record.digest == rendered.digest:
+        # A manual sync also checks the post is still there, so one deleted in
+        # Discord comes back. Automatic runs make no call here.
+        if ctx.event == "manual" and ctx.action == "sync" and not ctx.discord.exists(record.message_id):
+            deleted_in_discord(ctx, release, rendered, record)
+            return
         ctx.say("Unchanged: the post already matches the release notes.")
         if not rendered.has_highlights:
             ctx.outcome = "lost"  # still cut to its headline; the ledger stops repeats
         return
     message = ctx.discord.edit(record.message_id, payload_for_edit(rendered))
     if message is None:
-        manual = ctx.event == "manual" and ctx.action == "sync"
-        if manual and rendered.has_highlights:
-            ctx.say("The post was deleted in Discord; posting it again.")
-            post(ctx, release, rendered, record)
-            return
-        ctx.github.add_status(record.deployment_id, "inactive", "v1 removed", None, ctx.log_url)
-        if manual:
-            raise AnnounceError(
-                "The post was deleted in Discord. "
-                + highlights_problem(rendered, published_recently(release, ctx.now))
-            )
-        ctx.say("The post was deleted in Discord, so it stays deleted. Run a sync to post it again.")
+        deleted_in_discord(ctx, release, rendered, record)
         return
     if not check_mentions(message, None):
         ctx.discord.delete(record.message_id)
