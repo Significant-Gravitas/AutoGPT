@@ -11,6 +11,7 @@ export type ProfileListKind = "schedules" | "workflows" | "skills" | "runs";
 /** A view pushed over the profile's root. */
 export type ProfileStackView =
   | { kind: ProfileListKind }
+  | { kind: "integrations" }
   | { kind: "skill"; name: string }
   | { kind: "workflow"; workflow: ExpertWorkflowRef }
   | { kind: "run"; run: RunRef };
@@ -35,6 +36,9 @@ export interface ProfileData {
   skills: ProfileSkill[];
   /** Null where there is no list of runs (Otto has none of his own). */
   runs: ExpertRun[] | null;
+  /** How many services the expert can reach; null where integrations are
+   *  not one's own (Otto) or the count is not known yet. */
+  integrationCount?: number | null;
   /** The lists that failed to load, each with the way to read it again. */
   listErrors?: ProfileListErrors;
 }

@@ -13,7 +13,7 @@ import { useAutopilotPage } from "../../../../../team/autopilot/useAutopilotPage
 import { AUTOPILOT_BLURB, AUTOPILOT_ROLE } from "../../../../../team/helpers";
 import type { ContextPanelExpert } from "../../../../store";
 import { ExpertNeedsYouSection } from "../../../../../team/[expertId]/components/ExpertNeedsYouSection/ExpertNeedsYouSection";
-import { IntegrationsTab } from "../../../ContextPanel/components/IntegrationsTab/IntegrationsTab";
+import { useExpertIntegrationsSection } from "../../../../../team/[expertId]/components/ExpertIntegrationsSection/useExpertIntegrationsSection";
 import { ProfileNavigator } from "./ProfileNavigator";
 import { useOttoListErrors } from "./useOttoListErrors";
 import { useProfileFace } from "./useProfileFace";
@@ -21,6 +21,8 @@ import { useProfileFace } from "./useProfileFace";
 interface Props {
   /** Null in a chat with Otto. */
   expert: ContextPanelExpert | null;
+  /** Back to the panel's tabs. */
+  onBack: () => void;
 }
 
 const AVATAR_SIZE = 80;
@@ -28,9 +30,9 @@ const AVATAR_SIZE = 80;
 /** Who the chat is with, at a glance: what they are for, what is waiting on
  *  you, and their schedules, workflows, skills and runs, each opening in the
  *  panel down to a single run. */
-export function ProfileFace({ expert }: Props) {
-  if (expert) return <ExpertProfile chatExpert={expert} />;
-  return <OttoProfile />;
+export function ProfileFace({ expert, onBack }: Props) {
+  if (expert) return <ExpertProfile chatExpert={expert} onBack={onBack} />;
+  return <OttoProfile onBack={onBack} />;
 }
 
 function ProfileSkeleton() {
@@ -43,9 +45,15 @@ function ProfileSkeleton() {
   );
 }
 
-function ExpertProfile({ chatExpert }: { chatExpert: ContextPanelExpert }) {
+interface ExpertProfileProps {
+  chatExpert: ContextPanelExpert;
+  onBack: () => void;
+}
+
+function ExpertProfile({ chatExpert, onBack }: ExpertProfileProps) {
   const { expert, schedules, skills, runs, listErrors, isLoading, isError } =
     useProfileFace(chatExpert.id);
+  const integrations = useExpertIntegrationsSection(chatExpert.id);
 
   if (isLoading) return <ProfileSkeleton />;
   if (isError || !expert) {
@@ -81,20 +89,21 @@ function ExpertProfile({ chatExpert }: { chatExpert: ContextPanelExpert }) {
         workflows: expert.workflows,
         skills,
         runs,
+        integrationCount:
+          integrations.isLoading || integrations.isError
+            ? null
+            : integrations.granted.length,
         listErrors,
       }}
       needsYou={<ExpertNeedsYouSection expert={expert} />}
-    >
-      {/* What the expert can reach: its connected services, with the way
-          to add the first one. */}
-      <IntegrationsTab />
-    </ProfileNavigator>
+      onBack={onBack}
+    />
   );
 }
 
 /** Otto's profile: the team's schedules, which he oversees, and the
  *  workflows and skills no hired expert has claimed, as on his own page. */
-function OttoProfile() {
+function OttoProfile({ onBack }: { onBack: () => void }) {
   const { schedules, workflows, skills, isLoading } = useAutopilotPage();
   const listErrors = useOttoListErrors();
 
@@ -117,6 +126,7 @@ function OttoProfile() {
         runs: null,
         listErrors,
       }}
+      onBack={onBack}
     />
   );
 }

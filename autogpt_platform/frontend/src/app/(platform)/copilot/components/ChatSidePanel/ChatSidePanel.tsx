@@ -37,7 +37,7 @@ export function ChatSidePanel({ sessionId }: Props) {
     minWidth,
     maxWidth,
   } = useChatSidePanel(sessionId);
-  const { closeProfile } = useProfileToggle();
+  const { backToTabs } = useProfileToggle();
   const {
     fullscreenRef,
     isFullscreen,
@@ -147,10 +147,10 @@ export function ChatSidePanel({ sessionId }: Props) {
             <>
               <PanelCornerActions
                 fullPageHref={expert ? `/team/${expert.id}` : "/team/autopilot"}
-                closeLabel="Close profile"
-                onClose={closeProfile}
+                closeLabel="Close panel"
+                onClose={close}
               />
-              <ProfileFace expert={expert} />
+              <ProfileFace expert={expert} onBack={backToTabs} />
             </>
           )}
         </div>

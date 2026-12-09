@@ -3,12 +3,15 @@
 import {
   Activity01Icon,
   AiMagicIcon,
+  ArrowLeft02Icon,
   ArrowRight01Icon,
   Calendar03Icon,
+  PlugSocketIcon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import type { ReactNode } from "react";
+import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import type { ProfileData, ProfileListKind } from "./helpers";
@@ -17,11 +20,13 @@ import { ProfileBadge } from "./ProfileBadge";
 interface Props {
   profile: ProfileData;
   onOpenList: (kind: ProfileListKind) => void;
+  /** Opens the expert's integrations; the row shows only with one. */
+  onOpenIntegrations?: () => void;
+  /** Back to the panel's tabs. */
+  onBack?: () => void;
   /** What is waiting on the user, above the lists; renders nothing when
    *  nothing is. */
   needsYou?: ReactNode;
-  /** Sections under the lists, e.g. the expert's integrations. */
-  children?: ReactNode;
 }
 
 /** Who the chat is with, at a glance: the badge, a line about them and what
@@ -30,13 +35,25 @@ interface Props {
 export function ProfileView({
   profile,
   onOpenList,
+  onOpenIntegrations,
+  onBack,
   needsYou,
-  children,
 }: Props) {
   const { name, title, avatar, accentHex, about, listErrors = {} } = profile;
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="relative flex flex-col gap-6">
+      {onBack && (
+        <Button
+          variant="ghost"
+          size="icon-bar"
+          shape="soft"
+          leadingIcon={ArrowLeft02Icon}
+          onClick={onBack}
+          aria-label="Back"
+          className="absolute top-2 left-0 z-raised"
+        />
+      )}
       <div className="flex flex-col items-center gap-3 px-4 text-center">
         <div className="self-stretch">
           <ProfileBadge
@@ -90,9 +107,16 @@ export function ProfileView({
             onClick={() => onOpenList("runs")}
           />
         )}
+        {onOpenIntegrations && (
+          <ProfileNavRow
+            icon={PlugSocketIcon}
+            label="Integrations"
+            count={profile.integrationCount ?? null}
+            isError={false}
+            onClick={onOpenIntegrations}
+          />
+        )}
       </div>
-
-      {children}
     </div>
   );
 }
@@ -100,7 +124,8 @@ export function ProfileView({
 interface NavRowProps {
   icon: IconSvgElement;
   label: string;
-  count: number;
+  /** Null while it is not known, which shows no number. */
+  count: number | null;
   /** The list failed to load, so its count would be a guess. */
   isError: boolean;
   onClick: () => void;

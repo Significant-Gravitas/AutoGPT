@@ -64,10 +64,19 @@ export function useProfileToggle() {
     if (target.computer) openComputer();
   }
 
+  /** Back from the profile to the panel's tabs: the one it was opened over,
+   *  or Files when the profile opened the panel itself. */
+  function backToTabs() {
+    const { target } = useReturnStore.getState();
+    useReturnStore.setState({ target: null });
+    showContextPanelTab(target?.tab ?? "files");
+    if (target?.computer) openComputer();
+  }
+
   function toggleProfile() {
     if (isProfileOpen) closeProfile();
     else openProfile();
   }
 
-  return { isProfileOpen, toggleProfile, closeProfile };
+  return { isProfileOpen, toggleProfile, closeProfile, backToTabs };
 }

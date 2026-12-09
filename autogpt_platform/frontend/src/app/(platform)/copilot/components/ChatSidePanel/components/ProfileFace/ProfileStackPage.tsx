@@ -5,6 +5,8 @@ import {
   Calendar03Icon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
+import { IntegrationsTab } from "../../../ContextPanel/components/IntegrationsTab/IntegrationsTab";
+import { PanelViewHeader } from "../PanelStack/PanelViewHeader";
 import { RunDetailView } from "../RunDetail/RunDetailView";
 import {
   getScheduleItems,
@@ -67,6 +69,17 @@ export function ProfileStackPage({ view, profile, push, pop }: Props) {
           onRetry={listErrors.runs}
           onOpenRun={(run) => push({ kind: "run", run })}
         />
+      );
+    case "integrations":
+      return (
+        <div className="flex flex-col gap-3 pt-2">
+          <PanelViewHeader
+            title="Integrations"
+            count={profile.integrationCount ?? undefined}
+            onBack={pop}
+          />
+          <IntegrationsTab />
+        </div>
       );
     case "skill":
       return (
