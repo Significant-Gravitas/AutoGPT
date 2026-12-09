@@ -64,7 +64,7 @@ When the agent runs, data flows along these connections. This is visually repres
 Many blocks have settings you can configure directly on the block. For example:
 
 - The **AI Text Generator** block lets you choose which language model to use
-- **Integration blocks** may require credentials (see [Integrations & Credentials](integrations-and-credentials.md))
+- **Integration blocks** may require credentials (see [Give a block an account](integrations-and-credentials.md#give-a-block-an-account))
 - Some blocks allow you to hardcode values on their input pins instead of connecting them to other blocks
 
 If a block requires a credential you haven't connected yet, a **credential bar** will appear prompting you to add it (via OAuth, API key, or username/password depending on the service).
