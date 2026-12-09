@@ -45,3 +45,8 @@ async def test_revid_payload_names_no_openai_image_model(monkeypatch, block_clas
     assert params["imageGenerationModel"] == "ultra"
     sent = json.dumps(payload)
     assert "gpt-image" not in sent and "dall-e" not in sent
+
+
+def test_callum_voice_uses_replacement_voice_id():
+    assert revid.Voice.CALLUM.voice_id == "fs2OqxduwXgp9foh2xjK"
+    assert "N2lVS1w4EtoT3dr4eOWO" not in {voice.voice_id for voice in revid.Voice}

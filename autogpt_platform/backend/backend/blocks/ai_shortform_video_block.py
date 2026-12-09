@@ -139,7 +139,7 @@ class Voice(str, Enum):
             Voice.BRIAN: "nPczCjzI2devNBz1zQrb",
             Voice.JESSICA: "cgSgspJ2msm6clMCkdW9",
             Voice.CHARLOTTE: "XB0fDUnXU5powFXDhCwa",
-            Voice.CALLUM: "N2lVS1w4EtoT3dr4eOWO",
+            Voice.CALLUM: "fs2OqxduwXgp9foh2xjK",
             Voice.EVA: "FGY2WhTYpPnrIDTdsKH5",
         }
         return voice_id_map[self]
