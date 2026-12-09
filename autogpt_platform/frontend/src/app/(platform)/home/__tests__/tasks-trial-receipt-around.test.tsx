@@ -123,7 +123,9 @@ describe("behind the receipt", () => {
     expect(
       await screen.findByRole("article", { name: "OK to send this email?" }),
     ).toBeDefined();
-    const heading = screen.getByRole("heading", { name: "1 thing needs you" });
+    const heading = screen.getByRole("heading", {
+      name: "One decision is waiting",
+    });
     await waitFor(() => expect(document.activeElement).toBe(heading));
     // Nothing was decided about the plan, so nothing is said or kept.
     expect(screen.queryByRole("status")?.textContent ?? "").toBe("");
@@ -177,10 +179,9 @@ describe("a trial with nothing finished yet", () => {
       within(card).getByRole("button", { name: "Keep my team" }),
     );
     expect(
-      await screen.findByText(
-        "Max is working. It'll show here when something needs you.",
-      ),
+      await screen.findByRole("heading", { name: "One task is in motion" }),
     ).toBeDefined();
+    expect(screen.queryByText("You're clear")).toBeNull();
     expect(screen.queryByRole("article", { name: NOT_DURING })).toBeNull();
   });
 

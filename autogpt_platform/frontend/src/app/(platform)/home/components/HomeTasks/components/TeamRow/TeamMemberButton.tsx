@@ -1,9 +1,9 @@
+import { TaskStatusDot } from "@/app/(platform)/copilot/components/ChatTasks/components/TaskStatusDot/TaskStatusDot";
 import { Text } from "@/components/atoms/Text/Text";
-import { cn } from "@/lib/utils";
 import { getMemberLine } from "../../teamHelpers";
 import type { HomeTeamMemberView } from "../../types";
 import { ExpertFace } from "../ExpertByline/ExpertByline";
-import { revealCell } from "./helpers";
+import { faceTone, revealCell } from "./helpers";
 
 interface Props {
   member: HomeTeamMemberView;
@@ -19,7 +19,7 @@ export const TEAM_CELL_CLASS =
 export function TeamMemberButton({ member, onOpen }: Props) {
   const line = getMemberLine(member);
   const needsYou = member.state === "needs_you";
-  const hasNews = member.state === "new_result" || member.state === "working";
+  const tone = faceTone(member.state);
   return (
     <button
       type="button"
@@ -30,15 +30,12 @@ export function TeamMemberButton({ member, onOpen }: Props) {
     >
       <span className="relative mb-1.5 inline-flex">
         <ExpertFace expert={member.expert} size={44} />
-        {needsYou || hasNews ? (
-          <span
-            aria-hidden
-            data-testid="team-dot"
-            data-state={member.state}
-            className={cn(
-              "absolute right-0 bottom-0.5 size-2 rounded-full ring-2 ring-surface",
-              needsYou ? "bg-warning" : "bg-info",
-            )}
+        {tone ? (
+          <TaskStatusDot
+            tone={tone}
+            place="face"
+            live={tone === "working"}
+            className="absolute right-0 bottom-0.5"
           />
         ) : null}
       </span>

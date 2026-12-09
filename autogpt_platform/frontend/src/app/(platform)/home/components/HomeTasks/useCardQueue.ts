@@ -3,6 +3,7 @@ import {
   ANSWERED_ELSEWHERE,
   getDoneCount,
   getOpenCards,
+  needsAnswer,
   nextCardAfter,
   placeOf,
 } from "./helpers";
@@ -17,9 +18,10 @@ import { useCardAnswers, without } from "./useCardAnswers";
 import { useConfirmation } from "./useConfirmation";
 import { FOCUS_HEADING, useFrontCard } from "./useFrontCard";
 
-/** One card at a time: what is open, which one shows, what was answered or
- *  skipped here, what the person ticked and sent on each card, and the
- *  short confirmation after an answer. */
+/** The open cards: the decisions under Needs you, one at a time, and the
+ *  results under Ready for you, all at once. What was answered or skipped
+ *  here, what the person ticked and sent on each card, and the short
+ *  confirmation after an answer. */
 export function useCardQueue(
   cards: HomeTaskCardView[],
   callbacks: HomeTasksCallbacks,
@@ -31,21 +33,26 @@ export function useCardQueue(
   const [unticked, setUnticked] = useState<Record<string, string[]>>({});
   const { confirmation, show } = useConfirmation();
   const answers = useCardAnswers();
-  const open = getOpenCards(cards, answered, skipped);
+  const waiting = getOpenCards(cards, answered, skipped);
+  const decisions = waiting.filter(needsAnswer);
+  const results = waiting.filter((card) => !needsAnswer(card));
+  // Needs first, as the page shows them: a card's place in the events.
+  const open = [...decisions, ...results];
+  const asks = cards.filter(needsAnswer);
   const isSkipped = (card: HomeTaskCardView) =>
     Boolean(card.skipped) || skipped.includes(card.id);
   const { current, setFront, focusFor } = useFrontCard(
-    cards,
-    open,
+    asks,
+    decisions,
     answered,
     show,
-    { isSkipped, isBusy: (id) => answers.busyKeyOf(id) !== null },
   );
 
   // The front moves on only when the answered card is the one in front: an
   // answer that lands after the person stepped away, or one given in an
   // Expert's sheet, leaves them where they are. From a sheet, focus stays
-  // in the sheet.
+  // in the sheet. A result answered here leaves Ready for you, and focus
+  // goes to the next result, else the heading.
   function markAnswered(
     card: HomeTaskCardView,
     text: string,
@@ -56,27 +63,28 @@ export function useCardQueue(
     setAnsweredAt((prev) => ({ ...prev, [card.id]: Date.now() }));
     setUnticked((prev) => without(prev, card.id));
     show(text);
+    const focus = fromSheet
+      ? null
+      : { id: next || FOCUS_HEADING, mode: "always" as const };
+    if (!needsAnswer(card)) {
+      setFront((prev) => ({ ...prev, focus: focus ?? prev.focus }));
+      return;
+    }
     setFront((prev) =>
-      prev.id !== card.id
-        ? prev
-        : {
-            id: next || null,
-            focus: fromSheet
-              ? null
-              : { id: next || FOCUS_HEADING, mode: "always" },
-          },
+      prev.id !== card.id ? prev : { id: next || null, focus },
     );
   }
 
-  // The next card is the one after this in the list as it stood when the
-  // answer was given, so a slow answer never jumps to another place.
+  // The next card is the one after this in its section as it stood when
+  // the answer was given, so a slow answer never jumps to another place.
   function settle(
     card: HomeTaskCardView,
     text: string,
     answer: HomeTaskAnswer,
     { keep = false, fromSheet = false } = {},
   ): Promise<string | null> | null {
-    const next = nextCardAfter(card, open)?.id ?? "";
+    const section = needsAnswer(card) ? decisions : results;
+    const next = nextCardAfter(card, section)?.id ?? "";
     if (!answer) {
       if (!keep) markAnswered(card, text, next, fromSheet);
       return null;
@@ -151,7 +159,7 @@ export function useCardQueue(
       },
       skip(card) {
         callbacks.onSkip(card.id, placeOf(card, open));
-        const next = nextCardAfter(card, open);
+        const next = nextCardAfter(card, decisions);
         setSkipped((prev) => [...prev.filter((id) => id !== card.id), card.id]);
         show("Moved to the back. It still needs you.");
         setFront({
@@ -163,9 +171,13 @@ export function useCardQueue(
   }
 
   return {
+    /** Every open card, needs first. */
     open,
+    decisions,
+    results,
     current,
-    doneCount: getDoneCount(cards, answered),
+    /** Asks answered, here or elsewhere: the stepper's "N done". */
+    doneCount: getDoneCount(asks, answered),
     /** The asks answered here since the feed was read at *readAt*, with
      *  what each answer said: their Experts carry on with them. */
     answeredSince: (readAt: number | undefined) =>

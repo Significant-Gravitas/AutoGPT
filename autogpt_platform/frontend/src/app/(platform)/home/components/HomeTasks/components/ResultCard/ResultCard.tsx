@@ -1,4 +1,4 @@
-import { type ReactNode, useId } from "react";
+import { useId } from "react";
 import { Text } from "@/components/atoms/Text/Text";
 import type { HomeTaskCardView } from "../../types";
 import type { HomeTaskCardHandlers } from "../../handlerTypes";
@@ -17,18 +17,19 @@ interface Props {
   card: HomeTaskCardView;
   handlers: HomeTaskCardHandlers;
   isSkipped?: boolean;
-  stepDots?: ReactNode;
   autoFocus?: AutoFocus;
+  /** Layout only: how the card fills its place. */
+  className?: string;
 }
 
 /** A new result: what came back, its files, and the one next step. It
- *  needs no answer, so it has no "Skip for now": the stepper moves on. */
+ *  needs no answer, so it has no "Skip for now". */
 export function ResultCard({
   card,
   handlers,
   isSkipped = false,
-  stepDots,
   autoFocus = null,
+  className,
 }: Props) {
   const headingId = useId();
   useFocusOnMount(headingId, autoFocus);
@@ -43,17 +44,12 @@ export function ResultCard({
     <>
       <ExpertByline
         expert={card.expert}
-        end={
-          <>
-            {isSkipped ? <CardTag>Skipped</CardTag> : <CardTag>New</CardTag>}
-            {stepDots}
-          </>
-        }
+        end={isSkipped ? <CardTag>Skipped</CardTag> : <CardTag>New</CardTag>}
       />
       <Text
         id={headingId}
         tabIndex={-1}
-        as="h3"
+        as="h4"
         variant="h4"
         leading="snug"
         className="mt-4 mb-2 text-balance break-words"
@@ -96,6 +92,7 @@ export function ResultCard({
     <CardShell
       labelledBy={headingId}
       isBusy={busyKey !== null}
+      className={className}
       main={main}
       work={hasWorkPane(card) ? <AskWork card={card} ticks={ticks} /> : null}
     />

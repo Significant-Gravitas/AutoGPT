@@ -1,9 +1,5 @@
-import {
-  firstName,
-  type HomeTasksHeading,
-  listNames,
-  plural,
-} from "../../helpers";
+import type { HomeTasksHeading } from "../../heading";
+import { firstName, listNames, plural } from "../../helpers";
 import type { HomeTaskFact, HomeTrialReceiptView } from "../../types";
 
 // The receipt's words, as the prototype's "Trial ends" moment has them.

@@ -106,6 +106,29 @@ describe("Your team", () => {
     ]);
   });
 
+  test("a working teammate's dot is the action role, size-2 on the face, and pulses; a new result's is info", async () => {
+    serveFeeds(morning);
+    renderTasksFeed();
+
+    await screen.findByRole("article", { name: "OK to send this email?" });
+    function dotOf(name: string) {
+      const cell = within(teamRow()).getByRole("button", {
+        name: new RegExp(`^${name}, `),
+      });
+      return within(cell).getByTestId("task-status-dot");
+    }
+    const working = dotOf("Frankie");
+    expect(working.className).toContain("bg-action");
+    expect(working.className).toContain("size-2");
+    expect(working.className).toContain("ring-surface");
+    expect(working.className).toContain("motion-safe:animate-pulse");
+    const fresh = dotOf("Remy");
+    expect(fresh.className).toContain("bg-info");
+    expect(fresh.className).not.toContain("animate-pulse");
+    expect(dotOf("Max").className).toContain("bg-warning");
+    expect(working.getAttribute("aria-hidden")).toBe("true");
+  });
+
   test("the add tile hires an Expert from the hiring list", async () => {
     serveFeeds(morning);
     renderTasksFeed();
@@ -353,7 +376,7 @@ describe("A quiet day", () => {
 });
 
 describe("When nothing needs you", () => {
-  test("with only repeating tasks, says they run on their own", async () => {
+  test("with only repeating tasks, says nothing needs you and lists them under Every week", async () => {
     serveFeeds(
       homeFeed({
         scheduled: [posts],
@@ -370,14 +393,21 @@ describe("When nothing needs you", () => {
     renderTasksFeed();
 
     expect(
-      await screen.findByText(
-        "Nothing needs you. 1 always-on task runs on its own.",
-      ),
+      await screen.findByRole("heading", {
+        level: 2,
+        name: "Nothing needs you",
+      }),
     ).toBeDefined();
-    await user.click(screen.getByRole("button", { name: "1 always-on task" }));
-    const sheet = await screen.findByRole("dialog", { name: "Always on" });
+    expect(screen.getByText("One task runs on its own.")).toBeDefined();
+    const week = screen.getByRole("region", { name: "Every week" });
+    expect(within(week).getByText("Holiday posts")).toBeDefined();
+    expect(within(week).getByText(/^Sat, 9:00\sAM$/)).toBeDefined();
+    // The teammate's sheet still lists it as always on.
+    await user.click(
+      within(teamRow()).getByRole("button", { name: /^Jules, / }),
+    );
+    const sheet = await screen.findByRole("dialog");
     expect(within(sheet).getByText("Holiday posts")).toBeDefined();
-    expect(within(sheet).getByText(/^Tomorrow 9:00\sAM$/)).toBeDefined();
   });
 
   test("with every task finished, says what the team finished", async () => {

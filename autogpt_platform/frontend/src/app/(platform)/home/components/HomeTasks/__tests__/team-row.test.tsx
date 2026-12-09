@@ -67,13 +67,13 @@ describe("Your team", () => {
       "Maria, New result",
       "Jules, Ready",
     ]);
-    const dots = within(teamRow()).getAllByTestId("team-dot");
-    expect(dots.map((dot) => dot.getAttribute("data-state"))).toEqual([
+    const dots = within(teamRow()).getAllByTestId("task-status-dot");
+    expect(dots.map((dot) => dot.getAttribute("data-tone"))).toEqual([
       "needs_you",
       "needs_you",
-      "new_result",
-      "new_result",
-      "new_result",
+      "new",
+      "new",
+      "new",
     ]);
   });
 

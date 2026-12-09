@@ -20,6 +20,8 @@ interface Props {
   plan?: boolean;
   /** The card waits on the person: the step in progress is held by them. */
   waiting?: boolean;
+  /** The title's level under its card's question. */
+  titleAs?: "h4" | "h5";
 }
 
 interface StepLook {
@@ -68,11 +70,12 @@ export function StepsPane({
   note,
   plan = false,
   waiting = false,
+  titleAs,
 }: Props) {
   const view = getStepWindow(steps);
   return (
     <div className="flex flex-col">
-      <PaneTitle>{title}</PaneTitle>
+      <PaneTitle as={titleAs}>{title}</PaneTitle>
       {steps.length === 0 ? (
         <Text variant="body-md" tone="secondary" className="mt-2">
           No to-do list for this task yet.

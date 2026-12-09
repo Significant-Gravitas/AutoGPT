@@ -141,7 +141,9 @@ describe("the trial-end receipt, a week with work", () => {
     expect(screen.getByRole("status").textContent).toBe(
       "Your plan starts tomorrow.",
     );
-    const heading = screen.getByRole("heading", { name: "1 thing needs you" });
+    const heading = screen.getByRole("heading", {
+      name: "One decision is waiting",
+    });
     await waitFor(() => expect(document.activeElement).toBe(heading));
 
     unmount();

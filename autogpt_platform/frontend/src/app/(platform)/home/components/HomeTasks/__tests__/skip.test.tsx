@@ -37,24 +37,25 @@ describe("Skip for now", () => {
     expect(within(card).getByText("Skipped")).toBeDefined();
   });
 
-  test("the line under the heading says where skipped cards went", async () => {
+  test("the line under the heading says where they went once every card is skipped", async () => {
     const user = userEvent.setup();
     renderHomeTasks(busyDay);
     expect(
-      screen.getByText("First is the one holding up the most work."),
+      screen.getByRole("heading", {
+        level: 2,
+        name: "Three decisions are waiting",
+      }),
     ).toBeDefined();
+    expect(screen.getByText("Nothing else needs you.")).toBeDefined();
 
-    // QuickBooks holds up two tasks; the refund now in front holds nothing.
+    // One skipped while others wait: the line still sums up the page.
     await user.click(screen.getByRole("button", { name: "Skip for now" }));
     expect(
       await screen.findByRole("heading", {
         name: "OK to refund Brightline Studio $240?",
       }),
     ).toBeDefined();
-    expect(screen.getByText("Skipped ones wait at the back.")).toBeDefined();
-    expect(
-      screen.queryByText("Nothing is blocked, so the oldest is first."),
-    ).toBeNull();
+    expect(screen.getByText("Nothing else needs you.")).toBeDefined();
 
     await user.click(screen.getByRole("button", { name: "Skip for now" }));
     expect(
@@ -70,11 +71,8 @@ describe("Skip for now", () => {
       ),
     ).toBeDefined();
     expect(
-      screen.getByRole("heading", { name: "3 things need you" }),
+      screen.getByRole("heading", { name: "Three decisions are waiting" }),
     ).toBeDefined();
-    expect(
-      screen.queryByText("First is the one holding up the most work."),
-    ).toBeNull();
   });
 
   test("is not offered when only one card waits", () => {
@@ -88,7 +86,7 @@ describe("Skip for now", () => {
     renderHomeTasks(answeredElsewhere);
 
     expect(
-      screen.getByRole("heading", { name: "2 things need you" }),
+      screen.getByRole("heading", { name: "Two decisions are waiting" }),
     ).toBeDefined();
     expect(screen.getByText("1 done")).toBeDefined();
     expect(
@@ -135,8 +133,10 @@ describe("Other answers on a card", () => {
     );
 
     expect(callbacks.onAnswerQuestion).toHaveBeenCalledWith("n2", "h2");
+    // Its repeats run on their own, so nothing needs the person now.
     expect(
-      await screen.findByRole("heading", { name: "You're clear" }),
+      await screen.findByRole("heading", { name: "Nothing needs you" }),
     ).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
   });
 });

@@ -19,7 +19,7 @@
   "atoms/Link": "Use for inline text navigation, internal via Next link or isExternal for a new tab. Not for a link that looks like an action (use Button with as NextLink).",
   "atoms/LoadingSpinner": "Use for an indeterminate spinner, small, medium or large; cover centres it over the screen. Not for placeholder content while loading (use Skeleton).",
   "atoms/OverflowText": "Use for one-line text that truncates with an ellipsis and shows the full value in a tooltip only when it is cut off. `overflow=\"fade\"` fades the cut-off end instead; `inherit` takes the surrounding text style.",
-  "atoms/Progress": "Use for a determinate bar of value over max, such as a usage or storage meter; tone colours it as it nears or passes a limit.",
+  "atoms/Progress": "Use for a determinate bar of value over max, such as a usage or storage meter; tone colours it as it nears or passes a limit, and track separator gives a quiet meter in a list row.",
   "atoms/RelativeTime": "Use for a date shown as time ago (5 minutes ago, or 5m ago with variant short). Safe in server-rendered pages and updates every minute.",
   "atoms/Reveal": "Use for a blur-and-rise entrance of page sections: RevealItem inside RevealGroup, each animating on mount. Not for a plain fade (use FadeIn).",
   "atoms/Select": "Use for a labelled single-choice dropdown from an options list. Not for several choices (use MultiSelect) or a menu of actions (use DropdownMenu).",

@@ -25,7 +25,8 @@ interface Props {
   canSkip?: boolean;
   /** The phone's step dots, at the end of the top row. */
   stepDots?: ReactNode;
-  /** `compact` is the form inside an Expert's sheet: no work pane, no shell. */
+  /** `compact` is the form inside an Expert's sheet: no work pane, no
+   *  shell, and its question an h3 under the sheet's title (h4 on Home). */
   variant?: "hero" | "compact";
   autoFocus?: AutoFocus;
 }
@@ -71,7 +72,7 @@ export function AskCard({
       <Text
         id={headingId}
         tabIndex={-1}
-        as="h3"
+        as={isHero ? "h4" : "h3"}
         variant="h4"
         leading="snug"
         className={cn(

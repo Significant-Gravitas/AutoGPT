@@ -19,7 +19,7 @@ export function CardStack({ cardKey, behind, children }: Props) {
   const leave = reduceMotion ? { opacity: 0 } : { opacity: 0, x: -16 };
 
   return (
-    <div className={cn("relative", behind > 0 ? "mb-7" : "mb-4")}>
+    <div className={cn("relative", behind > 0 && "mb-4")}>
       {behind > 1 ? (
         <div
           aria-hidden
@@ -39,7 +39,7 @@ export function CardStack({ cardKey, behind, children }: Props) {
           animate={{ opacity: 1, x: 0 }}
           exit={leave}
           transition={{ duration: duration.slow, ease: ease.out }}
-          className="relative rounded-3xl shadow-lift"
+          className="relative rounded-3xl"
         >
           {children}
         </motion.div>

@@ -42,6 +42,7 @@ export function emptyView(overrides: Partial<HomeTasksView> = {}) {
   return {
     cards: [],
     team: [ready(otto)],
+    inMotion: [],
     idea: null,
     finishedThisWeek: 0,
     finished: [],

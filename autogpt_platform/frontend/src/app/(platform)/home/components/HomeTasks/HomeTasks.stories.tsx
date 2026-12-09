@@ -19,6 +19,7 @@ import {
   nextMorning,
   quietDay,
 } from "./__fixtures__/moments";
+import { allSections } from "./__fixtures__/sections";
 import { HomeTasks } from "./HomeTasks";
 
 const meta: Meta<typeof HomeTasks> = {
@@ -30,7 +31,7 @@ const meta: Meta<typeof HomeTasks> = {
     docs: {
       description: {
         component:
-          "Home under the message box with the tasks flag on: one card at a time, the team row and finished work. Presentational: the data layer maps the Home feed onto `view` and wires the callbacks. Each story is a moment of the first-week prototype as data.",
+          "Home under the message box with the tasks flag on: a heading that sums up the page, then Needs you (one decision at a time), Ready for you, In motion and Every week, each left out when empty, then the team row and finished work. Presentational: the data layer maps the Home feed onto `view` and wires the callbacks. Each story is a moment as data.",
       },
     },
   },
@@ -67,6 +68,11 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const FirstVisit: Story = { args: { view: firstVisit } };
+
+export const AllSections: Story = {
+  name: "Every section (the mock's Home)",
+  args: { view: allSections },
+};
 
 export const NextMorning: Story = {
   name: "Next morning (one approval)",

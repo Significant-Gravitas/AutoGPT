@@ -96,6 +96,9 @@ export interface HomeTaskResult {
 export interface HomeTaskCardView {
   id: string;
   kind: HomeTaskCardKind;
+  /** The task the card is from, and the chat it lives in, when known. */
+  taskId?: string;
+  sessionId?: string;
   /** Short label for the card stepper: "10 emails", "Refund". */
   label: string;
   /** The task the card is for, named in full where the label is short. */
@@ -161,6 +164,24 @@ export interface HomeScheduledTaskView {
   line: string;
   /** "Tomorrow 8 AM". */
   when?: string;
+  /** "Mon, 8:00 AM", as Every week ends its row; none when not known. */
+  nextRun?: string;
+  /** Calendar weeks in a row with a delivered run, from recorded runs
+   *  only; 0 or absent when none are counted. */
+  weeksInARow?: number;
+}
+
+/** A task being worked on now, as In motion lists it. */
+export interface HomeMotionTaskView {
+  id: string;
+  expert: HomeTaskExpertView;
+  title: string;
+  /** What the Expert is doing, in one plain line. */
+  line: string;
+  /** Its steps, when it has any: none means no meter. */
+  progress: { done: number; total: number } | null;
+  /** The chat it lives in, so its row opens it at the task's card. */
+  sessionId?: string;
 }
 
 export interface HomeFinishedTaskView {
@@ -244,6 +265,8 @@ export interface HomeTrialReceiptView {
 export interface HomeTasksView {
   cards: HomeTaskCardView[];
   team: HomeTeamMemberView[];
+  /** The tasks being worked on now, newest first. */
+  inMotion: HomeMotionTaskView[];
   idea: HomeTaskIdeaView | null;
   finishedThisWeek: number;
   finished: HomeFinishedTaskView[];

@@ -61,6 +61,15 @@ const carrying = homeFeed({
     member(max, "working", { working: 1, line: ON_IT }),
     member(null, "ready"),
   ],
+  in_motion: [
+    {
+      ...follow,
+      status: "WORKING",
+      live_status: "WORKING",
+      standing: ON_IT,
+      answered: { approved: 3, declined: 0, line: ON_IT },
+    },
+  ],
   summary: { needs_you: 0, new_results: 0, working: 1, carrying_on: 1 },
 });
 // What a feed built from the task's stale wait said before the fix.
@@ -123,14 +132,22 @@ describe("Between an answer on Home and the Expert's reply", () => {
     await waitFor(() => expect(teamMember(`Max, ${ON_IT}`)).not.toBeNull());
     expect(teamMember("Max, Ready")).toBeNull();
     expect(screen.queryByText(/Give the team a task/)).toBeNull();
+    // Before any read says so, In motion lists the answered task with what
+    // the answer said, and the heading never reads as clear.
     expect(
-      screen.getByText(
-        "Max is working. It'll show here when something needs you.",
-      ),
+      screen.getByRole("heading", { level: 2, name: "One task is in motion" }),
     ).toBeDefined();
+    const motion = screen.getByRole("region", { name: "In motion" });
+    expect(within(motion).getByText("Quote follow-ups")).toBeDefined();
+    expect(within(motion).getByText(ON_IT)).toBeDefined();
 
     feeds.release(carrying);
     await waitFor(() => expect(teamMember(`Max, ${ON_IT}`)).not.toBeNull());
+    expect(
+      within(screen.getByRole("region", { name: "In motion" })).getAllByRole(
+        "listitem",
+      ),
+    ).toHaveLength(1);
     expect(screen.queryByRole("article", { name: STALE_ASK })).toBeNull();
     expect(screen.queryByText(STALE_ASK)).toBeNull();
   });
@@ -157,7 +174,8 @@ describe("Between an answer on Home and the Expert's reply", () => {
       }),
     ).toBeDefined();
     expect(screen.queryByText("Answered elsewhere")).toBeNull();
-    expect(screen.getByText("1 done")).toBeDefined();
+    // Nothing asks any more, so Needs you is gone, and with it the steps.
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
   });
 
   test("a needs-you card one read carried and the next read drops is never on screen as a live ask", async () => {
@@ -180,6 +198,6 @@ describe("Between an answer on Home and the Expert's reply", () => {
     expect(
       screen.queryByRole("button", { name: "Answer in the chat" }),
     ).toBeNull();
-    expect(screen.getByText("1 done")).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
   });
 });

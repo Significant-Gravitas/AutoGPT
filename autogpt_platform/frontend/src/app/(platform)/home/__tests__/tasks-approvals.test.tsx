@@ -86,19 +86,21 @@ function reviewPosts(status = 200) {
   });
 }
 
+function needsYou() {
+  return screen.getByRole("region", { name: "Needs you" });
+}
+
 describe("Several approvals from one task, one card", () => {
   test("14 approvals from 5 tasks show as 5 cards; the team row counts them", async () => {
     serveFeeds(lotsWaiting);
     renderTasksFeed();
 
     expect(
-      await screen.findByRole("heading", { name: "5 things need you" }),
+      await screen.findByRole("heading", {
+        name: "Five decisions are waiting",
+      }),
     ).toBeDefined();
-    expect(
-      screen.getByText(
-        "14 approvals in 5 cards. Nothing is blocked, so the oldest is first.",
-      ),
-    ).toBeDefined();
+    expect(within(needsYou()).getAllByRole("article")).toHaveLength(1);
     const team = screen.getByRole("region", { name: "Your team" });
     expect(
       within(team).getByRole("button", { name: "Max, Needs you, 2 things" }),

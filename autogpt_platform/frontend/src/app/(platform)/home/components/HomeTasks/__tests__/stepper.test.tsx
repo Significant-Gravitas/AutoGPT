@@ -17,7 +17,7 @@ function stepper() {
 
 /** The card's question sits under the section heading. */
 function cardHeading() {
-  return screen.getByRole("heading", { level: 3, name: /\?$/ });
+  return screen.getByRole("heading", { level: 4, name: /\?$/ });
 }
 
 function focusedName() {
@@ -108,7 +108,7 @@ describe("The card stepper", () => {
     expect(
       await screen.findByRole("heading", {
         level: 2,
-        name: "4 things need you",
+        name: "Four decisions are waiting",
       }),
     ).toBeDefined();
     expect(within(stepper()).getByText("1 done")).toBeDefined();

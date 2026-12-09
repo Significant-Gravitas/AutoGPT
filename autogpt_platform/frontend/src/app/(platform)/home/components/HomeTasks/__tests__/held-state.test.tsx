@@ -111,7 +111,10 @@ describe("Cards that need no answer, and answers Home can't give", () => {
   test("a result offers no Skip for now", () => {
     renderHomeTasks(newResults);
 
-    expect(screen.getAllByRole("article")).toHaveLength(1);
+    const ready = screen.getByRole("region", { name: "Ready for you" });
+    expect(within(ready).getAllByRole("article")).toHaveLength(
+      newResults.cards.length,
+    );
     expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
   });
 

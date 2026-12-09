@@ -18,6 +18,7 @@ import { toReceiptView } from "./receiptHelpers";
 import {
   toFinishedView,
   toIdeaView,
+  toMotionView,
   toScheduledView,
   toStarterView,
 } from "./rowHelpers";
@@ -70,8 +71,9 @@ export function toHomeTasksView(
       (feed.team ?? []).map((member) => toTeamView(member, now)),
       views,
     ),
-    // No idea while someone works: Home says who works, and ideas come
-    // back once the work is done.
+    inMotion: (feed.in_motion ?? []).map(toMotionView),
+    // No idea while someone works: In motion shows the work, and ideas
+    // come back once the work is done.
     idea:
       firstVisit || !ideas.length || (feed.summary?.working ?? 0) > 0
         ? null

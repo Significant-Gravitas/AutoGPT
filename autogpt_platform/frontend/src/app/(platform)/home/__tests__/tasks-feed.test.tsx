@@ -81,14 +81,16 @@ function card(name: string) {
   return screen.findByRole("article", { name });
 }
 
-describe("Home's tasks, one card at a time", () => {
+describe("Needs you, one decision at a time", () => {
   test("shows the first card in feed order, with steps to the others", async () => {
     serveFeeds(busy);
     const user = userEvent.setup();
     renderTasksFeed();
 
     expect(
-      await screen.findByRole("heading", { name: "3 things need you" }),
+      await screen.findByRole("heading", {
+        name: "Three decisions are waiting",
+      }),
     ).toBeDefined();
     const first = await card("OK to send this email?");
     expect(within(first).getByText("Max")).toBeDefined();
@@ -259,6 +261,91 @@ describe("Home's tasks, one card at a time", () => {
   });
 });
 
+describe("The heading sums up the page in one sentence", () => {
+  function finishedCard(id: string, summary: string) {
+    return askCard(
+      "result",
+      taskView(id, {
+        status: "DONE",
+        live_status: "DONE",
+        finished_at: hoursAgo(1),
+        result: { summary, files: [] },
+      }),
+      summary,
+    );
+  }
+  function inMotion(count: number) {
+    return Array.from({ length: count }, (_, index) =>
+      taskView(`t-moving-${index}`, {
+        title: `Moving ${index}`,
+        status: "WORKING",
+        live_status: "WORKING",
+      }),
+    );
+  }
+
+  test("One decision is waiting, then the rest in one sentence", async () => {
+    serveFeeds(
+      homeFeed({
+        cards: [
+          busyCards[0],
+          finishedCard("t-r1", "Buffer fits a team of two."),
+          finishedCard("t-r2", "Reliability beat features."),
+        ],
+        in_motion: inMotion(3),
+      }),
+    );
+    capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
+    renderTasksFeed();
+
+    expect(
+      await screen.findByRole("heading", {
+        level: 2,
+        name: "One decision is waiting",
+      }),
+    ).toBeDefined();
+    expect(
+      screen.getByText("Two results are ready and three tasks are in motion."),
+    ).toBeDefined();
+  });
+
+  test("the heading never says You're clear while a task is in motion", async () => {
+    serveFeeds(
+      homeFeed({
+        in_motion: inMotion(1),
+        team: [member(max, "working", { working: 1 })],
+      }),
+    );
+    renderTasksFeed();
+
+    expect(
+      await screen.findByRole("heading", {
+        level: 2,
+        name: "One task is in motion",
+      }),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "Nothing needs you yet. It'll show here when something does.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText("You're clear")).toBeNull();
+  });
+
+  test("counts in words up to ten", async () => {
+    serveFeeds(homeFeed({ cards: busyCards, in_motion: inMotion(11) }));
+    renderTasksFeed();
+
+    expect(
+      await screen.findByRole("heading", {
+        level: 2,
+        name: "Three decisions are waiting",
+      }),
+    ).toBeDefined();
+    expect(screen.getByText("11 tasks are in motion.")).toBeDefined();
+  });
+});
+
 describe("Home's tasks while loading, empty or failing", () => {
   test("shows a skeleton while the feed loads", () => {
     server.use(
@@ -317,21 +404,32 @@ describe("Home's tasks while loading, empty or failing", () => {
     const rows = await screen.findByRole("region", { name: "Needs you" });
     expect(within(rows).getByText("You're out of credits")).toBeDefined();
     expect(
-      screen.getByRole("heading", { name: "1 thing needs you" }),
+      screen.getByRole("heading", { level: 2, name: "One thing needs you" }),
     ).toBeDefined();
   });
 
-  test("under a task card, the rows are what also needs you", async () => {
+  test("under a decision, the rows sit in Needs you after its card, counted with it", async () => {
     serveFeeds(
       homeFeed({ cards: busyCards.slice(0, 1), attention: [credits] }),
     );
     renderTasksFeed();
 
-    const rows = await screen.findByRole("region", { name: "Also needs you" });
-    expect(within(rows).getByText("You're out of credits")).toBeDefined();
+    const needs = await screen.findByRole("region", { name: "Needs you" });
+    const card = await within(needs).findByRole("article", {
+      name: "OK to send this email?",
+    });
+    const row = within(needs).getByText("You're out of credits");
+    expect(
+      card.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(within(needs).getByText("2")).toBeDefined();
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Two things need you" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Also needs you" })).toBeNull();
   });
 
-  test("under a result, which asks nothing, the rows are what needs you", async () => {
+  test("beside a result, which asks nothing, the rows are what needs you", async () => {
     const found = taskView("t-found", {
       title: "Berlin design agencies",
       status: "DONE",
@@ -350,7 +448,10 @@ describe("Home's tasks while loading, empty or failing", () => {
     const rows = await screen.findByRole("region", { name: "Needs you" });
     expect(within(rows).getByText("You're out of credits")).toBeDefined();
     expect(
-      screen.getByRole("article", { name: "I found 20 agencies." }),
+      within(screen.getByRole("region", { name: "Ready for you" })).getByRole(
+        "article",
+        { name: "I found 20 agencies." },
+      ),
     ).toBeDefined();
     expect(screen.queryByRole("region", { name: "Also needs you" })).toBeNull();
   });

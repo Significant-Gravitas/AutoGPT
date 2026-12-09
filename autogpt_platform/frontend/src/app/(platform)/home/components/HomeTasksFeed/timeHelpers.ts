@@ -75,3 +75,17 @@ export function nextRunText(
   if (days > 1 && days < 7) return `${format(date, "EEEE")} ${time}`;
   return `${format(date, "MMM d")}, ${time}`;
 }
+
+/** A next run as a row ends with it: "Mon, 8:00 AM" within the week, else
+ *  "Dec 14, 8:00 AM"; none when it is not known. */
+export function weekdayTimeText(
+  value: Date | string | null | undefined,
+  now: Date,
+) {
+  const date = toDate(value);
+  if (!date) return undefined;
+  const days = differenceInCalendarDays(date, now);
+  const day =
+    days >= 0 && days < 7 ? format(date, "EEE") : format(date, "MMM d");
+  return `${day}, ${timeText(date)}`;
+}

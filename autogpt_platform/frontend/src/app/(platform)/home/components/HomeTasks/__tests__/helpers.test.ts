@@ -6,68 +6,163 @@ import {
   giveTaskButton,
   tellWhatToWorkOnButton,
 } from "../components/TrialReceipt/helpers";
-import { newResults, stuckLongTask } from "../__fixtures__/edges";
+import {
+  newResults,
+  scheduledOnly,
+  stuckLongTask,
+} from "../__fixtures__/edges";
 import { headline, quickBooks, refund, tenEmails } from "../__fixtures__/cards";
-import { busyDay, lotsWaiting, nextMorning } from "../__fixtures__/moments";
-import { getHeading } from "../helpers";
-import type { HomeTaskCardView } from "../types";
+import { firstVisit } from "../__fixtures__/moments";
+import { emptyView } from "../__fixtures__/people";
+import { getHeading } from "../heading";
+import type { HomeTaskCardView, HomeTasksView } from "../types";
 
-describe("The heading over the cards", () => {
+describe("The heading sums up the page", () => {
+  const quiet = emptyView();
+
+  function heading(
+    view: HomeTasksView,
+    parts: Partial<Parameters<typeof getHeading>[1]> = {},
+  ) {
+    return getHeading(view, {
+      decisions: [],
+      results: 0,
+      inMotion: 0,
+      ...parts,
+    });
+  }
+
   test.each([
     [
-      lotsWaiting,
-      "5 things need you",
-      "14 approvals in 5 cards. Nothing is blocked, so the oldest is first.",
+      [refund],
+      2,
+      3,
+      "One decision is waiting",
+      "Two results are ready and three tasks are in motion.",
     ],
     [
-      busyDay,
-      "3 things need you",
-      "First is the one holding up the most work.",
+      [refund, headline],
+      0,
+      1,
+      "Two decisions are waiting",
+      "One task is in motion.",
     ],
-    [nextMorning, "1 thing needs you", "Then you're clear."],
-  ])("reads like the prototype", (view, title, line) => {
-    expect(getHeading(view, view.cards)).toEqual({ title, line });
+    [
+      [refund, headline, quickBooks],
+      1,
+      0,
+      "Three decisions are waiting",
+      "One result is ready.",
+    ],
+    [[refund], 0, 0, "One decision is waiting", "Nothing else needs you."],
+    [[], 2, 0, "Two results are ready", "Nothing needs you."],
+    [
+      [],
+      1,
+      3,
+      "One result is ready",
+      "Three tasks are in motion and nothing needs you.",
+    ],
+    [
+      [],
+      0,
+      1,
+      "One task is in motion",
+      "Nothing needs you yet. It'll show here when something does.",
+    ],
+    [
+      [],
+      0,
+      11,
+      "11 tasks are in motion",
+      "Nothing needs you yet. It'll show here when something does.",
+    ],
+  ])(
+    "with %j asks, %i results and %i in motion",
+    (decisions, results, inMotion, title, line) => {
+      expect(heading(quiet, { decisions, results, inMotion })).toEqual({
+        title,
+        line,
+      });
+    },
+  );
+
+  test("counts in words from one to ten, digits after", () => {
+    expect(heading(quiet, { inMotion: 10 }).title).toBe(
+      "Ten tasks are in motion",
+    );
+    expect(heading(quiet, { results: 12 }).title).toBe("12 results are ready");
+  });
+
+  test("the old Home's rows count as things that need you", () => {
+    expect(heading(emptyView({ attentionCount: 1 }))).toEqual({
+      title: "One thing needs you",
+      line: "Nothing else needs you.",
+    });
+    expect(
+      heading(emptyView({ attentionCount: 2 }), { decisions: [refund] }).title,
+    ).toBe("Three things need you");
+  });
+
+  test("never says You're clear while anything is in motion", () => {
+    expect(heading(scheduledOnly, { inMotion: 1 }).title).toBe(
+      "One task is in motion",
+    );
+    expect(heading(newResults, { inMotion: 1 }).title).not.toBe("You're clear");
+  });
+
+  test("with only repeats, says nothing needs you and they run on their own", () => {
+    expect(heading(scheduledOnly)).toEqual({
+      title: "Nothing needs you",
+      line: "One task runs on its own.",
+    });
+    const two = {
+      ...scheduledOnly,
+      scheduled: [
+        ...scheduledOnly.scheduled,
+        { ...scheduledOnly.scheduled[0], id: "a2" },
+      ],
+    };
+    expect(heading(two).line).toBe("Two tasks run on their own.");
+  });
+
+  test("You're clear only when nothing needs you, nothing is new and nothing moves", () => {
+    expect(heading(quiet)).toEqual({
+      title: "You're clear",
+      line: "Nothing needs you. Give the team a task whenever you're ready.",
+    });
   });
 
   function skipping(...ids: string[]) {
     return (card: HomeTaskCardView) => ids.includes(card.id);
   }
 
-  test("with the blocking card skipped, says skipped ones wait at the back", () => {
-    const open = [refund, headline, quickBooks];
-
-    expect(getHeading(busyDay, open, skipping(quickBooks.id)).line).toBe(
-      "Skipped ones wait at the back.",
-    );
-  });
-
-  test("with every card skipped, says they wait at the back", () => {
-    const open = [quickBooks, refund, headline];
-
+  test("with every decision skipped, says where they went", () => {
     expect(
-      getHeading(busyDay, open, skipping(quickBooks.id, refund.id, headline.id))
-        .line,
+      heading(quiet, {
+        decisions: [refund, headline],
+        results: 1,
+        isSkipped: skipping(refund.id, headline.id),
+      }).line,
     ).toBe("You skipped them for now. They wait at the back.");
-  });
-
-  test("with the one need skipped behind a result, says it waits at the back", () => {
-    const [result] = newResults.cards;
-    const view = { ...busyDay, cards: [refund, result] };
-
-    expect(getHeading(view, [result, refund], skipping(refund.id))).toEqual({
-      title: "1 thing needs you",
-      line: "You skipped it for now. It waits at the back.",
-    });
-  });
-
-  test("with nothing blocked, a skip keeps the oldest first", () => {
-    const [first, ...rest] = lotsWaiting.cards;
-
     expect(
-      getHeading(lotsWaiting, [...rest, first], skipping(first.id)).line,
-    ).toBe(
-      "14 approvals in 5 cards. Nothing is blocked, so the oldest is first.",
-    );
+      heading(quiet, { decisions: [refund], isSkipped: skipping(refund.id) })
+        .line,
+    ).toBe("You skipped it for now. It waits at the back.");
+  });
+
+  test("with some decisions skipped, sums up the rest as usual", () => {
+    expect(
+      heading(quiet, {
+        decisions: [refund, headline],
+        results: 1,
+        isSkipped: skipping(refund.id),
+      }).line,
+    ).toBe("One result is ready.");
+  });
+
+  test("the first visit keeps Your team is ready", () => {
+    expect(heading(firstVisit).title).toBe("Your team is ready");
   });
 });
 

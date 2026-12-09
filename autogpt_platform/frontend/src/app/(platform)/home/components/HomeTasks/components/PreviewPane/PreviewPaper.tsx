@@ -39,9 +39,17 @@ export function PreviewPaper({ section }: Props) {
   );
 }
 
-export function PaneTitle({ children }: { children: string }) {
+/** A pane's title: h5 under a card's h4 question on Home; h4 under the
+ *  first visit's starter, whose question is h3. */
+export function PaneTitle({
+  children,
+  as = "h5",
+}: {
+  children: string;
+  as?: "h4" | "h5";
+}) {
   return (
-    <Text as="h4" variant="body-sm" weight="medium" tone="secondary">
+    <Text as={as} variant="body-sm" weight="medium" tone="secondary">
       {children}
     </Text>
   );

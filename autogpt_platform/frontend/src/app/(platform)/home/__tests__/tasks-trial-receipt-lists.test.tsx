@@ -242,7 +242,7 @@ test("the links under the team row count what the receipt counts, and open its l
   expect(sheetRows(always)).toHaveLength(2);
 });
 
-test("the links under the team row read at a passing contrast, with the receipt and after it", async () => {
+test("the links under the team row read at a passing contrast, with the receipt and after it, when Every week takes the repeats", async () => {
   serveFeeds(trialWeekFeed);
   const user = userEvent.setup();
   renderTasksFeed();
@@ -259,5 +259,9 @@ test("the links under the team row read at a passing contrast, with the receipt 
 
   await user.click(within(card).getByRole("button", { name: "Keep my team" }));
   expectReadable("5 tasks finished this week");
-  expectReadable("2 always-on tasks");
+  // After it, Every week lists the repeats, so no link opens them again.
+  expect(screen.getByRole("region", { name: "Every week" })).toBeDefined();
+  expect(
+    screen.queryByRole("button", { name: "2 always-on tasks" }),
+  ).toBeNull();
 });

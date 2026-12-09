@@ -13,8 +13,8 @@ interface Props {
   isViewCounted?: boolean;
 }
 
-/** Home under the message box with tasks on: one card at a time from the
- *  Home feed, the team, finished work. */
+/** Home under the message box with tasks on: the Home feed in sections,
+ *  the team, finished work. */
 export function HomeTasksFeed(props: Props) {
   const { view, attention, status, retry, callbacks } = useHomeTasksFeed(props);
   return (
@@ -22,9 +22,7 @@ export function HomeTasksFeed(props: Props) {
       view={view}
       status={status}
       onRetry={retry}
-      attention={(hasCardAbove) => (
-        <FeedAttention items={attention} hasCardAbove={hasCardAbove} />
-      )}
+      attention={<FeedAttention items={attention} />}
       {...callbacks}
     />
   );

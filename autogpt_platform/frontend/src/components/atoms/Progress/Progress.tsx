@@ -14,8 +14,9 @@ export interface ProgressProps extends React.HTMLAttributes<HTMLDivElement> {
   value?: number;
   max?: number;
   tone?: keyof typeof TONES;
-  /** `subtle`: a lighter track, for a slim meter beside a label. */
-  track?: "subtle";
+  /** `subtle`: a lighter track, for a slim meter beside a label;
+   *  `separator`: the hairline grey, for a quiet meter in a list row. */
+  track?: "subtle" | "separator";
   /** Rounds the fill's leading end too, not only the track's. */
   roundedFill?: boolean;
 }
@@ -42,6 +43,7 @@ const Progress = React.forwardRef<HTMLDivElement, ProgressProps>(
         className={cn(
           "relative h-2 w-full overflow-hidden rounded-pill bg-surface-active",
           track === "subtle" && "bg-surface-hover",
+          track === "separator" && "bg-separator",
           roundedFill && "[&>div]:rounded-pill",
           tone && TONES[tone],
           className,

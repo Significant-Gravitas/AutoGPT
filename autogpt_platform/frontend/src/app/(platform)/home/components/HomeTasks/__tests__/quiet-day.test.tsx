@@ -1,4 +1,4 @@
-import { screen } from "@/tests/integrations/test-utils";
+import { screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, test } from "vitest";
 import {
@@ -72,7 +72,7 @@ describe("A quiet day", () => {
     ).toBeNull();
   });
 
-  test("names who is working while nothing needs you", () => {
+  test("never says You're clear while the team works, even with no row to show", () => {
     renderHomeTasks(
       emptyView({
         team: [
@@ -84,30 +84,41 @@ describe("A quiet day", () => {
     );
 
     expect(
+      screen.getByRole("heading", { name: "Two tasks are in motion" }),
+    ).toBeDefined();
+    expect(
       screen.getByText(
-        "Max and Frankie are working. It'll show here when something needs you.",
+        "Nothing needs you yet. It'll show here when something does.",
       ),
     ).toBeDefined();
+    expect(screen.queryByText("You're clear")).toBeNull();
   });
 
-  test("only scheduled tasks still reads as clear, with the next run", () => {
+  test("only scheduled tasks: nothing needs you, Every week lists them, and the team row shows the next run", () => {
     renderHomeTasks(scheduledOnly);
 
-    expect(screen.getByRole("heading", { name: "You're clear" })).toBeDefined();
+    expect(
+      screen.getByRole("heading", { name: "Nothing needs you" }),
+    ).toBeDefined();
+    expect(
+      within(screen.getByRole("region", { name: "Every week" })).getByText(
+        "Daily digest of new orders",
+      ),
+    ).toBeDefined();
     expect(
       screen.getByRole("button", { name: "Frankie, Next tomorrow 9:00 AM" }),
     ).toBeDefined();
   });
 
-  test("new results come before any idea", async () => {
+  test("new results come before any idea, all at once", async () => {
     const user = userEvent.setup();
     const { callbacks } = renderHomeTasks({ ...newResults, idea: IDEAS[0] });
 
     expect(
-      screen.getByText(
-        "Nothing needs you. 2 new results are ready when you want them.",
-      ),
+      screen.getByRole("heading", { name: "Two results are ready" }),
     ).toBeDefined();
+    expect(screen.getByText("Nothing needs you.")).toBeDefined();
+    expect(screen.queryByRole("heading", { name: IDEAS[0].ask })).toBeNull();
     await user.click(
       screen.getByRole("button", { name: "Open december-blog-ideas.md" }),
     );
@@ -116,8 +127,14 @@ describe("A quiet day", () => {
     await user.click(screen.getByRole("button", { name: "Yes, write it" }));
     expect(callbacks.onNextStep).toHaveBeenCalledWith("r1", true);
     expect(
-      await screen.findByRole("heading", { name: "Quote request follow-ups" }),
+      await screen.findByRole("heading", { name: "One result is ready" }),
     ).toBeDefined();
+    expect(
+      screen.getByRole("heading", { name: "Quote request follow-ups" }),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole("heading", { name: "Blog post ideas for December" }),
+    ).toBeNull();
   });
 
   test("finished work is one click away", async () => {

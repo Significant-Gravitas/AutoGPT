@@ -66,39 +66,44 @@ function outline(view: HomeTasksView) {
 }
 
 describe("Home's headings", () => {
-  test("the card sits under the section heading, its work pane under the card", () => {
+  test("the page is h2, each section h3, a card h4 and its work pane h5", () => {
     expect(outline(busyDay)).toEqual([
-      "H2 3 things need you",
-      "H3 Can you connect QuickBooks?",
-      "H4 Frankie's to-do list for this task",
-      "H2 Your team",
+      "H2 Three decisions are waiting",
+      "H3 Needs you",
+      "H4 Can you connect QuickBooks?",
+      "H5 Frankie's to-do list for this task",
+      "H3 Every week",
+      "H3 Your team",
     ]);
   });
 
-  test("a new result nests the same way", () => {
+  test("new results nest the same way, all at once under Ready for you", () => {
     expect(outline(newResults)).toEqual([
-      "H2 You're clear",
-      "H3 Blog post ideas for December",
-      "H4 What Maria did",
-      "H2 Your team",
+      "H2 Two results are ready",
+      "H3 Ready for you",
+      ...newResults.cards.flatMap((card) => [
+        `H4 ${card.ask}`,
+        ...(card.work?.kind === "steps" ? [`H5 ${card.work.title}`] : []),
+      ]),
+      "H3 Your team",
     ]);
   });
 
-  test("a quiet day's idea sits under the section heading", () => {
+  test("a quiet day's idea sits under the page heading, before the team", () => {
     expect(outline(quietDay)).toEqual([
       "H2 You're clear",
       "H3 Want me to schedule the three holiday sale posts?",
-      "H2 Your team",
+      "H3 Your team",
     ]);
   });
 
-  test("the first visit's starter and the other starters sit under the section heading", () => {
+  test("the first visit's starter and the other starters sit under the page heading", () => {
     expect(outline(firstVisit)).toEqual([
       "H2 Your team is ready",
       "H3 Want me to find 20 design agencies in Berlin that could order from you?",
       "H4 What Max will do",
       "H3 Or start with",
-      "H2 Your team",
+      "H3 Your team",
     ]);
   });
 });

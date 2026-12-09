@@ -1,12 +1,12 @@
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import NextLink from "next/link";
-import { useId } from "react";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { MARKETPLACE_EXPERTS_HREF } from "@/lib/constants";
 import { expertKey } from "../../helpers";
 import { getTeamSummary, sortTeam } from "../../teamHelpers";
 import type { HomeTaskExpertView, HomeTeamMemberView } from "../../types";
+import { HomeSection } from "../HomeSection/HomeSection";
 import { revealCell } from "./helpers";
 import { TEAM_CELL_CLASS, TeamMemberButton } from "./TeamMemberButton";
 import { useTeamScroll } from "./useTeamScroll";
@@ -25,25 +25,10 @@ interface Props {
 
 /** "Your team": everyone's face with one state line, needs-you first. */
 export function TeamRow({ team, onOpenMember }: Props) {
-  const headingId = useId();
   const { ref: listRef, hasMore } = useTeamScroll(team.length);
   return (
-    <section aria-labelledby={headingId} className="mt-7">
-      <div className="flex flex-wrap items-baseline gap-x-2.5 px-0.5">
-        <Text
-          id={headingId}
-          as="h2"
-          variant="h5"
-          tone="primary"
-          className="shrink-0 whitespace-nowrap"
-        >
-          Your team
-        </Text>
-        <Text as="span" variant="body-sm" tone="secondary">
-          {getTeamSummary(team)}
-        </Text>
-      </div>
-      <div className="group/team relative -mx-2 mt-1">
+    <HomeSection title="Your team" count={getTeamSummary(team)}>
+      <div className="group/team relative -mx-2 -mt-2">
         <ul
           ref={listRef}
           className="flex snap-x gap-0.5 overflow-x-auto pb-1 @min-[580px]:flex-wrap @min-[580px]:overflow-visible"
@@ -92,6 +77,6 @@ export function TeamRow({ team, onOpenMember }: Props) {
           />
         ) : null}
       </div>
-    </section>
+    </HomeSection>
   );
 }

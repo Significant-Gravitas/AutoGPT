@@ -14,8 +14,6 @@ import {
   frankie,
   homeFeed,
   hoursAgo,
-  max,
-  member,
   taskView,
 } from "../components/HomeTasksFeed/__fixtures__/feeds";
 import { capturePosts, serveFeeds } from "./taskFeed";
@@ -152,7 +150,7 @@ describe("A feed read never moves what the person is on", () => {
   });
 });
 
-describe("A card that needs you takes the front when it arrives", () => {
+describe("A card that needs you shows in front under Needs you when it arrives", () => {
   const report = taskView("t-report", {
     title: "Weekly sales report",
     status: "DONE",
@@ -171,14 +169,11 @@ describe("A card that needs you takes the front when it arrives", () => {
   });
   const result = askCard("result", report, "I finished “Weekly sales report”.");
 
-  function currentStep() {
-    const steps = screen.getByRole("group", { name: "Cards" });
-    return within(steps)
-      .getByRole("button", { current: "step" })
-      .getAttribute("aria-label");
+  function region(name: string) {
+    return screen.getByRole("region", { name });
   }
 
-  test("a new ask comes to the front while a result is open", async () => {
+  test("a new ask shows under Needs you while a result is open, and the result stays under Ready for you", async () => {
     serveFeeds(
       homeFeed({ cards: [result] }),
       homeFeed({ cards: [three, result] }),
@@ -191,18 +186,29 @@ describe("A card that needs you takes the front when it arrives", () => {
 
     await refocus();
 
+    const needs = await screen.findByRole("region", { name: "Needs you" });
     expect(
-      await screen.findByRole("article", {
+      await within(needs).findByRole("article", {
         name: "OK to send these 3 emails?",
       }),
     ).toBeDefined();
-    expect(currentStep()).toMatch(/^3 emails: .*, card 1 of 2$/);
     expect(
-      screen.getByRole("heading", { level: 2, name: "1 thing needs you" }),
+      within(region("Ready for you")).getByRole("article", {
+        name: "I finished “Weekly sales report”.",
+      }),
     ).toBeDefined();
+    expect(
+      screen.getByRole("heading", {
+        level: 2,
+        name: "One decision is waiting",
+      }),
+    ).toBeDefined();
+    expect(screen.getByText("One result is ready.")).toBeDefined();
+    // One ask: no steps, and the result is never one of them.
+    expect(screen.queryByRole("group", { name: "Cards" })).toBeNull();
   });
 
-  test("focus inside the result goes to the ask that took its place", async () => {
+  test("focus inside the result stays there when an ask arrives", async () => {
     serveFeeds(
       homeFeed({ cards: [result] }),
       homeFeed({ cards: [three, result] }),
@@ -212,18 +218,21 @@ describe("A card that needs you takes the front when it arrives", () => {
     const card = await screen.findByRole("article", {
       name: "I finished “Weekly sales report”.",
     });
-    within(card).getByRole("button", { name: "Open in chat" }).focus();
+    const open = within(card).getByRole("button", { name: "Open in chat" });
+    open.focus();
 
     await refocus();
 
-    const heading = await screen.findByRole("heading", {
-      level: 3,
-      name: "OK to send these 3 emails?",
-    });
-    await waitFor(() => expect(document.activeElement).toBe(heading));
+    expect(
+      await screen.findByRole("heading", {
+        level: 4,
+        name: "OK to send these 3 emails?",
+      }),
+    ).toBeDefined();
+    expect(document.activeElement).toBe(open);
   });
 
-  test("an ask that arrives skipped waits at the back", async () => {
+  test("an ask that arrives skipped still shows under Needs you, marked Skipped", async () => {
     serveFeeds(
       homeFeed({ cards: [result] }),
       homeFeed({ cards: [{ ...three, skipped: true }, result] }),
@@ -236,51 +245,39 @@ describe("A card that needs you takes the front when it arrives", () => {
 
     await refocus();
 
-    await waitFor(() => expect(currentStep()).toMatch(/, card 1 of 2$/));
-    expect(
-      screen.getByRole("article", {
-        name: "I finished “Weekly sales report”.",
-      }),
-    ).toBeDefined();
-  });
-
-  test("a result picked from the steps stays while no new ask arrives", async () => {
-    serveFeeds(
-      homeFeed({ cards: [three, result] }),
-      homeFeed({
-        cards: [three, result],
-        // Frankie starts working, so the test sees this read land.
-        team: [
-          member(max, "needs_you"),
-          member(frankie, "working", { working: 1 }),
-        ],
-      }),
-    );
-    capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
-    const user = userEvent.setup();
-    renderTasksFeed();
-    await screen.findByRole("article", { name: "OK to send these 3 emails?" });
-    await user.click(
-      screen.getByRole("button", { name: /Weekly sales report, card 2 of 2$/ }),
-    );
-    await screen.findByRole("article", {
-      name: "I finished “Weekly sales report”.",
+    const needs = await screen.findByRole("region", { name: "Needs you" });
+    const ask = await within(needs).findByRole("article", {
+      name: "OK to send these 3 emails?",
     });
-
-    await refocus();
-
+    expect(within(ask).getByText("Skipped")).toBeDefined();
     expect(
-      await screen.findByRole("button", { name: "Frankie, Working" }),
+      screen.getByText("You skipped it for now. It waits at the back."),
     ).toBeDefined();
-    expect(
-      screen.getByRole("article", {
-        name: "I finished “Weekly sales report”.",
-      }),
-    ).toBeDefined();
-    expect(currentStep()).toMatch(/, card 2 of 2$/);
   });
 
-  test("an ask that arrives while the result's next-step answer is on its way waits until it settles", async () => {
+  test("the steps count the asks only: a result is never one of them", async () => {
+    const pricing = askCard(
+      "question",
+      taskView("t-q", { title: "Pricing" }),
+      "Which price list should I use?",
+    );
+    serveFeeds(homeFeed({ cards: [three, pricing, result] }));
+    capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
+    renderTasksFeed();
+
+    await screen.findByRole("article", { name: "OK to send these 3 emails?" });
+    const steps = screen.getByRole("group", { name: "Cards" });
+    expect(
+      within(steps)
+        .getAllByRole("button")
+        .map((step) => step.getAttribute("aria-label")),
+    ).toEqual([
+      expect.stringMatching(/, card 1 of 2$/),
+      expect.stringMatching(/: Pricing, card 2 of 2$/),
+    ]);
+  });
+
+  test("an ask that arrives while a result's next-step answer is on its way shows at once, and the result keeps its answer going", async () => {
     const feeds = serveFeeds(
       homeFeed({ cards: [result] }),
       homeFeed({ cards: [three, result] }),
@@ -302,26 +299,31 @@ describe("A card that needs you takes the front when it arrives", () => {
     );
     const user = userEvent.setup();
     renderTasksFeed();
-    await screen.findByRole("article", {
+    const card = await screen.findByRole("article", {
       name: "I finished “Weekly sales report”.",
     });
-    await user.click(screen.getByRole("button", { name: "Not now" }));
+    await user.click(within(card).getByRole("button", { name: "Not now" }));
 
     await refocus();
     await waitFor(() => expect(feeds.length).toBeGreaterThanOrEqual(2));
-    await waitFor(() => expect(currentStep()).toMatch(/, card 2 of 2$/));
-    expect(
-      screen.getByRole("article", {
-        name: "I finished “Weekly sales report”.",
-      }),
-    ).toBeDefined();
-
-    await act(async () => release());
-
     expect(
       await screen.findByRole("article", {
         name: "OK to send these 3 emails?",
       }),
+    ).toBeDefined();
+    expect(card.getAttribute("aria-busy")).toBe("true");
+
+    await act(async () => release());
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("article", {
+          name: "I finished “Weekly sales report”.",
+        }),
+      ).toBeNull(),
+    );
+    expect(
+      screen.getByRole("article", { name: "OK to send these 3 emails?" }),
     ).toBeDefined();
   });
 });

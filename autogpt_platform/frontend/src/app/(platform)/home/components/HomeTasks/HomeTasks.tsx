@@ -11,12 +11,12 @@ interface Props extends HomeTasksCallbacks {
   view: HomeTasksView | null;
   status?: "loading" | "error" | "ready";
   onRetry?: () => void;
-  /** Rows no card asks (the old Home's rows), drawn under the card; told
-   *  whether a card above them is waiting on an answer. */
-  attention?: (hasCardAbove: boolean) => ReactNode;
+  /** Rows no card asks (the old Home's rows), drawn in Needs you. */
+  attention?: ReactNode;
 }
 
-/** Home under the message box: one card at a time, the team, finished work.
+/** Home under the message box: what needs you, what is ready, what is in
+ *  motion and what runs every week, then the team and finished work.
  *  Presentational: the data layer maps the feed onto `view` and wires the
  *  callbacks. The section is a size container, so the card's two panes
  *  follow Home's own width, not the window's. */

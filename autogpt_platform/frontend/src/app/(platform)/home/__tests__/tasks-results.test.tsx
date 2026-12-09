@@ -173,7 +173,7 @@ describe("A result seen once stays seen", () => {
     );
   });
 
-  test("a result seen elsewhere leaves the steps without counting as done", async () => {
+  test("a result shown beside an ask stays when a read drops it, and never counts as done", async () => {
     serveFeeds(
       behind,
       homeFeed({
@@ -185,18 +185,29 @@ describe("A result seen once stays seen", () => {
         ],
       }),
     );
-    capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
+    const seen = capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
     renderTasksFeed();
 
     await screen.findByRole("article", {
       name: "Should the refund go back to the card?",
     });
-    expect(screen.getByRole("button", { name: /card 2 of 2$/ })).toBeDefined();
+    const ready = screen.getByRole("region", { name: "Ready for you" });
+    expect(
+      within(ready).getByRole("article", {
+        name: "I found 20 design agencies in Berlin, each with a contact.",
+      }),
+    ).toBeDefined();
+    await waitFor(() => expect(seen.urls).toHaveLength(1));
     await refocus();
     expect(await screen.findByText("Asked again today")).toBeDefined();
 
     expect(screen.queryByText("1 done")).toBeNull();
     expect(screen.queryByText("Answered elsewhere")).toBeNull();
+    expect(
+      screen.getByRole("article", {
+        name: "I found 20 design agencies in Berlin, each with a contact.",
+      }),
+    ).toBeDefined();
     expect(
       screen.getByRole("article", {
         name: "Should the refund go back to the card?",
@@ -246,20 +257,18 @@ describe("What the answers came to", () => {
     });
     expect(within(stuck).getByText("9 sent, 1 failed")).toBeDefined();
 
+    // The result is not a step: it waits under Ready for you.
+    const result = within(
+      screen.getByRole("region", { name: "Ready for you" }),
+    ).getByRole("article", { name: "I finished “Quote follow-ups”." });
+    expect(within(result).getByText("8 sent, 2 not sent")).toBeDefined();
+
     await user.click(
-      screen.getByRole("button", { name: /Order updates, card 2 of 3$/ }),
+      screen.getByRole("button", { name: /Order updates, card 2 of 2$/ }),
     );
     const question = await screen.findByRole("article", {
       name: "I can't confirm 1. Please check.",
     });
     expect(within(question).getByText("4 sent, can't confirm 1")).toBeDefined();
-
-    await user.click(
-      screen.getByRole("button", { name: /Quote follow-ups, card 3 of 3$/ }),
-    );
-    const result = await screen.findByRole("article", {
-      name: "I finished “Quote follow-ups”.",
-    });
-    expect(within(result).getByText("8 sent, 2 not sent")).toBeDefined();
   });
 });

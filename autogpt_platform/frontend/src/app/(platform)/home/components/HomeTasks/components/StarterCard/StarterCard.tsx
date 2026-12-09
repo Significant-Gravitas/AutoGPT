@@ -31,6 +31,7 @@ export function StarterCard({
   const plan = (
     <StepsPane
       plan
+      titleAs="h4"
       title={`What ${starter.expert.name} will do`}
       steps={starter.steps.map((name) => ({ name, state: "todo" }))}
       note={starter.note}

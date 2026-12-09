@@ -15,7 +15,7 @@ import {
   member,
   taskView,
 } from "../components/HomeTasksFeed/__fixtures__/feeds";
-import { serveFeeds } from "./taskFeed";
+import { capturePosts, serveFeeds } from "./taskFeed";
 
 const push = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", () => ({
@@ -48,23 +48,32 @@ const books = taskView("t-books", {
 });
 
 describe("Home while someone works", () => {
-  test("says who works, and offers no idea until the work is done", async () => {
+  test("lists the work in motion, and offers no idea until the work is done", async () => {
     serveFeeds(
       homeFeed({
         team: [
           member(max, "working", { working: 1, line: "Found 9 of 15" }),
           member(null, "ready"),
         ],
-        summary: { needs_you: 0, new_results: 0, working: 1 },
+        in_motion: [
+          taskView("t-studios", {
+            title: "Find 20 design studios",
+            status: "WORKING",
+            live_status: "WORKING",
+            standing: "Found 9 of 15",
+          }),
+        ],
         idea: idea("idea-1", "Find 20 design studios", max),
       }),
     );
     renderTasksFeed();
 
+    const motion = await screen.findByRole("region", { name: "In motion" });
     expect(
-      await screen.findByText(
-        "Max is working. It'll show here when something needs you.",
-      ),
+      within(motion).getByText("Max is on “Found 9 of 15”."),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("heading", { level: 2, name: "One task is in motion" }),
     ).toBeDefined();
     expect(screen.queryByText("Want me to find 20 design studios?")).toBeNull();
   });
@@ -432,8 +441,8 @@ describe("Names and labels on Home", () => {
     ).toBeDefined();
   });
 
-  test("the list counts asks and new results apart, as the heading does", async () => {
-    const asks = Array.from({ length: 3 }, (_, index) =>
+  test("the list of every card holds the asks; results sit under Ready for you", async () => {
+    const asks = Array.from({ length: 4 }, (_, index) =>
       askCard(
         "question",
         taskView(`t-q${index}`, { title: `Pick a supplier ${index + 1}` }),
@@ -450,22 +459,33 @@ describe("Names and labels on Home", () => {
         cards: [...asks, askCard("result", done, "I finished the ideas.")],
       }),
     );
+    capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
     renderTasksFeed();
     const user = userEvent.setup();
 
-    expect(await screen.findByText("3 things need you")).toBeDefined();
+    expect(
+      await screen.findByRole("heading", {
+        level: 2,
+        name: "Four decisions are waiting",
+      }),
+    ).toBeDefined();
+    expect(screen.getByText("One result is ready.")).toBeDefined();
     await user.click(
       await screen.findByRole("button", { name: "1 more card. See all" }),
     );
 
     expect(
-      await screen.findByRole("dialog", {
-        name: "3 need you, 1 new result",
-      }),
+      await screen.findByRole("dialog", { name: "4 need you" }),
+    ).toBeDefined();
+    expect(
+      within(screen.getByRole("region", { name: "Ready for you" })).getByRole(
+        "article",
+        { name: "I finished the ideas." },
+      ),
     ).toBeDefined();
   });
 
-  test("a list of new results only is not titled as needing you", async () => {
+  test("new results only have no steps: each sits under Ready for you", async () => {
     const results = Array.from({ length: 3 }, (_, index) =>
       askCard(
         "result",
@@ -478,17 +498,15 @@ describe("Names and labels on Home", () => {
       ),
     );
     serveFeeds(homeFeed({ cards: results }));
+    capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
     renderTasksFeed();
-    const user = userEvent.setup();
 
-    await user.click(
-      await screen.findByRole("button", { name: "1 of 3. See all cards" }),
-    );
-
-    expect(
-      await screen.findByRole("dialog", { name: "3 new results" }),
-    ).toBeDefined();
-    expect(screen.queryByRole("dialog", { name: /need you/ })).toBeNull();
+    const ready = await screen.findByRole("region", { name: "Ready for you" });
+    expect(within(ready).getAllByRole("article")).toHaveLength(3);
+    expect(within(ready).getByText("3 new")).toBeDefined();
+    expect(screen.queryByRole("group", { name: "Cards" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /See all cards/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
   });
 });
 

@@ -74,7 +74,9 @@ test("the first task waiting on an approval: the card names who waits, offers no
   expect(screen.getByRole("status").textContent).toBe(
     "Your plan starts tomorrow.",
   );
-  const heading = screen.getByRole("heading", { name: "1 thing needs you" });
+  const heading = screen.getByRole("heading", {
+    name: "One decision is waiting",
+  });
   await waitFor(() => expect(document.activeElement).toBe(heading));
 });
 

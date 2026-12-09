@@ -37,8 +37,9 @@ Nothing else starts a task. No model judges whether a chat is a task.
   start of each turn, so it keeps its place across compaction and days.
 - **Chat.** A task card in the chat of the expert doing the work. Later
   updates quote the message where the task started.
-- **Home.** One card at a time under the message box, grouped approvals, a
-  team row, one idea on a quiet day, finished work one click away.
+- **Home.** Under the message box, a heading that sums up the page, then
+  four sections in a fixed order (Needs you, Ready for you, In motion, Every
+  week), the team row, one idea on a quiet day, finished work one click away.
 
 The sections below are filled in as each part lands. How the build was
 compared with the prototype, every difference found and what was done about
@@ -1564,6 +1565,74 @@ Code: `home/components/HomeTasks/` draws the cards from a plain view model;
 that model and answers through the API. With tasks off Home is today's Home
 and asks for no tasks.
 
+- **The layout.** The top of Home (greeting and message box) is unchanged.
+  Under it, a heading that sums up the page in one sentence, then four
+  sections in a fixed order, each a `HomeSection` (an h3 in the `h5` style
+  with a grey count) and each left out when it has nothing in it:
+  - **Needs you** ("1"): one decision at a time, the card stepper beside the
+    section's title (`NeedsYouSection`), then the old Home's rows (approvals
+    from workflows, paused Experts, credits) in one card under it
+    (`FeedAttention`, which has no heading of its own). The count is the
+    decisions plus those rows.
+  - **Ready for you** ("2 new"): every new result at once
+    (`ReadyForYouSection`), one card per result in a grid, two columns from
+    780 px of Home's width and one below. Each cell is its own size
+    container, so a half-width card keeps to one pane (its steps behind "Open
+    in chat" until the result card is restyled).
+  - **In motion** ("3 tasks"): one row per task being worked on
+    (`InMotionList`, from the feed's `in_motion`): the Expert's face, the
+    title, one plain line and, when the task has steps, a meter
+    (`ProgressMeter`: a 4px track in the separator grey with the action fill,
+    "Step 2 of 5" under it in muted tabular numbers, from `steps_done` and
+    `steps_total`; no steps, no meter). The line is the answer the task
+    carries ("3 approved. Max is on it."), else the step it is on, quoted by
+    the quote rule ("Max is on “Read last month's signups”."), else "Max is
+    working on it.". A task whose decision is still on the page is left out
+    (it shows under Needs you), and an ask answered on this page shows here
+    with what the answer said until a read lists its task. The whole row
+    opens the task's chat at its card.
+  - **Every week** ("2 tasks run on their own"): the scheduled tasks as the
+    same rows (`EveryWeekList`): "Riley. Runs on its own." (or its standing
+    line), plus "Delivered 3 weeks in a row." only when `weeks_in_a_row` is 2
+    or more, and the next run in grey at the end of the row ("Mon, 8:00 AM",
+    "Dec 14, 8:00 AM" past the week; nothing when it is not known). The row
+    opens the task's chat.
+  Then Your team, also a section. The trial receipt keeps leading under the
+  heading in a trial's last day: while it shows, the sections wait behind
+  it (one primary button on the screen) except the old Home's rows, which
+  stay in Needs you under it; once it is kept or set aside the sections
+  follow. The first visit's starters lead instead when there is no task at
+  all, and the quiet day's idea shows only when every section is empty.
+  Under the team row, "N tasks finished this week" stays; the always-on link
+  goes, since Every week lists them (it stays while the receipt leads, as
+  the way into the receipt's list below 580 px).
+- **The heading** sums up the page in one sentence
+  (`HomeTasks/helpers.ts`, `getHeading`). The title names the most urgent
+  part present: "One decision is waiting" ("One thing needs you" when the
+  old Home's rows are among them), else "Two results are ready", else "Three
+  tasks are in motion", else, with only repeats, "Nothing needs you". The
+  line names the rest: "Two results are ready and three tasks are in
+  motion.", "Nothing else needs you.", "Three tasks are in motion and
+  nothing needs you.", "Nothing needs you yet. It'll show here when
+  something does.", "Two tasks run on their own.". Counts are words from one
+  to ten, digits after. "You're clear" is said only when nothing needs the
+  person, nothing is new and nothing is in motion (the in-motion count falls
+  back to the teammates the row says are working, so a working Expert never
+  reads as clear). When every waiting card was skipped, the line says where
+  they went ("You skipped it for now. It waits at the back."). The first
+  visit keeps "Your team is ready" and the receipt keeps its own heading.
+- **Status marks** come from one component, `TaskStatusDot`
+  (`copilot/components/ChatTasks/components/TaskStatusDot/`), which Home and
+  the chat card share and which is the one place a solid hue class appears:
+  a warning dot when the person is needed, an info dot for a new result, an
+  action dot that pulses (`motion-safe:animate-pulse`) for work going on
+  now, and a neutral one; `size-1.5` in a line, `size-2` with a surface ring
+  on a face. It is hidden from screen readers; the word or name beside it
+  speaks. The team row's face dot uses it: needs you warning, new result
+  info, working action and pulsing, so blue always means something to look
+  at; the "Needs you" line keeps the warning tone.
+- **Cards** are surface with `smooth-shadow-ring-sm`, never the lift shadow
+  (the card stack and the starter dropped `shadow-lift`).
 - **A question with choices.** A question card whose chat asked one
   question with choices shows them as buttons, as the prototype's headline
   card does; picking one sends it (above), then the card says "Remy has your
@@ -1595,7 +1664,8 @@ and asks for no tasks.
   an answer, then every 5 seconds while the feed says a task carries an
   answer (`summary.carrying_on`), until the Expert's reply lands. Until the
   first read after the answer lands, the answering Expert shows in the team
-  row and the heading as working with the answer's line, never Ready. A card
+  row as working with the answer's line, never Ready, and the task shows
+  under In motion with that line, so the heading counts it in motion. A card
   that then leaves the feed for a task the person answered on this page this
   visit leaves quietly: no "Answered elsewhere", not counted in the "N done"
   chip. Other asks that leave the feed still say "Answered elsewhere" (as
@@ -1619,30 +1689,26 @@ and asks for no tasks.
   keep the cards on screen, so ticks and the card in front are not lost. A
   tab hidden for long is drawn from its last read until the focus read
   lands; swapping it for the loading shape would lose the queue's state.
-- **The card in front.** Home shows one card at a time and keeps the one
-  the person is on: a feed read that ranks another card first never swaps it
-  under them (`useFrontCard`). One exception: a card that needs an answer and
-  was not open at the last render takes the front from a result, or when no
-  card is in front, so the heading ("1 thing needs you") sits over the card
-  it counts. Focus that was inside the result goes to the new card's
-  heading; focus held anywhere else stays. Behind an ask the person is on,
-  the new ask waits as a step, so their ticks are never lost; it also waits
-  while an answer from the card in front (a result's next step) is on its
-  way, and if that answer fails the result stays with its error. The first
-  read of a visit counts nothing as arrived, and a skipped card never
-  arrives, so a reload or an unskip moves nothing. No toast.
+- **The card in front.** Needs you shows one decision at a time and keeps
+  the one the person is on: a feed read that ranks another ask first never
+  swaps it under them (`useFrontCard`); the new ask waits as a step, so
+  their ticks are never lost. Results are never in front and never steps:
+  they all sit under Ready for you, so an ask that arrives while a result is
+  open shows under Needs you at once, the heading counts it, and focus
+  stays where it was. With nothing in front (the first read, or once the
+  one in front was answered), the first open decision comes to the front.
+  The stepper's "N done" counts asks only. Results are not skipped, so
+  "Skip for now" is on decisions only.
 - **A result seen once stays seen.** Home marks a result seen when its card
-  comes to the front and when it is opened from Home: "Open in chat" on the
+  is drawn under Ready for you and when it is opened from Home: "Open in chat" on the
   card, its row under "New" in a teammate's sheet, or its file. A result
   that leaves the feed because it was seen somewhere else (the chat, an
   email) leaves quietly: it is not counted in the "N done" chip and not
   said to be "Answered elsewhere", which is for asks.
-- **While someone works** the heading says who ("Max is working. It'll show
-  here when something needs you."; Home promises no message, since whether
-  Otto's email can reach the person is checked only on the chat card) and
-  no idea is offered, though the feed may carry one. Home reads the feed
-  every 15 seconds while someone works, every 5 while a task carries an
-  answer in flight, and every minute otherwise.
+- **While someone works** In motion lists the work and no idea is offered,
+  though the feed may carry one. Home reads the feed every 15 seconds while
+  someone works, every 5 while a task carries an answer in flight, and every
+  minute otherwise.
 - **The team row** shows a working teammate's `line` in place of "Working"
   ("3 approved. Max is on it." while a task of theirs carries an answer),
   on up to two lines; without one it says "Working". A cell truncates a long
@@ -1665,13 +1731,15 @@ and asks for no tasks.
   describes the card's buttons (`aria-describedby`), so "Connect it in the
   chat" is read with the task it acts on. The fact table no longer has a
   "For" row. A result card has none: its own words name what was done.
-- **Headings and keys.** Home's heading ("3 things need you", "You're
-  clear") is an h2, the card's question under it an h3 (so is a card in an
-  Expert's sheet, under the sheet's title), and a pane's title in the card
-  ("What Maria did", "The email") an h4; each keeps its look. The list of
-  every card, behind "+N" or the phone's dots, is titled as people say it
-  ("3 need you, 1 new result") and moves with the up and down arrows, Home
-  and End, as the steps do with left and right; Tab still goes round it.
+- **Headings and keys.** Home's heading is an h2, each section's title an
+  h3 ("Your team" included), a card's question an h4 and a pane's title in
+  the card ("What Maria did", "The email") an h5; each keeps its look. In an
+  Expert's sheet a card's question is an h3 under the sheet's title, and the
+  first visit's starter and the quiet day's idea, which sit under the page
+  heading, are h3 with their pane titles h4. The list of every card, behind
+  "+N" or the phone's dots, holds the decisions only, is titled as people
+  say it ("3 need you") and moves with the up and down arrows, Home and End,
+  as the steps do with left and right; Tab still goes round it.
 - **Steps beside a card** use the chat's marks and words (`StepRow`), held
   still since Home never shows a turn running: a tick for "Done", an empty
   circle for "To do", a still brand circle for "In progress" and an alert

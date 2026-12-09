@@ -158,7 +158,8 @@ export function idea(id: string, title: string, expert: TaskExpert | null) {
   } satisfies HomeIdea;
 }
 
-/** A feed with the team row counted from its cards, as the server counts. */
+/** A feed with the summary counted from its cards and the tasks in motion,
+ *  as the server counts. */
 export function homeFeed(overrides: Partial<HomeFeed> = {}): HomeFeed {
   const cards = overrides.cards ?? [];
   return {
@@ -168,7 +169,7 @@ export function homeFeed(overrides: Partial<HomeFeed> = {}): HomeFeed {
     summary: {
       needs_you: cards.filter((card) => card.kind !== "result").length,
       new_results: cards.filter((card) => card.kind === "result").length,
-      working: 0,
+      working: overrides.in_motion?.length ?? 0,
     },
     idea: null,
     other_ideas: [],

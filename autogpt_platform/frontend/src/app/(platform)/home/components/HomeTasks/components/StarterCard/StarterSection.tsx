@@ -26,10 +26,10 @@ export function StarterSection({
   const lead = list.find((item) => item.id === pickedId) ?? list[0];
   if (!lead) return null;
   return (
-    <div className="mb-4">
+    <div>
       <div
         className={cn(
-          "rounded-3xl shadow-lift",
+          "rounded-3xl",
           // Without the plan beside it, the card lines up with the list.
           lead.steps.length === 0 && "@min-[580px]:max-w-[35rem]",
         )}

@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { needsAnswer } from "./helpers";
 import type { HomeTaskCardView } from "./types";
 import type { AutoFocus } from "./useFocusOnMount";
 
@@ -7,63 +6,28 @@ import type { AutoFocus } from "./useFocusOnMount";
 export const FOCUS_HEADING = "heading";
 
 export interface Front {
-  /** The card in front. Pinned once shown, so a feed read that ranks
-   *  another card first never swaps it under the person, with one
-   *  exception: a card that needs an answer takes the front from a result
-   *  when it arrives (see useFrontCard). */
+  /** The decision in front under Needs you. Pinned once shown, so a feed
+   *  read that ranks another ask first never swaps it under the person: a
+   *  new ask waits as a step behind it. Results are never in front; Ready
+   *  for you shows them all. */
   id: string | null;
   /** Where focus goes next: a card's id, or the heading. */
   focus: { id: string; mode: AutoFocus } | null;
 }
 
-interface Options {
-  isSkipped: (card: HomeTaskCardView) => boolean;
-  /** An answer from this card is on its way. */
-  isBusy: (id: string) => boolean;
-}
-
-/** Which open card is in front, and where focus goes next. A card that
- *  needs an answer and was not open at the last render has arrived: it
- *  takes the front from a result, or when nothing is pinned, unless an
- *  answer from the card in front is on its way. Behind an ask the person
- *  is on, it waits as a step. The first render counts nothing as arrived,
- *  and a skipped card never arrives, so a reload or an unskip moves
- *  nothing. */
+/** Which open decision is in front, and where focus goes next. With none
+ *  pinned (the first read, or once the one in front was answered), the
+ *  first open decision comes to the front. */
 export function useFrontCard(
-  cards: HomeTaskCardView[],
+  asks: HomeTaskCardView[],
   open: HomeTaskCardView[],
   answered: Record<string, string>,
   show: (text: string) => void,
-  { isSkipped, isBusy }: Options,
 ) {
   const [front, setFront] = useState<Front>({ id: null, focus: null });
   const [shownId, setShownId] = useState<string | null>(null);
-  const [askIds, setAskIds] = useState<string[] | null>(null);
-  const asks = open.filter(needsAnswer).map((card) => card.id);
   const pinned = open.find((card) => card.id === front.id) ?? null;
-  const arrived = askIds
-    ? (open.find(
-        (card) =>
-          needsAnswer(card) && !isSkipped(card) && !askIds.includes(card.id),
-      ) ?? null)
-    : null;
-  const takesFront =
-    arrived !== null &&
-    (!pinned || (!needsAnswer(pinned) && !isBusy(pinned.id)));
-  const current = takesFront ? arrived : (pinned ?? open[0] ?? null);
-
-  // The asks open now, kept for the next render to tell what arrived. An
-  // arrival that takes the front is pinned in the same step; focus that
-  // was inside the result it replaced (and went with it) lands on it.
-  if (!askIds || !sameIds(askIds, asks)) {
-    setAskIds(asks);
-    if (takesFront && arrived) {
-      setFront((prev) => ({
-        id: arrived.id,
-        focus: pinned ? { id: arrived.id, mode: "if-lost" } : prev.focus,
-      }));
-    }
-  }
+  const current = pinned ?? open[0] ?? null;
 
   // Another card came to the front without the person moving: pin it. If
   // the one before it went because it was answered somewhere else, say so,
@@ -71,7 +35,7 @@ export function useFrontCard(
   // that took its place.
   if ((current?.id ?? null) !== shownId) {
     setShownId(current?.id ?? null);
-    const left = cards.find((card) => card.id === shownId);
+    const left = asks.find((card) => card.id === shownId);
     const leftElsewhere = Boolean(left?.answered && !answered[left.id]);
     if (left?.answered && leftElsewhere) show(left.answered);
     if (leftElsewhere || (current && current.id !== front.id)) {
@@ -89,8 +53,4 @@ export function useFrontCard(
   }
 
   return { current, setFront, focusFor };
-}
-
-function sameIds(a: string[], b: string[]) {
-  return a.length === b.length && a.every((id) => b.includes(id));
 }
