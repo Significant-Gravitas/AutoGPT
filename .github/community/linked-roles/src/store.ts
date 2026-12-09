@@ -11,6 +11,8 @@ export interface LinkRow {
   // JSON: a list of ExtraEntry.
   extra_state: string;
   dirty_since: number | null;
+  // 1 when a merge set dirty_since, so only a higher merged count clears it.
+  dirty_merge: number;
   apply_due_at: number | null;
   linked_at: number;
   synced_at: number;
@@ -88,6 +90,13 @@ export interface NewLink {
   now: number;
   // True when the PRs couldn't be counted, so the cron counts them first.
   dirty: boolean;
+  // On a relink to a different GitHub account, the roles the member holds now,
+  // or null if they couldn't be read.
+  heldRoles?: readonly string[] | null;
+  // The link's extra-role record as read before `heldRoles`. The roles filter
+  // applies only if the record is still this, so a grant recorded after the
+  // roles were read keeps its entry.
+  expectedState?: string | null;
 }
 
 // One GitHub account per Discord account, and the link follows GitHub: any
@@ -110,17 +119,34 @@ export async function saveLink(env: Env, link: NewLink): Promise<LinkRow> {
          -- A different GitHub account starts a new link, so removals by a person
          -- under the old one are forgotten. Who gave each role is kept, so the
          -- next apply can take off what the bot gave and the new account doesn't earn.
+         -- Only roles the member still holds keep an entry, so a removal the cron
+         -- hasn't seen yet is forgotten too. That filter is skipped if the record
+         -- changed after the roles were read, since a grant recorded since then
+         -- isn't in them.
          extra_state = CASE WHEN links.github_id = excluded.github_id THEN links.extra_state
                             ELSE (SELECT json_group_array(json(entry.value)) FROM json_each(links.extra_state) AS entry
-                                  WHERE json_extract(entry.value, '$.off') = 0) END,
+                                  WHERE json_extract(entry.value, '$.off') = 0
+                                    AND (?8 IS NULL OR links.extra_state IS NOT ?9
+                                         OR json_extract(entry.value, '$.role_id') IN (SELECT value FROM json_each(?8)))) END,
          github_id = excluded.github_id,
          github_login = excluded.github_login,
          dirty_since = excluded.dirty_since,
+         dirty_merge = 0,
          apply_due_at = excluded.apply_due_at,
          linked_at = excluded.linked_at,
          synced_at = excluded.synced_at
        RETURNING *`,
-    ).bind(link.discordId, link.githubId, link.githubLogin, link.opened, link.merged, link.now, link.dirty ? 1 : 0),
+    ).bind(
+      link.discordId,
+      link.githubId,
+      link.githubLogin,
+      link.opened,
+      link.merged,
+      link.now,
+      link.dirty ? 1 : 0,
+      link.heldRoles ? JSON.stringify(link.heldRoles) : null,
+      link.expectedState ?? null,
+    ),
   ]);
   const row = upserted.results[0];
   if (!row) throw new Error("saving the link returned no row");
@@ -132,9 +158,12 @@ export async function deleteLink(env: Env, discordId: string): Promise<void> {
 }
 
 // Returns whether a linked member was marked. An unlinked author writes nothing.
-export async function markDirty(env: Env, githubId: number, now: number): Promise<boolean> {
-  const result = await env.DB.prepare("UPDATE links SET dirty_since = COALESCE(dirty_since, ?) WHERE github_id = ?")
-    .bind(now, githubId)
+// A merge also sets dirty_merge, so the mark waits for the merged count.
+export async function markDirty(env: Env, githubId: number, now: number, merge: boolean): Promise<boolean> {
+  const result = await env.DB.prepare(
+    "UPDATE links SET dirty_since = COALESCE(dirty_since, ?), dirty_merge = MAX(dirty_merge, ?) WHERE github_id = ?",
+  )
+    .bind(now, merge ? 1 : 0, githubId)
     .run();
   return result.meta.changes > 0;
 }
@@ -145,6 +174,11 @@ export interface CountUpdate {
   merged: number;
   syncedAt: number;
   clearDirty: boolean;
+  // `dirty_merge` as the recount read it, and whether the merged count rose.
+  // A merge mark that arrives during the recount is kept unless the merged
+  // count rose.
+  observedMerge: number;
+  mergedRose: boolean;
 }
 
 // The cron's writes name the GitHub account it read the row for. If the member
@@ -159,47 +193,71 @@ export async function saveCounts(
   discordId: string,
   githubId: number,
   update: CountUpdate,
-): Promise<{ opened: number; merged: number } | null> {
+): Promise<{ opened: number; merged: number; dirtySince: number | null; dirtyMerge: number } | null> {
   const stored = await env.DB.prepare(
-    `UPDATE links SET github_login = ?, opened_prs = MAX(opened_prs, ?), merged_prs = MAX(merged_prs, ?),
-       synced_at = ?, dirty_since = CASE WHEN ? THEN NULL ELSE dirty_since END
-     WHERE discord_id = ? AND github_id = ?
-     RETURNING opened_prs, merged_prs`,
+    `UPDATE links SET github_login = ?1, opened_prs = MAX(opened_prs, ?2), merged_prs = MAX(merged_prs, ?3),
+       synced_at = ?4,
+       dirty_since = CASE WHEN ?5 AND (dirty_merge = ?8 OR ?9) THEN NULL ELSE dirty_since END,
+       dirty_merge = CASE WHEN ?5 AND (dirty_merge = ?8 OR ?9) THEN 0 ELSE dirty_merge END
+     WHERE discord_id = ?6 AND github_id = ?7
+     RETURNING opened_prs, merged_prs, dirty_since, dirty_merge`,
   )
-    .bind(update.login, update.opened, update.merged, update.syncedAt, update.clearDirty ? 1 : 0, discordId, githubId)
-    .first<{ opened_prs: number; merged_prs: number }>();
-  return stored === null ? null : { opened: stored.opened_prs, merged: stored.merged_prs };
+    .bind(
+      update.login,
+      update.opened,
+      update.merged,
+      update.syncedAt,
+      update.clearDirty ? 1 : 0,
+      discordId,
+      githubId,
+      update.observedMerge,
+      update.mergedRose ? 1 : 0,
+    )
+    .first<{ opened_prs: number; merged_prs: number; dirty_since: number | null; dirty_merge: number }>();
+  return stored === null
+    ? null
+    : { opened: stored.opened_prs, merged: stored.merged_prs, dirtySince: stored.dirty_since, dirtyMerge: stored.dirty_merge };
 }
 
 // After a failed recount the member goes to the back of the queue, so a
 // recount that keeps failing can't take a batch slot every run.
+// A lapsed mark is dropped, but not a merge mark that arrived after the
+// recount read `observedMerge`.
 export async function deferRecount(
   env: Env,
   discordId: string,
   githubId: number,
   now: number,
   clearDirty: boolean,
+  observedMerge: number,
 ): Promise<void> {
   await env.DB.prepare(
-    `UPDATE links SET synced_at = ?, dirty_since = CASE WHEN ? THEN NULL ELSE dirty_since END
-     WHERE discord_id = ? AND github_id = ?`,
+    `UPDATE links SET synced_at = ?1,
+       dirty_since = CASE WHEN ?2 AND dirty_merge = ?5 THEN NULL ELSE dirty_since END,
+       dirty_merge = CASE WHEN ?2 AND dirty_merge = ?5 THEN 0 ELSE dirty_merge END
+     WHERE discord_id = ?3 AND github_id = ?4`,
   )
-    .bind(now, clearDirty ? 1 : 0, discordId, githubId)
+    .bind(now, clearDirty ? 1 : 0, discordId, githubId, observedMerge)
     .run();
 }
 
-// Returns whether it saved.
+// Saves only if the extra-role record is still `expectedState`, the one the
+// apply started from or last wrote itself, so an apply that finishes late
+// can't overwrite a grant another apply recorded meanwhile. Returns whether
+// it saved.
 export async function markApplied(
   env: Env,
   discordId: string,
   githubId: number,
   roleId: string | null,
   extraState: string,
+  expectedState: string,
 ): Promise<boolean> {
   const result = await env.DB.prepare(
-    "UPDATE links SET applied_role_id = ?, extra_state = ?, apply_due_at = NULL WHERE discord_id = ? AND github_id = ?",
+    `UPDATE links SET applied_role_id = ?, extra_state = ?, apply_due_at = NULL
+     WHERE discord_id = ? AND github_id = ? AND extra_state = ?`,
   )
-    .bind(roleId, extraState, discordId, githubId)
+    .bind(roleId, extraState, discordId, githubId, expectedState)
     .run();
   return result.meta.changes > 0;
 }
@@ -207,18 +265,48 @@ export async function markApplied(
 // Records an extra role the bot just gave, as soon as Discord accepts it, so a
 // failure later in the same apply can't lose who gave it. It goes on the
 // Discord account's row whatever GitHub account that row now holds, since a
-// relink keeps who gave each role. It replaces any entry for the same role.
-export async function recordGivenExtra(env: Env, discordId: string, entry: ExtraEntry): Promise<void> {
+// relink keeps who gave each role. It replaces any entry for the same role,
+// and returns the record from just before and just after the write, read in
+// one transaction, or null if there's no row.
+export async function recordGivenExtra(
+  env: Env,
+  discordId: string,
+  entry: ExtraEntry,
+): Promise<{ before: string; after: string } | null> {
+  const [before, after] = await env.DB.batch<{ extra_state: string }>([
+    env.DB.prepare("SELECT extra_state FROM links WHERE discord_id = ?").bind(discordId),
+    env.DB.prepare(
+      `UPDATE links SET extra_state = (
+         SELECT json_group_array(json(kept.value)) FROM (
+           SELECT entry.value AS value FROM json_each(CASE WHEN json_valid(links.extra_state) THEN links.extra_state ELSE '[]' END) AS entry
+            WHERE json_extract(entry.value, '$.role_id') IS NOT ?2
+           UNION ALL SELECT ?3
+         ) AS kept)
+       WHERE discord_id = ?1
+       RETURNING extra_state`,
+    ).bind(discordId, entry.role_id, JSON.stringify(entry)),
+  ]);
+  const was = before?.results[0]?.extra_state;
+  const now = after?.results[0]?.extra_state;
+  return was === undefined || now === undefined ? null : { before: was, after: now };
+}
+
+// Drops the entries for these roles, so the next apply treats each as not yet
+// given and gives it again, as the bot's, if it's still earned.
+export async function dropExtraEntries(
+  env: Env,
+  discordId: string,
+  githubId: number,
+  roleIds: readonly string[],
+): Promise<void> {
   await env.DB.prepare(
     `UPDATE links SET extra_state = (
-       SELECT json_group_array(json(kept.value)) FROM (
-         SELECT entry.value AS value FROM json_each(CASE WHEN json_valid(links.extra_state) THEN links.extra_state ELSE '[]' END) AS entry
-          WHERE json_extract(entry.value, '$.role_id') IS NOT ?2
-         UNION ALL SELECT ?3
-       ) AS kept)
-     WHERE discord_id = ?1`,
+       SELECT json_group_array(json(entry.value))
+         FROM json_each(CASE WHEN json_valid(links.extra_state) THEN links.extra_state ELSE '[]' END) AS entry
+        WHERE json_extract(entry.value, '$.role_id') NOT IN (SELECT value FROM json_each(?3)))
+     WHERE discord_id = ?1 AND github_id = ?2`,
   )
-    .bind(discordId, entry.role_id, JSON.stringify(entry))
+    .bind(discordId, githubId, JSON.stringify(roleIds))
     .run();
 }
 
