@@ -347,6 +347,8 @@
   "update_chat_message_tool_calls": "update_chat_message_tool_calls",
   "update_chat_session": "update_chat_session",
   "update_chat_session_autopilot_mode": "update_chat_session_autopilot_mode",
+  "update_chat_session_interview_ending": "update_chat_session_interview_ending",
+  "update_chat_session_interview_stage": "update_chat_session_interview_stage",
   "update_chat_session_llm_route": "update_chat_session_llm_route",
   "update_chat_session_pinned": "update_chat_session_pinned",
   "update_chat_session_status": "update_chat_session_status",
@@ -815,7 +817,8 @@
     "*, organization_id: str | None = None",
     "*, team_id: str | None = None",
     "*, metadata: backend.copilot.model.ChatSessionMetadata | None = None",
-    "*, expert_id: str | None = None"
+    "*, expert_id: str | None = None",
+    "*, title: str | None = None"
    ],
    "returns": "backend.copilot.model.ChatSessionInfo"
   },
@@ -906,7 +909,8 @@
     "*, about: str | None = None",
     "*, boundaries: str | None = None",
     "*, weekly_budget: int | None = None",
-    "*, attachments: list[backend.api.features.experts.models.RaiseAttachment] | None = None"
+    "*, attachments: list[backend.api.features.experts.models.RaiseAttachment] | None = None",
+    "*, category: Literal['marketing', 'sales', 'finance', 'support', 'operations', 'research', 'content', 'development', 'general'] | None = None"
    ],
    "returns": "backend.api.features.experts.models.RaiseResult"
   },
@@ -3254,6 +3258,23 @@
     "session_id: str",
     "user_id: str",
     "mode: str"
+   ],
+   "returns": "bool"
+  },
+  "update_chat_session_interview_ending": {
+   "params": [
+    "session_id: str",
+    "user_id: str",
+    "ending: str"
+   ],
+   "returns": "bool"
+  },
+  "update_chat_session_interview_stage": {
+   "params": [
+    "session_id: str",
+    "user_id: str",
+    "stage: str",
+    "first_task: str | None = None"
    ],
    "returns": "bool"
   },

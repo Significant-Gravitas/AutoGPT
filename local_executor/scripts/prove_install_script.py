@@ -13,12 +13,28 @@ on Windows 10 and 11). Every file is served as application/octet-stream,
 the type a deployment gives a .ps1, which says nothing about the file being
 text.
 
+The command for macOS and Linux fetches /install.sh, at a deployment's
+root. That is no file: the frontend writes it for each deployment, with the
+deployment's two addresses in it, and it fetches the installer under
+/local-pc/ and hands it those (autogpt_platform/frontend/src/app/install.sh).
+This has no frontend to ask, so it answers /install.sh with what one answers
+for a deployment on this computer, as the frontend's own tests hold it to
+the route, with this server's address where that deployment's is.
+
 --archive takes a build that scripts/build_standalone.py made for this
 computer and installs it through AUTOGPT_SHIM_INSTALL_ARCHIVE. It then
 runs the command again, updates to two more builds (the same archive with
 one byte of its licence changed), has the companion write its autostart
 entry, checks that the script refuses what it should, and removes each
 install with the README's commands.
+
+On macOS and Linux the command goes on from the install to connect the
+computer to the AutoGPT that served it, unless it is handed `install-only`,
+which is how every stage above runs it. It is then run as the card gives
+it as well, as far as that goes with no AutoGPT to sign in to: the build is
+handed the addresses and refuses one it can't use, and with no keychain it
+signs nothing in and starts nothing. The installer by its own address,
+with nothing after it, installs and hands the build nothing.
 
 It also has the script download the build, with no network and no release:
 the releases are folders on this computer, laid out as GitHub lays out a
@@ -79,10 +95,46 @@ PUBLIC = REPOSITORY / "autogpt_platform" / "frontend" / "public"
 PACKAGE = REPOSITORY / "local_executor"
 README = PACKAGE / "README.md"
 SCRIPT = "local-pc/install.ps1" if WINDOWS else "local-pc/install.sh"
+# Where the card's command fetches the script from. For macOS and Linux
+# that is the command at a deployment's root, which fetches the installer
+# under /local-pc/ and hands it the deployment's two addresses.
+FETCHED = f"/{SCRIPT}" if WINDOWS else "/install.sh"
+# What the frontend answers there for a deployment on this computer, kept
+# word for word by its own tests (src/app/install.sh/__tests__), the
+# address that text was written for, and that deployment's backend.
+ROOT_COMMAND = (
+    REPOSITORY
+    / "autogpt_platform"
+    / "frontend"
+    / "src"
+    / "app"
+    / "install.sh"
+    / "__tests__"
+    / "served"
+    / "this-computer.sh"
+)
+ROOT_COMMAND_IS_FOR = "http://localhost:3000"
+ROOT_COMMAND_BACKEND = "http://localhost:8006"
+# What the command is handed to install and do no more. The one at the root
+# goes on to connect the computer unless it is told so; install.ps1 only
+# installs.
+INSTALL_ONLY: tuple[str, ...] = () if WINDOWS else ("install-only",)
+# What each command ends with where it only installed.
+THEN = "go back to AutoGPT" if WINDOWS else 'run the command again without "install-only"'
 COMPANION = "autogpt-local-executor"
 NAME = "autogpt-shim"
 PROGRAM = f"{NAME}.exe" if WINDOWS else NAME
-FAILED = "AutoGPT Local PC install failed:"
+# What each script calls what it installs, in the lines a person reads.
+# install.sh says AutoGPT in every one. install.ps1 names the part still:
+# its lines are as they were, and are held to that here.
+FAILED = "AutoGPT Local PC install failed:" if WINDOWS else "AutoGPT install failed:"
+INSTALLS = "the Local PC executor" if WINDOWS else "AutoGPT"
+NO_DOWNLOAD = "no Local PC executor download" if WINDOWS else "no download for this installer"
+RESTART_IT = (
+    "If the executor is running, restart it"
+    if WINDOWS
+    else "If AutoGPT is running on this computer, restart it"
+)
 ARCHIVE_SETTING = "AUTOGPT_SHIM_INSTALL_ARCHIVE"
 RELEASE_SETTING = "AUTOGPT_SHIM_INSTALL_RELEASE"
 # The file of a release that lists its downloads' checksums.
@@ -114,13 +166,26 @@ POWERSHELLS = ("powershell.exe", "pwsh.exe")
 # ── What is served, and the command that fetches it ──────────────────────────
 
 
+def root_command(address: str) -> bytes:
+    """What a deployment at `address`, on this computer over plain HTTP,
+    answers at /install.sh."""
+    text = ROOT_COMMAND.read_bytes().decode("ascii")
+    if text.count(f"installer='{ROOT_COMMAND_IS_FOR}/local-pc/install.sh'\n") != 1:
+        raise SystemExit(f"NOT PROVED: {ROOT_COMMAND} is the command of {ROOT_COMMAND_IS_FOR}")
+    if text.count(f"platform_url='{ROOT_COMMAND_BACKEND}'\n") != 1:
+        raise SystemExit(f"NOT PROVED: {ROOT_COMMAND} names the backend {ROOT_COMMAND_BACKEND}")
+    return text.replace(ROOT_COMMAND_IS_FOR, address).encode("ascii")
+
+
 class _NoTextType(http.server.SimpleHTTPRequestHandler):
-    """Serves a folder, and keeps the paths it was asked for. A path under
-    /redirect/ answers with a redirect to the path without it. One under
-    /stalled/ is never answered. A file that has another beside it named
-    `<file>.once` is answered with that one, the first time it is asked
-    for. A path that has a file beside it named `<path>.dropped` has its
-    connection closed with nothing said, the first time it is asked for."""
+    """Serves a folder, and keeps the paths it was asked for. /install.sh is
+    answered with the command at a deployment's root, for this server's own
+    address. A path under /redirect/ answers with a redirect to the path
+    without it. One under /stalled/ is never answered. A file that has
+    another beside it named `<file>.once` is answered with that one, the
+    first time it is asked for. A path that has a file beside it named
+    `<path>.dropped` has its connection closed with nothing said, the first
+    time it is asked for."""
 
     asked: list[str]
     closing: threading.Event
@@ -133,6 +198,16 @@ class _NoTextType(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         self.asked.append(self.path)
+        if self.path == "/install.sh":
+            host, port = self.server.server_address[:2]
+            content = root_command(f"http://{host}:{port}")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(content)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(content)
+            return
         if self.path.startswith("/redirect/"):
             self.send_response(302)
             self.send_header("Location", self.path.removeprefix("/redirect"))
@@ -215,15 +290,18 @@ def served_changed(change: Callable[[str], str]) -> Iterator[str]:
 
 
 def card_command(address: str, *options: str, powershell: bool = WINDOWS) -> str:
-    """The setup card's command for this OS (LocalExecutorSetup/helpers.ts),
-    as the card gives it for an address on this computer over plain HTTP,
-    which the one served here is: curl follows no redirect, as irm follows
-    none. For an HTTPS address the card holds curl to HTTPS instead;
-    prove_curl_is_held_to_https checks this computer's curl honours that."""
+    """The one command for this OS, as it is given for an address on this
+    computer over plain HTTP, which the one served here is: curl follows
+    no redirect, as irm follows none. For an HTTPS address the command is
+    `curl -fsSL <address>/install.sh | sh`.
+
+    On macOS and Linux the command with nothing after it goes on to connect
+    the computer to the AutoGPT at `address`; `options` are what follows
+    `sh -s --` (`install-only`, or the addresses of another AutoGPT)."""
     if powershell:
         return f"irm -MaximumRedirection 0 '{address}/local-pc/install.ps1' | iex"
     shell = " ".join(["sh", "-s", "--", *options]) if options else "sh"
-    return f"curl -fsSL --max-redirs 0 '{address}/local-pc/install.sh' | {shell}"
+    return f"curl -fsSL --max-redirs 0 {address}/install.sh | {shell}"
 
 
 def run(
@@ -288,8 +366,12 @@ class Terminal:
         then: str = "",
         path: str = "",
     ) -> tuple[int, str]:
-        """Run the card's command, and `then` after it in the same shell."""
-        line = card_command(address + path, *options) + (f"; {then}" if then else "")
+        """Run the command, and `then` after it in the same shell. With no
+        `options` it installs and does no more (INSTALL_ONLY): connecting
+        is prove_connect's, which hands the script what the card does."""
+        line = card_command(address + path, *(options or INSTALL_ONLY)) + (
+            f"; {then}" if then else ""
+        )
         return self.run_line(line, host=host)
 
     def run_line(self, line: str, *, host: str = POWERSHELLS[0]) -> tuple[int, str]:
@@ -973,10 +1055,10 @@ def ended_process() -> int:
 
 
 def prove_curl_is_held_to_https(address: str, terminal: Terminal) -> None:
-    """On an HTTPS deployment the card's command gives curl these options.
+    """The script gives curl these options for every download it makes.
     This computer's curl has to know them, and to refuse plain HTTP under
     them, which the address served here is."""
-    with stage("This computer's curl refuses plain HTTP when the card's command holds it to HTTPS"):
+    with stage("This computer's curl refuses plain HTTP when the script holds it to HTTPS"):
         terminal.run(["curl", "--version"])
         held = ["curl", "--proto", "=https", "--tlsv1.2", "-fsSL", f"{address}/{SCRIPT}"]
         status, said = terminal.run(held)
@@ -993,7 +1075,7 @@ def prove_no_redirect_is_followed(
     each to follow none: a deployment serves the script itself. Here the
     address answers with a redirect to the script, which would install if
     it were followed."""
-    script = f"/{SCRIPT}"
+    script = FETCHED
     for host in POWERSHELLS if WINDOWS else ("sh",):
         with stage(f"The card's command follows no redirect ({host})"):
             fresh = Install(terminal.at_home(scratch / f"redirected-{host.split('.')[0]}"))
@@ -1044,10 +1126,10 @@ def prove_first_install(address: str, install: Install, build: Build) -> tuple[s
         )
         expect(build.sha256 in said, "it prints the SHA-256 of the build it was given")
         expect("restart it" not in said, "it does not speak of an executor to restart")
-        expect("go back to AutoGPT" in said, "it sends the person back to AutoGPT")
+        expect(THEN in said, f"it says what comes next ({THEN})")
         if given is not None:
             expect("works in this window now" in said, "it says this window needs no restart")
-            after = said.split("go back to AutoGPT", 1)[1]
+            after = said.split(THEN, 1)[1]
             expect(build.says in after, "the next command in that window found it")
             expect_account_path(
                 (f"{install.commands};{given[0]}", given[1]),
@@ -1149,9 +1231,7 @@ def prove_updates(
             ).install(address)
             expect(status == 0, "the command succeeds")
             expect(f"Installed {second.says}:" in said, "it says what it installed")
-            expect(
-                "If the executor is running, restart it" in said, "it says to restart the executor"
-            )
+            expect(RESTART_IT in said, "it says to restart what is running")
             install.expect_is(second)
             if not WINDOWS:
                 expect(
@@ -1291,12 +1371,12 @@ def prove_refusals(address: str, install: Install, there: Build, scratch: Path) 
         (
             "An archive without the driver",
             stand_in_build(scratch / "no-driver", there, program=not_a_program, driver=False),
-            "does not hold the Local PC executor as this installer knows it",
+            f"does not hold {INSTALLS} as this installer knows it",
         ),
         (
             "An archive without the program",
             stand_in_build(scratch / "no-program", there, program=None, driver=True),
-            "does not hold the Local PC executor as this installer knows it",
+            f"does not hold {INSTALLS} as this installer knows it",
         ),
     ):
         with stage(f"{title} is refused"):
@@ -1313,6 +1393,139 @@ def prove_refusals(address: str, install: Install, there: Build, scratch: Path) 
         expect_refused(status, said, "could not unpack")
 
     with stage("The install that was there is untouched by all of it"):
+        install.expect_is(there)
+        install.expect_tidy()
+
+
+# ── The command that goes on to connect ──────────────────────────────────────
+
+
+def prove_connect(address: str, install: Install, there: Build, scratch: Path) -> None:
+    """The card's command as it connects the computer (macOS and Linux):
+    the installer hands on to the build, with the addresses it was given.
+    An address after the command goes in the deployment's place, and the
+    one of the two that was left out stays the deployment's.
+
+    As far as that goes with no AutoGPT to sign in to. The build refuses an
+    address it can't connect to, before it signs anything in. And with no
+    keychain, which is this proof's own environment on Linux, it signs
+    nothing in and starts nothing. Past that it would open a browser and
+    wait for a person, so a Mac, which has a keychain, stops before that."""
+    given = install.terminal.having(**{ARCHIVE_SETTING: str(there.archive)})
+    asked = scratch / "service-manager-asked"
+
+    def asked_for() -> list[str]:
+        return asked.read_text(encoding="utf-8").splitlines() if asked.exists() else []
+
+    with stage("The installer by its own address, with nothing after it, connects to nothing"):
+        # The command a setup card from before the one command gives, for
+        # every deployment: the installer itself, and then commands of its
+        # own to sign in and start. Which AutoGPT is never the installer's
+        # to choose, so with no address it installs and does no more.
+        before = asked_for()
+        status, said = given.run_line(
+            f"curl -fsSL --max-redirs 0 '{address}/local-pc/install.sh' | sh"
+        )
+        said = " ".join(said.split())
+        expect(status == 0, f"the command succeeds ({status})")
+        expect(f"{there.says} is already installed:" in said, "the install is as it was")
+        expect(
+            said.endswith("Next, go back to AutoGPT and run the sign-in command it shows."),
+            "it ends by sending the person back to AutoGPT, and nothing of the build follows",
+        )
+        expect(asked_for() == before, "no service manager was asked anything")
+        install.expect_is(there)
+        install.expect_tidy()
+    with stage("The command hands the build the addresses, and the build refuses one it can't use"):
+        before = asked_for()
+        status, said = given.install(
+            address,
+            "--platform-url",
+            "http://autogpt.example",
+            "--platform-oauth-url",
+            "https://autogpt.example/auth",
+        )
+        said = " ".join(said.split())
+        expect(f"{there.says} is already installed:" in said, "the install is as it was")
+        expect(
+            "--platform-url is not an address AutoGPT can connect to" in said,
+            "the build names the option whose address it refuses",
+        )
+        expect(status == 78, f"the command ends as the build does for it (78, not {status})")
+        expect(
+            "go back to AutoGPT" not in said and THEN not in said,
+            "it sends the person to no next step",
+        )
+        expect(asked_for() == before, "no service manager was asked anything")
+        install.expect_is(there)
+        install.expect_tidy()
+    if MACOS:
+        return
+    with stage("With no keychain, nothing is signed in and nothing is started"):
+        before = asked_for()
+        # No keychain, whatever the shell this proof is run from says of
+        # one: a PYTHON_KEYRING_BACKEND of its own reaches the build, and
+        # one that keeps nothing and refuses nothing (keyring's `null`)
+        # answers that no sign-in is kept, which sends the build on to a
+        # sign-in nobody is there to make.
+        no_keychain = given.having(PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring")
+        status, said = no_keychain.install(address, "--platform-url", "https://autogpt.example")
+        said = " ".join(said.split())
+        expect(
+            "No keychain can be reached from this terminal, and one is where AutoGPT keeps its "
+            "sign-in." in said,
+            "the build says what keeps it from signing in",
+        )
+        expect(
+            "Whether it is signed in can't be read until the keychain can be" in said,
+            "and what is true of the computer",
+        )
+        # The address this run gave, and for the one it did not give the
+        # deployment's own: never one the program would choose by itself.
+        expect(
+            f"--platform-url https://autogpt.example --platform-oauth-url {address}/auth connect"
+            in said,
+            "and the command that goes on from there: for the address it was given, with the "
+            "deployment's own sign-in pages",
+        )
+        expect(status == 1, f"the command ends with 1 (not {status})")
+        looked = asked_for()[len(before) :]
+        # Asked twice, and only asked: when the run begins, and once more
+        # for what it says of the computer after the keychain's answer,
+        # which a keychain can take a minute to give.
+        expect(
+            looked
+            == [
+                "systemctl --user show "
+                "--property=ActiveState,UnitFileState,NeedDaemonReload,MainPID autogpt-shim.service"
+            ]
+            * 2,
+            "the service manager was asked what it has of AutoGPT, at the start and for the "
+            f"last lines, and told nothing ({looked})",
+        )
+        install.expect_is(there)
+        install.expect_tidy()
+    with stage("With nothing after it, the command connects to the AutoGPT that served it"):
+        # The command as the card gives it, and no word after it: the
+        # deployment's own two addresses reach the build, and no other.
+        status, said = no_keychain.run_line(card_command(address))
+        said = " ".join(said.split())
+        expect(
+            "No keychain can be reached from this terminal, and one is where AutoGPT keeps its "
+            "sign-in." in said,
+            "the build was handed on to, and says what keeps it from signing in",
+        )
+        expect(
+            f"--platform-url {ROOT_COMMAND_BACKEND} --platform-oauth-url {address}/auth connect"
+            in said,
+            "the command it gives to go on names the deployment that served the command: "
+            f"its backend ({ROOT_COMMAND_BACKEND}) and its sign-in pages ({address}/auth)",
+        )
+        expect(
+            "agpt.co" not in said,
+            "and nothing it says names the hosted AutoGPT",
+        )
+        expect(status == 1, f"the command ends with 1 (not {status})")
         install.expect_is(there)
         install.expect_tidy()
 
@@ -1534,8 +1747,8 @@ def prove_downloads(
     install = Install(terminal.at_home(scratch / "Jürgen 山田's home"))
     if WINDOWS:
         give_account_path("REG_SZ")
-    looking = "Looking for the Local PC executor in"
-    downloading = f"Downloading the Local PC executor for this computer ({this_target()})"
+    looking = f"Looking for {INSTALLS} in"
+    downloading = f"Downloading {INSTALLS} for this computer ({this_target()})"
 
     with stage("A release that cannot be reached is refused, and nothing is left behind"):
         with downloads.reaching(None, install.terminal, address) as (reaching, script):
@@ -1564,9 +1777,7 @@ def prove_downloads(
         ):
             with downloads.reaching(empty, install.terminal, address) as (reaching, script):
                 status, said = reaching.install(script, host=host)
-            expect_refused(
-                status, said, "the newest AutoGPT release has no Local PC executor download yet"
-            )
+            expect_refused(status, said, f"the newest AutoGPT release has {NO_DOWNLOAD} yet")
             expect(
                 "arrive a few minutes after it is published" in " ".join(said.split()),
                 "it says the downloads arrive shortly after a release",
@@ -1585,9 +1796,7 @@ def prove_downloads(
             named = install.terminal.having(**{RELEASE_SETTING: "v0.0.0-not-there"})
             with downloads.reaching(empty, named, address) as (reaching, script):
                 status, said = reaching.install(script, host=host)
-            expect_refused(
-                status, said, "the release v0.0.0-not-there has no Local PC executor download"
-            )
+            expect_refused(status, said, f"the release v0.0.0-not-there has {NO_DOWNLOAD}")
             install.expect_nothing()
 
     # Windows PowerShell now and then loses the connection on GitHub's
@@ -1598,9 +1807,7 @@ def prove_downloads(
         with stage(f"A connection that is closed once is tried again ({host})"):
             with downloads.reaching(dropping, install.terminal, address) as (reaching, script):
                 status, said = reaching.install(script, host=host)
-            expect_refused(
-                status, said, "the newest AutoGPT release has no Local PC executor download yet"
-            )
+            expect_refused(status, said, f"the newest AutoGPT release has {NO_DOWNLOAD} yet")
             expect(
                 "can reach github.com" not in " ".join(said.split()),
                 "and does not send the person to check their network",
@@ -1694,7 +1901,7 @@ def prove_release(address: str, terminal: Terminal, tag: str, *, made_for: bool 
         status, said = named.with_path(install.commands, on=False).install(address)
         expect(status == 0, f"the command succeeds ({time.monotonic() - started:.0f} s)")
         expect(
-            f"Looking for the Local PC executor in the release {tag}..." in said,
+            f"Looking for {INSTALLS} in the release {tag}..." in said,
             "it says which release it looks in",
         )
         answer = install.version()
@@ -1815,6 +2022,8 @@ def prove_build(public: Served, archive: Path, scratch: Path, tidy: contextlib.E
         prove_update_while_running(address, install, third, first, scratch)
         there = first
     prove_refusals(address, install, there, scratch)
+    if not WINDOWS:
+        prove_connect(address, install, there, scratch)
     if WINDOWS:
         prove_a_build_that_does_not_start_in_place_is_taken_out(address, install, there, scratch)
     else:

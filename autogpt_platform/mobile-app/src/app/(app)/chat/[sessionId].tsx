@@ -25,6 +25,7 @@ export default function ChatScreen() {
     refetch,
     expertID,
     identity,
+    recipientName,
     newChat,
     isFilesOpen,
     openFiles,
@@ -52,6 +53,7 @@ export default function ChatScreen() {
           sessionID={sessionID}
           detail={detail}
           isCached={isCached}
+          recipientName={recipientName}
         />
       );
     }
