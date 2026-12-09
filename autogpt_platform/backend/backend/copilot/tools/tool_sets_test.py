@@ -43,8 +43,8 @@ def _empty_registry_sources():
             ),
         ),
         patch(
-            "backend.copilot.tools.session_registry.is_skills_feature_enabled",
-            AsyncMock(return_value=False),
+            "backend.copilot.tools.session_registry.list_all_skills",
+            AsyncMock(return_value=[]),
         ),
     ):
         yield

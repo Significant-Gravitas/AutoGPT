@@ -109,7 +109,6 @@ from backend.data.workspace_scope import (
 )
 from backend.executor.cluster_lock import AsyncClusterLock
 from backend.util.exceptions import ConflictError
-from backend.util.feature_flag import Flag, is_feature_enabled
 from backend.util.settings import Config
 from backend.util.workspace import SkillPackageFile, WorkspaceManager
 from backend.util.workspace_storage import compute_file_checksum
@@ -3100,18 +3099,6 @@ _UPDATE_HINTS = {
 }
 
 
-async def is_skills_feature_enabled(user_id: str | None) -> bool:
-    """Per-user kill-switch for the skills feature (``COPILOT_SKILLS``
-    feature flag).  Default-on; the flag exists only so we can
-    disable the feature without a redeploy.  Anonymous calls
-    (no ``user_id``) treat as enabled so unauthenticated paths don't
-    surprise-break.
-    """
-    if not user_id:
-        return True
-    return await is_feature_enabled(Flag.COPILOT_SKILLS, user_id, default=True)
-
-
 async def skills_context_block(
     user_id: str | None, expert_id: str | None = None
 ) -> ContextBlock | None:
@@ -3119,15 +3106,9 @@ async def skills_context_block(
     item per skill.  ``None`` when there are no skills to show, so
     sessions with no skill state don't pay the tag overhead.
 
-    Also ``None`` when the ``COPILOT_SKILLS`` LD flag is off for this
-    user, so the kill-switch fully suppresses the per-turn index cost
-    (no list query, no Redis hit, nothing to cache).
-
     ``expert_id`` is the session's persisted expert attribution; the index
     then holds platform defaults plus that expert's own skills.
     """
-    if not await is_skills_feature_enabled(user_id):
-        return None
     entries = skills_index_entries(await list_all_skills(user_id, expert_id))
     if not entries:
         return None
@@ -3199,14 +3180,12 @@ async def build_skills_update_notice(
     context the engines prepend to the current turn's model input without
     persisting, mirroring the builder-context pattern.
 
-    Never raises: a registry or flag lookup failure degrades to ``""`` so
-    a skills hiccup can't block the turn.
+    Never raises: a registry lookup failure degrades to ``""`` so a skills
+    hiccup can't block the turn.
     """
     if not user_id:
         return ""
     try:
-        if not await is_skills_feature_enabled(user_id):
-            return ""
         current = await list_all_skills(user_id, expert_id, require_complete=True)
     except Exception:
         logger.exception("[skills] failed to diff skills for update notice")
@@ -3464,17 +3443,6 @@ class StoreSkillTool(BaseTool):
             return ErrorResponse(
                 message=owner, error="access_denied", session_id=session_id
             )
-        if not await is_skills_feature_enabled(user_id):
-            return ErrorResponse(
-                message=(
-                    "Skill registry is currently disabled for this user. "
-                    "Re-enable the ``copilot-skills`` feature flag to "
-                    "use ``store_skill`` / ``read_skill`` / ``delete_skill`` "
-                    "/ ``list_skills``."
-                ),
-                error="feature_disabled",
-                session_id=session_id,
-            )
 
         try:
             parsed = await store_user_skill(
@@ -3722,12 +3690,6 @@ class ReadSkillTool(BaseTool):
         **kwargs,
     ) -> ToolResponseBase:
         session_id = session.session_id
-        if not await is_skills_feature_enabled(user_id):
-            return ErrorResponse(
-                message="Skill registry is currently disabled for this user.",
-                error="feature_disabled",
-                session_id=session_id,
-            )
         name = name.strip().lower()
         if not name:
             return ErrorResponse(message="name is required", session_id=session_id)
@@ -3922,12 +3884,6 @@ class DeleteSkillTool(BaseTool):
             return ErrorResponse(
                 message=owner, error="access_denied", session_id=session_id
             )
-        if not await is_skills_feature_enabled(user_id):
-            return ErrorResponse(
-                message="Skill registry is currently disabled for this user.",
-                error="feature_disabled",
-                session_id=session_id,
-            )
         try:
             slug = await delete_user_skill(
                 user_id, name, expert_id=owner.expert_id, scope=owner.scope
@@ -3994,12 +3950,6 @@ class ListSkillsTool(BaseTool):
         expert_id: str | None = None,
         **kwargs,
     ) -> ToolResponseBase:
-        if not await is_skills_feature_enabled(user_id):
-            return ErrorResponse(
-                message="Skill registry is currently disabled for this user.",
-                error="feature_disabled",
-                session_id=session.session_id,
-            )
         owner_id: str | None = None
         owner_scope: WorkspaceScope | None = None
         if user_id:
