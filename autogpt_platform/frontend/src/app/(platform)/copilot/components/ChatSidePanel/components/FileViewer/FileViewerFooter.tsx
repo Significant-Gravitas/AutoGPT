@@ -10,6 +10,10 @@ interface Props {
   sizeBytes?: number;
   /** Set for an image once it has loaded. */
   image?: ImageMetrics | null;
+  /** Set for a PDF once it has opened. */
+  pageCount?: number;
+  /** The file can be zoomed, so the strip offers the way back to fitted. */
+  canFit?: boolean;
   isFitted?: boolean;
   onToggleFit?: () => void;
 }
@@ -21,10 +25,20 @@ export function FileViewerFooter({
   typeLabel,
   sizeBytes,
   image,
+  pageCount,
+  canFit = false,
   isFitted,
   onToggleFit,
 }: Props) {
-  const about = [extensionOf(fileName) || typeLabel, formatBytes(sizeBytes)]
+  const pages =
+    pageCount === undefined
+      ? ""
+      : `${pageCount} ${pageCount === 1 ? "page" : "pages"}`;
+  const about = [
+    extensionOf(fileName) || typeLabel,
+    formatBytes(sizeBytes),
+    pages,
+  ]
     .filter(Boolean)
     .join(" · ");
 
@@ -38,14 +52,14 @@ export function FileViewerFooter({
       >
         {about}
       </Text>
-      {image && onToggleFit && (
+      {canFit && onToggleFit && (
         <button
           type="button"
           onClick={onToggleFit}
           aria-label={isFitted ? "Show at actual size" : "Fit to panel"}
           className="rounded-sm px-1 text-caption font-medium text-foreground-secondary transition-colors duration-fast ease-out hover:text-foreground-strong focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
         >
-          {isFitted ? "1:1" : "Fit"}
+          {isFitted ? "100%" : "Fit"}
         </button>
       )}
       {image && (

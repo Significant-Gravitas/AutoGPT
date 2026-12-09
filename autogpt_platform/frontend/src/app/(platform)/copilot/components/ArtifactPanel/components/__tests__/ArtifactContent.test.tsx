@@ -37,6 +37,14 @@ vi.mock(
   }),
 );
 
+// pdf.js draws on a canvas from a worker, neither of which jsdom has; what
+// matters here is which URL the viewer is handed.
+vi.mock("../PdfDocument", () => ({
+  PdfDocument: ({ url }: { url: string }) => (
+    <div data-testid="pdf-document" data-url={url} />
+  ),
+}));
+
 vi.mock("../ArtifactReactPreview", () => ({
   ArtifactReactPreview: vi.fn(
     ({ source, title }: { source: string; title: string }) => (
@@ -391,7 +399,7 @@ describe("ArtifactContent", () => {
 
   // ── PDF ───────────────────────────────────────────────────────────
 
-  it("renders PDF artifact in unsandboxed iframe with blob URL", async () => {
+  it("renders a PDF artifact from its blob URL, with no iframe", async () => {
     const blobUrl = "blob:http://localhost/fake-pdf-blob";
     vi.stubGlobal(
       "URL",
@@ -418,11 +426,10 @@ describe("ArtifactContent", () => {
     );
 
     await waitFor(() => {
-      const iframe = container.querySelector("iframe");
-      expect(iframe).toBeTruthy();
-      expect(iframe?.getAttribute("src")).toBe(blobUrl);
-      // No sandbox attribute — Chrome blocks PDF in sandboxed iframes
-      expect(iframe?.hasAttribute("sandbox")).toBe(false);
+      expect(screen.getByTestId("pdf-document").getAttribute("data-url")).toBe(
+        blobUrl,
+      );
+      expect(container.querySelector("iframe")).toBeNull();
     });
   });
 
@@ -456,7 +463,7 @@ describe("ArtifactContent", () => {
         mimeType: "application/pdf",
       });
 
-      const { container } = render(
+      render(
         <ArtifactContent
           artifact={artifact}
           isSourceView={false}
@@ -465,9 +472,9 @@ describe("ArtifactContent", () => {
       );
 
       await waitFor(() => {
-        expect(container.querySelector("iframe")?.getAttribute("src")).toBe(
-          "blob:http://localhost/octet-pdf",
-        );
+        expect(
+          screen.getByTestId("pdf-document").getAttribute("data-url"),
+        ).toBe("blob:http://localhost/octet-pdf");
       });
       expect(createObjectURL).toHaveBeenCalledTimes(1);
       expect(createObjectURL.mock.calls[0][0].type).toBe("application/pdf");
@@ -554,6 +561,7 @@ describe("ArtifactContent", () => {
       expect(screen.getByText(/not a valid PDF/)).toBeTruthy();
       expect(createObjectURL).not.toHaveBeenCalled();
       expect(container.querySelector("iframe")).toBeNull();
+      expect(screen.queryByTestId("pdf-document")).toBeNull();
     },
   );
 

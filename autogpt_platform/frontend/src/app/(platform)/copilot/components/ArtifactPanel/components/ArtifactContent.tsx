@@ -3,6 +3,7 @@
 import { Text } from "@/components/atoms/Text/Text";
 import { globalRegistry } from "@/components/contextual/OutputRenderers";
 import { codeRenderer } from "@/components/contextual/OutputRenderers/renderers/CodeRenderer";
+import dynamic from "next/dynamic";
 import { Suspense, useState } from "react";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import type { ArtifactRef } from "../../../store";
@@ -16,18 +17,34 @@ import {
   TAILWIND_CDN_URL,
   wrapWithHeadInjection,
 } from "@/lib/iframe-sandbox-csp";
+import type { PdfMetrics } from "./PdfDocument";
 import { useArtifactContent } from "./useArtifactContent";
+
+// pdf.js is large and needs the browser, so it loads only once a PDF opens.
+const PdfDocument = dynamic(
+  () => import("./PdfDocument").then((module) => module.PdfDocument),
+  { ssr: false, loading: () => <ArtifactSkeleton /> },
+);
+
+/** How a viewer with its own zoom buttons drives the PDF and reads it. */
+export interface PdfView {
+  zoom: number | null;
+  onMetrics: (metrics: PdfMetrics | null) => void;
+}
 
 interface Props {
   artifact: ArtifactRef;
   isSourceView: boolean;
   classification: ArtifactClassification;
+  /** Without one, a PDF stays fitted to the width. */
+  pdfView?: PdfView;
 }
 
 function ArtifactContentLoader({
   artifact,
   isSourceView,
   classification,
+  pdfView,
 }: Props) {
   const { content, pdfUrl, isLoading, error, scrollRef, retry } =
     useArtifactContent(artifact, classification);
@@ -82,6 +99,7 @@ function ArtifactContentLoader({
           pdfUrl={pdfUrl}
           isSourceView={isSourceView}
           classification={classification}
+          pdfView={pdfView}
         />
       </ArtifactErrorBoundary>
     </div>
@@ -218,12 +236,14 @@ function ArtifactRenderer({
   pdfUrl,
   isSourceView,
   classification,
+  pdfView,
 }: {
   artifact: ArtifactRef;
   content: string | null;
   pdfUrl: string | null;
   isSourceView: boolean;
   classification: ArtifactClassification;
+  pdfView?: PdfView;
 }) {
   // Image: render directly from URL (no content fetch)
   if (classification.type === "image") {
@@ -242,10 +262,14 @@ function ArtifactRenderer({
   }
 
   if (classification.type === "pdf" && pdfUrl) {
-    // Chromium does not render PDFs in sandboxed iframes. The fetch hook
-    // validates the response before creating this unsandboxed blob URL.
+    // The fetch hook validates the response before creating this blob URL.
     return (
-      <iframe src={pdfUrl} className="h-full w-full" title={artifact.title} />
+      <PdfDocument
+        key={pdfUrl}
+        url={pdfUrl}
+        zoom={pdfView?.zoom}
+        onMetrics={pdfView?.onMetrics}
+      />
     );
   }
 

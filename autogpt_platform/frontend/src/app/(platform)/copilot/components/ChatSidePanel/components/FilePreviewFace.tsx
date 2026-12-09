@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import type { PdfMetrics } from "../../ArtifactPanel/components/PdfDocument";
 import { ArtifactPreview } from "../../ArtifactPanel/components/ArtifactPreview";
 import { useArtifactPanel } from "../../ArtifactPanel/useArtifactPanel";
 import { FileViewerFooter } from "./FileViewer/FileViewerFooter";
@@ -38,6 +39,7 @@ export function FilePreviewFace({
   } = useArtifactPanel();
   const [zoom, setZoom] = useState<number | null>(null);
   const [metrics, setMetrics] = useState<ImageMetrics | null>(null);
+  const [pdfMetrics, setPdfMetrics] = useState<PdfMetrics | null>(null);
 
   // The store drops the file the moment the panel closes; keep the last one
   // on screen while it slides shut.
@@ -55,6 +57,7 @@ export function FilePreviewFace({
     if (lastShown?.artifact.id !== live.artifact.id) {
       setZoom(null);
       setMetrics(null);
+      setPdfMetrics(null);
     }
     setLastShown(live);
   }
@@ -63,7 +66,11 @@ export function FilePreviewFace({
 
   const { artifact } = shown;
   const isImage = shown.classification.type === "image" && !artifact.expert;
-  const scale = zoom ?? metrics?.fitScale ?? 1;
+  const isPdf = shown.classification.type === "pdf" && !artifact.expert;
+  // Both zoom from the scale that fits them to the stage.
+  const fitScale = isPdf ? pdfMetrics?.fitScale : metrics?.fitScale;
+  const scale = zoom ?? fitScale ?? 1;
+  const canZoom = (isImage && !!metrics) || (isPdf && !!pdfMetrics);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-surface select-text">
@@ -73,7 +80,7 @@ export function FilePreviewFace({
         onClosePanel={onClosePanel}
         isFullscreen={isFullscreen}
         onToggleFullscreen={onToggleFullscreen}
-        zoomPercent={isImage && metrics ? Math.round(scale * 100) : undefined}
+        zoomPercent={canZoom ? Math.round(scale * 100) : undefined}
         onZoomIn={() => setZoom(stepZoom(scale, "in"))}
         onZoomOut={() => setZoom(stepZoom(scale, "out"))}
         isSourceView={isSourceView}
@@ -96,6 +103,7 @@ export function FilePreviewFace({
           artifact={artifact}
           isSourceView={isSourceView}
           classification={shown.classification}
+          pdfView={isPdf ? { zoom, onMetrics: setPdfMetrics } : undefined}
         />
       )}
       <FileViewerFooter
@@ -103,6 +111,8 @@ export function FilePreviewFace({
         typeLabel={shown.classification.label}
         sizeBytes={artifact.sizeBytes}
         image={isImage ? metrics : null}
+        pageCount={isPdf ? pdfMetrics?.pageCount : undefined}
+        canFit={canZoom}
         isFitted={zoom === null}
         onToggleFit={() => setZoom(zoom === null ? 1 : null)}
       />
