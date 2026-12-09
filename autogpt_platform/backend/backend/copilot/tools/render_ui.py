@@ -7,7 +7,6 @@ from pydantic import ValidationError
 
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import CopilotPermissions
-from backend.util.feature_flag import Flag, is_feature_enabled
 
 from .base import BaseTool
 from .models import ErrorResponse, ResponseType, ToolResponseBase
@@ -61,7 +60,7 @@ class RenderUITool(BaseTool):
         ).from_outside()
 
 
-async def render_ui_disabled_tools(session: ChatSession) -> frozenset[str]:
+def render_ui_disabled_tools(session: ChatSession) -> frozenset[str]:
     """Hide ``render_ui`` where nobody would see its cards.
 
     Chat platforms can't draw them, and text-only callers keep only the final
@@ -83,8 +82,7 @@ async def render_ui_disabled_tools(session: ChatSession) -> frozenset[str]:
         or not session.user_id
     ):
         return hidden
-    enabled = await is_feature_enabled(Flag.COPILOT_VISUAL_ANSWERS, session.user_id)
-    return frozenset() if enabled else hidden
+    return frozenset()
 
 
 def shows_cards(output: Any) -> bool:

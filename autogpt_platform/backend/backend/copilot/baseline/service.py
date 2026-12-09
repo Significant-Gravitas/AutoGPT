@@ -2882,7 +2882,7 @@ async def stream_chat_completion_baseline(
         kickoff_turn_disabled_tools()
         if is_expert_kickoff_turn(session)
         else origin_disabled_tools(session.metadata.origin)
-        | await render_ui_disabled_tools(session)
+        | render_ui_disabled_tools(session)
     ) | interview_disabled_tools(session.metadata.kind)
     tools = get_available_tools(
         disabled_groups=disabled_tool_groups, disabled_tools=disabled_tools

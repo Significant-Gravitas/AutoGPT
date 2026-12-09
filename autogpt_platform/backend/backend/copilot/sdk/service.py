@@ -5982,7 +5982,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 if isinstance(e2b_sandbox, LocalPCShim)
                 else frozenset()
             )
-            | await render_ui_disabled_tools(session)
+            | render_ui_disabled_tools(session)
         )
         # run_capability reaches deferred tools by id; the same hidden set
         # must bound it, so it travels with the turn's execution context.

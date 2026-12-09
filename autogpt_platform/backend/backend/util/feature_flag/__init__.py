@@ -98,10 +98,6 @@ class Flag(str, Enum):
     # under way can still be read, ended and finished. Fail-closed.
     ONBOARDING_INTERVIEW_VOICE = "onboarding-interview-voice"
 
-    # Offers Otto the render_ui tool. The chat draws stored cards either way,
-    # so turning this off never breaks an old conversation.
-    COPILOT_VISUAL_ANSWERS = "copilot-visual-answers"
-
     # --- Dream-system gates (P0) ---
     #
     # No "enabled-users list" flag — per-flag targeting natively
