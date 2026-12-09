@@ -172,71 +172,6 @@ def _own_org_scope(organization_id: str | None) -> list[ChatSessionWhereInput]:
     ]
 
 
-class _Fit(NamedTuple):
-    rows: int  # how many of the window's newest rows to fetch
-    cut: bool  # older rows of the window were left out
-    size: int  # stored bytes of the rows to fetch
-
-
-async def _newest_rows_within(
-    session_id: str,
-    limit: int,
-    sequence_filter: dict[str, Any],
-    budget: int,
-    role: str | None = None,
-) -> _Fit:
-    """How many of the newest *limit* rows in the window fit in *budget*
-    stored bytes.
-
-    Sizes are summed in SQL, newest first, so an oversized window is never
-    fetched. Never below one row, so a page always makes progress, and a
-    window with no stored rows keeps *limit*.
-    """
-    conditions = ['"sessionId" = $1']
-    params: list[Any] = [session_id]
-    for key, condition in (
-        ("lt", '"sequence" < ${}::int'),
-        ("gte", '"sequence" >= ${}::int'),
-        ("in", '"sequence" = ANY(${}::int[])'),
-    ):
-        if key in sequence_filter:
-            params.append(sequence_filter[key])
-            conditions.append(condition.format(len(params)))
-    if role is not None:
-        params.append(role)
-        conditions.append(f'"role" = ${len(params)}')
-    params += [limit, budget]
-    fits = f'"running" <= ${len(params)}::bigint'
-    rows = await db.query_raw_with_schema(
-        f"""
-        SELECT COUNT(*) FILTER (WHERE {fits})::int AS "fit",
-               COUNT(*)::int AS "rows",
-               COALESCE(MAX("running") FILTER (WHERE {fits}), MIN("running"), 0)
-                   ::bigint AS "size"
-        FROM (
-            SELECT SUM("size") OVER (ORDER BY "sequence" DESC) AS "running"
-            FROM (
-                SELECT "sequence",
-                       COALESCE(octet_length("content"), 0)
-                       + COALESCE(octet_length("refusal"), 0)
-                       + COALESCE(octet_length("toolCalls"::text), 0)
-                       + COALESCE(octet_length("functionCall"::text), 0)
-                       + COALESCE(octet_length("metadata"::text), 0) AS "size"
-                FROM {{schema_prefix}}"ChatMessage"
-                WHERE {" AND ".join(conditions)}
-                ORDER BY "sequence" DESC
-                LIMIT ${len(params) - 1}::int
-            ) newest
-        ) sized
-        """,
-        *params,
-    )
-    fit, total, size = rows[0]["fit"], rows[0]["rows"], rows[0]["size"]
-    if fit == total:
-        return _Fit(limit, False, size)
-    return _Fit(max(1, fit), True, size)
-
-
 async def iter_chat_message_pages(
     session_id: str, *, role: str | None = None
 ) -> AsyncIterator[list[PrismaChatMessage]]:
@@ -470,6 +405,71 @@ async def _expand_for_visibility(
         results = prepend + results
         has_more = prepend[0].sequence > 0
     return results, has_more, budget
+
+
+async def _newest_rows_within(
+    session_id: str,
+    limit: int,
+    sequence_filter: dict[str, Any],
+    budget: int,
+    role: str | None = None,
+) -> "_Fit":
+    """How many of the newest *limit* rows in the window fit in *budget*
+    stored bytes.
+
+    Sizes are summed in SQL, newest first, so an oversized window is never
+    fetched. Never below one row, so a page always makes progress, and a
+    window with no stored rows keeps *limit*.
+    """
+    conditions = ['"sessionId" = $1']
+    params: list[Any] = [session_id]
+    for key, condition in (
+        ("lt", '"sequence" < ${}::int'),
+        ("gte", '"sequence" >= ${}::int'),
+        ("in", '"sequence" = ANY(${}::int[])'),
+    ):
+        if key in sequence_filter:
+            params.append(sequence_filter[key])
+            conditions.append(condition.format(len(params)))
+    if role is not None:
+        params.append(role)
+        conditions.append(f'"role" = ${len(params)}')
+    params += [limit, budget]
+    fits = f'"running" <= ${len(params)}::bigint'
+    rows = await db.query_raw_with_schema(
+        f"""
+        SELECT COUNT(*) FILTER (WHERE {fits})::int AS "fit",
+               COUNT(*)::int AS "rows",
+               COALESCE(MAX("running") FILTER (WHERE {fits}), MIN("running"), 0)
+                   ::bigint AS "size"
+        FROM (
+            SELECT SUM("size") OVER (ORDER BY "sequence" DESC) AS "running"
+            FROM (
+                SELECT "sequence",
+                       COALESCE(octet_length("content"), 0)
+                       + COALESCE(octet_length("refusal"), 0)
+                       + COALESCE(octet_length("toolCalls"::text), 0)
+                       + COALESCE(octet_length("functionCall"::text), 0)
+                       + COALESCE(octet_length("metadata"::text), 0) AS "size"
+                FROM {{schema_prefix}}"ChatMessage"
+                WHERE {" AND ".join(conditions)}
+                ORDER BY "sequence" DESC
+                LIMIT ${len(params) - 1}::int
+            ) newest
+        ) sized
+        """,
+        *params,
+    )
+    fit, total, size = rows[0]["fit"], rows[0]["rows"], rows[0]["size"]
+    if fit == total:
+        return _Fit(limit, False, size)
+    return _Fit(max(1, fit), True, size)
+
+
+class _Fit(NamedTuple):
+    rows: int  # how many of the window's newest rows to fetch
+    cut: bool  # older rows of the window were left out
+    size: int  # stored bytes of the rows to fetch
 
 
 async def create_chat_session(

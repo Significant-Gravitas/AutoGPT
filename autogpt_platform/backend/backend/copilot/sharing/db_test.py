@@ -629,16 +629,6 @@ class TestEnableChatShareState:
         assert state.share_token == "token-A"
 
 
-def _paged(*pages: list[Any]) -> Any:
-    """The chat's rows as the pager hands them over, a page at a time."""
-
-    async def iterate(_session_id: str, *, role: str | None = None):
-        for page in pages:
-            yield [row for row in page if role is None or row.role == role]
-
-    return patch("backend.copilot.sharing.db.iter_chat_message_pages", iterate)
-
-
 @pytest.mark.asyncio
 async def test_the_share_scans_read_the_chat_a_page_at_a_time(
     mock_prisma_calls, mock_transaction
@@ -683,6 +673,16 @@ async def test_the_share_scans_read_the_chat_a_page_at_a_time(
     assert sorted(
         call.kwargs["data"]["fileId"] for call in allowlisted.await_args_list
     ) == [file_a, file_b]
+
+
+def _paged(*pages: list[Any]) -> Any:
+    """The chat's rows as the pager hands them over, a page at a time."""
+
+    async def iterate(_session_id: str, *, role: str | None = None):
+        for page in pages:
+            yield [row for row in page if role is None or row.role == role]
+
+    return patch("backend.copilot.sharing.db.iter_chat_message_pages", iterate)
 
 
 def _mock_tool_msg(content: str):
