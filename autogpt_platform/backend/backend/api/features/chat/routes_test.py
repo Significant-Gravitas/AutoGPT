@@ -8195,7 +8195,12 @@ def test_a_routed_create_that_lost_a_race_to_otto_adopts_the_otto_chat(
 
     async def _first_attempt_lands(user_id: str, message: str):
         store[session_id] = ChatSession.new(
-            user_id, dry_run=False, session_id=session_id
+            user_id,
+            dry_run=False,
+            session_id=session_id,
+            # The tenancy a plain create takes from the request context.
+            organization_id="test-org",
+            team_id="test-team",
         )
         return _make_expert("expert-1")
 
