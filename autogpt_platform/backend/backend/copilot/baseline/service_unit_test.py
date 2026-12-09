@@ -100,8 +100,13 @@ async def test_expert_identity_failure_precedes_baseline_turn_mutation(
     )
 
     with (
+        # The real gate reads as on, so only a patch the engine honours ungates the turn.
         patch(
-            "backend.copilot.baseline.service.gate_active",
+            "backend.copilot.gate.is_feature_enabled",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "backend.copilot.gate.gate_active",
             new=AsyncMock(return_value=gated),
         ),
         patch(

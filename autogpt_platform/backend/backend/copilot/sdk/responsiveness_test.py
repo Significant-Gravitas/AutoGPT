@@ -136,8 +136,13 @@ async def test_expert_identity_failure_precedes_memory_read_and_write(gated: boo
     enqueue_mock = AsyncMock()
 
     with (
+        # The real gate reads as on, so only a patch the engine honours ungates the turn.
         patch(
-            "backend.copilot.sdk.service.gate_active",
+            "backend.copilot.gate.is_feature_enabled",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "backend.copilot.gate.gate_active",
             new=AsyncMock(return_value=gated),
         ),
         patch(

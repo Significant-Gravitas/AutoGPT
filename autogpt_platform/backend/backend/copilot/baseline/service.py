@@ -64,7 +64,7 @@ from backend.copilot.expert_kickoff import (
     is_expert_kickoff_turn,
     is_hidden_chat_message,
 )
-from backend.copilot.gate import active_mode, gate_active
+from backend.copilot.gate import active_mode
 from backend.copilot.gate.held import resolve_answered
 from backend.copilot.graphiti.context import fetch_warm_context
 from backend.copilot.graphiti.context_marker import append_injected_memory_block
@@ -2125,7 +2125,7 @@ async def stream_chat_completion_baseline(
         session.expert_id,
         organization_id=session.organization_id,
         team_id=session.team_id,
-        gated=await gate_active(session.user_id, session),
+        gated=(await active_mode(session.user_id, session)) is not None,
     )
 
     # The session row is the tenancy anchor; the turn entry's org/team only

@@ -324,7 +324,7 @@ class TestApplyBuildingModeRestart:
             new=mocker.AsyncMock(return_value="<building_guide>GUIDE</building_guide>"),
         )
         mocker.patch(
-            "backend.copilot.sdk.service.gate_active",
+            "backend.copilot.gate.gate_active",
             new=mocker.AsyncMock(return_value=True),
         )
         identity = mocker.patch(
