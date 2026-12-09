@@ -1597,6 +1597,26 @@ class TestSheet(RepoCase):
             )
         )
 
+    def test_the_trail_reaches_back_to_the_range_start(self):
+        # With a short horizon, the change that turned staff-expert on, after
+        # the range's start, would sit past the trail's first page.
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.activity = [
+            entry("x1", 8, "2026-12-09T09:00:00Z", ("active", True, True)),
+            entry("x2", 8, "2026-12-06T09:00:00Z", ("active", True, True)),
+            *services.activity,
+        ]
+
+        with mock.patch.object(rr, "SHEET_HORIZON", datetime.timedelta(days=3)):
+            code, _ = self.report(services)
+
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "- staff-expert | everyone since 2026-12-05, was internal: employees only |",
+            services.texts[0],
+        )
+
     def test_a_discord_refusal_stops_and_says_how_far_it_got(self):
         self.collect()
         services = posthog_for_the_fixture()
@@ -2295,8 +2315,9 @@ class TestSameFlagsAsTheCheck(unittest.TestCase):
             "feature_flag_check", SCRIPTS / "feature_flag_check.py"
         )
         check = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = check
-        spec.loader.exec_module(check)
+        # Registered only while it loads: no module outlives the test.
+        with mock.patch.dict(sys.modules, {spec.name: check}):
+            spec.loader.exec_module(check)
 
         # Both read one commit's files, so neither an edit not yet committed
         # nor a commit made meanwhile can set them apart: the rollout reader

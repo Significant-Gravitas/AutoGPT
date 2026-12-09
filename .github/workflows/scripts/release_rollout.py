@@ -263,7 +263,12 @@ class Code:
 
 
 def read_code(git: Git, ref: str) -> Code:
-    """The keys declared at *ref*, and which of them carry a value, not a switch."""
+    """The keys declared at *ref*, and which of them carry a value, not a switch.
+
+    feature_flag_check.py's ``declared_flags`` reads the same declarations
+    from a checkout, for the CI flag check, and a test keeps the two in step.
+    It reports a malformed declaration; this reader skips one, as the check
+    fails any pull request that adds it before it can reach a release."""
     flag_tree = _parse(git.show(ref, FLAG_FILE), FLAG_FILE)
     frontend_tree = _parse(git.show(ref, FRONTEND_FILE), FRONTEND_FILE)
     experiment_tree = _parse(git.show(ref, EXPERIMENT_FILE), EXPERIMENT_FILE)
@@ -542,14 +547,18 @@ def commit_date(git: Git, ref: str) -> str:
 
 
 def previous_tag(git: Git, tag: str) -> str | None:
+    """The platform tag just before *tag*, by version."""
+    return _highest_below(git.run("tag", "-l", "autogpt-platform-*").split(), tag)
+
+
+def _highest_below(tags: list[str], tag: str) -> str | None:
+    """The highest-versioned platform tag in *tags* below *tag*'s version."""
     version = parse_tag(tag)
-    older = []
-    for name in git.run("tag", "-l", "autogpt-platform-*").split():
-        match = TAG_RE.fullmatch(name)
-        if match:
-            candidate = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
-            if candidate < version:
-                older.append((candidate, name))
+    older = [
+        (parse_tag(name), name)
+        for name in tags
+        if TAG_RE.fullmatch(name) and parse_tag(name) < version
+    ]
     return max(older)[1] if older else None
 
 
@@ -601,13 +610,7 @@ def _release(item) -> dict | None:
 def previous_release(published: list[dict], tag: str) -> str | None:
     """The published release just before *tag*, by version. A tag between two
     releases that was never published is not one."""
-    version = parse_tag(tag)
-    older = [
-        (parse_tag(release["tag"]), release["tag"])
-        for release in published
-        if parse_tag(release["tag"]) < version
-    ]
-    return max(older)[1] if older else None
+    return _highest_below([release["tag"] for release in published], tag)
 
 
 def digest_cutoff(now: datetime.datetime) -> datetime.datetime:
@@ -846,17 +849,9 @@ def _flag_def(item) -> FlagDef | None:
         return None
     state = {
         name: item.get(name)
-        for name in (
-            "active",
-            "archived",
-            "filters",
-            "is_remote_configuration",
-            "has_encrypted_payloads",
-            "evaluation_runtime",
-            "evaluation_contexts",
-            "experiment_set",
-            "features",
-        )
+        # Every field the class rules read. Replay restores the first group
+        # and stops at the second, so no field is read that replay ignores.
+        for name in (*RESTORED_FIELDS, *UNRESTORED_FIELDS)
     }
     description = item.get("name") if isinstance(item.get("name"), str) else ""
     return FlagDef(id=item["id"], key=item["key"], description=description, state=state)
@@ -1733,8 +1728,12 @@ def report(
             f"```\nThe {mode} could not be built: {error} Run: {run_link(env)}\n```"
         )
         return 1
+    # A sheet reads back at least to its range's start, so a flag switched on
+    # for everyone since then is never missed for lack of trail.
     horizon = (
-        now - SHEET_HORIZON if mode == "sheet" else _parse_time(facts["window_start"])
+        min(now - SHEET_HORIZON, _parse_time(facts["from_date"]))
+        if mode == "sheet"
+        else _parse_time(facts["window_start"])
     )
     try:
         trail = posthog.activity(horizon)
