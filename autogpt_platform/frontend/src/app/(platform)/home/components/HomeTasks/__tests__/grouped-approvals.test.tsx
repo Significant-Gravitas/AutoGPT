@@ -132,7 +132,7 @@ function folders(count: number): HomeTaskCardView {
     label: `${count} folders`,
     expert: max,
     ask: `OK to create these ${count} library folders?`,
-    facts: [{ label: "For", value: "Set up client folders", names: true }],
+    title: "Set up client folders",
     approvals: {
       verb: "Create",
       pastVerb: "created",

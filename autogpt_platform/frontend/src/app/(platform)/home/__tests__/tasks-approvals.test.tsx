@@ -8,6 +8,7 @@ import { renderTasksFeed } from "./renderTasksFeed";
 import {
   NOW,
   approvalsCard,
+  askCard,
   emailPart,
   frankie,
   homeFeed,
@@ -362,5 +363,68 @@ describe("What a part of the task shows on Home", () => {
         name: "Include Check what each studio shipped this year",
       }),
     ).toBeDefined();
+  });
+});
+
+describe("Every decision card says which task it is for", () => {
+  function describedBy(button: HTMLElement) {
+    return (button.getAttribute("aria-describedby") ?? "")
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent);
+  }
+
+  function isAbove(upper: HTMLElement, lower: HTMLElement) {
+    return Boolean(
+      upper.compareDocumentPosition(lower) & Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  }
+
+  test("an approvals card shows For and the task's title above the ask, and its approve button is described by it", async () => {
+    serveFeeds(homeFeed({ cards: [tenEmails] }));
+    renderTasksFeed();
+
+    const article = await screen.findByRole("article", {
+      name: "OK to send these 10 emails?",
+    });
+    const label = within(article).getByText("For");
+    const title = within(article).getByText("Quote follow-ups");
+    const ask = within(article).getByRole("heading", {
+      name: "OK to send these 10 emails?",
+    });
+    expect(isAbove(label, title) && isAbove(title, ask)).toBe(true);
+    expect(within(article).getAllByText("For")).toHaveLength(1);
+    const approve = within(article).getByRole("button", {
+      name: "Send all 10",
+    });
+    expect(describedBy(approve)).toContain("Quote follow-ups");
+  });
+
+  test("a question with choices shows it too", async () => {
+    const task = taskView("t-head", { title: "December newsletter" });
+    serveFeeds(
+      homeFeed({
+        cards: [
+          askCard("question", task, "Which headline should it go out with?", {
+            options: ["Order deadlines", "Three things to do"],
+            allow_multiple: false,
+          }),
+        ],
+      }),
+    );
+    renderTasksFeed();
+
+    const article = await screen.findByRole("article", {
+      name: "Which headline should it go out with?",
+    });
+    const title = within(article).getByText("December newsletter");
+    expect(within(article).getByText("For")).toBeDefined();
+    expect(
+      isAbove(
+        title,
+        within(article).getByRole("heading", {
+          name: "Which headline should it go out with?",
+        }),
+      ),
+    ).toBe(true);
   });
 });

@@ -7,6 +7,7 @@ import { CardShell } from "../CardShell/CardShell";
 import { CardTag } from "../CardTag/CardTag";
 import { ExpertByline } from "../ExpertByline/ExpertByline";
 import { FactTable } from "../FactTable/FactTable";
+import { ForPill } from "../ForPill/ForPill";
 import { PreviewPane } from "../PreviewPane/PreviewPane";
 import { WhyNowPill } from "../WhyNowPill/WhyNowPill";
 import { AskActions } from "./components/AskActions";
@@ -43,7 +44,6 @@ export function AskCard({
   const { headingId, reasonId, ticks, buttons, reason, error, isBusy } = ask;
   const isHero = variant === "hero";
   const namesId = `${headingId}-for`;
-  const named = card.facts?.some((fact) => fact.names) ? namesId : undefined;
   const partsId = `${headingId}-parts`;
   const group =
     card.approvals && card.approvals.parts.length > 1 ? card.approvals : null;
@@ -63,22 +63,26 @@ export function AskCard({
           }
         />
       ) : null}
+      {card.title ? (
+        <div className={cn("flex", isHero && "mt-4")}>
+          <ForPill title={card.title} titleId={namesId} />
+        </div>
+      ) : null}
       <Text
         id={headingId}
         tabIndex={-1}
         as="h3"
         variant="h4"
         leading="snug"
-        className={
-          isHero
-            ? "mt-4 mb-2 text-balance break-words"
-            : "mb-2 text-balance break-words"
-        }
+        className={cn(
+          "mb-2 text-balance break-words",
+          card.title ? "mt-2.5" : isHero && "mt-4",
+        )}
       >
         {card.ask}
       </Text>
       {card.whyNow ? <WhyNowPill>{card.whyNow}</WhyNowPill> : null}
-      {card.facts ? <FactTable facts={card.facts} namesId={namesId} /> : null}
+      {card.facts ? <FactTable facts={card.facts} /> : null}
       {parts ? (
         // The ticked parts by name, where the list with its ticks is not: on
         // a narrow Home and in an Expert's sheet. On a wide Home only screen
@@ -120,7 +124,7 @@ export function AskCard({
         buttons={buttons}
         reason={reason}
         reasonId={reasonId}
-        namedBy={named}
+        namedBy={card.title ? namesId : undefined}
         partsId={parts ? partsId : undefined}
         error={error}
       />

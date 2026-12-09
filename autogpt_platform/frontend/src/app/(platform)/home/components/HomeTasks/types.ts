@@ -19,9 +19,6 @@ export type HomeTaskCardKind =
 export interface HomeTaskFact {
   label: string;
   value: string;
-  /** It names the task the card's buttons act on, so they are described by
-   *  it ("Connect it in the chat", for "Export last year's invoices"). */
-  names?: boolean;
 }
 
 /** A button on a card. `approve` answers the card's approvals (the ticked

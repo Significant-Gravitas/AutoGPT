@@ -395,7 +395,10 @@ describe("Names and labels on Home", () => {
     const article = await screen.findByRole("article", {
       name: "Can you connect the account I need?",
     });
-    expect(within(article).getByText("For")).toBeDefined();
+    // A calm pill under the byline, never a row of the fact table.
+    const pill = within(article).getByText("For").parentElement;
+    expect(pill?.textContent).toBe("ForExport last year's invoices");
+    expect(within(article).getAllByText("For")).toHaveLength(1);
     const button = within(article).getByRole("button", {
       name: "Connect it in the chat",
     });

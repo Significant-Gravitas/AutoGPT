@@ -1485,6 +1485,14 @@ and asks for no tasks.
   on" and "Finished this week" (this week's only, as its count), each row
   opening its chat at the task, and says they are free only when every list
   is empty.
+- **Every decision card says what it is for.** An approvals card (one part
+  or a group), a question (with choices or without), a sign-in and a stuck
+  card, on Home and in an Expert's sheet, show a calm grey pill under the
+  byline and above the ask: "For" in the secondary tone and the task's
+  title in primary weight (`HomeTasks/components/ForPill`). Its title
+  describes the card's buttons (`aria-describedby`), so "Connect it in the
+  chat" is read with the task it acts on. The fact table no longer has a
+  "For" row. A result card has none: its own words name what was done.
 - **Headings and keys.** Home's heading ("3 things need you", "You're
   clear") is an h2, the card's question under it an h3 (so is a card in an
   Expert's sheet, under the sheet's title), and a pane's title in the card

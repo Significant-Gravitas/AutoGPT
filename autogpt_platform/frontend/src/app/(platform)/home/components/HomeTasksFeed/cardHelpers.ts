@@ -66,9 +66,6 @@ export function toCardView(card: HomeTaskCard, now: Date): HomeTaskCardView {
         // A pick answers it here; the chat stays one quiet link away.
         actions: choices ? [] : askActions(card),
         choices,
-        // A generic ask ("Can you connect the account I need?") says which
-        // task it is for; a pick shows what it decides on instead.
-        facts: choices ? base.facts : [forFact(task), ...(base.facts ?? [])],
         work: context
           ? contextWork(context, expert)
           : stepsWork(task, stepsTitle(card, expert), card.ask),
@@ -180,13 +177,6 @@ function paneNote(task: TaskView, ask: string) {
   if (!note || note === ask) return undefined;
   if (task.steps?.some((step) => step.name.trim() === note)) return undefined;
   return note;
-}
-
-/** The fact that names the task a card is for. */
-export const FOR_LABEL = "For";
-
-function forFact(task: TaskView): HomeTaskFact {
-  return { label: FOR_LABEL, value: task.title, names: true };
 }
 
 const KIND_WORDS: Record<HomeTaskCardView["kind"], string> = {
