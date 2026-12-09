@@ -208,6 +208,30 @@ describe("handleStreamError", () => {
     expect(onReconnect).not.toHaveBeenCalled();
   });
 
+  it("with tasks on, says too many tasks are running and never names a sandbox", () => {
+    const onRateLimit = vi.fn();
+    const onReconnect = vi.fn();
+    handleStreamError({
+      error: new Error(
+        "[code:sandbox_limit_reached] Too many sandboxes are running on your account: 10 at once is the most. Wait for one of your tasks to finish, then try again.",
+      ),
+      onRateLimit,
+      onReconnect,
+      isUserStoppingRef: makeRef(false),
+      tasksOn: true,
+    });
+
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Too many tasks are running",
+        description: "Wait for one of your tasks to finish, then try again.",
+      }),
+    );
+    expect(JSON.stringify(mockToast.mock.calls)).not.toMatch(/sandbox/i);
+    expect(onRateLimit).not.toHaveBeenCalled();
+    expect(onReconnect).not.toHaveBeenCalled();
+  });
+
   it("says a Local PC chat's folder has changed, not that Otto ran into a problem", () => {
     const onRateLimit = vi.fn();
     const onReconnect = vi.fn();

@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useContext } from "react";
 import { ToolUIPart } from "ai";
 import { cn } from "@/lib/utils";
 import { MorphingTextAnimation } from "../../components/MorphingTextAnimation/MorphingTextAnimation";
@@ -10,6 +10,7 @@ import {
   ContentMessage,
 } from "../../components/ToolAccordion/AccordionContent";
 import { OrbitLoader } from "../../components/OrbitLoader/OrbitLoader";
+import { ChatCopyContext } from "../../components/ChatMessagesContainer/ChatCopyContext";
 import {
   isBlankOutput,
   isEmptyResult,
@@ -28,6 +29,7 @@ import {
   getToolCategory,
   truncate,
 } from "./helpers";
+import { getSubWorkAccordionData } from "./subWorkAccordion";
 import {
   AlertDiamondIcon,
   CheckListIcon,
@@ -796,12 +798,13 @@ function getAccordionData(
 /* ------------------------------------------------------------------ */
 
 export function GenericTool({ part }: Props) {
+  const { tasksOn } = useContext(ChatCopyContext);
   const toolName = extractToolName(part);
   const category = getToolCategory(toolName);
   const isStreaming =
     part.state === "input-streaming" || part.state === "input-available";
   const isError = part.state === "output-error";
-  const text = getAnimationText(part, category);
+  const text = getAnimationText(part, category, tasksOn);
 
   const output = parseOutput(part.output);
   const hasOutput =
@@ -821,7 +824,8 @@ export function GenericTool({ part }: Props) {
   const showAccordion =
     category !== "compaction" && (hasOutput || hasError || hasTodoInput);
   const accordionData = showAccordion
-    ? getAccordionData(category, toolName, part.input, output ?? {})
+    ? ((tasksOn ? getSubWorkAccordionData(part, output ?? {}) : null) ??
+      getAccordionData(category, toolName, part.input, output ?? {}))
     : null;
 
   return (

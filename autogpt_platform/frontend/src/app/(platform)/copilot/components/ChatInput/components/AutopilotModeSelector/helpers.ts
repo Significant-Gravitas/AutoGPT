@@ -13,7 +13,7 @@ interface ModeOption {
   icon: IconSvgElement;
 }
 
-export const AUTOPILOT_MODE_OPTIONS: ModeOption[] = [
+const AUTOPILOT_MODE_OPTIONS: ModeOption[] = [
   {
     value: "ask_first",
     label: "Ask first",
@@ -35,6 +35,19 @@ export const AUTOPILOT_MODE_OPTIONS: ModeOption[] = [
     icon: AlertDiamondIcon,
   },
 ];
+
+// With tasks on, Ask first says what runs without naming the sandbox.
+const ASK_FIRST_TASKS_ON =
+  "Asks before every edit or outside action. Work that stays inside the platform runs.";
+
+export function modeOptions(tasksOn: boolean): ModeOption[] {
+  if (!tasksOn) return AUTOPILOT_MODE_OPTIONS;
+  return AUTOPILOT_MODE_OPTIONS.map((option) =>
+    option.value === "ask_first"
+      ? { ...option, description: ASK_FIRST_TASKS_ON }
+      : option,
+  );
+}
 
 export function getModeOption(mode: AutopilotMode) {
   return (

@@ -4,6 +4,7 @@ import {
 } from "@/app/api/__generated__/endpoints/chat/chat";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useMountEffect } from "@/hooks/useMountEffect";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useChat } from "@ai-sdk/react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { UIMessage } from "ai";
@@ -127,6 +128,7 @@ export function useCopilotStream({
 }: UseCopilotStreamArgs) {
   const queryClient = useQueryClient();
   const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
+  const tasksOn = useGetFlag(Flag.EXPERT_TASKS) === true;
   const [rateLimitMessage, setRateLimitMessage] = useState<string | null>(null);
   // The envelope behind our own cap, when the backend sent one. It rides
   // along to the plan dialog so that dialog can also offer a linked
@@ -372,6 +374,7 @@ export function useCopilotStream({
           restoreUnsentSend();
         },
         isUserStoppingRef,
+        tasksOn,
       });
       // A turn that failed before answering can leave its echo as the newest
       // row, which after a reload would make the guard drop the user's resend.
@@ -428,6 +431,7 @@ export function useCopilotStream({
     setInitialPrompt,
     setMessages,
     userId,
+    tasksOn,
   ]);
 
   // Flipped to ``true`` the first time the user actually hits Send on this

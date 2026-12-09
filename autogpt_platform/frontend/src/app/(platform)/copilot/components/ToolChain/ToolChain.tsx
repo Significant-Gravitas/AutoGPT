@@ -263,9 +263,11 @@ export function ToolChain({
     () =>
       markSupersededSubSessionRows(
         parts
-          .map((part, i) => toChainRow(part, i))
+          .map((part, i) => toChainRow(part, i, tasksOn))
           .filter((row): row is ChainRow => row !== null)
-          .map((row) => applyHeldOutcome(row, heldOutcomes, heldAnswers))
+          .map((row) =>
+            applyHeldOutcome(row, heldOutcomes, heldAnswers, tasksOn),
+          )
           .map((row) => inStepsWords(row, tasksOn))
           // Unanswered clarifying questions and setup cards render their work
           // in the card below the chain — their rows are lifted out of view.

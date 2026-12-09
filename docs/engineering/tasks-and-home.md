@@ -1089,6 +1089,61 @@ chat never shows tasks.
   `ChatCopyContext`). With tasks off they say "tasks" as on dev. The bar
   above the message box keeps its words for now: part 4 of the second pass
   replaces it, with tasks on, by a chip naming the task.
+- **Tool rows name the outcome.** With tasks on, no row of the tool chain,
+  no card under it, and no line around the composer says "subtask",
+  "sub-session", "block" or "sandbox", quotes a prompt, or shows an id.
+  The rule: a row names what happened ("Ran "Send Email"", "Finished a
+  part of the task: "Find the right person"") and a thing by the name the
+  customer knows it by. A part of the task (`run_sub_session`, and the
+  SDK's own helper runs `Agent`, `Task` and `TaskOutput`) is named by its
+  `title` argument (the SDK's short `description`), and only when it reads
+  plain (`GenericTool/subWorkWords.ts::plainTitle`: at most 8 words and 60
+  characters, no id, code, tool name or platform word); otherwise the row
+  names no title ("Starting a part of the task"). Its prompt is never
+  shown, in the row or in the card under a running one. The words, by
+  place:
+  - The chain's rows (`ToolChain/toolCatalog.tasksOn.ts`, read by
+    `getCatalogLabel` with `tasksOn`): `find_block` "Looking for what can
+    do" / "Found what can do"; `run_sub_session` "Starting a part of the
+    task:" / "Finished a part of the task:" and its title;
+    `get_sub_session_result` "Checking on a part of the task" / "Caught up
+    on a part of the task"; `run_block` and `run_capability` "Running" /
+    "Ran" and the step's name, "Running a step" / "Ran a step" with no name
+    (never the capability's id); `continue_run_block` and
+    `resume_capability` "Continuing" / "Continued", or "Continuing a step"
+    / "Continued a step"; `describe_capability` "Reading how a step
+    works". A settled chain that ran one says "ran steps"
+    (`stepsWords.ts::TASKS_ON_SUMMARY`). The live view of a part of the
+    task and a held call's settled row use the same words.
+  - The generic row (`GenericTool/helpers.ts::getAnimationText`):
+    "Working on "…"" or "Starting a part of the task", "Started "…" in the
+    background", "A part of the task is still running", "Finished "…"" or
+    "Finished a part of the task", "Checking on a part of the task", "A
+    part of the task came back", "A part of the task was stopped", "A part
+    of the task failed". Its accordion says the same and describes the
+    part by its title, never by its `agentId`
+    (`GenericTool/subWorkAccordion.tsx`).
+  - The cards (`ToolChain/cardWords.ts`): a workflow preview counts "4
+    steps"; a part of the task in the background is "A part of the task",
+    its Stop button is "Stop this part of the task" ("Could not stop this
+    part of the task" when it fails), and its link is "Open its chat"; an
+    unnamed step is "A step"; a built-in step's chip is "built-in". Block
+    names stay as they are: root AGENTS.md keeps block names, categories
+    and descriptions for a product decision.
+  - Outside the thread, from the flag itself: Ask first reads "Asks before
+    every edit or outside action. Work that stays inside the platform
+    runs." in the composer and on the Team page; the limit on running
+    work's toast reads "Too many tasks are running" with "Wait for one of
+    your tasks to finish, then try again.", and not the server's message,
+    which names sandboxes and how many may run; a desktop that did not start
+    reads "The computer did not start. Try again in a moment."
+  With tasks off, and in a shared chat, every one of these reads as on
+  dev. Known gaps: a row's expanded detail is the tool's raw result, shared
+  by every tool, and can hold ids; `delegate_to_expert`,
+  `handoff_to_expert` and `message_session` rows still quote their
+  message and say "teammate" or "session"; a desktop refused by the
+  server (a 429) shows the server's own words, which for the sandbox limit
+  name sandboxes.
 - **Notes from another chat.** With tasks on, a message another chat sent
   (Otto's hand-over, a teammate's delegated work, a message one chat sends
   another: a user row whose metadata carries `from_session_id`, or the

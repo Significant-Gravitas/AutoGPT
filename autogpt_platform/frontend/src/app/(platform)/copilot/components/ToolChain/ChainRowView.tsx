@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { cn } from "@/lib/utils";
@@ -16,6 +16,7 @@ import { HeldTag } from "./HeldCallRowParts";
 import { heldShowsOwnCall } from "./heldRow";
 import { hidesOutputFromReplay } from "./replayPrivacy";
 import { getCatalogLabel } from "./toolCatalog";
+import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
 import { ToolResult } from "./ToolResult";
 import { ToolStatusBadge } from "./ToolStatusBadge";
 
@@ -81,6 +82,7 @@ export function ChainRowView({ row, isLast, readOnly = false }: Props) {
   const [open, setOpen] = useState(row.requiresAction === true);
   const isReasoning = row.category === "reasoning";
   const artifactPanelOpen = useCopilotUIStore((s) => s.artifactPanel.isOpen);
+  const { tasksOn } = useContext(ChatCopyContext);
 
   // What the row needs from the user is only known once the output lands, so
   // a live row mounts closed and flips here — the user can still collapse it.
@@ -138,7 +140,8 @@ export function ChainRowView({ row, isLast, readOnly = false }: Props) {
     <SwapText
       text={
         stillWorking && row.tool
-          ? (getCatalogLabel(row.tool, row.input, "running")?.text ?? row.text)
+          ? (getCatalogLabel(row.tool, row.input, "running", {}, tasksOn)
+              ?.text ?? row.text)
           : row.text
       }
       shimmer={row.state === "running" || stillWorking}

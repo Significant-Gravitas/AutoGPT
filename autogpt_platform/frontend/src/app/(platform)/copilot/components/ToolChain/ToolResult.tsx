@@ -64,6 +64,8 @@ import {
   stripBaseFields,
 } from "./resultHelpers";
 import { SubSessionPendingCard } from "./SubSessionLive";
+import { builtInCategory } from "./cardWords";
+import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
 import {
   FileCard,
   KeyValueList,
@@ -195,6 +197,7 @@ function isMcpCapabilityRow(
 
 function capabilityAsBlockItem(
   item: Record<string, unknown>,
+  tasksOn: boolean,
 ): Record<string, unknown> {
   return {
     ...item,
@@ -203,7 +206,7 @@ function capabilityAsBlockItem(
       item.kind === "mcp_server"
         ? "integration"
         : item.class === "primitive"
-          ? "building block"
+          ? builtInCategory(tasksOn)
           : String(item.kind ?? ""),
     ],
   };
@@ -323,6 +326,7 @@ function toolCard(
   row: ChainRow,
   output: Record<string, unknown> | null,
   readOnly: boolean,
+  tasksOn: boolean,
 ) {
   const input = asObject(row.input);
 
@@ -426,7 +430,9 @@ function toolCard(
     case "find_capability": {
       const items = output && asItems(output.capabilities);
       return items ? (
-        <BlockListCard blocks={items.map(capabilityAsBlockItem)} />
+        <BlockListCard
+          blocks={items.map((item) => capabilityAsBlockItem(item, tasksOn))}
+        />
       ) : null;
     }
     case "run_block":
@@ -610,11 +616,12 @@ export function ToolResult({ row, readOnly = false }: Props) {
 }
 
 function ToolOutput({ row, readOnly }: Required<Props>) {
+  const { tasksOn } = useContext(ChatCopyContext);
   const output = asObject(row.output);
   const target = capabilityTargetRow(row);
   const card =
-    toolCard(target, output, readOnly) ??
-    (target === row ? null : toolCard(row, output, readOnly));
+    toolCard(target, output, readOnly, tasksOn) ??
+    (target === row ? null : toolCard(row, output, readOnly, tasksOn));
   if (card) return card;
 
   if (isBlankOutput(row.output)) return <KeyValueList value={NOTHING_FOUND} />;

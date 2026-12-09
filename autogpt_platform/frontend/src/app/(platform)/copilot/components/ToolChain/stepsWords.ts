@@ -1,7 +1,11 @@
 import type { ChainRow } from "./helpers";
 
-/** The chain heading's words for a to-do list while tasks are on. */
-export const STEPS_SUMMARY = "updated the steps";
+/** A settled chain's words while tasks are on, where they differ: a to-do
+ *  list's items are its task's steps, and a block run is a step. */
+export const TASKS_ON_SUMMARY: Partial<Record<ChainRow["category"], string>> = {
+  todo: "updated the steps",
+  block: "ran steps",
+};
 
 /** With tasks on, a to-do list's items are its task's steps, so its row
  *  says "Updated the steps", never "tasks". With tasks off it is as it was. */
