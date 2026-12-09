@@ -7,7 +7,6 @@ from typing import Any
 from backend.blocks import get_block
 from backend.blocks.llm import LLM_PROVIDER_NAMES
 from backend.copilot.constants import COPILOT_NODE_EXEC_ID_SEPARATOR
-from backend.copilot.gate import unified_approvals
 from backend.copilot.model import ChatSession
 from backend.data.activity_event import ActivityEventDraft
 
@@ -131,7 +130,7 @@ class RunBlockTool(BaseTool):
             gate_approved: The user approved this exact call on a card, so the
                 irreversible-action pause would ask the same question twice.
             gate_decided: The chat's approval gate reached a verdict on this
-                call; with unified approvals on, its yes is the block's review.
+                call; its yes is the block's review.
             refs_resolved: The input's file references were resolved before
                 the gate reviewed the call, so it runs as reviewed.
 
@@ -278,7 +277,7 @@ class RunBlockTool(BaseTool):
             return spend_gate
 
         # Named args from run_capability._run_block, never gate markers in kwargs.
-        if gate_approved or (gate_decided and await unified_approvals(user_id)):
+        if gate_approved or gate_decided:
             synthetic_node_exec_id = (
                 f"{prep.synthetic_node_id}"
                 f"{COPILOT_NODE_EXEC_ID_SEPARATOR}"
