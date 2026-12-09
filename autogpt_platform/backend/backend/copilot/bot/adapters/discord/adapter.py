@@ -614,7 +614,7 @@ class DiscordAdapter(SocketAdapter):
                 )
             # Fold in forwarded content and the replied-to message as quoted
             # context — both verbatim, with their links left untouched.
-            message_text = self._compose_with_forward(message, own_text)
+            message_text = self._compose_message_text(message, own_text)
             replied = await self._resolve_reply(message)
             message_text = self._with_reply_context(replied, message_text)
             attachments, skipped = await self._extract_attachments(message, replied)
@@ -824,12 +824,25 @@ class DiscordAdapter(SocketAdapter):
 
         A Discord *forward* carries the forwarded message in
         ``message.message_snapshots`` — separate from ``content``, which only
-        holds the comment the user typed alongside the forward. Reading
-        ``content`` alone (as ``_strip_mentions`` does) drops the forwarded
-        message entirely, so the LLM acts on just the comment and can badly
-        misread the request. Stitch the forwarded content back in here.
+        holds the comment the user typed alongside the forward. Webhooks and
+        Discord applications likewise put their useful payload in ``embeds``
+        rather than ``content``. Reading ``content`` alone drops either form,
+        so stitch both back into the context.
         """
-        return self._compose_with_forward(message, self._strip_mentions(message))
+        return self._compose_message_text(message, self._strip_mentions(message))
+
+    def _compose_message_text(self, message: discord.Message, own: str) -> str:
+        """Add forwarded and embedded message content to a user's own text.
+
+        ``own`` remains separate until callers have parsed options and scanned
+        only the user's typed text for Discord references. Embed and forward
+        content are quoted context, not instructions to fetch more channels.
+        """
+        text = self._compose_with_forward(message, own)
+        embedded = self._embedded_text(message)
+        if not embedded:
+            return text
+        return f"{text}\n\n{embedded}" if text else embedded
 
     def _compose_with_forward(self, message: discord.Message, own: str) -> str:
         """Fold any forwarded snapshot content onto the user's own text.
@@ -907,6 +920,45 @@ class DiscordAdapter(SocketAdapter):
             for attachment in snapshot.attachments:
                 parts.append(f"[Attached file: {attachment.filename}]")
         return "\n\n".join(parts).strip()
+
+    @staticmethod
+    def _embedded_text(message: discord.Message) -> str:
+        """Render Discord embed payloads as compact, readable context.
+
+        Monitoring alerts often arrive through a webhook or application with an
+        empty message body and all diagnostic detail in one or more embeds. The
+        standard Discord message object exposes those embeds regardless of the
+        sender, so normalize their textual fields for ordinary messages,
+        thread starters, replies, and history alike.
+        """
+        rendered: list[str] = []
+        embeds = getattr(message, "embeds", ()) or ()
+        for index, embed in enumerate(embeds, start=1):
+            parts: list[str] = []
+
+            def add(label: str, value: object) -> None:
+                text = str(value or "").strip()
+                if text:
+                    parts.append(f"{label}: {text}" if label else text)
+
+            add("", getattr(embed, "title", None))
+            add("", getattr(embed, "description", None))
+            author = getattr(embed, "author", None)
+            add("Author", getattr(author, "name", None))
+            for field in getattr(embed, "fields", ()) or ():
+                name = str(getattr(field, "name", "") or "").strip()
+                value = str(getattr(field, "value", "") or "").strip()
+                if name and value:
+                    parts.append(f"{name}: {value}")
+                elif name or value:
+                    parts.append(name or value)
+            footer = getattr(embed, "footer", None)
+            add("Footer", getattr(footer, "text", None))
+            add("Source", getattr(embed, "url", None))
+            if parts:
+                label = "[Embed]" if len(embeds) == 1 else f"[Embed {index}]"
+                rendered.append(f"{label}\n" + "\n".join(parts))
+        return "\n\n".join(rendered)
 
     def _strip_mentions(self, message: discord.Message) -> str:
         """Strip the bot's own mention and managed role; replace other users'
@@ -1125,7 +1177,7 @@ class DiscordAdapter(SocketAdapter):
         own posts is about that post, and the post belongs to whichever
         session produced it, not to this thread's.
         """
-        text = _with_attachment_names(self._strip_mentions(starter), starter)
+        text = _with_attachment_names(self._message_text(starter), starter)
         if not text:
             return None
         return MessageHistoryEntry(
@@ -1152,7 +1204,7 @@ class DiscordAdapter(SocketAdapter):
                     continue
                 if skip_ids and prior.id in skip_ids:
                     continue
-                text = _with_attachment_names(self._strip_mentions(prior), prior)
+                text = _with_attachment_names(self._message_text(prior), prior)
                 if not text:
                     continue
                 yield MessageHistoryEntry(

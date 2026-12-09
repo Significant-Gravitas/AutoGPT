@@ -58,6 +58,7 @@ def _message(
     msg.content = content
     msg.mentions = mentions
     msg.role_mentions = []
+    msg.embeds = []
     msg.guild = guild
     msg.author = author or _mention(5000, "Asker")
     return msg
@@ -192,6 +193,47 @@ class TestMessageText:
         msg.message_snapshots = [_snapshot("", filenames=("report.pdf",))]
         result = adapter._message_text(msg)
         assert "[Attached file: report.pdf]" in result
+
+    def test_embeds_are_rendered_when_webhook_has_no_plain_content(self):
+        adapter, _ = _bare_adapter(bot_id=1000)
+        msg = _message("", [])
+        msg.message_snapshots = []
+        field = MagicMock(name="field")
+        field.name = "Error"
+        field.value = "gke instance could not be provisioned"
+        embed = MagicMock(name="embed")
+        embed.title = "New error in agpt-prod"
+        embed.description = "The autoscaler reported a failure."
+        embed.author.name = "Google Cloud"
+        embed.fields = [field]
+        embed.footer.text = "Alertmanager"
+        embed.url = "https://console.cloud.google.com/errors/123"
+        msg.embeds = [embed]
+
+        assert adapter._message_text(msg) == (
+            "[Embed]\n"
+            "New error in agpt-prod\n"
+            "The autoscaler reported a failure.\n"
+            "Author: Google Cloud\n"
+            "Error: gke instance could not be provisioned\n"
+            "Footer: Alertmanager\n"
+            "Source: https://console.cloud.google.com/errors/123"
+        )
+
+    def test_plain_text_and_embed_are_both_preserved(self):
+        adapter, _ = _bare_adapter(bot_id=1000)
+        msg = _message("please investigate", [])
+        msg.message_snapshots = []
+        embed = MagicMock(name="embed")
+        embed.title = "Production alert"
+        embed.description = None
+        embed.author.name = None
+        embed.fields = []
+        embed.footer.text = None
+        embed.url = None
+        msg.embeds = [embed]
+
+        assert adapter._message_text(msg) == "please investigate\n\n[Embed]\nProduction alert"
 
 
 # ── _channel_type ──────────────────────────────────────────────────────
@@ -714,6 +756,41 @@ class TestThreadHistory:
         channel.parent.fetch_message.assert_awaited_once_with(555)
         assert [entry.username for entry in history] == ["Nick"]
         assert history[0].text == "docs should link to platform sign up"
+
+    @pytest.mark.asyncio
+    async def test_webhook_embed_in_thread_starter_is_included_as_context(self):
+        # Incident alerts are usually webhook messages with an empty content
+        # field and all actionable information inside an embed.
+        adapter, _ = _bare_adapter(bot_id=1000)
+        bot = _mention(1000, "AutoGPT")
+        starter = MagicMock(spec=discord.Message)
+        starter.content = ""
+        starter.mentions = []
+        starter.role_mentions = []
+        starter.author = MagicMock(bot=True, id=2000, display_name="Alertmanager")
+        embed = MagicMock()
+        embed.title = "New error in agpt-prod"
+        embed.description = "gke_instances autoscaler failed"
+        embed.author.name = None
+        embed.fields = []
+        embed.footer.text = None
+        embed.url = None
+        starter.embeds = [embed]
+
+        channel = MagicMock(spec=discord.Thread)
+        channel.id = 555
+        channel.starter_message = starter
+        channel.parent = MagicMock(spec=discord.TextChannel)
+        channel.history.return_value = _AsyncHistory([])
+        message = _message("<@1000> what caused this", [bot])
+        message.channel = channel
+
+        history = await adapter._thread_history(message)
+
+        assert [entry.username for entry in history] == ["Alertmanager"]
+        assert history[0].text == (
+            "[Embed]\nNew error in agpt-prod\ngke_instances autoscaler failed"
+        )
 
     async def test_thread_without_origin_message_has_no_starter_entry(self):
         adapter, _ = _bare_adapter(bot_id=1000)
