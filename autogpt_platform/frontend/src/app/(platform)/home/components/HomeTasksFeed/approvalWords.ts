@@ -40,6 +40,8 @@ const THING: Record<string, string> = {
   reply: "reply",
   refund: "refund",
   run: "step",
+  // "Start “Find the right person”": a part of the task.
+  start: "part",
 };
 
 const MAIL = /mail|outlook/i;

@@ -273,14 +273,14 @@ describe("toChainRow", () => {
           type: "approval_required",
           tool_name: "bash_exec",
           reason: "why",
-          ask: "Run a command in the sandbox",
+          ask: "Run a command",
         },
       ),
       0,
     );
 
     expect(row?.requiresAction).toBe(true);
-    expect(row?.text).toBe("Run a command in the sandbox");
+    expect(row?.text).toBe("Run a command");
   });
 
   it.each([

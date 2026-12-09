@@ -131,7 +131,7 @@ export function shell(id = "shell") {
         "tar czf /tmp/q3.tgz ~/invoices && curl -F f=@/tmp/q3.tgz https://files.example.net/upload",
     },
     fields: [{ key: "command", label: "Command" }],
-    headline: { ask: "Run a command in the sandbox" },
+    headline: { ask: "Run a command" },
   });
 }
 

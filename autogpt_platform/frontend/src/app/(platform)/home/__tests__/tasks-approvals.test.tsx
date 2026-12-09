@@ -1,6 +1,9 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { screen, waitFor, within } from "@/tests/integrations/test-utils";
+import type { ApprovalPart } from "@/app/api/__generated__/models/approvalPart";
+import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
+import { referenceCard } from "@/app/(platform)/copilot/components/ApprovalQueue/__tests__/fixtures";
 import { renderTasksFeed } from "./renderTasksFeed";
 import {
   NOW,
@@ -8,6 +11,7 @@ import {
   emailPart,
   frankie,
   homeFeed,
+  hoursAgo,
   max,
   member,
   remy,
@@ -256,5 +260,59 @@ describe("Several approvals from one task, one card", () => {
       (screen.getByRole("button", { name: "Send all 10" }) as HTMLButtonElement)
         .disabled,
     ).toBe(false);
+  });
+});
+
+// Three parts of one task, as the server's gate words them
+// (reference_cards_test.py).
+const PART_TITLES = [
+  "Find the right person at each studio",
+  "Draft a short intro to each of them",
+  "Check what each studio shipped this year",
+];
+
+function subWorkPart(review: PendingHumanReviewModel): ApprovalPart {
+  const { headline } = review.payload as {
+    headline: { ask: string; object: string };
+  };
+  return {
+    review_id: review.node_exec_id,
+    tool_call_id: `call-${review.node_exec_id}`,
+    tool: "run_sub_session",
+    headline: `${headline.ask} “${headline.object}”`,
+    review,
+    created_at: hoursAgo(1),
+  };
+}
+
+const studioParts = approvalsCard(
+  taskView("t-studios", { title: "Studio outreach" }),
+  ["people", "intros", "recent work"].map((story) =>
+    subWorkPart(referenceCard(`Part of the task: ${story}`)),
+  ),
+  { ask: "OK to start these 3 parts of the task?" },
+);
+
+describe("Parts of one task, one card", () => {
+  test("each part is a row named by its own title, never numbered", async () => {
+    serveFeeds(
+      homeFeed({ cards: [studioParts], team: [member(max, "needs_you")] }),
+    );
+    renderTasksFeed();
+
+    const card = await screen.findByRole("article", {
+      name: "OK to start these 3 parts of the task?",
+    });
+    const list = within(card).getByRole("list", { name: "3 parts to start" });
+    expect(
+      within(list)
+        .getAllByRole("checkbox")
+        .map((tick) => tick.getAttribute("aria-label")),
+    ).toEqual(PART_TITLES.map((title) => `Include ${title}`));
+    expect(
+      within(card).getByRole("button", { name: "Start all 3" }),
+    ).toBeDefined();
+    expect(card.textContent).not.toMatch(/\(\d\)/);
+    expect(card.textContent).not.toMatch(/subtask/i);
   });
 });

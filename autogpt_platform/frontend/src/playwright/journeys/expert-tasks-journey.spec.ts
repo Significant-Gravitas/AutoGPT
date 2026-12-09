@@ -1801,6 +1801,10 @@ test.describe("tasks with approvals, flag on", () => {
       expect(cards, "one card for the task").toHaveLength(1);
       expect(cards[0].approvals, "holding all ten").toHaveLength(10);
       await expect(includeToggles(region), "a tick for each").toHaveCount(10);
+      await expect(
+        region,
+        "the card is worded for the person, with no tool words",
+      ).not.toContainText(/\b(subtasks?|blocks?|sandbox)\b/i);
       for (const name of leftOut) {
         await includeToggle(region, name).click();
         await expect(includeToggle(region, name)).not.toBeChecked();
