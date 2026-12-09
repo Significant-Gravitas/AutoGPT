@@ -305,6 +305,23 @@ describe("ExpertTaskCard status", () => {
     }
   });
 
+  test("the leave line closes the card, under the steps, as the mock draws it", () => {
+    renderCard({
+      status: "working",
+      currentLine: "Checking each one",
+      defaultStepsOpen: true,
+    });
+    const card = screen.getByTestId("expert-task-card");
+    const line = screen.getByText(
+      "You can leave. It'll be on Home when I need you or when it's done.",
+    );
+    const lastStep = screen.getByText("Save the list");
+    expect(
+      lastStep.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(card.lastElementChild?.contains(line)).toBe(true);
+  });
+
   test("a stopped task's notice sits on the card with no box", () => {
     renderCard({
       status: "cancelled",

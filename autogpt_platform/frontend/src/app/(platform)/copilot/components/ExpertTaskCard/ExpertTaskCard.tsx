@@ -173,7 +173,6 @@ export function ExpertTaskCard({
       ) : decided ? (
         <DecidedSummary decision={decided} />
       ) : null}
-      {card.showLeaveLine ? <LeaveLine emailOn={emailOn} /> : null}
       <StepList
         expert={expert}
         steps={steps}
@@ -181,6 +180,7 @@ export function ExpertTaskCard({
         still={!card.isRunning}
         defaultOpen={card.stepsOpenByDefault}
       />
+      {card.showLeaveLine ? <LeaveLine emailOn={emailOn} /> : null}
       {card.showNextStep && nextStep ? (
         <div data-testid="expert-task-next-step" className="@container">
           <NextStepRow
