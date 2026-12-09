@@ -43,7 +43,7 @@ import {
   verifyAddress,
   waitForEmails,
 } from "./fake-postmark";
-import { expect, test as journeyTest } from "./fixtures";
+import { expect, serveHostedFlags, test as journeyTest } from "./fixtures";
 import type { ExpectedResponse } from "./guard";
 import {
   type JourneyUser,
@@ -114,6 +114,7 @@ import {
   scriptedRun,
 } from "./scripted-model";
 import {
+  chipSteps,
   doneSteps,
   expectDrawnAbove,
   jumpMarkColour,
@@ -127,6 +128,7 @@ import {
   stuckNotice,
   taskCard,
   taskCards,
+  taskChip,
   taskQuotes,
   taskResult,
 } from "./task-card";
@@ -316,6 +318,11 @@ test.describe("tasks, flag on", () => {
     heldReplies,
   }) => {
     test.setTimeout(JOURNEY_TIMEOUT);
+    // dev's to-do bar on too, so its absence with tasks on means something.
+    await serveHostedFlags(context, {
+      ...TASKS_ON.flagOverrides,
+      "task-progress-bar": true,
+    });
     const chat = await startReportTask(page, "J2");
     const finish = scriptedRun("task-todo-finish-held");
     let taskID = "";
@@ -337,6 +344,40 @@ test.describe("tasks, flag on", () => {
           timeout: MODEL_TURN_TIMEOUT,
         })
         .toEqual([1, 3]);
+    });
+
+    await test.step("J2.3a the composer shows a chip naming the task with its card's count, no to-do bar, and the chip goes to the card", async () => {
+      const card = taskCard(page, taskID);
+      const chip = taskChip(page);
+      const title = (await taskDetail(page, taskID)).title
+        .trimEnd()
+        .replace(/\.+$/, "");
+      await expect(chip, "the chip should name the task").toContainText(title);
+      await expect
+        .poll(async () => [await chipSteps(chip), await doneSteps(card)], {
+          message: "the chip's count should be the card's",
+        })
+        .toEqual([
+          [1, 3],
+          [1, 3],
+        ]);
+      expect(
+        ((await chip.textContent()) ?? "").replace(title, ""),
+        "the chip calls steps steps",
+      ).not.toMatch(/tasks?\b/i);
+      // dev's bar shows its count as "2/3" and, opened, "Task Progress".
+      await expect(
+        page.getByText(/^\d+\/3$/),
+        "no to-do bar above the message box",
+      ).toHaveCount(0);
+      await expect(page.getByText("Task Progress")).toHaveCount(0);
+      await expect(page.getByText("All tasks complete")).toHaveCount(0);
+      await chip.click();
+      expect(
+        await jumpMarkColour(card),
+        "the chip should land on the card and mark it",
+      ).not.toMatch(/^(transparent|rgba\(0, 0, 0, 0\))$/);
+      await expect(card).toBeInViewport();
     });
 
     await test.step("J2.3b while the expert works, Home lists the task in motion with its step count, and never says You're clear", async () => {

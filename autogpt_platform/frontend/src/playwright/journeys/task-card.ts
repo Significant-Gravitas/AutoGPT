@@ -24,6 +24,21 @@ export async function doneSteps(card: Locator) {
   return match ? [Number(match[1]), Number(match[2])] : null;
 }
 
+/** The chip above the message box that names the chat's open task, with
+ *  tasks on (copilot/components/ChatTasks/components/TaskChip). */
+export function taskChip(page: Page) {
+  return page.getByTestId("task-chip");
+}
+
+/** The chip's count, "Write the weekly report: 1 of 3 done", as [done,
+ *  total], or null while it shows no count. */
+export async function chipSteps(chip: Locator) {
+  const match = /: (\d+) of (\d+) done/.exec(
+    (await chip.textContent().catch(() => "")) ?? "",
+  );
+  return match ? [Number(match[1]), Number(match[2])] : null;
+}
+
 /**
  * Waits for the mark a card gets when a link lands on it, and returns the
  * mark's outline colour as drawn while it shows. The card also takes focus
