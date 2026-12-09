@@ -72,15 +72,28 @@ const ONBOARDING_EXEMPT_PREFIXES = [
   "/logout",
 ];
 
+// Pages held to their own address, and to what is under it: a later page
+// whose address only begins the same way is not one of them.
+const ONBOARDING_EXEMPT_PAGES = [
+  // An app's approval page, opened by the app with its OAuth request. The app
+  // waits on the answer (a program on a computer, for five minutes), and the
+  // wizard never returns here.
+  "/auth/authorize",
+];
+
 export function getOnboardingRoute(pathname: string) {
   return {
     isOnOnboardingRoute: pathname.startsWith("/onboarding"),
     // A signed-in user on these is routed onward by the provider; otherwise
     // the page shows its `isLoggedIn` loader forever.
     isOnAuthRoute: pathname === "/signup" || pathname === "/login",
-    isExempt: ONBOARDING_EXEMPT_PREFIXES.some((prefix) =>
-      pathname.startsWith(prefix),
-    ),
+    isExempt:
+      ONBOARDING_EXEMPT_PREFIXES.some((prefix) =>
+        pathname.startsWith(prefix),
+      ) ||
+      ONBOARDING_EXEMPT_PAGES.some(
+        (page) => pathname === page || pathname.startsWith(`${page}/`),
+      ),
   };
 }
 
