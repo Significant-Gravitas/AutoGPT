@@ -149,7 +149,11 @@ export function expectEachTurnOnce(
  * ledger are re-read until they agree, and only once every run has asked for
  * its title, which happens in the background. `followUps` are runs sent later
  * in a chat another run started: a chat asks for its title once, so they ask
- * for none. A compaction the agent asked for is billed like a turn.
+ * for none. `kickoffs` maps a run to its chat when the chat's first message is
+ * the platform's hidden kickoff for a new Expert: the title request quotes
+ * that message, which carries no marker, so it names no run, and the check
+ * waits for that chat's stored title instead. A compaction the agent asked for
+ * is billed like a turn.
  *
  * The ledger is the user's whole copilot ledger, so it needs a brand-new user;
  * an existing account (PLAYWRIGHT_JOURNEY_EMAIL) carries earlier chats'
@@ -158,7 +162,10 @@ export function expectEachTurnOnce(
 export async function expectChargedWhatWasBilled(
   userID: string,
   nonces: string[],
-  { followUps = [] }: { followUps?: string[] } = {},
+  {
+    followUps = [],
+    kickoffs = {},
+  }: { followUps?: string[]; kickoffs?: Record<string, string> } = {},
 ) {
   test.skip(
     Boolean(process.env.PLAYWRIGHT_JOURNEY_EMAIL),
@@ -171,9 +178,14 @@ export async function expectChargedWhatWasBilled(
       nonces.filter(
         (nonce, run) =>
           !followUps.includes(nonce) &&
+          !(nonce in kickoffs) &&
           !journals[run].some((entry) => entry.kind === "side_call"),
       ),
       "every chat should have asked for its title",
+    ).toEqual([]);
+    expect(
+      await untitledChats(Object.values(kickoffs)),
+      "every chat a kickoff opened should have its title",
     ).toEqual([]);
     const billed = journals
       .flat()
@@ -195,6 +207,23 @@ export async function expectChargedWhatWasBilled(
   }, "the chat should be charged exactly what the model billed").toPass({
     timeout: 20_000,
   });
+}
+
+/** Which of `sessionIDs` have no stored title yet. */
+async function untitledChats(sessionIDs: string[]) {
+  if (!sessionIDs.length) return [];
+  const titled = await withJourneyDatabase(
+    "reading the chats' titles",
+    async (db) => {
+      const result = await db.query<{ id: string }>(
+        `SELECT id FROM platform."ChatSession"
+         WHERE id = ANY($1::text[]) AND coalesce(title, '') <> ''`,
+        [sessionIDs],
+      );
+      return new Set(result.rows.map((row) => row.id));
+    },
+  );
+  return sessionIDs.filter((id) => !titled.has(id));
 }
 
 async function copilotCostRows(userID: string) {

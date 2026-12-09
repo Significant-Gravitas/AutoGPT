@@ -1443,9 +1443,10 @@ test.describe("tasks, flag on", () => {
     await test.step("J19.6 each model turn ran once and was charged as billed", async () => {
       expectEachTurnOnce(await readJournal(run.nonce), script);
       // The kickoff message is the platform's, hidden, with no marker of its
-      // own (the marker rides in the voice), so no title request names the run.
+      // own (the marker rides in the voice), so no title request names the
+      // run: the chat's stored title shows it asked for one.
       await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce], {
-        followUps: [run.nonce],
+        kickoffs: { [run.nonce]: sessionID },
       });
     });
   });
