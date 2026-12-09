@@ -144,6 +144,9 @@ interface Props {
   /** Out of AutoPilot budget with a reset ahead: the text stays editable and
    *  submitting sets it to send at the reset. Text only. */
   atReset?: { onSchedule: (message: string) => Promise<void> };
+  /** For a host whose `onSend` takes text alone: no + menu, and neither a
+   *  paste nor `@` adds a file. */
+  textOnly?: boolean;
 }
 
 // memo-boundary: the chat page re-renders on every streamed flush, and the
@@ -180,6 +183,7 @@ export const ChatInput = memo(function ChatInput({
   assistantName = null,
   canAttachWhileStreaming = false,
   atReset,
+  textOnly = false,
 }: Props) {
   const isDryRun = useCopilotUIStore((s) => s.isDryRun);
   const setIsDryRun = useCopilotUIStore((s) => s.setIsDryRun);
@@ -297,7 +301,7 @@ export const ChatInput = memo(function ChatInput({
     expertId,
     // Files and folders become attachments, so the cap closes them off;
     // integrations only edit the text and stay available.
-    includeWorkspaceFiles: showWorkspaceFiles && !isAtCap,
+    includeWorkspaceFiles: showWorkspaceFiles && !isAtCap && !textOnly,
     integrations,
   });
 
@@ -343,7 +347,7 @@ export const ChatInput = memo(function ChatInput({
   }
 
   function handlePaste(e: ClipboardEvent<HTMLElement>) {
-    if (isBusy || atReset) return;
+    if (isBusy || atReset || textOnly) return;
     const files = getFilesFromClipboard(e.clipboardData);
     if (files.length === 0) return;
     e.preventDefault();
@@ -471,13 +475,11 @@ export const ChatInput = memo(function ChatInput({
           keeps the controls pinned to the bottom edge as the textarea grows. */}
       <InputGroup
         className={cn(
-          // oxlint-disable-next-line design-system/no-arbitrary-values -- the pill composer's 2rem radius and two-layer lift; no radius or shadow token has them
-          "relative z-10 flex-col overflow-hidden !rounded-[2rem] border-border-base shadow-[0_1px_2px_rgba(0,0,0,0.04),0_4px_20px_rgba(0,0,0,0.08)] has-[[data-slot=input-group-control]:focus-visible]:border-border-strong has-[[data-slot=input-group-control]:focus-visible]:ring-0 max-md:!rounded-3xl",
+          "relative z-raised flex-col overflow-hidden !rounded-4xl border-border-base shadow-composer has-[[data-slot=input-group-control]:focus-visible]:border-border-strong has-[[data-slot=input-group-control]:focus-visible]:ring-0 max-md:!rounded-3xl",
           // Card composer: a hairline border and a shallow drop instead of
           // the pill's deep shadow, so it reads as a surface the text sits on.
           stacked &&
-            // oxlint-disable-next-line design-system/no-arbitrary-values -- the card composer's shallow two-layer drop; no shadow token has it
-            "gap-3 !rounded-3xl border-border-base px-3.5 pt-3 pb-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.05),0_2px_4px_rgba(0,0,0,0.02)] has-[[data-slot=input-group-control]:focus-visible]:border-border-strong",
+            "gap-3 !rounded-3xl border-border-base px-3.5 pt-3 pb-3.5 shadow-sm has-[[data-slot=input-group-control]:focus-visible]:border-border-strong",
           isCompact &&
             "!rounded-xl border-border-base shadow-message-table has-[[data-slot=input-group-control]:focus-visible]:border-foreground-subtle",
           isRecording &&
@@ -527,32 +529,36 @@ export const ChatInput = memo(function ChatInput({
             voiceBar && "hidden",
           )}
         >
-          <InputGroupAddon
-            align="inline-start"
-            className={cn(
-              "relative order-none gap-1 py-1 pl-1.5",
-              stacked && "gap-1.5 p-0",
-              isCompact && "gap-0.5 py-1 pl-1",
-            )}
-          >
-            <ComposerPlusMenu
-              onFilesSelected={handleFilesSelected}
-              onUseWorkspaceFile={() => setIsPickerOpen(true)}
-              onClearGuidedPrompt={handleClearGuidedPrompt}
-              disabled={isBusy || !!atReset}
-              isAtCap={isAtCap}
-              extraItems={plusMenuItems}
-              className={
-                stacked
-                  ? cn(
-                      CARD_ICON_BUTTON_CLASS,
-                      "[&_svg]:transition-transform [&_svg]:duration-200 [&[aria-expanded=true]_svg]:rotate-45",
-                    )
-                  : iconButtonClass
-              }
-            />
-            {recipientPicker}
-          </InputGroupAddon>
+          {(!textOnly || recipientPicker) && (
+            <InputGroupAddon
+              align="inline-start"
+              className={cn(
+                "relative order-none gap-1 py-1 pl-1.5",
+                stacked && "gap-1.5 p-0",
+                isCompact && "gap-0.5 py-1 pl-1",
+              )}
+            >
+              {!textOnly && (
+                <ComposerPlusMenu
+                  onFilesSelected={handleFilesSelected}
+                  onUseWorkspaceFile={() => setIsPickerOpen(true)}
+                  onClearGuidedPrompt={handleClearGuidedPrompt}
+                  disabled={isBusy || !!atReset}
+                  isAtCap={isAtCap}
+                  extraItems={plusMenuItems}
+                  className={
+                    stacked
+                      ? cn(
+                          CARD_ICON_BUTTON_CLASS,
+                          "[&_svg]:transition-transform [&_svg]:duration-200 [&[aria-expanded=true]_svg]:rotate-45",
+                        )
+                      : iconButtonClass
+                  }
+                />
+              )}
+              {recipientPicker}
+            </InputGroupAddon>
+          )}
           {/* Must be a real flex item: `order`/`w-full` are ignored on a
               `display: contents` box, which is what PromptInputBody was. */}
           <div
@@ -636,7 +642,7 @@ export const ChatInput = memo(function ChatInput({
                   hasAttachments ? undefined : () => void handleEnqueue()
                 }
                 className={cn(
-                  "size-[2.625rem] rounded-full border-action bg-action text-action-foreground hover:border-action-hover hover:bg-action-hover disabled:border-border-base disabled:bg-surface-active disabled:text-action-foreground disabled:opacity-100",
+                  "size-[2.625rem] rounded-pill border-action bg-action text-action-foreground hover:border-action-hover hover:bg-action-hover disabled:border-border-base disabled:bg-surface-active disabled:text-action-foreground disabled:opacity-100",
                   sendButtonClass,
                 )}
               >

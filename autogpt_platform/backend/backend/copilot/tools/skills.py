@@ -28,6 +28,7 @@ import logging
 import posixpath
 import re
 import uuid
+from asyncio import sleep
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -37,6 +38,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
+from backend.copilot.context_blocks import ContextBlock
 from backend.copilot.learning.content_approvals import current_content_approvals
 from backend.copilot.learning.content_checks import (
     ContentCheckFailure,
@@ -58,7 +60,11 @@ from backend.copilot.learning.retrieval import (
     resolve_current_version,
 )
 from backend.copilot.model import ChatSession
-from backend.copilot.service import SKILLS_UPDATE_TAG, strip_server_injected_tags
+from backend.copilot.service import (
+    SKILLS_CONTEXT_TAG,
+    SKILLS_UPDATE_TAG,
+    strip_server_injected_tags,
+)
 from backend.data.db_accessors import (
     experts_db,
     skill_db,
@@ -82,6 +88,7 @@ from backend.data.skill_deletion import DeletedBehavior
 from backend.data.skill_learning import owner_key_for
 from backend.data.skill_package import (
     SKILL_MD,
+    MergeBudget,
     MergedPackage,
     PackageFile,
     merge_packages,
@@ -1376,7 +1383,7 @@ async def _acquire_skill_write_lock(
         for _ in range(10):
             if (await lock.try_acquire()) == lock.owner_id:
                 return lock
-            await asyncio.sleep(0.1)
+            await sleep(0.1)
     except Exception:
         logger.warning(
             "[skills] failed to acquire write lock for user %s",
@@ -2292,11 +2299,17 @@ async def _reconcile_marketplace_copies(
             # of attempts is spent: the copy waits, and the index says so.
             flags[skill.name] = UPDATE_AVAILABLE
             continue
+        if manager is None:
+            manager = await _get_user_skill_manager(user_id, scope)
+        updating = (user_id, expert_id, skill.name)
+        if updating in _UPDATING:
+            # Another request of this process is updating it: the copy waits.
+            flags[skill.name] = UPDATE_AVAILABLE
+            continue
         # An attempt spends budget whether or not it lands, so copies that
         # cannot be updated bound the turn like the ones that can.
         budget -= 1
-        if manager is None:
-            manager = await _get_user_skill_manager(user_id, scope)
+        _UPDATING.add(updating)
         try:
             outcome = await _update_copy(
                 manager, user_id, expert_id, scope, skill, current
@@ -2309,6 +2322,8 @@ async def _reconcile_marketplace_copies(
             logger.exception("[skills] could not update copy %r", skill.name)
             flags[skill.name] = UPDATE_AVAILABLE
             continue
+        finally:
+            _UPDATING.discard(updating)
         if outcome is None:
             failed[skill.name] = current.version_id
             flags[skill.name] = UPDATE_AVAILABLE
@@ -2329,6 +2344,9 @@ async def _reconcile_marketplace_copies(
 
 _FAST_FORWARDED = "fast-forwarded"
 _STAMPED = "stamped"
+# Copies this process is updating now, as (user, expert, slug): until the write
+# lands every cold turn finds the copy behind and would merge it again.
+_UPDATING: set[tuple[str, str | None, str]] = set()
 
 
 async def _update_copy(
@@ -2444,9 +2462,13 @@ def _merge_copy(
 ) -> MergedPackage:
     """The siblings merge file by file; the SKILL.md merges frontmatter by
     field and body by line (:mod:`skill_merge`), so a frontmatter the runtime
-    re-rendered on an edit never masks a catalog change to a field."""
-    merged = merge_packages(_siblings(base), _siblings(ours), _siblings(theirs))
-    root = merge_skill_markdown(_root_text(base), _root_text(ours), _root_text(theirs))
+    re-rendered on an edit never masks a catalog change to a field. All of
+    them share one :class:`MergeBudget`."""
+    budget = MergeBudget()
+    merged = merge_packages(_siblings(base), _siblings(ours), _siblings(theirs), budget)
+    root = merge_skill_markdown(
+        _root_text(base), _root_text(ours), _root_text(theirs), budget
+    )
     merged.files[SKILL_MD] = PackageFile(content=root.text.encode("utf-8"))
     if root.conflicted:
         merged.conflicts = sorted([*merged.conflicts, SKILL_MD])
@@ -3048,8 +3070,11 @@ def render_skills_index(skills: list[ParsedSkill]) -> str:
     plain substring scan of the directive line covers both the slug and
     its triggers.
     """
-    if not skills:
-        return ""
+    return "\n".join(skills_index_entries(skills))
+
+
+def skills_index_entries(skills: list[ParsedSkill]) -> list[str]:
+    """The index lines of :func:`render_skills_index`, one per skill."""
     lines = []
     for s in skills:
         trigger_text = ", ".join(s.triggers)
@@ -3060,7 +3085,7 @@ def render_skills_index(skills: list[ParsedSkill]) -> str:
             f" — note: {_UPDATE_HINTS[s.update]}" if s.update in _UPDATE_HINTS else ""
         )
         lines.append(f"- name: {s.name} — {s.description}{trigger_hint}{update_hint}")
-    return "\n".join(lines)
+    return lines
 
 
 _UPDATE_HINTS = {
@@ -3085,36 +3110,46 @@ async def is_skills_feature_enabled(user_id: str | None) -> bool:
     return await is_feature_enabled(Flag.COPILOT_SKILLS, user_id, default=True)
 
 
-async def build_skills_context(
+async def skills_context_block(
     user_id: str | None, expert_id: str | None = None
-) -> str:
-    """Build the body of the ``<available_skills>`` block injected into
-    the first user message.  Returns ``""`` if there are no skills to
-    show — :func:`inject_user_context` then omits the block entirely so
+) -> ContextBlock | None:
+    """The ``<available_skills>`` block for the first user message, one
+    item per skill.  ``None`` when there are no skills to show, so
     sessions with no skill state don't pay the tag overhead.
 
-    Also returns ``""`` when the ``COPILOT_SKILLS`` LD flag is off for
-    this user, so the kill-switch fully suppresses the per-turn index
-    cost (no list query, no Redis hit, nothing to cache).
+    Also ``None`` when the ``COPILOT_SKILLS`` LD flag is off for this
+    user, so the kill-switch fully suppresses the per-turn index cost
+    (no list query, no Redis hit, nothing to cache).
 
     ``expert_id`` is the session's persisted expert attribution; the index
     then holds platform defaults plus that expert's own skills.
     """
     if not await is_skills_feature_enabled(user_id):
-        return ""
-    skills = await list_all_skills(user_id, expert_id)
-    index = render_skills_index(skills)
-    if not index:
-        return ""
-    return (
-        "Skills are reusable procedures loaded with "
-        '`run_capability(id="tool:read_skill", input={"name": ...})`. '
-        "Match the user's request to a skill's triggers (substring or "
-        "close paraphrase) and load the "
-        "full body before acting; distill a new one with `tool:store_skill` "
-        "after you complete a non-trivial procedure worth reusing.\n"
-        f"{index}"
+        return None
+    entries = skills_index_entries(await list_all_skills(user_id, expert_id))
+    if not entries:
+        return None
+    return ContextBlock(
+        tag=SKILLS_CONTEXT_TAG,
+        head=(
+            "Skills are reusable procedures loaded with "
+            '`run_capability(id="tool:read_skill", input={"name": ...})`. '
+            "Match the user's request to a skill's triggers (substring or "
+            "close paraphrase) and load the "
+            "full body before acting; distill a new one with `tool:store_skill` "
+            "after you complete a non-trivial procedure worth reusing."
+        ),
+        items=tuple(entries),
     )
+
+
+async def build_skills_context(
+    user_id: str | None, expert_id: str | None = None
+) -> str:
+    """The body of :func:`skills_context_block`, ``""`` without one: the
+    baseline engine wraps it in the tags itself."""
+    block = await skills_context_block(user_id, expert_id)
+    return block.body if block is not None else ""
 
 
 # Non-greedy: history holds at most one ``<available_skills>`` block (the

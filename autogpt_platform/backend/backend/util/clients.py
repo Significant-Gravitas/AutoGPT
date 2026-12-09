@@ -3,6 +3,8 @@ Centralized service client helpers with thread caching.
 """
 
 import asyncio
+import logging
+from functools import cache
 from time import monotonic
 from typing import TYPE_CHECKING, Awaitable, TypeVar
 
@@ -12,6 +14,8 @@ from backend.util.cache import thread_cached
 from backend.util.exceptions import SchedulerUnavailableError
 from backend.util.per_loop_cache import per_loop_cached, same_loop_hooks
 from backend.util.settings import Settings
+
+logger = logging.getLogger(__name__)
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
@@ -29,6 +33,7 @@ if TYPE_CHECKING:
     from openai import AsyncOpenAI
 
     from backend.copilot.bot.app import CoPilotChatBridgeClient
+    from backend.copilot.config import ChatConfig
     from backend.data.db_manager import (
         DatabaseManagerAsyncClient,
         DatabaseManagerClient,
@@ -302,7 +307,7 @@ def get_openai_client(*, prefer_openrouter: bool = False) -> "AsyncOpenAI | None
     # for some other reason can't override an explicit ``CHAT_USE_LOCAL=true``.
     from backend.copilot.sdk.env import config as chat_cfg
 
-    if chat_cfg.transport.name == "local":
+    if _local_model_server(chat_cfg):
         return _get_local_openai_client()
 
     openai_key = settings.secrets.openai_internal_api_key
@@ -330,6 +335,74 @@ def _openai_client(api_key: str, base_url: str | None = None) -> "AsyncOpenAI":
         http_client=DefaultAsyncHttpxClient(
             event_hooks=same_loop_hooks("get_openai_client()")
         ),
+    )
+
+
+def helper_model(model: str, default: str) -> str:
+    """The chat model to ask ``get_openai_client()``'s client for, given the
+    model a helper is set to and the helper's default.
+
+    On a local model server (``_local_model_server``) that client is the
+    self-hosted server, which has none of the cloud vendors' models. There the
+    default and any cloud slug become ``fast_standard_model``, the rule
+    ``ChatConfig._apply_local_aux_models`` applies to copilot's own helper
+    models, and a cloud slug someone set is logged once, since the helper no
+    longer asks for the model they named. A bare tag or a custom registry path
+    is the operator's local pick and passes through, with a warning once for
+    one that has a '/' but no known vendor prefix. Every other transport gets
+    ``model`` back unchanged.
+
+    Resolved per call, from the config ``get_openai_client`` reads, so the
+    model follows the client it is sent to.
+    """
+    # Lazy-imported for the same cycle as in ``get_openai_client``.
+    from backend.copilot.config import is_cloud_vendor_slug
+    from backend.copilot.sdk.env import config as chat_cfg
+
+    if not _local_model_server(chat_cfg):
+        return model
+    local_model = chat_cfg.fast_standard_model
+    if model == default:
+        return local_model
+    if is_cloud_vendor_slug(model):
+        _log_replaced_cloud_model(model, local_model)
+        return local_model
+    if "/" in model:
+        _warn_unknown_vendor(model, local_model)
+    return model
+
+
+def _local_model_server(chat_cfg: "ChatConfig") -> bool:
+    """Whether helpers go to the chat config's self-hosted model server
+    (``CHAT_USE_LOCAL``).
+
+    ``get_openai_client`` (the client), ``helper_model`` (the model sent to it)
+    and ``openrouter_helper_cost_provider`` (whose bill it is) all ask this one
+    question, so a helper can't send a cloud model to the local server, or a
+    local one to the cloud.
+    """
+    return chat_cfg.transport.name == "local"
+
+
+@cache
+def _log_replaced_cloud_model(model: str, local_model: str) -> None:
+    """Once per process for each pair: a cloud model someone set gave way."""
+    logger.info(
+        f"Local model server: a helper is set to {model!r}, a cloud model the "
+        f"server doesn't have, so it asks for {local_model!r} "
+        "(CHAT_FAST_STANDARD_MODEL) instead. Set the helper's model to a local "
+        "model name to pick another."
+    )
+
+
+@cache
+def _warn_unknown_vendor(model: str, local_model: str) -> None:
+    """Once per process for each pair: a '/' slug the server may not have."""
+    logger.warning(
+        f"Local model server: a helper is set to {model!r}, which has a '/' but "
+        "no known cloud vendor prefix, so it is sent as it is. If the server "
+        "answers that it has no such model, set the helper's model to one it "
+        f"has (e.g. {local_model!r})."
     )
 
 
@@ -380,7 +453,7 @@ def openrouter_helper_cost_provider() -> str:
     """
     from backend.copilot.sdk.env import config as chat_cfg
 
-    return "ollama" if chat_cfg.transport.name == "local" else "open_router"
+    return "ollama" if _local_model_server(chat_cfg) else "open_router"
 
 
 # ============ Notification Queue Helpers ============ #

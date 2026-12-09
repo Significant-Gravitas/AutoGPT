@@ -183,7 +183,11 @@ let flags: Record<string, boolean> = {};
 vi.mock("@/services/feature-flags/use-get-flag", () => ({
   Flag: {},
   useGetFlag: (flag: string) => !!flags[flag],
-  useFlagStatus: (flag: string) => ({ enabled: !!flags[flag], ready: true }),
+  useFlagStatus: (flag: string) => ({
+    enabled: !!flags[flag],
+    ready: true,
+    answered: true,
+  }),
 }));
 vi.mock("@/hooks/usePlatformPayment", () => ({
   usePlatformPayment: () => ({
@@ -372,6 +376,20 @@ describe("onboarding before payment", () => {
     expect(submitProfile).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByTestId("step-braindump")).toBeDefined();
+  });
+
+  it("calls the step's own Back, when it has one, in place of going to the previous step", async () => {
+    render(<OnboardingPage />);
+    await completePersonalization();
+    expect(await screen.findByTestId("step-subscription")).toBeDefined();
+    const stepBack = vi.fn();
+    act(() => useOnboardingWizardStore.getState().setStepBack(stepBack));
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(stepBack).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("step-subscription")).toBeDefined();
+    expect(screen.queryByTestId("step-braindump")).toBeNull();
   });
 
   it("goes from the brain dump straight to the plan and trial, with no hire step", async () => {
@@ -1079,8 +1097,11 @@ describe("a setup that is slow to load (#16965)", () => {
 
     const notice = screen.getByRole("alert");
     expect(notice.textContent).toContain(SLOW);
-    // Focus moves to the notice that replaced the placeholder.
-    expect(document.activeElement).toBe(notice.parentElement);
+    // Focus moves to the notice that replaced the placeholder; it is named by
+    // its title, so focusing it doesn't read the whole alert out again.
+    expect(document.activeElement).toBe(
+      screen.getByRole("group", { name: SLOW }),
+    );
     expect(Sentry.captureMessage).toHaveBeenCalledOnce();
     expect(Sentry.captureMessage).toHaveBeenCalledWith(
       REPORT,
@@ -1145,5 +1166,43 @@ describe("a setup that is slow to load (#16965)", () => {
     expect(screen.getByTestId("onboarding-placeholder")).toBeDefined();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(Sentry.captureMessage).not.toHaveBeenCalled();
+  });
+
+  it("neither shows the notice nor reports when the account arrives in time", async () => {
+    // The account comes in before the deadline; the progress read still hangs.
+    getState.mockImplementation(() => new Promise(() => {}));
+    const account = user;
+    user = null;
+    const view = render(<OnboardingPage />);
+    await act(() => vi.advanceTimersByTimeAsync(SETUP_LOAD_DEADLINE_MS - 1));
+
+    user = account;
+    view.rerender(<OnboardingPage />);
+    await act(() => vi.advanceTimersByTimeAsync(SETUP_LOAD_DEADLINE_MS * 2));
+
+    expect(screen.getByTestId("onboarding-placeholder")).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(Sentry.captureMessage).not.toHaveBeenCalled();
+  });
+
+  it("gives a later wait for the account a full deadline of its own", async () => {
+    getState.mockImplementation(() => new Promise(() => {}));
+    const account = user;
+    user = null;
+    const view = render(<OnboardingPage />);
+    await act(() => vi.advanceTimersByTimeAsync(SETUP_LOAD_DEADLINE_MS));
+    expect(screen.getByRole("alert")).toBeDefined();
+
+    user = account;
+    view.rerender(<OnboardingPage />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    user = null;
+    view.rerender(<OnboardingPage />);
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(SETUP_LOAD_DEADLINE_MS - 1));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(screen.getByRole("alert")).toBeDefined();
   });
 });

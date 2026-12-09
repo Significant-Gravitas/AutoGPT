@@ -50,7 +50,6 @@ class _StatusRecordingRequest(Request):
         return response
 
 
-# --8<-- [start:GoogleOAuthHandlerExample]
 class GoogleOAuthHandler(BaseOAuthHandler):
     """
     Based on the documentation at https://developers.google.com/identity/protocols/oauth2/web-server
@@ -63,7 +62,6 @@ class GoogleOAuthHandler(BaseOAuthHandler):
         "https://www.googleapis.com/auth/userinfo.profile",
         "openid",
     ]
-    # --8<-- [end:GoogleOAuthHandlerExample]
     TOKEN_INFO_ENDPOINT = "https://oauth2.googleapis.com/tokeninfo"
 
     def __init__(self, client_id: str, client_secret: str, redirect_uri: str):
@@ -226,10 +224,8 @@ class GoogleOAuthHandler(BaseOAuthHandler):
         # body, rate limit, etc.) flows back as response.ok=False instead of
         # raising — the caller uses the bool to set the UI `revoked` flag
         # and does not need to distinguish failure modes.
-        # retry_max_attempts bounds tenacity retries on 429/5xx — without
-        # it `Requests` retries indefinitely with exponential backoff up
-        # to 5 minutes per wait, and a transient Google failure would
-        # hang the credential deletion API call forever.
+        # retry_max_attempts bounds the retries on 429/5xx, so a transient
+        # Google failure can't hold up the credential deletion API call.
         response = await Requests(
             raise_for_status=False,
             retry_max_attempts=3,
