@@ -3,7 +3,12 @@ writing, and how many rules on a collection are listening."""
 
 from typing import Any
 
-from prisma.models import AgentGraphExecution, CollectionRule, CollectionRuleFire
+from prisma.models import (
+    AgentGraphExecution,
+    ChatMessage,
+    CollectionRule,
+    CollectionRuleFire,
+)
 
 from backend.data.db import execute_raw_with_schema
 
@@ -11,13 +16,19 @@ from .rule_model import NO_CAUSE, RuleCause
 
 # ExecutionTrigger.COLLECTION, written here so the store needn't import the executor.
 RULE_TRIGGER = "collection"
+# On an Otto turn's user message, the run that turn runs inside: an AutoPilot step
+# sets it, so the step's collection writes are its run's, as a block's are.
+TURN_RUN_KEY = "graph_run_id"
 
 
 async def cause_of_write(
     tx: Any, user_id: str, run: str | None, session: str | None
 ) -> RuleCause:
     """What made a write: *run*, if it is the user's, and the rule that started
-    it, and *session*, the chat writing, which comes from the server's own session."""
+    it, and *session*, the chat writing, which comes from the server's own session.
+    A chat's write with no run is the run its latest turn runs inside, if any."""
+    if not run and session:
+        run = await _run_of_turn(tx, user_id, session)
     cause = await cause_of_run(tx, user_id, run)
     return cause.model_copy(update={"session_id": session}) if session else cause
 
@@ -40,6 +51,21 @@ async def cause_of_run(tx: Any, user_id: str, run: str | None) -> RuleCause:
     if fire is None:
         return RuleCause(run_id=run)
     return RuleCause(rule_id=fire.ruleId, depth=fire.depth, run_id=run)
+
+
+async def _run_of_turn(tx: Any, user_id: str, session: str) -> str | None:
+    # The turn's message is stored before its tools run, so it is the latest.
+    message = await ChatMessage.prisma(tx).find_first(
+        where={
+            "sessionId": session,
+            "role": "user",
+            "Session": {"is": {"userId": user_id}},
+        },
+        order={"sequence": "desc"},
+    )
+    metadata = message.metadata if message else None
+    run = metadata.get(TURN_RUN_KEY) if isinstance(metadata, dict) else None
+    return run if isinstance(run, str) else None
 
 
 async def pause(tx: Any, rule: CollectionRule, reason: str) -> None:
