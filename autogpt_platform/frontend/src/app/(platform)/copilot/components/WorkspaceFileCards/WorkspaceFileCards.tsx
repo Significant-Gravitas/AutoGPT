@@ -23,6 +23,9 @@ interface Props {
   expert?: ContextPanelExpert | null;
   /** False where the runs and schedules have a tab of their own. */
   showActivity?: boolean;
+  /** Opens every file of the chat in a list of its own; without one, Show
+   *  more expands the card in place. */
+  onShowAllFiles?: () => void;
 }
 
 /** The chat's files, then the runs and schedules it set in motion — the
@@ -31,6 +34,7 @@ export function WorkspaceFileCards({
   sessionId,
   expert = null,
   showActivity = true,
+  onShowAllFiles,
 }: Props) {
   const {
     files,
@@ -108,6 +112,7 @@ export function WorkspaceFileCards({
             onRequestDelete={setPendingDelete}
             onDownloadAll={handleDownloadAll}
             onRetry={retry}
+            onShowAll={onShowAllFiles}
             emptyMessage={kind === "all" ? undefined : "No files of this kind."}
             showHeader={false}
             rowStyle="detailed"

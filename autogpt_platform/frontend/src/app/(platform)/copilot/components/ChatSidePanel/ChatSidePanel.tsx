@@ -5,8 +5,8 @@ import { cn } from "@/lib/utils";
 import { PANEL_RESERVED_WIDTH } from "../../store";
 import { ComputerFace } from "./components/ComputerFace/ComputerFace";
 import { useArtifactFullscreen } from "../ArtifactPanel/useArtifactFullscreen";
-import { WorkspaceFileCards } from "../WorkspaceFileCards/WorkspaceFileCards";
 import { ActivityTab } from "./components/ActivityTab";
+import { FilesTab, type FilesView } from "./components/FilesTab";
 import { PanelCornerActions } from "./components/PanelCornerActions";
 import { usePanelStack } from "./components/PanelStack/usePanelStack";
 import { ProfileFace } from "./components/ProfileFace/ProfileFace";
@@ -48,6 +48,12 @@ export function ChatSidePanel({ sessionId }: Props) {
   // A run opened from Activity; leaving the tab drops it.
   const activityStack = usePanelStack<ActivityView>();
   if (face !== "activity" && activityStack.current) activityStack.reset();
+  // The full list opened from the Files tab. A file opened from it keeps it,
+  // so Back from the file lands on the list again.
+  const filesStack = usePanelStack<FilesView>();
+  if (face !== "files" && face !== "preview" && filesStack.current) {
+    filesStack.reset();
+  }
 
   const canExpand =
     // The computer has its own large view, opened from its card.
@@ -56,10 +62,14 @@ export function ChatSidePanel({ sessionId }: Props) {
   // A view drilled into from the header or a tab takes the tab row's place,
   // with its back control and the panel's own buttons in one top bar.
   const isActivityDetail = face === "activity" && !!activityStack.current;
+  const isFilesDetail = face === "files" && !!filesStack.current;
   // An open file has one bar of its own: its name, what can be done with it
   // and the panel's buttons.
   const hidesTabs =
-    face === "profile" || face === "preview" || isActivityDetail;
+    face === "profile" ||
+    face === "preview" ||
+    isActivityDetail ||
+    isFilesDetail;
 
   function runAfterFullscreenExit(action: () => void) {
     if (document.fullscreenElement !== fullscreenRef.current) {
@@ -121,16 +131,16 @@ export function ChatSidePanel({ sessionId }: Props) {
           )}
         >
           {face === "files" && (
-            <WorkspaceFileCards
+            <FilesTab
               sessionId={sessionId}
               expert={expert}
-              showActivity={false}
+              stack={filesStack}
             />
           )}
           {face === "activity" && (
             <ActivityTab sessionId={sessionId} stack={activityStack} />
           )}
-          {isActivityDetail && (
+          {(isActivityDetail || isFilesDetail) && (
             <PanelCornerActions closeLabel="Close panel" onClose={close} />
           )}
           {face === "profile" && (

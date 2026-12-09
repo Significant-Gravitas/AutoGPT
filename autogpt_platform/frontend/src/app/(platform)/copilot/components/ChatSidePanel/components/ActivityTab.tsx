@@ -19,7 +19,7 @@ import {
   useSessionUsage,
 } from "../../WorkspaceFileCards/useSessionActivity";
 import { useWorkspaceFileCards } from "../../WorkspaceFileCards/useWorkspaceFileCards";
-import { ActivityFilesView } from "./ActivityFilesView";
+import { SessionFilesView } from "./SessionFilesView";
 import { UsageTags } from "./ActivityUsageTags";
 import type { PanelStack } from "./PanelStack/usePanelStack";
 import type { RunRef } from "./RunDetail/helpers";
@@ -47,7 +47,11 @@ export function ActivityTab({ sessionId, stack }: Props) {
           {current?.kind === "run" ? (
             <RunDetailView run={current.run} onBack={pop} />
           ) : current?.kind === "files" ? (
-            <ActivityFilesView sessionId={sessionId} onBack={pop} />
+            <SessionFilesView
+              sessionId={sessionId}
+              scope="created"
+              onBack={pop}
+            />
           ) : (
             <ActivityList
               sessionId={sessionId}

@@ -11,13 +11,18 @@ import { PanelViewHeader } from "./PanelStack/PanelViewHeader";
 
 interface Props {
   sessionId: string;
+  /** Only what Otto made in this chat, or those and what was uploaded. */
+  scope: "created" | "all";
   onBack: () => void;
 }
 
-/** Every file this chat created, opened from the Activity tab's short list:
- *  searchable, and one step back to the tab. */
-export function ActivityFilesView({ sessionId, onBack }: Props) {
+const TITLES = { created: "Files created", all: "Files in this chat" };
+
+/** Every file of this chat, opened from a tab's short list: searchable, and
+ *  one step back to the tab. */
+export function SessionFilesView({ sessionId, scope, onBack }: Props) {
   const {
+    files,
     createdFiles,
     isError,
     retry,
@@ -30,18 +35,18 @@ export function ActivityFilesView({ sessionId, onBack }: Props) {
   } = useWorkspaceFileCards(sessionId);
   const [query, setQuery] = useState("");
 
+  const title = TITLES[scope];
+  const listed = scope === "created" ? createdFiles : files;
   const needle = query.trim().toLowerCase();
-  const shown = createdFiles.filter(
+  const shown = listed.filter(
     (file) => !needle || file.item.name.toLowerCase().includes(needle),
   );
-  const count = needle
-    ? `${shown.length} of ${createdFiles.length}`
-    : createdFiles.length;
+  const count = needle ? `${shown.length} of ${listed.length}` : listed.length;
 
   if (isError) {
     return (
       <div className="flex flex-col gap-3 pt-2">
-        <PanelViewHeader title="Files created" onBack={onBack} />
+        <PanelViewHeader title={title} onBack={onBack} />
         <PanelError message="Couldn't load files." onRetry={retry} />
       </div>
     );
@@ -49,11 +54,11 @@ export function ActivityFilesView({ sessionId, onBack }: Props) {
 
   return (
     <div className="flex flex-col gap-3 pt-2">
-      <PanelViewHeader title="Files created" count={count} onBack={onBack} />
+      <PanelViewHeader title={title} count={count} onBack={onBack} />
       <SearchInput
         value={query}
         onChange={setQuery}
-        placeholder="Search files created"
+        placeholder="Search files"
         size="small"
       />
       {shown.length === 0 ? (
