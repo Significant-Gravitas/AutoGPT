@@ -2,7 +2,7 @@ import logging
 import urllib.parse
 from typing import Annotated, Any, Optional, Sequence
 
-from fastapi import APIRouter, Body, HTTPException, Query, Security, status
+from fastapi import APIRouter, Body, HTTPException, Query, Response, Security, status
 from prisma.enums import AgentExecutionStatus, APIKeyPermission
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
@@ -17,6 +17,7 @@ from backend.api.external.middleware import (
     require_resource_permission,
 )
 from backend.api.external.rate_limit import EXECUTION_LIMIT, READ_LIMIT
+from backend.api.utils.json_body import json_body_response
 from backend.blocks._base import AnyBlockSchema
 from backend.copilot.capabilities.block_meta import is_graph_only_block
 from backend.copilot.rate_limit import UserPaywalledError, enforce_payment_paywall
@@ -30,10 +31,9 @@ from backend.data.execution import ExecutionContext, ExecutionTrigger
 from backend.executor.direct_block_execution import (
     DirectBlockExecutionBusyError,
     DirectBlockExecutionLimitError,
-    DirectBlockExecutionSlot,
     DirectBlockExecutionTimeoutError,
     claim_direct_block_execution_slot,
-    run_block_off_loop,
+    run_block_in_child,
 )
 from backend.executor.utils import (
     add_graph_execution,
@@ -110,6 +110,7 @@ async def get_graph_blocks() -> Sequence[dict[Any, Any]]:
 @v1_router.post(
     path="/blocks/{block_id}/execute",
     tags=["blocks"],
+    response_model=CompletedBlockOutput,
     dependencies=[
         Security(require_permission(APIKeyPermission.EXECUTE_BLOCK)),
         EXECUTION_LIMIT,
@@ -118,10 +119,11 @@ async def get_graph_blocks() -> Sequence[dict[Any, Any]]:
 async def execute_graph_block(
     block_id: str,
     data: BlockInput,
+    response: Response,
     auth: APIAuthorizationInfo = Security(
-        require_permission(APIKeyPermission.EXECUTE_BLOCK)
+        require_resource_permission(APIKeyPermission.EXECUTE_BLOCK)
     ),
-) -> CompletedBlockOutput:
+) -> Response:
     # Sync block exec doesn't pass through ``add_graph_execution`` (no
     # central enqueue), and external API routes use API-key auth instead
     # of JWT so the JWT-based dep doesn't apply either. Inline strict
@@ -133,7 +135,7 @@ async def execute_graph_block(
     if not obj:
         raise HTTPException(status_code=404, detail=f"Block #{block_id} not found.")
     if obj.disabled:
-        raise HTTPException(status_code=403, detail=f"Block #{block_id} is disabled.")
+        raise HTTPException(status_code=403, detail=obj.disabled_message())
     # The blocks CoPilot won't run standalone need a workflow around them here too;
     # one shared predicate keeps the two boundaries from drifting apart.
     if is_graph_only_block(obj):
@@ -158,7 +160,7 @@ async def execute_graph_block(
         ) from e
 
     with slot:
-        return await _run_direct_block(obj, data, auth, user.timezone, slot)
+        return await _run_direct_block(obj, data, auth, user.timezone, response)
 
 
 async def _run_direct_block(
@@ -166,8 +168,8 @@ async def _run_direct_block(
     data: BlockInput,
     auth: APIAuthorizationInfo,
     user_timezone: str,
-    slot: DirectBlockExecutionSlot,
-) -> CompletedBlockOutput:
+    response: Response,
+) -> Response:
     try:
         await charge_for_direct_block_execution(
             user_id=auth.user_id, block=obj, input_data=data, source="external"
@@ -178,8 +180,8 @@ async def _run_direct_block(
         ) from e
 
     # Direct block execution has no graph; build a minimal ExecutionContext
-    # carrying the caller's identity, the key's org/team scope and the
-    # timezone, so blocks that depend on those get correct data.
+    # carrying the caller's identity, the organization and team the credential
+    # acts in, and the timezone, so blocks reading those get correct data.
     execution_context = ExecutionContext(
         user_id=auth.user_id,
         user_timezone=get_user_timezone_or_utc(user_timezone),
@@ -188,12 +190,17 @@ async def _run_direct_block(
     )
 
     try:
-        return await run_block_off_loop(
-            obj.execute(data, execution_context=execution_context), slot
+        output = await run_block_in_child(
+            obj, data, execution_context=execution_context
         )
+        return json_body_response(output, response)
     except DirectBlockExecutionTimeoutError as e:
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=str(e)
+        ) from e
+    except DirectBlockExecutionBusyError as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)
         ) from e
 
 

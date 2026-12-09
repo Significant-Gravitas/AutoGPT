@@ -44,7 +44,7 @@ const BUTTON_SHAPES = {
 // toggle's and the floating button's squarer corner. A link has no box, so
 // no shape (it keeps the Link atom's `rounded-sm` focus ring).
 export function defaultButtonShape(variant: string | null | undefined) {
-  if (variant === "link") return null;
+  if (variant === "link" || variant === "link-quiet") return null;
   if (variant === "toggle" || variant === "floating") return "sharp";
   return undefined;
 }
@@ -90,6 +90,14 @@ export const extendedButtonVariants = cva(
           linkVariantClasses.secondary,
           linkFocusClasses,
           "inline-flex items-center gap-2 border-none bg-transparent px-0 py-0 text-left disabled:opacity-50",
+        ),
+        // A quiet link beside content, e.g. a row's Edit: underlined only
+        // on hover or keyboard focus. Pair it with a `tone`.
+        "link-quiet": cn(
+          linkBaseClasses,
+          linkVariantClasses.primary,
+          linkFocusClasses,
+          "inline-flex items-center gap-2 border-none bg-transparent px-0 py-0 text-left focus-visible:underline disabled:opacity-50",
         ),
       },
       size: {

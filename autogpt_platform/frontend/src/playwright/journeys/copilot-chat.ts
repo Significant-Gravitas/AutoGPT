@@ -3,6 +3,19 @@ import {
   type Page,
   type Request as PlaywrightRequest,
 } from "@playwright/test";
+import type { ExpectedResponse } from "./guard";
+
+// POST queues a follow-up behind the running turn; GET peeks at the queue.
+export const FOLLOW_UP_QUEUE_URL =
+  /\/api\/chat\/sessions\/[^/]+\/messages\/pending$/;
+
+/** The queue refuses a follow-up that reaches it as the turn ends, and the
+ * page sends it again as a turn of its own (#17249). */
+export const FOLLOW_UP_REFUSED_AS_TURN_ENDS: ExpectedResponse = {
+  status: 409,
+  method: "POST",
+  url: FOLLOW_UP_QUEUE_URL,
+};
 
 /** Opens AutoPilot and sends the first message of a new chat. */
 export async function startChat(page: Page, message: string) {
