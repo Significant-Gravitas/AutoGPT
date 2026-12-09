@@ -318,10 +318,15 @@ test.describe("tasks, flag on", () => {
       await recordDoneSteps(page);
       heldReplies.hold(finish.nonce);
       await sendMessage(page, `Go on and finish it. ${finish.marker}`);
-      await expect(
-        page.getByText(/^The report is/),
-        "the held reply should have started",
-      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      // The held turn's words fold into the reply's tool group, so the tick
+      // its first call made is what shows the reply under way.
+      await expect
+        .poll(() => doneSteps(taskCard(page, taskID)), {
+          message:
+            "the card should tick the first step while the reply is held",
+          timeout: MODEL_TURN_TIMEOUT,
+        })
+        .toEqual([1, 3]);
     });
 
     await test.step("J2.3b while the expert works, Home lists the task in motion with its step count, and never says You're clear", async () => {
