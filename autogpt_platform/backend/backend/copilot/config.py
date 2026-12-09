@@ -1660,6 +1660,12 @@ class ChatConfig(BaseSettings):
         description="Hard limit on one keeper run after a turn; past it the "
         "run stops and the task keeps its last saved state.",
     )
+    task_early_start_timeout_s: float = Field(
+        default=5.0,
+        gt=0,
+        description="Hard limit on starting a task during the reply, off the "
+        "turn's path; past it the keeper starts it after the turn.",
+    )
     task_keeper_level1_reserve_s: float = Field(
         default=5.0,
         gt=0,

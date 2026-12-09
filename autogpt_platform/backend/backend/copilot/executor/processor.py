@@ -79,6 +79,7 @@ from backend.copilot.sdk import service as sdk_service
 from backend.copilot.sdk.dummy import stream_chat_completion_dummy
 from backend.copilot.service import strip_user_context_tags
 from backend.copilot.stream_heartbeat import wrap_stream_with_heartbeat
+from backend.copilot.tasks.early import EarlyTaskStart
 from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
 from backend.copilot.tools.agent_browser import (
     browser_daemon_may_run,
@@ -1213,6 +1214,9 @@ class CoPilotProcessor:
             set_turn_span(entry.turn_id)
             set_turn_credential_pins(entry.credential_pins)
             turn.engine_started(engine)
+            # Before the engine adds anything: a task can start during the
+            # reply, off the turn's path (None with tasks off for everyone).
+            early_task = EarlyTaskStart.for_turn(entry, session)
             raw_stream = stream_fn(
                 session_id=entry.session_id,
                 message=entry.message or None,
@@ -1256,6 +1260,8 @@ class CoPilotProcessor:
             try:
                 async for chunk in published_stream:
                     turn.observe(chunk)
+                    if early_task is not None:
+                        early_task.observe(chunk)
                     if isinstance(chunk, StreamTurnPaused):
                         paused = True
                         _track_paused_part(entry.user_id, chunk, surface, paused_on)

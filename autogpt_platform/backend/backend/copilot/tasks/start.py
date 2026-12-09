@@ -6,7 +6,9 @@ the newest open task instead of starting another; a new task starts only when
 no task in the chat is open. A handoff starts the task in the child chat,
 which owns the work now, keyed so that whichever chat's keeper gets there
 first creates it and the other finds it. Every create is keyed by
-``(chat, origin_ref)``, so a run that fires twice starts nothing new.
+``(chat, origin_ref)``, and a task a turn starts by that turn
+(``signals.turn_ref``), so a run that fires twice, or the start during the
+reply (``early.py``) and the keeper after it, start nothing new.
 """
 
 import logging
@@ -25,6 +27,7 @@ from backend.copilot.tasks.signals import (
     handoff_ref,
     is_typed_by_customer,
     start_message,
+    turn_ref,
 )
 from backend.copilot.tasks.words import fallback_title
 from backend.data.db_accessors import chat_db, expert_tasks_db
@@ -76,21 +79,43 @@ async def open_chat_tasks(
     signals = detect_signals(read.fresh_rows, question_open=read.question_open)
     if parks is not None:
         signals = [parks.tie(signal) for signal in signals]
+    started = await start_for_signal(
+        read, signals, turn_id=turn_id, open_tasks=open_tasks
+    )
+    here = [signal for signal in signals if signal.child_session_id is None]
+    tied = started if started is not None else signal_task(open_tasks)
+    if tied is not None:
+        await _link_signals(tied, here)
+    return [started] if started is not None else list(open_tasks)
+
+
+async def start_for_signal(
+    read: ChatRead,
+    signals: Sequence[TaskSignal],
+    *,
+    turn_id: str | None,
+    open_tasks: Sequence[ExpertTask] | None = None,
+) -> ExpertTask | None:
+    """Start what *signals* start, and return the task started in this chat.
+
+    Shared by the keeper and the start during the reply (``early.py``), which
+    only creates: links, ticks and status stay with the keeper. A handoff
+    starts its task in the child chat. In this chat a task starts only when
+    none is open (*open_tasks*, read here when not given: the keeper ties the
+    signals to the open one) and the chat is not a subtask thread."""
     for signal in signals:
         if signal.child_session_id is not None:
             await start_handoff_task(read, signal, turn_id=turn_id)
     here = [signal for signal in signals if signal.child_session_id is None]
     if not here:
-        return list(open_tasks)
-    tied = signal_task(open_tasks)
-    if tied is not None:
-        await _link_signals(tied, here)
-        return list(open_tasks)
-    if works_for_another_chat(read.session):
-        return []
-    task = await _create_task(read, here, turn_id=turn_id)
-    await _link_signals(task, here)
-    return [task]
+        return None
+    if open_tasks is None:
+        open_tasks = await expert_tasks_db().list_chat_tasks(
+            read.session.session_id, read.session.user_id, open_only=True
+        )
+    if open_tasks or works_for_another_chat(read.session):
+        return None
+    return await _create_task(read, here, turn_id=turn_id)
 
 
 def signal_task(open_tasks: Sequence[ExpertTask]) -> ExpertTask | None:
@@ -176,7 +201,7 @@ async def _create_task(
         user_id=read.session.user_id,
         session_id=read.session.session_id,
         origin=first.origin,
-        origin_ref=first.origin_ref,
+        origin_ref=turn_ref(turn_id) if turn_id else first.origin_ref,
         title=fallback_title(steps, ask_text(start) if start else ""),
         expert_id=read.session.expert_id,
         start_message_id=start.id if start else None,

@@ -1,9 +1,11 @@
-"""What starts a task, read from the chat's saved rows after a turn.
+"""What starts a task: a tool call and its answer, read from the chat's saved
+rows after a turn (``detect_signals``) or as the turn streams them
+(``early.py``, through ``signal_of``).
 
-Pure functions over ``ChatMessage`` rows, with no database and no flag. The
-SDK engine's ``TodoWrite`` never runs our tool, so the rows both engines save
-are the one place every signal shows up. A signal is a tool call with a saved
-answer proving it went through:
+Pure functions, with no database and no flag. The SDK engine's ``TodoWrite``
+never runs our tool, so the rows both engines save, and the stream the
+processor relays, are the places every signal shows up. A signal is a tool
+call with an answer proving it went through:
 
 1. ``TodoWrite`` (its items become the steps);
 2. ``schedule_routine`` switching a routine on, or ``schedule_followup``
@@ -88,7 +90,7 @@ def detect_signals(
     return [
         signal
         for call in tool_calls(rows)
-        if call.went_through and (signal := _signal_of(call, question_open)) is not None
+        if call.went_through and (signal := signal_of(call, question_open)) is not None
     ]
 
 
@@ -164,7 +166,15 @@ def handoff_ref(from_session_id: str) -> str:
     return f"handoff:{from_session_id}"
 
 
-def _signal_of(call: ToolCall, question_open: bool) -> TaskSignal | None:
+def turn_ref(turn_id: str) -> str:
+    """The key of the task a turn starts in its own chat. The start during the
+    reply and the keeper after it both key it so, so whichever writes second
+    finds the first's task, whatever order the calls streamed or saved in."""
+    return f"turn:{turn_id}"
+
+
+def signal_of(call: ToolCall, question_open: bool) -> TaskSignal | None:
+    """What *call*, which went through, starts or ties, if anything."""
     if call.name == TODO_TOOL:
         return TaskSignal(
             origin=ExpertTaskOrigin.TODO_LIST,

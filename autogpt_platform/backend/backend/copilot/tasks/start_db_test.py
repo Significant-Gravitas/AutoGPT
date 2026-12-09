@@ -137,6 +137,8 @@ async def test_each_signal_starts_one_task_from_the_message_that_asked(user_id, 
         0,
     )
     assert task.title == "Plan my week, please"
+    # Keyed by the turn: a start during the reply makes the same task.
+    assert task.origin_ref == "turn:turn-1"
     links = await expert_tasks.list_task_links(task.id, user_id)
     assert [(item.kind, item.ref_id) for item in links] == ([link] if link else [])
 

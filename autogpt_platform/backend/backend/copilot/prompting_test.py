@@ -825,3 +825,18 @@ class TestTaskNotes:
     def test_the_decline_rule_never_reaches_a_prompt_with_tasks_off(self):
         assert "declines a part" not in prompting.SHARED_TOOL_NOTES
         assert prompting.get_task_supplement(False, otto=True) == ""
+
+    def test_the_to_do_list_comes_before_any_other_tool(self):
+        """A task starts the moment the list is written, so Home shows the
+        work from the start of the reply, not only once it ends."""
+        notes = prompting.get_task_supplement(True)
+
+        assert (
+            "- For work with more than one step, write the to-do list with "
+            "`TodoWrite` first, before any other tool." in notes
+        )
+
+    def test_the_to_do_first_rule_never_reaches_a_prompt_with_tasks_off(self):
+        assert "before any other tool" not in prompting.SHARED_TOOL_NOTES
+        assert prompting.get_task_supplement(False) == ""
+        assert prompting.get_task_supplement(False, otto=True) == ""

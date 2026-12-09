@@ -21,10 +21,15 @@ Nothing else starts a task. No model judges whether a chat is a task.
 
 - **The task record.** One small saved row per task, plus an append-only
   event log. Home, Otto and the expert read the record, never the chat.
+- **The start during the reply.** Watches the turn's stream and creates the
+  task the moment a signal shows, off the turn's path, so Home shows the
+  work from the first reply on. It only creates; everything else is the
+  keeper's.
 - **The task keeper.** Runs once after every expert turn, outside the chat.
-  It never blocks or fails a turn. Level 1 sets status from saved facts and
-  must be right on its own. Level 2 (typed questions) and level 3 (a small
-  model for wording) can each be switched off.
+  It never blocks or fails a turn. It starts a task the reply did not, ties
+  links, ticks steps and sets status. Level 1 sets status from saved facts
+  and must be right on its own. Level 2 (typed questions) and level 3 (a
+  small model for wording) can each be switched off.
 - **The expert's view.** The open task record is handed to the expert at the
   start of each turn, so it keeps its place across compaction and days.
 - **Chat.** A task card in the chat of the expert doing the work. Later
@@ -112,13 +117,55 @@ never touch these tables.
 
 ## What starts a task
 
-`backend/copilot/tasks/signals.py` finds the signals in a chat's saved rows
-after a turn (the SDK engine's `TodoWrite` never runs our tool, so the rows are
-the one place every signal shows up). A signal is a tool call with a saved,
-non-error answer: `TodoWrite`; `schedule_routine` switching a routine on or
-`schedule_followup` creating a schedule; an approval card, an open question or
-a sign-in the expert waits on; `handoff_to_expert` or `delegate_to_expert`.
-`backend/copilot/tasks/start.py` acts on them:
+`backend/copilot/tasks/signals.py` says what starts a task (`signal_of`). A
+signal is a tool call with a non-error answer: `TodoWrite`; `schedule_routine`
+switching a routine on or `schedule_followup` creating a schedule; an approval
+card, an open question or a sign-in the expert waits on; `handoff_to_expert`
+or `delegate_to_expert`. The SDK engine's `TodoWrite` never runs our tool, so
+signals are read where both engines show every call: the turn's stream while
+it runs, and the chat's saved rows after it.
+
+**During the reply** (`backend/copilot/tasks/early.py`). The keeper reads
+saved rows, and the SDK engine saves rows only every 10 messages or 30
+seconds, so a task it starts would show only once the first reply ends. The
+processor builds an `EarlyTaskStart` for each turn right before the engine
+starts (none for a turn with no user, in an archived chat, or while
+`tasks_may_be_on()` is false, so nothing runs for a stack where tasks cannot
+be on), and hands it every chunk beside `turn.observe(chunk)`:
+
+- At build it starts the flag read in the background and keeps what the chat
+  held: the highest saved sequence (the turn's own rows come after it) and
+  the newest row the person typed, which is the start. When the loaded chat
+  does not end on the turn's own message (a stale cache; the engine adds it),
+  that message is the start.
+- `observe` never parses and never raises. It keeps the input of the signal
+  tools (`TodoWrite`, `handoff_to_expert`, `delegate_to_expert`,
+  `ask_question`, `schedule_routine`, `schedule_followup`; at most 32). An
+  answer is a candidate only when it went through from a signal tool, or it
+  waits on the person: a dict whose type is `approval_required`,
+  `agent_builder_clarification_needed`, `need_login` or
+  `setup_requirements`, or text that holds one of those words (a plain
+  substring check). A wait counts even when the call reads as failed, as an
+  outside tool's held call and a sign-in do. Anything else is dropped at
+  once, so a large page or file read costs one substring check. Once the
+  flag read has answered no, `observe` returns at once.
+- A candidate is handed to a background task (`spawn_background_task`) with
+  its own limit (`CHAT_TASK_EARLY_START_TIMEOUT_S`, 5 seconds). It waits for
+  the flag, parses the answer, reads it as the keeper reads a saved pair
+  (`rows.answered_call`, `signal_of` with the question open) and calls
+  `start.start_for_signal`. Only the turn's first signal starts a task in the
+  chat; each handoff and delegation is passed on. Once the first has gone
+  through, `observe` drops every later answer at once but a handoff's or a
+  delegation's. Errors and the limit are
+  logged and swallowed: the keeper starts the task after the turn as before.
+- It only creates the task (title, steps, start message, Expert,
+  `lastSequence` at the turn's start, so the keeper counts every row of the
+  turn). Links, ticks and status stay with the keeper, so an approval's link
+  keeps the turn and place it was parked at.
+
+**After the turn**, the keeper reads the signals from the rows past the
+chat's reading point (`detect_signals`). Both paths act through
+`backend/copilot/tasks/start.py`:
 
 - A chat with an open task ties the signal's link to that task; a new task
   starts only when none in the chat is open. "Done" never starts one.
@@ -126,6 +173,15 @@ a sign-in the expert waits on; `handoff_to_expert` or `delegate_to_expert`.
   and its first title is what they asked there, else the first to-do item,
   trimmed to 60 characters and without a closing full stop
   (`words.fallback_title`).
+- `start_for_signal` creates: a handoff's task in the child chat; in this
+  chat a task only when none is open and the chat is not a subtask thread.
+  The keeper then ties the run's signals to the open task, or to the one it
+  started.
+- A task a turn starts is keyed `turn:<turn id>` (`signals.turn_ref`), by the
+  start during the reply and by the keeper alike. Creates are unique per
+  `(chat, key)` (`create_expert_task` returns the existing row), so the
+  second writer finds the first's task, even when the stream gave the calls
+  in another order than the rows hold them.
 - A handoff starts the task in the child chat, keyed `handoff:<from chat>`, so
   whichever chat's keeper sees it first creates it and the other finds it. A
   delegation keeps the task in the asking chat, linked to the child chat; a
@@ -134,8 +190,10 @@ a sign-in the expert waits on; `handoff_to_expert` or `delegate_to_expert`.
   `backend/copilot/tasks/starter.py` (`start_starter_task`, `track_chat`).
 
 With tasks on, the system prompt gains `TASK_NOTES` (both engines; off, the
-prompt is unchanged) and a plain Otto chat may use `handoff_to_expert`, which
-now has its own tool group (`handoff`). Otto's handoffs record
+prompt is unchanged). For work with more than one step it asks for the to-do
+list first, before any other tool, so the task starts as the reply does. A
+plain Otto chat may use `handoff_to_expert`, which now has its own tool group
+(`handoff`). Otto's handoffs record
 `handed_off_from_expert_id = "otto"`, so the receiving chat reads as handed
 over: its questions reach Home and Otto cannot poll it.
 
@@ -158,8 +216,11 @@ exactly as it was.
 registered in `processor._run_turn` right after the turn is marked done and
 runs once the turn has left the executor. It reads at most 300 rows after the
 chat's reading point (a chat with no task only lets this turn's rows start
-one), acts on signals, then per open task runs level 1 (`level1.py`, from the
-facts in `facts.py`) and writes once with the version check. A lost write is
+one), acts on signals (a task the reply already started is open by then, so
+the keeper ties the turn's signals to it; a start still in flight and the
+keeper find each other's task by the turn's key), then per open task runs
+level 1 (`level1.py`, from the facts in `facts.py`) and writes once with the
+version check. A lost write is
 read again once; a run that a newer one has read past gives up. Rows already
 read never count twice, so a run that fires twice changes nothing the second
 time. In a chat with more than one open task, a run reads from the lowest

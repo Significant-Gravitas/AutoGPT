@@ -69,6 +69,27 @@ def tool_calls(rows: Sequence[ChatMessage]) -> list[ToolCall]:
     ]
 
 
+def answered_call(
+    call_id: str,
+    name: str,
+    args: Mapping[str, Any],
+    *,
+    sequence: int,
+    answer: str | Mapping[str, Any],
+) -> ToolCall:
+    """One call and its answer as the turn streamed them, read as a saved
+    pair would be: the answer parsed when it is a JSON object."""
+    text = answer if isinstance(answer, str) else json.dumps(answer, default=str)
+    return ToolCall(
+        call_id=call_id,
+        name=name.strip(),
+        args=dict(args),
+        sequence=sequence,
+        answer=text,
+        result=_json_object(answer),
+    )
+
+
 def _tool_call(
     raw: Mapping[str, Any], sequence: int, answers: Mapping[str, str]
 ) -> ToolCall:
