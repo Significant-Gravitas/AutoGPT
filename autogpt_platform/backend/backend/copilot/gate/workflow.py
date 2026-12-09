@@ -32,7 +32,7 @@ from backend.data.execution import ExecutionContext
 
 from . import Ruling, _judged_args, _typed_messages, chat_rules, gate_active
 from . import review as review_store
-from . import rule_on, unified_approvals
+from . import rule_on
 from .classifier import Judgement, supervise
 from .policy import DEFAULT_MODE, Effect
 from .subject import Subject, block_subject
@@ -52,8 +52,6 @@ async def review_route(ctx: ExecutionContext, user_id: str) -> ChatSession | Non
     if not ctx.approval_chat_id:
         return None
     try:
-        if not await unified_approvals(user_id):
-            return None
         # Without a plan the step must wait for a resume, which the paywall answers.
         if await is_user_paywalled(user_id):
             return None
