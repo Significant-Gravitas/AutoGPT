@@ -12,6 +12,7 @@ fallback when Langfuse is unconfigured or unreachable.
 import asyncio
 import logging
 import os
+from collections.abc import Sequence
 
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletion
@@ -19,6 +20,10 @@ from openai.types.chat import ChatCompletion
 from backend.api.features.onboarding_dump.greeting_race import Attempt, IntroReply, race
 from backend.api.features.onboarding_dump.models import MAX_WHY_CHARS, SuggestedPrompt
 from backend.api.features.onboarding_dump.parsing import parse_response_json
+from backend.api.features.onboarding_dump.plan_context import (
+    PlanContext,
+    prompt_block,
+)
 from backend.api.features.onboarding_dump.providers import (
     known_providers,
     provider_lines,
@@ -172,9 +177,105 @@ personal details that are not in the transcript.
 Transcript:
 """
 
+# Follows the interview's block (``plan_context.prompt_block``) when the
+# interview closed on a first task the person agreed to.
+FIRST_TASK_INSTRUCTIONS = """The person agreed that first task with you, so \
+the plan leads with it. Make the FIRST prompt that task: its title worded as \
+your other titles are, in the language the person used, and its prompt \
+carrying the details they gave for it. The greeting and the other prompts fit \
+around it rather than replacing it, and none of them repeats it.
+"""
 
-async def generate_intro(transcript: str) -> tuple[str, list[SuggestedPrompt]]:
-    """Return ``(greeting, prompts)`` for ``transcript``.
+_SKIPPED_TOOLS_SYSTEM = """You are Otto, this user's built-in Head of AI. \
+The user skipped the onboarding brain dump, so you have only their role, \
+what slows them down, and tools they already use. Propose concrete, \
+high-value starter automations tailored to that role and stack. Never claim \
+they recorded or wrote a brain dump, never mention scanning their inbox or \
+how you know which tools they use, and never invent personal or company \
+details that were not given."""
+
+_SKIPPED_TOOLS_PROMPT = f"""The user skipped the brain dump, so build a \
+first starter plan from their role, pain points, and the tools they already \
+use.
+
+Return ONLY valid JSON with exactly one key:
+- "prompts": an array of {MIN_PROMPTS}-{MAX_PROMPTS} objects, each with:
+  - "title": 8-14 words. Each title must feel like a real compound automation \
+built for this role and tool stack (watch a source -> extract what matters -> \
+draft or act -> deliver on a schedule). Name the specific tools from their \
+detected tools list directly in the title where they naturally fit. At least \
+the first 3 tasks must concretely use tools from their detected tools list; \
+prioritize the 2-4 tools most relevant to their role rather than cramming \
+every tool into one task. Banned: "automate repetitive tasks", "organize \
+your work", "stay on top of", "streamline", "boost productivity".
+  - "prompt": 2-4 sentences, first person as the user, carrying over the \
+specific tools and workflow steps from the title so work can start right away.
+  - "icon": one slug from exactly this list: sparkle, chart-bar, envelope, \
+magnifying-glass, calendar-check, bell, rocket-launch, file-text, globe, \
+code, newspaper, users, shopping-cart, chats, lightning, target, robot, \
+clock, megaphone, currency-dollar.
+  - "why" (optional): one short clause, at most {MAX_WHY_CHARS} characters, \
+second person, tying the task to their role, pain point, or tool stack. \
+Never claim they recorded a brain dump or mention scanning their inbox.
+
+Order the prompts most-valuable first. Never invent company names, client \
+names, or personal details not provided below.
+
+User profile:
+"""
+
+_SKIPPED_TOOLS_TIMEOUT_SECONDS = 15
+_SKIPPED_TOOLS_MAX_TOKENS = 2_000
+
+
+def _clean_tool_names(detected_tools: Sequence[str] | None) -> list[str]:
+    if not detected_tools:
+        return []
+    names: list[str] = []
+    seen: set[str] = set()
+    for raw in detected_tools:
+        name = raw.strip()
+        key = name.lower()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        names.append(name)
+    return names
+
+
+def detected_tools_block(detected_tools: Sequence[str] | None) -> str:
+    """What follows the transcript (and any interview block) when inbox tool
+    discovery found connectable tools the user already uses."""
+    names = _clean_tool_names(detected_tools)
+    if not names:
+        return ""
+    lines = "\n".join(f"- {name}" for name in names)
+    return (
+        "\n\nTools this user already uses (connectable on this platform; weave "
+        "relevant ones naturally into concrete tasks where they fit their "
+        "work — never mention scanning their inbox or how you know they use "
+        "them):\n"
+        f"{lines}"
+    )
+
+
+def interview_block(context: PlanContext | None) -> str:
+    """What follows the transcript for an interview's take: ``""`` with no
+    *context*, so a brain dump's message is what it always was."""
+    block = prompt_block(context)
+    if context is not None and context.first_task:
+        block += f"\n{FIRST_TASK_INSTRUCTIONS}"
+    return block
+
+
+async def generate_intro(
+    transcript: str,
+    *,
+    context: PlanContext | None = None,
+    detected_tools: Sequence[str] | None = None,
+) -> tuple[str, list[SuggestedPrompt]]:
+    """Return ``(greeting, prompts)`` for ``transcript``, and for an
+    interview's take its *context*, sent after the transcript.
 
     Never raises: a failed or malformed generation degrades to the
     template below rather than costing the user their greeting.
@@ -198,7 +299,10 @@ async def generate_intro(transcript: str) -> tuple[str, list[SuggestedPrompt]]:
         return fallback_intro(text)
 
     instructions = await _fetch_langfuse_prompt() or _LOCAL_PROMPT
-    content = f"{_integrations_block()}{instructions}{text}"
+    content = (
+        f"{_integrations_block()}{instructions}{text}"
+        f"{interview_block(context)}{detected_tools_block(detected_tools)}"
+    )
     primary, backup = _attempts()
     reply = await race(
         primary,
@@ -215,6 +319,88 @@ async def generate_intro(transcript: str) -> tuple[str, list[SuggestedPrompt]]:
         # generic set is better than a half-empty one.
         return reply.greeting, fallback_prompts()
     return reply.greeting, reply.prompts
+
+
+async def generate_role_tools_prompts(
+    *,
+    user_role: str | None,
+    pain_points: Sequence[str],
+    detected_tools: Sequence[str],
+) -> list[SuggestedPrompt]:
+    """Generate role- and tool-tailored starter tasks when a user skipped the
+    brain dump but inbox discovery found connectable tools.
+
+    Never raises: returns ``[]`` on failure or unusable output so the caller
+    falls through cleanly to the deterministic role set.
+    """
+    tools = _clean_tool_names(detected_tools)
+    if not tools:
+        return []
+
+    client = get_openai_client(prefer_openrouter=True)
+    if client is None:
+        logger.warning("Skipped-dump tool plan: no LLM client configured")
+        return []
+
+    profile_lines: list[str] = []
+    if user_role and user_role.strip():
+        profile_lines.append(f"- Role: {user_role.strip()}")
+    clean_pains = [p.strip() for p in pain_points if p and p.strip()]
+    if clean_pains:
+        profile_lines.append(f"- Slows them down: {', '.join(clean_pains)}")
+    profile_lines.append(
+        "- Tools they already use (connectable on this platform): " + ", ".join(tools)
+    )
+    content = f"{_integrations_block()}{_SKIPPED_TOOLS_PROMPT}" + "\n".join(
+        profile_lines
+    )
+    model = helper_model(_BACKUP_MODEL, _DEFAULT_BACKUP_MODEL)
+    for attempt in range(2):
+        try:
+            response = await asyncio.wait_for(
+                client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": _SKIPPED_TOOLS_SYSTEM},
+                        {"role": "user", "content": content},
+                    ],
+                    temperature=0.5,
+                    max_tokens=_SKIPPED_TOOLS_MAX_TOKENS,
+                    extra_body=NO_REASONING,
+                ),
+                timeout=_SKIPPED_TOOLS_TIMEOUT_SECONDS,
+            )
+        except Exception as e:
+            logger.warning(
+                "Skipped-dump tool plan from %s failed (attempt %s): %s: %s",
+                model,
+                attempt + 1,
+                type(e).__name__,
+                e,
+            )
+            continue
+        choice = response.choices[0] if response.choices else None
+        message = choice.message if choice else None
+        answer = (message.content if message else None) or ""
+        data = parse_response_json(answer)
+        if data is None:
+            logger.warning(
+                "Skipped-dump tool plan from %s: no JSON (attempt %s, finish_reason=%s)",
+                model,
+                attempt + 1,
+                choice.finish_reason if choice else None,
+            )
+            continue
+        prompts = _parse_prompts(data.get("prompts"))
+        if len(prompts) >= MIN_PROMPTS:
+            return prompts[:MAX_PROMPTS]
+        logger.warning(
+            "Skipped-dump tool plan from %s: %s usable prompts (attempt %s)",
+            model,
+            len(prompts),
+            attempt + 1,
+        )
+    return []
 
 
 def _attempts() -> tuple[Attempt, Attempt]:
@@ -306,14 +492,19 @@ def _integrations_block() -> str:
     user's first suggested automation is one we cannot run. Goes in front
     of the instructions (which end with ``Transcript:``) so the whole
     static half of the message stays a stable prefix.
+
+    The rule also allows the tools the user already uses, named further
+    down: the service passes only tools this platform can connect, some of
+    them through a hosted MCP server this list does not name.
     """
     lines = provider_lines(known_providers())
     if not lines:
         return ""
     return (
-        "These are the integrations this platform can connect to. Only "
-        "promise automations that these can actually carry out, and never "
-        "name a tool that is not on this list:\n"
+        "These are the integrations this platform can connect to, and so "
+        "are the tools this user already uses when they are listed below. "
+        "Only promise automations that these can actually carry out, and "
+        "never name a tool that is on neither list:\n"
         f"{lines}\n\n"
     )
 
@@ -370,7 +561,13 @@ def _parse_prompts(raw: object) -> list[SuggestedPrompt]:
             SuggestedPrompt(
                 title=title.strip()[:MAX_TITLE_CHARS],
                 prompt=prompt.strip()[:MAX_PROMPT_CHARS],
-                icon=icon if icon in PROMPT_ICONS else DEFAULT_PROMPT_ICON,
+                # Checked for a string first: a list or object cannot be
+                # looked up in a set, and must not cost the task.
+                icon=(
+                    icon
+                    if isinstance(icon, str) and icon in PROMPT_ICONS
+                    else DEFAULT_PROMPT_ICON
+                ),
                 why=parse_why(item.get("why")),
             )
         )

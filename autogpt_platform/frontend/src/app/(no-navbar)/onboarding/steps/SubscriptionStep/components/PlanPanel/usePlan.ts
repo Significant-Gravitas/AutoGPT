@@ -118,7 +118,12 @@ export function usePlan() {
     });
   }, [plan, restored, mountedAt]);
 
-  return { plan, isPending, progress: plan ? null : answer?.progress };
+  return {
+    plan,
+    isPending,
+    progress: plan ? null : answer?.progress,
+    skippedDump: Boolean(answer?.skipped_dump),
+  };
 }
 
 // The trial hires what the settle stores, so a failed one is tried again,

@@ -21,6 +21,7 @@ from backend.api.features.experts.roster import load_roster
 from backend.api.features.experts.roster_types import RosterEntry
 from backend.api.features.store.skill_catalog_checkout import catalog_checkout
 from backend.copilot.config import ChatConfig
+from backend.copilot.context_blocks import ContextBlock, render_context_blocks
 from backend.copilot.engine import resolve_use_sdk
 from backend.copilot.expert_context import (
     render_account_standing_work_block,
@@ -63,13 +64,15 @@ class RoutedModel(BaseModel):
 
 
 def roster_experts(names: list[str] | None = None) -> list[Expert]:
-    """The catalog roster as hired copies. Reads ``SKILLS_CATALOG_PATH`` or
-    downloads the configured catalog ref into the local cache."""
+    """The catalog roster as hired copies, from ``autogpt_platform/catalog``
+    unless ``SKILLS_CATALOG_PATH`` or a configured ref names another. Drafts
+    are left out until they launch."""
     wanted = {n.lower() for n in names} if names else None
     return [
         roster_expert(entry)
         for entry in load_roster(catalog_checkout().root)
-        if wanted is None or entry["name"].lower() in wanted
+        if not entry.get("is_draft")
+        and (wanted is None or entry["name"].lower() in wanted)
     ]
 
 
@@ -125,18 +128,24 @@ def user_prefix(expert: Expert | None, roster: list[Expert]) -> str:
         # eval fixture has no account. ``<standing_work>`` is static text every
         # Otto turn carries, so leaving it out here would make this check pass
         # while production and the harness disagreed.
-        return render_team_context(roster) + render_account_standing_work_block()
+        return _render(
+            render_team_context(roster), render_account_standing_work_block()
+        )
     # ``<expert_computer>`` is only rendered when E2B actually backs the
     # sandbox, so it is empty wherever E2B is unconfigured — which is why its
     # absence here went unnoticed: CI has no E2B and both sides read "".
-    return (
-        render_expert_workflows_block(expert)
-        + render_expert_computer_block()
-        + render_team_context(
+    return _render(
+        render_expert_workflows_block(expert),
+        render_expert_computer_block(),
+        render_team_context(
             roster,
             exclude_expert_id=expert.id,
-        )
+        ),
     )
+
+
+def _render(*blocks: ContextBlock | None) -> str:
+    return render_context_blocks(block for block in blocks if block is not None)
 
 
 def chat_system_prompt(expert: Expert | None) -> str:
@@ -166,8 +175,7 @@ async def resolve_chat_model(config: ChatConfig) -> RoutedModel:
     router's ``(mode, standard)`` cell. No user id, so the per-user flag is
     skipped and this is the catalog/env layer; a proposed flag value is
     checked by hand with ``--model``."""
-    use_sdk = await resolve_use_sdk(
-        None,
+    use_sdk = resolve_use_sdk(
         use_claude_code_subscription=config.use_claude_code_subscription,
         config_default=config.use_claude_agent_sdk,
         thinking_available=config.thinking_available,

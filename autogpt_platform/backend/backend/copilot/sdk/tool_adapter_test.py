@@ -873,6 +873,14 @@ class TestSDKDisallowedTools:
     def test_schedule_wakeup_tool_is_disallowed(self):
         assert "ScheduleWakeup" in SDK_DISALLOWED_TOOLS
 
+    @pytest.mark.parametrize("tool", ["Monitor", "DesignSync", "PushNotification"])
+    def test_cli_tools_the_offered_tools_check_misses_are_disallowed(self, tool: str):
+        """The CLI offers Monitor only beside Bash, and DesignSync and
+        PushNotification only with its nonessential traffic on, so the
+        offered-tools check in cli_builtin_tools_test.py never sees them."""
+        assert tool in get_sdk_disallowed_tools()
+        assert tool in BLOCKED_TOOLS
+
     def test_workflow_tool_is_disallowed(self):
         assert "Workflow" in get_sdk_disallowed_tools()
 

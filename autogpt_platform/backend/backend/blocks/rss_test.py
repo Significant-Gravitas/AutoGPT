@@ -4,8 +4,10 @@ from unittest.mock import AsyncMock, call, patch
 
 import feedparser
 import pytest
+from aiohttp import web
 
 from backend.blocks.rss import ReadRSSFeedBlock, RSSEntry
+from backend.util.request_test_helpers import serve, trust_endpoints
 
 RSS_WITH_MISSING_FIELDS = """<?xml version="1.0"?>
 <rss version="2.0"><channel><title>Feed</title>
@@ -140,6 +142,56 @@ async def test_category_without_term_is_ignored():
     outputs = await run_block(ATOM_CATEGORY_WITHOUT_TERM)
 
     assert outputs["entries"][0].categories == ["news"]
+
+
+async def test_an_error_response_is_held_to_the_feed_limit(monkeypatch, caplog):
+    """A failing feed server fills the body it sends; the client stops reading
+    at the feed limit, so none of it reaches the log."""
+    runner, base = await serve_feed(status=404, body=b"NOTINLOG" * 200)
+    trust_endpoints(monkeypatch, "127.0.0.1")
+    monkeypatch.setattr("backend.blocks.rss.MAX_FEED_SIZE", 1024)
+
+    try:
+        with caplog.at_level("WARNING"):
+            feed = await ReadRSSFeedBlock.parse_feed(f"{base}/feed.xml")
+    finally:
+        await runner.cleanup()
+
+    assert feed == {"entries": []}
+    (record,) = caplog.records
+    assert "NOTINLOG" not in record.getMessage()
+    assert "larger than 1024 bytes" in record.getMessage()
+
+
+async def test_a_failed_feed_read_logs_one_line(monkeypatch, caplog):
+    """A line break in the URL or in the body the message quotes stays inside
+    the line."""
+    runner, base = await serve_feed(
+        status=404, body=b"refused\nand a second line\n" * 9
+    )
+    trust_endpoints(monkeypatch, "127.0.0.1")
+
+    try:
+        with caplog.at_level("WARNING"):
+            feed = await ReadRSSFeedBlock.parse_feed(
+                f"{base}/feed.xml?q=\nand a second line"
+            )
+    finally:
+        await runner.cleanup()
+
+    assert feed == {"entries": []}
+    (record,) = caplog.records
+    assert "refused" in record.getMessage()
+    assert "\n" not in record.getMessage()
+
+
+async def serve_feed(status: int, body: bytes) -> tuple[web.AppRunner, str]:
+    async def answer(_: web.Request) -> web.Response:
+        return web.Response(status=status, body=body)
+
+    app = web.Application()
+    app.router.add_get("/feed.xml", answer)
+    return await serve(app)
 
 
 async def run_block(feed_xml: str) -> dict:
