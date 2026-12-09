@@ -29,6 +29,8 @@ This server acts on your AutoGPT account. To let an assistant **read these docs*
 
 Create an API key for the assistant first. For a coding assistant that should be able to do everything, tick **Identity, Read Library, Write Library, Read Graph, Write Graph, Read Block, Run Agent, Read Run, Read Files, Write Files, Read Schedule, Write Schedule**. Then set `AUTOGPT_API_URL` and `AUTOGPT_API_KEY` in the environment the client starts from.
 
+On AutoGPT Cloud, an example that builds the address from `$AUTOGPT_API_URL` reaches the server at its earlier address, which still works. You can write `https://mcp.agpt.co/mcp` in its place.
+
 {% tabs %}
 {% tab title="Claude Code" %}
 Add the server to a project in `.mcp.json`. Claude Code expands `${VAR}` from the environment, so the key stays out of the file:
