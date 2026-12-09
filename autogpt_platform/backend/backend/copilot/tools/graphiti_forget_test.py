@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from graphiti_core.edges import EntityEdge
 
-from backend.copilot.graphiti import scope_lock
+from backend.copilot.graphiti import forget_marker, scope_lock
 from backend.copilot.graphiti.memory_model import (
     ForgetResult,
     MemoryForgetFailure,
@@ -39,11 +39,13 @@ _MODULE = "backend.copilot.tools.graphiti_forget"
 
 @pytest.fixture(autouse=True)
 def lock_redis(mocker) -> FakeRedis:
-    """The real ``retract`` takes the graph's write lock; keep it in memory."""
+    """The real ``retract`` takes the graph's write lock and notes the
+    forget; keep both in memory."""
     redis = FakeRedis()
-    mocker.patch.object(
-        scope_lock, "get_redis_async", mocker.AsyncMock(return_value=redis)
-    )
+    for module in (scope_lock, forget_marker):
+        mocker.patch.object(
+            module, "get_redis_async", mocker.AsyncMock(return_value=redis)
+        )
     return redis
 
 

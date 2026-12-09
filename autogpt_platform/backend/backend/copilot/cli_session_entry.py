@@ -3,10 +3,11 @@
 The CLI keeps a session as JSONL, one entry per line, and records every query
 the engine sends as a ``{"type": "user", ...}`` entry whose ``message.content``
 is a string or a list of content blocks. Two scrubs rewrite the text of such
-entries: the upload scrub in ``sdk/service.py``, which removes the marked
-warm-context block every turn now carries, and the restore in
-``legacy_session_file.py``, which removes the first-turn block older sessions
-stored. Both go through ``rewrite_user_entry``, so an entry either comes back
+entries: the restore in ``sdk/service.py``, which removes the marked
+warm-context blocks and skill hints a session kept once their prompt cache is
+cold or after a forget, and the restore in ``legacy_session_file.py``, which
+removes the first-turn block older sessions stored. Both go through
+``rewrite_user_entry``, so an entry either comes back
 rewritten or, when nothing in it changed or it is not a user entry, not at
 all: the caller then keeps the original line byte for byte, and no untouched
 entry is ever reformatted. The restore reads entries with

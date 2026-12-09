@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from . import (
+    forget_marker,
     recall_cascade,
     recall_cascade_queries,
     recall_erase,
@@ -193,6 +194,16 @@ class TestWriteLock:
             2 + len(SOFT) + len(NOTHING_DERIVED)
         ), "reconcile, cascade and the read of writes in flight too"
         assert LOCK not in lock_redis.values, "released afterwards"
+
+    @pytest.mark.asyncio
+    async def test_notes_the_forget_for_the_chats_that_keep_recall_blocks(
+        self,
+    ) -> None:
+        assert not await forget_marker.forgot_recently(SCOPE.owner_user_id)
+
+        await forget(scripted(*SOFT, *NOTHING_DERIVED), ["u1"])
+
+        assert await forget_marker.forgot_recently(SCOPE.owner_user_id)
 
     @pytest.mark.asyncio
     async def test_a_lock_held_for_the_whole_wait_fails_as_busy_and_writes_nothing(

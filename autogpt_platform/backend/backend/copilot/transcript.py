@@ -30,7 +30,6 @@ from backend.util.clients import get_openai_client
 from backend.util.prompt import CompressResult, compress_context
 from backend.util.workspace_storage import GCSWorkspaceStorage, get_workspace_storage
 
-from .cli_session_entry import rewrite_user_entry
 from .hidden_rows import visible_to_model
 from .host_fs import open_no_follow
 from .legacy_first_turn_memory import without_stored_first_turn_memory
@@ -274,8 +273,8 @@ def strip_stale_thinking_blocks(content: str) -> str:
 
 
 def strip_for_upload(content: str) -> str:
-    """Strip progress, mention attachments, stale thinking, matched-skill
-    hints and sandbox replacement notices in a single parse.
+    """Strip progress, mention attachments, stale thinking and sandbox
+    replacement notices in a single parse.
 
     Like ``strip_stale_thinking_blocks(strip_progress_entries(content))``, but
     it also drops ``MENTION_ATTACHMENT_TYPES`` attachments and parses the JSONL
@@ -379,14 +378,6 @@ def strip_for_upload(content: str) -> str:
                     entry = {**entry, "message": {**msg, "content": filtered}}
                     needs_reserialize = True
 
-        if "matched_skills" in line:
-            rewritten = rewrite_user_entry(
-                entry, lambda text: _MATCHED_SKILLS_RE.sub("", text)
-            )
-            if rewritten is not None:
-                entry = rewritten
-                needs_reserialize = True
-
         rewritten = rewrite_sandbox_status_entry(entry, line)
         if rewritten is not None:
             entry = rewritten
@@ -404,6 +395,11 @@ def strip_for_upload(content: str) -> str:
         )
 
     return "\n".join(result_lines) + "\n"
+
+
+def strip_matched_skills_text(text: str) -> str:
+    """*text* without the ``<matched_skills>`` hint a send appended to it."""
+    return _MATCHED_SKILLS_RE.sub("", text)
 
 
 def _is_dropped_entry(entry: dict) -> bool:

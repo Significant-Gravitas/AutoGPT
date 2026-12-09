@@ -26,7 +26,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1489,11 +1489,12 @@ class TestFollowUpWarmContextCallSite:
         assert "refresh late" not in caplog.text
 
     @pytest.mark.asyncio
-    async def test_injected_block_is_scrubbed_before_the_transcript_upload(self):
-        """The CLI persists the query as sent. The session file uploaded for
-        the next ``--resume`` must carry the user's words without the block,
-        or every later turn replays it — a fact forgotten after this turn
-        included."""
+    async def test_the_uploaded_session_keeps_the_query_as_sent(self):
+        """The CLI persists the query as sent, and the session file uploaded
+        for the next ``--resume`` keeps it so: the next request then begins
+        with this one and the prompt cache holds (SECRT-4108). The next
+        turn's restore drops the block once that cache is cold or after a
+        forget (``TestFirstTurnWarmContextIsEphemeral``)."""
         queries: list[str] = []
         upload = AsyncMock()
 
@@ -1522,10 +1523,7 @@ class TestFollowUpWarmContextCallSite:
 
         assert "Alice works on Atlas" in queries[0], "the block was sent"
         assert upload.await_args is not None
-        uploaded = upload.await_args.kwargs["content"]
-        assert b"restart the executor" in uploaded
-        assert b"Alice works on Atlas" not in uploaded
-        assert b"temporal_context" not in uploaded
+        assert queries[0] in _texts(upload.await_args.kwargs["content"])
 
     @pytest.mark.asyncio
     async def test_a_compacted_turn_forces_the_refresh_for_a_short_message(self):
@@ -1756,10 +1754,12 @@ class TestFirstTurnWarmContextIsEphemeral:
     The first turn's block used to be written, unmarked, into the stored
     first user message and so into the CLI session file: every later turn
     read it again, a fact forgotten mid-session included. It now reaches the
-    model input only, marked like a follow-up refresh. These pin every place
-    it could still land: the stored message, the query, the uploaded CLI
-    session file, the next turn's resume and its history rebuilt from the
-    database, and a retry of the first turn.
+    model input, marked like a follow-up refresh, and the CLI session file as
+    sent, which a later turn resumes with it only while the provider caches it
+    and nothing was forgotten (SECRT-4108). These pin every place it lands:
+    the stored message, the query, the uploaded CLI session file, the next
+    turn's resume and its history rebuilt from the database, and a retry of
+    the first turn.
     """
 
     @staticmethod
@@ -1793,18 +1793,25 @@ class TestFirstTurnWarmContextIsEphemeral:
         )
 
     @staticmethod
-    def _cli_file(queries: list[str], prior: bytes = b""):
+    def _cli_file(
+        queries: list[str],
+        resumed: list[str] | None = None,
+        sent_at: datetime | None = None,
+    ):
         """``read_cli_session_from_disk`` as the CLI leaves it: the session it
-        resumed from, plus the query it was last sent, recorded as sent."""
+        resumed from, plus the query it was last sent, recorded as sent and
+        stamped with when."""
 
         def _read(*_args, **_kwargs) -> bytes:
             entry = {
                 "type": "user",
+                "timestamp": (sent_at or datetime.now(UTC)).isoformat(),
                 "message": {
                     "role": "user",
                     "content": [{"type": "text", "text": queries[-1]}],
                 },
             }
+            prior = "".join(resumed or []).encode()
             return prior + json.dumps(entry).encode() + b"\n"
 
         return _read
@@ -1890,8 +1897,9 @@ class TestFirstTurnWarmContextIsEphemeral:
 
     @pytest.mark.asyncio
     async def test_the_first_block_reaches_the_model_input_only(self):
-        """Turn 1: the block is in the query, once and marked; it is in
-        neither the stored first message nor the uploaded CLI session file."""
+        """Turn 1: the block is in the query, once and marked, and in the
+        uploaded CLI session file as sent, for the prompt cache; it is not in
+        the stored first message."""
         session = self._first_turn("what is Alice working on")
         queries: list[str] = []
         upload = AsyncMock()
@@ -1927,10 +1935,7 @@ class TestFirstTurnWarmContextIsEphemeral:
             assert "memory_context" not in content
 
         assert upload.await_args is not None
-        uploaded = upload.await_args.kwargs["content"]
-        assert b"what is Alice working on" in uploaded
-        assert b"Alice works on Atlas" not in uploaded
-        assert b"temporal_context" not in uploaded
+        assert sent in _texts(upload.await_args.kwargs["content"])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("resume", [True, False], ids=["resume", "rebuilt"])
@@ -1940,7 +1945,9 @@ class TestFirstTurnWarmContextIsEphemeral:
         history from the database, the forgotten fact is nowhere the model
         reads: not in what it resumes from, not in the query, and not in the
         session file turn 2 uploads. The unrelated fact still comes back
-        through turn 2's own refresh."""
+        through turn 2's own refresh. Turn 1 was moments ago, so its
+        session kept the block for the prompt cache; the forget's note is
+        what drops it."""
         forgotten: list[bool] = []
 
         async def _refresh(user_id, message, *, expert_id=None, force=False):
@@ -1998,9 +2005,10 @@ class TestFirstTurnWarmContextIsEphemeral:
                 (f"{_SVC}.process_cli_restore", dict(new=_restore)),
                 (
                     f"{_SVC}.read_cli_session_from_disk",
-                    dict(new=self._cli_file(queries_two, prior=uploaded_one)),
+                    dict(new=self._cli_file(queries_two, resumed_from)),
                 ),
                 (f"{_SVC}.upload_transcript", dict(new=upload_two)),
+                (f"{_SVC}.forgot_recently", dict(new=AsyncMock(return_value=True))),
             ],
         )
 
@@ -2025,9 +2033,14 @@ class TestFirstTurnWarmContextIsEphemeral:
             assert "violet-913" not in content
 
     @pytest.mark.asyncio
-    async def test_the_next_turn_does_not_see_the_first_block(self):
+    @pytest.mark.parametrize("minutes_ago", [1, 6])
+    async def test_the_next_turn_resumes_the_first_block_while_it_is_cached(
+        self, minutes_ago
+    ):
         """Turn 2 resumes the session file turn 1 uploaded and recalls
-        nothing itself: the first turn's fact reaches it from nowhere."""
+        nothing itself. While the provider still caches turn 1's request
+        (5 minutes) the block stays, so turn 2's request begins with it;
+        after that it is dropped, and the fact reaches turn 2 from nowhere."""
         turn_one = self._first_turn("what is Alice working on")
         queries_one: list[str] = []
         upload_one = AsyncMock()
@@ -2039,7 +2052,12 @@ class TestFirstTurnWarmContextIsEphemeral:
             extra=[
                 (
                     f"{_SVC}.read_cli_session_from_disk",
-                    dict(new=self._cli_file(queries_one)),
+                    dict(
+                        new=self._cli_file(
+                            queries_one,
+                            sent_at=datetime.now(UTC) - timedelta(minutes=minutes_ago),
+                        )
+                    ),
                 ),
                 (f"{_SVC}.upload_transcript", dict(new=upload_one)),
             ],
@@ -2072,11 +2090,12 @@ class TestFirstTurnWarmContextIsEphemeral:
                     ),
                 ),
                 (f"{_SVC}.process_cli_restore", dict(new=_restore)),
+                (f"{_SVC}.forgot_recently", dict(new=AsyncMock(return_value=False))),
             ],
         )
 
         assert resumed_from and "what is Alice working on" in resumed_from[0]
-        assert "Alice works on Atlas" not in resumed_from[0]
+        assert ("Alice works on Atlas" in resumed_from[0]) == (minutes_ago < 5)
         assert len(queries_two) == 1
         assert "Alice works on Atlas" not in queries_two[0]
         assert "temporal_context" not in queries_two[0]
@@ -4046,3 +4065,13 @@ class TestTurnEndCheckpoint:
             ):
                 events.append(event)
         return events
+
+
+def _texts(session_file: bytes) -> list[str]:
+    """The text blocks of a CLI session file's user entries."""
+    return [
+        block["text"]
+        for line in session_file.splitlines()
+        for block in json.loads(line)["message"]["content"]
+        if block.get("type") == "text"
+    ]
