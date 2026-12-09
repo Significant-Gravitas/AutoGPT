@@ -38,6 +38,25 @@ vi.mock("@/app/(platform)/copilot/store", () => ({
     }),
   },
 }));
+const { mockClearBuilderDrafts } = vi.hoisted(() => ({
+  mockClearBuilderDrafts: vi.fn((_drafts: { ownerId?: string }[]) =>
+    Promise.resolve(),
+  ),
+}));
+vi.mock("@/lib/dexie/db", () => ({
+  db: {
+    drafts: {
+      filter: (predicate: (draft: { ownerId?: string }) => boolean) => ({
+        delete: () =>
+          mockClearBuilderDrafts(
+            [{ ownerId: "user-1" }, { ownerId: "user-2" }, {}].filter(
+              predicate,
+            ),
+          ),
+      }),
+    },
+  },
+}));
 vi.mock("../helpers", () => ({
   fetchUser: vi.fn(),
   handleStorageEvent: vi.fn(),
@@ -551,6 +570,104 @@ describe("useAuthStore onboarding handoff", () => {
   });
 });
 
+describe("useAuthStore voice call tickets", () => {
+  // A call's resume ticket lives in this tab's sessionStorage, one per user,
+  // and outlives a sign-out: only the account signed in may keep its own.
+  function ticketKey(userId: string) {
+    return `autogpt:onboarding-voice-call:${userId}`;
+  }
+
+  beforeEach(() => {
+    window.sessionStorage.setItem(ticketKey("user-1"), "{}");
+    window.sessionStorage.setItem(ticketKey("user-2"), "{}");
+  });
+
+  afterEach(async () => {
+    window.sessionStorage.clear();
+    useAuthStore.getState().cleanup();
+    useAuthStore.setState({
+      user: null,
+      hasLoadedUser: false,
+      initializationPromise: null,
+    });
+    await vi.dynamicImportSettled();
+    vi.clearAllMocks();
+  });
+
+  it("are all cleared when the user signs out", async () => {
+    useAuthStore.setState({ user: { id: "user-1" } as User });
+
+    await useAuthStore.getState().logOut();
+
+    expect(window.sessionStorage.getItem(ticketKey("user-1"))).toBeNull();
+    expect(window.sessionStorage.getItem(ticketKey("user-2"))).toBeNull();
+  });
+
+  it("are all cleared when another tab signs out", async () => {
+    vi.mocked(fetchUser).mockResolvedValue({
+      user: { id: "user-1" } as User,
+      hasLoadedUser: true,
+      isUserLoading: false,
+    });
+    vi.mocked(handleStorageEvent).mockReturnValue({
+      shouldLogout: true,
+      redirectPath: "/login?next=%2Fonboarding",
+    });
+    useAuthStore.setState({ initializationPromise: null });
+    await useAuthStore.getState().initialize({
+      api: makeApi(),
+      router: makeRouter(),
+      path: "/onboarding",
+    });
+    const [, onStorage] = vi.mocked(setupSessionEventListeners).mock.calls[0];
+    // Signed in, the user keeps their own.
+    expect(window.sessionStorage.getItem(ticketKey("user-1"))).toBe("{}");
+
+    onStorage(new StorageEvent("storage", { key: "supabase-logout" }));
+
+    expect(useAuthStore.getState().user).toBeNull();
+    expect(window.sessionStorage.getItem(ticketKey("user-1"))).toBeNull();
+    expect(window.sessionStorage.getItem(ticketKey("user-2"))).toBeNull();
+  });
+
+  it("keep only the signing-in account's when the tab holds others'", () => {
+    useAuthStore.setState({ user: { id: "user-2" } as User });
+
+    expect(window.sessionStorage.getItem(ticketKey("user-1"))).toBeNull();
+    expect(window.sessionStorage.getItem(ticketKey("user-2"))).toBe("{}");
+  });
+
+  it("lose the previous account's when another account takes over the tab", () => {
+    useAuthStore.setState({ user: { id: "user-1" } as User });
+    expect(window.sessionStorage.getItem(ticketKey("user-1"))).toBe("{}");
+
+    useAuthStore.setState({ user: { id: "user-2" } as User });
+
+    expect(window.sessionStorage.getItem(ticketKey("user-1"))).toBeNull();
+  });
+
+  it("lose the previous account's when the next one signs in after a session was rejected", () => {
+    // A rejected session drops the user without logOut(); the next sign-in
+    // still must not find another account's ticket.
+    useAuthStore.setState({ user: { id: "user-1" } as User });
+    useAuthStore.setState({ user: null });
+    expect(window.sessionStorage.getItem(ticketKey("user-1"))).toBe("{}");
+
+    useAuthStore.setState({ user: { id: "user-2" } as User });
+
+    expect(window.sessionStorage.getItem(ticketKey("user-1"))).toBeNull();
+  });
+
+  it("keep the user's own when they sign back in after a dropped session", () => {
+    useAuthStore.setState({ user: { id: "user-1" } as User });
+    useAuthStore.setState({ user: null });
+    useAuthStore.setState({ user: { id: "user-1" } as User });
+
+    expect(window.sessionStorage.getItem(ticketKey("user-1"))).toBe("{}");
+    expect(window.sessionStorage.getItem(ticketKey("user-2"))).toBeNull();
+  });
+});
+
 describe("useAuthStore account change", () => {
   afterEach(async () => {
     useAuthStore.setState({ user: null });
@@ -573,6 +690,86 @@ describe("useAuthStore account change", () => {
     await vi.dynamicImportSettled();
 
     expect(mockClearAllCompletedSessions).not.toHaveBeenCalled();
+  });
+});
+
+describe("useAuthStore unsaved drafts", () => {
+  // The Raise wizard's answers and the builder's unsaved workflow id live in
+  // this tab's sessionStorage, the builder's drafts in IndexedDB; all outlive
+  // a sign-out.
+  const RAISE_DRAFT = "raise-expert-draft";
+  const BUILDER_TEMP_ID = "builder_temp_flow_id";
+
+  beforeEach(() => {
+    window.sessionStorage.setItem(RAISE_DRAFT, JSON.stringify({ name: "A" }));
+    window.sessionStorage.setItem(BUILDER_TEMP_ID, "temp_a");
+  });
+
+  afterEach(async () => {
+    window.sessionStorage.clear();
+    useAuthStore.getState().cleanup();
+    useAuthStore.setState({ user: null, hasLoadedUser: false });
+    await vi.dynamicImportSettled();
+    vi.clearAllMocks();
+  });
+
+  it("are cleared when the user signs out", async () => {
+    useAuthStore.setState({ user: { id: "user-1" } as User });
+
+    await useAuthStore.getState().logOut();
+
+    expect(window.sessionStorage.getItem(RAISE_DRAFT)).toBeNull();
+    expect(window.sessionStorage.getItem(BUILDER_TEMP_ID)).toBeNull();
+    expect(mockClearBuilderDrafts).toHaveBeenCalledWith([
+      { ownerId: "user-1" },
+      {},
+    ]);
+  });
+
+  it("are cleared when another account takes over the tab", async () => {
+    useAuthStore.setState({ user: { id: "user-1" } as User });
+    useAuthStore.setState({ user: { id: "user-2" } as User });
+
+    expect(window.sessionStorage.getItem(RAISE_DRAFT)).toBeNull();
+    expect(window.sessionStorage.getItem(BUILDER_TEMP_ID)).toBeNull();
+    await vi.waitFor(() =>
+      expect(mockClearBuilderDrafts).toHaveBeenCalledWith([
+        { ownerId: "user-1" },
+        {},
+      ]),
+    );
+  });
+
+  it("are cleared in this tab when another tab signs out", async () => {
+    vi.mocked(fetchUser).mockResolvedValue({
+      user: { id: "user-1", role: "authenticated" } as User,
+      hasLoadedUser: true,
+      isUserLoading: false,
+    });
+    vi.mocked(handleStorageEvent).mockReturnValue({
+      shouldLogout: true,
+      redirectPath: "/login",
+    });
+    await useAuthStore.getState().initialize({
+      api: makeApi(),
+      router: makeRouter(),
+      path: "/build",
+    });
+    const [, onStorage] = vi.mocked(setupSessionEventListeners).mock.calls[0];
+
+    onStorage(new StorageEvent("storage", { key: "supabase-logout" }));
+
+    expect(window.sessionStorage.getItem(RAISE_DRAFT)).toBeNull();
+    expect(window.sessionStorage.getItem(BUILDER_TEMP_ID)).toBeNull();
+  });
+
+  it("stay for the same user signing back in after a dropped session", () => {
+    useAuthStore.setState({ user: { id: "user-1" } as User });
+    useAuthStore.setState({ user: null });
+    useAuthStore.setState({ user: { id: "user-1" } as User });
+
+    expect(window.sessionStorage.getItem(RAISE_DRAFT)).not.toBeNull();
+    expect(window.sessionStorage.getItem(BUILDER_TEMP_ID)).toBe("temp_a");
   });
 });
 

@@ -147,34 +147,26 @@ Model definitions, costs, and AutoPilot routing are catalog-as-code in `backend/
 
 ### Adding or changing a roster expert, or a marketplace skill
 
-Both live in the public `Significant-Gravitas/skills-catalog` repo, not here: `skills/<slug>/` holds each skill package, `experts/<key>.yml` holds each roster template (persona, voice, day-one rows, preloads, routines and the ordered skills it bundles), and `release.json` binds every file to a hash (`python tools/release.py refresh` there after an edit). Every deploy of this backend runs `poetry run publish-skills-catalog` right after `prisma migrate deploy`, which publishes the catalog's `main`: changed packages get a new immutable, content-addressed `SkillListingVersion`, templates are upserted by `Expert.templateKey`, and users' installed copies catch up lazily on their next turn (an unedited copy is replaced, an edited one is three-way merged with the user's side winning conflicts; see `backend/copilot/tools/skills.py`). Locally: `make load-store-agents` then `make publish-skills`, or point `SKILLS_CATALOG_PATH` at a checkout.
+Both live in the skills catalog, `autogpt_platform/catalog/` (see its `README.md`): `skills/<slug>/` holds each skill package, `experts/<key>.yml` holds each roster template (persona, voice, day-one rows, preloads, routines and the ordered skills it bundles), and `release.json` binds every file to a hash (run `python tools/release.py refresh` from that folder after an edit). Merging a catalog change to `dev` publishes it to dev and production within minutes, each run by the code that environment runs, and every deploy publishes again after `prisma migrate deploy` (`poetry run publish-skills-catalog`; see the catalog README's Publishing section): changed packages get a new immutable, content-addressed `SkillListingVersion`, templates are upserted by `Expert.templateKey`, and users' installed copies catch up lazily on their next turn (an unedited copy is replaced, an edited one is three-way merged with the user's side winning conflicts; see `backend/copilot/tools/skills.py`). Locally: `make load-store-agents` then `make publish-skills`, or point `SKILLS_CATALOG_PATH` at another checkout. Because the catalog is in this repository, an expert, its avatar identity and its style fixture can change in one PR.
 
-The expert style eval (`backend/copilot/eval/style/`) reads the roster from that catalog (`SKILLS_CATALOG_PATH`, or a cached download of `main`) and scores what each expert would write against its own style spec, read against a stored `baseline.json`. One artefact is required when you edit the roster, and one is recommended. The required one is a reference fixture, `backend/copilot/eval/style/fixtures/<name>.json`, holding 27 prompts across every kind — copy a sibling and rewrite it; this costs nothing. The recommended one is a regenerated baseline: `poetry run expert-style-eval --write-baseline`, a paid run against the live models at roughly $1-2 per expert (the twenty-four-expert run on 2026-09-18 cost $26.89, recorded as `cost_usd` in the file). It takes the whole roster and refuses `--experts`/`--kinds`, because a filtered run would store part of the set under a whole-set fingerprint. Start with `poetry run expert-style-eval --dry-run`, which names the fingerprint components that moved and makes no calls -- that is where roster drift should be noticed, because no test asserts the baseline covers the current roster. Such an assertion used to exist and was removed: every expert's context embeds the rest of the roster as teammates, so adding or renaming one moves all of their fingerprints, which turned any roster edit into a full paid rescore of everyone, growing with the roster. Regenerating also moves the per-expert scored counts — turns that hit the round cap are stored as errors — so the count `runner_test.py` pins for Max needs updating to match the new file.
+The expert style eval (`backend/copilot/eval/style/`) reads the roster from that catalog and scores what each expert would write against its own style spec, read against a stored `baseline.json`. One artefact is required when you edit the roster, and one is recommended. The required one is a reference fixture, `backend/copilot/eval/style/fixtures/<name>.json`, holding 27 prompts across every kind — copy a sibling and rewrite it; this costs nothing. A draft (`status: draft`, see the catalog README) gets its fixture only when it launches, because the eval leaves drafts out. The recommended one is a regenerated baseline: `poetry run expert-style-eval --write-baseline`, a paid run against the live models at roughly $1-2 per expert (the twenty-four-expert run on 2026-09-18 cost $26.89, recorded as `cost_usd` in the file). It takes the whole roster and refuses `--experts`/`--kinds`, because a filtered run would store part of the set under a whole-set fingerprint. Start with `poetry run expert-style-eval --dry-run`, which names the fingerprint components that moved and makes no calls -- that is where roster drift should be noticed, because no test asserts the baseline covers the current roster. Such an assertion used to exist and was removed: every expert's context embeds the rest of the roster as teammates, so adding or renaming one moves all of their fingerprints, which turned any roster edit into a full paid rescore of everyone, growing with the roster. Regenerating also moves the per-expert scored counts — turns that hit the round cap are stored as errors — so the count `runner_test.py` pins for Max needs updating to match the new file.
 
 ### Adding a new block
 
-Follow the comprehensive [Block SDK Guide](@../../docs/platform/block-sdk-guide.md) which covers:
-
-- Provider configuration with `ProviderBuilder`
-- Block schema definition
-- Authentication (API keys, OAuth, webhooks)
-- Testing and validation
-- File organization
+Read [Build your own Blocks](../../docs/platform/new_blocks.md) first. It names the tested block to copy for each kind of integration, and the rules every block has to follow. The [Block SDK Guide](../../docs/platform/block-sdk-guide.md) covers `ProviderBuilder` in more detail.
 
 Quick steps:
 
-1. Create new file in `backend/blocks/`
-2. Configure provider using `ProviderBuilder` in `_config.py`
-3. Inherit from `Block` base class
-4. Define input/output schemas using `BlockSchema`
-5. Implement async `run` method
-6. Generate unique block ID using `uuid.uuid4()`
-7. Test with `poetry run pytest backend/blocks/test/test_block.py`
+1. Copy the closest example block from the guide's table into `backend/blocks/`
+2. If the block uses a provider, configure it with `ProviderBuilder` in `_config.py`
+3. Inherit from `Block` and define the input/output schemas with `BlockSchemaInput`, `BlockSchemaOutput` and `SchemaField`
+4. Implement the async `run` method
+5. Give the block a fixed ID: generate a version 4 UUID once (`python -c "import uuid; print(uuid.uuid4())"`) and paste it in as a string literal. Never compute it in code; a new ID on every start breaks every saved workflow that uses the block
+6. Declare what running the block does with `effect=BlockEffect.…`; `test_block_declares_an_effect` fails a block without one
+7. Test with `poetry run pytest backend/blocks/test/test_block.py -k <YourBlock>`
 
 Note: when making many new blocks analyze the interfaces for each of these blocks and picture if they would go well together in a graph-based editor or would they struggle to connect productively?
 ex: do the inputs and outputs tie well together?
-
-If you get any pushback or hit complex block conditions check the new_blocks guide in the docs.
 
 #### Handling files in blocks with `store_media_file()`
 

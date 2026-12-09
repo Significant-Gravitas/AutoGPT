@@ -13,14 +13,23 @@ Flow:
 7. App uses access token to call external API endpoints
 """
 
+import base64
 import io
 import logging
 import os
 import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, Literal, Optional
-from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlsplit, urlunsplit
+from urllib.parse import (
+    parse_qsl,
+    unquote,
+    unquote_plus,
+    urlencode,
+    urlparse,
+    urlsplit,
+    urlunsplit,
+)
 
 from autogpt_libs.auth import get_user_id
 from fastapi import (
@@ -35,12 +44,26 @@ from fastapi import (
     status,
 )
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from gcloud.aio import storage as async_storage
 from PIL import Image
 from prisma.enums import APIKeyPermission
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
+from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.features.local_executor.gating import is_local_executor_enabled
+from backend.api.features.local_executor.oauth_app import is_local_pc_app
+from backend.api.features.oauth_client_metadata import (
+    ClientMetadataError,
+    client_host,
+    find_metadata_document_client,
+    is_metadata_document_client_id,
+    is_verified_client_host,
+    open_client_refusal,
+)
+from backend.api.features.oauth_client_policy import redirect_host_blocked
+from backend.api.features.oauth_metadata import oauth_issuer
+from backend.api.features.oauth_registration import router as registration_router
 from backend.api.utils.validation_errors import bounded_validation_errors
 from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.tools.local_pc_shim import get_shim_manager
@@ -48,7 +71,9 @@ from backend.data.account_deletion import refuse_closed_account
 from backend.data.auth.oauth import (
     InvalidClientError,
     InvalidGrantError,
+    OAuthAccessToken,
     OAuthApplicationInfo,
+    OAuthRefreshToken,
     RefreshTokenFamilyRevokedError,
     TokenIntrospectionResult,
     consume_authorization_code,
@@ -68,13 +93,14 @@ from backend.data.auth.oauth import (
     validate_scopes,
 )
 from backend.util.settings import Settings
-from backend.util.text_limits import MAX_ID_LENGTH, MAX_URL_LENGTH
+from backend.util.text_limits import MAX_URL_LENGTH
 from backend.util.virus_scanner import scan_content_safe
 
 settings = Settings()
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+router.include_router(registration_router)
 
 # The consent page sends the client's state to Approve and Deny alike, so
 # both take the same bound, far above any state a client sends.
@@ -117,8 +143,10 @@ class TokenResponse(BaseModel):
     token_type: Literal["Bearer"] = "Bearer"
     access_token: str
     access_token_expires_at: datetime
+    expires_in: int = Field(description="Seconds until the access token expires")
     refresh_token: str
     refresh_token_expires_at: datetime
+    scope: str = Field(description="The granted scopes, space-separated")
     scopes: list[str]
 
 
@@ -129,6 +157,13 @@ class ErrorResponse(BaseModel):
     error_description: Optional[str] = None
 
 
+class TokenErrorResponse(ErrorResponse):
+    """A refused token request (RFC 6749 §5.2). `detail` repeats the
+    description, as every other error this API sends carries one."""
+
+    detail: str
+
+
 class OAuthApplicationPublicInfo(BaseModel):
     """Public information about an OAuth application (for consent screen)"""
 
@@ -136,6 +171,24 @@ class OAuthApplicationPublicInfo(BaseModel):
     description: Optional[str] = None
     logo_url: Optional[str] = None
     scopes: list[str]
+    self_registered: bool = Field(
+        description="The application registered or described itself; nobody has "
+        "reviewed it"
+    )
+    client_host: Optional[str] = Field(
+        default=None,
+        description="The host of a client identified by a metadata document, "
+        "whose URL is its client ID",
+    )
+    verified: bool = Field(
+        default=False,
+        description="client_host is one the instance lists as verified",
+    )
+    local_pc: bool = Field(
+        default=False,
+        description="The application is this instance's own app for connecting "
+        "a computer as a Local PC, which signs in from that computer",
+    )
 
 
 # ============================================================================
@@ -144,7 +197,8 @@ class OAuthApplicationPublicInfo(BaseModel):
 
 
 @router.get(
-    "/app/{client_id}",
+    # A client ID can be a URL, whose slashes arrive decoded.
+    "/app/{client_id:path}",
     responses={
         400: {"description": "redirect_uri is not registered for the application"},
         404: {"description": "Application not found or disabled"},
@@ -175,8 +229,17 @@ async def get_oauth_app_info(
     - description: Application description (if provided)
     - scopes: List of scopes the application is allowed to request
     """
-    app = await get_oauth_application(client_id)
-    if not app or not app.is_active:
+    try:
+        app = await _find_app(client_id, user_id)
+    except ClientMetadataError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"The application's metadata document can't be used: {e}",
+        ) from e
+    # An app with no owner stops with the setting that admits it, and a blocked
+    # app stops everywhere, so the pages don't offer a sign-in that /authorize
+    # or /token would refuse.
+    if not app or not app.is_active or open_client_refusal(app) or _blocked(app):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Application not found",
@@ -192,7 +255,19 @@ async def get_oauth_app_info(
         description=app.description,
         logo_url=app.logo_url,
         scopes=[s.value for s in app.scopes],
+        self_registered=app.owner_id is None,
+        client_host=(host := client_host(app)),
+        verified=bool(host and is_verified_client_host(host)),
+        local_pc=is_local_pc_app(app.client_id),
     )
+
+
+async def _find_app(client_id: str, user_id: str) -> Optional[OAuthApplicationInfo]:
+    """The app a client ID names, through its metadata document when the ID
+    is one's URL, for the signed-in user."""
+    if is_metadata_document_client_id(client_id):
+        return await find_metadata_document_client(client_id, user_id)
+    return await get_oauth_application(client_id)
 
 
 # ============================================================================
@@ -234,7 +309,8 @@ class AuthorizeResponse(BaseModel):
 class DenyAuthorizeRequest(BaseModel):
     """OAuth 2.0 authorization denial request."""
 
-    client_id: str = Field(description="Client identifier", max_length=MAX_ID_LENGTH)
+    # A metadata document's URL is a client ID too.
+    client_id: str = Field(description="Client identifier", max_length=MAX_URL_LENGTH)
     redirect_uri: str = Field(description="Redirect URI", max_length=MAX_URL_LENGTH)
     # It goes back to the client on the redirect URL. Approve's bound: the
     # consent page sends Deny the same state.
@@ -244,10 +320,16 @@ class DenyAuthorizeRequest(BaseModel):
 
 
 async def _get_valid_authorization_app(
-    client_id: str, redirect_uri: str
+    client_id: str, redirect_uri: str, user_id: str
 ) -> OAuthApplicationInfo:
-    app = await get_oauth_application(client_id)
-    if not app or not app.is_active:
+    try:
+        app = await _find_app(client_id, user_id)
+    except ClientMetadataError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid OAuth client: {e}",
+        ) from e
+    if not app or not app.is_active or _blocked(app):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or inactive OAuth client",
@@ -258,6 +340,15 @@ async def _get_valid_authorization_app(
             detail="Invalid redirect_uri",
         )
     return app
+
+
+def _blocked(app: OAuthApplicationInfo) -> bool:
+    """Whether the blocklist cuts the app off: it sends users to a blocked
+    host, or its metadata document is on one. App info, /authorize and /token
+    all ask, through any of its redirect URIs, so no sign-in starts that
+    /token would refuse."""
+    document = [app.client_id] if client_host(app) else []
+    return any(redirect_host_blocked(uri) for uri in [*app.redirect_uris, *document])
 
 
 @router.post("/authorize")
@@ -297,7 +388,7 @@ async def authorize(
     # a URI no registered, active client vouches for.
     try:
         app = await _get_valid_authorization_app(
-            request.client_id, request.redirect_uri
+            request.client_id, request.redirect_uri, user_id
         )
     except HTTPException:
         raise
@@ -373,6 +464,26 @@ async def authorize(
                 "Application is not authorized for all requested scopes. "
                 f"Allowed: {', '.join(s.value for s in app.scopes)}",
             )
+        # An app with no owner stops with the setting that admits its kind, and
+        # gets only what the MCP tools need, which can be fewer permissions
+        # than its row holds.
+        if refusal := open_client_refusal(app):
+            return _error_redirect_url(
+                request.redirect_uri,
+                request.state,
+                "unauthorized_client",
+                refusal[:1].upper() + refusal[1:],
+            )
+        if app.owner_id is None and (
+            outside := {s.value for s in requested_scopes} - set(mcp_scopes())
+        ):
+            return _error_redirect_url(
+                request.redirect_uri,
+                request.state,
+                "invalid_scope",
+                "A self-registered application can only request the MCP "
+                f"server's permissions, not {', '.join(sorted(outside))}",
+            )
 
         # Linking a computer belongs to the Local PC rollout, like every Local
         # PC route and connection. Checked at sign-in too, so a user outside
@@ -404,6 +515,7 @@ async def authorize(
         params = {
             "code": auth_code.code,
             "state": request.state,
+            "iss": str(oauth_issuer()),
         }
         redirect_url = _redirect_url_with_params(request.redirect_uri, params)
 
@@ -436,9 +548,9 @@ async def authorize(
 )
 async def deny_authorization(
     request: DenyAuthorizeRequest = Body(),
-    _user_id: str = Security(get_user_id),
+    user_id: str = Security(get_user_id),
 ) -> AuthorizeResponse:
-    await _get_valid_authorization_app(request.client_id, request.redirect_uri)
+    await _get_valid_authorization_app(request.client_id, request.redirect_uri, user_id)
     return _error_redirect_url(
         request.redirect_uri,
         request.state,
@@ -457,6 +569,7 @@ def _error_redirect_url(
     params = {
         "error": error,
         "state": state,
+        "iss": str(oauth_issuer()),
     }
     if error_description:
         params["error_description"] = error_description
@@ -479,13 +592,16 @@ def _redirect_url_with_params(redirect_uri: str, params: dict[str, str]) -> str:
 # ============================================================================
 
 
+_CLIENT_ID_DESCRIPTION = "Required unless the client authenticates with HTTP Basic"
+
+
 class TokenRequestByCode(BaseModel):
     grant_type: Literal["authorization_code"]
     code: str = Field(description="Authorization code")
     redirect_uri: str = Field(
         description="Redirect URI (must match authorization request)"
     )
-    client_id: str
+    client_id: str = Field(description=_CLIENT_ID_DESCRIPTION)
     client_secret: str = ""
     code_verifier: str = Field(max_length=128, description="PKCE code verifier")
 
@@ -493,7 +609,7 @@ class TokenRequestByCode(BaseModel):
 class TokenRequestByRefreshToken(BaseModel):
     grant_type: Literal["refresh_token"]
     refresh_token: str
-    client_id: str
+    client_id: str = Field(description=_CLIENT_ID_DESCRIPTION)
     client_secret: str = ""
 
 
@@ -502,13 +618,22 @@ OAuthTokenRequest = Annotated[
     Field(discriminator="grant_type"),
 ]
 _TOKEN_REQUEST_ADAPTER = TypeAdapter(OAuthTokenRequest)
+
+
+def _published_schema(model: type[BaseModel]) -> dict:
+    # HTTP Basic can carry the client id; the parser copies it in before validating.
+    schema = model.model_json_schema()
+    schema["required"] = [f for f in schema["required"] if f != "client_id"]
+    return schema
+
+
 _TOKEN_REQUEST_BODY_SCHEMA = {
     "content": {
         content_type: {
             "schema": {
                 "oneOf": [
-                    TokenRequestByCode.model_json_schema(),
-                    TokenRequestByRefreshToken.model_json_schema(),
+                    _published_schema(TokenRequestByCode),
+                    _published_schema(TokenRequestByRefreshToken),
                 ],
                 "discriminator": {"propertyName": "grant_type"},
             }
@@ -524,24 +649,31 @@ _TOKEN_REQUEST_BODY_SCHEMA = {
 
 @router.post(
     "/token",
+    response_model=TokenResponse,
     openapi_extra={"requestBody": _TOKEN_REQUEST_BODY_SCHEMA},
     responses={422: {"description": "The token request is malformed"}},
 )
 async def token(
     http_request: Request,
-) -> TokenResponse:
+) -> TokenResponse | JSONResponse:
     """
     OAuth 2.0 Token Endpoint
 
     Exchanges authorization code or refresh token for access token.
 
+    Takes a form-encoded body, as RFC 6749 specifies, or a JSON body. The client
+    authenticates with `client_id` and `client_secret` in the body, or with HTTP
+    Basic.
+
     Grant Types:
     1. authorization_code: Exchange authorization code for tokens
-       - Required: grant_type, code, redirect_uri, client_id, code_verifier
+       - Required: grant_type, code, redirect_uri, code_verifier, and client_id
+         unless the client authenticates with HTTP Basic
        - client_secret is required only for confidential clients
 
     2. refresh_token: Exchange refresh token for new access token
-       - Required: grant_type, refresh_token, client_id
+       - Required: grant_type, refresh_token, and client_id unless the client
+         authenticates with HTTP Basic
        - client_secret is required only for confidential clients
 
     Returns:
@@ -549,8 +681,21 @@ async def token(
     - token_type: "Bearer"
     - expires_in: Seconds until access token expires
     - refresh_token: Token for refreshing access (30 days TTL)
-    - scopes: List of scopes
+    - scope: The granted scopes, space-separated
+    - scopes: The same scopes, as a list
+
+    A refused request gets an RFC 6749 §5.2 error: `error` (`invalid_client`,
+    `invalid_grant`, `unauthorized_client` or `invalid_request`) and
+    `error_description`, with `detail` repeating the description. A client
+    that authenticated with HTTP Basic is refused with a `Basic` challenge.
     """
+    try:
+        return await _issue_tokens(http_request)
+    except _TokenError as e:
+        return e.response(basic_auth=_uses_basic_auth(http_request))
+
+
+async def _issue_tokens(http_request: Request) -> TokenResponse:
     request = await _parse_token_request(http_request)
 
     # Validate client credentials. Public authorization-code clients prove
@@ -571,20 +716,36 @@ async def token(
                 allow_public_without_secret=True,
             )
     except InvalidClientError as e:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(e),
-        )
+        raise _TokenError(status.HTTP_401_UNAUTHORIZED, "invalid_client", str(e)) from e
     # RFC 6749 §5.2: a client uses only the grants it was registered for. A
     # public client refreshes with the refresh token alone, so this is the
     # only check between it and a grant its registration leaves out.
     if request.grant_type not in app.grant_types:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "unauthorized_client: this application is not registered for the "
-                f"{request.grant_type} grant"
-            ),
+        # The description keeps the prefix `detail` had before `error`
+        # existed, since callers match on it.
+        raise _TokenError(
+            status.HTTP_400_BAD_REQUEST,
+            "unauthorized_client",
+            "unauthorized_client: this application is not registered for the "
+            f"{request.grant_type} grant",
+        )
+    # Turning the setting off stops every self-registered client getting
+    # codes and tokens, not only new registrations. An access token it already
+    # holds works until it expires, within the hour.
+    if refusal := open_client_refusal(app):
+        raise _TokenError(
+            status.HTTP_400_BAD_REQUEST,
+            "unauthorized_client",
+            f"unauthorized_client: {refusal}",
+        )
+    # Blocking a host cuts off the apps that send users there, and a client
+    # identified by a document on it: no new access tokens, so the ones they
+    # hold run out within the hour.
+    if _blocked(app):
+        raise _TokenError(
+            status.HTTP_400_BAD_REQUEST,
+            "unauthorized_client",
+            "unauthorized_client: this application has been blocked",
         )
 
     # Handle authorization_code grant
@@ -598,10 +759,9 @@ async def token(
                 code_verifier=request.code_verifier,
             )
         except InvalidGrantError as e:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(e),
-            )
+            raise _TokenError(
+                status.HTTP_400_BAD_REQUEST, "invalid_grant", str(e)
+            ) from e
 
         # Create access and refresh tokens
         refresh_family_id = str(uuid.uuid4())
@@ -629,33 +789,27 @@ async def token(
                 detail="Failed to generate tokens",
             )
 
-        return TokenResponse(
-            token_type="Bearer",
-            access_token=access_token.token.get_secret_value(),
-            access_token_expires_at=access_token.expires_at,
-            refresh_token=refresh_token.token.get_secret_value(),
-            refresh_token_expires_at=refresh_token.expires_at,
-            scopes=list(s.value for s in scopes),
-        )
+        return _token_response(access_token, refresh_token)
 
     # Handle refresh_token grant
     else:
         # Refresh access token
         try:
             new_access_token, new_refresh_token = await refresh_tokens(
-                request.refresh_token, app.id
+                request.refresh_token,
+                app.id,
+                # The MCP tools can need less by now than when the token was granted.
+                grantable=set(mcp_scopes()) if app.owner_id is None else None,
             )
         except RefreshTokenFamilyRevokedError as e:
             await _push_shim_revocation(e.user_id, app.client_id)
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(e),
-            )
+            raise _TokenError(
+                status.HTTP_400_BAD_REQUEST, "invalid_grant", str(e)
+            ) from e
         except InvalidGrantError as e:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(e),
-            )
+            raise _TokenError(
+                status.HTTP_400_BAD_REQUEST, "invalid_grant", str(e)
+            ) from e
 
         logger.info(
             f"Tokens refreshed for user #{new_access_token.user_id} "
@@ -668,18 +822,15 @@ async def token(
                 detail="Failed to generate tokens",
             )
 
-        return TokenResponse(
-            token_type="Bearer",
-            access_token=new_access_token.token.get_secret_value(),
-            access_token_expires_at=new_access_token.expires_at,
-            refresh_token=new_refresh_token.token.get_secret_value(),
-            refresh_token_expires_at=new_refresh_token.expires_at,
-            scopes=list(s.value for s in new_access_token.scopes),
-        )
+        return _token_response(new_access_token, new_refresh_token)
 
 
 async def _parse_token_request(http_request: Request) -> OAuthTokenRequest:
-    """Parse the OAuth token request from JSON or standard form encoding."""
+    """Parse the OAuth token request from JSON or standard form encoding.
+
+    The client authenticates in the body or with HTTP Basic (RFC 6749 §2.3.1),
+    which standard OAuth clients use by default.
+    """
     content_type = (
         http_request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     )
@@ -706,6 +857,20 @@ async def _parse_token_request(http_request: Request) -> OAuthTokenRequest:
             detail="Token requests must use JSON or application/x-www-form-urlencoded",
         )
 
+    credentials = _basic_credentials(http_request.headers.get("authorization"))
+    if credentials and isinstance(payload, dict):
+        client_id, client_secret = credentials
+        if (
+            "client_secret" in payload
+            or payload.get("client_id", client_id) != client_id
+        ):
+            raise _TokenError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_request",
+                "Authenticate the client with HTTP Basic or in the body, not both",
+            )
+        payload |= {"client_id": client_id, "client_secret": client_secret}
+
     try:
         return _TOKEN_REQUEST_ADAPTER.validate_python(payload)
     except ValidationError as exc:
@@ -718,6 +883,74 @@ async def _parse_token_request(http_request: Request) -> OAuthTokenRequest:
             for error in bounded_validation_errors(exc)
         ]
     raise RequestValidationError(safe_errors)
+
+
+def _basic_credentials(authorization: Optional[str]) -> Optional[tuple[str, str]]:
+    """The client id and secret from an HTTP Basic header, if there is one.
+
+    RFC 6749 §2.3.1 form-encodes both before they are joined and base64'd.
+    """
+    scheme, _, encoded = (authorization or "").partition(" ")
+    if scheme.lower() != "basic":
+        return None
+    try:
+        decoded = base64.b64decode(encoded.strip(), validate=True).decode()
+    except ValueError:  # bad base64, non-ASCII characters or non-UTF-8 bytes
+        decoded = ""
+    client_id, separator, client_secret = decoded.partition(":")
+    if not separator:
+        raise _TokenError(
+            status.HTTP_401_UNAUTHORIZED,
+            "invalid_client",
+            "Malformed HTTP Basic client credentials",
+        )
+    return unquote_plus(client_id), unquote_plus(client_secret)
+
+
+def _uses_basic_auth(http_request: Request) -> bool:
+    scheme, _, _ = (http_request.headers.get("authorization") or "").partition(" ")
+    return scheme.lower() == "basic"
+
+
+class _TokenError(Exception):
+    """A token request refused with an RFC 6749 §5.2 error code."""
+
+    def __init__(self, status_code: int, error: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.error = error
+        self.message = message
+
+    def response(self, basic_auth: bool) -> JSONResponse:
+        # RFC 6749 §5.2: a client that authenticated with HTTP Basic is told
+        # which scheme it failed, as an OAuth client library expects.
+        headers = (
+            {"WWW-Authenticate": 'Basic realm="oauth"'}
+            if basic_auth and self.status_code == status.HTTP_401_UNAUTHORIZED
+            else None
+        )
+        body = TokenErrorResponse(
+            error=self.error, error_description=self.message, detail=self.message
+        )
+        return JSONResponse(
+            status_code=self.status_code, content=body.model_dump(), headers=headers
+        )
+
+
+def _token_response(
+    access_token: OAuthAccessToken, refresh_token: OAuthRefreshToken
+) -> TokenResponse:
+    scopes = [s.value for s in access_token.scopes]
+    expires_in = access_token.expires_at - datetime.now(timezone.utc)
+    return TokenResponse(
+        access_token=access_token.token.get_secret_value(),
+        access_token_expires_at=access_token.expires_at,
+        expires_in=max(0, int(expires_in.total_seconds())),
+        refresh_token=refresh_token.token.get_secret_value(),
+        refresh_token_expires_at=refresh_token.expires_at,
+        scope=" ".join(scopes),
+        scopes=scopes,
+    )
 
 
 # ============================================================================
