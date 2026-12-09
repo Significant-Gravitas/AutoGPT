@@ -713,6 +713,28 @@ def _build_catalog() -> CatalogPayload:
                 ),
             ),
             CatalogModel(
+                slug="cohere/command-a-plus",
+                display_name="Command A+",
+                provider="open_router",
+                creator="cohere",
+                context_window=192000,
+                # Cohere's endpoint refuses prompts over 128K tokens.
+                max_input_tokens=128000,
+                max_output_tokens=64000,
+                price_tier=1,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Live OpenRouter listing 2026-12-03: Cohere is the only
+                # endpoint, $0.30/$1.50 per 1M, cache read $0.15/1M.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=45.0,
+                    output_credits_per_1m=225.0,
+                    cache_read_credits_per_1m=22.5,
+                ),
+            ),
+            CatalogModel(
                 slug="cohere/command-a-reasoning-08-2025",
                 display_name="Command A Reasoning 08.2025",
                 provider="open_router",
@@ -804,6 +826,28 @@ def _build_catalog() -> CatalogPayload:
                     input_credits_per_1m=33.75,
                     output_credits_per_1m=135.0,
                     cache_read_credits_per_1m=11.25,
+                ),
+            ),
+            CatalogModel(
+                slug="deepseek/deepseek-v4-pro-0813",
+                display_name="DeepSeek V4 Pro 0813",
+                provider="open_router",
+                creator="deepseek",
+                context_window=1048576,
+                max_output_tokens=393216,
+                price_tier=2,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Live OpenRouter listing 2026-12-09: DeepSeek's own endpoint
+                # is $0.66/$1.98 per 1M, cache read $0.022/1M; double that
+                # on weekdays 01:00-04:00 and 06:00-10:00 UTC. The headline
+                # price is one outlier provider's.
+                cost=CatalogModelCost(
+                    run_credits=2,
+                    input_credits_per_1m=99.0,
+                    output_credits_per_1m=297.0,
+                    cache_read_credits_per_1m=3.3,
                 ),
             ),
             CatalogModel(
@@ -1326,6 +1370,27 @@ def _build_catalog() -> CatalogPayload:
                 fallback_model_slug="xiaomi/mimo-v2.6-flash",
                 shutdown_at=date(2026, 12, 31),
                 cost=CatalogModelCost(run_credits=1),
+            ),
+            CatalogModel(
+                slug="minimax/minimax-m3.1-flash",
+                display_name="MiniMax M3.1 Flash",
+                provider="open_router",
+                creator="minimax",
+                context_window=1048576,
+                max_output_tokens=524288,
+                price_tier=1,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Live OpenRouter listing 2026-12-03: MiniMax's own endpoint
+                # (and the median of 12) is $0.15/$0.60 per 1M, cache read
+                # $0.015/1M; half that off-peak.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=22.5,
+                    output_credits_per_1m=90.0,
+                    cache_read_credits_per_1m=2.25,
+                ),
             ),
             CatalogModel(
                 slug="mistralai/codestral-2508",
@@ -2206,6 +2271,27 @@ def _build_catalog() -> CatalogPayload:
                     input_credits_per_1m=210.0,
                     output_credits_per_1m=660.0,
                     cache_read_credits_per_1m=39.0,
+                ),
+            ),
+            CatalogModel(
+                slug="z-ai/glm-5.3-flash",
+                display_name="GLM 5.3 Flash",
+                provider="open_router",
+                creator="z.ai",
+                context_window=1048576,
+                max_output_tokens=131072,
+                price_tier=1,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Live OpenRouter listing 2026-12-03: Z.AI's own endpoint is
+                # $0.15/$0.50 per 1M, cache read $0.03/1M (median of 37:
+                # $0.14/$0.50).
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=22.5,
+                    output_credits_per_1m=75.0,
+                    cache_read_credits_per_1m=4.5,
                 ),
             ),
             # ----- OpenAI -----
