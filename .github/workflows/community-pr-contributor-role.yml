@@ -29,8 +29,8 @@ jobs:
     # Runs share one queue, so a hung call must not hold it for long.
     timeout-minutes: 10
     permissions:
-      issues: write # create and add the label
-      pull-requests: write # comment on the PR
+      issues: read # count merged PRs and find earlier comments by their label
+      pull-requests: write # create the label, then label and comment on the PR
     steps:
       - name: Comment once when an outside contributor reaches the threshold
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
