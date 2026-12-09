@@ -76,6 +76,7 @@ from backend.util.openai_responses import (
     extract_responses_tool_calls,
     extract_responses_usage,
 )
+from backend.util.prompt import without_estimate_keys
 from backend.util.request import parse_url, validate_url_host
 from backend.util.settings import Settings
 
@@ -398,8 +399,13 @@ async def call_provider(
     ollama_host: str = "localhost:11434",
     custom_id: str | None = None,
     timeout_seconds: float | None = None,
+    max_tokens_ceiling: int | None = None,
 ) -> ProviderResponse | BatchSubmissionRef:
     """Dispatch a single LLM call to the correct provider SDK.
+
+    ``max_tokens_ceiling`` is the most output the context window has room for
+    after the prompt. The reasoning floor for small calls never lifts
+    ``max_tokens`` above it, so a near-full prompt stays inside the window.
 
     Sync mode (``execution_mode="sync"``) returns a ``ProviderResponse``
     with content + token counts + optional cost. Batch mode (Step 4)
@@ -416,6 +422,8 @@ async def call_provider(
     """
     if timeout_seconds is None:
         timeout_seconds = DEFAULT_REQUEST_TIMEOUT_SECONDS
+    # Keys the token estimate reads are not part of any provider's API.
+    messages = without_estimate_keys(messages)
     if execution_mode == "batch":
         if not custom_id:
             raise ValueError(
@@ -470,6 +478,7 @@ async def call_provider(
                 ollama_host=ollama_host,
                 timeout_seconds=timeout_seconds,
                 service_tier=service_tier,
+                max_tokens_ceiling=max_tokens_ceiling,
             ),
             timeout=timeout_seconds,
         )
@@ -497,6 +506,7 @@ async def _dispatch_sync(
     ollama_host: str,
     timeout_seconds: float,
     service_tier: str | None = None,
+    max_tokens_ceiling: int | None = None,
 ) -> ProviderResponse:
     if provider == "openai":
         return await _call_openai_responses(
@@ -510,6 +520,7 @@ async def _dispatch_sync(
             parallel_tool_calls=parallel_tool_calls,
             timeout_seconds=timeout_seconds,
             service_tier=service_tier,
+            max_tokens_ceiling=max_tokens_ceiling,
         )
     if provider == "anthropic":
         return await _call_anthropic_messages(
@@ -558,6 +569,7 @@ async def _dispatch_sync(
             timeout_seconds=timeout_seconds,
             include_openrouter_extras=True,
             service_tier=service_tier,
+            max_tokens_ceiling=max_tokens_ceiling,
         )
     if provider == "llama_api":
         return await _call_openai_compat(
@@ -630,8 +642,11 @@ async def _call_openai_responses(
     parallel_tool_calls: bool | openai.Omit,
     timeout_seconds: float,
     service_tier: str | None = None,
+    max_tokens_ceiling: int | None = None,
 ) -> ProviderResponse:
-    reasoning, max_tokens = small_call_openai_reasoning(model, max_tokens)
+    reasoning, max_tokens = small_call_openai_reasoning(
+        model, max_tokens, max_tokens_ceiling
+    )
     tools_param = convert_tools_to_responses_format(tools) if tools else openai.omit
     text_config: Any = openai.omit
     if force_json_output:
@@ -1159,6 +1174,7 @@ async def _call_openai_compat(
     extra_headers: dict[str, str] | None = None,
     default_headers: dict[str, str] | None = None,
     service_tier: str | None = None,
+    max_tokens_ceiling: int | None = None,
 ) -> ProviderResponse:
     client_kwargs: dict[str, Any] = {"base_url": base_url, "api_key": api_key}
     if default_headers:
@@ -1187,7 +1203,9 @@ async def _call_openai_compat(
         # Ask OpenRouter to surface per-request USD cost on `usage.cost`.
         # Same shape used by backend/executor/simulator.py — keep aligned.
         extra_body["usage"] = {"include": True}
-        reasoning, call_kwargs["max_tokens"] = small_call_reasoning(model, max_tokens)
+        reasoning, call_kwargs["max_tokens"] = small_call_reasoning(
+            model, max_tokens, max_tokens_ceiling
+        )
         extra_body.update(reasoning)
         call_kwargs["extra_headers"] = {
             "HTTP-Referer": "https://agpt.co",
@@ -1424,14 +1442,17 @@ async def call_provider_openai_compat_sync(
         raise timeout_error(model, timeout_seconds) from exc
 
 
-def small_call_reasoning(model: str, max_tokens: int) -> tuple[dict[str, Any], int]:
+def small_call_reasoning(
+    model: str, max_tokens: int, ceiling: int | None = None
+) -> tuple[dict[str, Any], int]:
     """OpenRouter ``extra_body`` reasoning and ``max_tokens`` for a small call.
 
     A call capped at ``NO_REASONING_MAX_TOKENS`` or less turns reasoning off on
     Claude 5. On a model in ``_OPENROUTER_LEAST_REASONING_EFFORT`` it asks for
     that model's least reasoning (an effort, reasoning off, or the model's
     default), and a model that still reasons at it is also capped at no less
-    than ``SMALL_CALL_REASONING_FLOOR``. Any other call goes as it is, keeping
+    than ``SMALL_CALL_REASONING_FLOOR``, or ``ceiling`` (the room left in the
+    context window) when that is lower. Any other call goes as it is, keeping
     the model's own reasoning.
     """
     if max_tokens > NO_REASONING_MAX_TOKENS:
@@ -1445,27 +1466,35 @@ def small_call_reasoning(model: str, max_tokens: int) -> tuple[dict[str, Any], i
     if effort == _REASONING_OFF:
         return {"reasoning": {"enabled": False}}, max_tokens
     if effort != "none":
-        max_tokens = max(max_tokens, SMALL_CALL_REASONING_FLOOR)
+        max_tokens = max(max_tokens, _reasoning_floor(ceiling))
     if effort == _REASONING_DEFAULT:
         return {}, max_tokens
     return {"reasoning": {"effort": effort}}, max_tokens
 
 
+def _reasoning_floor(ceiling: int | None) -> int:
+    """``SMALL_CALL_REASONING_FLOOR``, but never past the room in the window."""
+    if ceiling is None:
+        return SMALL_CALL_REASONING_FLOOR
+    return min(SMALL_CALL_REASONING_FLOOR, ceiling)
+
+
 def small_call_openai_reasoning(
-    model: str, max_tokens: int
+    model: str, max_tokens: int, ceiling: int | None = None
 ) -> tuple[Reasoning | None, int]:
     """``reasoning`` and ``max_output_tokens`` for a native OpenAI call.
 
     A call capped at ``NO_REASONING_MAX_TOKENS`` or less, on a model in
     ``_OPENAI_LEAST_REASONING_EFFORT``, asks for that model's least effort. A
     model that still reasons at it is also capped at no less than
-    ``SMALL_CALL_REASONING_FLOOR``. Any other call goes as it is.
+    ``SMALL_CALL_REASONING_FLOOR``, or ``ceiling`` when that is lower. Any
+    other call goes as it is.
     """
     effort = _OPENAI_LEAST_REASONING_EFFORT.get(model)
     if effort is None or max_tokens > NO_REASONING_MAX_TOKENS:
         return None, max_tokens
     if effort != "none":
-        max_tokens = max(max_tokens, SMALL_CALL_REASONING_FLOOR)
+        max_tokens = max(max_tokens, _reasoning_floor(ceiling))
     # The API takes ``none``; this SDK's ``ReasoningEffort`` predates it.
     return cast(Reasoning, {"effort": effort}), max_tokens
 

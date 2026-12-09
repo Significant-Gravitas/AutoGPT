@@ -12,10 +12,15 @@ role gets that role's set instead, owned from the same team.
 Same contract as the jobs it follows: it never raises and never touches the
 dump status. A plan it cannot write leaves the greeting's own prompts and
 team in place, which still read as a plan, just unranked and Otto-owned.
+
+For an interview that closed on a first task the person agreed to, the
+greeting writes that task as its first prompt, and the plan keeps it first,
+as the task to start with, whatever Jev scores it.
 """
 
 import logging
 import time
+from collections.abc import Sequence
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
@@ -26,6 +31,7 @@ from backend.api.features.onboarding_dump.models import (
     RecommendedExpert,
     SuggestedPrompt,
 )
+from backend.api.features.onboarding_dump.plan_context import PlanContext
 
 logger = logging.getLogger(__name__)
 
@@ -47,9 +53,20 @@ async def store_ranked_plan(
     transcript: str,
     user_role: str | None,
     pain_points: list[str],
+    *,
+    context: PlanContext | None = None,
+    detected_tools: Sequence[str] | None = None,
 ) -> None:
     try:
-        await _store(user_id, recording_id, transcript, user_role, pain_points)
+        await _store(
+            user_id,
+            recording_id,
+            transcript,
+            user_role,
+            pain_points,
+            context,
+            detected_tools,
+        )
     except Exception as e:  # background task, nowhere to raise
         logger.warning(f"Brain dump plan not stored for user {user_id}: {e}")
 
@@ -60,6 +77,8 @@ async def _store(
     transcript: str,
     user_role: str | None,
     pain_points: list[str],
+    context: PlanContext | None,
+    detected_tools: Sequence[str] | None = None,
 ) -> None:
     judgement = _Judgement()
     for _ in range(_WRITE_ATTEMPTS):
@@ -77,7 +96,14 @@ async def _store(
             order = list(range(len(ranked)))
         else:
             ranked, order = await _rank(
-                judgement, transcript, user_role, pain_points, prompts, team.experts
+                judgement,
+                transcript,
+                user_role,
+                pain_points,
+                prompts,
+                team.experts,
+                context,
+                detected_tools,
             )
         ranked, capped = plan_owners.cap_team(ranked, team.experts)
         if await db.replace_plan(
@@ -99,22 +125,61 @@ async def _rank(
     pain_points: list[str],
     prompts: list[SuggestedPrompt],
     team: list[RecommendedExpert],
+    context: PlanContext | None,
+    detected_tools: Sequence[str] | None = None,
 ) -> tuple[list[SuggestedPrompt], list[int]]:
     """Jev's order and owners, or the greeting's order with hinted owners.
 
     Jev is asked once per list of prompts; a lost write re-reads only to
-    retry the write.
+    retry the write. An agreed first task, the greeting's first prompt,
+    stays first.
     """
     if prompts != judgement.prompts:
         started = time.monotonic()
+        judge_kwargs: dict[str, Any] = {"context": context}
+        if detected_tools:
+            judge_kwargs["detected_tools"] = detected_tools
         judgement.judged = await plan.judge_plan(
-            transcript, user_role, pain_points, prompts, team
+            transcript,
+            user_role,
+            pain_points,
+            prompts,
+            team,
+            **judge_kwargs,
         )
         judgement.prompts = prompts
         judgement.latency_ms = (time.monotonic() - started) * 1000
     if judgement.judged:
-        return judgement.judged.prompts, judgement.judged.order
+        ranked, order = judgement.judged.prompts, judgement.judged.order
+        if _leads_with_agreed_task(context, prompts):
+            return _first_kept_first(ranked, order)
+        return ranked, order
     return plan_owners.fallback_assign(prompts, team), list(range(len(prompts)))
+
+
+def _leads_with_agreed_task(
+    context: PlanContext | None, prompts: list[SuggestedPrompt]
+) -> bool:
+    """Whether the greeting's first prompt is the task the person agreed
+    to: there is one, and the greeting is the model's, not the generic
+    starters it falls back to."""
+    return (
+        context is not None
+        and bool(context.first_task)
+        and not role_tasks.is_generic_set(prompts)
+    )
+
+
+def _first_kept_first(
+    ranked: list[SuggestedPrompt], order: list[int]
+) -> tuple[list[SuggestedPrompt], list[int]]:
+    """*ranked* with the greeting's first prompt moved to the front, the
+    rest in Jev's order."""
+    at = order.index(0)
+    return (
+        [ranked[at], *ranked[:at], *ranked[at + 1 :]],
+        [0, *order[:at], *order[at + 1 :]],
+    )
 
 
 def _rows(prompts: list[SuggestedPrompt], order: list[int]) -> list[dict[str, Any]]:

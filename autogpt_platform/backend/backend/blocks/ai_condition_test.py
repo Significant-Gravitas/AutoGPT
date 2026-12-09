@@ -250,6 +250,18 @@ class TestReasoningReplacementsAnswer:
         assert request["max_tokens"] == SMALL_CALL_REASONING_FLOOR
 
     @pytest.mark.asyncio
+    async def test_mistral_large_4_near_a_full_window_stays_inside_it(self):
+        # The prompt leaves 288 of the 524,288-token window, so the reasoning
+        # floor can't lift the cap past them.
+        window = LLMModel.MISTRAL_LARGE_4.context_window
+        with patch(
+            "backend.blocks.llm.estimate_token_count", return_value=window - 288
+        ):
+            request = await _run_to_the_provider(LLMModel.MISTRAL_LARGE_4)
+        assert request["extra_body"]["reasoning"] == {"effort": "low"}
+        assert request["max_tokens"] == 288
+
+    @pytest.mark.asyncio
     async def test_sonnet_5_5_answers_without_thinking_first(self):
         request = await _run_to_the_provider(LLMModel.CLAUDE_5_5_SONNET)
         assert request["model"] == LLMModel.CLAUDE_5_5_SONNET.value
