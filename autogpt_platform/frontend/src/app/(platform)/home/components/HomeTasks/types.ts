@@ -172,11 +172,20 @@ export interface HomeFinishedTaskView {
   when: string;
 }
 
+/** One thing the customer will get from an idea: "Who churned", then what
+ *  it is. Never a number or a sample value. */
+export interface HomeTaskIdeaGetView {
+  label: string;
+  detail: string;
+}
+
 export interface HomeTaskIdeaView {
   id: string;
   expert: HomeTaskExpertView;
   ask: string;
   why: string;
+  /** What the customer will get; empty when the idea has none stored. */
+  gets?: HomeTaskIdeaGetView[];
 }
 
 export interface HomeTaskStarterView {
@@ -185,6 +194,7 @@ export interface HomeTaskStarterView {
   title: string;
   ask: string;
   why: string;
+  gets?: HomeTaskIdeaGetView[];
   eta?: string;
   steps: string[];
   note?: string;

@@ -22,6 +22,7 @@ export function toIdeaView(idea: HomeIdea): HomeTaskIdeaView & {
     title: idea.title,
     ask: idea.ask,
     why: idea.why ?? "",
+    gets: (idea.gets ?? []).map(({ label, detail }) => ({ label, detail })),
   };
 }
 
