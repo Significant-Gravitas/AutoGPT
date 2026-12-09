@@ -29,10 +29,16 @@ export interface ExpertTaskFile {
   name: string;
 }
 
+/** The most points a result lists, as the server keeps them. */
+export const MAX_RESULT_POINTS = 3;
+
 export interface ExpertTaskResult {
-  /** The result line; empty when it would only say "Finished" and name the
-   *  files the rows below already show. */
-  summary: string;
+  /** The sentence the result leads with, the same as Home's result card:
+   *  what the Expert found, else its result line, else "I finished “…”."
+   *  (the task view's `result_lead`); empty with none. */
+  lead: string;
+  /** Up to three short points on what was found. */
+  points?: string[];
   files?: ExpertTaskFile[];
 }
 

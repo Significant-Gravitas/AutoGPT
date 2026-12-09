@@ -2,14 +2,15 @@ import { File01Icon } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
-import type { HomeTaskFile } from "../../types";
 
 interface Props {
-  file: HomeTaskFile;
-  onOpen: () => void;
+  file: { id: string; name: string; meta?: string | null };
+  /** Opens the file; a row without it is the name alone. */
+  onOpen?: () => void;
 }
 
-/** A file the task saved: a quiet muted row with its own "Open". */
+/** A file the task saved: a quiet muted row with its own "Open", the same
+ *  on Home's result card and on the chat's task card. */
 export function FileRow({ file, onOpen }: Props) {
   return (
     <li className="flex min-w-0 items-center gap-2.5 rounded-xl bg-surface-muted py-1.5 pr-1.5 pl-3">
@@ -28,14 +29,16 @@ export function FileRow({ file, onOpen }: Props) {
           </Text>
         ) : null}
       </div>
-      <Button
-        variant="secondary"
-        size="row"
-        aria-label={`Open ${file.name}`}
-        onClick={onOpen}
-      >
-        Open
-      </Button>
+      {onOpen ? (
+        <Button
+          variant="secondary"
+          size="row"
+          aria-label={`Open ${file.name}`}
+          onClick={onOpen}
+        >
+          Open
+        </Button>
+      ) : null}
     </li>
   );
 }

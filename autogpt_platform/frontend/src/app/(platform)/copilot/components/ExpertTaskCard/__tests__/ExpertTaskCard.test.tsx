@@ -160,7 +160,7 @@ describe("ExpertTaskCard status", () => {
       {
         status: "done",
         steps: steps(4),
-        result: { summary: "Found 20.", files: [{ id: "f1", name: "a.md" }] },
+        result: { lead: "Found 20.", files: [{ id: "f1", name: "a.md" }] },
         defaultStepsOpen: true,
       },
     ];
@@ -500,7 +500,7 @@ describe("ExpertTaskCard design pass", () => {
   test("a plain result shows its files and no line that only says Finished", () => {
     renderCard({
       status: "done",
-      result: { summary: "", files: [{ id: "f1", name: "report.md" }] },
+      result: { lead: "", files: [{ id: "f1", name: "report.md" }] },
     });
     expect(screen.getByText("report.md")).toBeDefined();
     expect(screen.queryByText(/^Finished/)).toBeNull();
@@ -514,5 +514,60 @@ describe("ExpertTaskCard design pass", () => {
     expect(
       screen.getByText("7 created, 2 not created, 1 failed."),
     ).toBeDefined();
+  });
+});
+
+describe("ExpertTaskCard result", () => {
+  const POINTS = [
+    "Sales and refunds both match the ledger",
+    "No total needed a fix",
+    "The report is ready to share",
+    "A fourth point the card leaves out",
+  ];
+
+  test("the result leads with result_lead and up to three points", () => {
+    renderCard({
+      status: "done",
+      steps: steps(4),
+      result: {
+        lead: "Every total in this week's numbers adds up.",
+        points: POINTS,
+        files: [{ id: "f1", name: "report.md" }],
+      },
+      onOpenFile: vi.fn(),
+    });
+
+    const result = screen.getByTestId("expert-task-result");
+    expect(within(result).queryByText("Result")).toBeNull();
+    expect(
+      within(result).getByTestId("expert-task-result-lead").textContent,
+    ).toBe("Every total in this week's numbers adds up.");
+    const found = within(result).getByRole("list", { name: "What I found" });
+    expect(
+      within(found)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(POINTS.slice(0, 3));
+    const [file] = within(
+      within(result).getByRole("list", { name: "Files" }),
+    ).getAllByRole("listitem");
+    expect(file.classList.contains("bg-surface-muted")).toBe(true);
+    expect(file.className).not.toMatch(/(^|\s)border(\s|-)/);
+    const open = within(file).getByRole("button", { name: "Open report.md" });
+    expect(open.classList.contains("bg-surface")).toBe(true);
+    expect(open.classList.contains("bg-action")).toBe(false);
+    expect(within(result).queryByText("Saved to Files")).toBeNull();
+  });
+
+  test("no points, no list", () => {
+    renderCard({
+      status: "done",
+      steps: steps(4),
+      result: { lead: "Every total adds up.", points: [], files: [] },
+    });
+
+    expect(screen.getByText("Every total adds up.")).toBeDefined();
+    expect(screen.queryByRole("list", { name: "What I found" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Files" })).toBeNull();
   });
 });

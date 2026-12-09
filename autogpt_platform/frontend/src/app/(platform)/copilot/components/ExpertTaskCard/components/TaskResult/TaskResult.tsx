@@ -1,15 +1,17 @@
-import { Button } from "@/components/atoms/Button/Button";
-import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
-import { File01Icon } from "@hugeicons/core-free-icons";
-import type { ExpertTaskFile, ExpertTaskResult } from "../../helpers";
+import { MAX_RESULT_POINTS, type ExpertTaskResult } from "../../helpers";
+import { FileRow } from "../FileRow/FileRow";
+import { ResultPoints } from "../ResultPoints/ResultPoints";
 
 interface Props {
   result: ExpertTaskResult;
   onOpenFile?: (fileId: string) => void;
 }
 
+/** A finished task's result, as Home's result card has it: the sentence it
+ *  leads with, up to three points and the files, as quiet muted rows. */
 export function TaskResult({ result, onOpenFile }: Props) {
+  const points = (result.points ?? []).slice(0, MAX_RESULT_POINTS);
   const files = result.files ?? [];
   return (
     <section
@@ -17,56 +19,29 @@ export function TaskResult({ result, onOpenFile }: Props) {
       data-testid="expert-task-result"
       className="flex flex-col gap-2.5"
     >
-      {result.summary ? (
-        <div>
-          <Text variant="body-sm" weight="medium" tone="secondary">
-            Result
-          </Text>
-          <Text variant="body-md" tone="primary" className="mt-1 break-words">
-            {result.summary}
-          </Text>
-        </div>
-      ) : null}
-      {files.map((file) => (
-        <FileRow key={file.id} file={file} onOpen={onOpenFile} />
-      ))}
-    </section>
-  );
-}
-
-interface FileRowProps {
-  file: ExpertTaskFile;
-  onOpen?: (fileId: string) => void;
-}
-
-function FileRow({ file, onOpen }: FileRowProps) {
-  return (
-    <div className="flex items-center gap-3 rounded-xl border border-border-base px-3 py-2.5">
-      <Icon icon={File01Icon} size={20} tone="subtle" aria-hidden="true" />
-      <div className="min-w-0 flex-1">
+      {result.lead ? (
         <Text
-          variant="body"
+          data-testid="expert-task-result-lead"
+          variant="body-md"
           weight="medium"
           tone="primary"
-          className="truncate"
+          className="text-pretty break-words"
         >
-          {file.name}
+          {result.lead}
         </Text>
-        <Text variant="small" tone="secondary">
-          Saved to Files
-        </Text>
-      </div>
-      {onOpen ? (
-        <Button
-          variant="secondary"
-          size="small"
-          className="min-w-0 shrink-0"
-          aria-label={`Open ${file.name}`}
-          onClick={() => onOpen(file.id)}
-        >
-          Open
-        </Button>
       ) : null}
-    </div>
+      {points.length ? <ResultPoints points={points} /> : null}
+      {files.length ? (
+        <ul aria-label="Files" className="flex flex-col gap-2">
+          {files.map((file) => (
+            <FileRow
+              key={file.id}
+              file={file}
+              onOpen={onOpenFile ? () => onOpenFile(file.id) : undefined}
+            />
+          ))}
+        </ul>
+      ) : null}
+    </section>
   );
 }

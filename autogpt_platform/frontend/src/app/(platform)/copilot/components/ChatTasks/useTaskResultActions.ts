@@ -9,6 +9,7 @@ import { CopilotChatActionsContext } from "../CopilotChatActionsProvider/useCopi
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useCopilotUIStore } from "../../store";
 import { actionErrorText, attempt } from "./actionErrors";
+import { useChatTasks } from "./ChatTasksContext";
 import { continueTask, continueText } from "./continueTask";
 import { useSettleTasks } from "./useSettleTasks";
 
@@ -17,6 +18,7 @@ import { useSettleTasks } from "./useSettleTasks";
  *  stuck step again. */
 export function useTaskResultActions() {
   const chat = useContext(CopilotChatActionsContext);
+  const here = useChatTasks()?.sessionId;
   const settle = useSettleTasks();
   const nextStep = useAnswerNextStep();
   const seen = useMarkTaskSeen();
@@ -40,7 +42,13 @@ export function useTaskResultActions() {
         description: actionErrorText(error),
       }),
     );
-    if (answer?.status === 200 && answer.data.turn_started)
+    // A yes starts its turn in the task's own chat: followed here only when
+    // that is this chat, not from a pointer to another chat's task.
+    if (
+      answer?.status === 200 &&
+      answer.data.turn_started &&
+      view.session_id === here
+    )
       chat?.onBackendTurn?.();
     settle(view.id);
     return answer !== null;
@@ -81,6 +89,15 @@ export function useTaskResultActions() {
     retry,
     canRetry: Boolean(followTurn),
     isRetrying,
-    isAnsweringNextStep: nextStep.isPending,
+    answeringNextStep: answering(nextStep),
   };
+}
+
+/** Which answer to a next step is on its way, if one is. */
+function answering(mutation: {
+  isPending: boolean;
+  variables?: { data: { accept: boolean } };
+}): "accept" | "decline" | null {
+  if (!mutation.isPending) return null;
+  return mutation.variables?.data.accept ? "accept" : "decline";
 }

@@ -6,11 +6,14 @@ import { useId } from "react";
 import {
   isOpenStatus,
   personName,
+  showsNextStep,
   type ExpertTaskCancelReason,
+  type ExpertTaskNextStep,
   type ExpertTaskPerson,
   type ExpertTaskStatus,
 } from "../../helpers";
 import { LiveLine } from "../LiveLine/LiveLine";
+import { NextStepRow } from "../NextStepRow/NextStepRow";
 import { StatusMark } from "../StatusMark/StatusMark";
 import { TaskHeader } from "../TaskHeader/TaskHeader";
 import { TaskStatus } from "../TaskStatus/TaskStatus";
@@ -25,6 +28,11 @@ export interface TaskPointerCardProps {
   currentLine?: string | null;
   /** Once it is done: what came of it, in a line. */
   resultLine?: string | null;
+  /** The one next step the finished task offers, answered from here too. */
+  nextStep?: ExpertTaskNextStep | null;
+  answeringNextStep?: "accept" | "decline" | null;
+  onAcceptNextStep?: () => void;
+  onDeclineNextStep?: () => void;
   stuckReason?: string | null;
   cancelReason?: ExpertTaskCancelReason;
   /** Link to the Expert's chat. */
@@ -42,13 +50,18 @@ export interface TaskPointerCardProps {
 }
 
 /** In the chat that handed the work over: who has it, where it stands, and
- *  the way to their chat. Only facts here; the Expert speaks in its own chat. */
+ *  the way to their chat. Only facts here, and once it is done the one next
+ *  step it offers; the Expert speaks in its own chat. */
 export function TaskPointerCard({
   title,
   expert,
   status,
   currentLine,
   resultLine,
+  nextStep,
+  answeringNextStep = null,
+  onAcceptNextStep,
+  onDeclineNextStep,
   stuckReason,
   cancelReason,
   chatHref,
@@ -104,6 +117,17 @@ export function TaskPointerCard({
         <Text variant="body-md" tone="primary" className="break-words">
           {resultLine}
         </Text>
+      ) : null}
+      {showsNextStep(status, nextStep) ? (
+        <div data-testid="expert-task-next-step" className="@container">
+          <NextStepRow
+            ask={nextStep.ask}
+            button={nextStep.button}
+            busy={answeringNextStep}
+            onAccept={onAcceptNextStep}
+            onDecline={onDeclineNextStep}
+          />
+        </div>
       ) : null}
       <div className="flex flex-col gap-1.5 border-t border-separator pt-2.5">
         <Text variant="body" tone="secondary">

@@ -4,14 +4,15 @@ import type { TaskExpert } from "@/app/api/__generated__/models/taskExpert";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
 import type { ExpertIdentity, ExpertIdentityMap } from "../../useExpertMap";
-import type {
-  ExpertTaskDecision,
-  ExpertTaskNextStep,
-  ExpertTaskPerson,
-  ExpertTaskResult,
-  ExpertTaskStatus,
-  ExpertTaskStep,
-  ExpertTaskStepState,
+import {
+  MAX_RESULT_POINTS,
+  type ExpertTaskDecision,
+  type ExpertTaskNextStep,
+  type ExpertTaskPerson,
+  type ExpertTaskResult,
+  type ExpertTaskStatus,
+  type ExpertTaskStep,
+  type ExpertTaskStepState,
 } from "../ExpertTaskCard/helpers";
 import type { TodoItem } from "../TaskProgressBar/helpers";
 
@@ -183,17 +184,24 @@ export function decisionOf(
   return { ...counts, verb: result.verb || undefined };
 }
 
-/** The result the card shows. A plain line ("Finished", or "Finished" and
- *  the file names) says nothing the status mark and the file rows do not,
- *  so it is left out and only the files stay. */
+/** The result the card shows: the server's lead (`result_lead`, the words
+ *  Home's result card leads with), up to three points and the files. A
+ *  view without a lead leads with its result line, unless that is the
+ *  plain one ("Finished", or "Finished" and the file names), which says
+ *  nothing the status mark and the file rows do not. */
 export function resultOf(
-  result: ApiResult | null | undefined,
-  plain = false,
+  view: Pick<TaskView, "result" | "plain_result" | "result_lead">,
 ): ExpertTaskResult | null {
-  const summary = plain ? "" : (result?.summary?.trim() ?? "");
+  const result = view.result;
+  const line = view.plain_result ? "" : (result?.summary?.trim() ?? "");
+  const lead = view.result_lead?.trim() || line;
+  const points = (result?.points ?? [])
+    .map((point) => point.trim())
+    .filter(Boolean)
+    .slice(0, MAX_RESULT_POINTS);
   const files = result?.files ?? [];
-  if (!summary && files.length === 0) return null;
-  return { summary, files };
+  if (!lead && points.length === 0 && files.length === 0) return null;
+  return { lead, points, files };
 }
 
 export function nextStepOf(view: TaskView): ExpertTaskNextStep | null {

@@ -107,25 +107,43 @@ describe("card words", () => {
     expect(decisionOf({ summary: "Done" })).toBeNull();
   });
 
-  test("a plain result line is left to the file rows", () => {
+  test("a view without a lead leaves a plain result line to the file rows", () => {
     expect(
-      resultOf(
-        {
+      resultOf({
+        result: {
           summary: "Finished: list.csv",
           files: [{ id: "f", name: "list.csv" }],
         },
-        true,
-      ),
-    ).toEqual({ summary: "", files: [{ id: "f", name: "list.csv" }] });
-    expect(resultOf({ summary: "Finished" }, true)).toBeNull();
+        plain_result: true,
+      }),
+    ).toEqual({ lead: "", points: [], files: [{ id: "f", name: "list.csv" }] });
+    expect(
+      resultOf({ result: { summary: "Finished" }, plain_result: true }),
+    ).toBeNull();
   });
 
   test("a result with files and no summary shows its files", () => {
-    expect(resultOf({ files: [{ id: "f", name: "list.csv" }] })).toEqual({
-      summary: "",
-      files: [{ id: "f", name: "list.csv" }],
+    expect(
+      resultOf({ result: { files: [{ id: "f", name: "list.csv" }] } }),
+    ).toEqual({ lead: "", points: [], files: [{ id: "f", name: "list.csv" }] });
+    expect(resultOf({ result: null })).toBeNull();
+  });
+
+  test("the result leads with the server's lead, with up to three points", () => {
+    expect(
+      resultOf({
+        result: {
+          summary: "Finished",
+          points: [" One ", "", "Two", "Three", "Four"],
+        },
+        plain_result: true,
+        result_lead: "I finished “Weekly report”.",
+      }),
+    ).toEqual({
+      lead: "I finished “Weekly report”.",
+      points: ["One", "Two", "Three"],
+      files: [],
     });
-    expect(resultOf(null)).toBeNull();
   });
 
   test("an Expert without loaded details keeps a name that is not Otto's", () => {

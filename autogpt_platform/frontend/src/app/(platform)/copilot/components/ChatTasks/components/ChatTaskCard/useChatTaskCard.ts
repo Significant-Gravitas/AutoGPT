@@ -57,7 +57,7 @@ export function useChatTaskCard(view: TaskView) {
     cancelReason: cancel.reason,
     movedTo: cancel.movedTo,
     teammates: teammatesFor(tasks?.team ?? [], view),
-    isAnsweringNextStep: results.isAnsweringNextStep,
+    answeringNextStep: results.answeringNextStep,
     isTracking: actions.isTracking,
     isRetrying: results.isRetrying,
     onRetry:

@@ -666,7 +666,7 @@ stubbed, and the same set can be run against the real service by hand.
 
 `backend/copilot/tasks/level3.py` makes at most one call per task per run,
 only when words are needed: the result line of a task that level 1 or Jev
-closed this run; the title of a task on its first keeping whose title is
+closed this run (and its one next step when it offered none, below); the title of a task on its first keeping whose title is
 still the plain one it was created with (`titles.title_owed`: neither the
 chat's title nor a short title reached it, none is being written in this
 process, and it is not the chat's title; never a starter task's, whose title
@@ -732,6 +732,29 @@ The steps on the record show what is done. With this level off nothing is
 written beyond level 1 (its standing line, and the plain result line of a
 finished task), and a card worded from the record alone uses the same
 fallbacks (`fallback_standing`, `fallback_result`).
+
+**Every finished task offers one next step.** The task notes ask the
+Expert for it in the finishing reply, and in Otto's chat it goes on the task
+Otto handed out (see "What the expert sees"). When a task that level 1 or
+Jev closed this run has none (`task.next_step` is empty when the keeper
+reads it, after the turn), the same call also asks for one one-time step
+(`level3_steps.py`): `next_ask` (the question), `next_button` (what a yes
+does) and `next_title`; its prompt is the button's words, and it never has
+a cron. It is stored as offered, with a `next_step_offered` event at level 3
+(`{"repeats": false, "by": "keeper"}`), in the keeper's one version-checked
+write. A yes only sends the button's words to the task's chat
+(`api/features/tasks/next_step.py`), so a click sends exactly what the card
+showed. Each line must pass `card_line` and the checks `offer_next_step`
+makes (`offered_step.next_step_from`); a step whose words name a repeat
+("every", "weekly", "each morning", "schedule") is left out, since its yes
+cannot set one up. None is asked on a turn nobody watched (a schedule or an
+automation started it, as `offer_next_step` refuses one), for a task only
+the model's own "finished" closed, or for a task that already has a step.
+A step the Expert offers while the keeper writes wins: the keeper's write
+loses its version check, and its second try writes level 1 alone
+(`next_step` is one of the fields the levels read). With this level off,
+unavailable or failing, no step is written, so a task can still finish
+without one (a known gap).
 
 Settings: `CHAT_TASK_KEEPER_LLM_ENABLED` (default on) and
 `CHAT_TASK_KEEPER_LLM_TIMEOUT_S` (6 seconds, plus a second outside). The
@@ -948,24 +971,32 @@ turn). A card parked in a later turn never joins an older group.
   finish the rest; carry on with the open task when the person comes back;
   in the reply that finishes a task, call `offer_next_step` once before the
   last words, with what was found in one sentence (`found`), up to three
-  short points (`points`) and the one next step, and never end the reply
-  with an offer in text. Step names are read by the customer (on
+  short points (`points`) and the one next step; every finished task offers
+  exactly one next step, and never a next step or a repeat in the reply's
+  text. Step names are read by the customer (on
   the chat's card, on Home and in the email), so each names the step's
   outcome in plain words, with no tool names, no states such as "(waiting
   on your approval)" and no internal steps such as loading a procedure; the
   platform shows when a step waits. The server does not rewrite step names:
   steps merge by name between to-do lists, so a rewritten name would split
   one step in two. Otto's chats also get: hand ongoing work to
-  an expert with `handoff_to_expert`, and answer "what is the team doing" with
-  `list_team_tasks`. An expert's `<standing_work>` block says the same: a
+  an expert with `handoff_to_expert`, answer "what is the team doing" with
+  `list_team_tasks`, carry a teammate's result that came back in time, and
+  never offer a repeat in text but call `offer_next_step`. An expert's `<standing_work>` block says the same: a
   finished task's repeat is offered with `offer_next_step` (its schedule in
   `cron`), never also set up with `schedule_routine`. With tasks off the
   prompt is unchanged.
 - **Two tools, declared only while tasks are on.** `offer_next_step(ask,
   button, title, prompt, cron?, found?, points?)` stores the one next step on
-  the chat's open task (or the one that finished within the last hour),
-  version-checked, with a `next_step_offered` event; a step the person
-  already answered is not replaced. In the same write, what the Expert found
+  the chat's open task, else on its own task that finished within the last
+  hour, else, in a chat with no task of its own (Otto's, once the work went
+  to an Expert), on the task it handed to another chat that finished within
+  the last hour (`from_session_id` is this chat), so that task's pointer
+  card offers it; version-checked, with a `next_step_offered` event; a step
+  the person already answered is not replaced. The step is checked by
+  `tasks/offered_step.py` (each field given and within its length, a
+  repeat's cron valid and its button the server's words for it), which
+  level 3's step goes through too. In the same write, what the Expert found
   goes on the task's result (`ExpertTaskResult.found`, one sentence of at
   most 140 characters, and `points`, up to three of at most 100 each, in the
   result's JSON, no migration), its counts, files and result line kept. Each
@@ -1066,11 +1097,23 @@ chat never shows tasks.
   you to connect an account."). The pointer card in the chat that handed it
   out states the fact instead ("Waiting on your answer"), since an Expert
   speaks only in its own chat, and once the task is done it says "The
-  result is in Max's chat." with the result. A stuck card names the action
+  result is in Max's chat." with the result's lead, and the one next step
+  the task offers, answered from there too (a yes that starts a turn starts
+  it in the task's own chat, which this chat does not follow). A stuck card names the action
   that failed ("… didn't work."), else what the task waits on, else the
   step it stopped at ("Stuck at: …"), never the title alone. A finished
-  card leaves out a plain result line (the task view's `plain_result`:
-  "Finished" and the files), keeping the file rows and the counts. A
+  card carries the same result as Home's result card (`TaskResult`): no
+  "Result" label; the sentence it leads with, the task view's `result_lead`
+  (what the Expert found, else its result line, else "I finished “…”."),
+  in medium weight; up to three points as Home lists them ("What I found",
+  none given, no list); the files as Home's quiet `surface-muted` rows with
+  a secondary "Open" (`FileRow`); the counts of the answered actions
+  ("Decided") above it. A view without a lead leads with its result line,
+  unless that is the plain one (`plain_result`: "Finished" and the files).
+  The one next step closes the card, after the to-do list: Home's quiet
+  row (`NextStepRow`) under a hairline, named by its question, a secondary
+  button with the button's words and a ghost "Not now", never primary and
+  with no face or tinted box of its own. A
   scheduled repeat with no steps shows no to-do line, the list is labelled
   "To-do list" without the name when the name is long, and a list that
   cannot load says "Couldn't load this chat's tasks." with "Try again".
@@ -1695,12 +1738,15 @@ and asks for no tasks.
   count never repeats the file rows); up to three points as a plain list
   with grey bullets, named "What I found" for a screen reader, from the
   result's `points` and only those (none given, no list); the files as
-  quiet `surface-muted` rows with a secondary "Open"; then "What I did", a
+  quiet `surface-muted` rows with a secondary "Open" (`FileRow`, shared
+  with the chat's task card); then "What I did", a
   ghost button (`aria-expanded`) that opens the task's steps in place in a
   `surface-muted` box (`StepsPane` without a title, since the button names
   them), beside the quiet "Open in chat"; a task with no steps has only the
   link. Last, under a hairline, the one next step as a quiet row
-  (`NextStepOffer`): the Expert's short question, a secondary button that
+  (`NextStepRow`, shared with the chat's task card and pointer card, in
+  `copilot/components/ExpertTaskCard/components/`, as are `FileRow` and
+  `ResultPoints`): the Expert's short question, a secondary button that
   says what will happen and a ghost "Not now", in one line from 440 px of
   the card's width and the question on its own line below that. The row is
   a group named by its question, so each result's "Not now" says which

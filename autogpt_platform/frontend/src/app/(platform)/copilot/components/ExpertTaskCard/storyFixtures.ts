@@ -77,8 +77,12 @@ export function quoteSteps(done: number, next: "doing" | "todo" = "doing") {
 }
 
 export const BERLIN_RESULT: ExpertTaskResult = {
-  summary:
-    "20 design agencies in Berlin, each with a named contact. Nothing was sent to anyone.",
+  lead: "20 design agencies in Berlin, each with a named contact.",
+  points: [
+    "12 run their own studio; 8 are part of a group",
+    "Each contact is the person who signs off new work",
+    "Nothing was sent to anyone",
+  ],
   files: [{ id: "file-berlin", name: "berlin-agencies.csv" }],
 };
 

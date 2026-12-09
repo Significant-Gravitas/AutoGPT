@@ -63,14 +63,14 @@ describe("ExpertTaskCard when it needs the customer", () => {
 
 describe("ExpertTaskCard when done", () => {
   const result = {
-    summary: "20 design agencies in Berlin, each with a named contact.",
+    lead: "20 design agencies in Berlin, each with a named contact.",
     files: [{ id: "file-1", name: "berlin-agencies.csv" }],
   };
 
   test("shows the result and opens its file", async () => {
     const onOpenFile = vi.fn();
     renderCard({ status: "done", result, onOpenFile });
-    expect(screen.getByText(result.summary)).toBeDefined();
+    expect(screen.getByText(result.lead)).toBeDefined();
     await userEvent.click(
       screen.getByRole("button", { name: "Open berlin-agencies.csv" }),
     );
@@ -124,7 +124,8 @@ describe("ExpertTaskCard when done", () => {
       result,
       nextStep: { ask: "Want me to?", button: "Yes", state: "declined" },
     });
-    expect(screen.queryByRole("region", { name: "Next step" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Want me to?" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
   });
 });
 

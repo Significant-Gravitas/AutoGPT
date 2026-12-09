@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { DecidedSummary } from "./components/DecidedSummary/DecidedSummary";
 import { LeaveLine } from "./components/LeaveLine/LeaveLine";
 import { LiveLine } from "./components/LiveLine/LiveLine";
-import { NextStepOffer } from "./components/NextStepOffer/NextStepOffer";
+import { NextStepRow } from "./components/NextStepRow/NextStepRow";
 import { StatusMark } from "./components/StatusMark/StatusMark";
 import { StepList } from "./components/StepList/StepList";
 import { TaskHeader } from "./components/TaskHeader/TaskHeader";
@@ -55,7 +55,8 @@ export interface ExpertTaskCardProps {
   /** Who else the task can go to; empty hides "Give it to someone else". */
   teammates?: ExpertTaskPerson[];
   defaultStepsOpen?: boolean;
-  isAnsweringNextStep?: boolean;
+  /** The answer to the next step on its way, if one is. */
+  answeringNextStep?: "accept" | "decline" | null;
   isTracking?: boolean;
   /** "Try again" is on its way. */
   isRetrying?: boolean;
@@ -92,7 +93,7 @@ export function ExpertTaskCard({
   nextRun,
   teammates = [],
   defaultStepsOpen,
-  isAnsweringNextStep,
+  answeringNextStep = null,
   isTracking,
   isRetrying,
   onRetry,
@@ -170,15 +171,6 @@ export function ExpertTaskCard({
         <TaskResult result={result} onOpenFile={onOpenFile} />
       ) : null}
       {card.showLeaveLine ? <LeaveLine emailOn={emailOn} /> : null}
-      {card.showNextStep && nextStep ? (
-        <NextStepOffer
-          expert={expert}
-          nextStep={nextStep}
-          isAnswering={isAnsweringNextStep}
-          onAccept={onAcceptNextStep}
-          onDecline={onDeclineNextStep}
-        />
-      ) : null}
       <StepList
         expert={expert}
         steps={steps}
@@ -186,6 +178,17 @@ export function ExpertTaskCard({
         still={!card.isRunning}
         defaultOpen={card.stepsOpenByDefault}
       />
+      {card.showNextStep && nextStep ? (
+        <div data-testid="expert-task-next-step" className="@container">
+          <NextStepRow
+            ask={nextStep.ask}
+            button={nextStep.button}
+            busy={answeringNextStep}
+            onAccept={onAcceptNextStep}
+            onDecline={onDeclineNextStep}
+          />
+        </div>
+      ) : null}
     </article>
   );
 }

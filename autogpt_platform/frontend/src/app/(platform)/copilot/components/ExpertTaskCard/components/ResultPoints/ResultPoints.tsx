@@ -5,7 +5,7 @@ interface Props {
 }
 
 /** Up to three short points on what was found, as a plain list with grey
- *  bullets. */
+ *  bullets, the same on Home's result card and on the chat's task card. */
 export function ResultPoints({ points }: Props) {
   return (
     <ul aria-label="What I found" className="flex flex-col gap-1">

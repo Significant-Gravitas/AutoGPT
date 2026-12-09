@@ -5,10 +5,11 @@ import type { HomeTaskCardView } from "../../types";
 import type { HomeTaskCardHandlers } from "../../handlerTypes";
 import { ExpertByline } from "../ExpertByline/ExpertByline";
 import { type AutoFocus, useFocusOnMount } from "../../useFocusOnMount";
-import { FileRow } from "./FileRow";
+import { FileRow } from "@/app/(platform)/copilot/components/ExpertTaskCard/components/FileRow/FileRow";
+import { NextStepRow } from "@/app/(platform)/copilot/components/ExpertTaskCard/components/NextStepRow/NextStepRow";
+import { ResultPoints } from "@/app/(platform)/copilot/components/ExpertTaskCard/components/ResultPoints/ResultPoints";
+import { CardError } from "../CardError/CardError";
 import { NewMark } from "./NewMark";
-import { NextStepOffer } from "./NextStepOffer";
-import { ResultPoints } from "./ResultPoints";
 import { WhatIDid } from "./WhatIDid";
 
 interface Props {
@@ -76,12 +77,14 @@ export function ResultCard({
         onOpenInChat={() => handlers.openInChat(card)}
       />
       {result?.nextStep ? (
-        <NextStepOffer
+        <NextStepRow
+          className="mt-auto"
           ask={result.nextStep.ask}
           button={result.nextStep.button}
-          busyKey={busyKey}
-          error={error}
-          onAnswer={(accept) => handlers.answerNextStep(card, accept)}
+          busy={busyKey}
+          onAccept={() => handlers.answerNextStep(card, true)}
+          onDecline={() => handlers.answerNextStep(card, false)}
+          footer={<CardError message={error} />}
         />
       ) : null}
     </article>

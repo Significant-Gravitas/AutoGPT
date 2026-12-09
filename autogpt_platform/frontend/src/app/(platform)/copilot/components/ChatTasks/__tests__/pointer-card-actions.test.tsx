@@ -1,4 +1,5 @@
 import {
+  getAnswerNextStepMockHandler,
   getGetTaskMockHandler,
   getReassignTaskMockHandler,
   getStopTrackingTaskMockHandler,
@@ -13,7 +14,7 @@ import {
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { flags, renderChat, serveChat } from "./chatHarness";
+import { chatActions, flags, renderChat, serveChat } from "./chatHarness";
 import {
   OTTO_SESSION,
   SAM,
@@ -188,5 +189,69 @@ describe("acting on the pointer card", () => {
     await waitFor(() => expect(document.activeElement).toBe(card));
     // The list says why it closed: no card reads its task again.
     expect(taskReads).toEqual([]);
+  });
+});
+
+describe("the next step on a finished handed-out task's pointer", () => {
+  const STEP = {
+    ask: "Want me to draft a reply to each request?",
+    button: "Yes, draft the replies",
+    title: "Replies to the requests",
+    prompt: "Yes, draft the replies",
+    cron: null,
+    state: "offered" as const,
+  };
+  const done = pointer({
+    status: "DONE",
+    live_status: "DONE",
+    seen: true,
+    standing: null,
+    result: { summary: "Finished", files: [] },
+    plain_result: true,
+    result_lead: "Every request has a named contact.",
+    next_step: STEP,
+  });
+
+  test("shows as the quiet row, under the result's lead", async () => {
+    serveChat({ tasks: () => chatTasks([], [done]) });
+    renderChat(ROWS, { sessionID: OTTO_SESSION });
+    const card = await findPointer();
+
+    expect(
+      within(card).getByText("Every request has a named contact."),
+    ).toBeDefined();
+    const row = within(card).getByRole("group", { name: STEP.ask });
+    const yes = within(row).getByRole("button", { name: STEP.button });
+    expect(yes.classList.contains("bg-surface")).toBe(true);
+    expect(yes.classList.contains("bg-action")).toBe(false);
+    expect(within(row).getByRole("button", { name: "Not now" })).toBeDefined();
+  });
+
+  test("a yes is answered from here, and its turn runs in the other chat, not this one", async () => {
+    const state = { pointers: [done] };
+    serveChat({ tasks: () => chatTasks([], state.pointers) });
+    const answers: boolean[] = [];
+    server.use(
+      getAnswerNextStepMockHandler(async ({ request }) => {
+        answers.push(((await request.json()) as { accept: boolean }).accept);
+        state.pointers = [
+          { ...done, next_step: { ...STEP, state: "accepted" } },
+        ];
+        return { task: state.pointers[0], next_task: null, turn_started: true };
+      }),
+    );
+    chatActions.onBackendTurn.mockReset();
+    renderChat(ROWS, { sessionID: OTTO_SESSION });
+    const card = await findPointer();
+
+    await userEvent.click(
+      within(card).getByRole("button", { name: STEP.button }),
+    );
+
+    await waitFor(() => expect(answers).toEqual([true]));
+    await waitFor(() =>
+      expect(within(card).queryByRole("group", { name: STEP.ask })).toBeNull(),
+    );
+    expect(chatActions.onBackendTurn).not.toHaveBeenCalled();
   });
 });

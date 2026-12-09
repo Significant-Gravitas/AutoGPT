@@ -8,6 +8,7 @@ import { useChatTasks } from "../../ChatTasksContext";
 import {
   cardStatus,
   currentLine,
+  nextStepOf,
   personOf,
   resultOf,
   taskCardId,
@@ -68,9 +69,11 @@ export function ChatPointerCard({ view }: Props) {
         expert={expert}
         status={status}
         currentLine={currentLine(view, status, null, "fact")}
-        resultLine={
-          resultOf(view.result, Boolean(view.plain_result))?.summary || null
-        }
+        resultLine={resultOf(view)?.lead || null}
+        nextStep={nextStepOf(view)}
+        answeringNextStep={results.answeringNextStep}
+        onAcceptNextStep={() => void results.answerNextStep(view, true)}
+        onDeclineNextStep={() => void results.answerNextStep(view, false)}
         stuckReason={stuckReasonOf(view)}
         cancelReason={cancel.reason}
         chatHref={taskChatHref(view)}

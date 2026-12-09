@@ -1,7 +1,12 @@
 import { getAnswerNextStepMockHandler } from "@/app/api/__generated__/endpoints/tasks/tasks.msw";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import { server } from "@/mocks/mock-server";
-import { cleanup, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  cleanup,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { chatActions, flags, renderChat, serveChat } from "./chatHarness";
@@ -72,6 +77,34 @@ describe("the next step a finished task offers", () => {
       cron: "0 9 * * 1-5",
       state: "offered",
     },
+  });
+
+  test("the next step is a quiet row with a secondary button and a ghost Not now", async () => {
+    serveLive([done]);
+    renderChat(ROWS);
+    const card = await findCard();
+
+    // Home's row: named by its question, under a hairline, at the card's foot.
+    const row = within(card).getByRole("group", {
+      name: "Want me to check for replies every weekday?",
+    });
+    expect(row.className).toMatch(/(^|\s)border-t(\s|$)/);
+    expect(row.className).toMatch(/(^|\s)border-separator(\s|$)/);
+    expect(card.lastElementChild?.contains(row)).toBe(true);
+    const yes = within(row).getByRole("button", { name: "Yes, every weekday" });
+    expect(yes.classList.contains("bg-surface")).toBe(true);
+    expect(yes.classList.contains("bg-action")).toBe(false);
+    const notNow = within(row).getByRole("button", { name: "Not now" });
+    expect(notNow.classList.contains("bg-surface")).toBe(false);
+    expect(notNow.classList.contains("bg-action")).toBe(false);
+    // No tinted box and no face of its own: the card's header names who asks.
+    const tinted = [row, ...row.querySelectorAll("*")].filter((element) =>
+      /brand|accent|(info|warning|success)-surface/.test(
+        element.getAttribute("class") ?? "",
+      ),
+    );
+    expect(tinted).toEqual([]);
+    expect(within(row).queryByRole("img")).toBeNull();
   });
 
   test.each([

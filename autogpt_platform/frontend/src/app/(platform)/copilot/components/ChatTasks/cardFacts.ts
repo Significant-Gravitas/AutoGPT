@@ -24,7 +24,7 @@ export function cardFacts(
     steps: overlayLiveSteps(recordSteps(view.steps), live),
     line: currentLine(view, status, live),
     decided: decisionOf(view.result),
-    result: resultOf(view.result, Boolean(view.plain_result)),
+    result: resultOf(view),
     nextStep: nextStepOf(view),
     stuckReason: stuckReasonOf(view),
     nextRun: view.next_run_at
