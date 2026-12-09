@@ -911,6 +911,12 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     update_chat_session_autopilot_mode = _(
         copilot_db.update_chat_session_autopilot_mode
     )
+    update_chat_session_interview_stage = _(
+        copilot_db.update_chat_session_interview_stage
+    )
+    update_chat_session_interview_ending = _(
+        copilot_db.update_chat_session_interview_ending
+    )
     update_chat_session_pinned = _(copilot_db.update_chat_session_pinned)
     set_turn_duration = _(copilot_db.set_turn_duration)
     count_chat_sessions_by_status = _(copilot_db.count_chat_sessions_by_status)
