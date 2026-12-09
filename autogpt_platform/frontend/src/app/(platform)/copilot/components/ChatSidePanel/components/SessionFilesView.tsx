@@ -5,26 +5,40 @@ import { Text } from "@/components/atoms/Text/Text";
 import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
 import { DeleteFileDialog } from "../../ContextPanel/components/FilesTab/components/DeleteFileDialog";
 import { WorkspaceFileRow } from "../../WorkspaceFileCards/components/WorkspaceFileRow";
+import { useExpertDocuments } from "../../WorkspaceFileCards/useExpertDocuments";
 import { useWorkspaceFileCards } from "../../WorkspaceFileCards/useWorkspaceFileCards";
 import { PanelError } from "./PanelError";
 import { PanelViewHeader } from "./PanelStack/PanelViewHeader";
 
 interface Props {
   sessionId: string;
-  /** Only what Otto made in this chat, or those and what was uploaded. */
-  scope: "created" | "all";
+  /** Only what was made in this chat, those and what was uploaded, or every
+   *  document the expert made in any chat. */
+  scope: "created" | "all" | "documents";
+  /** Whose documents to list; only read for the documents scope. */
+  expertId?: string | null;
   onBack: () => void;
 }
 
-const TITLES = { created: "Files created", all: "Files in this chat" };
+const TITLES = {
+  created: "Files created",
+  all: "Files in this chat",
+  documents: "Documents",
+};
 
 /** Every file of this chat, opened from a tab's short list: searchable, and
  *  one step back to the tab. */
-export function SessionFilesView({ sessionId, scope, onBack }: Props) {
+export function SessionFilesView({
+  sessionId,
+  scope,
+  expertId = null,
+  onBack,
+}: Props) {
   const {
     files,
     createdFiles,
-    isError,
+    documentCount,
+    isError: isSessionError,
     retry,
     isDeleting,
     pendingDelete,
@@ -33,10 +47,20 @@ export function SessionFilesView({ sessionId, scope, onBack }: Props) {
     handleDownload,
     handleConfirmDelete,
   } = useWorkspaceFileCards(sessionId);
+  const expertDocuments = useExpertDocuments(
+    scope === "documents" ? expertId : null,
+    documentCount,
+  );
   const [query, setQuery] = useState("");
 
   const title = TITLES[scope];
-  const listed = scope === "created" ? createdFiles : files;
+  const listed = {
+    created: createdFiles,
+    all: files,
+    documents: expertDocuments.documents,
+  }[scope];
+  const isError =
+    scope === "documents" ? expertDocuments.isError : isSessionError;
   const needle = query.trim().toLowerCase();
   const shown = listed.filter(
     (file) => !needle || file.item.name.toLowerCase().includes(needle),

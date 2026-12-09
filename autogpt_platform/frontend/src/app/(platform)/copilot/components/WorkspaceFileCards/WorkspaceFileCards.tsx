@@ -26,6 +26,8 @@ interface Props {
   /** Opens every file of the chat in a list of its own; without one, Show
    *  more expands the card in place. */
   onShowAllFiles?: () => void;
+  /** The same for the expert's documents. */
+  onShowAllDocuments?: () => void;
 }
 
 /** The chat's files, then the runs and schedules it set in motion — the
@@ -35,6 +37,7 @@ export function WorkspaceFileCards({
   expert = null,
   showActivity = true,
   onShowAllFiles,
+  onShowAllDocuments,
 }: Props) {
   const {
     files,
@@ -130,6 +133,7 @@ export function WorkspaceFileCards({
             onDownload={handleDownload}
             onRequestDelete={setPendingDelete}
             onDownloadAll={() => undefined}
+            onShowAll={onShowAllDocuments}
             emptyMessage={
               kind === "all"
                 ? `${expert.name} hasn't created any documents yet.`

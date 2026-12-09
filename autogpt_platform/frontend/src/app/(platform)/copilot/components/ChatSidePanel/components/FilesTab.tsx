@@ -7,7 +7,7 @@ import type { PanelStack } from "./PanelStack/usePanelStack";
 import { SessionFilesView } from "./SessionFilesView";
 
 /** What the Files tab can open in place. */
-export type FilesView = "all-files";
+export type FilesView = "all-files" | "documents";
 
 interface Props {
   sessionId: string;
@@ -26,13 +26,19 @@ export function FilesTab({ sessionId, expert, stack }: Props) {
       <SlideSwap viewKey={viewKey} direction={direction}>
         <div ref={viewRef} data-view-key={viewKey}>
           {current ? (
-            <SessionFilesView sessionId={sessionId} scope="all" onBack={pop} />
+            <SessionFilesView
+              sessionId={sessionId}
+              scope={current === "documents" ? "documents" : "all"}
+              expertId={expert?.id}
+              onBack={pop}
+            />
           ) : (
             <WorkspaceFileCards
               sessionId={sessionId}
               expert={expert}
               showActivity={false}
               onShowAllFiles={() => push("all-files")}
+              onShowAllDocuments={() => push("documents")}
             />
           )}
         </div>
