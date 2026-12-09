@@ -1,0 +1,33 @@
+{
+  "sidebar": {
+    "home": "Inicio",
+    "workflows": "Flujos de trabajo",
+    "marketplace": "Mercado",
+    "build": "Construir",
+    "library": "Biblioteca",
+    "settings": "Ajustes",
+    "profile": "Perfil",
+    "admin": "Admin",
+    "workspace": "Espacio de trabajo",
+    "files": "Archivos",
+    "team": "Equipo"
+  },
+  "common": {
+    "signIn": "Entrar",
+    "signOut": "Cerrar sesión",
+    "loading": "Cargando…",
+    "error": "Algo salió mal",
+    "save": "Guardar",
+    "cancel": "Cancelar",
+    "delete": "Eliminar",
+    "create": "Crear",
+    "search": "Buscar"
+  },
+  "language": {
+    "label": "Idioma",
+    "switch": "Cambiar idioma",
+    "english": "English",
+    "spanish": "Español",
+    "chinese": "中文"
+  }
+}

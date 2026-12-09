@@ -1,0 +1,33 @@
+{
+  "sidebar": {
+    "home": "Home",
+    "workflows": "Workflows",
+    "marketplace": "Marketplace",
+    "build": "Build",
+    "library": "Library",
+    "settings": "Settings",
+    "profile": "Profile",
+    "admin": "Admin",
+    "workspace": "Workspace",
+    "files": "Files",
+    "team": "Team"
+  },
+  "common": {
+    "signIn": "Sign In",
+    "signOut": "Sign Out",
+    "loading": "Loading…",
+    "error": "Something went wrong",
+    "save": "Save",
+    "cancel": "Cancel",
+    "delete": "Delete",
+    "create": "Create",
+    "search": "Search"
+  },
+  "language": {
+    "label": "Language",
+    "switch": "Switch language",
+    "english": "English",
+    "spanish": "Español",
+    "chinese": "中文"
+  }
+}
