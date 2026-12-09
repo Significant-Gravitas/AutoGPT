@@ -162,6 +162,7 @@ async def get_optional_user_id(
     # someone signed out: these routes are read-only, so that costs little.
     if await get_account_state(user_id) is not AccountState.OPEN:
         return None
+    _count_request(user_id)
     return user_id
 
 
@@ -177,8 +178,13 @@ async def get_unbanned_jwt_payload(
     still delete their account (``get_user_id_allowing_closed``).
     """
     user_id = jwt_payload.get("sub")
-    if user_id and await _is_banned(user_id):
+    if not user_id:
+        return jwt_payload
+    if await _is_banned(user_id):
         raise fastapi.HTTPException(status_code=403, detail=ACCOUNT_BANNED_DETAIL)
+    # The resolvers below refuse a closed account; they reuse this cached answer.
+    if await get_account_state(user_id) is not AccountState.CLOSED:
+        _count_request(user_id)
     return jwt_payload
 
 
@@ -193,6 +199,15 @@ async def _is_banned(user_id: str) -> bool:
     if not db.is_connected():
         return False
     return await is_user_banned(user_id)
+
+
+def _count_request(user_id: str) -> None:
+    """Counts toward the daily report of what accounts without a plan did."""
+    try:
+        from backend.data.api_activity import record_api_request  # deferred
+    except ImportError:
+        return
+    record_api_request(user_id, "internal")
 
 
 async def requires_user(
@@ -657,6 +672,49 @@ def requires_team_permission(
                     status_code=403,
                     detail=f"Missing workspace permission: {action.value}",
                 )
+        return ctx
+
+    return _dependency
+
+
+def requires_resource_permission(
+    org_action: OrgAction,
+    team_action: TeamAction,
+):
+    """Factory returning a FastAPI dependency for routes that read or change
+    an org's workflows, runs, library or marketplace submissions.
+
+    In org-home context the user must hold *org_action*; in a team context,
+    *team_action* in that team as well. The matrix gives billing managers none
+    of the resource actions, so a membership whose only role is billing
+    manager is refused with 403.
+
+    Example::
+
+        @router.get("/executions")
+        async def list_executions(
+            ctx: RequestContext = Security(
+                requires_resource_permission(
+                    OrgAction.VIEW_RESOURCES, TeamAction.VIEW_EXECUTIONS
+                )
+            ),
+        ):
+            ...
+    """
+
+    async def _dependency(
+        ctx: RequestContext = fastapi.Security(get_request_context),
+    ) -> RequestContext:
+        if not check_org_permission(ctx, org_action):
+            raise fastapi.HTTPException(
+                status_code=403,
+                detail="Your role in this organization doesn't allow this.",
+            )
+        if ctx.team_id is not None and not check_team_permission(ctx, team_action):
+            raise fastapi.HTTPException(
+                status_code=403,
+                detail="Your role in this workspace doesn't allow this.",
+            )
         return ctx
 
     return _dependency

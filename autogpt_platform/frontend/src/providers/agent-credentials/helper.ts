@@ -1,4 +1,3 @@
-// --8<-- [start:CredentialsProviderNames]
 // Helper function to convert provider names to display names
 export function toDisplayName(provider: unknown): string {
   if (typeof provider !== "string" || provider.length === 0) return "";
@@ -27,4 +26,3 @@ export function toDisplayName(provider: unknown): string {
 }
 
 // Provider display names are now generated dynamically by toDisplayName function
-// --8<-- [end:CredentialsProviderNames]
