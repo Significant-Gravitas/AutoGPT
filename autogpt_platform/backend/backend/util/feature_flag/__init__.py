@@ -511,6 +511,16 @@ _VARIANTS_READ_AS_ON: dict[str, frozenset[str]] = {
     Flag.COPILOT_AUTO_MODE.value: frozenset({"enforce"}),
 }
 
+
+def _variant_read_as_boolean(flag_key: str, value: Any) -> bool | None:
+    """How a boolean read takes *value* when *flag_key* is also served as
+    variants; None for any other flag, or a value that is not a variant."""
+    on_variants = _VARIANTS_READ_AS_ON.get(flag_key)
+    if on_variants is None or not isinstance(value, str):
+        return None
+    return value in on_variants
+
+
 # Log the master switch's state once per process, not once per evaluation.
 _force_all_logged = False
 
@@ -696,9 +706,9 @@ async def _evaluate_boolean_flag(
     if isinstance(result, bool):
         return result, evaluated
 
-    on_variants = _VARIANTS_READ_AS_ON.get(flag_key)
-    if on_variants is not None and isinstance(result, str):
-        return result in on_variants, evaluated
+    as_boolean = _variant_read_as_boolean(flag_key, result)
+    if as_boolean is not None:
+        return as_boolean, evaluated
 
     # Log a warning if the flag is not returning a boolean
     logger.warning(
