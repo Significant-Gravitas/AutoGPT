@@ -211,18 +211,23 @@ export async function deferRecount(
     .run();
 }
 
-// Returns whether it saved.
+// Saves only if the extra-role record is still `expectedState`, the one the
+// apply started from or last wrote itself, so an apply that finishes late
+// can't overwrite a grant another apply recorded meanwhile. Returns whether
+// it saved.
 export async function markApplied(
   env: Env,
   discordId: string,
   githubId: number,
   roleId: string | null,
   extraState: string,
+  expectedState: string,
 ): Promise<boolean> {
   const result = await env.DB.prepare(
-    "UPDATE links SET applied_role_id = ?, extra_state = ?, apply_due_at = NULL WHERE discord_id = ? AND github_id = ?",
+    `UPDATE links SET applied_role_id = ?, extra_state = ?, apply_due_at = NULL
+     WHERE discord_id = ? AND github_id = ? AND extra_state = ?`,
   )
-    .bind(roleId, extraState, discordId, githubId)
+    .bind(roleId, extraState, discordId, githubId, expectedState)
     .run();
   return result.meta.changes > 0;
 }
@@ -230,19 +235,22 @@ export async function markApplied(
 // Records an extra role the bot just gave, as soon as Discord accepts it, so a
 // failure later in the same apply can't lose who gave it. It goes on the
 // Discord account's row whatever GitHub account that row now holds, since a
-// relink keeps who gave each role. It replaces any entry for the same role.
-export async function recordGivenExtra(env: Env, discordId: string, entry: ExtraEntry): Promise<void> {
-  await env.DB.prepare(
+// relink keeps who gave each role. It replaces any entry for the same role,
+// and returns the record as now stored, or null if there's no row.
+export async function recordGivenExtra(env: Env, discordId: string, entry: ExtraEntry): Promise<string | null> {
+  const stored = await env.DB.prepare(
     `UPDATE links SET extra_state = (
        SELECT json_group_array(json(kept.value)) FROM (
          SELECT entry.value AS value FROM json_each(CASE WHEN json_valid(links.extra_state) THEN links.extra_state ELSE '[]' END) AS entry
           WHERE json_extract(entry.value, '$.role_id') IS NOT ?2
          UNION ALL SELECT ?3
        ) AS kept)
-     WHERE discord_id = ?1`,
+     WHERE discord_id = ?1
+     RETURNING extra_state`,
   )
     .bind(discordId, entry.role_id, JSON.stringify(entry))
-    .run();
+    .first<{ extra_state: string }>();
+  return stored?.extra_state ?? null;
 }
 
 // Drops the entries for these roles, so the next apply treats each as not yet

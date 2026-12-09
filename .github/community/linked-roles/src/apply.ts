@@ -53,6 +53,8 @@ function refused(error: unknown): boolean {
 // A refusal from Discord is logged and tried again on the member's next
 // recheck, not every five minutes. A role the bot gives is recorded the moment
 // Discord accepts it, so another change failing later on the run can't lose it.
+// `record.state` follows the stored record through those writes, for the
+// final save's compare-and-set.
 async function applyExtras(
   env: Env,
   deps: Deps,
@@ -62,6 +64,7 @@ async function applyExtras(
   extras: readonly ExtraRole[],
   now: number,
   added: string[],
+  record: { state: string },
 ): Promise<ExtraEntry[]> {
   const earned = earnedExtras(extras, link.opened_prs, link.merged_prs).map((extra) => extra.role_id);
   const entries = new Map(parseExtraState(link.extra_state).map((entry) => [entry.role_id, entry]));
@@ -77,7 +80,8 @@ async function applyExtras(
       return;
     }
     const entry: ExtraEntry = { role_id: roleId, by: "bot", at: now, off: false };
-    await recordGivenExtra(env, link.discord_id, entry);
+    const stored = await recordGivenExtra(env, link.discord_id, entry);
+    if (stored !== null) record.state = stored;
     kept.push(entry);
     added.push(roleId);
   };
@@ -175,13 +179,20 @@ export async function applyTier(
       const removed = await change(() => removeRole(env, deps, link.discord_id, role));
       if (!removed && role === link.applied_role_id && !tiers.some((tier) => tier.role_id === role)) applied = role;
     }
-    const extraState = JSON.stringify(await applyExtras(env, deps, link, member, tiers, extras, now, added));
-    if (await markApplied(env, link.discord_id, link.github_id, applied, extraState)) {
+    const record = { state: link.extra_state };
+    const extraState = JSON.stringify(await applyExtras(env, deps, link, member, tiers, extras, now, added, record));
+    if (await markApplied(env, link.discord_id, link.github_id, applied, extraState, record.state)) {
       link.applied_role_id = applied;
       link.extra_state = extraState;
       link.apply_due_at = null;
     } else {
+      // A relink replaced the link, or another apply changed this member's
+      // record, since this one read it. Nothing is saved, and the link is made
+      // due, so the next run sets everything again from the stored record. A
+      // relink's own apply is already due, and this write then matches nothing.
       log("apply_superseded", {});
+      await scheduleApply(env, link.discord_id, link.github_id, now);
+      link.apply_due_at = now;
     }
     return "applied";
   } catch (error) {

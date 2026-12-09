@@ -1,8 +1,9 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DAY, HOUR, MINUTE } from "../src/env";
+import { applyTier } from "../src/apply";
 import { handleRequest } from "../src/index";
-import { parseExtraState, saveLink, type LinkRow } from "../src/store";
+import { getExtraRoles, getTiers, parseExtraState, saveLink, type LinkRow } from "../src/store";
 import { runCron } from "../src/sync";
 import {
   allLinks,
@@ -476,6 +477,24 @@ describe("extra roles beside the tiers", () => {
 
     expect(world.discord.roles("dA")).toEqual([]);
     expect(await entries("dA")).toEqual([]);
+  });
+
+  it("doesn't overwrite a grant another apply recorded after this one read the link, and makes the link due", async () => {
+    const granted = { role_id: ROLE, by: "bot", at: world.clock.now - HOUR, off: false };
+    await linked("d1", 330, 7, [ROLE, "role-merged-5"], {
+      applied_role_id: "role-merged-5",
+      extra_state: JSON.stringify([granted]),
+    });
+    const stored = await link("d1");
+    if (!stored) throw new Error("no link");
+    // This apply read the link before the other recorded its grant.
+    const stale: LinkRow = { ...stored, extra_state: "[]" };
+
+    await applyTier(world.env, world.deps, stale, await getTiers(world.env), await getExtraRoles(world.env));
+
+    expect(await entries("d1")).toEqual([granted]);
+    expect((await link("d1"))?.apply_due_at).toBe(world.clock.now);
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-5"]);
   });
 
   it("38. gives a second extra role added as a row, with no code change", async () => {
