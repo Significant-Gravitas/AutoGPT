@@ -56,9 +56,7 @@ export function StarterCard({
           >
             {starter.ask}
           </Text>
-          {starter.why ? (
-            <WhyNowPill variant="calm">{starter.why}</WhyNowPill>
-          ) : null}
+          {starter.why ? <WhyNowPill>{starter.why}</WhyNowPill> : null}
           <div className="mt-auto flex pt-4">
             <Button
               className="flex-auto"

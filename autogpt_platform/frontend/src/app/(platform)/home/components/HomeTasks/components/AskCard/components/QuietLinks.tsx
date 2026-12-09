@@ -6,11 +6,12 @@ interface Props {
   disabled?: boolean;
 }
 
-/** "Open in chat" and "Skip for now", quiet under the buttons. */
+/** "Open in chat" and "Skip for now", quiet at the left under the buttons;
+ *  the first one's words line up with the card's text. */
 export function QuietLinks({ onOpenInChat, onSkip, disabled }: Props) {
   if (!onOpenInChat && !onSkip) return null;
   return (
-    <div className="mt-2 flex flex-wrap justify-center gap-1">
+    <div className="mt-2 -ml-3 flex flex-wrap justify-start gap-1">
       {onOpenInChat ? (
         <Button
           variant="ghost"

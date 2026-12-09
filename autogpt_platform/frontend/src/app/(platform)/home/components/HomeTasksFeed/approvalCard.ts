@@ -24,8 +24,8 @@ interface ReadPart {
   read: ReadApproval | null;
 }
 
-/** An approvals card's group, the facts every part shares, and for a single
- *  approval the thing being approved beside it. */
+/** An approvals card's group, and for a single approval its facts and the
+ *  thing being approved beside it. */
 export function toApprovalsView(parts: ApprovalPart[], expertName: string) {
   const read: ReadPart[] = parts.map((part) => ({
     part,
@@ -37,20 +37,15 @@ export function toApprovalsView(parts: ApprovalPart[], expertName: string) {
   const rows = numberRepeats(
     read.map((entry, index) => toPart(entry, varying, index)),
   );
-  const pick = rows.some((row) => row.preview) ? " Pick one to read it." : "";
   const group: HomeTaskApprovalGroup = {
     ...words,
     parts: rows,
     listTitle: `${read.length} ${read.length === 1 ? words.noun.one : words.noun.many} to ${verbLower}`,
-    note:
-      read.length > 1
-        ? `Untick any you don't want ${words.pastVerb}.${pick}`
-        : undefined,
   };
   const single = read.length === 1 ? read[0].read : null;
-  const facts = single
-    ? single.short.map(toFact).slice(0, FACTS_SHOWN)
-    : sharedFacts(read, varying);
+  // A group's shared facts are in each part's meta line, where its row
+  // opens, so the card's left side keeps to the ask.
+  const facts = single ? single.short.map(toFact).slice(0, FACTS_SHOWN) : [];
   const preview =
     single && single.long.length ? previewOf(read[0].part, single) : undefined;
   const work: HomeTaskWork | null = preview
@@ -85,8 +80,9 @@ function toPart(
     read?.item.headline.object ||
     part.headline ||
     `Item ${index + 1}`;
-  // What every part shares is in the card's facts, so a row's second line
-  // is the next thing that differs, else how its text opens.
+  // What every part shares is in its meta line when the row opens, so a
+  // row's second line is the next thing that differs, else how its text
+  // opens.
   const opening = read ? paragraphsOf(read.long)[0] : undefined;
   return {
     id: part.review_id,
@@ -157,19 +153,4 @@ function varyingKeys(read: ReadPart[]) {
       .filter(([, texts]) => texts.size > 1)
       .map(([key]) => key),
   );
-}
-
-function sharedFacts(read: ReadPart[], varying: Set<string>): HomeTaskFact[] {
-  const first = read[0]?.read;
-  if (!first) return [];
-  const shared = first.short.filter(
-    (field) =>
-      !varying.has(field.key) &&
-      read.every(({ read: entry }) =>
-        entry?.short.some(
-          (other) => other.key === field.key && other.text === field.text,
-        ),
-      ),
-  );
-  return shared.slice(0, FACTS_SHOWN).map(toFact);
 }

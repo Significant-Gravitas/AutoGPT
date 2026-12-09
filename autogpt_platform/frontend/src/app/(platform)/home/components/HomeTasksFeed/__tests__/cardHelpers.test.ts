@@ -5,6 +5,7 @@ import {
   NOW,
   approvalsCard,
   askCard,
+  emailPart,
   frankie,
   taskView,
 } from "../__fixtures__/feeds";
@@ -15,6 +16,51 @@ describe("what the answers came to", () => {
       resultLine({ verb: "created", sent: 7, not_sent: 2, failed: 1 }),
     ).toBe("7 created, 2 not created, 1 failed");
     expect(resultLine({ sent: 8, not_sent: 2 })).toBe("8 sent, 2 not sent");
+  });
+});
+
+describe("what the answers came to so far", () => {
+  test("is its own line on the card, not a fact", () => {
+    const task = taskView("t", {
+      result: { verb: "created", sent: 3, not_sent: 2 },
+    });
+    const card = toCardView(
+      approvalsCard(task, [
+        emailPart("a", "a@example.com"),
+        emailPart("b", "b@example.com"),
+      ]),
+      NOW,
+    );
+
+    expect(card.progress).toBe("3 created, 2 not created");
+    expect(card.facts ?? []).toEqual([]);
+  });
+});
+
+describe("a group's shared facts", () => {
+  test("sit in each part's meta line, not on the card", () => {
+    const task = taskView("t");
+    const card = toCardView(
+      approvalsCard(task, [
+        emailPart("a", "a@example.com"),
+        emailPart("b", "b@example.com"),
+      ]),
+      NOW,
+    );
+
+    expect(card.facts ?? []).toEqual([]);
+    for (const part of card.approvals!.parts) {
+      expect(part.preview?.meta).toContain("Subject: Your framing quote");
+    }
+  });
+
+  test("a single approval keeps its facts on the card", () => {
+    const card = toCardView(
+      approvalsCard(taskView("t"), [emailPart("a", "a@example.com")]),
+      NOW,
+    );
+
+    expect(card.facts?.map((fact) => fact.label)).toContain("Subject");
   });
 });
 

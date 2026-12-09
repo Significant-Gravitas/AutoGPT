@@ -6,7 +6,6 @@ import type {
   HomeTaskCardView,
   HomeTaskChoice,
   HomeTaskExpertView,
-  HomeTaskFact,
   HomeTaskPreviewSection,
   HomeTaskResult,
   HomeTaskWork,
@@ -34,7 +33,7 @@ export function toCardView(card: HomeTaskCard, now: Date): HomeTaskCardView {
     whyNow: card.kind === "result" ? null : whyNow(card, now),
     holds: card.holds ?? 0,
     skipped: Boolean(card.skipped),
-    facts: progressFacts(task.result),
+    progress: resultLine(task.result) || null,
   };
   switch (card.kind) {
     case "approvals": {
@@ -48,7 +47,7 @@ export function toCardView(card: HomeTaskCard, now: Date): HomeTaskCardView {
             ? `${parts} ${view.group.noun.many}`
             : `${ownerOf(expert.name)} ${view.group.noun.one}`,
         approvals: view.group,
-        facts: [...view.facts, ...(base.facts ?? [])],
+        facts: view.facts,
         note: view.note,
         work: view.work ?? stepsWork(task, `Where ${expert.name} is`, card.ask),
       };
@@ -56,7 +55,7 @@ export function toCardView(card: HomeTaskCard, now: Date): HomeTaskCardView {
     case "result":
       return {
         ...base,
-        facts: undefined,
+        progress: null,
         result: toResult(card, task),
         work: stepsWork(task, `What ${expert.name} did`, card.ask),
       };
@@ -215,11 +214,4 @@ export function resultLine(result: ExpertTaskResult | null | undefined) {
     .map(([, text]) => String(text));
   const line = parts.join(", ");
   return line.charAt(0).toUpperCase() + line.slice(1);
-}
-
-function progressFacts(
-  result: ExpertTaskResult | null | undefined,
-): HomeTaskFact[] | undefined {
-  const line = resultLine(result);
-  return line ? [{ label: "So far", value: line }] : undefined;
 }

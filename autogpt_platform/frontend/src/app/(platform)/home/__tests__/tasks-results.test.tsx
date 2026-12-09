@@ -255,7 +255,8 @@ describe("What the answers came to", () => {
     const stuck = await screen.findByRole("article", {
       name: "I got stuck and stopped. Can you take a look?",
     });
-    expect(within(stuck).getByText("9 sent, 1 failed")).toBeDefined();
+    // What the answers came to is one plain line on the card's left side.
+    expect(within(stuck).getByText("So far: 9 sent, 1 failed")).toBeDefined();
 
     // The result is not a step: it waits under Ready for you.
     const result = within(
@@ -269,6 +270,8 @@ describe("What the answers came to", () => {
     const question = await screen.findByRole("article", {
       name: "I can't confirm 1. Please check.",
     });
-    expect(within(question).getByText("4 sent, can't confirm 1")).toBeDefined();
+    expect(
+      within(question).getByText("So far: 4 sent, can't confirm 1"),
+    ).toBeDefined();
   });
 });

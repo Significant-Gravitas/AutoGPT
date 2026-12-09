@@ -9,8 +9,8 @@ import { ExpertByline } from "../ExpertByline/ExpertByline";
 import { FactTable } from "../FactTable/FactTable";
 import { ForPill } from "../ForPill/ForPill";
 import { PreviewPane } from "../PreviewPane/PreviewPane";
-import { WhyNowPill } from "../WhyNowPill/WhyNowPill";
 import { AskActions } from "./components/AskActions";
+import { AskLines } from "./components/AskLines";
 import { AskWork } from "./components/AskWork";
 import { ChoiceList } from "./components/ChoiceList";
 import { QuietLinks } from "./components/QuietLinks";
@@ -31,7 +31,9 @@ interface Props {
   autoFocus?: AutoFocus;
 }
 
-/** One decision with everything needed to make it. */
+/** One decision with everything needed to make it: who asks, which task
+ *  it is for, the ask, one line on what happens, buttons that say what
+ *  will happen, then the parts or steps beside it (under it on a phone). */
 export function AskCard({
   card,
   handlers,
@@ -82,33 +84,29 @@ export function AskCard({
       >
         {card.ask}
       </Text>
-      {card.whyNow ? <WhyNowPill>{card.whyNow}</WhyNowPill> : null}
-      {card.facts ? <FactTable facts={card.facts} /> : null}
+      <AskLines
+        whyNow={card.whyNow}
+        note={card.note}
+        progress={card.progress}
+      />
+      {card.facts?.length ? <FactTable facts={card.facts} /> : null}
       {parts ? (
-        // The ticked parts by name, where the list with its ticks is not: on
-        // a narrow Home and in an Expert's sheet. On a wide Home only screen
-        // readers get it, so the approve button says what it acts on.
+        // The ticked parts by name, so the approve button says what it acts
+        // on: read out only on Home, where the parts pane shows them at any
+        // width; shown in an Expert's sheet, which has no parts pane.
         <Text
           id={partsId}
           variant="body-md"
           tone="secondary"
-          className={cn(
-            "mt-2.5 text-pretty break-words",
-            isHero && "@min-[580px]:sr-only",
-          )}
+          className={cn("mt-2.5 text-pretty break-words", isHero && "sr-only")}
         >
           {parts}
         </Text>
       ) : null}
-      {card.note ? (
-        <Text variant="body-sm" tone="secondary" className="mt-2.5 text-pretty">
-          {card.note}
-        </Text>
-      ) : null}
-      {card.choices && card.work?.kind === "preview" ? (
-        // What a pick decides on, where the work pane is not: on a narrow
-        // Home and in an Expert's sheet.
-        <div className={cn("mt-3.5", isHero && "@min-[580px]:hidden")}>
+      {!isHero && card.choices && card.work?.kind === "preview" ? (
+        // What a pick decides on, where there is no work pane: in an
+        // Expert's sheet.
+        <div className="mt-3.5">
           <PreviewPane sections={card.work.sections} note={card.work.note} />
         </div>
       ) : null}
@@ -157,6 +155,7 @@ export function AskCard({
       isBusy={isBusy}
       main={main}
       work={hasWorkPane(card) ? <AskWork card={card} ticks={ticks} /> : null}
+      stackWork
     />
   );
 }

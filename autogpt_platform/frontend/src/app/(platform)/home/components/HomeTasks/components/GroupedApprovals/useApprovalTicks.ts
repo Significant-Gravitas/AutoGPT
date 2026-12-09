@@ -16,7 +16,9 @@ export function useApprovalTicks(
   group: HomeTaskApprovalGroup | null,
   { unticked, onChange, disabled = false }: Args,
 ) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Which part's row is open: undefined until the person opens or closes
+  // one, when the first part that has something to show is open.
+  const [openId, setOpenId] = useState<string | null | undefined>(undefined);
   const parts = group?.parts ?? [];
 
   const tickedIds = parts
@@ -25,10 +27,16 @@ export function useApprovalTicks(
   const declinedIds = parts
     .filter((part) => unticked.includes(part.id))
     .map((part) => part.id);
-  // Only a part with something more to show opens.
+  // Only a part with something more to show opens, one at a time.
   const opens = parts.filter((part) => part.preview);
-  const selected =
-    opens.find((part) => part.id === selectedId) ?? opens[0] ?? null;
+  const openPartId =
+    openId === undefined
+      ? (opens[0]?.id ?? null)
+      : (opens.find((part) => part.id === openId)?.id ?? null);
+
+  function toggleOpen(id: string) {
+    setOpenId(openPartId === id ? null : id);
+  }
 
   function setTicked(id: string, ticked: boolean) {
     const rest = unticked.filter((value) => value !== id);
@@ -42,8 +50,8 @@ export function useApprovalTicks(
   return {
     tickedIds,
     declinedIds,
-    selected,
-    select: setSelectedId,
+    openId: openPartId,
+    toggleOpen,
     setTicked,
     isTicked,
     disabled,

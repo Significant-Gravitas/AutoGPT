@@ -8,6 +8,7 @@ import type { IconSvgElement } from "@hugeicons/react";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import type { Tone } from "@/components/styles/tones";
+import { TaskStatusDot } from "@/app/(platform)/copilot/components/ChatTasks/components/TaskStatusDot/TaskStatusDot";
 import type { HomeTaskStep, HomeTaskStepState } from "../../types";
 import { PaneNote, PaneTitle } from "../PreviewPane/PreviewPaper";
 import { getStepWindow } from "./helpers";
@@ -25,20 +26,22 @@ interface Props {
 }
 
 interface StepLook {
-  icon: IconSvgElement;
+  /** No icon: the still dark dot of work going on. */
+  icon: IconSvgElement | null;
   iconTone: Tone;
   tone: Tone;
   label: string;
 }
 
-// The chat's step marks and words (StepRow), held still: Home never shows a
-// turn running. The name stays readable on a to-do (WCAG 1.4.3: `muted`
-// measures 3.6:1 on the pane, `secondary` passes).
+// The chat's step words (StepRow), held still: Home never shows a turn
+// running. The step in progress is a dark dot, never brand (part 5.3). The
+// name stays readable on a to-do (WCAG 1.4.3: `muted` measures 3.6:1 on the
+// pane, `secondary` passes).
 const STEP_LOOK: Record<HomeTaskStepState, StepLook> = {
   done: { icon: Tick02Icon, iconTone: "success", tone: "body", label: "Done" },
   doing: {
-    icon: CircleIcon,
-    iconTone: "brand",
+    icon: null,
+    iconTone: "primary",
     tone: "primary",
     label: "In progress",
   },
@@ -116,13 +119,19 @@ function StepRow({
     waiting && step.state === "doing" ? WAITING_LOOK : STEP_LOOK[step.state];
   return (
     <li className="flex gap-2.5">
-      <Icon
-        icon={look.icon}
-        size={14}
-        tone={look.iconTone}
-        className="mt-[5px] shrink-0"
-        aria-hidden
-      />
+      {look.icon ? (
+        <Icon
+          icon={look.icon}
+          size={14}
+          tone={look.iconTone}
+          className="mt-[5px] shrink-0"
+          aria-hidden
+        />
+      ) : (
+        <span className="mt-[5px] flex size-3.5 shrink-0 items-center justify-center">
+          <TaskStatusDot tone="working" place="line" />
+        </span>
+      )}
       <Text
         as="span"
         variant="body-md"

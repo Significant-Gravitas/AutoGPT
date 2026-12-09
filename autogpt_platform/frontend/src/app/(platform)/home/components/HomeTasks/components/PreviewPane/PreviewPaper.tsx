@@ -12,30 +12,40 @@ export function PreviewPaper({ section }: Props) {
     <div className="flex flex-col gap-2">
       {section.title ? <PaneTitle>{section.title}</PaneTitle> : null}
       <div className="flex flex-col gap-2 rounded-xl bg-surface px-4 py-3.5 smooth-shadow-ring-sm">
-        {section.meta ? (
-          <Text variant="small" tone="muted">
-            {section.meta}
-          </Text>
-        ) : null}
-        {section.markdown ? (
-          // Streamdown's own class merge drops a size beside a colour, so
-          // both sit on a wrapper the text takes them from.
-          <Text as="div" variant="body-md" tone="body" className="break-words">
-            <MessageResponse>{section.markdown}</MessageResponse>
-          </Text>
-        ) : null}
-        {section.paragraphs.map((paragraph, index) => (
-          <Text
-            key={index}
-            variant="body-md"
-            tone="body"
-            className="text-pretty break-words"
-          >
-            {paragraph}
-          </Text>
-        ))}
+        <PreviewBody section={section} />
       </div>
     </div>
+  );
+}
+
+/** A piece's meta line and its text, without the paper: inside a part's
+ *  row once it opens. */
+export function PreviewBody({ section }: Props) {
+  return (
+    <>
+      {section.meta ? (
+        <Text variant="small" tone="muted">
+          {section.meta}
+        </Text>
+      ) : null}
+      {section.markdown ? (
+        // Streamdown's own class merge drops a size beside a colour, so
+        // both sit on a wrapper the text takes them from.
+        <Text as="div" variant="body-md" tone="body" className="break-words">
+          <MessageResponse>{section.markdown}</MessageResponse>
+        </Text>
+      ) : null}
+      {section.paragraphs.map((paragraph, index) => (
+        <Text
+          key={index}
+          variant="body-md"
+          tone="body"
+          className="text-pretty break-words"
+        >
+          {paragraph}
+        </Text>
+      ))}
+    </>
   );
 }
 

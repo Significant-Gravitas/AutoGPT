@@ -111,7 +111,8 @@ describe("Several approvals from one task, one card", () => {
       }),
     ).toBeDefined();
     const list = screen.getByRole("list", { name: "10 emails to send" });
-    expect(within(list).getAllByRole("checkbox")).toHaveLength(10);
+    expect(within(list).getAllByRole("checkbox")).toHaveLength(3);
+    expect(screen.getByRole("button", { name: "Show 7 more" })).toBeDefined();
   });
 
   test("unticked parts are declined, the rest approved, in one request", async () => {
@@ -180,20 +181,27 @@ describe("Several approvals from one task, one card", () => {
     ).toBeDefined();
   });
 
-  test("picking a part shows what it sends", async () => {
+  test("a part opens in place to show what it sends", async () => {
     serveFeeds(lotsWaiting);
     const user = userEvent.setup();
     renderTasksFeed();
 
     await user.click(
-      await screen.findByRole("button", {
-        name: "Read the one for omar@example.com",
-      }),
+      await screen.findByRole("button", { name: "Show 7 more" }),
     );
+    const omar = screen.getByRole("button", { name: "omar@example.com" });
+    await user.click(omar);
+
+    expect(omar.getAttribute("aria-expanded")).toBe("true");
+    const row = omar.closest("li")!;
     expect(
-      screen.getByText("To: omar@example.com · Subject: Your framing quote"),
+      within(row).getByText(
+        "To: omar@example.com · Subject: Your framing quote",
+      ),
     ).toBeDefined();
-    expect(screen.getByText("The price holds until Friday.")).toBeDefined();
+    expect(
+      within(row).getByText("The price holds until Friday."),
+    ).toBeDefined();
   });
 
   test("an answer given elsewhere first says so and moves on", async () => {
@@ -349,17 +357,20 @@ describe("What a part of the task shows on Home", () => {
     const card = await studioCard();
 
     expect(within(card).getByText(SUMMARIES.people)).toBeDefined();
-    await userEvent.click(
-      within(card).getByRole("button", {
-        name: "Read the one for Draft a short intro to each of them",
-      }),
-    );
-    expect(await within(card).findByText(SUMMARIES.intros)).toBeDefined();
+    const intros = within(card).getByRole("button", {
+      name: "Draft a short intro to each of them",
+    });
+    await userEvent.click(intros);
     expect(
-      within(card).queryByRole("button", {
-        name: "Read the one for Check what each studio shipped this year",
-      }),
-    ).toBeNull();
+      await within(intros.closest("li")!).findByText(SUMMARIES.intros),
+    ).toBeDefined();
+    expect(within(card).queryByText(SUMMARIES.people)).toBeNull();
+    const shipped = within(card)
+      .getByRole("checkbox", {
+        name: "Include Check what each studio shipped this year",
+      })
+      .closest("li")!;
+    expect(within(shipped).queryByRole("button")).toBeNull();
     expect(
       within(card).getByRole("checkbox", {
         name: "Include Check what each studio shipped this year",

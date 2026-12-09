@@ -1,7 +1,27 @@
 import type { HomeTaskApprovalGroup } from "../../types";
 
+/** Rows shown before "Show N more". */
+export const PARTS_SHOWN = 3;
+
+/** The DOM id of a part's tick. */
+export function tickIdOf(cardId: string, partId: string) {
+  return `tick-${cardId}-${partId}`;
+}
+
 function lower(verb: string) {
   return verb.charAt(0).toLowerCase() + verb.slice(1);
+}
+
+/** The parts pane's title: how many, then what to do with them ("10
+ *  emails. Pick one to read it. Untick any to leave out."). When no part
+ *  has more to show, it does not offer to pick one. */
+export function partsPaneTitle(group: HomeTaskApprovalGroup) {
+  const count = group.parts.length;
+  const things = count === 1 ? group.noun.one : group.noun.many;
+  const pick = group.parts.some((part) => part.preview)
+    ? " Pick one to read it."
+    : "";
+  return `${count} ${things}.${pick} Untick any to leave out.`;
 }
 
 /** The main button follows the ticks: "Send all 10", "Send 8 of 10". */

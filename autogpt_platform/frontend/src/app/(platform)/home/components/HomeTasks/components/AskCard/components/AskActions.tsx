@@ -27,7 +27,8 @@ interface Props {
   error?: string | null;
 }
 
-/** The card's one or two buttons, each saying what will happen. */
+/** The card's one or two buttons, each saying what will happen: the first
+ *  is the screen's one primary button, the second secondary. */
 export function AskActions({
   buttons,
   reason,
@@ -53,7 +54,6 @@ export function AskActions({
               button.disabled && reason ? reasonId : undefined,
             )}
             onClick={button.onClick}
-            className="flex-auto"
           >
             {button.label}
           </Button>
@@ -67,7 +67,6 @@ export function AskActions({
             id={reasonId}
             variant="body-sm"
             tone="secondary"
-            align="center"
             className="mt-2"
           >
             {reason}

@@ -66,4 +66,40 @@ describe("The steps beside a card", () => {
 
     expect(spoken("Saved the list")).toBe("Saved the list, In progress");
   });
+
+  test("the step in progress is a still dark dot, never the brand colour", () => {
+    const [result] = newResults.cards;
+    const card: HomeTaskCardView = {
+      ...result,
+      work: {
+        kind: "steps",
+        title: "What Maria did",
+        steps: [
+          { name: "Ranked 10 ideas", state: "done" },
+          { name: "Saved the list", state: "doing" },
+        ],
+      },
+    };
+    renderHomeTasks({ ...newResults, cards: [card] });
+
+    const row = screen.getByText("Saved the list").closest("li")!;
+    const mark = row.querySelector("[data-testid='task-status-dot']");
+    expect(mark?.getAttribute("data-tone")).toBe("working");
+    expect(mark?.className).not.toMatch(/animate-pulse/);
+    expect(row.innerHTML).not.toMatch(/brand|accent/);
+  });
+
+  test("a card that waits on the person keeps a small clock on the step", () => {
+    renderHomeTasks(
+      emptyView({ cards: [linkedInPost], team: [needsYou(jules)] }),
+    );
+
+    const row = screen
+      .getByText("Waiting for your OK on the first one")
+      .closest("li")!;
+    expect(row.querySelector("[data-testid='task-status-dot']")).toBeNull();
+    expect(row.querySelector("svg")?.getAttribute("class")).toMatch(
+      /text-warning-foreground/,
+    );
+  });
 });

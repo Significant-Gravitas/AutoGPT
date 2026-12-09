@@ -21,22 +21,18 @@ export const tenEmails: HomeTaskCardView = {
   expert: max,
   ask: "OK to send these 10 quote follow-ups?",
   whyNow: "Waiting since yesterday",
-  facts: [
-    { label: "To", value: "10 people with a quote and no reply" },
-    { label: "From", value: "Your own email address" },
-  ],
   approvals: {
     verb: "Send",
     pastVerb: "sent",
     noun: { one: "email", many: "emails" },
     listTitle: "The 10 emails Max wrote",
-    note: "Untick any you do not want sent. Pick a name to read that email.",
     parts: PEOPLE.map(([name, company], index) => ({
       id: `b1-r${index + 1}`,
       title: name,
       subtitle: company,
       preview: {
-        meta: `To ${name}, ${company}`,
+        // What every email shares is in each one's meta line.
+        meta: `To ${name}, ${company}. From your own email address.`,
         paragraphs: [
           `Hi ${name.split(" ")[0]}, checking in on the framing quote I sent on Monday. The price holds until Friday. Want me to keep a slot for ${company}?`,
         ],

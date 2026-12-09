@@ -1569,8 +1569,9 @@ and asks for no tasks.
   Under it, a heading that sums up the page in one sentence, then four
   sections in a fixed order, each a `HomeSection` (an h3 in the `h5` style
   with a grey count) and each left out when it has nothing in it:
-  - **Needs you** ("1"): one decision at a time, the card stepper beside the
-    section's title (`NeedsYouSection`), then the old Home's rows (approvals
+  - **Needs you** ("1"): one decision at a time (the decision card, below),
+    the card stepper beside the section's title (`NeedsYouSection`), then
+    the old Home's rows (approvals
     from workflows, paused Experts, credits) in one card under it
     (`FeedAttention`, which has no heading of its own). The count is the
     decisions plus those rows.
@@ -1633,18 +1634,63 @@ and asks for no tasks.
   at; the "Needs you" line keeps the warning tone.
 - **Cards** are surface with `smooth-shadow-ring-sm`, never the lift shadow
   (the card stack and the starter dropped `shadow-lift`).
+- **The decision card** (`AskCard`) follows the mock's "A decision". On the
+  left, in order: the Expert, the "For" pill with the task's title, the ask
+  (h4), then what happens as plain grey lines (`AskLines`, body-md in the
+  secondary tone): the why-now sentence ("Nothing runs until you say so.",
+  "Waiting since yesterday"), the card's note after it, and, once answers
+  have come back, "So far: 9 sent, 1 failed" (`progress`, from the task's
+  result; it used to be a "So far" row in the fact table). A single
+  approval keeps its own facts in the small table under them. Then the
+  buttons, each saying what will happen, at their own width, and "Open in
+  chat" and "Skip for now" quiet at the left under them. There is no amber
+  pill: the why-now sentence used to sit in a warning-coloured pill with a
+  clock (`WhyNowPill`'s "waiting" look, now gone; the calm grey pill stays
+  for an idea's and a starter's "Because" and the receipt's end line). On
+  the right, the work pane in `surface-muted`: the parts of a group, the
+  steps, or the one preview. From 580 px of Home's width it sits beside the
+  ask; below that it stacks under the buttons with a hairline above it
+  (`CardShell`'s `stackWork`), as the mock's phone view does, where it used
+  to be hidden. So a phone shows the parts, and the line that names them
+  ("Client 1, Client 2, Client 3 and 7 more") is read out only, on Home at
+  any width; an Expert's sheet, which has no work pane, still shows it, and
+  shows a question's draft above its choices.
+- **The parts of a grouped approval** are one column of rows
+  (`GroupedApprovals`, `PartRow`) under a line that says how many and what
+  to do: "10 emails. Pick one to read it. Untick any to leave out." ("3
+  library folders. Untick any to leave out." when no part has more to
+  show). Each row is a bordered surface row with its tick ("Include Client
+  3"), the part's title, which wraps and is never cut, one line under it
+  (clamped to two lines), and a chevron. The row's button (named by the
+  title, `aria-expanded`) opens it in place: its meta line and its text
+  show inside the row, under its title, and the row open before closes;
+  the first part that has more to show starts open. A part with nothing
+  more to show (a part of the task with no summary) has no chevron and does
+  not open. What every part shares (the subject of ten emails, the account
+  they go from) is in each part's meta line, not in a table on the left.
+  The first three rows show, then "Show 7 more", which shows the rest and
+  moves focus to the first one it showed. A part left unticked is declined
+  when the card is answered, shown or not.
+- **One primary button per screen.** The decision in front holds Home's
+  only primary button (its first action); its second is secondary. A
+  result's next step is a secondary button ("Yes, Mondays at 8:00 AM") with
+  a quiet ghost "Not now", on Home and on the chat's task card. In an
+  Expert's sheet, "Message Max" is secondary while the sheet lists an ask,
+  whose first button is then the sheet's primary, and primary otherwise. The
+  first visit's starter, the quiet day's idea and the trial receipt keep
+  their primary button, since no decision card shows with them.
 - **A question with choices.** A question card whose chat asked one
   question with choices shows them as buttons, as the prototype's headline
   card does; picking one sends it (above), then the card says "Remy has your
   answer: “…”.", focus moves to the next card (or the heading) and the feed
   is read again soon. A question with several picks or none keeps "Answer
   in the chat". What the Expert wrote when it asked shows as "What Remy
-  wrote" (markdown, as in the chat): in the right pane, and above the
-  choices on a narrow Home and in the Expert's sheet, where there is no
-  right pane. The pressed choice shows it is sending; when the pick does
-  not land, focus goes back to it. A pick the chat could not start a turn
-  for says why as "Try that step again" does (no plan, the usage limit, or
-  too many tasks running at once in the server's words). Long choices wrap
+  wrote" (markdown, as in the chat): in the work pane (beside the card, or
+  under it on a narrow Home), and above the choices in the Expert's sheet,
+  where there is no work pane. The pressed choice shows it is sending;
+  when the pick does not land, focus goes back to it. A pick the chat could
+  not start a turn for says why as "Try that step again" does (no plan, the
+  usage limit, or too many tasks running at once in the server's words). Long choices wrap
   inside their buttons. An answer given offline says "You're offline. Your
   answer goes when you're back online." in a live region that is always
   there, so it is read out.
@@ -1740,10 +1786,11 @@ and asks for no tasks.
   "+N" or the phone's dots, holds the decisions only, is titled as people
   say it ("3 need you") and moves with the up and down arrows, Home and End,
   as the steps do with left and right; Tab still goes round it.
-- **Steps beside a card** use the chat's marks and words (`StepRow`), held
-  still since Home never shows a turn running: a tick for "Done", an empty
-  circle for "To do", a still brand circle for "In progress" and an alert
-  for "Failed". On a card that waits on the person (an OK, a question, a
+- **Steps beside a card** use the chat's words (`StepRow`), held still
+  since Home never shows a turn running: a tick for "Done", an empty circle
+  for "To do", a still dark dot for "In progress" (the working dot,
+  `TaskStatusDot`, without its pulse; never brand) and an alert for
+  "Failed". On a card that waits on the person (an OK, a question, a
   sign-in) the step in progress shows a clock in the warning tone and is
   read "Waiting on you". A stuck card keeps its failed step, and a result's
   finished task keeps "In progress".

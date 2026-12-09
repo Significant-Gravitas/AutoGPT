@@ -58,9 +58,8 @@ export interface HomeTaskApprovalGroup {
   pastVerb: string;
   noun: { one: string; many: string };
   parts: HomeTaskApprovalPart[];
-  /** Heading of the list: "The 10 emails Max wrote". */
+  /** The list's name for screen readers: "10 emails to send". */
   listTitle: string;
-  note?: string;
 }
 
 export type HomeTaskStepState = "todo" | "doing" | "done" | "failed";
@@ -110,8 +109,12 @@ export interface HomeTaskCardView {
   /** How many other waiting items this card holds up. */
   holds?: number;
   facts?: HomeTaskFact[];
-  /** One line under the facts: why it asks, or that it can't be undone. */
+  /** One line under the why-now line: why it asks, or that it can't be
+   *  undone. */
   note?: string | null;
+  /** What the answers came to so far, as the result line says it: "9 sent,
+   *  1 failed". */
+  progress?: string | null;
   actions?: HomeTaskAction[];
   approvals?: HomeTaskApprovalGroup | null;
   choices?: HomeTaskChoice[];

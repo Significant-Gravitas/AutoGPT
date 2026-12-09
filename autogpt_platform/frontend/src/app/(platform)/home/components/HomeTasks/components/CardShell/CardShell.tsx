@@ -4,9 +4,11 @@ import { cn } from "@/lib/utils";
 interface Props {
   labelledBy: string;
   main: ReactNode;
-  /** The work behind the ask. Hidden below 580 px of Home's width, where
-   *  "Open in chat" leads to it instead. */
+  /** The work behind the ask, beside it from 580 px of Home's width. */
   work?: ReactNode;
+  /** Below 580 px the work stacks under the ask, as on a decision card,
+   *  instead of being hidden ("Open in chat" leads to it then). */
+  stackWork?: boolean;
   /** An answer from this card is on its way. */
   isBusy?: boolean;
   className?: string;
@@ -17,6 +19,7 @@ export function CardShell({
   labelledBy,
   main,
   work,
+  stackWork = false,
   isBusy,
   className,
 }: Props) {
@@ -37,7 +40,12 @@ export function CardShell({
       {work ? (
         <div
           data-slot="card-work"
-          className="hidden min-w-0 border-l border-separator bg-surface-muted p-6 @min-[580px]:block"
+          className={cn(
+            "min-w-0 bg-surface-muted @min-[580px]:block @min-[580px]:border-l @min-[580px]:border-separator @min-[580px]:p-6",
+            stackWork
+              ? "block border-t border-separator p-5 @min-[580px]:border-t-0"
+              : "hidden",
+          )}
         >
           {work}
         </div>
