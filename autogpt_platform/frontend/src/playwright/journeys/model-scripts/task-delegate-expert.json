@@ -1,0 +1,43 @@
+{
+  "description": "Asked by Otto for the weekly report, the expert saves report.md, then holds its closing reply open after three words until the journey releases it, then reports. It writes no to-do list and asks nothing: the work is its task from the moment Otto sends it, and Done once this turn completes, with report.md. expert-tasks-journey.spec.ts follows it (journey 18).",
+  "title": "The weekly report",
+  "turns": [
+    {
+      "expect_user_text": "Delegated task from",
+      "text": "On it: writing the weekly report.",
+      "tool_calls": [
+        {
+          "name": "write_workspace_file",
+          "input": {
+            "filename": "report.md",
+            "content": "# Weekly report\n\nThe week's numbers, gathered and checked.\n"
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3000,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "write_workspace_file",
+          "contains": "report.md"
+        }
+      ],
+      "text": "The weekly report is in report.md, with the week's numbers checked.",
+      "usage": {
+        "input_tokens": 500,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 25000,
+        "cache_creation_input_tokens": 0
+      },
+      "stream": {
+        "hold_after_words": 3
+      }
+    }
+  ]
+}

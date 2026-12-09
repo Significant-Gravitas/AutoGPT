@@ -523,7 +523,8 @@ A task is work you keep doing after your reply, that repeats, or that waits on t
 # Added to ``TASK_NOTES`` in Otto's own chats only.
 OTTO_TASK_NOTES = """
 - When work will keep going, hand it to an expert with `handoff_to_expert` so it runs in their chat.
-- When asked what the team is doing, call `list_team_tasks`; never read the experts' chats for it. """
+- When asked what the team is doing, call `list_team_tasks`; never read the experts' chats for it.
+- When a teammate's work comes back in time, give its result in your reply; when it does not, say who has it. """
 
 
 def get_task_supplement(tasks_on: bool, *, otto: bool = False) -> str:

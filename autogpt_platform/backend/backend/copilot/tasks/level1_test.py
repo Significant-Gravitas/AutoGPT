@@ -738,3 +738,56 @@ def test_a_failed_step_is_never_closed_on_declines():
 
     assert decision is not None
     assert (decision.status, decision.reason) == (S.WORKING, "working")
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [[], ALL_DONE],
+    ids=["no steps", "every step done"],
+)
+def test_work_a_teammate_was_given_is_done_once_its_turn_completes(steps):
+    """A delegated thread reports in its final message, so the work given to
+    a teammate is done when that turn completes with nothing left open."""
+    decision = derive(_facts(given_work=True, steps=steps))
+
+    assert decision is not None
+    expected = "delegation_answered" if not steps else "all_steps_done"
+    assert (decision.status, decision.reason) == (S.DONE, expected)
+
+
+@pytest.mark.parametrize(
+    "facts, status",
+    [
+        ({"steps": _steps(("Read the sheet", "done"), ("Check it", "doing"))}, None),
+        ({"waiting_approvals": 1}, S.NEEDS_YOU),
+        ({"question_open": True}, S.NEEDS_YOU),
+        ({"rows": {"sign_in_needed": True}}, S.NEEDS_YOU),
+        ({"scheduled": True}, S.SCHEDULED),
+        ({"outcome": "failed"}, S.STUCK),
+        ({"outcome": "cancelled"}, None),
+        ({"scheduled": None}, None),
+    ],
+    ids=[
+        "a step open",
+        "an approval waits",
+        "a question waits",
+        "a sign-in waits",
+        "scheduled",
+        "the turn failed",
+        "the turn was stopped",
+        "the schedule check failed",
+    ],
+)
+def test_work_a_teammate_was_given_stays_open_while_anything_is(facts, status):
+    decision = derive(_facts(given_work=True, **({"steps": []} | facts)))
+
+    assert decision is not None
+    assert decision.status == (status or S.WORKING)
+    assert decision.reason != "delegation_answered"
+
+
+def test_a_task_nobody_gave_is_not_done_just_because_its_turn_completed():
+    decision = derive(_facts(steps=[]))
+
+    assert decision is not None
+    assert (decision.status, decision.reason) == (S.WORKING, "working")

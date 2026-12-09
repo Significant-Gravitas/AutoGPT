@@ -173,21 +173,63 @@ chat's reading point (`detect_signals`). Both paths act through
   and its first title is what they asked there, else the first to-do item,
   trimmed to 60 characters and without a closing full stop
   (`words.fallback_title`).
-- `start_for_signal` creates: a handoff's task in the child chat; in this
-  chat a task only when none is open and the chat is not a subtask thread.
-  The keeper then ties the run's signals to the open task, or to the one it
-  started.
+- `start_for_signal` creates: the task of work given to another Expert in
+  the chat it was given to; in this chat a task only when none is open and
+  the chat is not a subtask thread. The keeper then ties the run's signals
+  to the open task, or to the one it started.
 - A task a turn starts is keyed `turn:<turn id>` (`signals.turn_ref`), by the
   start during the reply and by the keeper alike. Creates are unique per
   `(chat, key)` (`create_expert_task` returns the existing row), so the
   second writer finds the first's task, even when the stream gave the calls
   in another order than the rows hold them.
-- A handoff starts the task in the child chat, keyed `handoff:<from chat>`, so
-  whichever chat's keeper sees it first creates it and the other finds it. A
-  delegation keeps the task in the asking chat, linked to the child chat; a
-  delegated thread or subtask starts no task of its own.
 - Starter tasks and "track this chat" are explicit calls in
   `backend/copilot/tasks/starter.py` (`start_starter_task`, `track_chat`).
+
+**Work given to another Expert** (`backend/copilot/tasks/given.py`). A
+handoff (`handoff_to_expert`) hands work over for good; a delegation
+(`delegate_to_expert`, and a new hire's first task, which runs as one) gives
+it to the teammate's thread, which reports in its final message. Either way
+the work is the receiving Expert's task, in the chat it was given to, with
+`from_session_id` naming the chat that gave it: that chat shows a pointer to
+it and has no task of its own for it, and Home shows the Expert working. A
+delegation counts whatever the teammate got to (running, queued, unconfirmed,
+or already answered within the wait); one that errored or was cancelled
+starts nothing. `delegation.py` tells the threads apart: a teammate's thread
+(`is_teammate_thread`) has another Expert than the chat that opened it; a
+subtask thread (`run_sub_session`, `works_for_another_chat`) keeps its
+caller's Expert, and the chat that started it keeps the task, so it starts
+none.
+
+Three writers start the same task, and the key makes them find each other:
+
+- The first work a chat gives a thread is keyed `handoff:<from chat>`,
+  which the giving side knows before the thread has a row. The delegation
+  tool starts it as it sends the work to a thread it opened
+  (`run_delegated_turn`, through `early.start_given_work_soon`: spawned
+  before the dispatch and never awaited, only while `tasks_may_be_on()`,
+  with the flag read first, its own limit, `CHAT_TASK_EARLY_START_TIMEOUT_S`,
+  and errors logged and swallowed). The giving chat's start during the
+  reply and its keeper start or find it from the tool's answer
+  (`given.start_given_work`). Its start message is the thread's first typed
+  row, filled in by the thread's keeper once saved (`start.with_start_message`).
+- Later work sent to a thread opened before (`delegated_session_id`) is
+  keyed by the row that brought it, `handoff:<from chat>:<sequence>`, which
+  only the thread knows, so the giving side starts nothing for it and a
+  refused send leaves no task behind. The thread starts it from a signal
+  whose start row is that work (`given.given_draft`), or after its turn
+  with no signal at all.
+- A handed-over chat, or a teammate's thread, with no task open and a fresh
+  row the delegating chat sent (a user row whose metadata has
+  `from_session_id`) starts that work's task, keyed the same way, even with
+  no signal (`given.start_sent_work`). A task of that work that has closed
+  (stopped, say) is never started again. During the reply, work whose row
+  is not saved yet starts nothing: the keeper keys it after the turn.
+
+The title is the work as sent, without the bracketed notes the platform puts
+in front of it ("[Delegated task from Otto, ...]"); a row the person typed in
+a teammate's thread themselves starts a task of its own, with no pointer.
+Nothing wakes the chat that delegated when the work lands after its turn
+(see Not yet under Otto's email).
 
 With tasks on, the system prompt gains `TASK_NOTES` (both engines; off, the
 prompt is unchanged). For work with more than one step it asks for the to-do
@@ -195,7 +237,9 @@ list first, before any other tool, so the task starts as the reply does. A
 plain Otto chat may use `handoff_to_expert`, which now has its own tool group
 (`handoff`). Otto's handoffs record
 `handed_off_from_expert_id = "otto"`, so the receiving chat reads as handed
-over: its questions reach Home and Otto cannot poll it.
+over: its questions reach Home and Otto cannot poll it. In Otto's own chats
+the notes add (`OTTO_TASK_NOTES`): "When a teammate's work comes back in
+time, give its result in your reply; when it does not, say who has it."
 
 ## Starter tasks
 
@@ -291,9 +335,17 @@ or a schedule still wins:
 - **No to-do list (rule 7c, reason `answers_settled`).** A task with no steps
   whose completed turn took at least one of its own answers is Done. An
   approvals-only task otherwise never finished.
-
 An answer in these rules is one the person gave, approved or declined; a card
 that expired or closed ran nothing and decided nothing, so it settles no task.
+
+One more rule closes delegated work (rule 7d, reason `delegation_answered`):
+work another chat delegated to a teammate's thread (a task with
+`from_session_id` in a thread `is_teammate_thread` names) is Done once a turn
+there completes with no step open, since the thread reports in its final
+message. A list all done is rule 7; a step left open, a stopped or failed
+turn, a schedule, or anything that waits on the person keeps it open. The
+files the teammate saved are the result's files, so the pointer's record in
+the chat that delegated it and Home's result card show them.
 
 Level 1 keeps an open task's standing line equal to the plain line for the
 task as decided (`words.fallback_standing`: the step in progress, or what
@@ -648,7 +700,10 @@ chat never shows tasks.
   goes after the last row saved when it began. A start older than the loaded
   messages waits until they are paged in. A handed-out task's pointer card
   follows the reply whose `handoff_to_expert` or `delegate_to_expert` call
-  opened the other chat.
+  opened the other chat; one no such call opened (a new hire's first task,
+  sent from the hire card) goes after the last row saved when it began. A
+  delegation's pointer shows as soon as the tool has sent the work, before
+  the tool's answer is in the chat, placed by time until it is.
 - **Live while a turn runs.** The newest open task takes the latest turn's
   to-do list (read from the turn's whole reply, even when a follow-up split
   it on screen), ticks forward only, the rule the keeper applies after the
@@ -1377,11 +1432,14 @@ not sent later, and its tasks stay on Home.
   naming no call is held the same way, its row found by its review id
   (`review_alert_hold.py`); an approval the gate did not park is told after
   the usual debounce. No hold where the keeper
-  gives the card to no task: in an archived chat, in a thread that works for
-  another chat and has no task of its own (the chat that asked keeps the
-  task), or in a row the keeper has already read past
+  gives the card to no task: in an archived chat, in a subtask thread
+  (`run_sub_session`) with no task of its own (the chat that started it keeps
+  the task), or in a row the keeper has already read past
   (`chat_task_watermark`). Those cards are told after the usual debounce, as
-  with tasks off. A held alert keeps the account due on every pass of the
+  with tasks off. A teammate's thread (a delegation) gives its cards to its
+  task like any Expert chat, so its alert is held the same way
+  (`review_alert_hold._keeper_gives_cards_to_tasks` reads
+  `works_for_another_chat`, which names subtask threads only). A held alert keeps the account due on every pass of the
   alert engine, so the rest of the account's conditions go out only once one
   of them has sat out the debounce itself, and still go out together. Once
   a run has given the cards it parked to a task, the keeper calls the same
@@ -1415,10 +1473,14 @@ not sent later, and its tasks stay on Home.
   once a task email has really been sent and sends `expert_task_email_sent`
   for each task it told about (`TaskUpdateData.told`: ids, owner, origin and
   kind only). See Measuring it.
-- **Not yet.** A question or a credential request from a thread another chat
-  delegated to (it works for that chat and has no task of its own) belongs
-  to no task, so no email tells it; Home's list of open questions shows it.
-  The task that delegated keeps working meanwhile.
+- **Not yet.** A question or a credential request from a subtask thread
+  (`run_sub_session`; it works for the chat that started it and has no task
+  of its own) belongs to no task, so no email tells it, and Home's question
+  rows leave delegated threads out (`copilot/db.py`, the sessions with a
+  pending question). A teammate's thread's questions and approvals belong to
+  its task, so they reach Home as task cards and this email tells them.
+  Nothing wakes the chat that delegated when the work lands after its turn;
+  the pointer there shows the result, and Otto says who has the work.
 
 ## Measuring it
 

@@ -16,6 +16,7 @@ from backend.copilot.tasks.rows import tool_calls
 from backend.copilot.tasks.signals import (
     ask_text,
     detect_signals,
+    handoff_ref,
     is_typed_by_customer,
     latest_todo,
     merge_steps,
@@ -268,51 +269,63 @@ def test_a_refused_handoff_starts_nothing():
     assert detect_signals(rows, question_open=False) == []
 
 
-def test_a_delegation_keeps_the_task_here_linked_to_the_child_chat():
-    rows = [
-        call_row(1, "call-d", "delegate_to_expert", {"prompt": "Check the numbers"}),
-        tool_row(
-            2,
+def _delegation(status: str, **args: str) -> list:
+    return [
+        call_row(
+            1,
             "call-d",
-            {"type": "mcp_tool_output", "status": "running", "sub_session_id": "c-2"},
+            "delegate_to_expert",
+            {"prompt": "Check the numbers", **args},
         ),
-    ]
-
-    [signal] = detect_signals(rows, question_open=False)
-
-    assert signal.origin == ExpertTaskOrigin.HANDOFF
-    assert signal.child_session_id is None
-    assert signal.link is not None
-    assert (signal.link.kind, signal.link.ref_id) == ("child_chat", "c-2")
-
-
-@pytest.mark.parametrize("status", ["completed", "error", "cancelled"])
-def test_a_delegation_with_no_work_left_starts_nothing(status):
-    """A quick question a teammate answered in the same turn is not a task."""
-    rows = [
-        call_row(1, "call-d", "delegate_to_expert", {"prompt": "Which venue?"}),
         tool_row(
             2,
             "call-d",
             {"type": "mcp_tool_output", "status": status, "sub_session_id": "c-2"},
         ),
     ]
+
+
+def test_a_delegation_starts_the_task_in_the_teammates_thread():
+    """The work lives in the teammate's thread, as a handoff's does; the
+    asking chat shows a pointer to it, not a task of its own."""
+    [signal] = detect_signals(_delegation("running"), question_open=False)
+
+    assert signal.origin == ExpertTaskOrigin.HANDOFF
+    assert (signal.child_session_id, signal.prompt, signal.link) == (
+        "c-2",
+        "Check the numbers",
+        None,
+    )
+
+
+@pytest.mark.parametrize("status", ["running", "queued", "unconfirmed", "completed"])
+def test_work_given_to_a_teammate_starts_a_task_however_far_it_got(status):
+    """A delegation the teammate finished within the wait is work done for
+    the person too: it is a task, finished, with its result."""
+    [signal] = detect_signals(_delegation(status), question_open=False)
+
+    assert signal.child_session_id == "c-2"
+
+
+@pytest.mark.parametrize("status", ["error", "cancelled"])
+def test_a_delegation_that_did_not_run_starts_nothing(status):
+    assert detect_signals(_delegation(status), question_open=False) == []
+
+
+def test_a_continued_delegation_leaves_its_task_to_the_teammates_thread():
+    """Only the thread knows which of its rows the new work is, so the
+    asking chat starts nothing for work sent to a thread it opened before."""
+    rows = _delegation("running", delegated_session_id="c-2")
 
     assert detect_signals(rows, question_open=False) == []
 
 
-@pytest.mark.parametrize("status", ["running", "queued", "unconfirmed"])
-def test_a_delegation_still_working_starts_a_task(status):
-    rows = [
-        call_row(1, "call-d", "delegate_to_expert", {"prompt": "Check the numbers"}),
-        tool_row(
-            2,
-            "call-d",
-            {"type": "mcp_tool_output", "status": status, "sub_session_id": "c-2"},
-        ),
-    ]
-
-    assert len(detect_signals(rows, question_open=False)) == 1
+def test_later_work_in_a_thread_is_keyed_by_the_row_that_brought_it():
+    """The first work a chat gives a thread is keyed by that chat alone, so
+    the asking chat and the thread find the same task; later work sent to
+    the same thread is keyed by its own row."""
+    assert handoff_ref("chat-a") == "handoff:chat-a"
+    assert handoff_ref("chat-a", at=6) == "handoff:chat-a:6"
 
 
 def test_a_plain_chat_starts_nothing():

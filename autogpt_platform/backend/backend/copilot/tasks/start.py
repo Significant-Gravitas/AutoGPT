@@ -3,12 +3,14 @@
 Rules (``docs/engineering/tasks-and-home.md``, "What starts a task"): no
 signal, no task. A signal in a chat that has an open task ties its link to
 the newest open task instead of starting another; a new task starts only when
-no task in the chat is open. A handoff starts the task in the child chat,
-which owns the work now, keyed so that whichever chat's keeper gets there
-first creates it and the other finds it. Every create is keyed by
-``(chat, origin_ref)``, and a task a turn starts by that turn
-(``signals.turn_ref``), so a run that fires twice, or the start during the
-reply (``early.py``) and the keeper after it, start nothing new.
+no task in the chat is open. Work given to another Expert (a handoff or a
+delegation) starts its task in the chat it was given to (``given.py``),
+keyed so that whichever writer gets there first creates it and the others
+find it; a chat that work was given to starts that work's task even with no
+signal. Every create is keyed by ``(chat, origin_ref)``, and a task a turn
+starts by that turn (``signals.turn_ref``), so a run that fires twice, or the
+start during the reply (``early.py``) and the keeper after it, start nothing
+new.
 """
 
 import logging
@@ -20,17 +22,23 @@ from pydantic import BaseModel
 from backend.copilot.model import ChatMessage, ChatSessionInfo
 from backend.copilot.tasks.approvals import ParkContext
 from backend.copilot.tasks.delegation import works_for_another_chat
+from backend.copilot.tasks.given import (
+    first_typed_row,
+    given_draft,
+    start_given_work,
+    start_sent_work,
+    work_row_unsaved,
+)
 from backend.copilot.tasks.signals import (
     TaskSignal,
     ask_text,
     detect_signals,
     handoff_ref,
-    is_typed_by_customer,
     start_message,
     turn_ref,
 )
 from backend.copilot.tasks.words import fallback_title
-from backend.data.db_accessors import chat_db, expert_tasks_db
+from backend.data.db_accessors import expert_tasks_db
 from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskChanges,
@@ -38,9 +46,6 @@ from backend.data.expert_task_models import (
 )
 
 logger = logging.getLogger(__name__)
-
-# The handed-over message is a child chat's first row; a few cover a kickoff.
-_CHILD_FIRST_ROWS = 5
 
 
 class ChatRead(BaseModel):
@@ -82,6 +87,10 @@ async def open_chat_tasks(
     started = await start_for_signal(
         read, signals, turn_id=turn_id, open_tasks=open_tasks
     )
+    if started is None and not open_tasks:
+        started = await start_sent_work(
+            read.session, read.fresh_rows, read_from=read.fresh_from, turn_id=turn_id
+        )
     here = [signal for signal in signals if signal.child_session_id is None]
     tied = started if started is not None else signal_task(open_tasks)
     if tied is not None:
@@ -99,10 +108,11 @@ async def start_for_signal(
     """Start what *signals* start, and return the task started in this chat.
 
     Shared by the keeper and the start during the reply (``early.py``), which
-    only creates: links, ticks and status stay with the keeper. A handoff
-    starts its task in the child chat. In this chat a task starts only when
-    none is open (*open_tasks*, read here when not given: the keeper ties the
-    signals to the open one) and the chat is not a subtask thread."""
+    only creates: links, ticks and status stay with the keeper. Work given to
+    another Expert starts its task in the chat it was given to. In this chat
+    a task starts only when none is open (*open_tasks*, read here when not
+    given: the keeper ties the signals to the open one) and the chat is not
+    a subtask thread."""
     for signal in signals:
         if signal.child_session_id is not None:
             await start_handoff_task(read, signal, turn_id=turn_id)
@@ -127,39 +137,29 @@ def signal_task(open_tasks: Sequence[ExpertTask]) -> ExpertTask | None:
 async def start_handoff_task(
     read: ChatRead, signal: TaskSignal, *, turn_id: str | None
 ) -> ExpertTask | None:
-    """Start the task a handoff gave away, in the child chat that holds it."""
-    child_id = signal.child_session_id
-    user_id = read.session.user_id
-    if child_id is None:
+    """Start the task of work this chat gave another chat, in that chat."""
+    if signal.child_session_id is None:
         return None
-    child = await chat_db().get_chat_session_metadata(child_id)
-    if child is None or child.user_id != user_id:
-        return None
-    first = await first_typed_row(child_id, user_id)
-    draft = ExpertTaskDraft(
-        user_id=user_id,
-        session_id=child_id,
-        origin=ExpertTaskOrigin.HANDOFF,
-        origin_ref=handoff_ref(read.session.session_id),
-        title=fallback_title([], signal.prompt or (ask_text(first) if first else "")),
-        expert_id=child.expert_id,
+    return await start_given_work(
+        read.session.user_id,
         from_session_id=read.session.session_id,
-        start_message_id=first.id if first else None,
-        start_sequence=first.sequence if first else None,
+        child_session_id=signal.child_session_id,
+        prompt=signal.prompt,
         turn_id=turn_id,
     )
-    return await expert_tasks_db().create_expert_task(draft)
 
 
 async def with_start_message(task: ExpertTask) -> ExpertTask:
-    """*task*, given its start message if it is a starter task that has none.
+    """*task*, given its start message if it is a starter task, or the first
+    work another chat gave this one, that has none.
 
-    Onboarding records a starter task as soon as the chat exists, before the
-    starter's message is saved, so the start is the chat's first typed row,
-    filled in once that row exists. Any other task, or one whose write loses
-    to another writer, comes back as it was.
+    Onboarding records a starter task as soon as the chat exists, and the
+    delegation tool the task of the work it sends, both before that message
+    is saved, so the start is the chat's first typed row, filled in once that
+    row exists. Any other task, or one whose write loses to another writer,
+    comes back as it was.
     """
-    if task.origin != ExpertTaskOrigin.STARTER or task.start_message_id:
+    if task.start_message_id or not _starts_at_first_row(task):
         return task
     first = await first_typed_row(task.session_id, task.user_id)
     if first is None:
@@ -176,27 +176,26 @@ async def with_start_message(task: ExpertTask) -> ExpertTask:
     return written or task
 
 
-async def first_typed_row(session_id: str, user_id: str) -> ChatMessage | None:
-    page = await chat_db().get_chat_messages_paginated(
-        session_id,
-        limit=_CHILD_FIRST_ROWS,
-        user_id=user_id,
-        after_sequence=0,
-        before_sequence=_CHILD_FIRST_ROWS,
+def _starts_at_first_row(task: ExpertTask) -> bool:
+    if task.origin == ExpertTaskOrigin.STARTER:
+        return True
+    return (
+        task.origin == ExpertTaskOrigin.HANDOFF
+        and task.from_session_id is not None
+        and task.origin_ref == handoff_ref(task.from_session_id)
     )
-    if page is None:
-        return None
-    return next((row for row in page.messages if is_typed_by_customer(row)), None)
 
 
 async def _create_task(
     read: ChatRead, signals: Sequence[TaskSignal], *, turn_id: str | None
-) -> ExpertTask:
+) -> ExpertTask | None:
     first = signals[0]
     steps = next(
         (s.steps for s in signals if s.origin == ExpertTaskOrigin.TODO_LIST), []
     )
     start = start_message(read.rows, first.sequence)
+    if work_row_unsaved(read.session, start):
+        return None
     draft = ExpertTaskDraft(
         user_id=read.session.user_id,
         session_id=read.session.session_id,
@@ -211,35 +210,13 @@ async def _create_task(
         last_sequence=max(0, read.fresh_from - 1),
         turn_id=turn_id,
     )
-    handed_over = await _create_as_handed_over(read, draft)
-    if handed_over is not None:
-        return handed_over
+    given = await given_draft(read.session, draft, start)
+    if given is not None:
+        task = await expert_tasks_db().create_expert_task(given)
+        # A finished task of that work: this is new work in the chat.
+        if task.is_open:
+            return task
     return await expert_tasks_db().create_expert_task(draft)
-
-
-async def _create_as_handed_over(
-    read: ChatRead, draft: ExpertTaskDraft
-) -> ExpertTask | None:
-    """In a chat another chat handed its work to, the first task is that
-    work: the same task the handing chat's keeper starts. None when the chat
-    was not handed over, or that task has already finished."""
-    metadata = read.session.metadata
-    from_session_id = metadata.delegated_by_session_id
-    if not (from_session_id and metadata.handed_off_from_expert_id):
-        return None
-    first = await first_typed_row(draft.session_id, draft.user_id)
-    task = await expert_tasks_db().create_expert_task(
-        draft.model_copy(
-            update={
-                "origin": ExpertTaskOrigin.HANDOFF,
-                "origin_ref": handoff_ref(from_session_id),
-                "from_session_id": from_session_id,
-                "start_message_id": first.id if first else draft.start_message_id,
-                "start_sequence": first.sequence if first else draft.start_sequence,
-            }
-        )
-    )
-    return task if task.is_open else None
 
 
 async def _link_signals(task: ExpertTask, signals: Sequence[TaskSignal]) -> None:

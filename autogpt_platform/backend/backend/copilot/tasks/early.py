@@ -14,7 +14,8 @@ anything else at once; it never parses an output and never raises. Parsing,
 the flag read and the database run in a background task with a limit of their
 own (``task_early_start_timeout_s``); a failure is logged, and the keeper
 starts the task after the turn as before. Only the turn's first signal starts
-a task here, and each handoff or delegation. A task a turn starts is keyed by
+a task here, and each handoff or delegation. The delegation tool starts the
+task of the work it sends the same way (``start_given_work_soon``). A task a turn starts is keyed by
 the turn (``signals.turn_ref``) here and in the keeper, so the two never make
 two. The start only creates the task: links, ticks and status stay with the
 keeper, so an approval's link keeps the turn and place it was parked at.
@@ -36,6 +37,7 @@ from backend.copilot.response_model import (
 )
 from backend.copilot.service import strip_user_context_tags
 from backend.copilot.tasks.gating import tasks_enabled, tasks_may_be_on
+from backend.copilot.tasks.given import start_given_work
 from backend.copilot.tasks.rows import SIGN_IN_TYPES, answered_call
 from backend.copilot.tasks.signals import (
     APPROVAL_TYPE,
@@ -229,3 +231,39 @@ def _turn_message(
         metadata=entry.message_metadata or None,
     )
     return row if is_typed_by_customer(row) else None
+
+
+async def start_given_work_soon(
+    user_id: str,
+    *,
+    from_session_id: str,
+    child_session_id: str,
+    prompt: str,
+    turn_id: str | None,
+) -> None:
+    """Start the task of work just given to a thread the giving chat opened,
+    in that thread (``given.start_given_work``). The delegation tool spawns
+    it, never awaits it, as it sends the work. Never raises: with its own
+    limit, the flag read first, and a failure logged; the giving chat's
+    keeper, or the thread's own, starts the task after its turn."""
+    limit = config.task_early_start_timeout_s
+    try:
+        async with asyncio.timeout(limit):
+            if not await tasks_enabled(user_id):
+                return
+            await start_given_work(
+                user_id,
+                from_session_id=from_session_id,
+                child_session_id=child_session_id,
+                prompt=prompt,
+                turn_id=turn_id,
+            )
+    except TimeoutError:
+        logger.warning(
+            f"Early task start gave up after {limit}s (work given to "
+            f"{child_session_id[:8]}); a keeper starts it after its turn"
+        )
+    except (Exception, asyncio.CancelledError):
+        logger.exception(
+            f"Early task start failed (work given to {child_session_id[:8]})"
+        )

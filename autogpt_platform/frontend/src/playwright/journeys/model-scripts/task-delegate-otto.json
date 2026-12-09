@@ -1,0 +1,50 @@
+{
+  "description": "Otto is asked to get the weekly report from an expert named by id in the message, and delegates it with delegate_to_expert, waiting for nothing (wait_for_result 0): the prompt it passes on carries the expert's own script marker (task-delegate-expert.json), so the expert's thread plays that script. With tasks on, the work is the expert's task in their thread, and Otto's chat shows a pointer to it. expert-tasks-journey.spec.ts follows it (journey 18).",
+  "title": "The weekly report",
+  "turns": [
+    {
+      "expect_tools_offered": ["delegate_to_expert"],
+      "expect_system_text": "When a teammate's work comes back in time, give its result in your reply; when it does not, say who has it.",
+      "text": "I will ask your expert for the weekly report.",
+      "tool_calls": [
+        {
+          "name": "delegate_to_expert",
+          "input": {
+            "expert_id": {
+              "$from_user_text": {
+                "pattern": "Ask ([0-9a-f-]{36})"
+              }
+            },
+            "prompt": {
+              "$from_user_text": {
+                "pattern": ": (Write the weekly report \\[\\[script:task-delegate-expert#[A-Za-z0-9]+\\]\\])"
+              }
+            },
+            "wait_for_result": 0
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3100,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "delegate_to_expert",
+          "contains": "still running"
+        }
+      ],
+      "text": "Your expert is writing the weekly report in their chat.",
+      "usage": {
+        "input_tokens": 500,
+        "output_tokens": 15,
+        "cache_read_input_tokens": 25100,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

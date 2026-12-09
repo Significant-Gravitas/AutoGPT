@@ -836,6 +836,19 @@ class TestTaskNotes:
             "`TodoWrite` first, before any other tool." in notes
         )
 
+    def test_otto_carries_a_teammates_result_when_it_comes_back_in_time(self):
+        """Delegated work is the teammate's task, in their chat; Otto's reply
+        carries the result when the work came back within the wait."""
+        line = (
+            "- When a teammate's work comes back in time, give its result in "
+            "your reply; when it does not, say who has it."
+        )
+
+        assert line in prompting.get_task_supplement(True, otto=True)
+        assert line not in prompting.get_task_supplement(True, otto=False)
+        assert "comes back in time" not in prompting.SHARED_TOOL_NOTES
+        assert prompting.get_task_supplement(False, otto=True) == ""
+
     def test_the_to_do_first_rule_never_reaches_a_prompt_with_tasks_off(self):
         assert "before any other tool" not in prompting.SHARED_TOOL_NOTES
         assert prompting.get_task_supplement(False) == ""

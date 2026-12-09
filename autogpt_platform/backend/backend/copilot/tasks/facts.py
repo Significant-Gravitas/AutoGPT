@@ -26,6 +26,7 @@ from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel, Field
 
 from backend.copilot.model import ChatMessage
+from backend.copilot.tasks.delegation import is_teammate_thread
 from backend.copilot.tasks.rows import SIGN_IN_TYPES, ToolCall, tool_calls
 from backend.copilot.tasks.signals import (
     FILE_TOOL,
@@ -110,6 +111,9 @@ class TaskFacts(BaseModel):
     rows: RowFacts
     asks: TaskAsks | None = None
     """What the chat asks, as items; None when it could not be read."""
+    given_work: bool = False
+    """Work another chat delegated to this teammate's thread, which reports
+    back in its final message (``delegation.is_teammate_thread``)."""
 
 
 async def gather_facts(
@@ -141,6 +145,8 @@ async def gather_facts(
         standing=task.standing,
         rows=await _own_rows(rows, task, links, holds_chat_facts),
         asks=await _asks(task, read.last_sequence),
+        given_work=task.from_session_id is not None
+        and is_teammate_thread(read.session),
     )
 
 

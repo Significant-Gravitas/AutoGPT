@@ -18,7 +18,7 @@ from backend.copilot.response_model import (
     StreamToolInputAvailable,
     StreamToolOutputAvailable,
 )
-from backend.copilot.tasks import early, start
+from backend.copilot.tasks import early, given, start
 from backend.copilot.tasks.chat_rows_fixtures import assistant_row, user_row
 from backend.copilot.tasks.early import EarlyTaskStart
 from backend.copilot.tasks.signals import TaskSignal, turn_ref
@@ -376,7 +376,8 @@ async def test_with_tasks_off_no_task_is_read_or_written(
     mocker.patch.object(early, "tasks_enabled", AsyncMock(return_value=False))
     db = MagicMock()
     mocker.patch.object(start, "expert_tasks_db", return_value=db)
-    mocker.patch.object(start, "chat_db", return_value=db)
+    mocker.patch.object(given, "expert_tasks_db", return_value=db)
+    mocker.patch.object(given, "chat_db", return_value=db)
     watch = _watch()
 
     watch.observe(_todo_input())
@@ -528,3 +529,73 @@ async def test_text_and_other_chunks_are_ignored(spawned, flag, started):
     await _settle(spawned)
 
     started.assert_not_awaited()
+
+
+async def _give_work() -> None:
+    await early.start_given_work_soon(
+        "user-1",
+        from_session_id="otto-chat",
+        child_session_id="thread-1",
+        prompt="Write the report",
+        turn_id="turn-1",
+    )
+
+
+async def test_work_given_to_a_new_thread_starts_its_task_there(
+    flag, mocker: MockerFixture
+):
+    given = mocker.patch.object(early, "start_given_work", AsyncMock())
+
+    await _give_work()
+
+    given.assert_awaited_once_with(
+        "user-1",
+        from_session_id="otto-chat",
+        child_session_id="thread-1",
+        prompt="Write the report",
+        turn_id="turn-1",
+    )
+
+
+async def test_work_given_with_tasks_off_reads_and_writes_no_task(
+    mocker: MockerFixture,
+):
+    mocker.patch.object(early, "tasks_enabled", AsyncMock(return_value=False))
+    db = MagicMock()
+    mocker.patch.object(start, "expert_tasks_db", return_value=db)
+    mocker.patch.object(given, "expert_tasks_db", return_value=db)
+    mocker.patch.object(given, "chat_db", return_value=db)
+
+    await _give_work()
+
+    assert db.mock_calls == []
+
+
+async def test_a_given_works_start_slower_than_its_limit_is_cut_off_and_logged(
+    flag, mocker: MockerFixture, caplog
+):
+    never = asyncio.Event()
+
+    async def stuck(*_args: Any, **_kwargs: Any) -> None:
+        await never.wait()
+
+    mocker.patch.object(early, "start_given_work", side_effect=stuck)
+    mocker.patch.object(early.config, "task_early_start_timeout_s", 0.05)
+
+    with caplog.at_level(logging.WARNING, logger=early.logger.name):
+        await _give_work()
+
+    assert "gave up after 0.05s" in caplog.text
+
+
+async def test_a_given_works_start_that_fails_is_logged_and_never_raised(
+    flag, mocker: MockerFixture, caplog
+):
+    mocker.patch.object(
+        early, "start_given_work", AsyncMock(side_effect=RuntimeError("db down"))
+    )
+
+    with caplog.at_level(logging.ERROR, logger=early.logger.name):
+        await _give_work()
+
+    assert "db down" in caplog.text

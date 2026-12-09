@@ -47,6 +47,8 @@ import smallAnswerAgain from "./model-scripts/small-answer-again.json";
 import compactionMid from "./model-scripts/task-compaction-mid.json";
 import compactionNext from "./model-scripts/task-compaction-next.json";
 import compactionStart from "./model-scripts/task-compaction-start.json";
+import delegateExpert from "./model-scripts/task-delegate-expert.json";
+import delegateOtto from "./model-scripts/task-delegate-otto.json";
 import handoffExpert from "./model-scripts/task-handoff-expert.json";
 import handoffOtto from "./model-scripts/task-handoff-otto.json";
 import quickAnswer from "./model-scripts/task-quick-answer.json";
@@ -1135,6 +1137,146 @@ test.describe("tasks, flag on", () => {
     await test.step("J17.5 each model turn ran once and was charged as billed", async () => {
       expectEachTurnOnce(await readJournal(run.nonce), todoFirstReply);
       await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce]);
+    });
+  });
+
+  test("J18. Otto delegates: the task is in the expert's thread, Otto's chat points to it, the file comes back", async ({
+    page,
+    journeyUser,
+    heldReplies,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const otto = scriptedRun("task-delegate-otto");
+    const child = scriptedRun("task-delegate-expert");
+    let expert = {} as Expert;
+    let ottoChat = "";
+    let task = {} as Task;
+
+    await test.step("J18.1 tasks are on and an expert is hired", async () => {
+      await expectTasksOn(page);
+      expert = await hireExpert(page);
+    });
+
+    await test.step("J18.2 Otto delegates the work to the expert and does not wait for it", async () => {
+      heldReplies.hold(child.nonce);
+      await startChat(
+        page,
+        `Ask ${expert.id} for this: Write the weekly report ${child.marker} ${otto.marker}`,
+      );
+      await expect(
+        page.getByText(delegateOtto.turns[1].text!, { exact: true }),
+        "Otto should say the expert is on it",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      ottoChat = await currentSessionID(page);
+      await expectChatSettled(page, ottoChat);
+    });
+
+    await test.step("J18.3 while the expert works, the task is theirs, in their thread, given from Otto's chat", async () => {
+      await expect
+        .poll(
+          async () =>
+            (await readJournal(child.nonce)).filter(
+              (entry) => entry.kind === "turn",
+            ).length,
+          {
+            message: "the expert's closing reply should be held",
+            timeout: MODEL_TURN_TIMEOUT,
+          },
+        )
+        .toBe(2);
+      const { tasks, pointers } = await chatTasks(page, ottoChat);
+      expect(tasks, "Otto's chat has no task of its own").toEqual([]);
+      expect(pointers, "Otto's chat points to one task").toHaveLength(1);
+      task = pointers[0];
+      expect(task.status, "the task works while the expert does").toBe(
+        "WORKING",
+      );
+      expect(task.origin).toBe("HANDOFF");
+      expect(task.from_session_id, "given from Otto's chat").toBe(ottoChat);
+      expect(task.expert?.id, "the expert owns it").toBe(expert.id);
+      expect(task.session_id, "in the expert's thread").not.toBe(ottoChat);
+      const thread = await chatTasks(page, task.session_id);
+      expect(
+        thread.tasks.map((t) => t.id),
+        "the expert's thread holds the task",
+      ).toEqual([task.id]);
+    });
+
+    await test.step("J18.4 Otto's chat shows a pointer card naming the expert, not a task card", async () => {
+      const pointer = pointerCards(page);
+      await expect(pointer, "one pointer card").toHaveCount(1, {
+        timeout: KEEPER_TIMEOUT,
+      });
+      await expect(pointer).toContainText(expert.name);
+      await expect(taskCards(page), "no task card in Otto's chat").toHaveCount(
+        0,
+      );
+    });
+
+    await test.step("J18.5 Home shows the expert working while the work runs, never Ready", async () => {
+      const feed = await homeFeed(page);
+      const row = feed.team.find((member) => member.expert?.id === expert.id);
+      expect(row?.state, "the team row has the expert working").toBe("working");
+      expect(feed.summary.working, "one task in motion").toBe(1);
+      await openTasksHome(page);
+      const line = await teamMemberLine(page, expert.name);
+      expect(line, "Home's team row never says Ready").not.toBe("Ready");
+      expect(line, "Home's team row says the expert works").toBe(
+        row?.line ?? "Working",
+      );
+    });
+
+    await test.step("J18.6 once the expert's reply ends, the task is Done with report.md, on the pointer and on Home", async () => {
+      await heldReplies.release(child.nonce);
+      await expectChatSettled(page, task.session_id);
+      await expect
+        .poll(
+          async () => {
+            const { pointers } = await chatTasks(page, ottoChat);
+            const done = pointers.find((pointer) => pointer.id === task.id);
+            return [
+              done?.status ?? null,
+              (done?.result?.files ?? []).map((file) => file.name),
+            ];
+          },
+          {
+            message: "Otto's pointer should read Done with the expert's file",
+            timeout: KEEPER_TIMEOUT,
+          },
+        )
+        .toEqual(["DONE", ["report.md"]]);
+      const resultCard = (await homeFeed(page)).cards.find(
+        (card) => card.task.id === task.id,
+      );
+      expect(
+        resultCard ? [resultCard.kind, resultCard.task.status] : null,
+        "Home's feed holds the result",
+      ).toEqual(["result", "DONE"]);
+      await page.reload();
+      await expect(
+        yourTasks(page).getByRole("button", { name: "Open report.md" }),
+        "Home's result card lists the file",
+      ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+      await openChat(page, ottoChat);
+      const pointer = pointerCards(page);
+      await expect(pointer).toHaveAttribute("data-status", "done", {
+        timeout: KEEPER_TIMEOUT,
+      });
+      await expect(pointer).toContainText(
+        `The result is in ${expert.name}'s chat.`,
+      );
+    });
+
+    await test.step("J18.7 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(otto.nonce), delegateOtto);
+      expectEachTurnOnce(await readJournal(child.nonce), delegateExpert);
+      // Otto's title request quotes its message, whose first marker is the
+      // expert's, so both chats' titles are journaled under the expert's run.
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [otto.nonce, child.nonce],
+        { followUps: [otto.nonce] },
+      );
     });
   });
 });

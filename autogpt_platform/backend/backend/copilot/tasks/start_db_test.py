@@ -103,22 +103,6 @@ _SIGNALS = {
         ExpertTaskOrigin.WAITING,
         None,
     ),
-    "delegate": (
-        [
-            call_row(1, "call-d", "delegate_to_expert", {"prompt": "Check it"}),
-            tool_row(
-                2,
-                "call-d",
-                {
-                    "type": "mcp_tool_output",
-                    "status": "running",
-                    "sub_session_id": "c-1",
-                },
-            ),
-        ],
-        ExpertTaskOrigin.HANDOFF,
-        ("child_chat", "c-1"),
-    ),
 }
 
 
@@ -304,20 +288,33 @@ async def test_the_child_chat_finding_its_work_first_starts_the_same_task(user_i
     ]
 
 
-async def test_a_delegated_thread_leaves_the_task_to_the_chat_that_asked(user_id):
-    parent_id = await new_chat(user_id)
+@pytest.mark.parametrize("own_expert", [False, True], ids=["Otto's", "an Expert's"])
+async def test_a_subtask_thread_leaves_the_task_to_the_chat_that_asked(
+    user_id, own_expert
+):
+    """A ``run_sub_session`` thread keeps its caller's Expert: the caller's
+    chat keeps the task, and the thread starts none."""
+    expert_id = await new_expert(user_id) if own_expert else None
+    parent_id = await new_chat(user_id, expert_id)
     row = await PrismaChatSession.prisma().create(
         data={
             "userId": user_id,
-            "metadata": SafeJson({"delegated_by_session_id": parent_id}),
+            **({"expertId": expert_id} if expert_id else {}),
+            "metadata": SafeJson(
+                {
+                    "delegated_by_session_id": parent_id,
+                    "delegated_by_expert_id": expert_id,
+                }
+            ),
         }
     )
+    sent = user_row(0, "Draft it", from_session_id=parent_id, from_expert_id=expert_id)
+    rows = [sent, *todo_call(1, "c", ("A", "todo"))]
 
-    started = await open_chat_tasks(
-        await _read(row.id, todo_call(1, "c", ("A", "todo"))), [], turn_id="t"
-    )
+    started = await open_chat_tasks(await _read(row.id, rows), [], turn_id="t")
 
     assert started == []
+    assert await expert_tasks.list_chat_tasks(row.id, user_id) == []
 
 
 async def _handed_over_chat(user_id: str, expert_id: str, parent_id: str) -> str:

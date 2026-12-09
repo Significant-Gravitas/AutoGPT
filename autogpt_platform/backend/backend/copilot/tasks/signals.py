@@ -11,8 +11,11 @@ call with an answer proving it went through:
 2. ``schedule_routine`` switching a routine on, or ``schedule_followup``
    creating a schedule;
 3. a wait on the customer: an approval card, an open question, a sign-in;
-4. ``handoff_to_expert`` (the work moves to the child chat) or
-   ``delegate_to_expert`` (the work stays here, linked to the child chat).
+4. ``handoff_to_expert`` (the work moves to the child chat for good) or
+   ``delegate_to_expert`` (the work is the teammate's task in their thread,
+   with a pointer here), whether or not the teammate answered within the
+   wait. Work sent to a thread this chat opened before is left to that
+   thread to key.
 
 The fifth, a starter task or a tracked chat, is an explicit call
 (``starter.py``), not a row.
@@ -64,9 +67,10 @@ _ANSWER_KEYS = ("held_calls_answered", "held_call")
 # (``api/features/tasks/answer.py``): the person's own answer, sent for them
 # to the chat, so the keeper counts where it was given.
 HOME_ANSWER_KEY = "home_answer"
-# A delegation whose work goes on after this turn; one that came back done,
-# failed or cancelled in the same turn handed nothing over.
-_DELEGATION_CONTINUES = frozenset({"running", "queued", "unconfirmed"})
+# A delegation that reached the teammate: still going, waiting for a slot,
+# possibly sent, or already answered within the wait. One that errored or was
+# cancelled gave nothing.
+_DELEGATION_GIVEN = frozenset({"running", "queued", "unconfirmed", "completed"})
 
 
 class TaskSignal(BaseModel):
@@ -78,7 +82,8 @@ class TaskSignal(BaseModel):
     steps: list[ExpertTaskStep] = Field(default_factory=list)
     link: ExpertTaskLinkDraft | None = None
     child_session_id: str | None = None
-    """Set for a handoff: the chat the work now lives in."""
+    """Set for work given to another Expert (a handoff or a delegation): the
+    chat the work lives in, which holds its task."""
     prompt: str = ""
     """The work as it was handed over, for the new task's title."""
 
@@ -160,10 +165,16 @@ def ask_text(row: ChatMessage) -> str:
     return strip_injected_context_for_display(row.content or "").strip()
 
 
-def handoff_ref(from_session_id: str) -> str:
-    """The key of the task a handoff from *from_session_id* starts in the
-    child chat; both chats can work it out, so either side creates it once."""
-    return f"handoff:{from_session_id}"
+def handoff_ref(from_session_id: str, at: int | None = None) -> str:
+    """The key of the task work from *from_session_id* starts in the chat it
+    was given to. The first work a chat gives is keyed by that chat alone, so
+    the giving chat and the receiving one can both work it out and either
+    creates it once; later work sent to the same chat is keyed by the
+    sequence of the row that brought it (*at*), which only the receiving
+    chat knows."""
+    if at is None:
+        return f"handoff:{from_session_id}"
+    return f"handoff:{from_session_id}:{at}"
 
 
 def turn_ref(turn_id: str) -> str:
@@ -222,9 +233,16 @@ def _handoff_signal(call: ToolCall) -> TaskSignal | None:
         if status != "transferred":
             return None
         return TaskSignal(**base, child_session_id=child)
-    if status not in _DELEGATION_CONTINUES:
+    if status not in _DELEGATION_GIVEN or _continues_a_thread(call):
         return None
-    return TaskSignal(**base, link=ExpertTaskLinkDraft(kind="child_chat", ref_id=child))
+    return TaskSignal(**base, child_session_id=child)
+
+
+def _continues_a_thread(call: ToolCall) -> bool:
+    """A delegation sent to a thread this chat opened before: only that
+    thread knows which of its rows the new work is, so it keys the task."""
+    resumed = call.args.get("delegated_session_id")
+    return isinstance(resumed, str) and bool(resumed.strip())
 
 
 def _schedule_link(call: ToolCall) -> ExpertTaskLinkDraft | None:
