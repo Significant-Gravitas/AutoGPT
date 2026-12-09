@@ -1,7 +1,16 @@
+---
+description: Create and edit Google Docs, including appending Markdown or text, formatting, find and replace, and exporting to PDF or Word.
+layout:
+  description:
+    visible: false
+---
+
 # Google Docs
 <!-- MANUAL: file_description -->
 Blocks for creating and editing Google Docs documents.
 <!-- END MANUAL -->
+
+[Google Docs on AutoGPT](https://agpt.co/integrations/google-docs/)
 
 ## Google Docs Append Markdown
 

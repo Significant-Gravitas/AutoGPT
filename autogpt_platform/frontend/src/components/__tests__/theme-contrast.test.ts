@@ -60,7 +60,7 @@ const PAIRS: [text: string, background: string, minimum: number][] = [
 // as they are until design picks new values; a change to either colour moves
 // the ratio and fails here, so the list only ever shrinks deliberately.
 const LIGHT_BELOW_MINIMUM: Record<string, string> = {
-  "foreground-tertiary on canvas": "3.50",
+  "foreground-tertiary on canvas": "3.66",
   "foreground-tertiary on surface": "3.72",
   "foreground-tertiary on surface-muted": "3.57",
   "error-inverse on surface-inverse": "3.54",

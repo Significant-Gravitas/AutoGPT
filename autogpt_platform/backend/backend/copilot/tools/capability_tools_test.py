@@ -12,6 +12,7 @@ import pytest
 from prisma.enums import ReviewStatus
 
 from backend.blocks._base import BlockType
+from backend.blocks.basic import StoreValueBlock
 from backend.copilot.capabilities.index import CapabilityIndex
 from backend.copilot.capabilities.mcp_review import (
     COPILOT_MCP_NODE_PREFIX,
@@ -901,6 +902,12 @@ def _review(
     return review
 
 
+def _switched_off_block() -> StoreValueBlock:
+    block = StoreValueBlock()
+    block.disabled = True
+    return block
+
+
 async def test_resume_block_review_delegates_to_continue_run_block():
     with patch(
         "backend.copilot.tools.resume_capability.ContinueRunBlockTool._execute",
@@ -930,7 +937,7 @@ async def test_resume_with_overrides_uses_up_a_disabled_blocks_approval():
         patch("backend.copilot.tools.continue_run_block.review_db", return_value=db),
         patch(
             "backend.copilot.tools.resume_capability.get_block",
-            return_value=MagicMock(disabled=True),
+            return_value=_switched_off_block(),
         ),
         patch(
             "backend.copilot.tools.resume_capability.RunBlockTool._execute",
@@ -940,7 +947,8 @@ async def test_resume_with_overrides_uses_up_a_disabled_blocks_approval():
         result = await ResumeCapabilityTool()._execute(
             USER, session, review_id=review_id, input_overrides={"text": "changed"}
         )
-    assert isinstance(result, ErrorResponse) and "disabled" in result.message
+    assert isinstance(result, ErrorResponse)
+    assert result.message == _switched_off_block().disabled_message()
     run.assert_not_awaited()
     db.delete_review_by_node_exec_id.assert_awaited_once_with(review_id, USER)
 

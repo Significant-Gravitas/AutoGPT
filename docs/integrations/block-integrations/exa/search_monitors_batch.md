@@ -1,7 +1,16 @@
+---
+description: Delete, pause or unpause many Exa Search Monitors at once by name, status or metadata filter.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Search Monitors Batch
 <!-- MANUAL: file_description -->
 Blocks for deleting, pausing or unpausing many Exa Search Monitors at once by filter.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Batch Search Monitors
 
