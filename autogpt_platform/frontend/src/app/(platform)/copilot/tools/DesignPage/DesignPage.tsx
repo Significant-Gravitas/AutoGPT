@@ -66,7 +66,7 @@ export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
       >
         {output.saved ? "Page saved" : "Page preview"}
       </Text>
-      <Page page={output.page} />
+      {output.saved ? null : <Page page={output.page} />}
       {outdated ? (
         <Text variant="body" tone="secondary" role="status">
           A newer version of this page exists, so this preview can&apos;t be

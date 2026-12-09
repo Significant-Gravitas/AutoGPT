@@ -87,6 +87,8 @@ describe("page preview card", () => {
     renderParts([pagePart({ output: { ...output, saved: true, page } })]);
 
     expect(screen.getByText("Page saved")).toBeDefined();
+    // The page itself is in the card; drawing it here too showed it twice.
+    expect(screen.queryByText("Pick a keyword to draft.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Posts Page" }));
     expect(
