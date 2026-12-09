@@ -1983,6 +1983,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1000000,
                 max_output_tokens=524288,
                 price_tier=2,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=3,
                     input_credits_per_1m=120.0,

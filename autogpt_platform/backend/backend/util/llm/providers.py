@@ -189,6 +189,9 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     "z-ai/glm-5.3-flash": "low",
     "z-ai/glm-5.4": "low",
     "minimax/minimax-m3.1-flash": "low",
+    # Answered nothing at 16 tokens on one of three short prompts (live,
+    # 2026-12-09); ``low`` with the floor answered each.
+    "minimax/minimax-m4": "low",
     # Reasons at ``high`` by default. OpenRouter lists [high, none], but
     # ``none`` and ``enabled: false`` get a 400 from Mistral, which takes only
     # high, medium and low; at ``low`` a 16-token call still reasons its whole
