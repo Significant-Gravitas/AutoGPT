@@ -38,7 +38,11 @@ from backend.copilot.service import (
 )
 from backend.copilot.tasks.gating import tasks_enabled, tasks_may_be_on
 from backend.copilot.tasks.opening import first_typed_row
-from backend.copilot.tasks.plain_titles import chat_title_for_task, plain_title
+from backend.copilot.tasks.plain_titles import (
+    chat_title_for_task,
+    may_be_plain,
+    plain_title,
+)
 from backend.copilot.tasks.words import TITLE_MAX_CHARS, card_line
 from backend.data.db_accessors import chat_db, expert_tasks_db
 from backend.data.expert_task_models import (
@@ -67,8 +71,11 @@ async def create_titled(
     """*draft*'s task, saved by *create*, with the short title it is owed:
     the chat's title when it is the chat's first task and the chat has one;
     else, for any other task, a short title from *ask* (what its plain title
-    was cut from), written in the background. A task another writer created
-    first comes back as it is."""
+    was cut from), written in the background. A starter task and "Getting
+    started" are created with their own title. A task another writer
+    created first comes back as it is."""
+    if not may_be_plain(draft):
+        return await create(draft)
     earlier = await expert_tasks_db().list_chat_tasks(draft.session_id, draft.user_id)
     first = not earlier
     chat_title = await _chat_title(draft.session_id) if first else None

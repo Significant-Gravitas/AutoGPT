@@ -13,6 +13,7 @@ from backend.copilot.tasks.chat_rows_fixtures import user_row
 from backend.copilot.tasks.keeper_fixtures import make_task
 from backend.copilot.tasks.title_fixtures import title_response
 from backend.copilot.tasks.words import GETTING_STARTED, UNTITLED, fallback_title
+from backend.data.expert_task_fixtures import task_draft
 
 pytestmark = pytest.mark.asyncio
 
@@ -77,6 +78,52 @@ async def test_the_chat_title_leaves_a_task_whose_title_was_written(
 
     await titles.chat_title_landed("chat-1", "user-1", "Client Folders")
 
+    db.update_expert_task.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "draft",
+    [
+        task_draft(
+            "user-1",
+            "chat-1",
+            origin=ExpertTaskOrigin.WAITING,
+            title=GETTING_STARTED,
+            steps=(),
+        ),
+        task_draft(
+            "user-1",
+            "chat-1",
+            origin=ExpertTaskOrigin.STARTER,
+            title="Plan the offsite",
+        ),
+    ],
+    ids=["getting-started", "starter"],
+)
+@pytest.mark.parametrize("first", [True, False], ids=["first", "later"])
+async def test_a_task_created_with_a_title_of_its_own_keeps_it(
+    db, mocker: MockerFixture, draft, first
+):
+    """Neither the chat's title nor a short title replaces "Getting started"
+    or a starter task's picked title as the task is created."""
+    if not first:
+        db.list_chat_tasks.return_value = [
+            make_task(id="task-0", status=ExpertTaskStatus.DONE)
+        ]
+    chat = mocker.patch.object(titles, "chat_db")
+    chat.return_value.get_chat_session_metadata = AsyncMock(
+        return_value=MagicMock(title="Scout's First Steps")
+    )
+    spawn = mocker.patch.object(titles, "spawn_background_task")
+    create = AsyncMock(
+        side_effect=lambda made: make_task(title=made.title, origin=made.origin)
+    )
+
+    task = await titles.create_titled(draft, ask="Which outcome?", create=create)
+
+    [made] = create.await_args_list
+    assert task.title == made.args[0].title == draft.title
+    spawn.assert_not_called()
     db.update_expert_task.assert_not_awaited()
 
 

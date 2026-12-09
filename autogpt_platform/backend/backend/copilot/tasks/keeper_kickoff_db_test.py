@@ -43,10 +43,12 @@ def tasks_on(mocker):
     return mocker.patch.object(keeper, "tasks_enabled", return_value=True)
 
 
-async def _kicked_off(user_id: str) -> tuple[str, str]:
-    """A new hire's chat after its kickoff turn opened the card."""
+async def _kicked_off(user_id: str, *, title: str | None = None) -> tuple[str, str]:
+    """A new hire's chat after its kickoff turn opened the card; *title* is
+    the chat's own, which a real kickoff's title request saves as the turn
+    starts, before the keeper reads the card."""
     expert_id = await new_expert(user_id)
-    chat_id = await new_chat(user_id, expert_id)
+    chat_id = await new_chat(user_id, expert_id, title=title)
     rows = [kickoff_row(0, expert_id), *onboarding_card(1, "card")]
     await turn_ends(user_id, chat_id, 1, rows)
     return expert_id, chat_id
@@ -70,6 +72,22 @@ async def test_the_opening_question_waits_on_the_person_as_a_task(user_id):
     [card] = [card for card in feed.cards if card.task.id == task.id]
     assert card.kind == "question"
     assert card.expert is not None and card.expert.id == expert_id
+
+
+async def test_the_opening_question_keeps_getting_started_in_a_titled_chat(user_id):
+    """The chat's title is the hidden kickoff's, not anything the person
+    asked, so the task keeps "Getting started" until its first to-do list
+    names it."""
+    _, chat_id = await _kicked_off(user_id, title="Scout's First Steps")
+
+    task = await _task(chat_id)
+    assert (task.status, task.title) == (S.NEEDS_YOU, "Getting started")
+
+    plan = todo_call(4, "plan", ("Set up the weekly digest", "in_progress"))
+    await turn_ends(user_id, chat_id, 2, [user_row(3, ONBOARDING_ANSWER), *plan])
+
+    task = await _task(chat_id)
+    assert (task.status, task.title) == (S.WORKING, "Set up the weekly digest")
 
 
 async def test_an_answer_whose_reply_starts_nothing_closes_the_task_seen(user_id):

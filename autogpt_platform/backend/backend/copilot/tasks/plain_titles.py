@@ -22,7 +22,7 @@ from backend.copilot.tasks.words import (
     fallback_title,
 )
 from backend.data.db_accessors import chat_db
-from backend.data.expert_task_models import ExpertTask
+from backend.data.expert_task_models import ExpertTask, ExpertTaskDraft
 
 
 def chat_title_for_task(title: str | None) -> str | None:
@@ -37,7 +37,7 @@ async def plain_title(task: ExpertTask, rows: Sequence[ChatMessage] = ()) -> boo
     """Whether *task*'s title is still the plain one it was created with,
     read against the row that started it (from *rows*, else read), else the
     rows the customer typed in *rows*."""
-    if not _may_be_plain(task):
+    if not may_be_plain(task):
         return False
     if task.title == UNTITLED:
         return True
@@ -49,7 +49,7 @@ async def plain_title(task: ExpertTask, rows: Sequence[ChatMessage] = ()) -> boo
 def is_fallback_title(task: ExpertTask, asks: Iterable[str]) -> bool:
     """Whether *task*'s title is "New task", or one of *asks* cut to a
     title. A starter task's picked title and "Getting started" never are."""
-    if not _may_be_plain(task):
+    if not may_be_plain(task):
         return False
     if task.title == UNTITLED:
         return True
@@ -100,5 +100,7 @@ def _given_at_first_row(task: ExpertTask) -> bool:
     )
 
 
-def _may_be_plain(task: ExpertTask) -> bool:
+def may_be_plain(task: ExpertTask | ExpertTaskDraft) -> bool:
+    """Whether *task*'s title may be a plain one at all: never a starter
+    task's, which the person picked, nor "Getting started"."""
     return task.origin != ExpertTaskOrigin.STARTER and task.title != GETTING_STARTED

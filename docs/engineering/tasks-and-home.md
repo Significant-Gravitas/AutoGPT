@@ -208,7 +208,10 @@ chat's reading point (`detect_signals`). Both paths act through
     the plain one ("New task", or the ask that started the task cut to a
     title, `plain_titles.plain_title`), so it never replaces a title written
     since. A starter task keeps the title the person picked, and "Getting
-    started" stays until the first to-do item replaces it. A task that got
+    started" stays until the first to-do item replaces it: both are created
+    with their own title, never the chat's or a short one
+    (`plain_titles.may_be_plain`), as a kickoff chat's title is the hidden
+    kickoff's, not anything the person asked. A task that got
     neither title is named by level 3 on its first keeping (see Level 3).
     The chat's title generator itself is unchanged, and with tasks off
     nothing here runs: a task is created only with tasks on, and
