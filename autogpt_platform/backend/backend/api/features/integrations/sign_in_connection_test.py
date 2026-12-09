@@ -2,7 +2,7 @@ import asyncio
 import logging
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import fastapi
 import fastapi.testclient
@@ -19,7 +19,7 @@ from backend.integrations.oauth import google as google_oauth
 from backend.integrations.oauth import microsoft_tokens
 from backend.integrations.oauth.google import GoogleOAuthHandler
 from backend.integrations.oauth.sign_in import SignInConnectionError
-from backend.util import encryption
+from backend.util import encryption, posthog_client
 
 app = fastapi.FastAPI(exception_handlers=rest_app.exception_handlers)
 # Mirror the prefix rest_api.py mounts it under.
@@ -142,6 +142,21 @@ def google(monkeypatch):
     return MagicMock(answer=answer, posts=posts)
 
 
+@pytest.fixture
+def capture(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    posthog = Mock()
+    monkeypatch.setattr(posthog_client, "get_posthog_client", lambda: posthog)
+    return posthog.capture
+
+
+def _connections(capture: Mock) -> list[tuple[str, dict]]:
+    return [
+        (c.kwargs["distinct_id"], c.kwargs["properties"])
+        for c in capture.call_args_list
+        if c.kwargs["event"] == "integration_connected"
+    ]
+
+
 def test_only_the_frontends_sign_in_token_is_accepted():
     res = client.post("/api/auth/sign-in-connection", json=GOOGLE_BODY)
 
@@ -164,6 +179,36 @@ def test_a_google_sign_in_starts_the_accounts_connection(store, google):
     # The token goes to Google in the body, never in a URL.
     assert google.posts[0]["url"] == GoogleOAuthHandler.TOKEN_INFO_ENDPOINT
     assert google.posts[0]["data"] == {"access_token": "ya29.sign-in-access"}
+
+
+def test_a_sign_in_reports_the_connection_it_starts(store, google, capture):
+    res = client.post("/api/auth/sign-in-connection", json=GOOGLE_BODY)
+
+    assert res.json() == {"result": "created"}
+    ((user_id, connected),) = _connections(capture)
+    assert user_id == "user-1"
+    assert connected["provider"] == "google"
+    assert connected["credential_type"] == "oauth2"
+    assert connected["method"] == "sign_in"
+    assert "surface" not in connected
+
+
+@pytest.mark.parametrize(
+    "saved_scopes, result",
+    [
+        ([GMAIL], "updated"),
+        ([GMAIL, CALENDAR, "https://www.googleapis.com/auth/drive.file"], "kept"),
+    ],
+)
+def test_a_returning_sign_in_reports_no_new_connection(
+    store, google, capture, saved_scopes, result
+):
+    store.saved.append(_google_connection("pat@gmail.com", saved_scopes))
+
+    res = client.post("/api/auth/sign-in-connection", json=GOOGLE_BODY)
+
+    assert res.json() == {"result": result}
+    assert _connections(capture) == []
 
 
 def test_a_token_from_another_google_client_is_refused(store, google):

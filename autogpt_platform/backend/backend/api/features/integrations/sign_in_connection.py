@@ -54,6 +54,7 @@ from backend.integrations.oauth.sign_in import (
 )
 from backend.integrations.providers import ProviderName
 from backend.util.encryption import JSONCryptor
+from backend.util.product_analytics import track_integration_connected
 from backend.util.settings import Settings
 
 from .router import (
@@ -395,6 +396,12 @@ async def keep_sign_in_connection(
         )
         return "skipped"
     await creds_manager.create(user_id, credentials)
+    track_integration_connected(
+        user_id=user_id,
+        provider=credentials.provider,
+        credential_type=credentials.type,
+        method="sign_in",
+    )
     trigger_inbox_discovery_in_background(
         user_id,
         credentials.provider,
