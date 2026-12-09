@@ -557,9 +557,9 @@ def test_safe_error_detail_is_truncated() -> None:
 
 def test_safe_error_detail_is_fast_on_a_huge_body() -> None:
     body = "a" * 200_000 + " alice@example.com"
-    start = time.monotonic()
+    start = time.thread_time()
     assert product_analytics.safe_error_detail(body) == "a" * 200
-    assert time.monotonic() - start < 1
+    assert time.thread_time() - start < 1
 
 
 def test_safe_error_detail_drops_a_word_cut_by_the_scan_limit() -> None:
@@ -597,6 +597,18 @@ def test_the_onboarding_role_is_set_on_the_person(
     assert event == "$set"
     assert properties["$set"] == person
     assert "$set_once" not in properties
+
+
+@pytest.mark.parametrize("step", ["interview", "brain_dump"])
+def test_the_onboarding_reply_step_is_set_on_the_person(
+    capture: Mock, step: str
+) -> None:
+    assert product_analytics.set_onboarding_reply_step(user_id="user-1", step=step)
+
+    event, properties = _only_call(capture)
+    assert capture.call_args.kwargs["distinct_id"] == "user-1"
+    assert event == "$set"
+    assert properties["$set"] == {"onboarding_reply_step": step}
 
 
 def test_the_backfilled_role_never_replaces_one_posthog_holds(capture: Mock) -> None:

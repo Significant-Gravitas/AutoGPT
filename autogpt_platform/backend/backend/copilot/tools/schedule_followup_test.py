@@ -1,10 +1,11 @@
 """Tests for ScheduleFollowupTool."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND
 from backend.copilot.tools.models import ErrorResponse
 from backend.copilot.tools.schedule_followup import (
     ScheduleCreatedResponse,
@@ -324,6 +325,31 @@ async def test_session_id_override_rejects_session_not_owned(tool, session):
 
 
 @pytest.mark.asyncio
+async def test_session_id_override_rejects_an_onboarding_interview(tool, session):
+    """An interview takes only its owner's own messages, so it is never a
+    followup's target, and is answered like a session that is not there."""
+    interview = MagicMock(expert_id=session.expert_id)
+    interview.metadata.kind = ONBOARDING_INTERVIEW_KIND
+    mock_client = AsyncMock()
+
+    with (
+        patch(f"{_TOOL_PATH}.get_scheduler_client", return_value=mock_client),
+        patch(f"{_TOOL_PATH}.get_chat_session", new=AsyncMock(return_value=interview)),
+    ):
+        result = await tool._execute(
+            user_id=_USER,
+            session=session,
+            message="x",
+            delay_seconds=600,
+            session_id="session-interview",
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "session_not_found"
+    mock_client.add_copilot_turn_schedule.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_session_id_override_rejects_different_memory_scope(tool, session):
     session.expert_id = "expert-a"
     other_session_id = "session-for-expert-b"
@@ -531,3 +557,70 @@ async def test_schedule_created_is_attributed_to_the_scheduling_chat(
         target_chat_session_id=target,
         is_recurring=False,
     )
+
+
+@pytest.mark.asyncio
+async def test_asking_again_for_a_followup_already_set_adds_no_second_one(
+    tool, session
+):
+    """SECRT-2681: asked twice for the same noon check, it ran twice."""
+    mock_user_db = MagicMock()
+    mock_user_db().get_user_by_id = AsyncMock(return_value=MagicMock(timezone="UTC"))
+    existing = _info(cron="0 12 * * *").model_copy(
+        update={"id": "noon-check", "session_id": None, "message": "trending check"}
+    )
+    mock_client = AsyncMock()
+    mock_client.get_execution_schedules = AsyncMock(return_value=[existing])
+    tracked = MagicMock()
+
+    with (
+        patch(f"{_TOOL_PATH}.user_db", return_value=mock_user_db()),
+        patch(f"{_TOOL_PATH}.get_scheduler_client", return_value=mock_client),
+        patch(f"{_TOOL_PATH}.track_chat_outcome", new=tracked),
+    ):
+        result = await tool._execute(
+            user_id=_USER,
+            session=session,
+            message="trending check",
+            cron="0 12 * * *",
+        )
+
+    assert isinstance(result, ScheduleCreatedResponse)
+    assert result.already_scheduled is True
+    assert result.schedule_id == "noon-check"
+    assert "no second one was added" in result.message
+    mock_client.add_copilot_turn_schedule.assert_not_awaited()
+    tracked.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_one_shot_that_has_already_fired_is_set_up_again(tool, session):
+    """A job list read just before a one-shot fired can still hold it. Asked
+    for the same check again, a new one is made: the old one is spent."""
+    mock_user_db = MagicMock()
+    mock_user_db().get_user_by_id = AsyncMock(return_value=MagicMock(timezone="UTC"))
+    spent = _info(run_at=datetime.now(timezone.utc) - timedelta(minutes=1)).model_copy(
+        update={"id": "spent-check", "session_id": None, "message": "trending check"}
+    )
+    mock_client = AsyncMock()
+    mock_client.get_execution_schedules = AsyncMock(return_value=[spent])
+    mock_client.add_copilot_turn_schedule = AsyncMock(
+        return_value=_info(run_at=datetime.now(timezone.utc) + timedelta(minutes=1))
+    )
+
+    with (
+        patch(f"{_TOOL_PATH}.user_db", return_value=mock_user_db()),
+        patch(f"{_TOOL_PATH}.get_scheduler_client", return_value=mock_client),
+        patch(f"{_TOOL_PATH}.track_chat_outcome", new=MagicMock()),
+    ):
+        result = await tool._execute(
+            user_id=_USER,
+            session=session,
+            message="trending check",
+            delay_seconds=60,
+        )
+
+    assert isinstance(result, ScheduleCreatedResponse)
+    assert not result.already_scheduled
+    assert result.schedule_id == "cop-1"
+    mock_client.add_copilot_turn_schedule.assert_awaited_once()

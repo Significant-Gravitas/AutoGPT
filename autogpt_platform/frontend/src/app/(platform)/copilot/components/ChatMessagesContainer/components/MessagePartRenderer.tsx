@@ -3,7 +3,7 @@ import { CredentialMentionMarkdown } from "../../CredentialMention/CredentialMen
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { StoppedTaskCard } from "./StoppedTaskCard";
 import { ToolUIPart, UIDataTypes, UIMessage, UITools } from "ai";
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import { ArtifactCard } from "../../ArtifactCard/ArtifactCard";
 import { AskQuestionTool } from "../../../tools/AskQuestion/AskQuestion";
 import { ConnectIntegrationTool } from "../../../tools/ConnectIntegrationTool/ConnectIntegrationTool";
@@ -25,6 +25,8 @@ import { RunCapabilityTool } from "../../../tools/RunCapability/RunCapability";
 import { RunMCPToolComponent } from "../../../tools/RunMCPTool/RunMCPTool";
 import { SearchDocsTool } from "../../../tools/SearchDocs/SearchDocs";
 import { SetupTriggerTool } from "../../../tools/SetupTrigger/SetupTrigger";
+import { RenderUI } from "../../../tools/RenderUI/RenderUI";
+import { RENDER_UI_PART_TYPE } from "../../../tools/RenderUI/helpers";
 import { ViewAgentOutputTool } from "../../../tools/ViewAgentOutput/ViewAgentOutput";
 import { CompactionCard } from "../../CompactionCard/CompactionCard";
 import { ExpertOnboardingCard } from "../../ExpertOnboardingCard/ExpertOnboardingCard";
@@ -49,6 +51,8 @@ import {
   MISTAKE_PART_TYPE,
   WORK_CHECK_PART_TYPE,
 } from "../../../tools/FeedbackPrompts/helpers";
+import { InterviewSurfaceContext } from "../InterviewSurfaceContext";
+import { InterviewPlainText } from "./InterviewPlainText";
 import { WorkspaceLink, WorkspaceLinksContext } from "./WorkspaceLink";
 import { ReasoningCollapse } from "./ReasoningCollapse";
 
@@ -177,6 +181,8 @@ interface Props {
    *  only animates while it is; once the stream ends the row is history,
    *  however it was left. */
   isCurrentlyStreaming?: boolean;
+  /** Newest assistant message and no turn in progress: only then can a card send. */
+  canActOnCards?: boolean;
   /** Set on the last settled reply: where the mistake card sends its answer.
    *  Absent, the card does not show. */
   feedbackTarget?: FeedbackCardTarget | null;
@@ -193,9 +199,11 @@ export function MessagePartRenderer({
   liveCompactionCallId,
   liveCompactionStats,
   isCurrentlyStreaming,
+  canActOnCards,
   feedbackTarget,
 }: Props) {
   const key = `${messageID}-${partIndex}`;
+  const isInterview = useContext(InterviewSurfaceContext);
 
   switch (part.type) {
     case "reasoning": {
@@ -250,6 +258,10 @@ export function MessagePartRenderer({
         );
       }
 
+      if (isInterview) {
+        return <InterviewPlainText key={key} text={cleanText} />;
+      }
+
       return (
         <TextWithArtifactCards
           key={key}
@@ -272,6 +284,16 @@ export function MessagePartRenderer({
         />
       );
     }
+    case RENDER_UI_PART_TYPE:
+      return (
+        <RenderUI
+          key={key}
+          part={part as ToolUIPart}
+          canAct={Boolean(canActOnCards && !isCurrentlyStreaming && !readOnly)}
+          isCurrentlyStreaming={isCurrentlyStreaming}
+          fileUrlBuilder={fileUrlBuilder}
+        />
+      );
     case "tool-ask_question":
       return <AskQuestionTool key={key} part={part as ToolUIPart} />;
     case "tool-expert_onboarding":

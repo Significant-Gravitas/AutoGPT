@@ -23,6 +23,7 @@ from pydantic import BaseModel
 
 from backend.data.account_erasure.ledger import count_unscrubbed, scrub_ledger
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
+from backend.data.account_erasure.skills_cache import delete_skills_cache
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
 from backend.data.user import _invalidate_user_caches
 
@@ -75,6 +76,7 @@ async def delete_rows(subject: Subject, *, dry_run: bool) -> StepReport:
                 client=tx,
             )
     await _invalidate_user_caches(subject.user_id, subject.email)
+    counts["skill_cache_entries"] = await delete_skills_cache(subject.user_id)
     return StepReport(name="database", status=StepStatus.DONE, counts=counts)
 
 
@@ -96,6 +98,13 @@ _BEFORE_ORGS = [
     ("kv_data", "AgentNodeExecutionKeyValueData", '"userId" = $1'),
     ("refund_requests", "CreditRefundRequest", '"userId" = $1'),
     ("private_embeddings", "UnifiedContentEmbedding", '"userId" = $1'),
+    # Its chats, deleted here rather than left to the account's cascade: a
+    # database can lack that foreign key (dev did, 11 Nov 2026), and then
+    # chats outlive the account and the search backfill re-indexes their
+    # titles. Messages, shared files, links and background tasks cascade
+    # from the session. In the same transaction as the embeddings, so the
+    # backfill never sees a session without its embedding.
+    ("chat_sessions", "ChatSession", '"userId" = $1'),
     # The account's own stored credentials in shared orgs; those in its sole
     # orgs go with the org. Team and org credentials stay.
     (

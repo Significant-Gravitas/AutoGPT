@@ -52,6 +52,11 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     running: "Starting desktop",
     done: "Started desktop",
   },
+  desktop_browser: {
+    category: "browser",
+    running: "Using the desktop browser",
+    done: "Used the desktop browser",
+  },
   list_workspace_files: {
     category: "file-list",
     running: "Listing workspace files",
@@ -284,6 +289,11 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     running: "Checking platform info",
     done: "Checked platform info",
   },
+  render_ui: {
+    category: "info",
+    running: "Preparing your answer",
+    done: "Showed your answer",
+  },
   request_work_check: {
     category: "question",
     running: "Asking how the task went",
@@ -308,5 +318,10 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
         ? quoted(first as ToolInput, "question", 60)
         : null;
     },
+  },
+  end_interview: {
+    category: "team",
+    running: "Wrapping up",
+    done: "Wrapped up",
   },
 };

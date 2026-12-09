@@ -1,7 +1,16 @@
+---
+description: Mute and unmute users on Twitter/X, and get the users your account has muted.
+layout:
+  description:
+    visible: false
+---
+
 # Twitter Mutes
 <!-- MANUAL: file_description -->
 Blocks for managing muted users on Twitter/X.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Get Muted Users
 

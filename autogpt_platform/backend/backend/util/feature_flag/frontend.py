@@ -39,6 +39,8 @@ class FrontendFlag(str, Enum):
 
     MARKETPLACE_SEARCH_TERMS = "marketplace-search-terms"
     CHAT_MODE_OPTION = Flag.CHAT_MODE_OPTION.value
+    LOCAL_PC_EXECUTOR = Flag.LOCAL_PC_EXECUTOR.value
+    WORKFLOW_RECORDING = Flag.WORKFLOW_RECORDING.value
     GENERIC_TRIGGER_AGENTS = Flag.GENERIC_TRIGGER_AGENTS.value
     CHAT_WORKSPACE_FILES = "chat-workspace-files"
     CHAT_PINNING = "chat-pinning"
@@ -56,10 +58,15 @@ class FrontendFlag(str, Enum):
     # The share of chat sessions whose stream is shadowed and checked, 0 to 1.
     COPILOT_STREAM_SHADOW = "copilot-stream-shadow"
     COPILOT_STREAM_RUNTIME = "copilot-stream-runtime"
+    # The onboarding wizard's typed interview with Otto, in place of the brain
+    # dump step.
+    ONBOARDING_INTERVIEW = Flag.ONBOARDING_INTERVIEW.value
+    # The interview offers a voice call with Otto. Needs ONBOARDING_INTERVIEW:
+    # the typed interview is where a call's endings point.
+    ONBOARDING_INTERVIEW_VOICE = Flag.ONBOARDING_INTERVIEW_VOICE.value
     # The onboarding steps in the order an experiment wants them: the named
     # steps lead and the rest keep their default order (frontend `resolveStepOrder`).
     ONBOARDING_STEP_ORDER = "onboarding-step-order"
-    SELF_SERVE_ACCOUNT_DELETION = Flag.SELF_SERVE_ACCOUNT_DELETION.value
 
     @classmethod
     def __get_pydantic_json_schema__(
