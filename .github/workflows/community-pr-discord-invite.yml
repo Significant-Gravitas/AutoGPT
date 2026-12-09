@@ -26,8 +26,8 @@ jobs:
     # Runs share one queue, so a hung call must not hold it for long.
     timeout-minutes: 10
     permissions:
-      issues: write # create and add the label
-      pull-requests: write # comment on the PR
+      issues: read # find earlier invites by their label
+      pull-requests: write # create the label, then label and comment on the PR
     steps:
       - name: Invite new outside PR authors to Discord once
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
@@ -50,12 +50,12 @@ jobs:
             const dryRun = !onMaster
               || (context.eventName === 'workflow_dispatch' && process.env.DRY_RUN_INPUT !== 'false');
 
-            // Newest PRs first. Keep each outside author's oldest PR opened in the window
-            // that is still open or was merged.
+            // Newest PRs first, back to the cutoff. Keep each outside author's oldest PR opened
+            // in the window that is still open or was merged.
             const pageSize = 50;
             const prByAuthor = new Map();
             let reachedCutoff = false;
-            for (let page = 1; page <= 10 && !reachedCutoff; page++) {
+            for (let page = 1; !reachedCutoff; page++) {
               const { data: prs } = await github.rest.pulls.list({
                 owner, repo, state: 'all', sort: 'created', direction: 'desc', per_page: pageSize, page,
               });
@@ -110,12 +110,8 @@ jobs:
                 continue;
               }
 
-              const firstPr = ['FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER'].includes(pr.author_association);
-              const thanks = firstPr
-                ? `Thanks for your first PR to AutoGPT, @${login}!`
-                : `Thanks for your PR to AutoGPT, @${login}!`;
               const body = [
-                thanks,
+                `Thanks for your PR to AutoGPT, @${login}!`,
                 `Come join us on Discord: ${process.env.DISCORD_INVITE}`,
                 "Once you're in, mention `@Maintainer` in `#dev` with a link to this PR for a priority review.",
               ].join('\n');
