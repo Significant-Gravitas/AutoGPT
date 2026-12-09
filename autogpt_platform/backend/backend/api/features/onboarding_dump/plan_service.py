@@ -18,8 +18,9 @@ from typing import Literal
 from prisma.enums import BrainDumpStatus
 from prisma.models import OnboardingBrainDump
 
-from backend.api.features.experts.experts_db import list_templates
+from backend.api.features.experts.experts_db import list_all_templates
 from backend.api.features.experts.models import Expert
+from backend.api.features.experts.visibility import visible_templates
 from backend.api.features.onboarding_dump import (
     db,
     plan_job,
@@ -263,11 +264,12 @@ async def _role_plan(
     """The role plan, from reads that raise: what a failed read gives would
     otherwise be stored, or hired, as the plan."""
     user_role, pain_points = await service.read_wizard_answers(user_id)
-    return role_tasks.role_plan(user_role, pain_points, await _roster())
+    roster = await visible_templates(await _roster(), user_id)
+    return role_tasks.role_plan(user_role, pain_points, roster)
 
 
 # The step reads the role plan every second while the pipeline runs; the
 # roster changes only when a deploy publishes the catalog.
 @cached(maxsize=1, ttl_seconds=60)
 async def _roster() -> list[Expert]:
-    return await list_templates()
+    return await list_all_templates()

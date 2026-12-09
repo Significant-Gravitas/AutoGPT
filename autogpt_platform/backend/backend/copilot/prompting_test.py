@@ -74,6 +74,7 @@ class TestComputerNote:
         result = prompting.get_sdk_supplement(use_e2b=True)
         assert result.count("### Your computer") == 1
         assert "`start_desktop`" in result
+        assert "`desktop_browser`" in result
         assert "lost when the sandbox is replaced" in result
         assert "sign into personal accounts" in result
 
@@ -536,6 +537,7 @@ class TestAssembleSystemPrompt:
             oversight_supplement="OVERSIGHT",
             team_building_supplement="TEAMBUILD",
             chat_platform_supplement="PLATFORM",
+            onboarding_interview_supplement="INTERVIEW",
             graphiti_supplement="MEMORY",
             role_charter="CHARTER",
             auto_mode_supplement="AUTOMODE",
@@ -555,6 +557,7 @@ class TestAssembleSystemPrompt:
             "OVERSIGHT",
             "TEAMBUILD",
             "PLATFORM",
+            "INTERVIEW",
             "MEMORY",
             "CHARTER",
             "AUTOMODE",
@@ -568,8 +571,8 @@ class TestAssembleSystemPrompt:
     def test_dropping_the_charter_reproduces_the_pre_split_order(self):
         # The order this PR inherited, with the charter's slot empty.
         assert self._assemble(role_charter="") == (
-            "BASEENGINEPROVIDERDELEGATIONOVERSIGHTTEAMBUILDPLATFORMMEMORYAUTOMODEBUILDER"
-            "IDENTITY"
+            "BASEENGINEPROVIDERDELEGATIONOVERSIGHTTEAMBUILDPLATFORMINTERVIEWMEMORY"
+            "AUTOMODEBUILDERIDENTITY"
         )
 
 
@@ -606,6 +609,7 @@ class TestReplyStyle:
             oversight_supplement="",
             team_building_supplement="",
             chat_platform_supplement="",
+            onboarding_interview_supplement="",
             graphiti_supplement=prompting.get_graphiti_supplement("expert"),
             role_charter=prompting.get_role_charter("expert"),
             auto_mode_supplement="",

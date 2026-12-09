@@ -16,7 +16,11 @@ from typing import Any
 import sentry_sdk
 from prisma.enums import SharedVia
 from prisma.errors import ForeignKeyViolationError, UniqueViolationError
-from prisma.models import AgentGraph, AgentGraphExecution, ChatLinkedShare
+from prisma.models import (
+    AgentGraph,
+    AgentGraphExecution,
+    ChatLinkedShare,
+)
 from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from prisma.models import (
@@ -31,7 +35,7 @@ from backend.blocks._base import BlockType
 from backend.copilot.db import get_chat_messages_paginated
 from backend.copilot.expert_kickoff import is_hidden_chat_message
 from backend.copilot.hidden_rows import is_hidden_from_model
-from backend.copilot.model import ChatSessionInfo
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND, ChatSessionInfo
 from backend.copilot.sharing.models import (
     ChatShareState,
     SharedChatLinkedExecution,
@@ -43,12 +47,14 @@ from backend.copilot.sharing.models import (
 from backend.data.block import BlockInput, CompletedBlockOutput
 from backend.data.db import transaction
 from backend.data.execution import attach_nodes_to_executions
+from backend.data.expert_run_output import moderation_cleared_io, output_values
 from backend.data.includes import (
     EXECUTION_RESULT_INCLUDE_WITHOUT_NODE,
     graph_execution_include,
 )
 from backend.data.sharing.tokens import generate_share_token
 from backend.data.sharing.workspace_refs import extract_workspace_file_ids
+from backend.data.workspace_internal import is_internal_workspace_file
 from backend.util import type as type_utils
 
 logger = logging.getLogger(__name__)
@@ -73,6 +79,13 @@ _SCHEDULED_STATUS = "SCHEDULED"
 # ---------- Enable / disable -------------------------------------------------
 
 
+def _is_onboarding_interview(session: PrismaChatSession) -> bool:
+    metadata = session.metadata
+    return isinstance(metadata, dict) and (
+        metadata.get("kind") == ONBOARDING_INTERVIEW_KIND
+    )
+
+
 async def enable_chat_session_share(
     session_id: str,
     user_id: str,
@@ -95,12 +108,13 @@ async def enable_chat_session_share(
 
     Returns the share token.
 
-    Raises ValueError if the session does not belong to *user_id*.
+    Raises ValueError if the session does not belong to *user_id*, or is
+    their onboarding interview, which belongs to sign-up and is never shared.
     """
     session = await PrismaChatSession.prisma().find_first(
         where={"id": session_id, "userId": user_id, "archivedAt": None},
     )
-    if not session:
+    if not session or _is_onboarding_interview(session):
         raise ValueError(f"Chat session {session_id} not found for user")
 
     if auto_share_executions:
@@ -316,10 +330,9 @@ async def disable_chat_session_share(session_id: str, user_id: str) -> None:
 # ---------- Public read path -------------------------------------------------
 
 
-async def get_chat_session_by_share_token(
-    share_token: str,
-) -> SharedChatSession | None:
-    """Look up a shared session header (no messages, no auth)."""
+async def _shared_session(share_token: str) -> PrismaChatSession | None:
+    """The session *share_token* shares; None when none does, and for an
+    onboarding interview, which is never read by token."""
     session = await PrismaChatSession.prisma().find_first(
         where={
             "shareToken": share_token,
@@ -328,6 +341,16 @@ async def get_chat_session_by_share_token(
             "archivedAt": None,
         },
     )
+    if session is None or _is_onboarding_interview(session):
+        return None
+    return session
+
+
+async def get_chat_session_by_share_token(
+    share_token: str,
+) -> SharedChatSession | None:
+    """Look up a shared session header (no messages, no auth)."""
+    session = await _shared_session(share_token)
     if not session:
         return None
 
@@ -350,14 +373,7 @@ async def get_shared_chat_messages_paginated(
     Returns ``None`` when the token is unknown or sharing has been
     disabled (uniform with :func:`get_chat_session_by_share_token`).
     """
-    session = await PrismaChatSession.prisma().find_first(
-        where={
-            "shareToken": share_token,
-            "isShared": True,
-            # A reset expert's archived chats are no longer readable.
-            "archivedAt": None,
-        },
-    )
+    session = await _shared_session(share_token)
     if not session:
         return None
 
@@ -401,6 +417,10 @@ async def get_shared_chat_file(share_token: str, file_id: str) -> str | None:
     time, so a malicious tool output trying to reference a foreign
     workspace file still gets rejected.  On hit we backfill a
     SharedChatFile row so subsequent downloads short-circuit.
+
+    Otto's own working files are never served, even when the chat names
+    them (see :func:`_is_shareable`), including through an allowlist row
+    written before they were left out.
     """
     record = await SharedChatFile.prisma().find_first(
         where={
@@ -413,22 +433,18 @@ async def get_shared_chat_file(share_token: str, file_id: str) -> str | None:
                     "archivedAt": None,
                 }
             },
-        }
+        },
+        include={"File": True, "Session": True},
     )
     if record is not None:
-        return record.sessionId
+        if record.Session is None or _is_onboarding_interview(record.Session):
+            return None
+        return record.sessionId if _is_shareable(record.File) else None
 
     # Slow path: chat-share allowlists are built once at enable time,
     # but the chat keeps accumulating messages.  Re-derive ownership
     # from the live messages for this token before giving up.
-    session = await PrismaChatSession.prisma().find_first(
-        where={
-            "shareToken": share_token,
-            "isShared": True,
-            # A reset expert's archived chats are no longer readable.
-            "archivedAt": None,
-        },
-    )
+    session = await _shared_session(share_token)
     if session is None:
         return None
     if not await _file_referenced_in_session(session_id=session.id, file_id=file_id):
@@ -441,7 +457,7 @@ async def get_shared_chat_file(share_token: str, file_id: str) -> str | None:
     file = await UserWorkspaceFile.prisma().find_first(
         where={"id": file_id, "workspaceId": workspace.id, "isDeleted": False}
     )
-    if file is None:
+    if not _is_shareable(file):
         return None
     # Backfill the allowlist so repeat downloads skip the re-scan.
     try:
@@ -544,9 +560,10 @@ async def get_chat_share_state(session_id: str, user_id: str) -> ChatShareState:
 async def _count_referenced_workspace_files(*, session_id: str, user_id: str) -> int:
     """How many of the workspace files referenced by this chat's messages
     the owner actually owns (and would land in the public allowlist if
-    the share were enabled right now).  Mirrors the ownership filter
-    ``_build_shared_chat_files`` applies at enable time so the count
-    matches what the public viewer can actually download.
+    the share were enabled right now).  Mirrors the ownership and
+    :func:`_is_shareable` filters ``_build_shared_chat_files`` applies at
+    enable time so the count matches what the public viewer can actually
+    download.
     """
     rows = await PrismaChatMessage.prisma().find_many(
         where={"sessionId": session_id},
@@ -571,7 +588,7 @@ async def _count_referenced_workspace_files(*, session_id: str, user_id: str) ->
             "isDeleted": False,
         }
     )
-    return len(owned)
+    return len([file for file in owned if _is_shareable(file)])
 
 
 # ---------- Helpers ----------------------------------------------------------
@@ -584,7 +601,8 @@ async def _build_shared_chat_files(
     *,
     tx: Any | None = None,
 ) -> int:
-    """Scan all messages in the session for workspace://<id> refs + persist allowlist."""
+    """Scan all messages in the session for workspace://<id> refs + persist
+    the allowlist of the ones that are the owner's files to share."""
     rows = await PrismaChatMessage.prisma(tx).find_many(
         where={"sessionId": session_id},
     )
@@ -613,8 +631,9 @@ async def _build_shared_chat_files(
         }
     )
 
+    shareable_files = [file for file in owned_files if _is_shareable(file)]
     created = 0
-    for file in owned_files:
+    for file in shareable_files:
         try:
             await SharedChatFile.prisma(tx).create(
                 data={
@@ -629,6 +648,20 @@ async def _build_shared_chat_files(
         except ForeignKeyViolationError:
             logger.debug("SharedChatFile FK violation for file %s", file.id)
     return created
+
+
+def _is_shareable(file: UserWorkspaceFile | None) -> bool:
+    """Whether a shared chat may serve *file*: one of the user's files, not
+    one of Otto's own working files (a large tool output saved in full, the
+    build scratchpad, a skill package), which the chat can name but which
+    the user never asked for as a file."""
+    if file is None:
+        return False
+    return not is_internal_workspace_file(
+        name=file.name,
+        path=file.path,
+        metadata=file.metadata if isinstance(file.metadata, dict) else None,
+    )
 
 
 async def _cascade_revoke_chat_linked_executions(
@@ -888,13 +921,16 @@ def _collect_public_execution_outputs(
         input_data = _node_execution_input_data(node_exec)
         if "name" not in input_data:
             continue
-        name = input_data["name"]
-        value = input_data.get("value")
-        outputs.setdefault(name, []).append(value)
+        outputs.setdefault(input_data["name"], []).extend(
+            output_values(input_data, _node_execution_output_data(node_exec))
+        )
     return outputs
 
 
 def _node_execution_input_data(node_exec: Any) -> BlockInput:
+    cleared_inputs, _ = moderation_cleared_io(getattr(node_exec, "stats", None))
+    if cleared_inputs is not None:
+        return cleared_inputs
     execution_data = getattr(node_exec, "executionData", None)
     if execution_data:
         return type_utils.convert(execution_data, BlockInput)
@@ -904,6 +940,16 @@ def _node_execution_input_data(node_exec: Any) -> BlockInput:
         if data.name and data.data is not None:
             input_data[data.name] = type_utils.convert(data.data, Any)
     return input_data
+
+
+def _node_execution_output_data(node_exec: Any) -> CompletedBlockOutput:
+    _, cleared_outputs = moderation_cleared_io(getattr(node_exec, "stats", None))
+    if cleared_outputs is not None:
+        return cleared_outputs
+    output_data: CompletedBlockOutput = {}
+    for data in getattr(node_exec, "Output", None) or []:
+        output_data.setdefault(data.name, []).append(type_utils.convert(data.data, Any))
+    return output_data
 
 
 def _graph_name(graph: "AgentGraph | None") -> str | None:

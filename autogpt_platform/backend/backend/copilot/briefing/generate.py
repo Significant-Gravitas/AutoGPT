@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta
 from datetime import timezone as dt_timezone
 from typing import NamedTuple, TypedDict
@@ -29,7 +30,13 @@ from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from .models import BriefingContent, BriefingDecisionItem, BriefingRunItem
 from .narrative import compose_narrative
-from .outcome import DEFAULT_AGENT_NAME, compose_run_outcome, run_link
+from .outcome import (
+    DEFAULT_AGENT_NAME,
+    attention_order,
+    compose_run_outcome,
+    execution_health,
+    run_link,
+)
 from .render import render_briefing_markdown
 
 logger = logging.getLogger(__name__)
@@ -85,8 +92,10 @@ def compose_briefing(
     terminal = [e for e in executions if str(e.status) in _TERMINAL_STATUSES]
     if not zero_expert_fallback:
         terminal = [e for e in terminal if e.expert_id]
-    # FAILED first: the key is False (0) for failures, True (1) otherwise.
-    terminal.sort(key=lambda e: str(e.status) != "FAILED")
+    # Failures first, then runs whose steps failed, the order home lists them
+    # in, so the cap keeps the runs that need a look. Stable, so the fetched
+    # order survives within each.
+    terminal.sort(key=lambda e: attention_order(execution_health(e)))
 
     run_items = [
         _run_item(execution, agent_info_by_graph_id, experts_by_id)
@@ -94,7 +103,8 @@ def compose_briefing(
     ]
     # Counted before the cap: home reports "N completed / N failed" off the
     # stored row, and len(run_items) would under-report a busy night.
-    failed_total = sum(1 for e in terminal if str(e.status) == "FAILED")
+    health = Counter(execution_health(e) for e in terminal)
+    failed_total = health["failed"]
 
     expert_id_by_exec = {e.id: e.expert_id for e in executions}
     decision_items = []
@@ -143,6 +153,7 @@ def compose_briefing(
         decision_total=len(reviews),
         completed_total=len(terminal) - failed_total,
         failed_total=failed_total,
+        completed_with_errors_total=health["completed_with_errors"],
     )
 
 

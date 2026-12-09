@@ -371,6 +371,15 @@ describe("toChainRow provider icons", () => {
     expect(row?.providerIconSrc).toBe("/integrations/googlescript.png");
   });
 
+  it("gives a question no provider icon, whatever its call carries", () => {
+    const row = toChainRow(
+      toolPart("ask_question", { provider: "Google Maps", questions: [] }),
+      0,
+    );
+
+    expect(row?.providerIconSrc).toBeUndefined();
+  });
+
   it("pins setup requirements open with an action-oriented label", () => {
     const setupRow = toChainRow(
       toolPart(

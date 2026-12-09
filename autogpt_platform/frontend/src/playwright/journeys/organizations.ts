@@ -1,0 +1,152 @@
+import { expect, type Page } from "@playwright/test";
+import { backendURL } from "./backend";
+import type { Person } from "./fixtures";
+import { authHeaders } from "./journey-user";
+import { echoGraph, type Workflow } from "./library-organization";
+
+// Organizations, their members and their workflows, set up through the API:
+// the app has no page for any of them yet. Switching, and what each person
+// then sees, go through the app: organization-menu.ts and library-watch.ts.
+
+export interface Org {
+  id: string;
+  name: string;
+  slug: string;
+  is_personal: boolean;
+}
+
+/** The organizations the signed-in user is in: what the account menu lists. */
+export async function listOrgs(page: Page) {
+  const response = await page.request.get("/api/proxy/api/orgs");
+  expect(response.ok(), `listing organizations: ${response.status()}`).toBe(
+    true,
+  );
+  return (await response.json()) as Org[];
+}
+
+export async function personalOrg(page: Page) {
+  const personal = (await listOrgs(page)).filter((org) => org.is_personal);
+  const [only] = personal;
+  if (!only || personal.length !== 1) {
+    throw new Error(
+      `a new user should have one personal organization, has ${JSON.stringify(personal)}`,
+    );
+  }
+  return only;
+}
+
+/** A team organization the user owns, made through the API until the
+ * account menu can make one (#17535). `deleteTeamOrg` deletes it. */
+export async function createTeamOrg(page: Page, stamp: string) {
+  // Where the backend is, before anything is made: without it, a remote
+  // stack's organization couldn't be used or deleted, only left behind.
+  backendURL();
+  const response = await page.request.post("/api/proxy/api/orgs", {
+    data: { name: `Journey org ${stamp}`, slug: `journey-org-${stamp}` },
+  });
+  expect(
+    response.ok(),
+    `creating an organization: ${response.status()} ${await response.text()}`,
+  ).toBe(true);
+  return (await response.json()) as Org;
+}
+
+/** Deletes a team organization the user owns. Returns what went wrong, or
+ * null: a test's clean-up notes a failure rather than failing on it. */
+export async function deleteTeamOrg(page: Page, org: Org) {
+  try {
+    const deleted = await (await inOrg(page, org)).delete(`/orgs/${org.id}`);
+    if (deleted.status() === 204) return null;
+    return `deleting ${org.name} answered ${deleted.status()}`;
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return `deleting ${org.name} failed: ${reason.split("\n")[0]}`;
+  }
+}
+
+/**
+ * The backend, called as a request the app makes with `org` active should
+ * reach it: with the session's own token and `X-Org-Id`. Until #17533 is
+ * fixed no request the app sends names an organization, so this calls the
+ * backend directly.
+ */
+export async function inOrg(page: Page, org: Org) {
+  // Its own client address, as sign-up gets: the mint is rate-limited per
+  // address, and on a local stack every request comes from one.
+  const minted = await page.request.get("/api/auth/token", {
+    headers: authHeaders(),
+  });
+  expect(minted.ok(), `minting the session's token: ${minted.status()}`).toBe(
+    true,
+  );
+  const { token } = (await minted.json()) as { token: string };
+  const headers = { Authorization: `Bearer ${token}`, "X-Org-Id": org.id };
+  const url = (path: string) => `${backendURL()}/api${path}`;
+  return {
+    org,
+    get: (path: string) => page.request.get(url(path), { headers }),
+    post: (path: string, data?: unknown) =>
+      page.request.post(url(path), { headers, data }),
+    delete: (path: string) => page.request.delete(url(path), { headers }),
+  };
+}
+
+export type OrgAPI = Awaited<ReturnType<typeof inOrg>>;
+
+/** A workflow made in the organization, as saving one there would make it:
+ * outside any team, so every member of the organization may open it. */
+export async function createWorkflowIn(
+  api: OrgAPI,
+  name: string,
+): Promise<Workflow> {
+  const response = await api.post("/graphs", {
+    source: "upload",
+    graph: echoGraph(name),
+  });
+  expect(
+    response.ok(),
+    `creating ${name} in ${api.org.name}: ${response.status()} ${await response.text()}`,
+  ).toBe(true);
+  const graph = (await response.json()) as { id: string; version: number };
+  const entry = await api.get(`/library/agents/by-graph/${graph.id}`);
+  expect(entry.ok(), `reading ${name}'s Library entry: ${entry.status()}`).toBe(
+    true,
+  );
+  return {
+    name,
+    graphID: graph.id,
+    graphVersion: graph.version,
+    libraryAgentID: ((await entry.json()) as { id: string }).id,
+  };
+}
+
+/** Invites `member` and accepts as them, as an emailed invitation would be:
+ * the app has no page to send or accept one. */
+export async function addMember(owner: OrgAPI, member: Person) {
+  const invited = await owner.post(`/orgs/${owner.org.id}/invitations`, {
+    email: member.user.email,
+  });
+  expect(
+    invited.ok(),
+    `inviting ${member.user.email}: ${invited.status()} ${await invited.text()}`,
+  ).toBe(true);
+  const { token } = (await invited.json()) as { token: string };
+  const accepted = await member.page.request.post(
+    `/api/proxy/api/invitations/${token}/accept`,
+  );
+  expect(
+    accepted.ok(),
+    `accepting the invitation: ${accepted.status()} ${await accepted.text()}`,
+  ).toBe(true);
+}
+
+export async function removeMember(owner: OrgAPI, member: Person) {
+  if (!member.user.id) throw new Error("the member's sign-up returned no id");
+  const removed = await owner.delete(
+    `/orgs/${owner.org.id}/members/${member.user.id}`,
+  );
+  expect(
+    removed.status(),
+    `removing ${member.user.email}: ${await removed.text()}`,
+  ).toBe(204);
+}
