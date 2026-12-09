@@ -222,6 +222,19 @@ export async function runningTurnID(page: Page, sessionID: string) {
   return (await readSession(page, sessionID)).active_stream?.turn_id ?? null;
 }
 
+/** The chat's own title, as the sidebar's list of chats reads it; null
+ *  until it lands. */
+export async function chatTitle(page: Page, sessionID: string) {
+  const response = await page.request.get(
+    "/api/proxy/api/chat/sessions?limit=100",
+  );
+  expect(response.ok(), `GET chat sessions: ${response.status()}`).toBe(true);
+  const { sessions } = (await response.json()) as {
+    sessions: { id: string; title?: string | null }[];
+  };
+  return sessions.find((session) => session.id === sessionID)?.title ?? null;
+}
+
 async function readSession(page: Page, sessionID: string) {
   const response = await page.request.get(
     `/api/proxy/api/chat/sessions/${sessionID}`,

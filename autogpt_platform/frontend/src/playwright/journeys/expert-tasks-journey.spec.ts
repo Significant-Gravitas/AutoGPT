@@ -1,5 +1,10 @@
 import type { Page } from "@playwright/test";
-import { currentSessionID, expectChatSettled, startChat } from "./copilot-chat";
+import {
+  chatTitle,
+  currentSessionID,
+  expectChatSettled,
+  startChat,
+} from "./copilot-chat";
 import {
   type Expert,
   expectQuestion,
@@ -1161,6 +1166,29 @@ test.describe("tasks, flag on", () => {
     await test.step("J17.5 each model turn ran once and was charged as billed", async () => {
       expectEachTurnOnce(await readJournal(run.nonce), todoFirstReply);
       await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce]);
+    });
+
+    await test.step("J17.6 the task's title is the chat's own, the one the sidebar shows", async () => {
+      // The task started during the reply with the ask cut off; the chat's
+      // title lands in the background and the chat's first task takes it.
+      await expect
+        .poll(
+          async () => [
+            await chatTitle(page, sessionID),
+            (await taskDetail(page, taskID)).title,
+          ],
+          {
+            message: "the task should take the chat's title once it lands",
+            timeout: KEEPER_TIMEOUT,
+          },
+        )
+        .toEqual([todoFirstReply.title, todoFirstReply.title]);
+      await expect(
+        taskCard(page, taskID).getByText(todoFirstReply.title!, {
+          exact: true,
+        }),
+        "the chat's card says the same",
+      ).toBeVisible({ timeout: KEEPER_TIMEOUT });
     });
   });
 
