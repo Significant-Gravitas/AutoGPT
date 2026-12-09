@@ -86,4 +86,17 @@ describe("trackOnboardingStep", () => {
       ["onboarding_step_viewed", { step: "connect" }],
     ]);
   });
+
+  it("tracks the post-paywall connect_tools step once", () => {
+    const steps = buildStepLayout({ hasConnectTools: true });
+    const key = onboardingStepKey(steps, steps.connectTools!);
+    expect(key).toBe("connect_tools");
+    if (key) {
+      trackOnboardingStep(key);
+      trackOnboardingStep(key);
+    }
+    expect(posthog.capture.mock.calls).toEqual([
+      ["onboarding_step_viewed", { step: "connect_tools" }],
+    ]);
+  });
 });
