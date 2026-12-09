@@ -247,7 +247,11 @@ async def update_dump(
 
 
 async def update_take_words(
-    user_id: str, recording_id: str, transcript: str, **fields: Any
+    user_id: str,
+    recording_id: str,
+    transcript: str,
+    /,
+    **fields: Unpack[_TakeUpdate],
 ) -> bool:
     """:func:`update_dump`, only while the take still holds *transcript*: a
     job of a take corrected since it started writes nothing."""
@@ -257,7 +261,7 @@ async def update_take_words(
             "recordingId": recording_id,
             "transcript": transcript,
         },
-        data=fields,
+        data={**fields},
     )
     return updated == 1
 
