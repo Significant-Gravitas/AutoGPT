@@ -35,7 +35,7 @@ export function GroupedApprovals({ cardId, group, ticks }: Props) {
           />
         ))}
       </ul>
-      {selected ? (
+      {selected?.preview ? (
         <div aria-live="polite">
           <PreviewPaper section={selected.preview} />
         </div>
@@ -80,28 +80,52 @@ function PartRow({
         onCheckedChange={(value) => onTick(value === true)}
         aria-label={`Include ${part.title}`}
       />
-      <button
-        type="button"
-        onClick={onPick}
-        aria-pressed={isSelected}
-        aria-label={`Read the one for ${part.title}`}
-        className="flex min-h-10 min-w-0 flex-1 flex-col justify-center rounded-md py-1 text-left focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
-      >
-        <Text
-          as="span"
-          variant="body-sm"
-          weight="medium"
-          tone="primary"
-          className="truncate"
+      {part.preview ? (
+        <button
+          type="button"
+          onClick={onPick}
+          aria-pressed={isSelected}
+          aria-label={`Read the one for ${part.title}`}
+          className={cn(
+            ROW_TEXT,
+            "rounded-md text-left focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none",
+          )}
         >
-          {part.title}
-        </Text>
-        {part.subtitle ? (
-          <Text as="span" variant="small" tone="secondary" className="truncate">
-            {part.subtitle}
-          </Text>
-        ) : null}
-      </button>
+          <PartText part={part} />
+        </button>
+      ) : (
+        <div className={ROW_TEXT}>
+          <PartText part={part} />
+        </div>
+      )}
     </li>
+  );
+}
+
+// A row with nothing more to show is its text alone; it does not open.
+const ROW_TEXT = "flex min-h-10 min-w-0 flex-1 flex-col justify-center py-1";
+
+interface PartTextProps {
+  part: HomeTaskApprovalPart;
+}
+
+function PartText({ part }: PartTextProps) {
+  return (
+    <>
+      <Text
+        as="span"
+        variant="body-sm"
+        weight="medium"
+        tone="primary"
+        className="truncate"
+      >
+        {part.title}
+      </Text>
+      {part.subtitle ? (
+        <Text as="span" variant="small" tone="secondary" className="truncate">
+          {part.subtitle}
+        </Text>
+      ) : null}
+    </>
   );
 }

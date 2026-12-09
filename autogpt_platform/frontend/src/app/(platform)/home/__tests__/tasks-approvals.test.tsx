@@ -316,3 +316,51 @@ describe("Parts of one task, one card", () => {
     expect(card.textContent).not.toMatch(/subtask/i);
   });
 });
+
+describe("What a part of the task shows on Home", () => {
+  const SUMMARIES = {
+    people:
+      "Finds the head of partnerships at each of the three studios, from their own sites and public profiles.",
+    intros:
+      "Writes a three-sentence intro to each person found, naming one recent project of their studio. Nothing is sent.",
+  };
+
+  async function studioCard() {
+    serveFeeds(
+      homeFeed({ cards: [studioParts], team: [member(max, "needs_you")] }),
+    );
+    renderTasksFeed();
+    return screen.findByRole("article", {
+      name: "OK to start these 3 parts of the task?",
+    });
+  }
+
+  test("no fact, row or preview shows the wait or the prompt", async () => {
+    const card = await studioCard();
+
+    expect(card.textContent).not.toMatch(/Waits up to|4 minutes 40 seconds/);
+    expect(card.textContent).not.toMatch(/block:|run_capability|Brightwave/);
+  });
+
+  test("a part opens to its summary; a part with none has nothing to open", async () => {
+    const card = await studioCard();
+
+    expect(within(card).getByText(SUMMARIES.people)).toBeDefined();
+    await userEvent.click(
+      within(card).getByRole("button", {
+        name: "Read the one for Draft a short intro to each of them",
+      }),
+    );
+    expect(await within(card).findByText(SUMMARIES.intros)).toBeDefined();
+    expect(
+      within(card).queryByRole("button", {
+        name: "Read the one for Check what each studio shipped this year",
+      }),
+    ).toBeNull();
+    expect(
+      within(card).getByRole("checkbox", {
+        name: "Include Check what each studio shipped this year",
+      }),
+    ).toBeDefined();
+  });
+});

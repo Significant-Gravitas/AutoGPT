@@ -49,7 +49,9 @@ export interface HomeTaskApprovalPart {
   id: string;
   title: string;
   subtitle?: string;
-  preview: HomeTaskPreviewSection;
+  /** What the row opens to; a part with nothing more to show has none, and
+   *  its row does not open. */
+  preview?: HomeTaskPreviewSection;
 }
 
 /** Approvals of the same kind in one task and park turn. The verb makes the

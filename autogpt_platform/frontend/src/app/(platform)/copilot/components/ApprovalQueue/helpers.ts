@@ -52,6 +52,9 @@ export interface ApprovalItem {
   toolCallId: string;
   args: Record<string, unknown>;
   fields: FieldSpec[];
+  // The arguments the card shows (the tool's allowlist); null on a row
+  // written before the server said so, which shows every argument.
+  shown: string[] | null;
   references: Reference[];
   // Ids per argument before the server clipped it.
   referenceTotals: Record<string, number>;
@@ -170,6 +173,9 @@ export function cardArguments(payload: Record<string, unknown>) {
     clipped: asArray(payload.clipped).filter(
       (k): k is string => typeof k === "string",
     ),
+    shown: Array.isArray(payload.shown)
+      ? payload.shown.filter((k): k is string => typeof k === "string")
+      : null,
   };
 }
 
@@ -243,6 +249,7 @@ export function shownFieldKeys(item: ApprovalItem) {
     hiddenKeys: hiddenFieldKeys(item),
     idsWhenAlone: !item.headline.object,
     references: item.references,
+    shown: item.shown,
   });
 }
 

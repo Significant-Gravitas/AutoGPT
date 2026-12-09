@@ -10,6 +10,7 @@ import {
   fieldKind,
   formattedText,
   humanize,
+  isScheduleFormat,
   listText,
   scalarText,
 } from "@/components/organisms/ApprovalFields/helpers";
@@ -89,6 +90,8 @@ function valueText(item: ApprovalItem, key: string, value: unknown) {
   const format = item.fields.find((field) => field.key === key)?.format;
   const formatted = formattedText(format, value);
   if (formatted) return formatted;
+  // A schedule shows only in words.
+  if (isScheduleFormat(format)) return null;
   if (Array.isArray(value)) return listText(value.map(scalarText));
   if (value !== null && typeof value === "object") return null;
   return scalarText(value).trim() || null;

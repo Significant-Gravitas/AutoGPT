@@ -21,6 +21,7 @@ import {
   heldReview,
   mail,
   CHAT_SESSION,
+  referenceCard,
   shell,
 } from "./fixtures";
 
@@ -336,3 +337,59 @@ test("a failed send leaves the chain row waiting", async () => {
   expect(useHeldAnswersStore.getState().answers).toEqual({});
   expect(screen.queryByText("Approved")).toBeNull();
 });
+
+// The server's own cards (reference_cards_test.py), shown through each
+// tool's allowlist.
+test("a part of the task shows its title and summary, never its prompt or settings", async () => {
+  serve([referenceCard("Part of the task: people")]);
+  renderQueue();
+
+  const article = await screen.findByRole("article");
+  const card = within(article);
+  expect(
+    card.getByRole("heading", {
+      name: /Start Find the right person at each studio/,
+    }),
+  ).toBeDefined();
+  expect(
+    card.getByText(
+      "Finds the head of partnerships at each of the three studios, from their own sites and public profiles.",
+    ),
+  ).toBeDefined();
+  const text = article.textContent ?? "";
+  expect(text).not.toMatch(/block:|run_capability|Brightwave/);
+  expect(text).not.toMatch(/Waits up to|4 minutes/);
+});
+
+test("a part of the task with no summary is one line: its title", async () => {
+  serve([referenceCard("Part of the task: recent work")]);
+  renderQueue();
+
+  const article = await screen.findByRole("article");
+  expect(
+    within(article).getByRole("heading", {
+      name: /Start Check what each studio shipped this year/,
+    }),
+  ).toBeDefined();
+  expect(article.textContent).not.toMatch(/launched this year|Waits up to/);
+});
+
+test.each([
+  ["Weekly routine", "Repeats", "Every Monday at 08:00", "0 8 * * 1", "churn"],
+  ["Routine in two hours", "Runs in", "2 hours", "7200", "PO number"],
+])(
+  "%s: a routine's card says when it runs in words, never its cron or prompt",
+  async (story, label, words, raw, prompt) => {
+    serve([referenceCard(story)]);
+    renderQueue();
+
+    const article = await screen.findByRole("article");
+    const card = within(article);
+    expect(card.getByText(label)).toBeDefined();
+    expect(card.getByText(words)).toBeDefined();
+    const text = article.textContent ?? "";
+    expect(text).not.toContain(raw);
+    expect(text).not.toContain(prompt);
+    expect(text).not.toMatch(/block:|run_capability|Instructions/);
+  },
+);

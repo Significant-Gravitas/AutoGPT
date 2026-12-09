@@ -141,6 +141,7 @@ export function HeldCallDetail({ held, showArgs = true }: HeldCallDetailProps) {
             fields={card.fields}
             values={card.args}
             clipped={card.clipped}
+            shown={card.shown}
             idsWhenAlone
           />
         </div>

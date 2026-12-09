@@ -16,6 +16,8 @@ import {
 import { approvalWords } from "./approvalWords";
 
 const FACTS_SHOWN = 4;
+// A part of a task, which another chat of the Expert's runs.
+const SUB_WORK = "run_sub_session";
 
 interface ReadPart {
   part: ApprovalPart;
@@ -32,33 +34,33 @@ export function toApprovalsView(parts: ApprovalPart[], expertName: string) {
   const words = approvalWords(read[0]?.read?.item ?? null);
   const verbLower = words.verb.toLowerCase();
   const varying = varyingKeys(read);
+  const rows = numberRepeats(
+    read.map((entry, index) => toPart(entry, varying, index)),
+  );
+  const pick = rows.some((row) => row.preview) ? " Pick one to read it." : "";
   const group: HomeTaskApprovalGroup = {
     ...words,
-    parts: numberRepeats(
-      read.map((entry, index) => toPart(entry, varying, index)),
-    ),
+    parts: rows,
     listTitle: `${read.length} ${read.length === 1 ? words.noun.one : words.noun.many} to ${verbLower}`,
     note:
       read.length > 1
-        ? `Untick any you don't want ${words.pastVerb}. Pick one to read it.`
+        ? `Untick any you don't want ${words.pastVerb}.${pick}`
         : undefined,
   };
   const single = read.length === 1 ? read[0].read : null;
   const facts = single
     ? single.short.map(toFact).slice(0, FACTS_SHOWN)
     : sharedFacts(read, varying);
-  const work: HomeTaskWork | null =
-    single && single.long.length
-      ? {
-          kind: "preview",
-          sections: [
-            {
-              title: `What ${expertName} will ${verbLower}`,
-              ...previewOf(read[0].part, single),
-            },
-          ],
-        }
-      : null;
+  const preview =
+    single && single.long.length ? previewOf(read[0].part, single) : undefined;
+  const work: HomeTaskWork | null = preview
+    ? {
+        kind: "preview",
+        sections: [
+          { title: `What ${expertName} will ${verbLower}`, ...preview },
+        ],
+      }
+    : null;
   return { group, facts, work, note: read[0]?.read?.note ?? null };
 }
 
@@ -76,6 +78,7 @@ function toPart(
   varying: Set<string>,
   index: number,
 ): HomeTaskApprovalPart {
+  if (read?.item.toolName === SUB_WORK) return subWorkPart(part, read, index);
   const telling = read?.short.filter((field) => varying.has(field.key)) ?? [];
   const title =
     telling[0]?.text ||
@@ -90,6 +93,25 @@ function toPart(
     title,
     subtitle: telling[1]?.text ?? opening,
     preview: previewOf(part, read),
+  };
+}
+
+/** A part of the task is named by its title, and opens to the summary its
+ *  Expert wrote for the customer; with none, its row is the title alone. */
+function subWorkPart(
+  part: ApprovalPart,
+  read: ReadApproval,
+  index: number,
+): HomeTaskApprovalPart {
+  const summary = [...read.short, ...read.long].filter(
+    (field) => field.key === "summary",
+  );
+  return {
+    id: part.review_id,
+    title: read.item.headline.object || part.headline || `Item ${index + 1}`,
+    preview: summary.length
+      ? { meta: headlineText(read.item), paragraphs: paragraphsOf(summary) }
+      : undefined,
   };
 }
 
@@ -109,11 +131,12 @@ function numberRepeats(parts: HomeTaskApprovalPart[]) {
 function previewOf(
   part: ApprovalPart,
   read: ReadApproval | null,
-): HomeTaskPreviewSection {
+): HomeTaskPreviewSection | undefined {
   if (!read)
     return { paragraphs: [part.headline || "Open the chat to read it."] };
   const lines = read.short.map((field) => `${field.label}: ${field.text}`);
   const body = paragraphsOf(read.long);
+  if (!lines.length && !body.length) return undefined;
   return body.length
     ? { meta: lines.join(" · ") || headlineText(read.item), paragraphs: body }
     : { meta: headlineText(read.item), paragraphs: lines };

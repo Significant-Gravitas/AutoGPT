@@ -25,8 +25,10 @@ export function useApprovalTicks(
   const declinedIds = parts
     .filter((part) => unticked.includes(part.id))
     .map((part) => part.id);
+  // Only a part with something more to show opens.
+  const opens = parts.filter((part) => part.preview);
   const selected =
-    parts.find((part) => part.id === selectedId) ?? parts[0] ?? null;
+    opens.find((part) => part.id === selectedId) ?? opens[0] ?? null;
 
   function setTicked(id: string, ticked: boolean) {
     const rest = unticked.filter((value) => value !== id);

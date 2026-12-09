@@ -114,6 +114,7 @@ export function ApprovalCard({
             idsWhenAlone={!item.headline.object}
             references={item.blockId ? [] : item.references}
             referenceTotals={item.referenceTotals}
+            shown={item.shown}
           />
         )}
         {actions}

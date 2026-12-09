@@ -703,6 +703,59 @@ turn). A card parked in a later turn never joins an older group.
   only place a prompt's words reach a card's headline. Home's grouped card
   shows each part as a row named by its title, so three parts no longer
   read "Start a subtask (1)", "(2)", "(3)".
+- **What a card shows.** A card used to list every argument its call
+  carried: "Waits up to 4 minutes 40 seconds", the raw prompt of a part of
+  the task with its block ids, a folder's colour, a raw id. Now each gated
+  tool has an allowlist beside its ask (`headline.py::CARD_SHOWS`): what
+  leaves the platform or changes something the customer owns (a command, a
+  message's text and channel, a workflow's inputs), the things it acts on,
+  and its schedule. Never a model setting (`wait_for_result`, `timeout`,
+  `background`, `dry_run`, `mode`, a colour or icon), an id, or
+  instructions written for another model: the prompt and background of a
+  part of the task, a delegation or a hand-over, a routine's prompt, a
+  follow-up's message, or the message one chat sends another. A routine's
+  card shows its title, its schedule and its Expert. The card stores which
+  arguments it shows, in order (`shown`, built by `gate/card_fields.py`),
+  and its `fields` label only those. An argument the headline already names
+  is left out. An id shows only as the name it resolved to; an id that
+  resolved to none, and any value that is only an id (a UUID, a run of six
+  or more digits such as a numeric channel, a `block:` reference), are left
+  out, and a list counts the ids it could not name in its "+N more". A
+  part of the task's `title` (when the headline had to cut it) and its
+  `summary` show only when they hold no id, tool name, markup or address
+  (`plain_words.plain_line`). A block's or a connected server's card keeps
+  its own input, which is the customer's content (an email's body), and a
+  tool with no allowlist (a held read's) keeps every argument; both store
+  `shown` as null, as a row written before the allowlist reads. The
+  frontend shows `shown` when it is present (`shownFieldKeys`, and the chain
+  row's copy of the card), else every argument as before.
+
+  The stored `arguments` stay whole. A held call lost from Redis is rebuilt
+  from them (`held._from_row`) and runs only if they hash back to the review
+  id, so the card may hide an argument but never drop it
+  (`held_db_test.py`, a card that shows part of a call still rebuilds all
+  of it).
+- **Schedules in words.** A `cron`, `crons` or `delay_seconds` argument is
+  shown only in words, through its schema `format` (`cron`, `seconds`): the
+  chat's card and Home through `ApprovalFields.formattedText` (the
+  library's wording, "Every Monday at 08:00", and "2 hours"), the old Home
+  attention preview and a linked channel's card through
+  `gate/schedule_words.py` (the next step's wording, "Every Monday at 8:00
+  AM"). A channel's card gains that one line ("Repeats every Monday at 8:00
+  AM", "Runs in 2 hours") and lists no other argument, since an argument's
+  text can carry markup or a mention the channel would act on. A schedule's
+  reference fact reads "Runs every day at 7:00 AM", or "Runs on a schedule"
+  for a cron these words cannot name. A schedule that cannot be worded is
+  left off the card, never shown raw.
+- **A part of the task's summary.** `run_sub_session` also takes an
+  optional `summary` ("One or two plain sentences for the customer: what
+  this part will do and what it works from; no ids, no tool names."). Like
+  the title it never fails a call or a turn, and the tool ignores it. On
+  Home a part is a row named by its title; a part with a summary opens to
+  it, and a part without one is its title alone and does not open, as is
+  any part with nothing more to show. The chat's card shows the summary as
+  its one field ("What it does"). Both arguments are declared for every
+  account; the tool schema budgets are measured with them.
 - **The call a card names.** A card names its call by the model's own id for
   it, the id the chat saves the call and its result under, so the keeper,
   Home, the email and the chat's alert find it by the chat's call id. The
