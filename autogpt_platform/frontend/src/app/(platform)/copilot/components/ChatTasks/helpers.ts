@@ -184,8 +184,8 @@ export function decisionOf(
 }
 
 /** The result the card shows. A plain line ("Finished", or "Finished" and
- *  the file names) says nothing the track and the file rows do not, so it
- *  is left out and only the files stay. */
+ *  the file names) says nothing the status mark and the file rows do not,
+ *  so it is left out and only the files stay. */
 export function resultOf(
   result: ApiResult | null | undefined,
   plain = false,

@@ -24,7 +24,7 @@ const meta = {
     docs: {
       description: {
         component:
-          "The task card in the chat of the Expert doing the task: who has it, the Asked, Working, Your call, Done track (Stuck and Cancelled in their own words), the to-do list, the ask, what was decided, the result and one next step. Presentational: props in, callbacks out.",
+          "The task card in the chat of the Expert doing the task: who has it, its status as a dot and a grey word (Scheduled, Stuck and Cancelled with a line of their own), the to-do list, the ask, what was decided, the result and one next step. Presentational: props in, callbacks out.",
       },
     },
   },
@@ -86,7 +86,7 @@ export const WorkingStepsTicking: Story = {
 };
 
 export const YourCall: Story = {
-  name: "Your call (approval slot)",
+  name: "Needs you (approval slot)",
   args: {
     title: QUOTES_TITLE,
     status: "needs_you",

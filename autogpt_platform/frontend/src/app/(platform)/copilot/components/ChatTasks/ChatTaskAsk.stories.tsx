@@ -34,7 +34,7 @@ function waiting(overrides: Partial<TaskView> = {}) {
 }
 
 const meta = {
-  title: "Copilot/ChatTasks/Your call",
+  title: "Copilot/ChatTasks/Needs you",
   component: ChatStory,
   parameters: {
     layout: "fullscreen",
@@ -56,7 +56,7 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const NeedsYou: Story = {
-  name: "Your call, with the ask in the card",
+  name: "Needs you, with the ask in the card",
   parameters: {
     msw: {
       handlers: storyHandlers({ tasks: [waiting()], pointers: [] }, REVIEWS),
@@ -65,7 +65,7 @@ export const NeedsYou: Story = {
 };
 
 export const AskAboveTheEnd: Story = {
-  name: "Your call, with the chat gone on below",
+  name: "Needs you, with the chat gone on below",
   args: { rows: MAX_LATER_ROWS.slice(0, 4) },
   parameters: {
     msw: {
@@ -75,7 +75,7 @@ export const AskAboveTheEnd: Story = {
 };
 
 export const AskLoading: Story = {
-  name: "Your call, while its approvals load",
+  name: "Needs you, while its approvals load",
   parameters: {
     msw: {
       handlers: storyHandlers(
@@ -90,7 +90,7 @@ export const AskLoading: Story = {
 };
 
 export const AskFailed: Story = {
-  name: "Your call, when its approvals fail to load",
+  name: "Needs you, when its approvals fail to load",
   parameters: {
     msw: {
       handlers: storyHandlers(
@@ -104,7 +104,7 @@ export const AskFailed: Story = {
 };
 
 export const AskAlreadyAnswered: Story = {
-  name: "Your call, already answered on Home",
+  name: "Needs you, already answered on Home",
   parameters: {
     msw: {
       handlers: storyHandlers({ tasks: [waiting()], pointers: [] }, []),
