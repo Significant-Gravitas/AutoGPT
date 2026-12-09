@@ -126,7 +126,7 @@ function detailWith(messages: unknown[]): SessionDetail {
 }
 
 async function renderThread(detail: SessionDetail) {
-  await render(<ChatThread sessionID={SESSION} detail={detail} isCached={false} />);
+  await render(<ChatThread sessionID={SESSION} detail={detail} isCached={false} recipientName={null} />);
 }
 
 async function send() {

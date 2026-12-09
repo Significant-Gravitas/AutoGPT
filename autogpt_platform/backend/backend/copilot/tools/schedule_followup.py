@@ -37,7 +37,7 @@ from typing import Any
 from backend.copilot.context import get_current_permissions
 from backend.copilot.credential_selection import CredentialPins
 from backend.copilot.model import ChatSession, get_chat_session
-from backend.copilot.tools.session_context import is_followups_feature_enabled
+from backend.copilot.onboarding_interview import is_onboarding_interview
 from backend.copilot.tracking import track_chat_outcome
 from backend.data.db_accessors import user_db
 from backend.executor.scheduler import CopilotTurnJobInfo
@@ -185,16 +185,6 @@ class ScheduleFollowupTool(BaseTool):
                 error="auth_required",
                 session_id=current_session_id,
             )
-        if not await is_followups_feature_enabled(user_id):
-            return ErrorResponse(
-                message=(
-                    "Scheduled followups are currently disabled for this "
-                    "user. Re-enable the ``copilot-scheduled-followups`` "
-                    "feature flag to use ``schedule_followup``."
-                ),
-                error="feature_disabled",
-                session_id=current_session_id,
-            )
 
         message: str | None = kwargs.get("message")
         if not message or not message.strip():
@@ -213,7 +203,13 @@ class ScheduleFollowupTool(BaseTool):
         target_session_id: str | None = kwargs.get("session_id")
         if target_session_id and target_session_id != current_session_id:
             target = await get_chat_session(target_session_id, user_id)
-            if target is None or target.expert_id != session.expert_id:
+            # An onboarding interview takes only its owner's own messages, so
+            # it is never a followup's target.
+            if (
+                target is None
+                or target.expert_id != session.expert_id
+                or is_onboarding_interview(target)
+            ):
                 return ErrorResponse(
                     message=(
                         f"Session {target_session_id} not found, not owned by "
