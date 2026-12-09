@@ -945,8 +945,10 @@ turn). A card parked in a later turn never joins an older group.
   blocked; the platform keeps the status; take a part the person declined off
   the to-do list (never tick it or rename it to say so), do not retry it and
   finish the rest; carry on with the open task when the person comes back;
-  when a task finishes, call `offer_next_step` instead of
-  ending the reply with an offer. Step names are read by the customer (on
+  in the reply that finishes a task, call `offer_next_step` once before the
+  last words, with what was found in one sentence (`found`), up to three
+  short points (`points`) and the one next step, and never end the reply
+  with an offer in text. Step names are read by the customer (on
   the chat's card, on Home and in the email), so each names the step's
   outcome in plain words, with no tool names, no states such as "(waiting
   on your approval)" and no internal steps such as loading a procedure; the
@@ -959,10 +961,21 @@ turn). A card parked in a later turn never joins an older group.
   `cron`), never also set up with `schedule_routine`. With tasks off the
   prompt is unchanged.
 - **Two tools, declared only while tasks are on.** `offer_next_step(ask,
-  button, title, prompt, cron?)` stores the one next step on the chat's open
-  task (or the one that finished within the last hour), version-checked, with a
-  `next_step_offered` event; a step the person already answered is not
-  replaced. It is refused on every routine turn (one of
+  button, title, prompt, cron?, found?, points?)` stores the one next step on
+  the chat's open task (or the one that finished within the last hour),
+  version-checked, with a `next_step_offered` event; a step the person
+  already answered is not replaced. In the same write, what the Expert found
+  goes on the task's result (`ExpertTaskResult.found`, one sentence of at
+  most 140 characters, and `points`, up to three of at most 100 each, in the
+  result's JSON, no migration), its counts, files and result line kept. Each
+  is kept only as one plain line a card may show (`words.card_line`: no link,
+  markup or second line, within its length); one that is not is left out,
+  the step is stored all the same, and the tool's answer names what was left
+  out. A call that gives neither leaves an earlier `found` and `points` as
+  they are. The keeper's later writes carry them through
+  (`outcomes.result_after`, `outcomes.finished_result`, level 3's result
+  line): they are never dropped and never written by the keeper. It is
+  refused on every routine turn (one of
   `permissions.ROUTINE_SELF_ESCALATION_TOOLS`) and on any turn nobody is
   watching (`context.is_unattended_turn`): such a turn reads pages nobody
   sees it read, and a step it worded would become standing work at one
@@ -1297,12 +1310,16 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   a DONE task gets a result line. `plain_result` says when a DONE task's
   result line is the plain one, which says nothing the file rows and counts
   do not, so the chat's card leaves it out (Otto's email makes the same
-  check). Home's result card asks with a line a model wrote; with only the
-  plain line it says "I finished “<title>”.", and the files and counts go
-  under it. A title's own closing full stop goes outside the quote, and a
-  title that ends in "?", "!" or the "…" of a trimmed title gets none
-  (`card_copy.result_ask`). The chat's end-of-chat pointer and Otto's email
-  quote a title the same way.
+  check). A finished task's `result_lead` is the words its result leads
+  with, on Home's result card (its `ask`) and on the chat's card alike, from
+  one helper (`card_copy.result_lead`), so the two never lead with different
+  words: what the Expert found (`result.found`, given with the next step),
+  else the result line a model wrote, else, with only the plain line, "I
+  finished “<title>”.", and the files and counts go under it. A task that is
+  not DONE has none. A title's own closing full stop goes outside the
+  quote, and a title that ends in "?", "!" or the "…" of a trimmed title
+  gets none (`card_copy.result_ask`). The chat's end-of-chat pointer and
+  Otto's email quote a title the same way.
 - **The feed in a fixed number of reads.** The tasks that ask (NEEDS_YOU and
   STUCK, at most 500, the longest waiting first), the working and scheduled
   tasks (at most 100, newest first), the 50 newest finished, the week's

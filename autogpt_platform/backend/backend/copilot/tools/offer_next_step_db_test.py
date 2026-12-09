@@ -15,7 +15,7 @@ from backend.copilot.tools.models import ErrorResponse, NextStepOfferedResponse
 from backend.copilot.tools.offer_next_step import OfferNextStepTool
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, task_draft, task_user
-from backend.data.expert_task_models import ExpertTaskChanges
+from backend.data.expert_task_models import ExpertTaskChanges, ExpertTaskResult
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -196,3 +196,119 @@ async def test_a_turn_nobody_watches_offers_no_next_step(user_id):
     assert isinstance(result, ErrorResponse)
     stored = await expert_tasks.get_expert_task(task.id, user_id)
     assert stored is not None and stored.next_step is None
+
+
+FOUND = "Three of the five venues have the date free."
+POINTS = [
+    "The Harbour Room holds 80 people",
+    "Two venues want a deposit by Friday",
+    "The Old Mill has no parking",
+]
+
+
+async def test_what_was_found_and_its_points_are_stored_with_the_step(user_id):
+    """The result leads with the Expert's own sentence on what was found and
+    up to three points, given with the step; what the result already
+    counted stays."""
+    chat_id = await new_chat(user_id)
+    task = await expert_tasks.create_expert_task(task_draft(user_id, chat_id))
+    await expert_tasks.update_expert_task(
+        task.id,
+        user_id,
+        expected_version=task.version,
+        changes=ExpertTaskChanges(result=ExpertTaskResult(sent=2, verb="sent")),
+        events=[],
+    )
+
+    result = await _offer(user_id, chat_id, found=FOUND, points=POINTS)
+
+    assert isinstance(result, NextStepOfferedResponse)
+    stored = await expert_tasks.get_expert_task(task.id, user_id)
+    assert stored is not None and stored.result is not None
+    assert (stored.result.found, stored.result.points) == (FOUND, POINTS)
+    assert (stored.result.sent, stored.result.verb) == (2, "sent")
+    assert stored.next_step is not None and stored.next_step.title == STEP["title"]
+
+
+async def test_points_that_break_the_card_rules_are_left_out(user_id):
+    """Each point is one plain line of at most 100 characters, with no link
+    or markup; at most three are kept, in the order given."""
+    chat_id = await new_chat(user_id)
+    task = await expert_tasks.create_expert_task(task_draft(user_id, chat_id))
+    points = [
+        "The venue list " + "runs on and on " * 7,
+        "The prices are at https://example.com/venues",
+        "**Bold** claims",
+        "Two lines\nin one point",
+        *POINTS,
+        "A fourth point that fits",
+    ]
+
+    result = await _offer(user_id, chat_id, found=FOUND, points=points)
+
+    assert isinstance(result, NextStepOfferedResponse)
+    stored = await expert_tasks.get_expert_task(task.id, user_id)
+    assert stored is not None and stored.result is not None
+    assert stored.result.points == POINTS
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        "The venues " + "came back with dates and prices " * 5,
+        "See the full list at https://example.com/venues.",
+        "One line\nand another",
+    ],
+)
+async def test_a_found_line_that_breaks_the_card_rules_is_left_out(user_id, found):
+    """The step is still stored: the result then leads with the keeper's own
+    line, as it would with none given."""
+    chat_id = await new_chat(user_id)
+    task = await expert_tasks.create_expert_task(task_draft(user_id, chat_id))
+
+    result = await _offer(user_id, chat_id, found=found, points=POINTS)
+
+    assert isinstance(result, NextStepOfferedResponse)
+    assert "found" in result.message
+    stored = await expert_tasks.get_expert_task(task.id, user_id)
+    assert stored is not None and stored.result is not None
+    assert (stored.result.found, stored.result.points) == ("", POINTS)
+    assert stored.next_step is not None
+
+
+async def test_a_step_offered_again_without_them_keeps_what_was_found(user_id):
+    chat_id = await new_chat(user_id)
+    task = await expert_tasks.create_expert_task(task_draft(user_id, chat_id))
+    await _offer(user_id, chat_id, found=FOUND, points=POINTS)
+
+    again = await _offer(user_id, chat_id, title="Book the Harbour Room")
+
+    assert isinstance(again, NextStepOfferedResponse)
+    stored = await expert_tasks.get_expert_task(task.id, user_id)
+    assert stored is not None and stored.result is not None
+    assert (stored.result.found, stored.result.points) == (FOUND, POINTS)
+    assert stored.next_step is not None
+    assert stored.next_step.title == "Book the Harbour Room"
+
+
+async def test_a_task_that_just_finished_keeps_its_result_line_and_gains_them(
+    user_id,
+):
+    chat_id = await new_chat(user_id)
+    task_id = await _finished(user_id, chat_id, timedelta(minutes=5))
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    await expert_tasks.update_expert_task(
+        task_id,
+        user_id,
+        expected_version=task.version,
+        changes=ExpertTaskChanges(result=ExpertTaskResult(summary="Checked 5 venues")),
+        events=[],
+    )
+
+    await _offer(user_id, chat_id, cron=None, found=FOUND, points=POINTS[:1])
+
+    stored = await expert_tasks.get_expert_task(task_id, user_id)
+    assert stored is not None and stored.result is not None
+    assert stored.result.summary == "Checked 5 venues"
+    assert (stored.result.found, stored.result.points) == (FOUND, POINTS[:1])

@@ -138,7 +138,7 @@ def _result_card(view: TaskView) -> HomeTaskCard:
     return _card(
         "result",
         view,
-        card_copy.result_ask(view),
+        view.result_lead or card_copy.result_lead(view),
         view.finished_at or view.updated_at,
         why_now=card_copy.result_why(view),
     )

@@ -834,6 +834,24 @@ class TestTaskNotes:
             "The platform shows when a step waits." in notes
         )
 
+    def test_the_reply_that_finishes_a_task_says_what_was_found(self):
+        """Home and the chat card lead a result with the Expert's own
+        sentence on what was found and up to three points, given with the
+        next step."""
+        notes = prompting.get_task_supplement(True)
+
+        assert (
+            "- In the reply that finishes a task, call `offer_next_step` once "
+            "before your last words: what you found in one sentence (`found`), "
+            "up to three short points (`points`), and the one next step" in notes
+        )
+        assert "When a task finishes, call" not in notes
+
+    def test_the_finishing_line_never_reaches_a_prompt_with_tasks_off(self):
+        assert "what you found" not in prompting.SHARED_TOOL_NOTES
+        assert prompting.get_task_supplement(False) == ""
+        assert prompting.get_task_supplement(False, otto=True) == ""
+
     def test_the_step_name_rule_never_reaches_a_prompt_with_tasks_off(self):
         assert "Step names are read" not in prompting.SHARED_TOOL_NOTES
         assert prompting.get_task_supplement(False) == ""

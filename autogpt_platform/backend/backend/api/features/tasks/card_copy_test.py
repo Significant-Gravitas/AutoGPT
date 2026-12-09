@@ -15,9 +15,10 @@ from backend.copilot.turn_pause import TurnPause
 from backend.data.expert_task_models import ExpertTaskStep
 
 from .answered import TaskAnswered
-from .card_copy import WHY_NOW, answered_line, approvals_ask, idea_ask
-from .feed_fixtures import NOW, S, compose, task_row
+from .card_copy import WHY_NOW, answered_line, approvals_ask, idea_ask, result_lead
+from .feed_fixtures import NOW, OFFSITE, RESULT_LEADS, S, compose, task_row
 from .models import ApprovalPart
+from .views import ViewInputs, task_view
 
 
 def test_idea_asks_in_first_person():
@@ -306,3 +307,10 @@ def test_an_answer_in_flight_says_what_was_answered_and_who_carries_on(
     )
 
     assert answered_line(answered, name) == line
+
+
+@pytest.mark.parametrize("result, lead", RESULT_LEADS)
+def test_a_result_leads_with_what_was_found_else_its_line_else_its_title(result, lead):
+    done = task_row("t", S.DONE, finished_at=NOW, title=OFFSITE, result=result)
+
+    assert result_lead(task_view(done, ViewInputs())) == lead

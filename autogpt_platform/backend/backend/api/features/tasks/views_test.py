@@ -8,7 +8,16 @@ from backend.copilot.tasks.keeper_fixtures import steps
 from backend.data.expert_task_models import ExpertTaskFile, ExpertTaskResult
 
 from .answered import TaskAnswered
-from .feed_fixtures import MAX, NOW, S, chat_row, compose, task_row
+from .feed_fixtures import (
+    MAX,
+    NOW,
+    OFFSITE,
+    RESULT_LEADS,
+    S,
+    chat_row,
+    compose,
+    task_row,
+)
 from .views import ViewInputs, task_view
 
 _TRIP = steps(("Find flights", "done"), ("Book the hotel", "doing"), ("Pack", "todo"))
@@ -123,3 +132,22 @@ def test_a_task_with_no_answer_in_flight_has_none():
     view = _view(status=S.NEEDS_YOU, steps=_TRIP, waiting_on="Your OK on 1 action")
 
     assert view.answered is None and view.live_status == S.NEEDS_YOU
+
+
+@pytest.mark.parametrize("result, lead", RESULT_LEADS)
+def test_home_s_result_card_and_the_task_lead_with_the_same_words(result, lead):
+    """Home's result card asks with the task's lead, which the chat card
+    reads, so the two never lead a result with different words."""
+    done = task_row("t", S.DONE, finished_at=NOW, title=OFFSITE, result=result)
+
+    [card] = compose([], finished=[done]).cards
+
+    assert card.kind == "result"
+    assert card.ask == card.task.result_lead == lead
+
+
+@pytest.mark.parametrize("status", [S.WORKING, S.NEEDS_YOU, S.SCHEDULED, S.CANCELLED])
+def test_only_a_finished_task_has_a_lead(status):
+    found = ExpertTaskResult(found="Three venues are free that day.")
+
+    assert _view(status=status, result=found).result_lead is None

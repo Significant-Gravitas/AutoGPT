@@ -94,6 +94,15 @@ class ExpertTaskResult(BaseModel):
     to_check: int = 0
     """Of ``unconfirmed``, those since the customer last wrote in the chat:
     the task waits on them to check until they do."""
+    found: str = Field(
+        default="",
+        description="What the Expert found, in one sentence of its own, given "
+        "with the next step; empty when it gave none.",
+    )
+    points: list[str] = Field(
+        default_factory=list,
+        description="Up to three short points on what was found, given with it.",
+    )
 
 
 class ExpertTaskNextStep(BaseModel):

@@ -99,6 +99,11 @@ class TaskView(BaseModel):
         description="The result line is the plain one ('Finished' and the "
         "files), which says nothing the file rows and counts do not.",
     )
+    result_lead: str | None = Field(
+        default=None,
+        description="The words a finished task's result leads with on Home and "
+        "in the chat: what was found, else the result line, else 'I finished'.",
+    )
     next_step: ExpertTaskNextStep | None = None
     approvals: list[ApprovalLinkView] = Field(default_factory=list)
     skipped: bool = Field(default=False, description="Skipped on Home, still waiting.")

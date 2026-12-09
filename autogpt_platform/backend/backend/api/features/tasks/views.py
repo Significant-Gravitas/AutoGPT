@@ -97,7 +97,7 @@ def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:
     carrying = (
         _answered_view(answered, expert) if live == ExpertTaskStatus.WORKING else None
     )
-    return TaskView(
+    view = TaskView(
         id=task.id,
         title=task.title,
         status=task.status,
@@ -135,6 +135,9 @@ def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:
         updated_at=task.updated_at,
         finished_at=task.finished_at,
     )
+    if task.status != ExpertTaskStatus.DONE:
+        return view
+    return view.model_copy(update={"result_lead": card_copy.result_lead(view)})
 
 
 def answers_by_task(

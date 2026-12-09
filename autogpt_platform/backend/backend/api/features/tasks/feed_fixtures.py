@@ -4,12 +4,15 @@
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.data.expert_task_models import (
     ExpertTask,
+    ExpertTaskFile,
     ExpertTaskLink,
+    ExpertTaskResult,
 )
 from backend.data.expert_task_reads import AskingText, TaskChat
 
@@ -21,6 +24,27 @@ S = ExpertTaskStatus
 NOW = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
 MAX = TaskExpert(id="max", name="Max", role="Sales")
 REMY = TaskExpert(id="remy", name="Remy", role="Email")
+OFFSITE = "Plan the offsite"
+_FOUND = "Three venues are free that day."
+# A finished task's result, and the words Home and the chat card lead it with.
+RESULT_LEADS = [
+    pytest.param(
+        ExpertTaskResult(summary="Emailed all three venues", found=_FOUND),
+        _FOUND,
+        id="what was found",
+    ),
+    pytest.param(
+        ExpertTaskResult(summary="Emailed all three venues"),
+        "Emailed all three venues",
+        id="the keeper's result line",
+    ),
+    pytest.param(None, f"I finished “{OFFSITE}”.", id="no result line"),
+    pytest.param(
+        ExpertTaskResult(files=[ExpertTaskFile(id="f1", name="venues.md")]),
+        f"I finished “{OFFSITE}”.",
+        id="only the plain line",
+    ),
+]
 
 
 def task_row(

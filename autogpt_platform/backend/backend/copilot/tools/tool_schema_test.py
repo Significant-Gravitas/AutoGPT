@@ -371,8 +371,15 @@ from ._test_data import make_session
 #     branch before the argument                  87,155
 #     + run_sub_session.summary         +164      87,319
 #     + headroom                        +300      87,619
+# Raised for offer_next_step's optional found and points arguments
+# (SECRT-4062): a finished task's result leads with what the Expert found.
+# Declared only while tasks are on, so no session's wire budget moves while
+# they are off. Measured on this branch at 8adf8dbe9f:
+#     branch before the arguments                 87,319
+#     + offer_next_step.found, .points  +316      87,635
+#     + headroom                        +300      87,935
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 87_619
+_CHAR_BUDGET = 87_935
 
 
 @pytest.fixture(scope="module")

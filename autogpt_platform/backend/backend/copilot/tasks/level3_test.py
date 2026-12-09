@@ -24,6 +24,7 @@ from backend.copilot.tasks.keeper_fixtures import (
     words_reply,
 )
 from backend.copilot.tasks.words import RESULT_MAX_CHARS, TITLE_MAX_CHARS
+from backend.data.expert_task_models import ExpertTaskResult
 
 S = ExpertTaskStatus
 MOVED = steps(("Find the venues", "done"), ("Email them", "doing"))
@@ -326,3 +327,23 @@ async def test_a_route_that_cannot_resolve_is_found_before_the_allowance_is_read
 
     level3.platform_spend_refusal.assert_not_called()
     small_model.assert_not_called()
+
+
+async def test_the_model_s_result_line_keeps_what_the_expert_found(small_model):
+    """The keeper's result line sits beside the Expert's own sentence on what
+    was found and its points; writing one never drops the other."""
+    small_model.return_value = words_reply(result="Emailed all three venues")
+    found = ExpertTaskResult(found="All three venues replied.", points=["One is full"])
+    done = make_decision(
+        status=S.DONE,
+        reason="all_steps_done",
+        steps=steps(("Send", "done")),
+        result=found,
+    )
+
+    result = await run_levels_on(decision=done)
+
+    assert result.decision is not None and result.decision.result is not None
+    kept = result.decision.result
+    assert kept.summary == "Emailed all three venues"
+    assert (kept.found, kept.points) == (found.found, found.points)

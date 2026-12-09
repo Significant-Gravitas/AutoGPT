@@ -124,6 +124,14 @@ def _tool_of(part: ApprovalPart) -> str:
     return part.tool or (tool if isinstance(tool, str) else "")
 
 
+def result_lead(view: TaskView) -> str:
+    """The words a finished task's result leads with, on Home's result card
+    and the chat's task card alike: what the Expert found, in its own
+    sentence, else ``result_ask``."""
+    found = view.result.found if view.result is not None else ""
+    return found or result_ask(view)
+
+
 def result_ask(view: TaskView) -> str:
     """The result line a model wrote; the plain one ("Finished", and the
     files) is no ask, so the Expert says what they finished. A title that

@@ -796,3 +796,40 @@ def test_a_task_nobody_gave_is_not_done_just_because_its_turn_completed():
 
     assert decision is not None
     assert (decision.status, decision.reason) == (S.WORKING, "working")
+
+
+_FOUND = ExpertTaskResult(
+    found="Three venues are free that day.",
+    points=["The Harbour Room holds 80 people", "Two want a deposit by Friday"],
+)
+
+
+@pytest.mark.parametrize(
+    "rows, summary",
+    [
+        ({}, "Finished"),
+        (
+            {
+                "held": [_held("approved", n=1)],
+                "files": [ExpertTaskFile(id="f-1", name="venues.md")],
+            },
+            "Finished: venues.md",
+        ),
+    ],
+)
+def test_closing_a_task_keeps_what_the_expert_found(rows, summary):
+    """The reply stored what was found and its points with the next step;
+    the write that closes the task, counts its answers and files and gives
+    it the plain result line keeps them."""
+    facts = _facts(steps=ALL_DONE, result=_FOUND, rows=rows)
+    decision = derive(facts)
+    assert decision is not None
+
+    changes, _ = task_changes(facts, decision, turn_id="t", last_sequence=9, now=NOW)
+
+    assert changes.status == S.DONE and changes.result is not None
+    assert changes.result.summary == summary
+    assert (changes.result.found, changes.result.points) == (
+        _FOUND.found,
+        _FOUND.points,
+    )
