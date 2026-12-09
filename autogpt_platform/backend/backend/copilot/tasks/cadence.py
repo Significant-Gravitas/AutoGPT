@@ -1,4 +1,5 @@
-"""The words on the button of a next step that repeats.
+"""The words on the button of a next step that repeats, which an approval
+card's schedule reads in too (``cron_words``).
 
 A click on a next step's button does what the button says, so the server
 writes a repeat's button from its cron rather than taking the model's words
@@ -36,6 +37,12 @@ def repeat_button(cron: str) -> str:
         if when is not None and len(_YES + when) <= MAX_BUTTON_CHARS:
             return _YES + when
     return _YES + _UNNAMED
+
+
+def cron_words(cron: str) -> str | None:
+    """When *cron* repeats, in the words of a next step's button ("every
+    Monday at 8:00 AM"); None for a shape these words cannot name."""
+    return _when(cron, short=False)
 
 
 def _when(cron: str, *, short: bool) -> str | None:

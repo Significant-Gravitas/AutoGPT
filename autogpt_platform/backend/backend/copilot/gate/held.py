@@ -773,7 +773,8 @@ def _card_copy(card: "PendingHumanReviewModel | None") -> dict[str, Any]:
     """The arguments as the card showed them, redacted and clipped by
     ``review_payload``, for the chain row once the card itself is consumed."""
     payload = card.payload if card and isinstance(card.payload, dict) else {}
-    return {k: payload[k] for k in ("arguments", "fields", "clipped") if k in payload}
+    keys = ("arguments", "fields", "clipped", "shown")
+    return {k: payload[k] for k in keys if k in payload}
 
 
 def _due(

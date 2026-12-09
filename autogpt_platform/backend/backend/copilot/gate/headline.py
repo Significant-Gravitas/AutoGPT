@@ -1,13 +1,11 @@
 """How a held call is named to the user: the one table the card, the chain row,
 Home and the channels all read, so none of them can word it differently."""
 
-import re
 from typing import Any
 
 from pydantic import BaseModel
 
-from backend.copilot.tasks.words import card_line, trim_words
-
+from .plain_words import sub_work_title
 from .references import Reference
 
 
@@ -76,6 +74,80 @@ _ASK: dict[str, Ask] = {
     "run_capability": Ask(alone="Run a step"),
     "run_agent": Ask(alone="Run a workflow"),
 }
+# Tool -> the arguments its card may show, in order (``card_fields``): what
+# leaves the platform or changes something the customer owns, the named things
+# it acts on (shown only as the names they resolved to) and schedules (only in
+# words). Never a model setting, an id, or instructions written for another
+# model: the prompt of a part of the task, a delegation, a hand-over or a
+# routine. The stored arguments stay whole; only the card leaves these out.
+CARD_SHOWS: dict[str, tuple[str, ...]] = {
+    "bash_exec": ("command",),
+    "browser_act": ("action", "target", "value"),
+    "desktop_browser": ("actions",),
+    "post_to_chat_platform": (
+        "platform",
+        "channel",
+        "target",
+        "thread_name",
+        "content",
+    ),
+    "edit_chat_platform_message": ("platform", "target", "content"),
+    "create_agent": ("folder_id",),
+    "customize_agent": ("folder_id",),
+    "edit_agent": (),
+    "fix_agent_graph": (),
+    "enter_agent_building_mode": (),
+    "create_folder": ("name", "parent_id"),
+    "update_folder": ("folder_id", "name"),
+    "move_folder": ("folder_id", "target_parent_id"),
+    "delete_folder": ("folder_id",),
+    "move_agents_to_folder": ("agent_ids", "folder_id"),
+    "update_preset": ("preset_id", "name", "description", "is_active"),
+    "delete_preset": ("preset_id",),
+    # Its message is what runs then, written for the chat it lands in.
+    "schedule_followup": ("name", "delay_seconds", "cron", "session_id"),
+    "schedule_routine": ("title", "crons", "delay_seconds", "expert_id"),
+    "pause_schedule": ("schedule_id",),
+    "resume_schedule": ("schedule_id",),
+    "delete_schedule": ("schedule_id",),
+    "setup_agent_webhook_trigger": (
+        "name",
+        "library_agent_id",
+        "graph_id",
+        "description",
+    ),
+    "create_feature_request": ("title", "description"),
+    "confirm_expert_change": ("confirmation_id",),
+    "confirm_expert_soul_update": ("confirmation_id",),
+    "install_expert_workflow": (
+        "library_agent_id",
+        "store_listing_version_id",
+        "expert_id",
+    ),
+    "remove_expert_workflow": ("workflow_id", "library_agent_id", "expert_id"),
+    "grant_expert_credential": ("expert_id", "credential_id"),
+    "revoke_expert_credential": ("expert_id", "credential_id"),
+    "delegate_to_expert": ("expert_id",),
+    "handoff_to_expert": ("expert_id",),
+    # Its message is an instruction to the other chat.
+    "message_session": ("session_id",),
+    # Its title when the headline had to cut it, and the summary the model
+    # wrote for the customer, each only when it reads plain.
+    "run_sub_session": ("title", "summary"),
+    "delete_skill": ("name", "expert_id"),
+    "delete_workspace_file": ("path", "file_id"),
+    "memory_forget_confirm": (),
+    # A block or a connected server's card lists the call's own input instead.
+    "run_capability": (),
+    "run_agent": (
+        "library_agent_id",
+        "preset_id",
+        "inputs",
+        "schedule_name",
+        "cron",
+        "timezone",
+    ),
+}
 # Tool -> the ask for several of its held calls at once, naming the things
 # ("create these 3 library folders"). A tool without one keeps its own ask,
 # counted ("give an Expert a workflow, all 3").
@@ -129,32 +201,6 @@ _OBJECT_ID: dict[str, str] = {
     "run_sub_session": "sub_autopilot_session_id",
 }
 _MAX_OBJECT_CHARS = 60
-# A part of the task's title, as the tool's schema asks for it.
-_TITLE_WORDS = 8
-# What a prompt holds that names how the platform runs the work, not the
-# work: code, a file reference, a block or tool reference, a tool it is run
-# through, an id.
-_PROMPT_IDS = re.compile(
-    r"`[^`]*`|@@agptfile:\S+|\b(?:block|tool):\S+|\bvia\s+run_\w+"
-    r"|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
-    re.IGNORECASE,
-)
-# Words a customer never reads on a card, and tool names ("web_fetch").
-_PLATFORM_WORDS = re.compile(
-    r"\b(?:subtasks?|blocks?|sandbox(?:es)?)\b|\w_\w", re.IGNORECASE
-)
-# Where an id was taken out, and the word that led to it ("Use block:...").
-_CUT = "\x00"
-_LED_TO_CUT = re.compile(
-    rf"\b(?:use|using|call|run|via|with|in|from|on|through|see)\s+(?:{_CUT}\s*)+",
-    re.IGNORECASE,
-)
-# What is left leading a sentence once its tool is out ("to find" -> "find").
-_LEAD_LEFT_BARE = re.compile(r"^(?:please\s+)?(?:to|then|and)\s+", re.IGNORECASE)
-_HEADINGS = re.compile(r"^\s*#.*$", re.MULTILINE)
-_PERSONA = re.compile(r"(?:you are|you're|act as|your role)\b", re.IGNORECASE)
-_SPACE_BEFORE_MARK = re.compile(r"\s+([,.;:!?])")
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
 
 class Headline(BaseModel):
@@ -223,32 +269,6 @@ def alone_ask(tool_name: str, ask: str) -> str:
     return ask
 
 
-def sub_work_title(args: dict[str, Any]) -> str | None:
-    """A part of the task as its card names it: the call's ``title`` when it
-    reads as a card line, cut to 8 words and 60 characters; else the first
-    sentence of its prompt without ids, code or tool names; None when
-    neither leaves a plain line. A call without a title still runs: the SDK
-    drops ``required`` from the schema and the baseline engine does not
-    check it."""
-    title = args.get("title")
-    if isinstance(title, str) and (line := _title_line(title)):
-        return line
-    prompt = args.get("prompt")
-    return _prompt_title(prompt) if isinstance(prompt, str) else None
-
-
-def _prompt_title(prompt: str) -> str | None:
-    """The prompt's first sentence that is not a persona ("You are a..."),
-    with what names how the work runs taken out, and the words that only
-    led to it ("Use block:... to find" reads "Find")."""
-    text = _PROMPT_IDS.sub(_CUT, _HEADINGS.sub(" ", prompt)).replace("**", "")
-    text = _LED_TO_CUT.sub(" ", text).replace(_CUT, " ")
-    plain = _SPACE_BEFORE_MARK.sub(r"\1", " ".join(text.split()))
-    sentences = (s for s in _SENTENCE_END.split(plain) if not _PERSONA.match(s))
-    first = _LEAD_LEFT_BARE.sub("", next(sentences, "").lstrip(" ,.;:"))
-    return _title_line(first[:1].upper() + first[1:])
-
-
 def _sub_work_headline(ask: Ask, args: dict[str, Any]) -> Headline:
     title = sub_work_title(args)
     if title is None:
@@ -259,17 +279,6 @@ def _sub_work_headline(ask: Ask, args: dict[str, Any]) -> Headline:
     return Headline(
         ask=ask.before_name, object=title, object_key="title" if whole else None
     )
-
-
-def _title_line(text: str) -> str | None:
-    words = text.split()
-    line = " ".join(words[:_TITLE_WORDS])
-    if len(words) > _TITLE_WORDS:
-        line = f"{line.rstrip(',.;:')}…"
-    line = trim_words(line, _MAX_OBJECT_CHARS).rstrip(".").rstrip()
-    if _PROMPT_IDS.search(line) or _PLATFORM_WORDS.search(line):
-        return None
-    return card_line(line, _MAX_OBJECT_CHARS)
 
 
 def _named(ask: str, key: str, value: str) -> Headline:

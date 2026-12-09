@@ -331,7 +331,7 @@ async def test_the_result_row_carries_the_arguments_as_the_card_showed_them(
     """The card is consumed by then, so the chain row shows these instead."""
     session = await _new_session(test_user_id)
     secret = "sk-live-not-for-the-chain-row-0123456789"
-    args = {"text": "hello team", "api_key": secret}
+    args = {"content": "hello team", "api_key": secret}
     decision = await check_action(
         _TOOL, args, test_user_id, session, tool_call_id="call-1"
     )
@@ -342,9 +342,35 @@ async def test_the_result_row_carries_the_arguments_as_the_card_showed_them(
 
     assert post_tool.runs == [args]
     shown = delivered.metadata["held_call"]
-    assert shown["arguments"] == {"text": "hello team", "api_key": "[redacted]"}
-    assert [f["key"] for f in shown["fields"]] == ["text", "api_key"]
+    assert shown["arguments"] == {"content": "hello team", "api_key": "[redacted]"}
+    # Only what the card showed: the tool's allowlist.
+    assert shown["shown"] == ["content"]
+    assert [f["key"] for f in shown["fields"]] == ["content"]
     assert secret not in json.dumps(delivered.metadata)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_card_that_shows_part_of_a_call_still_rebuilds_all_of_it(
+    setup_test_user, test_user_id, gate_on, post_tool
+):
+    """A card shows only its tool's allowlist, but stores every argument: a
+    held call lost from Redis is rebuilt from them, and only a copy that
+    hashes back to the review id may run."""
+    session = await _new_session(test_user_id)
+    args = {"content": "hello team", "mode": "thread", "thread_name": "Standup"}
+    decision = await check_action(
+        _TOOL, args, test_user_id, session, tool_call_id="call-1"
+    )
+    assert decision.review_id
+    review_id = decision.review_id
+    row = await _row(review_id, test_user_id)
+    assert row is not None and isinstance(row.payload, dict)
+    assert row.payload["shown"] == ["thread_name", "content"]
+
+    rebuilt = held._from_row(test_user_id, session.session_id, row)
+
+    assert rebuilt.args == args
+    assert not rebuilt.lost
 
 
 @pytest.mark.asyncio(loop_scope="session")

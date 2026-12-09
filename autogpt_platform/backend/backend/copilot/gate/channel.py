@@ -1,9 +1,9 @@
 """A held call's card as a linked chat channel shows it, and what a click answers.
 
-The channel says what the web card says — headline, reason, a held read's
-passage — and offers the web card's choices on the same row, with every rule
-held to this chat: a click in a shared channel must not change how the
-owner's other chats ask.
+The channel says what the web card says (headline, when it runs, reason, a
+held read's passage) and offers the web card's choices on the same row,
+with every rule held to this chat: a click in a shared channel must not
+change how the owner's other chats ask.
 """
 
 import logging
@@ -18,7 +18,8 @@ from backend.data.db_accessors import review_db
 from backend.util.clients import get_scheduler_client
 
 from . import chat_rules, held
-from .review import payload_headline
+from .review import FieldLabel, payload_headline
+from .schedule_words import SCHEDULE_FORMATS, schedule_words
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +58,7 @@ class CardView(BaseModel):
 def card_for(row: PendingHumanReviewModel) -> CardView:
     payload = row.payload if isinstance(row.payload, dict) else {}
     headline = payload_headline(payload)
-    lines = [f"⏸️ **{headline}**"]
+    lines = [f"⏸️ **{headline}**", *_schedule_lines(payload)]
     reason = _reason_line(payload)
     if reason:
         lines.append(reason)
@@ -149,6 +150,24 @@ def _offered(payload: dict[str, Any]) -> list[tuple[Choice, str, str]]:
         offered.append(("judge", f"Let {AUTOPILOT_NAME} judge in this chat"))
     offered.append(("reject", "Reject"))
     return [(choice, label, _RECEIPTS[choice]) for choice, label in offered]
+
+
+def _schedule_lines(payload: dict[str, Any]) -> list[str]:
+    """When the call would run, in words ("Repeats every Monday at 8:00 AM"),
+    from the arguments the card shows. The channel lists no other argument:
+    what the web card shows of a call can carry markup or a mention the
+    channel would act on."""
+    shown = payload.get("shown")
+    if not isinstance(shown, list):
+        return []
+    args = payload.get("arguments") or {}
+    fields = [FieldLabel.model_validate(f) for f in payload.get("fields") or []]
+    worded = [
+        (field.label, schedule_words(field.format, args.get(field.key)))
+        for field in fields
+        if field.key in shown and field.format in SCHEDULE_FORMATS
+    ]
+    return [f"{label} {words}" for label, words in worded if words]
 
 
 def _reason_line(payload: dict[str, Any]) -> str | None:

@@ -365,8 +365,14 @@ from ._test_data import make_session
 #     branch before the argument                  87,037
 #     + run_sub_session.title           +118      87,155
 #     + headroom                        +300      87,455
+# Raised for run_sub_session's optional summary argument (SECRT-4061): a
+# part's row on the approval card opens to show it. Declared for every
+# account, as the title is. Measured on this branch at a162cf6f76:
+#     branch before the argument                  87,155
+#     + run_sub_session.summary         +164      87,319
+#     + headroom                        +300      87,619
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 87_455
+_CHAR_BUDGET = 87_619
 
 
 @pytest.fixture(scope="module")
@@ -623,8 +629,12 @@ def test_total_schema_char_budget() -> None:
 #     branch before the argument                  77,130
 #     + run_sub_session.title           +104      77,234
 #     + headroom                        +300      77,534
+# And its summary argument, measured on this branch at a162cf6f76:
+#     branch before the argument                  77,234
+#     + run_sub_session.summary         +159      77,393
+#     + headroom                        +300      77,693
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 77_534
+_SESSION_WIRE_BUDGET = 77_693
 
 
 def test_largest_declared_session_wire_budget() -> None:

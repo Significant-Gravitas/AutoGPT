@@ -9,7 +9,12 @@ from backend.api.features.experts.spend_approval import is_spend_review
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.briefing.outcome import as_utc, run_link
 from backend.copilot.constants import AUTOPILOT_NAME
-from backend.copilot.gate.review import GATE_NODE_PREFIX, GateReviewPayload
+from backend.copilot.gate.review import (
+    GATE_NODE_PREFIX,
+    FieldLabel,
+    GateReviewPayload,
+)
+from backend.copilot.gate.schedule_words import SCHEDULE_FORMATS, schedule_words
 from backend.copilot.model import ChatSessionInfo, PendingQuestion
 from backend.copilot.scheduled_chats.service import PausedScheduledChat
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
@@ -102,10 +107,11 @@ def _gate_attention(
         created_at=created_at,
         preview=_clip(
             " · ".join(
-                f"{field.label}: {_named_value(gate, field.key) or _preview_value(gate.arguments[field.key])}"
+                f"{field.label}: {text}"
                 for field in gate.fields
                 if field.key != gate.headline.object_key
                 and gate.arguments.get(field.key) not in (None, "", [], {})
+                and (text := _field_text(gate, field))
             )
         )
         or None,
@@ -141,13 +147,25 @@ def _gate_reason(gate: GateReviewPayload, review: PendingHumanReviewModel) -> st
     return f"{review.expert_name or AUTOPILOT_NAME} is waiting for your approval."
 
 
+def _field_text(gate: GateReviewPayload, field: FieldLabel) -> str | None:
+    """An argument as the card shows it: an id as its names, a schedule in
+    words (left out when it has none), anything else as its value."""
+    value = gate.arguments[field.key]
+    if field.format in SCHEDULE_FORMATS:
+        words = schedule_words(field.format, value)
+        return words[:1].upper() + words[1:] if words else None
+    return _named_value(gate, field.key) or _preview_value(value)
+
+
 def _named_value(gate: GateReviewPayload, key: str) -> str | None:
-    """An id argument as the names it resolved to, as the card shows it."""
+    """An id argument as the names it resolved to, as the card shows it; an
+    id that resolved to none is counted, never shown."""
     refs = [ref for ref in gate.references if ref.key == key]
-    if not any(ref.name for ref in refs):
+    names = [ref.name for ref in refs if ref.name]
+    if not names:
         return None
-    more = gate.reference_totals.get(key, len(refs)) - len(refs)
-    text = ", ".join(ref.name or ref.id for ref in refs)
+    more = gate.reference_totals.get(key, len(refs)) - len(names)
+    text = ", ".join(names)
     return f"{text} +{more} more" if more > 0 else text
 
 
