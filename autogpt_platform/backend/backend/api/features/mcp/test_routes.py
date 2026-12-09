@@ -21,6 +21,7 @@ from backend.api.features.mcp.oauth_registration import preregistered_client
 from backend.api.features.mcp.routes import NO_OAUTH_CODE, router
 from backend.blocks.mcp.client import MCPClientError, MCPTool
 from backend.data.model import OAuth2Credentials
+from backend.util import posthog_client
 from backend.util.request import HTTPClientError, HTTPServerError, Response
 
 app = fastapi.FastAPI()
@@ -43,6 +44,21 @@ def _bypass_ssrf_validation():
         new_callable=AsyncMock,
     ):
         yield
+
+
+@pytest.fixture
+def capture(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    posthog = MagicMock()
+    monkeypatch.setattr(posthog_client, "get_posthog_client", lambda: posthog)
+    return posthog.capture
+
+
+def _connections(capture: MagicMock) -> list[dict]:
+    return [
+        c.kwargs["properties"]
+        for c in capture.call_args_list
+        if c.kwargs["event"] == "integration_connected"
+    ]
 
 
 class TestDiscoverTools:
@@ -1145,7 +1161,7 @@ class TestOAuthCallbackIssuer:
 
 class TestOAuthCallback:
     @pytest.mark.asyncio(loop_scope="session")
-    async def test_oauth_callback_success(self, client):
+    async def test_oauth_callback_success(self, client, capture):
         mock_creds = OAuth2Credentials(
             provider="mcp",
             title=None,
@@ -1200,6 +1216,10 @@ class TestOAuthCallback:
         assert data["provider"] == "mcp"
         assert data["type"] == "oauth2"
         mock_cm.create.assert_called_once()
+        (connected,) = _connections(capture)
+        assert connected["provider"] == "mcp"
+        assert connected["method"] == "oauth"
+        assert connected["mcp_server_host"] == "mcp.sentry.dev"
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_oauth_callback_invalid_state(self, client):
@@ -1269,7 +1289,7 @@ def _accepting_server():
 
 class TestStoreToken:
     @pytest.mark.asyncio(loop_scope="session")
-    async def test_store_token_success(self, client):
+    async def test_store_token_success(self, client, capture):
         with (
             _accepting_server(),
             patch("backend.api.features.mcp.routes.creds_manager") as mock_cm,
@@ -1295,6 +1315,34 @@ class TestStoreToken:
         # render the Connected/Reconnect state on chat refresh.
         assert data["host"] == "https://mcp.example.com/mcp"
         mock_cm.create.assert_called_once()
+        (connected,) = _connections(capture)
+        assert connected["provider"] == "mcp"
+        assert connected["method"] == "manual"
+        assert connected["mcp_server_host"] == "mcp.example.com"
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_store_token_reports_no_host_when_the_url_has_none(
+        self, client, capture
+    ):
+        with (
+            _accepting_server(),
+            patch("backend.api.features.mcp.routes.creds_manager") as mock_cm,
+        ):
+            mock_cm.store.get_creds_by_provider = AsyncMock(return_value=[])
+            mock_cm.create = AsyncMock()
+
+            response = await client.post(
+                "/token",
+                json={
+                    "server_url": "//user:pw@93.184.215.14/x?token=y",
+                    "token": "my-api-key-123",
+                },
+            )
+
+        assert response.status_code == 200
+        (connected,) = _connections(capture)
+        assert "mcp_server_host" not in connected
+        assert "token=y" not in str(connected)
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_stored_manual_token_is_reused_by_discovery(self, client):
@@ -1370,7 +1418,9 @@ class TestStoreToken:
         assert response.status_code == 422
 
     @pytest.mark.asyncio(loop_scope="session")
-    async def test_store_token_updates_existing_credential_in_place(self, client):
+    async def test_store_token_updates_existing_credential_in_place(
+        self, client, capture
+    ):
         old_cred = OAuth2Credentials(
             provider="mcp",
             title="MCP: mcp.example.com",
@@ -1407,6 +1457,9 @@ class TestStoreToken:
         assert updated.access_token.get_secret_value() == "Bearer new-token"
         assert updated.metadata["mcp_auth_scheme"] == "bearer"
         mock_cm.delete.assert_not_awaited()
+        (connected,) = _connections(capture)
+        assert connected["method"] == "manual"
+        assert connected["mcp_server_host"] == "mcp.example.com"
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_store_token_rotates_one_row_and_prunes_duplicates(self, client):

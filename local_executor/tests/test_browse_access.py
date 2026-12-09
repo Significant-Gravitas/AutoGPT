@@ -41,7 +41,7 @@ from autogpt_local_executor.protocol import (
     new_id,
     now_ts,
 )
-from autogpt_local_executor.session_grants import RootGrantError
+from autogpt_local_executor.session_grants import RootGrantError, RootGrantSigner
 
 posix_modes = pytest.mark.skipif(
     sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
@@ -319,6 +319,75 @@ def _backup_rights(*, on: bool) -> Iterator[None]:
         kernel32.CloseHandle(token)
 
 
+def _backup_rights_switched_on() -> dict[str, bool]:
+    """Whether each of this process's backup and restore privileges is
+    switched on right now, as its token has it. False for one the account
+    doesn't hold."""
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    class Luid(ctypes.Structure):
+        _fields_ = [("low", wintypes.DWORD), ("high", wintypes.LONG)]
+
+    class LuidAndAttributes(ctypes.Structure):
+        _fields_ = [("luid", Luid), ("attributes", wintypes.DWORD)]
+
+    query, token_privileges, enabled = 0x0008, 3, 0x00000002
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.LookupPrivilegeValueW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.LPCWSTR,
+        ctypes.POINTER(Luid),
+    ]
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), query, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        # TOKEN_PRIVILEGES: a count, then that many LUID_AND_ATTRIBUTES.
+        size = wintypes.DWORD()
+        advapi32.GetTokenInformation(token, token_privileges, None, 0, ctypes.byref(size))
+        held = ctypes.create_string_buffer(size.value)
+        if not advapi32.GetTokenInformation(
+            token, token_privileges, held, size, ctypes.byref(size)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        count = wintypes.DWORD.from_buffer(held).value
+        entries = (LuidAndAttributes * count).from_buffer(held, ctypes.sizeof(wintypes.DWORD))
+        on = {
+            (entry.luid.low, entry.luid.high): bool(entry.attributes & enabled) for entry in entries
+        }
+        switched_on = {}
+        for name in _BACKUP_RIGHTS:
+            luid = Luid()
+            if not advapi32.LookupPrivilegeValueW(None, name, ctypes.byref(luid)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            switched_on[name] = on.get((luid.low, luid.high), False)
+        return switched_on
+    finally:
+        kernel32.CloseHandle(token)
+
+
+_BOTH_ON = dict.fromkeys(_BACKUP_RIGHTS, True)
+_BOTH_OFF = dict.fromkeys(_BACKUP_RIGHTS, False)
+
+
 @windows_only
 def test_on_windows_a_folder_the_account_cannot_list_is_not_listed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -380,14 +449,51 @@ def test_on_windows_a_folder_the_account_cannot_write_to_opens_but_cannot_be_cho
 
 
 @windows_only
-def test_on_windows_a_process_with_its_backup_rights_on_is_answered_as_windows_answers_it(
+def test_on_windows_the_backup_rights_are_as_they_were_the_moment_a_block_is_over(
+    tmp_path: Path,
+) -> None:
+    """What the tests here rest on: a block that switches the privileges
+    leaves them as it found them. The check of that switched them off
+    itself before it looked, so it passed with them left on. It now starts
+    from a known state and looks the moment the inner block is over, at the
+    token itself and at what Windows then lets the process do."""
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    account = _this_account()
+    _icacls(locked, "/deny", f"{account}:(RD)")
+    try:
+        # Off, whatever the shell that started pytest left them at.
+        with _backup_rights(on=False):
+            assert _backup_rights_switched_on() == _BOTH_OFF
+            assert fsops.can_open_folder(locked) is False
+            with _backup_rights(on=True):
+                assert _backup_rights_switched_on() == _BOTH_ON
+                assert fsops.can_open_folder(locked) is True
+            assert _backup_rights_switched_on() == _BOTH_OFF
+            assert fsops.can_open_folder(locked) is False
+        # And the other way round.
+        with _backup_rights(on=True):
+            assert _backup_rights_switched_on() == _BOTH_ON
+            with _backup_rights(on=False):
+                assert _backup_rights_switched_on() == _BOTH_OFF
+                assert fsops.can_open_folder(locked) is False
+            assert _backup_rights_switched_on() == _BOTH_ON
+            assert fsops.can_open_folder(locked) is True
+    finally:
+        _icacls(locked, "/remove:d", account)
+
+
+@windows_only
+def test_on_windows_each_check_says_what_its_operation_does_with_backup_rights_on(
     tmp_path: Path,
 ) -> None:
     """An administrator's process started from Git Bash has its backup and
-    restore privileges switched on, and Windows then lets it open a folder
-    for listing or for adding a file whatever the access list says. The
-    checks ask Windows, so there they say yes. A file made the ordinary way
-    doesn't use those privileges, and is still refused."""
+    restore privileges switched on. Windows then lets it list a folder
+    whatever the access list says, and listing is what the shim does to a
+    folder it opens, so that check says yes. A file made the ordinary way
+    doesn't use those privileges and is refused, and the check for write
+    access said yes all the same: it asked for the folder the way a backup
+    program would."""
     locked = tmp_path / "locked"
     locked.mkdir()
     account = _this_account()
@@ -397,15 +503,160 @@ def test_on_windows_a_process_with_its_backup_rights_on_is_answered_as_windows_a
             assert fsops.can_open_folder(locked) is False
             assert fsops.can_write_folder(locked) is False
         with _backup_rights(on=True):
+            assert _backup_rights_switched_on() == _BOTH_ON
+            assert os.listdir(locked) == []
             assert fsops.can_open_folder(locked) is True
-            assert fsops.can_write_folder(locked) is True
             with pytest.raises(PermissionError):
                 (locked / "made.txt").write_text("", encoding="utf-8")
-        # And off again once the block is over.
-        with _backup_rights(on=False):
-            assert fsops.can_open_folder(locked) is False
+            assert fsops.can_write_folder(locked) is False
+            # Asking wrote nothing, and left the process as it was.
+            assert os.listdir(locked) == []
+            assert _backup_rights_switched_on() == _BOTH_ON
+            # A folder the account can write to is still one.
+            assert fsops.can_write_folder(tmp_path) is True
+            (tmp_path / "made.txt").write_text("", encoding="utf-8")
     finally:
         _icacls(locked, "/remove:d", account)
+
+
+@windows_only
+def test_on_windows_a_folder_that_takes_no_file_cannot_be_chosen_with_backup_rights_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The folder dialog's choice goes by the check for write access. With
+    the privileges on it let through a folder no file can be made in, and
+    every file operation of the chat then failed."""
+    read_only = tmp_path / "read-only"
+    (read_only / "mine").mkdir(parents=True)
+    account = _this_account()
+    _icacls(read_only, "/deny", f"{account}:(WD)")
+    try:
+        with _backup_rights(on=True):
+            assert _backup_rights_switched_on() == _BOTH_ON
+            with pytest.raises(PermissionError):
+                (read_only / "made.txt").write_text("", encoding="utf-8")
+
+            browser = _browser(tmp_path, monkeypatch)
+            roots = browser.list_directories(None, None)
+            _home, at_home = _open(browser, roots.browse_id, roots, tmp_path.name)
+            folder, inside = _open(browser, roots.browse_id, at_home, "read-only")
+            assert _names(inside) == ["mine"]
+            [mine] = inside.entries
+
+            with pytest.raises(DirectoryBrowseError) as refused:
+                browser.resolve(roots.browse_id, folder.directory_ref)
+            assert refused.value.code == "DIRECTORY_UNAVAILABLE"
+            assert "write" in refused.value.message
+            # The folder in it that is the person's own can still be chosen.
+            assert browser.resolve(roots.browse_id, mine.directory_ref) == read_only / "mine"
+            (read_only / "mine" / "made.txt").write_text("", encoding="utf-8")
+    finally:
+        _icacls(read_only, "/remove:d", account)
+
+
+@windows_only
+def test_on_windows_a_grant_is_not_issued_or_restored_for_such_a_folder_with_backup_rights_on(
+    tmp_path: Path,
+) -> None:
+    """The grant's own check is the same one: a chat's folder that no file
+    can be made in is refused when the grant is issued, and when a grant
+    issued while the account could still write there is restored."""
+    read_only = tmp_path / "read-only"
+    (read_only / "mine").mkdir(parents=True)
+    signer = RootGrantSigner(b"a" * 32, "machine-1")
+    issued_before = signer.issue("session-1", read_only, 1)
+    account = _this_account()
+    _icacls(read_only, "/deny", f"{account}:(WD)")
+    try:
+        with _backup_rights(on=True):
+            assert _backup_rights_switched_on() == _BOTH_ON
+            with pytest.raises(RootGrantError, match="this account can't write to it"):
+                session_grants.canonical_directory(read_only)
+            with pytest.raises(RootGrantError, match="this account can't write to it"):
+                signer.issue("session-2", read_only, 1)
+            with pytest.raises(RootGrantError, match="this account can't write to it"):
+                signer.verify(issued_before.root_grant, "session-1")
+
+            mine = signer.issue("session-3", read_only / "mine", 1)
+            assert signer.verify(mine.root_grant, "session-3").allowed_root == read_only / "mine"
+    finally:
+        _icacls(read_only, "/remove:d", account)
+
+
+@windows_only
+def test_on_windows_the_write_check_leaves_the_backup_rights_out_on_its_own_thread_only(
+    tmp_path: Path,
+) -> None:
+    """How the check for write access asks: on its own thread, as the
+    account without the two privileges, for as long as it asks. The
+    process's own token isn't changed, so every other thread goes on with
+    what the process has, and the thread is itself again afterwards.
+
+    Seen through listing, which the privileges decide for this folder: a
+    thread that can't list it is one judged without them."""
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    account = _this_account()
+    _icacls(locked, "/deny", f"{account}:(RD)")
+    try:
+        with _backup_rights(on=True):
+            assert fsops.can_open_folder(locked) is True
+            another_thread_could: list[bool] = []
+            with fsops._without_backup_rights() as left_out:
+                assert left_out is True
+                assert fsops.can_open_folder(locked) is False
+                other = threading.Thread(
+                    target=lambda: another_thread_could.append(fsops.can_open_folder(locked))
+                )
+                other.start()
+                other.join(30)
+            assert another_thread_could == [True]
+            assert _backup_rights_switched_on() == _BOTH_ON
+            assert fsops.can_open_folder(locked) is True
+            # However the block ends.
+            with pytest.raises(RuntimeError, match="inside"), fsops._without_backup_rights():
+                raise RuntimeError("inside")
+            assert fsops.can_open_folder(locked) is True
+        with _backup_rights(on=False):
+            # Nothing to leave out: the thread is left as it is.
+            with fsops._without_backup_rights() as left_out:
+                assert left_out is False
+                assert fsops.can_open_folder(locked) is False
+    finally:
+        _icacls(locked, "/remove:d", account)
+
+
+@windows_only
+def test_on_windows_a_check_that_cannot_leave_the_backup_rights_out_says_so_and_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """If Windows refuses a step of it, the check asks as the process is,
+    which is the answer it gave before, and the shim's log says why a
+    folder no file can be made in may be offered. Here Windows is asked
+    for a privilege it doesn't have."""
+    import logging
+
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    account = _this_account()
+    _icacls(locked, "/deny", f"{account}:(RD,WD)")
+    monkeypatch.setattr(fsops, "_BACKUP_RIGHTS", ("SeNoSuchPrivilege",))
+    try:
+        with _backup_rights(on=True), caplog.at_level(logging.WARNING, logger=fsops.__name__):
+            with fsops._without_backup_rights() as left_out:
+                assert left_out is False
+                assert fsops.can_open_folder(locked) is True
+            assert "backup and restore privileges" in caplog.text
+            assert fsops.can_write_folder(locked) is True
+    finally:
+        _icacls(locked, "/remove:d", account)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="systems without Windows' privileges")
+def test_off_windows_there_are_no_backup_rights_to_leave_out(tmp_path: Path) -> None:
+    with fsops._without_backup_rights() as left_out:
+        assert left_out is False
+        assert fsops.can_write_folder(tmp_path) is True
 
 
 # ── A folder whose check never returns ───────────────────────────────────────

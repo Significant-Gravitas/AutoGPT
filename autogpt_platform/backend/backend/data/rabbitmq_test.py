@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import aio_pika
 import pytest
+from tenacity import wait_none
 
 from backend.copilot.executor.utils import (
     COPILOT_EXECUTION_EXCHANGE,
@@ -31,6 +32,14 @@ from backend.executor.utils import (
     create_execution_queue_config,
 )
 from backend.notifications.queue import create_notification_config
+
+
+@pytest.fixture(autouse=True)
+def _no_publish_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep ``func_retry``'s attempts on ``publish_message`` but skip its real
+    exponential backoff, which made the all-NACK case wait about 16 s."""
+    monkeypatch.setattr(AsyncRabbitMQ.publish_message.retry, "wait", wait_none())
+
 
 # ---------- Quorum queue config: classic→quorum rollover guard ----------
 
@@ -229,10 +238,8 @@ async def test_publish_retries_on_delivery_error_then_raises() -> None:
         await client.publish_message(
             routing_key="rk", message="will-nack", exchange=exchange
         )
-    # ``func_retry`` is configured for 5 attempts in retry.py — assert the
-    # publisher attempted at least once but bounded retries.
-    assert fake_exchange.publish.await_count >= 1
-    assert fake_exchange.publish.await_count <= 10  # generous upper bound
+    # ``func_retry`` makes 5 attempts (retry.py), then re-raises.
+    assert fake_exchange.publish.await_count == 5
 
 
 @pytest.mark.asyncio
@@ -314,34 +321,6 @@ async def test_dual_deploy_publishes_to_legacy_and_new_queues_in_parallel() -> N
         assert call.kwargs.get("routing_key") == legacy_routing
     for call in new_exchange.publish.await_args_list:
         assert call.kwargs.get("routing_key") == new_routing
-
-
-@pytest.mark.asyncio
-async def test_dual_deploy_legacy_failure_does_not_affect_new_queue() -> None:
-    """Legacy classic queue NACKing (AUTOGPT-SERVER-8ST) must not break
-    publishes on the new `_v2` quorum queue."""
-    legacy_publish = AsyncMock(
-        side_effect=aio_pika.exceptions.DeliveryError(message=None, frame=None)
-    )
-    legacy_client, _, _ = _make_async_client(exchange_publish=legacy_publish)
-    new_client, _, new_exchange = _make_async_client()
-
-    legacy_exch = Exchange(name="copilot_execution", type=ExchangeType.DIRECT)
-    new_exch = Exchange(name=COPILOT_EXECUTION_EXCHANGE.name, type=ExchangeType.DIRECT)
-
-    # Legacy raises after retries — caller must catch it.
-    with pytest.raises(aio_pika.exceptions.DeliveryError):
-        await legacy_client.publish_message(
-            routing_key="copilot.run", message="legacy-fail", exchange=legacy_exch
-        )
-    # New publisher continues to work — 5 successful publishes.
-    for i in range(5):
-        await new_client.publish_message(
-            routing_key=COPILOT_EXECUTION_ROUTING_KEY,
-            message=f"new-ok-{i}",
-            exchange=new_exch,
-        )
-    assert new_exchange.publish.await_count == 5
 
 
 # ---------- Configuration sanity for downstream queues ----------

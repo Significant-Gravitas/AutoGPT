@@ -43,7 +43,12 @@ from backend.integrations import credentials_store
 from backend.util.llm import providers
 from backend.util.test import SpinTestServer
 
-from .agent_run_billing_test import _free_port, _kill_process_tree, _start_run
+from .agent_run_billing_test import (
+    POD_RPC_RETRY_ENV,
+    _free_port,
+    _kill_process_tree,
+    _start_run,
+)
 
 MODEL = LLMModel("cohere/command-a-03-2025")
 COST_PER_CALL_USD = 0.075
@@ -271,6 +276,7 @@ async def _run_on_an_executor_pod(run_entry: str, openrouter_url: str) -> None:
         stderr=asyncio.subprocess.STDOUT,
         env={
             **os.environ,
+            **POD_RPC_RETRY_ENV,
             "ENABLE_CREDIT": "true",
             "DATABASE_API_PORT": str(_free_port()),
             "OPEN_ROUTER_API_KEY": PLATFORM_OPENROUTER_KEY,

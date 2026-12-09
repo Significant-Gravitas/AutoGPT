@@ -20,6 +20,9 @@ from backend.api.features.library import db as library_db
 from backend.api.features.store import db as store_db
 from backend.blocks.agent import AgentExecutorBlock
 from backend.copilot import db as chat_db
+from backend.copilot.onboarding_interview import (
+    get_or_create_onboarding_interview_session,
+)
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data import human_review
@@ -87,6 +90,7 @@ async def test_without_an_org_a_new_row_gets_the_owners_personal_org(user_id):
         "graph_execution",
         "chat_session",
         "plain_message_chat",
+        "onboarding_interview",
         "library_agent",
         "library_folder",
         "webhook",
@@ -381,6 +385,11 @@ async def _write_plain_message_chat(user_id: str) -> Tenancy:
     return await _chat_tenancy(session_id)
 
 
+async def _write_onboarding_interview(user_id: str) -> Tenancy:
+    session = await get_or_create_onboarding_interview_session(user_id)
+    return await _chat_tenancy(session.session_id)
+
+
 async def _chat_tenancy(session_id: str) -> Tenancy:
     row = await prisma.chatsession.find_unique_or_raise(where={"id": session_id})
     return Tenancy(organization_id=row.organizationId, team_id=row.teamId)
@@ -490,6 +499,7 @@ _WRITERS: dict[str, Callable[[str], Awaitable[Tenancy]]] = {
     "graph_execution": _write_graph_execution,
     "chat_session": _write_chat_session,
     "plain_message_chat": _write_plain_message_chat,
+    "onboarding_interview": _write_onboarding_interview,
     "library_agent": _write_library_agent,
     "library_folder": _write_library_folder,
     "webhook": _write_webhook,

@@ -1,7 +1,16 @@
+---
+description: Read one Hacker News story, comment, poll or job with its comment thread, with no account or API key.
+layout:
+  description:
+    visible: false
+---
+
 # Hacker News Items
 <!-- MANUAL: file_description -->
 Read one Hacker News story, comment, poll or job with its comment thread. The block gets the thread from HN Search (hn.algolia.com), and the live points, comment count and ranking of the replies from Hacker News's official API (hacker-news.firebaseio.com). Neither needs an account or API key.
 <!-- END MANUAL -->
+
+[Hacker News on AutoGPT](https://agpt.co/integrations/hacker-news/)
 
 ## Hacker News Get Item
 

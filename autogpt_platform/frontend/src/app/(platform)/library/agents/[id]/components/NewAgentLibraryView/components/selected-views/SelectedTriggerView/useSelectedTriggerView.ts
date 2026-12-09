@@ -7,15 +7,22 @@ import {
   usePatchV2UpdateAnExistingPreset,
 } from "@/app/api/__generated__/endpoints/presets/presets";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import type { LibraryAgentPresetUpdatable } from "@/app/api/__generated__/models/libraryAgentPresetUpdatable";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { retryUnlessClientError } from "../../../helpers";
-import { withCalendarDates } from "../../modals/RunAgentInputs/helpers";
+import {
+  emptyRequiredNumbers,
+  missingInputsToast,
+  readFormValues,
+  withCalendarDates,
+} from "../../modals/RunAgentInputs/helpers";
+import { useSeedPresetForm } from "../shared/useSeedPresetForm";
 import { mergeTriggerPresetInputs, splitTriggerPresetInputs } from "./helpers";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 type Args = {
   triggerId: string;
@@ -68,18 +75,22 @@ export function useSelectedTriggerView({
     setMaskKey(split.maskKey);
   }
 
-  useEffect(() => {
-    if (query.data) {
-      setName(query.data.name || "");
-      setDescription(query.data.description || "");
-      applyPresetInputs({
-        presetInputs: query.data.inputs,
-        inputSchema,
-        triggerConfigSchema,
-      });
-      setCredentials(query.data.credentials || {});
-    }
-  }, [query.data, inputSchema, triggerConfigSchema]);
+  function seedForm(preset: LibraryAgentPreset) {
+    setName(preset.name || "");
+    setDescription(preset.description || "");
+    applyPresetInputs({
+      presetInputs: preset.inputs,
+      inputSchema,
+      triggerConfigSchema,
+    });
+    setCredentials(preset.credentials || {});
+  }
+
+  const applySaved = useSeedPresetForm({
+    presetID: triggerId,
+    preset: query.data,
+    seed: seedForm,
+  });
 
   const updateMutation = usePatchV2UpdateAnExistingPreset({
     mutation: {
@@ -88,6 +99,10 @@ export function useSelectedTriggerView({
           toast({
             title: "Trigger updated",
           });
+          // The form takes what was stored, once; the refetch below is a
+          // re-read of the same preset, so it leaves the form alone.
+          const saved = okData(response);
+          if (saved) applySaved(saved);
           queryClient.invalidateQueries({
             queryKey: getGetV2GetASpecificPresetQueryKey(triggerId),
           });
@@ -122,6 +137,15 @@ export function useSelectedTriggerView({
       return;
     }
 
+    const missing = [
+      ...emptyRequiredNumbers(inputSchema, inputs),
+      ...emptyRequiredNumbers(triggerConfigSchema, triggerConfig),
+    ];
+    if (missing.length > 0) {
+      toast(missingInputsToast(missing));
+      return;
+    }
+
     const updateData: LibraryAgentPresetUpdatable = {};
     if (name !== (query.data.name || "")) {
       updateData.name = name;
@@ -132,10 +156,11 @@ export function useSelectedTriggerView({
     }
 
     // Send back the stored shape, so update_triggered_preset finds the trigger
-    // config where it keeps it.
+    // config where it keeps it, read as `readFormValues` reads a form's.
+    // Saving replaces every stored input, so nothing is merged over.
     const mergedInputs = mergeTriggerPresetInputs({
-      inputs,
-      triggerConfig,
+      inputs: readFormValues(inputSchema, inputs),
+      triggerConfig: readFormValues(triggerConfigSchema, triggerConfig),
       maskKey,
     });
 
@@ -173,19 +198,6 @@ export function useSelectedTriggerView({
     query.isSuccess && !query.data
       ? { status: 404, statusText: "Not found" }
       : undefined;
-
-  useEffect(() => {
-    if (updateMutation.isSuccess && query.data) {
-      setName(query.data.name || "");
-      setDescription(query.data.description || "");
-      applyPresetInputs({
-        presetInputs: query.data.inputs,
-        inputSchema,
-        triggerConfigSchema,
-      });
-      setCredentials(query.data.credentials || {});
-    }
-  }, [updateMutation.isSuccess, query.data, inputSchema, triggerConfigSchema]);
 
   return {
     trigger: query.data,
