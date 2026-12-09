@@ -344,7 +344,7 @@ test.describe("tasks, flag on", () => {
       ).toContainText(offered.ask as string);
     });
 
-    await test.step("J2.5 the record agrees: done, three of three, the file, the step offered", async () => {
+    await test.step("J2.5 the record agrees: done, three of three, the file, what was found, the step offered", async () => {
       await expectChatSettled(page, chat.sessionID);
       const task = await waitForTask(
         page,
@@ -359,6 +359,15 @@ test.describe("tasks, flag on", () => {
       expect(task.result?.files.map((file) => file.name)).toEqual([
         "report.md",
       ]);
+      const offered = (todoFinish as ModelScript).turns[2].tool_calls![0].input;
+      expect(
+        [task.result?.found, task.result?.points],
+        "the result keeps what the expert found and its points",
+      ).toEqual([offered.found, offered.points]);
+      expect(
+        task.result_lead,
+        "the result leads with what the expert found",
+      ).toBe(offered.found);
       await expect(
         nextStepOffer(taskCard(page, taskID)).getByRole("button", {
           name: task.next_step!.button,
@@ -466,6 +475,10 @@ test.describe("tasks, flag on", () => {
     await test.step("J3.6 Home lists it as scheduled and the team row shows the expert scheduled", async () => {
       const feed = await homeFeed(page);
       expect(feed.scheduled.map((t) => t.id)).toContain(scheduledID);
+      expect(
+        feed.scheduled.find((t) => t.id === scheduledID)?.weeks_in_a_row,
+        "a repeat that has not run yet has delivered no week",
+      ).toBe(0);
       const member = feed.team.find((m) => m.expert?.id === chat.expert.id);
       expect(member?.state, "the expert should read as scheduled").toBe(
         "scheduled",

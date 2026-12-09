@@ -29740,7 +29740,19 @@
             "title": "Unconfirmed",
             "default": 0
           },
-          "to_check": { "type": "integer", "title": "To Check", "default": 0 }
+          "to_check": { "type": "integer", "title": "To Check", "default": 0 },
+          "found": {
+            "type": "string",
+            "title": "Found",
+            "description": "What the Expert found, in one sentence of its own, given with the next step; empty when it gave none.",
+            "default": ""
+          },
+          "points": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Points",
+            "description": "Up to three short points on what was found, given with it."
+          }
         },
         "type": "object",
         "title": "ExpertTaskResult"
@@ -32007,13 +32019,19 @@
             "title": "Finished This Week",
             "default": 0
           },
+          "in_motion": {
+            "items": { "$ref": "#/components/schemas/TaskView" },
+            "type": "array",
+            "title": "In Motion",
+            "description": "The tasks being worked on now, most recently updated first, at most 20."
+          },
           "finished": {
             "items": { "$ref": "#/components/schemas/TaskView" },
             "type": "array",
             "title": "Finished"
           },
           "scheduled": {
-            "items": { "$ref": "#/components/schemas/TaskView" },
+            "items": { "$ref": "#/components/schemas/ScheduledTaskView" },
             "type": "array",
             "title": "Scheduled"
           },
@@ -38112,6 +38130,11 @@
             "description": "The result line is the plain one ('Finished' and the files), which says nothing the file rows and counts do not.",
             "default": false
           },
+          "result_lead": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Result Lead",
+            "description": "The words a finished task's result leads with on Home and in the chat: what was found, else the result line, else 'I finished'."
+          },
           "next_step": {
             "anyOf": [
               { "$ref": "#/components/schemas/ExpertTaskNextStep" },
@@ -39470,6 +39493,177 @@
         "type": "object",
         "required": ["schedule_key", "title", "current", "timezone", "options"],
         "title": "ScheduledChatCadence"
+      },
+      "ScheduledTaskView": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "title": { "type": "string", "title": "Title" },
+          "status": { "$ref": "#/components/schemas/ExpertTaskStatus" },
+          "live_status": {
+            "$ref": "#/components/schemas/ExpertTaskStatus",
+            "description": "The status with WORKING shown while the task's chat runs a turn."
+          },
+          "chat_running": {
+            "type": "boolean",
+            "title": "Chat Running",
+            "description": "The task's chat runs or has queued a turn now: the only time the task is being worked on, whatever its status says.",
+            "default": false
+          },
+          "origin": { "$ref": "#/components/schemas/ExpertTaskOrigin" },
+          "expert": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TaskExpert" },
+              { "type": "null" }
+            ],
+            "description": "Who does it; null is Otto."
+          },
+          "session_id": { "type": "string", "title": "Session Id" },
+          "from_session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "From Session Id"
+          },
+          "start_message_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Start Message Id"
+          },
+          "start_sequence": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Start Sequence"
+          },
+          "steps": {
+            "items": { "$ref": "#/components/schemas/ExpertTaskStep" },
+            "type": "array",
+            "title": "Steps"
+          },
+          "steps_done": {
+            "type": "integer",
+            "title": "Steps Done",
+            "default": 0
+          },
+          "steps_total": {
+            "type": "integer",
+            "title": "Steps Total",
+            "default": 0
+          },
+          "standing": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Standing"
+          },
+          "waiting_on": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Waiting On"
+          },
+          "result": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/ExpertTaskResult" },
+              { "type": "null" }
+            ]
+          },
+          "plain_result": {
+            "type": "boolean",
+            "title": "Plain Result",
+            "description": "The result line is the plain one ('Finished' and the files), which says nothing the file rows and counts do not.",
+            "default": false
+          },
+          "result_lead": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Result Lead",
+            "description": "The words a finished task's result leads with on Home and in the chat: what was found, else the result line, else 'I finished'."
+          },
+          "next_step": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/ExpertTaskNextStep" },
+              { "type": "null" }
+            ]
+          },
+          "approvals": {
+            "items": { "$ref": "#/components/schemas/ApprovalLinkView" },
+            "type": "array",
+            "title": "Approvals"
+          },
+          "skipped": {
+            "type": "boolean",
+            "title": "Skipped",
+            "description": "Skipped on Home, still waiting.",
+            "default": false
+          },
+          "seen": { "type": "boolean", "title": "Seen", "default": false },
+          "next_run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Next Run At",
+            "description": "A scheduled task's next run, when known."
+          },
+          "cancel_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["untracked", "reassigned", "expert_reset", "archived"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Cancel Reason",
+            "description": "Why a cancelled task closed: tracking stopped, given to someone else, its Expert reset, or its chat archived; null otherwise, or when its log does not say."
+          },
+          "moved_to": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TaskMovedTo" },
+              { "type": "null" }
+            ],
+            "description": "Where a task given to someone else went."
+          },
+          "start_text": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Start Text",
+            "description": "The message the task started from, shortened, for its quote; null when it did not start from one."
+          },
+          "answered": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TaskAnsweredView" },
+              { "type": "null" }
+            ],
+            "description": "Answers given since the keeper last read the task: it reads as WORKING, its standing line says so, until the keeper reads them."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "finished_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Finished At"
+          },
+          "weeks_in_a_row": {
+            "type": "integer",
+            "title": "Weeks In A Row",
+            "description": "Calendar weeks in a row with a delivered run, counted back from the latest when it is this week or last; 0 otherwise.",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "status",
+          "live_status",
+          "origin",
+          "expert",
+          "session_id",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ScheduledTaskView",
+        "description": "A task on a schedule, as Home's Every week lists it."
       },
       "SchedulesListResponse": {
         "properties": {
@@ -42244,6 +42438,11 @@
             "description": "The result line is the plain one ('Finished' and the files), which says nothing the file rows and counts do not.",
             "default": false
           },
+          "result_lead": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Result Lead",
+            "description": "The words a finished task's result leads with on Home and in the chat: what was found, else the result line, else 'I finished'."
+          },
           "next_step": {
             "anyOf": [
               { "$ref": "#/components/schemas/ExpertTaskNextStep" },
@@ -42505,6 +42704,11 @@
             "title": "Plain Result",
             "description": "The result line is the plain one ('Finished' and the files), which says nothing the file rows and counts do not.",
             "default": false
+          },
+          "result_lead": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Result Lead",
+            "description": "The words a finished task's result leads with on Home and in the chat: what was found, else the result line, else 'I finished'."
           },
           "next_step": {
             "anyOf": [

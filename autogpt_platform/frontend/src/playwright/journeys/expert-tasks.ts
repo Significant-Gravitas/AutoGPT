@@ -47,7 +47,10 @@ export interface Task {
     not_sent: number;
     failed: number;
     unconfirmed: number;
+    found?: string;
+    points?: string[];
   } | null;
+  result_lead?: string | null;
   next_step: {
     ask: string;
     button: string;
@@ -88,8 +91,9 @@ export interface HomeFeed {
     line?: string | null;
   }[];
   summary: { working: number; carrying_on?: number };
+  in_motion?: Task[];
   finished: Task[];
-  scheduled: Task[];
+  scheduled: (Task & { weeks_in_a_row?: number })[];
   tasks_group: string | null;
 }
 

@@ -1,5 +1,5 @@
 {
-  "description": "Told to go on, the expert works through the open task: it ticks the first step and writes report.md, ticks the rest, offers the next step (a repeat on 29 February, which never fires during a run) and sums up. Its user message carries the task's <expert_task> block, so the expert carries on from the step in progress. expert-tasks-journey.spec.ts follows it (journeys 2, 3 and 11).",
+  "description": "Told to go on, the expert works through the open task: it ticks the first step and writes report.md, ticks the rest, offers the next step (a repeat on 29 February, which never fires during a run) with what it found and three points, and sums up. Its user message carries the task's <expert_task> block, so the expert carries on from the step in progress. expert-tasks-journey.spec.ts follows it (journeys 2, 3 and 11).",
   "title": "The weekly report",
   "turns": [
     {
@@ -101,7 +101,13 @@
             "button": "Yes, every week",
             "title": "The weekly report, every week",
             "prompt": "Write the weekly report: gather the numbers, write it up, check the totals.",
-            "cron": "0 0 29 2 *"
+            "cron": "0 0 29 2 *",
+            "found": "Every total in this week's numbers adds up.",
+            "points": [
+              "Sales and refunds both match the ledger",
+              "No total needed a fix",
+              "The report is ready to share"
+            ]
           }
         }
       ],
