@@ -1,10 +1,10 @@
 "use client";
 
+import { motion } from "framer-motion";
 import { RightPanel } from "@/components/layout/RightPanel/RightPanel";
 import { cn } from "@/lib/utils";
 import { PANEL_RESERVED_WIDTH } from "../../store";
 import { ComputerFace } from "./components/ComputerFace/ComputerFace";
-import { useArtifactFullscreen } from "../ArtifactPanel/useArtifactFullscreen";
 import { ActivityTab } from "./components/ActivityTab";
 import { FilesTab, type FilesView } from "./components/FilesTab";
 import { PanelCornerActions } from "./components/PanelCornerActions";
@@ -14,6 +14,7 @@ import { FilePreviewFace } from "./components/FilePreviewFace";
 import type { ActivityView } from "./components/ActivityTab";
 import { SidePanelTabs } from "./components/SidePanelTabs";
 import { useChatSidePanel } from "./useChatSidePanel";
+import { useExpandInPlace } from "./useExpandInPlace";
 import { useProfileToggle } from "./useProfileToggle";
 
 interface Props {
@@ -38,13 +39,16 @@ export function ChatSidePanel({ sessionId }: Props) {
     maxWidth,
   } = useChatSidePanel(sessionId);
   const { backToTabs } = useProfileToggle();
+  // An open file can grow over the whole window and back.
   const {
-    fullscreenRef,
-    isFullscreen,
-    canFullscreen,
-    toggleFullscreen,
-    exitFullscreen,
-  } = useArtifactFullscreen();
+    dockRef,
+    isExpanded,
+    isOpen: isExpandedOpen,
+    toggle: toggleExpanded,
+    reset: resetExpanded,
+    motionProps,
+  } = useExpandInPlace();
+  if (face !== "preview" && isExpanded) resetExpanded();
   // A run opened from Activity; leaving the tab drops it.
   const activityStack = usePanelStack<ActivityView>();
   if (face !== "activity" && activityStack.current) activityStack.reset();
@@ -55,9 +59,6 @@ export function ChatSidePanel({ sessionId }: Props) {
     filesStack.reset();
   }
 
-  const canExpand =
-    // The computer has its own large view, opened from its card.
-    canFullscreen && face === "preview";
   const isList = face === "files" || face === "activity" || face === "profile";
   // A view drilled into from the header or a tab takes the tab row's place,
   // with its back control and the panel's own buttons in one top bar.
@@ -71,16 +72,6 @@ export function ChatSidePanel({ sessionId }: Props) {
     isActivityDetail ||
     isFilesDetail;
 
-  function runAfterFullscreenExit(action: () => void) {
-    if (document.fullscreenElement !== fullscreenRef.current) {
-      action();
-      return;
-    }
-    void exitFullscreen().then((didExit) => {
-      if (didExit) action();
-    });
-  }
-
   return (
     <RightPanel
       data-chat-side-panel
@@ -91,29 +82,34 @@ export function ChatSidePanel({ sessionId }: Props) {
       maxWidth={maxWidth}
       reservedWidth={PANEL_RESERVED_WIDTH}
       fitToRow
-      contentRef={fullscreenRef}
-      isFullscreen={isFullscreen}
     >
       {!hidesTabs && (
         <SidePanelTabs
           face={face}
           previewTab={previewTab}
           showComputer={showComputerTab}
-          onSelect={(value) => runAfterFullscreenExit(() => selectFace(value))}
-          onClose={() => runAfterFullscreenExit(close)}
-          isFullscreen={isFullscreen}
-          onToggleFullscreen={canExpand ? toggleFullscreen : undefined}
+          onSelect={selectFace}
+          onClose={close}
+          isFullscreen={false}
         />
       )}
       {face === "preview" && (
-        <FilePreviewFace
-          onBackToTab={() =>
-            runAfterFullscreenExit(() => selectFace(previewTab))
-          }
-          onClosePanel={() => runAfterFullscreenExit(close)}
-          isFullscreen={isFullscreen}
-          onToggleFullscreen={canExpand ? toggleFullscreen : undefined}
-        />
+        <div ref={dockRef} className="flex min-h-0 flex-1 flex-col">
+          <motion.div
+            {...motionProps}
+            className={cn(
+              "flex min-h-0 flex-1 flex-col",
+              isExpanded && "fixed inset-0 z-overlay",
+            )}
+          >
+            <FilePreviewFace
+              onBackToTab={() => selectFace(previewTab)}
+              onClosePanel={close}
+              isFullscreen={isExpandedOpen}
+              onToggleFullscreen={toggleExpanded}
+            />
+          </motion.div>
+        </div>
       )}
       {face === "computer" && (
         <div className="flex min-h-0 flex-1 flex-col">
