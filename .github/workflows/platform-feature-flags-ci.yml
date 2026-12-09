@@ -1,0 +1,71 @@
+name: AutoGPT Platform - Feature Flags CI
+
+# Fails a pull request whose code declares a feature flag that PostHog doesn't
+# define in both projects, Prod and Dev. Such a flag is never answered, so the
+# code quietly runs on its call-site default and nobody can change it.
+#
+# This job holds no secret, so it runs the same on pull requests from forks.
+# It compares the code with the newest snapshot that
+# platform-feature-flags-snapshot.yml wrote on dev or master, which holds only
+# SHA-256 digests of flag keys. With no usable snapshot it warns and passes.
+# Runbook: docs/engineering/feature-flags.md, "Adding a flag".
+
+on:
+  pull_request:
+    branches: [master, dev]
+    paths:
+      - "autogpt_platform/backend/**"
+      - "autogpt_platform/catalog/experts/**"
+      - ".github/workflows/scripts/feature_flag_check.py"
+      - ".github/workflows/platform-feature-flags-ci.yml"
+      - ".github/workflows/platform-feature-flags-snapshot.yml"
+  merge_group:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: PostHog defines every declared flag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # find and download the snapshot artifact
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Download the newest PostHog flag snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SNAPSHOT_DIR: ${{ runner.temp }}/flag-snapshot
+        # Only a snapshot written on dev or master by a push, the schedule or a
+        # manual run counts; no pull request can produce one of those. A run
+        # whose drift job failed still holds a good snapshot, so the newest
+        # run with one is used, whatever its conclusion. With none, the check
+        # below warns and passes.
+        run: |
+          run_ids=$(gh run list --repo "$GITHUB_REPOSITORY" \
+            --workflow platform-feature-flags-snapshot.yml --status completed --limit 20 \
+            --json databaseId,headBranch,event \
+            --jq '.[] | select((.headBranch == "dev" or .headBranch == "master") and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")) | .databaseId') \
+            || run_ids=""
+          for run_id in $run_ids; do
+            if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+              --name posthog-flag-keys --dir "$SNAPSHOT_DIR"; then
+              echo "Using the snapshot from run $run_id."
+              exit 0
+            fi
+          done
+          echo "No snapshot could be downloaded."
+
+      - name: Check PostHog defines every flag the code declares
+        env:
+          FLAG_CHECK_MODE: check
+          FLAG_SNAPSHOT_PATH: ${{ runner.temp }}/flag-snapshot/posthog-flag-keys.json
+        run: python3 -I .github/workflows/scripts/feature_flag_check.py

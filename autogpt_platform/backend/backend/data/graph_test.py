@@ -41,6 +41,7 @@ from backend.blocks.io import (
 from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, LLMModel
 from backend.blocks.mcp.block import MCPToolBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
+from backend.data.dynamic_fields import parse_execution_output
 from backend.data.graph import (
     SUBMITTED_TO_MARKETPLACE,
     BaseGraph,
@@ -804,12 +805,23 @@ def test_picked_files_of_a_removed_block_are_still_found():
     pickers, so any value embedding a `_credentials_id` counts as a picked
     file: exports strip it and a save keeps it only for its owner.
     """
-    node = Node(
-        id="gone",
-        block_id="00000000-0000-0000-0000-0000000dead00",
-        input_default={"file": _picked_file("cred-1"), "note": "plain"},
+    # Built as a stored graph is loaded: a save refuses a block that is gone.
+    graph = GraphModel(
+        id="test-graph",
+        name="Test",
+        description="Test",
+        user_id="test-user",
+        created_at=datetime.now(timezone.utc),
+        nodes=[
+            NodeModel(
+                id="gone",
+                block_id="00000000-0000-0000-0000-0000000dead00",
+                input_default={"file": _picked_file("cred-1"), "note": "plain"},
+                graph_id="test-graph",
+                graph_version=1,
+            )
+        ],
     )
-    graph = _graph_of(node)
 
     stripped = graph.nodes[0].stripped_for_export()
     cleared = graph.clear_auto_credentials(keep_ids={"own-cred"})
@@ -817,6 +829,31 @@ def test_picked_files_of_a_removed_block_are_still_found():
     assert stripped.input_default == {"file": None, "note": "plain"}
     assert [(n.id, field_name) for n, field_name, _ in cleared] == [("gone", "file")]
     assert graph.nodes[0].input_default == {"file": None, "note": "plain"}
+
+
+@pytest.mark.parametrize("in_sub_graph", [False, True])
+def test_a_save_naming_a_missing_block_is_refused_before_its_nodes_are_read(
+    in_sub_graph: bool, caplog: pytest.LogCaptureFixture
+):
+    missing = Node(id="missing", block_id="00000000-0000-0000-0000-0000000dead00")
+
+    with pytest.raises(ValueError, match="Invalid block .* for node #missing"):
+        if in_sub_graph:
+            _graph_of(sub_graph_nodes=[missing])
+        else:
+            _graph_of(missing)
+
+    assert "does not exist for Node" not in caplog.text
+
+
+def test_nodes_read_one_shared_block_and_run_their_own():
+    first, second = (
+        Node(id=node_id, block_id=StoreValueBlock().id) for node_id in ("a", "b")
+    )
+
+    assert first.block is second.block
+    assert first.new_block() is not first.block
+    assert first.new_block() is not first.new_block()
 
 
 def _sub_agent_node(user_id: str) -> Node:
@@ -2472,6 +2509,8 @@ async def test_admin_can_access_pending_v2_via_get_graph_as_admin() -> None:
 # | regular  | no    | yes         | none present                 | true         | ALLOW    | test_validate_graph_execution_permissions_marketplace_sub_graph_without_library_allowed
 # | regular  | no    | no          | none present                 | true         | DENY acc | test_validate_graph_execution_permissions_unpublished_sub_graph_without_library_denied
 # | regular  | no    | no          | wrong version only           | false        | DENY acc | test_validate_graph_execution_permissions_library_wrong_version_denied
+# An own sub-graph is also scoped to its parent run's organization: ownership and
+# the owner's own library entry grant only there, a marketplace listing regardless.
 
 
 @pytest.mark.asyncio
@@ -3007,6 +3046,44 @@ async def test_sub_graph_named_by_another_users_graph(
                 await _validate_sub_graph_run(user_id="runner")
 
 
+@pytest.mark.parametrize(
+    "published, in_library, refusal",
+    [
+        (True, False, None),
+        (False, True, "another of your organizations"),
+        (False, False, "another of your organizations"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_own_sub_graph_from_another_organization(
+    published: bool, in_library: bool, refusal: str | None
+) -> None:
+    """A marketplace listing runs the user's own out-of-org workflow; their own
+    library entry does not, because the read path scopes it to the org too."""
+    with (
+        patch("backend.data.graph.AgentGraph.prisma") as mock_ag_prisma,
+        patch("backend.data.graph.LibraryAgent.prisma") as mock_lib_prisma,
+        _parent_run_of_graph_owned_by("runner", org_id="run-org"),
+        patch(
+            "backend.data.graph.is_graph_published_in_marketplace",
+            new_callable=AsyncMock,
+            return_value=published,
+        ),
+    ):
+        mock_ag_prisma.return_value.find_unique = AsyncMock(
+            return_value=MagicMock(userId="runner", organizationId="other-org")
+        )
+        mock_lib_prisma.return_value.find_first = AsyncMock(
+            side_effect=[MagicMock() if in_library else None, MagicMock()]
+        )
+
+        if refusal is None:
+            await _validate_sub_graph_run(user_id="runner")
+        else:
+            with pytest.raises(GraphNotAccessibleError, match=refusal):
+                await _validate_sub_graph_run(user_id="runner")
+
+
 @pytest.mark.asyncio
 async def test_sub_graph_needs_a_parent_run_of_the_users_own() -> None:
     with (
@@ -3073,10 +3150,15 @@ async def _validate_sub_graph_run(user_id: str) -> None:
     )
 
 
-def _parent_run_of_graph_owned_by(owner_id: str | None):
-    """Patch the parent-run lookup to find a run of a graph *owner_id* owns, or,
-    with None, no run of the user's."""
-    parent_run = MagicMock(AgentGraph=MagicMock(userId=owner_id)) if owner_id else None
+def _parent_run_of_graph_owned_by(owner_id: str | None, org_id: str | None = None):
+    """Patch the parent-run lookup to find a run of a graph *owner_id* owns, in
+    *org_id* or, by default, from before organizations; with None, no run of the
+    user's."""
+    parent_run = (
+        MagicMock(AgentGraph=MagicMock(userId=owner_id), organizationId=org_id)
+        if owner_id
+        else None
+    )
     client = MagicMock()
     client.find_first = AsyncMock(return_value=parent_run)
     return patch("backend.data.graph.AgentGraphExecution.prisma", return_value=client)
@@ -4701,11 +4783,52 @@ async def test_create_graph_rejects_unsafe_pin_names(server: SpinTestServer):
     with pytest.raises(ValueError, match="unsafe object attribute"):
         await create_graph_db(bad_link, DEFAULT_USER_ID)
 
-    # Nothing was written by either refusal.
+    bad_link.links[0].sink_name = "input"
+    for name, error in [
+        ("output_@___class__", "unsafe object attribute"),
+        ("output_$_10001", "out of range"),
+    ]:
+        bad_link.links[0].source_name = name
+        with pytest.raises(ValueError, match=error):
+            await create_graph_db(bad_link, DEFAULT_USER_ID)
+
+    # Nothing was written by these refusals.
     for refused in (bad_input, bad_link):
         assert (
             await get_graph(refused.id, refused.version, user_id=DEFAULT_USER_ID)
         ) is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("location", ["source", "sink", "default"])
+async def test_create_graph_charges_list_padding_only_for_input_pins(
+    server: SpinTestServer, location: str
+):
+    path = "_$_0_$_10000"
+    block_id = StoreValueBlock().id
+    source = Node(block_id=block_id)
+    sink = Node(block_id=block_id)
+    link = Link(
+        source_id=source.id,
+        source_name="output" + (path if location == "source" else ""),
+        sink_id=sink.id,
+        sink_name="input" + (path if location == "sink" else ""),
+    )
+    if location == "default":
+        sink.input_default["input" + path] = None
+    graph = Graph(
+        name="nested lists", description="", nodes=[source, sink], links=[link]
+    )
+    if location == "source":
+        saved = await db_create_graph(graph, DEFAULT_USER_ID)
+        selector = saved.links[0].source_name
+        assert selector == "output" + path
+        assert (
+            parse_execution_output(("output", [list(range(10001))]), selector) == 10000
+        )
+    else:
+        with pytest.raises(ValueError, match="padding exceeds"):
+            await db_create_graph(graph, DEFAULT_USER_ID)
 
 
 @pytest.mark.asyncio(loop_scope="session")

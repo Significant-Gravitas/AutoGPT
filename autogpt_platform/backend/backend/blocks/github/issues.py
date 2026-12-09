@@ -26,7 +26,6 @@ from ._auth import (
 logger = logging.getLogger(__name__)
 
 
-# --8<-- [start:GithubCommentBlockExample]
 class GithubCommentBlock(Block):
     class Input(BlockSchemaInput):
         credentials: GithubCredentialsInput = GithubCredentialsField("repo")
@@ -112,9 +111,6 @@ class GithubCommentBlock(Block):
         )
         yield "id", id
         yield "url", url
-
-
-# --8<-- [end:GithubCommentBlockExample]
 
 
 class GithubUpdateCommentBlock(Block):
