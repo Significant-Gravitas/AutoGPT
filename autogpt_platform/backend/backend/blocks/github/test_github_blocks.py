@@ -731,7 +731,9 @@ class TestConvertCommentUrl:
     def test_update_comment_rejects_plain_issue_url_without_sending_patch(self):
         api = _FakeApi({})
         with mock.patch.object(issues, "get_api", lambda *a, **kw: api):
-            with pytest.raises(ValueError, match="comment_url must be a link to a GitHub comment"):
+            with pytest.raises(
+                ValueError, match="comment_url must be a link to a GitHub comment"
+            ):
                 asyncio.run(
                     GithubUpdateCommentBlock.update_comment(
                         TEST_CREDENTIALS,
