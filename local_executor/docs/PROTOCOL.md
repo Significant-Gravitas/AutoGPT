@@ -122,9 +122,9 @@ on the platform side, the session SHOULD be torn down with code 4426).
     "screen_resolution": [2560, 1440],   // main display's logical size; null without computer_use
     "capabilities": [
       "directory_browse",          // control WS only
-      "shell",                     // optional: explicit local --enable-shell opt-in
+      "shell",                     // unless turned off on the computer (--disable-shell)
       "files",                     // always present
-      "computer_use"               // optional: cua-driver installed and started
+      "computer_use"               // unless turned off (--disable-computer-use); cua-driver installed and started
     ],
     "allowed_root": null,        // control WS; canonical root on a data WS
     "computer_use_driver": {"name": "cua-driver", "version": "0.38.0", "runtime": "direct"},
@@ -524,9 +524,10 @@ reject the HELLO with `UNSUPPORTED_ARCH`.
 
 ### Shell Execution
 
-The shim disables this capability by default. It is advertised and accepted
-only after the local user starts the daemon with `--enable-shell` (or the
-equivalent config setting). Both `command` and direct `argv` execution run with
+The shim has this capability on unless the local user turns it off
+(`start --disable-shell`, `enable_shell = false` in the config, or the
+Windows app's menu). Turned off, it is not advertised, and a request for it
+is refused. Both `command` and direct `argv` execution run with
 the shim user's normal OS permissions. `allowed_root` constrains `FILE_*`
 operations and the subprocess working directory; it does not sandbox what the
 process can access.
@@ -1638,7 +1639,13 @@ overloaded, say, or cleanly) counts as a failed connect and the backoff keeps gr
 The shim also closes a connection itself (1000) to send a new `HELLO`
 when one it sent left `computer_use` out only for want of the desktop's
 display (a Linux systemd service started at login, before the desktop
-exported it) and the display is up now. It waits until nothing is under
+exported it) and the display is up now, or only because cua-driver had not
+been found or had not started (on macOS, had not answered for the grants,
+or a grant was missing that a later check has found given) by the time
+`HELLO` had to go, and has now: everything `HELLO` waits for
+ends within seven seconds of its beginning (five to find the driver, read
+the display and start it, and what is left for the screen's size), inside
+the ten the platform gives it. It waits until nothing is under
 way on that connection, and on the machine connection, whose next session
 stops every chat's, until no chat's work is either. From the moment it
 decides, that session, and on the machine connection every chat's, refuses
@@ -1653,4 +1660,13 @@ A machine connection that is paused on its own computer
 request that reaches it between the pause and the close is refused with
 `SHIM_OVERLOADED` (`details.reason: "paused"`): nothing ran. The shim makes
 no connection until it is resumed there.
+
+A machine's daemon can be asked on its own computer to stop if nothing is
+using the computer (the Windows app asks before it puts a newer version in
+place). The daemon decides: with a request under way on the machine
+connection or a chat's, or one that ended within the time the ask names, it
+goes on as it was. Otherwise it stops, and from the moment it decides the
+machine connection and every chat's refuse requests with `SHIM_OVERLOADED`
+(`details.reason: "stopping"`), so none starts only to be cut off: nothing
+ran, and each can be sent again once the computer is connected again.
 Any in-flight requests at disconnect time are considered failed; platform retries if safe.

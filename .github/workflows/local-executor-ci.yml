@@ -17,6 +17,9 @@ on:
       # The setup card, whose command tests/test_install_scripts.py holds to
       # the scripts, the proof and the README.
       - "autogpt_platform/frontend/src/app/**/LocalExecutorSetup/**"
+      # The command at a deployment's root, and what it answers, which
+      # tests/test_install_root_command.py and the proof run.
+      - "autogpt_platform/frontend/src/app/install.sh/**"
   pull_request:
     paths:
       - ".github/workflows/local-executor-ci.yml"
@@ -26,6 +29,7 @@ on:
       - "local_executor/**"
       - "autogpt_platform/frontend/public/local-pc/**"
       - "autogpt_platform/frontend/src/app/**/LocalExecutorSetup/**"
+      - "autogpt_platform/frontend/src/app/install.sh/**"
   workflow_dispatch:
 
 permissions:
@@ -253,19 +257,23 @@ jobs:
         with:
           persist-credentials: false
 
-      # Both linters come with the runner image.
+      # Both linters come with the runner image. The command at a
+      # deployment's root is written by the frontend: what it answers is
+      # kept as files beside the route, which its own tests hold to it.
       - name: shellcheck install.sh
         shell: bash
         run: |
           shellcheck --version
-          shellcheck --shell=sh install.sh
+          shellcheck --shell=sh install.sh ../../src/app/install.sh/__tests__/served/*.sh
 
       # People pipe the script to `sh`, whichever shell that is.
       - name: Parse install.sh with dash and with bash as sh
         shell: bash
         run: |
-          dash -n install.sh
-          bash --posix -n install.sh
+          for script in install.sh ../../src/app/install.sh/__tests__/served/*.sh; do
+            dash -n "$script"
+            bash --posix -n "$script"
+          done
 
       # Write-Host is how the script speaks to the person in the window it
       # runs in. Write-Output would put its text into the output of whatever

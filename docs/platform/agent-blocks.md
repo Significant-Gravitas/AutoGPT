@@ -1,3 +1,10 @@
+---
+description: Turn a saved AutoGPT agent built from Input, AI Text Generator and Output blocks into a reusable block that other agents add from the Blocks menu.
+layout:
+  description:
+    visible: false
+---
+
 # **How to Create an AI Agent as a Block in AutoGPT**
 
 ## **Overview**

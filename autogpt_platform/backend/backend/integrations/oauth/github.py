@@ -10,7 +10,6 @@ from .base import BaseOAuthHandler, parse_granted_scopes
 from .refresh_failure import OAuthTokenRequestError
 
 
-# --8<-- [start:GithubOAuthHandlerExample]
 class GitHubOAuthHandler(BaseOAuthHandler):
     """
     Based on the documentation at:
@@ -158,6 +157,3 @@ class GitHubOAuthHandler(BaseOAuthHandler):
         # Get the login (username)
         resp = response.json()
         return resp.get("login")
-
-
-# --8<-- [end:GithubOAuthHandlerExample]
