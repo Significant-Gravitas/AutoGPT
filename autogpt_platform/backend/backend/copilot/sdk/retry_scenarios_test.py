@@ -1034,7 +1034,7 @@ def _make_sdk_patches(
             f"{_SVC}.upsert_chat_session",
             dict(new_callable=AsyncMock, return_value=session),
         ),
-        # Unmocked, build_skills_context runs get_or_create_workspace — a
+        # Unmocked, skills_context_block runs get_or_create_workspace — a
         # REAL Prisma write — on this test's function-scoped event loop
         # whenever an earlier test already connected Prisma. That leaves
         # connections in the shared Prisma httpx pool bound to a dead loop,
@@ -1043,8 +1043,8 @@ def _make_sdk_patches(
         # test_chatsession_redis_storage / test_sdk_resume_multi_turn
         # failing depending on suite timing).
         (
-            f"{_SVC}.build_skills_context",
-            dict(new_callable=AsyncMock, return_value=""),
+            f"{_SVC}.skills_context_block",
+            dict(new_callable=AsyncMock, return_value=None),
         ),
         # Same for the per-turn skills drift notice: it lists the user's
         # skills from the workspace, which without a Prisma connection goes

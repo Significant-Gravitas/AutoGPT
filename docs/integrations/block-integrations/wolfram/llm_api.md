@@ -1,7 +1,16 @@
+---
+description: Ask Wolfram Alpha's computational knowledge engine a question.
+layout:
+  description:
+    visible: false
+---
+
 # Wolfram LLM API
 <!-- MANUAL: file_description -->
 Blocks for querying Wolfram Alpha's computational knowledge engine.
 <!-- END MANUAL -->
+
+[Wolfram|Alpha on AutoGPT](https://agpt.co/integrations/wolfram-alpha/)
 
 ## Ask Wolfram
 

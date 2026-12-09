@@ -1,5 +1,6 @@
 import type { CostLogRow } from "@/app/api/__generated__/models/costLogRow";
 import type { ProviderCostSummary } from "@/app/api/__generated__/models/providerCostSummary";
+import { csvCell } from "@/lib/csv";
 
 const MICRODOLLARS_PER_USD = 1_000_000;
 
@@ -246,13 +247,8 @@ const CSV_HEADERS = [
   "Node Exec ID",
 ];
 
-function csvEscape(val: unknown): string {
-  const s = val == null ? "" : String(val);
-  return `"${s.replace(/"/g, '""')}"`;
-}
-
 export function buildCostLogsCsv(logs: CostLogRow[]): string {
-  const header = CSV_HEADERS.map(csvEscape).join(",");
+  const header = CSV_HEADERS.map(csvCell).join(",");
   const rows = logs.map((log) =>
     [
       log.created_at,
@@ -274,7 +270,7 @@ export function buildCostLogsCsv(logs: CostLogRow[]): string {
       log.chat_session_id,
       log.node_exec_id,
     ]
-      .map(csvEscape)
+      .map(csvCell)
       .join(","),
   );
   return [header, ...rows].join("\r\n");
