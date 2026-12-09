@@ -6,8 +6,6 @@ from graphiti_core.prompts.models import Message
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel
 
-from backend.util.llm.providers import OPENAI_LEAST_REASONING_EFFORT
-
 from .extraction_prompts import prepare_extraction_messages
 from .models import bare_model, is_luna_model, is_reasoning_model
 
@@ -27,6 +25,10 @@ class GraphitiOpenAIClient(OpenAIClient):
         ``"auto"``, is a sentinel the API refuses: it becomes the model's
         least effort when we know it, else graphiti-core's own pick."""
         if reasoning == "auto":
+            # Imported here: the providers module loads the database client,
+            # which the scripted-model test harness imports this one without.
+            from backend.util.llm.providers import OPENAI_LEAST_REASONING_EFFORT
+
             least = OPENAI_LEAST_REASONING_EFFORT.get(bare_model(model))
             if least is not None:
                 return least
