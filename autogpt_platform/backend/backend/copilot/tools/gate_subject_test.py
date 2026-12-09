@@ -404,11 +404,8 @@ def _block_run(hitl_answer):
     return prep, hitl, execute, patches
 
 
-def _flags(unified: bool, auto_mode: bool = True):
-    values = {
-        Flag.COPILOT_UNIFIED_APPROVALS: unified,
-        Flag.COPILOT_AUTO_MODE: auto_mode,
-    }
+def _flags(auto_mode: bool = True):
+    values = {Flag.COPILOT_AUTO_MODE: auto_mode}
 
     async def read(flag, user_id, default=False):
         return values[flag]
@@ -417,33 +414,29 @@ def _flags(unified: bool, auto_mode: bool = True):
 
 
 @pytest.mark.parametrize(
-    "mode, rule, unified, auto_mode, asks_again",
+    "mode, rule, auto_mode, asks_again",
     [
-        ("auto", "allow", True, True, False),
+        ("auto", "allow", True, False),
         # Decision 1: Unsupervised's run is final for an irreversible block.
-        ("unsupervised", None, True, True, False),
-        ("auto", "allow", False, True, True),
-        ("unsupervised", None, False, True, True),
+        ("unsupervised", None, True, False),
         # Nothing decided: an inactive gate's yes is no review.
-        ("auto", None, True, False, True),
+        ("auto", None, False, True),
     ],
     ids=[
-        "rule, unified on",
-        "unsupervised, unified on",
-        "rule, unified off",
-        "unsupervised, unified off",
+        "rule",
+        "unsupervised",
         "gate inactive",
     ],
 )
 async def test_a_gate_yes_is_the_irreversible_blocks_review(
-    gate, mode, rule, unified, auto_mode, asks_again
+    gate, mode, rule, auto_mode, asks_again
 ):
     """One layer: whatever the gate decided, the block's own review does not
-    ask after it, and with the flag off it does, as before."""
+    ask after it."""
     _, hitl, execute, patches = _block_run(None)
     hit = RuleHit(rule=rule) if rule else None
     with (
-        _flags(unified, auto_mode),
+        _flags(auto_mode),
         patch(f"{_GATE}.chat_rules.rule_for", AsyncMock(return_value=hit)),
         patches,
     ):
@@ -457,24 +450,9 @@ async def test_a_gate_yes_is_the_irreversible_blocks_review(
     gate.open_review.assert_not_awaited()
 
 
-async def test_a_card_approval_still_skips_the_blocks_review_with_unified_off(gate):
-    gate.find_review.return_value = SimpleNamespace(
-        status=ReviewStatus.APPROVED, payload={}
-    )
-    _, hitl, execute, patches = _block_run(None)
-    with _flags(unified=False), patches:
-        await _run_capability(
-            _session(),
-            SendDiscordMessageBlock().id,
-            {"channel_name": "general", "message_content": "hi"},
-        )
-    hitl.assert_not_awaited()
-    execute.assert_awaited_once()
-
-
 async def test_the_model_cannot_forge_a_decision(gate):
     _, hitl, _, patches = _block_run(None)
-    with _flags(unified=True, auto_mode=False), patches:
+    with _flags(auto_mode=False), patches:
         await _run_capability(
             _session(),
             SendDiscordMessageBlock().id,

@@ -40,24 +40,6 @@ describe("useOnboardingWizardStore", () => {
       expect(state.selectedBilling).toBe("monthly");
       expect(state.hasUserSelectedBilling).toBe(true);
     });
-
-    it("applies experiment billing until the user has selected a cycle", () => {
-      useOnboardingWizardStore
-        .getState()
-        .applyPricingExperimentBilling("monthly");
-      expect(useOnboardingWizardStore.getState().selectedBilling).toBe(
-        "monthly",
-      );
-
-      useOnboardingWizardStore.getState().setSelectedBilling("yearly");
-      useOnboardingWizardStore
-        .getState()
-        .applyPricingExperimentBilling("monthly");
-
-      const state = useOnboardingWizardStore.getState();
-      expect(state.selectedBilling).toBe("yearly");
-      expect(state.hasUserSelectedBilling).toBe(true);
-    });
   });
 
   describe("setRole", () => {
@@ -165,6 +147,26 @@ describe("useOnboardingWizardStore", () => {
     it("jumps to an arbitrary step", () => {
       useOnboardingWizardStore.getState().goToStep(3);
       expect(useOnboardingWizardStore.getState().currentStep).toBe(3);
+    });
+  });
+
+  describe("setStepBack", () => {
+    it("holds the current step's own Back until it is cleared", () => {
+      const back = () => undefined;
+
+      useOnboardingWizardStore.getState().setStepBack(back);
+      expect(useOnboardingWizardStore.getState().stepBack).toBe(back);
+
+      useOnboardingWizardStore.getState().setStepBack(null);
+      expect(useOnboardingWizardStore.getState().stepBack).toBeNull();
+    });
+
+    it("is cleared by reset", () => {
+      useOnboardingWizardStore.getState().setStepBack(() => undefined);
+
+      useOnboardingWizardStore.getState().reset();
+
+      expect(useOnboardingWizardStore.getState().stepBack).toBeNull();
     });
   });
 
