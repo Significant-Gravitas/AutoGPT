@@ -667,7 +667,7 @@ LEGACY_MODEL_MAPPINGS: dict[str, LLMModel] = {
     # listed gpt-5.6-sol, which costs less than o1 did. The boot pass rewrites
     # only LLMModel fields and presets' overrides of those nodes, so Codex
     # nodes keep a stored gpt-5.1-codex, which the Codex block reads as its
-    # own gpt-5.3-codex.
+    # own gpt-6.2-sol.
     "o1": LLMModel.GPT5_6_SOL,
     "o1-mini": LLMModel.GPT6_1_TERRA,
     "o3-mini": LLMModel.GPT6_1_TERRA,

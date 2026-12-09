@@ -1,5 +1,6 @@
 """Configuration for Graphiti temporal knowledge graph integration."""
 
+import logging
 import os
 from pathlib import Path
 
@@ -13,7 +14,9 @@ from pydantic_settings import (
 
 from backend.util.clients import OPENROUTER_BASE_URL
 
-from .models import DEFAULT_LLM_MODEL
+from .models import DEFAULT_LLM_MODEL, is_retired_model
+
+logger = logging.getLogger(__name__)
 
 _BACKEND_ROOT = Path(__file__).resolve().parents[3]
 
@@ -350,6 +353,27 @@ class GraphitiConfig(BaseSettings):
         return None  # OpenAI SDK default
 
     @model_validator(mode="after")
+    def _replace_retired_graphiti_models(self) -> "GraphitiConfig":
+        """A ``GRAPHITI_*_MODEL`` setting that names a model OpenAI shuts
+        down (``RETIRED_LLM_MODEL_PREFIXES``) runs the cloud default, on
+        every transport; under local transport that default is rewritten
+        next."""
+        for field, default in (
+            ("llm_model", _DEFAULT_LLM_MODEL),
+            ("reranker_model", _DEFAULT_RERANKER_MODEL),
+        ):
+            model = getattr(self, field)
+            if is_retired_model(model):
+                logger.warning(
+                    "Graphiti %s %s is a model OpenAI shuts down; running %s",
+                    field,
+                    model,
+                    default,
+                )
+                object.__setattr__(self, field, default)
+        return self
+
+    @model_validator(mode="after")
     def _apply_local_graphiti_models(self) -> "GraphitiConfig":
         """Rewrite cloud model defaults to local-friendly slugs under
         ``CHAT_USE_LOCAL=true``.
@@ -373,9 +397,9 @@ class GraphitiConfig(BaseSettings):
 
         Operator overrides (custom slugs like ``qwen3:8b`` or
         ``hf.co/...``) pass through untouched — only the literal cloud
-        defaults and the legacy ``gpt-4.1-mini`` default trigger rewriting.
-        Lazy-imports ``chat_cfg`` to avoid
-        the ``copilot.sdk.env`` ↔ ``util/clients`` cycle dev's PR
+        defaults trigger rewriting (a retired model has already become one,
+        ``_replace_retired_graphiti_models``). Lazy-imports ``chat_cfg`` to
+        avoid the ``copilot.sdk.env`` ↔ ``util/clients`` cycle dev's PR
         established.
         """
         try:
@@ -392,9 +416,9 @@ class GraphitiConfig(BaseSettings):
         if chat_cfg.transport.name != "local":
             return self
 
-        if self.llm_model in (_DEFAULT_LLM_MODEL, "gpt-4.1-mini"):
+        if self.llm_model == _DEFAULT_LLM_MODEL:
             object.__setattr__(self, "llm_model", _LOCAL_LLM_MODEL)
-        if self.reranker_model in (_DEFAULT_RERANKER_MODEL, "gpt-4.1-mini"):
+        if self.reranker_model == _DEFAULT_RERANKER_MODEL:
             object.__setattr__(self, "reranker_model", _LOCAL_RERANKER_MODEL)
         if self.embedder_model == _DEFAULT_EMBEDDER_MODEL:
             object.__setattr__(self, "embedder_model", _LOCAL_EMBEDDER_MODEL)

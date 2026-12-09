@@ -19,6 +19,7 @@ from .helpers import (
 )
 from .switched_off_models import (
     SwitchedOffMove,
+    block_replacement,
     canonical,
     kept_model,
     live_default,
@@ -988,6 +989,13 @@ class AgentFixer:
                 fix: _ModelFix
                 if kept is not None:
                     new_model, fix = kept, "respelled"
+                # A block with a model list of its own runs a retired value it
+                # no longer lists on the replacement it names, which keeps the
+                # node's provider key: never on the default, which may not.
+                elif (
+                    moved := block_replacement(block_id, current_model, allowed_models)
+                ) is not None:
+                    new_model, fix = moved, "switched_off"
                 # Switched off means the catalog's is_enabled=False only. The
                 # block details Otto reads (run_block._offered_models_only)
                 # also hide models that aren't generally available yet; the
