@@ -2053,6 +2053,27 @@ class TestMessages(unittest.TestCase):
         # and nothing past the cap is split at all.
         self.assertLess(measure.call_count, 60)
 
+    def test_one_line_past_the_cap_is_cut_only_as_far_as_it_is_shown(self):
+        line = "x" * 30 * 1900  # about 30 messages' worth, all in one line
+        pulled = []
+        pieces = rr._pieces
+
+        def counted(text, room):
+            for piece in pieces(text, room):
+                pulled.append(piece)
+                yield piece
+
+        with mock.patch.object(rr, "_pieces", counted):
+            posts = rr.messages(f"{line}\nafter", "sheet")
+
+        self.assertEqual(len(posts), rr.MAX_MESSAGES)
+        for post in posts:
+            self.assertLessEqual(len(post.encode("utf-16-le")) // 2, rr.MESSAGE_BUDGET)
+        # The line shows only in part and "after" not at all: two lines cut.
+        self.assertTrue(posts[-1].endswith("\nCut: 2 more lines\n```"))
+        # It stops cutting the line once the messages are full.
+        self.assertLessEqual(len(pulled), rr.MAX_MESSAGES + 1)
+
     def test_a_short_text_is_one_message(self):
         self.assertEqual(
             rr.messages("a\nb", "digest"), ["```\n[digest 1/1]\na\nb\n```"]

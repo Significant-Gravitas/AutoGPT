@@ -33,7 +33,7 @@ import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Callable, Mapping
+from typing import Callable, Iterator, Mapping
 
 REPOSITORY = "Significant-Gravitas/AutoGPT"
 RELEASE_URL = f"https://github.com/{REPOSITORY}/releases/tag/"
@@ -1564,20 +1564,21 @@ def messages(text: str, label: str) -> list[str]:
     current: list[tuple[int, str]] = []
     size = 0
     for index, line in enumerate(lines):
-        pieces = _pieces(line, room)
-        for piece in pieces[:-1]:
-            if current:
+        for piece in _pieces(line, room):
+            # A full piece fills a message alone: with its line end it is
+            # one unit over the room, so whatever comes next starts anew.
+            add = utf16_len(piece) + 1
+            if current and size + add > room:
                 groups.append(current)
-            groups.append([(index, piece)])
-            current, size = [], 0
-        add = utf16_len(pieces[-1]) + 1
-        if current and size + add > room:
-            groups.append(current)
-            current, size = [], 0
-        current.append((index, pieces[-1]))
-        size += add
-        if len(groups) > MAX_MESSAGES:
-            break  # everything from here on is cut, so stop splitting it
+                current, size = [], 0
+            current.append((index, piece))
+            size += add
+            # The message being filled is past the cap: everything from here
+            # on is cut, so stop splitting it.
+            if len(groups) + 1 > MAX_MESSAGES:
+                break
+        if len(groups) + 1 > MAX_MESSAGES:
+            break
     if current:
         groups.append(current)
     if len(groups) > MAX_MESSAGES:
@@ -1601,20 +1602,21 @@ def messages(text: str, label: str) -> list[str]:
     ]
 
 
-def _pieces(line: str, room: int) -> list[str]:
-    """*line* in pieces of at most *room* UTF-16 units, measured in one pass and
-    never cut inside a character."""
+def _pieces(line: str, room: int) -> Iterator[str]:
+    """*line* in pieces of at most *room* UTF-16 units, one at a time, measured
+    in one pass and never cut inside a character. The caller stops asking once
+    the messages are full, so the rest of a long line is never cut up."""
     if utf16_len(line) <= room:
-        return [line]
-    pieces, start, size = [], 0, 0
+        yield line
+        return
+    start, size = 0, 0
     for index, char in enumerate(line):
         units = 2 if ord(char) > 0xFFFF else 1
         if size + units > room:
-            pieces.append(line[start:index])
+            yield line[start:index]
             start, size = index, 0
         size += units
-    pieces.append(line[start:])
-    return pieces
+    yield line[start:]
 
 
 def _cut_notice(lines: int) -> str:
