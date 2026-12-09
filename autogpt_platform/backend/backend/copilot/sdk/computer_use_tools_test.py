@@ -255,6 +255,24 @@ class TestToolList:
         assert view["unknown_tools"] == ["page"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("platform, told", [("darwin", True), ("linux", False)])
+    async def test_what_was_measured_on_a_mac_is_told_on_a_mac_only(
+        self, monkeypatch: pytest.MonkeyPatch, platform: str, told: bool
+    ):
+        shim = _shim()
+        shim.platform = platform
+        shim.computer.tools = AsyncMock(
+            return_value={"tools": [{"name": "type_text", "description": "Type."}]}
+        )
+        _install(monkeypatch, shim)
+
+        result = await tools._h_computer_tools({"tools": ["type_text"]})
+
+        view = _payload(result)
+        assert ("note" in view["tools"][0]) is told
+        assert ("note" in view["schemas"]["type_text"]) is told
+
+    @pytest.mark.asyncio
     async def test_a_shim_error_is_structured(self, monkeypatch: pytest.MonkeyPatch):
         shim = _shim()
         shim.computer.tools = AsyncMock(

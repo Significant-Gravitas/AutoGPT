@@ -74,7 +74,7 @@ async def _h_computer_tools(args: dict[str, Any]) -> dict[str, Any]:
         isinstance(t, str) for t in requested
     ):
         return err("INVALID_ARGUMENT", "tools must be a list of tool names")
-    return ok(catalog_view(catalog, requested))
+    return ok(catalog_view(catalog, requested, shim.platform))
 
 
 async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:

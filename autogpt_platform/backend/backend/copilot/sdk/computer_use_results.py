@@ -11,8 +11,47 @@ _SUMMARY_CHARS = 280
 # sent once, not twice.
 _DUPLICATE_STRING_CHARS = 200
 
+# What Otto is told beside a tool's own description, where the driver's words
+# leave out, or point away from, what a web page does. Each sentence is
+# something measured with cua-driver 0.38.0 in Safari and Chrome on a Mac.
+# Only what any browser does on any system is told everywhere; the rest is
+# told on a Mac, the one system it was measured on.
+_MAC = "darwin"
+_NOTES = {
+    "press_key": (
+        "In a web form, Return or Enter in a one-line text field sends the form. "
+        "Never press it in a form you were not asked to send."
+    ),
+}
+_MAC_NOTES = {
+    "press_key": (
+        "On a Mac it also sends the form from a checkbox or a closed pop-up menu; "
+        "Space does not. So never press Return to choose from a pop-up menu: use "
+        "`type_text` on the menu's element, or the arrow keys and Space in a menu "
+        "that is open. Escape closes an open menu."
+    ),
+    "set_value": (
+        "Not for a web page in Safari: with Safari's settings as they come the "
+        "call fails on a pop-up menu, and on a text field it writes nothing. Use "
+        "`type_text` on the element for both."
+    ),
+    "type_text": (
+        "In a web page, pass the field's `element_token`: with `x`,`y` the text "
+        "does not reach the field. On a web page's pop-up menu, the option's first "
+        "letters typed in one call on the menu's `element_token` choose it without "
+        "opening the menu; read the value afterwards. After `type_text "
+        "incomplete`, read the field: the lost character can be the first, so "
+        "clear the field and type the whole text again, not only the rest."
+    ),
+}
 
-def catalog_view(catalog: dict[str, Any], requested: list[str]) -> dict[str, Any]:
+
+def catalog_view(
+    catalog: dict[str, Any], requested: list[str], platform: str = ""
+) -> dict[str, Any]:
+    """The tool list as Otto reads it. ``platform`` is the connected
+    computer's system as its hello names it; without one, only the notes that
+    hold on every system are shown."""
     tools = [tool for tool in catalog.get("tools") or [] if isinstance(tool, dict)]
     by_name = {tool.get("name"): tool for tool in tools}
     view: dict[str, Any] = {
@@ -22,6 +61,7 @@ def catalog_view(catalog: dict[str, Any], requested: list[str]) -> dict[str, Any
             {
                 "name": tool.get("name"),
                 "summary": _summary(tool.get("description")),
+                **_note(tool.get("name"), platform),
                 **_approval(tool),
             }
             for tool in tools
@@ -35,9 +75,12 @@ def catalog_view(catalog: dict[str, Any], requested: list[str]) -> dict[str, Any
         ),
     }
     if requested:
+        # The note again, beside the driver's whole description: that is the
+        # text that recommends what the note says does not work.
         view["schemas"] = {
             name: {
                 "description": by_name[name].get("description"),
+                **_note(name, platform),
                 "input_schema": by_name[name].get("input_schema"),
             }
             for name in requested
@@ -47,6 +90,12 @@ def catalog_view(catalog: dict[str, Any], requested: list[str]) -> dict[str, Any
         if unknown:
             view["unknown_tools"] = unknown
     return view
+
+
+def _note(name: Any, platform: str) -> dict[str, str]:
+    notes = [_NOTES.get(name), _MAC_NOTES.get(name) if platform == _MAC else None]
+    told = " ".join(note for note in notes if note)
+    return {"note": told} if told else {}
 
 
 def _approval(tool: dict[str, Any]) -> dict[str, Any]:
