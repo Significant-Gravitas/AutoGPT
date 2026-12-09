@@ -83,6 +83,8 @@ import {
   homeSection,
   includeToggle,
   includeToggles,
+  partRow,
+  showEveryPart,
   isReviewAction,
   openTasksHome,
   recordHomeReads,
@@ -1912,6 +1914,35 @@ test.describe("tasks with approvals, flag on", () => {
       const cards = feed.cards.filter((card) => card.task.id === chat.taskID);
       expect(cards, "one card for the task").toHaveLength(1);
       expect(cards[0].approvals, "holding all ten").toHaveLength(10);
+      const card = homeSection(page, "Needs you")
+        .getByRole("article")
+        .filter({ has: page.getByRole("checkbox", { name: /^Include / }) });
+      await expect(card.getByText("For", { exact: true })).toBeVisible();
+      await expect(
+        card.getByText(cards[0].task.title, { exact: true }),
+        "the card names the task it is for",
+      ).toBeVisible();
+      await expect(
+        card.getByText("10 folders. Untick any to leave out.", {
+          exact: true,
+        }),
+        "the parts pane says how many and offers no pick, since none opens",
+      ).toBeVisible();
+      await expect(
+        includeToggles(region),
+        "the first three parts show",
+      ).toHaveCount(3);
+      // A folder's name is its title and all it has, so its row does not
+      // open: no chevron, no button beside the tick.
+      await expect(partRow(region, "Client 2")).toBeVisible();
+      await expect(
+        partRow(region, "Client 2").getByRole("button"),
+        "a part with nothing more to show does not open",
+      ).toHaveCount(0);
+      await expect(
+        region.getByRole("button", { name: "Show 7 more", exact: true }),
+      ).toBeVisible();
+      await showEveryPart(region);
       await expect(includeToggles(region), "a tick for each").toHaveCount(10);
       await expect(
         region,
@@ -2280,6 +2311,11 @@ test.describe("tasks with approvals, flag on", () => {
 
     await test.step("J16.3 on Home, the person sends three of the five", async () => {
       const region = await openTasksHome(page);
+      await expect(
+        includeToggles(region),
+        "the first three parts show",
+      ).toHaveCount(3);
+      await showEveryPart(region);
       await expect(includeToggles(region), "a tick for each").toHaveCount(5);
       for (const name of declined) {
         await includeToggle(region, name).click();

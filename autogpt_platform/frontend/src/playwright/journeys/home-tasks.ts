@@ -109,14 +109,36 @@ export function recordHomeReads<Feed>(
   });
 }
 
-/** The card's tick for one approval of a group: "Include Client 3". */
+/** The card's tick for one approval of a group: "Include Client 3". A
+ *  group shows its first three parts; call `showEveryPart` first for the
+ *  rest. */
 export function includeToggle(scope: Locator, title: string) {
   return scope.getByRole("checkbox", { name: `Include ${title}`, exact: true });
 }
 
-/** Every tick of a group of approvals on the card. */
+/** Every tick of a group of approvals on the card, of the parts shown. */
 export function includeToggles(scope: Locator) {
   return scope.getByRole("checkbox", { name: /^Include / });
+}
+
+/** Presses "Show N more" under a group's first three parts, when there are
+ *  more, so every part's row and tick is on the card. */
+export async function showEveryPart(scope: Locator) {
+  const more = scope.getByRole("button", { name: /^Show \d+ more$/ });
+  if ((await more.count()) === 0) return;
+  await more.click();
+  await expect(more, "every part should show").toHaveCount(0);
+}
+
+/** One part's row of a group, by the part's title. */
+export function partRow(scope: Locator, title: string) {
+  // A `has` locator is read inside each row, so it starts from the page.
+  return scope.getByRole("listitem").filter({
+    has: scope.page().getByRole("checkbox", {
+      name: `Include ${title}`,
+      exact: true,
+    }),
+  });
 }
 
 /** The card's main button for approvals, which says what it will do:
