@@ -1,12 +1,21 @@
-import type { BrowserContext, Page, Response } from "@playwright/test";
+import type {
+  BrowserContext,
+  Page,
+  Response,
+  TestInfo,
+} from "@playwright/test";
 import { describe, expect, it } from "vitest";
 import {
   watchForUnexpectedErrors,
   watchPageForUnexpectedErrors,
 } from "../guard";
+import { listExampleBug } from "./example-intermittent-bug";
 
 const activationURL =
   "http://localhost:3000/api/proxy/api/credits/pro-activation/current";
+
+type Notes = TestInfo["annotations"];
+type Handler = (payload: never) => void;
 
 async function collect(
   status: number,
@@ -20,7 +29,7 @@ async function collect(
       if (event === "response") listener = handler;
     },
   } as unknown as BrowserContext;
-  const guard = watchForUnexpectedErrors(context, []);
+  const guard = watchForUnexpectedErrors(context, [], []);
   listener?.({
     url: () => url,
     status: () => status,
@@ -78,9 +87,11 @@ describe("a response the journey fakes itself", () => {
         if (event === "response") listener = handler;
       },
     } as unknown as BrowserContext;
-    const guard = watchForUnexpectedErrors(context, [
-      { status: 503, method: "GET", url: "/api/schedules", header: injected },
-    ]);
+    const guard = watchForUnexpectedErrors(
+      context,
+      [{ status: 503, method: "GET", url: "/api/schedules", header: injected }],
+      [],
+    );
     listener?.({
       url: () => schedulesURL,
       status: () => 503,
@@ -108,26 +119,63 @@ describe("a response the journey fakes itself", () => {
   });
 });
 
-describe("the guard on one page", () => {
-  type Handler = (payload: never) => void;
-
-  function fakePage() {
-    const handlers = new Map<string, Handler>();
-    const page = {
-      on(event: string, handler: Handler) {
-        handlers.set(event, handler);
-      },
-      url: () => "http://localhost:3000/library",
-    } as unknown as Page;
-    function emit(event: string, payload: unknown) {
-      handlers.get(event)?.(payload as never);
-    }
-    return { page, emit };
+function fakePage(url = "http://localhost:3000/library") {
+  const handlers = new Map<string, Handler>();
+  const page = {
+    on(event: string, handler: Handler) {
+      handlers.set(event, handler);
+    },
+    url: () => url,
+  } as unknown as Page;
+  function emit(event: string, payload: unknown) {
+    handlers.get(event)?.(payload as never);
   }
+  return { page, emit };
+}
 
+/** A tab in a fake context: all the guard reads of a page is its URL. */
+interface Tab {
+  url: () => string;
+}
+
+function tab(url: string): Tab {
+  return { url: () => url };
+}
+
+function fakeContext() {
+  const handlers = new Map<string, Handler>();
+  const context = {
+    on(event: string, handler: Handler) {
+      handlers.set(event, handler);
+    },
+  } as unknown as BrowserContext;
+  function emit(event: string, payload: unknown) {
+    handlers.get(event)?.(payload as never);
+  }
+  // The page an error came from, as the context reports it: a tab, a tab of
+  // its own at a URL, or none for an error it can't put down to a page.
+  function pageAt(from: Tab | string | undefined) {
+    const page = typeof from === "string" ? tab(from) : from;
+    return () => page ?? null;
+  }
+  function pageError(from: Tab | string | undefined, message: string) {
+    emit("weberror", { error: () => new Error(message), page: pageAt(from) });
+  }
+  function consoleError(from: Tab | string | undefined, text: string) {
+    emit("console", {
+      type: () => "error",
+      text: () => text,
+      location: () => ({ url: "app.js", lineNumber: 7 }),
+      page: pageAt(from),
+    });
+  }
+  return { context, pageError, consoleError };
+}
+
+describe("the guard on one page", () => {
   it("collects the page's failed API call, console.error and page error", async () => {
     const { page, emit } = fakePage();
-    const guard = watchPageForUnexpectedErrors(page, []);
+    const guard = watchPageForUnexpectedErrors(page, [], []);
     emit("response", {
       url: () => "http://localhost:3000/api/proxy/api/library/agents",
       status: () => 500,
@@ -156,7 +204,7 @@ describe("the guard on one page", () => {
 
   it("collects an error that arrives while it is collecting an earlier one", async () => {
     const { page, emit } = fakePage();
-    const guard = watchPageForUnexpectedErrors(page, []);
+    const guard = watchPageForUnexpectedErrors(page, [], []);
     emit("pageerror", new Error("Minified React error #418"));
 
     // collect() is waiting on the first error when the second comes in.
@@ -175,7 +223,7 @@ describe("the guard on one page", () => {
 
   it("stops collecting at its deadline, and says what it left", async () => {
     const { page, emit } = fakePage();
-    const guard = watchPageForUnexpectedErrors(page, []);
+    const guard = watchPageForUnexpectedErrors(page, [], []);
     emit("pageerror", new Error("Minified React error #418"));
 
     expect(await guard.collect(0)).toEqual([
@@ -185,9 +233,12 @@ describe("the guard on one page", () => {
 
   it("leaves out what it would leave out for a whole context", async () => {
     const { page, emit } = fakePage();
-    const guard = watchPageForUnexpectedErrors(page, [
-      { status: 404, url: "/api/platform-linking/tokens/" },
-    ]);
+    const notes: Notes = [];
+    const guard = watchPageForUnexpectedErrors(
+      page,
+      [{ status: 404, url: "/api/platform-linking/tokens/" }],
+      notes,
+    );
     emit("response", {
       url: () =>
         "http://localhost:3000/api/proxy/api/platform-linking/tokens/x/info",
@@ -203,5 +254,200 @@ describe("the guard on one page", () => {
     });
 
     expect(await guard.collect()).toEqual([]);
+    // Noise and expected responses aren't bugs: nothing is noted for them.
+    expect(notes).toEqual([]);
+  });
+});
+
+describe("an open intermittent bug's error", () => {
+  listExampleBug();
+
+  // The example bug's error, React's hydration mismatch as a production build
+  // throws it: the second argument is always there, and empty.
+  function hydrationError(args: string) {
+    return (
+      `Minified React error #418; visit https://react.dev/errors/418?${args} ` +
+      "for the full message or use the non-minified dev environment for full errors and additional helpful warnings."
+    );
+  }
+  const HYDRATION_HTML = hydrationError("args[]=HTML&args[]=");
+  const APP = "http://localhost:3000";
+  const SHARED_WORKFLOW = `${APP}/build?flowID=0f3b`;
+
+  function watching() {
+    const { context, pageError, consoleError } = fakeContext();
+    const notes: Notes = [];
+    const guard = watchForUnexpectedErrors(context, [], notes);
+    return { guard, notes, pageError, consoleError };
+  }
+
+  // The error on `url`, reported both ways from one tab: as a page error and
+  // as a console.error.
+  async function seenOn(url: string | undefined) {
+    const { guard, notes, pageError, consoleError } = watching();
+    const page = url === undefined ? undefined : tab(url);
+    pageError(page, HYDRATION_HTML);
+    consoleError(page, HYDRATION_HTML);
+    return { problems: await guard.collect(), notes };
+  }
+
+  function seen(path: string, message = HYDRATION_HTML) {
+    return {
+      type: "known bug seen",
+      description: `#16925 on ${path}: ${message}`,
+    };
+  }
+
+  it.each([
+    [`${APP}/`, "/"],
+    [`${APP}/home`, "/home"],
+    [`${APP}/tour`, "/tour"],
+    [`${APP}/build`, "/build"],
+    // A query string or a hash leaves the page what it is.
+    [SHARED_WORKFLOW, "/build"],
+    [`${APP}/home?tab=recent#top`, "/home"],
+  ])(
+    "is noted on %s, a page it has been seen on, by its path %s, once per report",
+    async (url, path) => {
+      const { problems, notes } = await seenOn(url);
+
+      expect(problems).toEqual([]);
+      expect(notes).toEqual([seen(path), seen(path)]);
+    },
+  );
+
+  it("notes reports, not occurrences: one error a tab reports both ways is two notes", async () => {
+    const { guard, notes, pageError, consoleError } = watching();
+    const page = tab(SHARED_WORKFLOW);
+    // Chromium logs a thrown error with its name and stack.
+    const logged = `Error: ${HYDRATION_HTML}\n    at hydrateRoot (app.js:1:1)`;
+    pageError(page, HYDRATION_HTML);
+    consoleError(page, logged);
+
+    expect(await guard.collect()).toEqual([]);
+    expect(notes).toEqual([seen("/build"), seen("/build", logged)]);
+  });
+
+  it("notes each of two tabs on one URL that hit it", async () => {
+    const { guard, notes, pageError } = watching();
+    pageError(tab(SHARED_WORKFLOW), HYDRATION_HTML);
+    pageError(tab(SHARED_WORKFLOW), HYDRATION_HTML);
+
+    expect(await guard.collect()).toEqual([]);
+    expect(notes).toEqual([seen("/build"), seen("/build")]);
+  });
+
+  it("notes each of two tabs on one URL, one reporting it as a page error and the other as a console.error", async () => {
+    const { guard, notes, pageError, consoleError } = watching();
+    pageError(tab(SHARED_WORKFLOW), HYDRATION_HTML);
+    consoleError(tab(SHARED_WORKFLOW), HYDRATION_HTML);
+
+    expect(await guard.collect()).toEqual([]);
+    expect(notes).toEqual([seen("/build"), seen("/build")]);
+  });
+
+  it.each([
+    // Longer than a listed page, or under one.
+    `${APP}/builder`,
+    `${APP}/tour/chat`,
+    // Any other page, even one whose query names a listed page.
+    `${APP}/library`,
+    `${APP}/login?next=/build`,
+  ])("still fails on %s, where it hasn't been seen", async (url) => {
+    const { problems, notes } = await seenOn(url);
+
+    expect(problems).toEqual([
+      expect.stringContaining(`pageerror on ${url}: ${HYDRATION_HTML}`),
+      `console.error at app.js:7: ${HYDRATION_HTML}`,
+    ]);
+    expect(notes).toEqual([]);
+  });
+
+  it.each([
+    ["no page at all", undefined],
+    // Its path is /, but it isn't a page of the app.
+    ["the browser's own error page", "chrome-error://chromewebdata/"],
+  ])("still fails on a page the guard can't name: %s", async (_, url) => {
+    const { problems, notes } = await seenOn(url);
+
+    expect(problems).toEqual([
+      expect.stringContaining(
+        `pageerror on ${url ?? "unknown page"}: ${HYDRATION_HTML}`,
+      ),
+      `console.error at app.js:7: ${HYDRATION_HTML}`,
+    ]);
+    expect(notes).toEqual([]);
+  });
+
+  it.each([
+    ["with React's empty second argument", HYDRATION_HTML],
+    ["with no second argument", hydrationError("args[]=HTML")],
+  ])(
+    "is noted as #16925 on its page, not collected, as a page error %s",
+    async (_, message) => {
+      const { context, pageError } = fakeContext();
+      const notes: Notes = [];
+      const guard = watchForUnexpectedErrors(context, [], notes);
+      pageError(SHARED_WORKFLOW, message);
+
+      expect(await guard.collect()).toEqual([]);
+      expect(notes).toEqual([seen("/build", message)]);
+    },
+  );
+
+  it("is noted as a console.error too", async () => {
+    const { guard, notes, consoleError } = watching();
+    consoleError(SHARED_WORKFLOW, HYDRATION_HTML);
+
+    expect(await guard.collect()).toEqual([]);
+    expect(notes).toEqual([seen("/build")]);
+  });
+
+  it("is noted on the one page the crawl's guard watches", async () => {
+    const { page, emit } = fakePage("http://localhost:3000/home");
+    const notes: Notes = [];
+    const guard = watchPageForUnexpectedErrors(page, [], notes);
+    emit("pageerror", new Error(HYDRATION_HTML));
+
+    expect(await guard.collect()).toEqual([]);
+    expect(notes).toEqual([seen("/home")]);
+  });
+
+  it.each([
+    ["#418 for a text mismatch", hydrationError("args[]=text&args[]=")],
+    ["#418 without its arguments", "Minified React error #418"],
+    [
+      "another React error with the same arguments",
+      "Minified React error #423; visit https://react.dev/errors/423?args[]=HTML&args[]= for the full message",
+    ],
+    [
+      "any other page error",
+      "TypeError: Cannot read properties of undefined (reading 'nodes')",
+    ],
+  ])("doesn't cover %s, which still fails", async (_, message) => {
+    const { context, pageError, consoleError } = fakeContext();
+    const notes: Notes = [];
+    const guard = watchForUnexpectedErrors(context, [], notes);
+    pageError(SHARED_WORKFLOW, message);
+    consoleError(SHARED_WORKFLOW, message);
+
+    expect(await guard.collect()).toEqual([
+      expect.stringContaining(`pageerror on ${SHARED_WORKFLOW}: ${message}`),
+      `console.error at app.js:7: ${message}`,
+    ]);
+    expect(notes).toEqual([]);
+  });
+
+  it("hides no other error that comes with it", async () => {
+    const { guard, notes, pageError } = watching();
+    pageError(SHARED_WORKFLOW, HYDRATION_HTML);
+    pageError(SHARED_WORKFLOW, "TypeError: nodes is undefined");
+
+    expect(await guard.collect()).toEqual([
+      expect.stringContaining(
+        `pageerror on ${SHARED_WORKFLOW}: TypeError: nodes is undefined`,
+      ),
+    ]);
+    expect(notes).toEqual([seen("/build")]);
   });
 });

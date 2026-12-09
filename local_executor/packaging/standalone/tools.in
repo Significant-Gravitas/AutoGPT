@@ -1,0 +1,8 @@
+# What the release workflow installs before it builds the standalone
+# `autogpt-shim`: uv, which makes the build's environment on a Python it
+# downloads and checks itself. tools.txt pins it, by hash:
+#
+#     uv pip compile packaging/standalone/tools.in --universal \
+#         --python-version 3.12 --generate-hashes \
+#         --output-file packaging/standalone/tools.txt
+uv==0.13.10

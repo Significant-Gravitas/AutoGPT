@@ -108,7 +108,7 @@ class Decision(BaseModel):
     # The user approved this exact call on a card, so nothing downstream asks again.
     approved: bool = False
     # An active gate reached a verdict on this call: a card, a rule, the mode
-    # or the supervisor. With unified approvals on, nothing downstream asks again.
+    # or the supervisor. Nothing downstream asks again.
     decided: bool = False
 
 
@@ -166,17 +166,6 @@ async def answered_from_chat_of_origin(
         origin.origin == "interactive"
         and origin.source_platform not in CARDLESS_PLATFORMS
     )
-
-
-async def unified_approvals(user_id: str) -> bool:
-    """On by decision, so a read that fails means on."""
-    try:
-        return await is_feature_enabled(
-            Flag.COPILOT_UNIFIED_APPROVALS, user_id, default=True
-        )
-    except Exception:
-        logger.warning("Unified approvals flag unreadable; on", exc_info=True)
-        return True
 
 
 def resolve_mode(session: ChatSession) -> AutopilotMode:
@@ -627,5 +616,4 @@ __all__ = [
     "refusal_message",
     "resolve_mode",
     "rule_on",
-    "unified_approvals",
 ]
