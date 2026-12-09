@@ -200,7 +200,7 @@ _TRANSPORT_PROFILES: dict[TransportName, TransportProfile] = {
 # - 'extended_thinking': route to the Claude Agent SDK path with the default
 #   (opus) model.
 # ``None`` means "no override"; the server falls back to the Claude Code
-# subscription flag → the COPILOT_SDK flag → config.use_claude_agent_sdk.
+# subscription flag → config.use_claude_agent_sdk.
 CopilotMode = Literal["fast", "extended_thinking"]
 
 # Per-request model tier set by the frontend model toggle.
