@@ -1217,7 +1217,10 @@ chat never shows tasks.
   a to-do list reads "Updating the steps…" and "Updated the steps" (and
   "Failed while updating the steps"), and a settled chain's heading says
   "updated the steps" (`ToolChain/stepsWords.ts`, reading `tasksOn` from
-  `ChatCopyContext`). With tasks off they say "tasks" as on dev.
+  `ChatCopyContext`). With tasks off they say "tasks" as on dev. A settled
+  chain that offered a next step says "offered a next step", never the team
+  category's "changed the team" (`summaryWords`; the tool is offered only
+  with tasks on).
 - **One progress surface.** With tasks on, a task's progress shows in one
   place, its card. The bar above the message box (`TaskProgressBar`, and
   its "All tasks complete") never shows, whatever `TASK_PROGRESS_BAR`
@@ -1302,6 +1305,16 @@ chat never shows tasks.
   the pill stay as on dev. Known gaps: the chat's minimap still lists the
   row as a prompt, and a delegation's "[Context: …]" block shows inside the
   note, as it did in the bubble.
+- **The opening row of a chat opened mid-turn.** A hand-over's row is
+  written as the Expert's first turn starts, so a read of the new chat taken
+  just before (Otto's chat reads it once as it opens it) shows the turn
+  running over no rows. A page opened from that cached read follows the turn
+  from the hand-over's own sequence; once the stream names the turn's
+  checkpoint (in a trimmed stream's 409 or in the stream itself), the
+  runtime (`copilot/stream/turnRuntime.ts`, `fitTailToTurnStart`) gives the
+  rows before it back to the history, so the note shows. Before, it showed
+  neither as a note nor as a bubble until the page was opened again. The
+  runtime is shared, so this holds with tasks off too.
 
 ## The tasks API
 
@@ -1758,7 +1771,10 @@ and asks for no tasks.
   `copilot/components/ExpertTaskCard/components/`, as are `FileRow` and
   `ResultPoints`): the Expert's short question, a secondary button that
   says what will happen and a ghost "Not now", in one line from 440 px of
-  the card's width and the question on its own line below that. The row is
+  the card's width and the question on its own line below that. The two
+  buttons sit in a group of their own, so when a long button (the server's
+  "Yes, every Monday at 8:00 AM") does not fit beside the question they
+  wrap under it together, never "Not now" alone on a line. The row is
   a group named by its question, so each result's "Not now" says which
   offer it turns down. There is no tinted box. Answering it removes the card
   with its confirmation, as before. In an Expert's sheet a result is still
