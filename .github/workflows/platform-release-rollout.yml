@@ -62,6 +62,7 @@ jobs:
       - name: Collect the release range and the declared flags
         env:
           ROLLOUT_STEP: collect
+          ROLLOUT_ENVIRONMENT: ${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'release-rollout' || 'release-rollout-test' }}
           ROLLOUT_MODE: ${{ github.event_name == 'schedule' && 'digest' || inputs.mode }}
           ROLLOUT_FROM_TAG: ${{ inputs.from_tag }}
           ROLLOUT_TO: ${{ inputs.to }}

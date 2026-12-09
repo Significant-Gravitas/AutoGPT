@@ -30,8 +30,14 @@ history. Feature flags themselves are described in
 3. The sheet appears in #eng-general as one or more code blocks, numbered
    `[sheet 1/2]`, `[sheet 2/2]`. Copy them in order.
 
-`target` **test** reads the Dev PostHog project and posts to the test channel;
-use it to try a change to the script.
+`target` **test** runs the script on `master` against the Dev PostHog project
+and posts to the test channel. It checks the script as merged: the job runs
+only on `master`, so a change still in a pull request can't run there. Try
+such a change with the fixture tests, which fake PostHog, GitHub and Discord:
+
+```bash
+python -m unittest discover -s .github/workflows/scripts -p "test_release_rollout.py"
+```
 
 ## What the sheet says
 
@@ -46,24 +52,35 @@ definition:
 | internal | switched on; every condition needs the employees cohort | `internal: employees only` |
 | off | switched off, archived, or no condition can match | `off` |
 | config | the flag carries a value (a payload, variants, remote configuration), or the code reads it as a value | counted, never listed |
-| unknown | anything the rules don't cover, such as a condition on another flag or on the deployment, or a flag the code reads that PostHog doesn't define | listed under "Unknown, check by hand" with the reason |
+| unknown | anything the rules don't cover, such as a condition on another flag or on the deployment, a flag evaluated only in some contexts or that stops at its first matching condition, a flag changed while the sheet was being read, or a flag the code reads that PostHog doesn't define | listed under "Unknown, check by hand" with the reason and the pull requests that mention it |
 
 Every doubt lands in **unknown**, because calling a restricted feature
 "everyone" would announce something users can't get. The notes agent never
-writes about config or unknown flags.
+writes about config or unknown flags. Archived flags are read too, and count
+as off. A rollout percentage shows one decimal, and never reads as 0% while it
+reaches anyone or as 100% while it leaves anyone out.
 
 - **Since when** comes from PostHog's audit trail: the newest change that
-  moved the flag into its current audience. When the trail has no such change,
-  the sheet says "since before" the earliest date the trail confirms. A flag's
-  creation date is never used as the day it went live.
+  moved the flag into its current audience. Creating the flag in PostHog
+  counts, because before that the code ran on its default. When the trail has
+  no such change, the sheet says "since before" the earliest date the trail
+  confirms. When it meets a change it can't undo, such as linking the flag to
+  an experiment or an early-access feature, it says "since" that day "or
+  earlier".
 - **Which pull requests** belong to a flag, strongest first:
-  - **introduced**: the pull request that first added the flag's key;
+  - **introduced**: the pull request that first added the flag's key, whole:
+    in quotes or as an expert's `access_flag` value, so `new-checkout` is never
+    credited to the pull request that added `new-checkout-v2`;
   - **touched**: a pull request in the range whose diff adds or removes the
-    key, or its `Flag`, `FrontendFlag` or `Experiment` member;
+    key, its `Flag`, `FrontendFlag` or `Experiment` member, or an expert's
+    `access_flag` line naming it;
   - **cited**: a pull request number in the flag's PostHog description.
 - **What it can't see**: a pull request that works inside a gated feature
-  without touching the gate. The notes agent matches those from titles and
-  lists each such call in its "Flag check" output for the lead to confirm.
+  without touching the gate. The sheet's header tells the notes agent so: a
+  change belongs to a flag when its code mentions the flag, and also when it
+  is plainly about the feature the flag's description names. Only a change
+  that belongs to no flag is live for everyone. The agent lists each such call
+  in its "Flag check" output for the lead to confirm.
 - "Defined in PostHog, no code reads it" lists flags the code no longer
   declares, candidates for the [Tuesday audit](feature-flag-audit-prompt.md).
 
@@ -73,11 +90,21 @@ Posted every Thursday morning, after Wednesday's release. It holds:
 
 - each release of the last seven days, with its number of pull requests and
   its Highlights as published;
-- flags switched on for everyone, opened to more people, or turned off or
-  narrowed during the week, each with its description and date;
+- every flag whose audience changed during the week, under "Turned on for
+  everyone, with no release", "Turned off", "Audience changed" or "Changed and
+  changed back" (it ended the week where it started), each with its
+  description and the day of its last change of audience;
 - the flags in the week's releases that aren't on for everyone;
 - counts of targeting edits that didn't change a flag's audience, of config
-  changes, of unknown flags, and of flags no code reads.
+  changes, of flags the code reads that PostHog doesn't define (they run on
+  their code default), of unknown flags, and of flags no code reads.
+
+A production digest reads the flags declared by the code on `master`, which is
+what production runs; a test digest reads `dev`'s. Each release's pull
+requests run from the release published before it, so a tag that was never
+published doesn't cut the range short. The week ends when the job collected
+it. A flag changed while the job was reading PostHog is listed as unknown, and
+the next week's digest has the change.
 
 It announces nothing publicly. A feature switched on between releases reaches
 users' notes through the next release's Highlights, which a person reads

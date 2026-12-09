@@ -156,9 +156,15 @@ class FakeServices:
                 return rr.Response(
                     self.flag_status, b"secret detail someone@example.com"
                 )
+            # Like PostHog: archived flags only when asked, and then only them.
+            asked = re.search(r"archived=(true|false)", url)
+            archived = asked is not None and asked.group(1) == "true"
+            listed = [
+                item for item in self.flags if bool(item.get("archived")) == archived
+            ]
             offset = int(re.search(r"offset=(\d+)", url).group(1))
-            chunk = self.flags[offset : offset + 3]
-            more = offset + 3 < len(self.flags)
+            chunk = listed[offset : offset + 3]
+            more = offset + 3 < len(listed)
             return rr.Response(
                 200,
                 json.dumps(
@@ -332,6 +338,66 @@ class TestClassRules(unittest.TestCase):
 # --- Since when -------------------------------------------------------------------
 
 
+class TestMoreDoubts(unittest.TestCase):
+    def test_evaluation_contexts_and_early_exit_are_doubts(self):
+        cases = {
+            "evaluated in some contexts only": (
+                flag(1, "k", group(100), evaluation_contexts=["admin"]),
+                "unknown",
+            ),
+            "no evaluation context": (
+                flag(1, "k", group(100), evaluation_contexts=[]),
+                "everyone",
+            ),
+            "early exit before a 100% condition": (
+                flag(
+                    1,
+                    "k",
+                    filters={"groups": [group(10), group(100)], "early_exit": True},
+                ),
+                "unknown",
+            ),
+            "early exit with one condition": (
+                flag(1, "k", filters={"groups": [group(100)], "early_exit": True}),
+                "everyone",
+            ),
+        }
+        for name, (raw, kind) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(audience(raw).kind, kind)
+
+    def test_a_fractional_rollout_never_reads_as_none_or_all(self):
+        for percent, shown in (
+            (0.5, "0.5%"),
+            (0.04, "under 0.1%"),
+            (99.95, "over 99.9%"),
+            (25, "25%"),
+        ):
+            with self.subTest(percent=percent):
+                self.assertEqual(
+                    audience(flag(1, "k", group(percent))).who(),
+                    f"gradual rollout: {shown} of users",
+                )
+
+
+class TestPostHogReads(unittest.TestCase):
+    def test_archived_flags_are_read_too_and_are_off(self):
+        services = FakeServices(
+            flags=[
+                flag(1, "live", group(100)),
+                flag(2, "shelved", group(100), active=False, archived=True),
+            ]
+        )
+        posthog = rr.PostHog(117338, KEY, services, lambda _: None)
+
+        flags = {item.key: item for item in posthog.flags()}
+
+        self.assertEqual(sorted(flags), ["live", "shelved"])
+        self.assertEqual(
+            rr.classify("shelved", flags["shelved"].state, set(), PROD).kind, "off"
+        )
+
+
 def trail(*entries, reaches=NOW - rr.SHEET_HORIZON, read=True):
     return rr.Trail([rr._entry(item) for item in entries], reaches, read=read)
 
@@ -355,13 +421,16 @@ class TestSinceWhen(unittest.TestCase):
             ),
             set(),
             PROD,
+            NOW,
         )
 
         self.assertEqual(history.since, "since 2026-12-05")
         self.assertEqual(history.before.kind, "employees")
 
     def test_a_trail_without_the_change_says_since_before(self):
-        history = rr.history(definition(flag(7, "k", group(100))), trail(), set(), PROD)
+        history = rr.history(
+            definition(flag(7, "k", group(100))), trail(), set(), PROD, NOW
+        )
 
         self.assertEqual(history.since, "since before 2026-08-12")
 
@@ -385,20 +454,23 @@ class TestSinceWhen(unittest.TestCase):
             ),
             set(),
             PROD,
+            NOW,
         )
 
         self.assertEqual(history.since, "since 2026-12-07")
         self.assertEqual(history.before.kind, "everyone")
 
-    def test_creation_is_never_the_day_it_went_live(self):
+    def test_creation_dates_it_and_says_it_ran_on_its_code_default_before(self):
         history = rr.history(
             definition(flag(7, "k", group(100))),
             trail(entry("e1", 7, "2026-12-03T10:00:00Z", activity="created")),
             set(),
             PROD,
+            NOW,
         )
 
-        self.assertEqual(history.since, "since before 2026-12-03")
+        self.assertEqual(history.since, "since 2026-12-03")
+        self.assertIs(history.before, rr.UNDEFINED)
 
     def test_a_description_edit_is_not_a_change(self):
         history = rr.history(
@@ -406,6 +478,7 @@ class TestSinceWhen(unittest.TestCase):
             trail(entry("e1", 7, "2026-12-08T10:00:00Z", ("name", "old", "new"))),
             set(),
             PROD,
+            NOW,
         )
 
         self.assertEqual(history.since, "since before 2026-08-12")
@@ -416,9 +489,144 @@ class TestSinceWhen(unittest.TestCase):
             rr.Trail([], None, read=False),
             set(),
             PROD,
+            NOW,
         )
 
         self.assertEqual(history.since, "since unknown")
+
+    def test_an_entry_it_cannot_undo_ends_the_walk(self):
+        for change in (
+            ("experiment_set", [], [3]),
+            ("filters", None, {"groups": [group(100)]}),
+        ):
+            with self.subTest(field=change[0]):
+                history = rr.history(
+                    definition(flag(7, "k", group(100))),
+                    trail(entry("e1", 7, "2026-12-05T09:00:00Z", change)),
+                    set(),
+                    PROD,
+                    NOW,
+                )
+
+                self.assertEqual(history.since, "since 2026-12-05 or earlier")
+
+    def test_a_change_to_the_runtime_is_undone(self):
+        history = rr.history(
+            definition(flag(7, "k", group(100))),
+            trail(
+                entry(
+                    "e1",
+                    7,
+                    "2026-12-05T09:00:00Z",
+                    ("evaluation_runtime", "client", "all"),
+                )
+            ),
+            set(),
+            PROD,
+            NOW,
+        )
+
+        self.assertEqual(history.since, "since 2026-12-05")
+        self.assertEqual(history.before.reason, "it is evaluated in the browser only")
+
+    def test_a_flag_changed_while_the_list_was_read_is_unknown(self):
+        # The list may or may not hold the change, so replaying it could start
+        # from the wrong state.
+        raw = flag(7, "k", group(100))
+        later = entry(
+            "e1",
+            7,
+            "2026-12-10T10:00:05Z",
+            ("filters", {"groups": [group(100, cohort(EMPLOYEES))]}, raw["filters"]),
+        )
+        renamed = entry("e2", 7, "2026-12-10T10:00:05Z", ("name", "old", "new"))
+
+        history = rr.history(definition(raw), trail(later), set(), PROD, NOW)
+        untouched = rr.history(definition(raw), trail(renamed), set(), PROD, NOW)
+
+        self.assertIs(history.now, rr.CHANGED_DURING_READ)
+        self.assertEqual(history.since, "since unknown")
+        self.assertEqual(untouched.now.kind, "everyone")
+
+
+EVERYONE = {"groups": [group(100)]}
+BETA = {"groups": [group(100, cohort(99))]}
+
+
+class TestWeek(unittest.TestCase):
+    START = at("2026-12-03T10:00:00Z")
+    END = at("2026-12-10T10:00:00Z")
+
+    def span(self, raw, *entries, read_at=None):
+        return rr.week(
+            definition(raw),
+            trail(*entries),
+            self.START,
+            self.END,
+            read_at or self.END,
+            set(),
+            PROD,
+        )
+
+    def test_a_round_trip_keeps_each_change(self):
+        span = self.span(
+            flag(7, "k", filters=BETA),
+            entry("e2", 7, "2026-12-09T10:00:00Z", ("filters", EVERYONE, BETA)),
+            entry("e1", 7, "2026-12-08T10:00:00Z", ("filters", BETA, EVERYONE)),
+        )
+
+        self.assertEqual((span.start.kind, span.end.kind), ("beta", "beta"))
+        self.assertEqual(
+            [(at_, before.kind, after.kind) for at_, before, after in span.moves],
+            [
+                (at("2026-12-09T10:00:00Z"), "everyone", "beta"),
+                (at("2026-12-08T10:00:00Z"), "beta", "everyone"),
+            ],
+        )
+
+    def test_a_change_is_dated_by_the_move_not_a_later_edit(self):
+        wider = {"groups": [group(100), group(50, person("plan", "pro"))]}
+        span = self.span(
+            flag(7, "k", filters=wider),
+            entry("e2", 7, "2026-12-08T10:00:00Z", ("filters", EVERYONE, wider)),
+            entry("e1", 7, "2026-12-07T10:00:00Z", ("active", False, True)),
+        )
+
+        self.assertEqual(span.edits, 2)
+        self.assertEqual(
+            [(at_, before.kind, after.kind) for at_, before, after in span.moves],
+            [(at("2026-12-07T10:00:00Z"), "off", "everyone")],
+        )
+
+    def test_a_change_after_the_window_is_undone_not_counted(self):
+        span = self.span(
+            flag(7, "k", group(100)),
+            entry("e1", 7, "2026-12-10T10:01:00Z", ("active", False, True)),
+            read_at=at("2026-12-10T10:05:00Z"),
+        )
+
+        self.assertEqual((span.start.kind, span.end.kind), ("off", "off"))
+        self.assertEqual((span.moves, span.edits), ([], 0))
+
+    def test_a_change_while_the_list_was_read_cannot_be_told(self):
+        # Read off, then turned on before the trail was read: replaying the
+        # entry against the older list would show no change at all.
+        span = self.span(
+            flag(7, "k", group(100), active=False),
+            entry("e2", 7, "2026-12-10T10:01:00Z", ("active", False, True)),
+            entry("e1", 7, "2026-12-08T10:00:00Z", ("filters", BETA, EVERYONE)),
+        )
+
+        self.assertFalse(span.readable)
+
+    def test_a_flag_created_after_the_window_waits_for_next_week(self):
+        span = self.span(
+            flag(7, "k", group(100)),
+            entry("e1", 7, "2026-12-10T10:01:00Z", activity="created"),
+            read_at=at("2026-12-10T10:05:00Z"),
+        )
+
+        self.assertIs(span.end, rr.UNDEFINED)
 
 
 # --- Git ------------------------------------------------------------------------
@@ -498,6 +706,12 @@ class FixtureRepo:
         )
         self.git("update-ref", "refs/remotes/origin/dev", "HEAD")
         self.git("tag", "autogpt-platform-beta-v0.2.0")
+        # Tagged at #102 but never published as a release.
+        self.git("tag", "autogpt-platform-beta-v0.1.5", "HEAD~3")
+        # Production still runs the first release.
+        self.git(
+            "update-ref", "refs/remotes/origin/master", "autogpt-platform-beta-v0.1.0"
+        )
 
     def git(self, *args, date=None):
         env = dict(os.environ)
@@ -531,11 +745,50 @@ class FixtureRepo:
         self.git("commit", "-q", "-m", message, date=date)
 
 
+CHECKOUT_FLAGS = FLAG_FILE_V1.replace(
+    '    PRICES = "price-map"\n',
+    '    PRICES = "price-map"\n    BETA = "beta-flag"\n    CHECKOUT_V2 = "new-checkout-v2"\n',
+)
+
+
+class MatchingRepo(FixtureRepo):
+    """The fixture, then a key added after a longer key that holds it, and a
+    second expert whose access_flag value has no quotes."""
+
+    def __init__(self, root: pathlib.Path):
+        super().__init__(root)
+        self.commit(
+            "feat(backend): add the second checkout flag (#110)",
+            "2026-12-07T12:00:00+00:00",
+            {rr.FLAG_FILE: CHECKOUT_FLAGS},
+        )
+        self.commit(
+            "feat(backend): add the checkout flag (#111)",
+            "2026-12-08T12:00:00+00:00",
+            {
+                rr.FLAG_FILE: CHECKOUT_FLAGS.replace(
+                    '    CHECKOUT_V2 = "new-checkout-v2"\n',
+                    '    CHECKOUT_V2 = "new-checkout-v2"\n    CHECKOUT = "new-checkout"\n',
+                )
+            },
+        )
+        self.commit(
+            "feat(platform): add a second staff expert (#112)",
+            "2026-12-08T13:00:00+00:00",
+            {
+                f"{rr.CATALOG_EXPERTS}/staff2.yml": "name: Staff two\naccess_flag: staff-expert\n"
+            },
+        )
+        self.git("update-ref", "refs/remotes/origin/dev", "HEAD")
+
+
 class RepoCase(unittest.TestCase):
+    repo_class = FixtureRepo
+
     @classmethod
     def setUpClass(cls):
         cls._dir = tempfile.TemporaryDirectory()
-        cls.repo = FixtureRepo(pathlib.Path(cls._dir.name) / "repo")
+        cls.repo = cls.repo_class(pathlib.Path(cls._dir.name) / "repo")
 
     @classmethod
     def tearDownClass(cls):
@@ -653,12 +906,118 @@ class TestCollect(RepoCase):
         self.assertEqual(code, 0)
         (release,) = facts["releases"]
         self.assertEqual(release["tag"], "autogpt-platform-beta-v0.2.0")
+        # From the last published release, past the unpublished v0.1.5 tag.
         self.assertEqual([c["pr"] for c in release["commits"]], [104, 103, 102, 101])
         self.assertEqual(
             release["highlights"],
             ["- **Faster.** Less waiting. (#101)", "- ping (at)everyone code"],
         )
         self.assertEqual(facts["window_start"], "2026-12-03T10:00:00Z")
+
+    def test_a_production_digest_reads_the_flags_on_master(self):
+        # Master is still at v0.1.0, from before #102 added beta-flag.
+        for environment, has_beta in (
+            ("release-rollout", False),
+            ("release-rollout-test", True),
+        ):
+            with self.subTest(environment):
+                self.facts_path.unlink(missing_ok=True)
+
+                code, _, facts = self.collect(
+                    ROLLOUT_MODE="digest", ROLLOUT_ENVIRONMENT=environment
+                )
+
+                self.assertEqual(code, 0)
+                self.assertEqual("beta-flag" in facts["declared"], has_beta)
+
+
+class TestMatching(RepoCase):
+    repo_class = MatchingRepo
+
+    def sheet_facts(self):
+        code, _, facts = self.collect(
+            ROLLOUT_FROM_TAG="autogpt-platform-beta-v0.2.0", ROLLOUT_TO="dev"
+        )
+        self.assertEqual(code, 0)
+        return facts, {commit["pr"]: commit for commit in facts["commits"]}
+
+    def test_a_key_inside_a_longer_key_is_not_its_introduction(self):
+        facts, by_pr = self.sheet_facts()
+
+        self.assertEqual(facts["introduced"]["new-checkout-v2"], 110)
+        self.assertEqual(facts["introduced"]["new-checkout"], 111)
+        self.assertEqual(by_pr[110]["introduced"], ["new-checkout-v2"])
+        self.assertEqual(by_pr[110]["touched"], ["new-checkout-v2"])
+        self.assertEqual(by_pr[111]["introduced"], ["new-checkout"])
+
+    def test_an_unquoted_access_flag_touches_its_key(self):
+        facts, by_pr = self.sheet_facts()
+
+        self.assertEqual(by_pr[112]["touched"], ["staff-expert"])
+        self.assertEqual(facts["introduced"]["staff-expert"], 100)
+
+    def sheet(self, services):
+        self.sheet_facts()
+        code, _ = run(
+            {
+                "ROLLOUT_STEP": "report",
+                "ROLLOUT_ENVIRONMENT": "release-rollout",
+                "ROLLOUT_FACTS_PATH": str(self.facts_path),
+                "POSTHOG_FLAGS_READ_KEY": KEY,
+                "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
+            },
+            services,
+        )
+        self.assertEqual(code, 0)
+        return "\n".join(services.texts)
+
+    def test_the_sheet_names_the_prs_of_flags_it_cannot_place(self):
+        text = self.sheet(
+            FakeServices(
+                flags=[
+                    flag(
+                        6,
+                        "staff-expert",
+                        group(100, cohort(EMPLOYEES)),
+                        name="Staff experts",
+                    ),
+                    flag(11, "new-checkout-v2", group(100), name="Checkout v2"),
+                ],
+                activity=[entry("m1", 11, "2026-12-08T15:00:00Z", activity="created")],
+            )
+        )
+
+        self.assertIn(
+            "- staff-expert | internal: employees only | since before 2026-12-08 | Staff experts | "
+            "PRs in this release whose code mentions it: #112 (touched) | introduced by #100",
+            text,
+        )
+        self.assertIn(
+            "- new-checkout-v2 | everyone since 2026-12-08, was not defined in PostHog, so on its code default | "
+            "Checkout v2 | shipped in #110",
+            text,
+        )
+        self.assertIn(
+            f"- new-checkout | (no description) | {rr.UNDEFINED.reason} | "
+            "PRs in this release whose code mentions it: #111 (introduced)",
+            text,
+        )
+
+    def test_a_flag_with_unreadable_targeting_keeps_its_prs(self):
+        depends = {"key": "other-flag", "type": "flag", "value": True}
+        text = self.sheet(
+            FakeServices(
+                flags=[
+                    flag(6, "staff-expert", group(100, depends), name="Staff experts")
+                ]
+            )
+        )
+
+        self.assertIn(
+            "- staff-expert | Staff experts | it depends on another flag | "
+            "PRs in this release whose code mentions it: #112 (touched)",
+            text,
+        )
 
 
 # --- The sheet ----------------------------------------------------------------------
@@ -741,6 +1100,10 @@ class TestSheet(RepoCase):
         self.assertTrue(
             text.startswith(
                 "```\n[sheet 1/1]\nRollout sheet: autogpt-platform-beta-v0.1.0 .. dev, production, read 2026-12-10 10:00 UTC\n"
+                "The production feature flags that are not on for everyone, read from PostHog and the code. "
+                "A change belongs to one of them when its code mentions the flag, and also when it is plainly "
+                "about the feature the flag's description names, even if its code never mentions the flag. "
+                "Only a change that belongs to none of them is live for everyone.\n"
             )
         )
         self.assertIn(
@@ -759,11 +1122,12 @@ class TestSheet(RepoCase):
             text,
         )
         self.assertIn(
-            "Unknown, check by hand:\n- pricing-test | (no description) | "
-            + rr.UNDEFINED.reason,
+            "Unknown, check by hand:\n"
+            f"- pricing-test | (no description) | {rr.UNDEFINED.reason} | "
+            "PRs in this release whose code mentions it: none\n"
+            "Defined in PostHog, no code reads it: legacy-flag\n",
             text,
         )
-        self.assertIn("Defined in PostHog, no code reads it: legacy-flag", text)
         self.assertIn(
             "Config flags: 2 (not listed). Config changes since autogpt-platform-beta-v0.1.0: 1.",
             text,
@@ -817,7 +1181,11 @@ class TestSheet(RepoCase):
             urls,
         )
         self.assertIn(
-            "https://eu.posthog.com/api/projects/117338/feature_flags/?limit=200&offset=3",
+            "https://eu.posthog.com/api/projects/117338/feature_flags/?archived=false&limit=200&offset=3",
+            urls,
+        )
+        self.assertIn(
+            "https://eu.posthog.com/api/projects/117338/feature_flags/?archived=true&limit=200&offset=0",
             urls,
         )
         self.assertIn(
@@ -1097,11 +1465,9 @@ class TestDigest(unittest.TestCase):
             text,
         )
         self.assertIn(
-            "Opened to more people:\n- beta-flag: internal: employees only to beta: selected users only on Mon 7 Dec. Beta cards",
-            text,
-        )
-        self.assertIn(
-            "Turned off or narrowed:\n- alpha-flag: everyone to off on Fri 4 Dec. Alpha cards",
+            "Turned off:\n- alpha-flag on Fri 4 Dec (was everyone). Alpha cards\n"
+            "Audience changed:\n- beta-flag: internal: employees only to beta: selected users only on Mon 7 Dec. Beta cards\n"
+            "Changed and changed back:\n- none",
             text,
         )
         self.assertIn(
@@ -1109,8 +1475,65 @@ class TestDigest(unittest.TestCase):
             text,
         )
         self.assertIn("Targeting edited without a class change: 1 (edit-flag)", text)
-        self.assertIn("Config changes: 1. Unknown: 1 (missing-flag).", text)
+        self.assertIn(
+            "Config changes: 1. Not defined in PostHog, so on their code default: 1 (missing-flag). Unknown: 0.",
+            text,
+        )
         self.assertIn("Defined in PostHog, no code reads it: 0", text)
+
+    def test_round_trips_repeats_creations_and_changes_mid_read(self):
+        wider = {"groups": [group(100), group(50, person("plan", "pro"))]}
+        services = FakeServices(
+            flags=[
+                flag(1, "alpha-flag", filters=BETA, name="Alpha cards"),
+                flag(2, "beta-flag", group(100), active=False, name="Beta cards"),
+                flag(5, "edit-flag", filters=wider, name="Edited"),
+                flag(6, "staff-expert", group(100), name="Staff experts"),
+                flag(10, "renamed-flag", group(100), name="Renamed"),
+                flag(11, "late-flag", group(100), name="Late"),
+            ],
+            activity=[
+                entry("r9", 10, "2026-12-10T10:00:30Z", ("active", False, True)),
+                # After collect closed the window, before the report read.
+                entry("r10", 11, "2026-12-10T09:59:30Z", activity="created"),
+                entry("r1", 1, "2026-12-09T09:00:00Z", ("filters", EVERYONE, BETA)),
+                entry("r2", 1, "2026-12-08T09:00:00Z", ("filters", BETA, EVERYONE)),
+                entry("r3", 2, "2026-12-07T09:00:00Z", ("active", True, False)),
+                entry("r4", 2, "2026-12-06T09:00:00Z", ("active", False, True)),
+                entry("r6", 5, "2026-12-06T09:00:00Z", ("filters", EVERYONE, wider)),
+                entry("r5", 2, "2026-12-05T09:00:00Z", ("active", True, False)),
+                entry("r8", 6, "2026-12-05T09:00:00Z", activity="created"),
+                entry("r7", 5, "2026-12-04T09:00:00Z", ("active", False, True)),
+            ],
+        )
+
+        facts = digest_facts([])
+        facts["window_end"] = "2026-12-10T09:59:00Z"
+        facts["declared"].append("late-flag")
+
+        code, _ = self.report(facts, services)
+        text = "\n".join(services.texts)
+
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "Turned on for everyone, with no release:\n"
+            "- staff-expert on Sat 5 Dec (was not defined in PostHog, so on its code default). "
+            "Staff experts Shipped in #100.\n"
+            "- edit-flag on Fri 4 Dec (was off). Edited Shipped in none.\n"
+            "Turned off:\n"
+            "- beta-flag on Mon 7 Dec (was everyone, 3 changes of audience). Beta cards\n"
+            "Audience changed:\n- none\n"
+            "Changed and changed back:\n"
+            "- alpha-flag: beta: selected users only to everyone to beta: selected users only, "
+            "last on Wed 9 Dec. Alpha cards\n",
+            text,
+        )
+        self.assertIn("Targeting edited without a class change: 0\n", text)
+        self.assertIn(
+            "Config changes: 0. Not defined in PostHog, so on their code default: 2 "
+            "(price-map, missing-flag). Unknown: 1 (renamed-flag).",
+            text,
+        )
 
     def test_an_empty_week(self):
         services = FakeServices(flags=[flag(1, "alpha-flag", group(100))])
@@ -1121,7 +1544,8 @@ class TestDigest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Released: nothing this week.", text)
         self.assertIn(
-            "Turned on for everyone, with no release:\n- none\nOpened to more people:\n- none\nTurned off or narrowed:\n- none",
+            "Turned on for everyone, with no release:\n- none\nTurned off:\n- none\n"
+            "Audience changed:\n- none\nChanged and changed back:\n- none",
             text,
         )
         self.assertIn("In these releases but not on for everyone: 0 flags, 0 PRs", text)
@@ -1152,6 +1576,19 @@ class TestMessages(unittest.TestCase):
         self.assertTrue(kept[-1].startswith("Cut: "))
         self.assertEqual(kept[:-1], lines[: len(kept) - 1])
         self.assertEqual(int(kept[-1].split()[1]), len(lines) - (len(kept) - 1))
+
+    def test_a_line_longer_than_a_message_is_cut_under_the_cap(self):
+        line = "😀" * 1100  # 2,200 UTF-16 code units, more than a message holds
+
+        posts = rr.messages(f"before\n{line}\nafter", "sheet")
+        bodies = [post.split("\n", 2)[2].rsplit("\n```", 1)[0] for post in posts]
+
+        self.assertEqual(len(posts), 3)
+        for post in posts:
+            # Counted here, not with the helper that decides the cut.
+            self.assertLessEqual(len(post.encode("utf-16-le")) // 2, rr.MESSAGE_BUDGET)
+        self.assertEqual(bodies[0], "before")
+        self.assertEqual(bodies[1] + bodies[2], f"{line}\nafter")
 
     def test_a_short_text_is_one_message(self):
         self.assertEqual(
@@ -1224,6 +1661,28 @@ class TestWorkflow(unittest.TestCase):
         self.assertRegex(checkout["uses"], r"^actions/checkout@[0-9a-f]{40}$")
         self.assertIs(checkout["with"]["persist-credentials"], False)
         self.assertEqual(checkout["with"]["fetch-depth"], 0)
+
+    def test_the_schedule_builds_the_digest_and_a_dispatch_what_it_asks(self):
+        # A schedule has no inputs, so a mode taken from them would build a
+        # sheet with no range and fail every week.
+        workflow = load_workflow()
+        job = workflow["jobs"]["rollout"]
+        collect = next(
+            step
+            for step in job["steps"]
+            if step.get("env", {}).get("ROLLOUT_STEP") == "collect"
+        )
+        inputs = workflow["on"]["workflow_dispatch"]["inputs"]
+
+        self.assertEqual(
+            collect["env"]["ROLLOUT_MODE"],
+            "${{ github.event_name == 'schedule' && 'digest' || inputs.mode }}",
+        )
+        # Collect picks the branch whose flags it reads by the same target.
+        self.assertEqual(collect["env"]["ROLLOUT_ENVIRONMENT"], job["environment"])
+        self.assertEqual(inputs["mode"]["options"], ["sheet", "digest"])
+        self.assertEqual(inputs["mode"]["default"], "sheet")
+        self.assertEqual(inputs["target"]["default"], "test")
 
 
 # --- Part one's check reads the same flags ---------------------------------------------

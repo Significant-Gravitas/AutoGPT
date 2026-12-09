@@ -100,7 +100,17 @@ USER_AGENT = f"DiscordBot (https://github.com/{REPOSITORY}, 1)"
 API_USER_AGENT = "autogpt-release-rollout"
 
 # The definition fields whose earlier values the audit trail can restore.
-RESTORED_FIELDS = ("active", "filters", "archived", "is_remote_configuration")
+RESTORED_FIELDS = (
+    "active",
+    "filters",
+    "archived",
+    "is_remote_configuration",
+    "has_encrypted_payloads",
+    "evaluation_runtime",
+    "evaluation_contexts",
+)
+# Read by the class rules, but an entry's "before" can't put them back.
+UNRESTORED_FIELDS = ("experiment_set", "features")
 TRAIL_UNREAD = "The audit trail could not be read; dates and changes are not shown."
 
 
@@ -228,7 +238,13 @@ class Code:
         result = {}
         for key, names in self.names.items():
             members = sorted({name.split(".", 1)[1] for name in names if "." in name})
-            parts = [r"[\"'`]" + re.escape(key) + r"[\"'`]"]
+            parts = [
+                r"[\"'`]" + re.escape(key) + r"[\"'`]",
+                # A roster expert's access_flag, whose YAML value needs no quotes.
+                r"access_flag[\"']?\s*:\s*[\"']?"
+                + re.escape(key)
+                + r"(?![A-Za-z0-9_-])",
+            ]
             if members:
                 parts.append(
                     r"(?<![A-Za-z0-9_])(?:Flag|FrontendFlag|Experiment)\.(?:"
@@ -433,13 +449,21 @@ def range_commits(
 
 
 def introduced_by(git: Git, code: Code, head: str) -> dict[str, dict]:
-    """The commit that first added each key to the flag files, and its pull request."""
+    """The commit that first added each key to the flag files, and its pull
+    request. The key counts only whole, quoted or as an access_flag's value, so
+    a longer key that contains it is not mistaken for it."""
     found = {}
     for key in code.keys:
+        # A POSIX extended regex; a key holds no character special to one.
+        whole = (
+            f"[\"'`]{key}[\"'`]"
+            f"|access_flag[\"']?[[:space:]]*:[[:space:]]*[\"']?{key}([^A-Za-z0-9_-]|$)"
+        )
         log = git.run(
             "log",
             "--no-merges",
-            f"-S{key}",
+            "--pickaxe-regex",
+            f"-S{whole}",
             "--format=%H%x00%s",
             head,
             "--",
@@ -471,13 +495,9 @@ def previous_tag(git: Git, tag: str) -> str | None:
     return max(older)[1] if older else None
 
 
-def recent_releases(
-    transport: Transport,
-    sleep,
-    token: str,
-    start: datetime.datetime,
-    end: datetime.datetime,
-) -> list[dict]:
+def published_releases(transport: Transport, sleep, token: str) -> list[dict]:
+    """The latest published platform releases, oldest first: no drafts, no
+    prereleases, and no tag that was never published as a release."""
     headers = {
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
@@ -506,11 +526,23 @@ def recent_releases(
             or not isinstance(published, str)
         ):
             continue
-        when = _parse_time(published)
-        if start <= when <= end:
-            body = item.get("body") if isinstance(item.get("body"), str) else ""
-            releases.append({"tag": tag, "published_at": _iso(when), "body": body})
+        body = item.get("body") if isinstance(item.get("body"), str) else ""
+        releases.append(
+            {"tag": tag, "published_at": _iso(_parse_time(published)), "body": body}
+        )
     return sorted(releases, key=lambda release: release["published_at"])
+
+
+def previous_release(published: list[dict], tag: str) -> str | None:
+    """The published release just before *tag*, by version. A tag between two
+    releases that was never published is not one."""
+    version = parse_tag(tag)
+    older = [
+        (parse_tag(release["tag"]), release["tag"])
+        for release in published
+        if parse_tag(release["tag"]) < version
+    ]
+    return max(older)[1] if older else None
 
 
 def highlights(body: str) -> list[str]:
@@ -569,16 +601,19 @@ def collect(
             f"Collected {len(commits)} pull requests from {from_tag} to {to}, and {len(code.keys)} declared flags."
         )
     else:
-        head = TO_REFS["dev"]
+        # Production runs the code on master; the test target reads dev's.
+        production = env.get("ROLLOUT_ENVIRONMENT") == "release-rollout"
+        head = TO_REFS["master" if production else "dev"]
         code = read_code(git, head)
         introduced = introduced_by(git, code, head)
         start = now - DIGEST_WINDOW
+        published = published_releases(transport, sleep, env.get("GH_TOKEN", ""))
         releases = []
-        for release in recent_releases(
-            transport, sleep, env.get("GH_TOKEN", ""), start, now
-        ):
+        for release in published:
+            if not start <= _parse_time(release["published_at"]) <= now:
+                continue
             tag = release["tag"]
-            previous = previous_tag(git, tag)
+            previous = previous_release(published, tag) or previous_tag(git, tag)
             commits = (
                 range_commits(
                     git, f"refs/tags/{previous}", f"refs/tags/{tag}", code, introduced
@@ -627,6 +662,14 @@ class Entry:
     activity: str
     at: datetime.datetime
     changes: list[tuple[str, object]]  # (field, value before)
+    # It changed something the class rules read but replay can't put back, so
+    # the trail can't say what the flag was before it.
+    opaque: bool = False
+
+    @property
+    def edits_targeting(self) -> bool:
+        """Whether it changed something the class rules read."""
+        return bool(self.changes) or self.opaque or self.activity == "created"
 
 
 @dataclasses.dataclass
@@ -649,12 +692,25 @@ class PostHog:
         self.sleep = sleep
 
     def flags(self) -> list[FlagDef]:
-        """Every flag the project defines. Pages go by offset on the fixed host;
-        the ``next`` link only says whether there are more."""
+        """Every flag the project defines, archived ones included. The list
+        leaves archived flags out unless asked, and ``archived=true`` returns
+        only those, so each kind is read in a pass of its own."""
+        flags: dict[int, FlagDef] = {}
+        for archived in ("false", "true"):
+            for flag in self._flag_pages(archived):
+                flags.setdefault(flag.id, flag)
+        return list(flags.values())
+
+    def _flag_pages(self, archived: str) -> list[FlagDef]:
+        """One pass of the list. Pages go by offset on the fixed host; the
+        ``next`` link only says whether there are more."""
         flags: list[FlagDef] = []
         offset = 0
         for _ in range(MAX_FLAG_PAGES):
-            url = f"{self.base}/feature_flags/?limit={FLAG_PAGE_SIZE}&offset={offset}"
+            url = (
+                f"{self.base}/feature_flags/?archived={archived}"
+                f"&limit={FLAG_PAGE_SIZE}&offset={offset}"
+            )
             data = get_json(
                 self.transport, self.sleep, url, self.headers, "PostHog's flag list"
             )
@@ -713,6 +769,7 @@ def _flag_def(item) -> FlagDef | None:
             "is_remote_configuration",
             "has_encrypted_payloads",
             "evaluation_runtime",
+            "evaluation_contexts",
             "experiment_set",
             "features",
         )
@@ -733,28 +790,38 @@ def _entry(item) -> Entry | None:
         return None
     detail = item.get("detail") if isinstance(item.get("detail"), dict) else {}
     changes = []
+    opaque = False
     for change in detail.get("changes") or []:
-        if isinstance(change, dict) and change.get("field") in RESTORED_FIELDS:
-            changes.append((change["field"], change.get("before")))
+        if not isinstance(change, dict):
+            continue
+        field = change.get("field")
+        if field in RESTORED_FIELDS:
+            before = change.get("before")
+            if field == "filters" and not isinstance(before, dict):
+                opaque = True
+            changes.append((field, before))
+        elif field in UNRESTORED_FIELDS:
+            opaque = True
     return Entry(
         id=str(item["id"]),
         item_id=str(item.get("item_id")),
         activity=str(item.get("activity") or ""),
         at=at,
         changes=changes,
+        opaque=opaque,
     )
 
 
 @dataclasses.dataclass(frozen=True)
 class Audience:
     kind: str  # everyone, percent, beta, employees, off, config or unknown
-    percent: int = 0
+    percent: float = 0
     reason: str = dataclasses.field(default="", compare=False)
 
     def who(self) -> str:
         return {
             "everyone": "everyone",
-            "percent": f"gradual rollout: {self.percent}% of users",
+            "percent": f"gradual rollout: {_percent_text(self.percent)} of users",
             "beta": "beta: selected users only",
             "employees": "internal: employees only",
             "off": "off",
@@ -762,14 +829,14 @@ class Audience:
             "unknown": "unknown",
         }[self.kind]
 
-    def rank(self) -> tuple[int, int] | None:
-        order = {"off": 0, "employees": 1, "beta": 2, "percent": 3, "everyone": 4}
-        return (order[self.kind], self.percent) if self.kind in order else None
-
 
 UNDEFINED = Audience(
     "unknown",
     reason="the code reads it and this project doesn't define it, so it runs on its code default",
+)
+CHANGED_DURING_READ = Audience(
+    "unknown",
+    reason="it was changed while this was being read, so run it again",
 )
 
 
@@ -796,7 +863,7 @@ def classify(
     if unfiltered and max(unfiltered) >= 100:
         return Audience("everyone")
     if unfiltered:
-        return Audience("percent", percent=int(max(unfiltered)))
+        return Audience("percent", percent=max(unfiltered))
     if all(_has_cohort(group, cohorts) for group in live):
         return Audience("employees")
     return Audience("beta")
@@ -827,6 +894,13 @@ def _unknown_reason(state: dict, filters: dict, groups) -> str:
         return "it uses PostHog's newer rules format"
     if state.get("evaluation_runtime") == "client":
         return "it is evaluated in the browser only"
+    if state.get("evaluation_contexts"):
+        return "it is evaluated only in some contexts"
+    if filters.get("early_exit") and len(groups) > 1:
+        # PostHog then stops at the first condition whose properties match,
+        # even when its rollout leaves the user out, so a later 100% condition
+        # may never be reached.
+        return "it stops at the first condition that matches"
     if any(
         filters.get(name) for name in ("super_groups", "holdout", "holdout_groups")
     ) or any(state.get(name) for name in ("features", "experiment_set")):
@@ -865,6 +939,17 @@ def _percent(group: dict) -> float:
     return 100 if percent is None else percent
 
 
+def _percent_text(percent: float) -> str:
+    """A rollout to one decimal, never shown as 0% while it reaches anyone or as
+    100% while it leaves anyone out."""
+    shown = round(percent, 1)
+    if 0 < percent and shown == 0:
+        return "under 0.1%"
+    if percent < 100 and shown == 100:
+        return "over 99.9%"
+    return f"{shown:g}%"
+
+
 def _has_cohort(group: dict, cohorts: frozenset[int]) -> bool:
     for prop in group.get("properties", []):
         if prop.get("type") == "cohort":
@@ -887,19 +972,29 @@ class Change:
 
 
 def history(
-    flag: FlagDef, trail: Trail, config_keys: set[str], cohorts: frozenset[int]
+    flag: FlagDef,
+    trail: Trail,
+    config_keys: set[str],
+    cohorts: frozenset[int],
+    read_at: datetime.datetime,
 ) -> Change:
-    """Since when *flag* has had its current audience, walking the trail back."""
+    """Since when *flag* has had its current audience, walking the trail back.
+    *read_at* is when the flag list began to be read; a change after it may or
+    may not be in the list, so the flag is unknown."""
     state = dict(flag.state)
     now = classify(flag.key, state, config_keys, cohorts)
     if not trail.read:
         return Change(now, "since unknown")
-    for entry in _entries_for(flag, trail):
+    entries = _entries_for(flag, trail)
+    if _changed_after(entries, read_at):
+        return Change(CHANGED_DURING_READ, "since unknown")
+    for entry in entries:
         if entry.activity == "created":
-            return Change(now, f"since before {_day(entry.at)}")
+            # Before it existed in PostHog, the code ran on its default.
+            return Change(now, f"since {_day(entry.at)}", entry.at, UNDEFINED)
+        if entry.opaque:
+            return Change(now, f"since {_day(entry.at)} or earlier")
         for field, before in entry.changes:
-            if field == "filters" and not isinstance(before, dict):
-                return Change(now, f"since before {_day(entry.at)}")
             state[field] = before
         earlier = classify(flag.key, state, config_keys, cohorts)
         if earlier != now:
@@ -912,7 +1007,7 @@ def history(
 def edited_since(flag: FlagDef, trail: Trail, since: datetime.datetime) -> bool:
     """Whether the trail shows *flag*'s targeting or value changing after *since*."""
     return any(
-        entry.at >= since and (entry.changes or entry.activity == "created")
+        entry.at >= since and entry.edits_targeting
         for entry in _entries_for(flag, trail)
     )
 
@@ -921,39 +1016,58 @@ def edited_since(flag: FlagDef, trail: Trail, since: datetime.datetime) -> bool:
 class Week:
     start: Audience
     end: Audience
-    changes: int
-    last: datetime.datetime | None
+    moves: list[
+        tuple[datetime.datetime, Audience, Audience]
+    ]  # (at, from, to), newest first
+    edits: int  # entries in the window that changed what the class rules read
+    readable: bool = True
 
 
 def week(
     flag: FlagDef,
     trail: Trail,
-    since: datetime.datetime,
+    start: datetime.datetime,
+    end: datetime.datetime,
+    read_at: datetime.datetime,
     config_keys: set[str],
     cohorts: frozenset[int],
 ) -> Week:
-    """A flag's audience at *since* and now, and how often it changed between."""
+    """A flag's audience at *start* and at *end*, each change of audience between,
+    newest first, and how many edits there were. Entries between *end* and
+    *read_at*, when the flag list began to be read, are undone without being
+    counted, so the window ends at *end*. A change after *read_at* may or may
+    not be in the list, so the week can't be told."""
     state = dict(flag.state)
-    end = classify(flag.key, state, config_keys, cohorts)
-    start = end
-    changes = 0
-    last = None
-    for entry in _entries_for(flag, trail):
-        if entry.at < since:
+    audience = classify(flag.key, state, config_keys, cohorts)
+    entries = _entries_for(flag, trail)
+    if _changed_after(entries, read_at):
+        return Week(audience, audience, [], 0, readable=False)
+    at_end: Audience | None = None
+    moves: list[tuple[datetime.datetime, Audience, Audience]] = []
+    edits = 0
+    for entry in entries:
+        if entry.at < start:
             break
+        in_window = entry.at <= end
+        if in_window and at_end is None:
+            at_end = audience
         if entry.activity == "created":
-            changes += 1
-            last = last or entry.at
-            start = Audience("off")
+            if in_window:
+                edits += 1
+                moves.append((entry.at, UNDEFINED, audience))
+            audience = UNDEFINED
             break
-        if not entry.changes:
-            continue
-        changes += 1
-        last = last or entry.at
+        if entry.opaque:
+            return Week(audience, at_end or audience, [], 0, readable=False)
         for field, before in entry.changes:
             state[field] = before
-        start = classify(flag.key, state, config_keys, cohorts)
-    return Week(start, end, changes, last)
+        earlier = classify(flag.key, state, config_keys, cohorts)
+        if in_window and entry.changes:
+            edits += 1
+            if earlier != audience:
+                moves.append((entry.at, earlier, audience))
+        audience = earlier
+    return Week(audience, audience if at_end is None else at_end, moves, edits)
 
 
 def _entries_for(flag: FlagDef, trail: Trail) -> list[Entry]:
@@ -962,6 +1076,10 @@ def _entries_for(flag: FlagDef, trail: Trail) -> list[Entry]:
         key=lambda entry: entry.at,
         reverse=True,
     )
+
+
+def _changed_after(entries: list[Entry], read_at: datetime.datetime) -> bool:
+    return any(entry.at > read_at and entry.edits_targeting for entry in entries)
 
 
 # --- The text -----------------------------------------------------------------
@@ -1050,20 +1168,35 @@ def sheet_text(ctx: Context) -> str:
     restricted, turned_on, unknown = [], [], []
     config = 0
     config_changes = 0
+
+    def mentions(key: str, prs: list[int]) -> str:
+        return "PRs in this release whose code mentions it: " + pr_list(
+            prs,
+            lambda number: (
+                " (introduced)"
+                if number in introduced_here.get(key, ())
+                else " (touched)"
+            ),
+        )
+
     for key in ctx.declared:
         flag = ctx.flags.get(key)
         prs = sorted(set(touched.get(key, [])))
         if flag is None:
-            unknown.append(f"- {key} | {describe(None)} | {UNDEFINED.reason}")
+            unknown.append(
+                f"- {key} | {describe(None)} | {UNDEFINED.reason} | {mentions(key, prs)}"
+            )
             continue
-        change = history(flag, ctx.trail, ctx.config_keys, ctx.cohorts)
+        change = history(flag, ctx.trail, ctx.config_keys, ctx.cohorts, ctx.now)
         audience = change.now
         if audience.kind == "config":
             config += 1
             config_changes += edited_since(flag, ctx.trail, since_release)
             continue
         if audience.kind == "unknown":
-            unknown.append(f"- {key} | {describe(flag)} | {audience.reason}")
+            unknown.append(
+                f"- {key} | {describe(flag)} | {audience.reason} | {mentions(key, prs)}"
+            )
             continue
         if audience.kind == "everyone":
             if (
@@ -1072,7 +1205,7 @@ def sheet_text(ctx: Context) -> str:
                 and change.before
             ):
                 turned_on.append(
-                    f"- {key} | everyone {change.since}, was {change.before.who()} | {describe(flag)} | "
+                    f"- {key} | everyone {change.since}, was {_was(change.before)} | {describe(flag)} | "
                     f"shipped in {pr_list(_shipped(key, prs, facts))}"
                 )
             continue
@@ -1081,15 +1214,7 @@ def sheet_text(ctx: Context) -> str:
             audience.who(),
             change.since,
             describe(flag),
-            "PRs in this release whose code mentions it: "
-            + pr_list(
-                prs,
-                lambda number, key=key: (
-                    " (introduced)"
-                    if number in introduced_here.get(key, ())
-                    else " (touched)"
-                ),
-            ),
+            mentions(key, prs),
         ]
         if facts["introduced"].get(key):
             parts.append(f"introduced by #{facts['introduced'][key]}")
@@ -1103,7 +1228,9 @@ def sheet_text(ctx: Context) -> str:
     lines = ctx.head() + [
         f"Rollout sheet: {facts['from_tag']} .. {facts['to']}, {ctx.where}, read {ctx.now:%Y-%m-%d %H:%M} UTC",
         f"The {ctx.where} feature flags that are not on for everyone, read from PostHog and the code. "
-        "A change that matches none of them is live for everyone.",
+        "A change belongs to one of them when its code mentions the flag, and also when it is plainly "
+        "about the feature the flag's description names, even if its code never mentions the flag. "
+        "Only a change that belongs to none of them is live for everyone.",
         "",
         "Not on for everyone:",
         *(restricted or ["- none"]),
@@ -1115,6 +1242,18 @@ def sheet_text(ctx: Context) -> str:
         f"Config flags: {config} (not listed). Config changes since {facts['from_tag']}: {config_changes}.",
     ]
     return "\n".join(lines)
+
+
+def _route(span: Week) -> str:
+    """Each audience a flag had through the week, oldest first."""
+    stops = [span.moves[-1][1]] + [to for _, _, to in reversed(span.moves)]
+    return " to ".join(_was(stop) for stop in stops)
+
+
+def _was(before: Audience) -> str:
+    if before is UNDEFINED:
+        return "not defined in PostHog, so on its code default"
+    return before.who()
 
 
 def _shipped(key: str, prs: list[int], facts: dict) -> list[int]:
@@ -1140,42 +1279,45 @@ def digest_text(ctx: Context) -> str:
         if release["highlights"]:
             lines.append("  Its Highlights, as published:")
             lines.extend(f"  {line}" for line in release["highlights"])
-    on, opened, narrowed, edited = [], [], [], []
+    on, off, changed, back, edited = [], [], [], [], []
     config_changes = 0
-    unknown = [key for key in ctx.declared if key not in ctx.flags]
+    undefined = [key for key in ctx.declared if key not in ctx.flags]
+    unknown = []
     for key in ctx.declared:
         flag = ctx.flags.get(key)
         if flag is None:
             continue
-        span = week(flag, ctx.trail, start, ctx.config_keys, ctx.cohorts)
-        if span.end.kind == "unknown":
+        span = week(flag, ctx.trail, start, end, ctx.now, ctx.config_keys, ctx.cohorts)
+        if span.end is UNDEFINED:
+            continue  # created after the window closed: next week's
+        if not span.readable or span.end.kind == "unknown":
             unknown.append(key)
             continue
-        if not span.changes:
-            continue
         if span.end.kind == "config":
-            config_changes += 1
+            config_changes += bool(span.edits)
             continue
-        times = f", changed {span.changes} times" if span.changes > 1 else ""
-        when = _long(span.last) if span.last else "this week"
+        if not span.moves:
+            if span.edits:
+                edited.append(key)
+            continue
+        when = _long(span.moves[0][0])
+        times = (
+            f", {len(span.moves)} changes of audience" if len(span.moves) > 1 else ""
+        )
         if span.start == span.end:
-            edited.append(key)
+            back.append(f"- {key}: {_route(span)}, last on {when}. {describe(flag)}")
         elif span.end.kind == "everyone":
             shipped = pr_list(_shipped(key, _release_prs(key, releases), facts))
             on.append(
-                f"- {key} on {when} (was {span.start.who()}{times}). {describe(flag)} Shipped in {shipped}."
+                f"- {key} on {when} (was {_was(span.start)}{times}). {describe(flag)} Shipped in {shipped}."
             )
-        elif (
-            span.start.rank() is not None
-            and span.end.rank() is not None
-            and span.end.rank() > span.start.rank()
-        ):
-            opened.append(
-                f"- {key}: {span.start.who()} to {span.end.who()} on {when}{times}. {describe(flag)}"
+        elif span.end.kind == "off":
+            off.append(
+                f"- {key} on {when} (was {_was(span.start)}{times}). {describe(flag)}"
             )
         else:
-            narrowed.append(
-                f"- {key}: {span.start.who()} to {span.end.who()} on {when}{times}. {describe(flag)}"
+            changed.append(
+                f"- {key}: {_was(span.start)} to {span.end.who()} on {when}{times}. {describe(flag)}"
             )
     restricted = []
     prs_in_releases = set()
@@ -1195,15 +1337,19 @@ def digest_text(ctx: Context) -> str:
         "",
         "Turned on for everyone, with no release:",
         *(on or ["- none"]),
-        "Opened to more people:",
-        *(opened or ["- none"]),
-        "Turned off or narrowed:",
-        *(narrowed or ["- none"]),
+        "Turned off:",
+        *(off or ["- none"]),
+        "Audience changed:",
+        *(changed or ["- none"]),
+        "Changed and changed back:",
+        *(back or ["- none"]),
         "",
         f"In {which} but not on for everyone: {len(restricted)} flags, {len(prs_in_releases)} PRs",
         *restricted,
         f"Targeting edited without a class change: {len(edited)}{_keys(edited)}",
-        f"Config changes: {config_changes}. Unknown: {len(unknown)}{_keys(sorted(set(unknown)))}.",
+        f"Config changes: {config_changes}. "
+        f"Not defined in PostHog, so on their code default: {len(undefined)}{_keys(undefined)}. "
+        f"Unknown: {len(unknown)}{_keys(sorted(set(unknown)))}.",
         f"Defined in PostHog, no code reads it: {len(unread)}{_keys(unread)}",
     ]
     return "\n".join(lines)
