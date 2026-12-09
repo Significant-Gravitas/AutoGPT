@@ -7,11 +7,14 @@ interface Props {
   titleId: string;
   title: string;
   expert: ExpertTaskPerson | null;
+  /** The status mark, at the header's end. */
+  status?: ReactNode;
   actions?: ReactNode;
 }
 
-/** The face of whoever has the task, the title, and "Max, Sales Development Rep". */
-export function TaskHeader({ titleId, title, expert, actions }: Props) {
+/** The face of whoever has the task, the title, "Max, Sales Development
+ *  Rep", and where it stands. */
+export function TaskHeader({ titleId, title, expert, status, actions }: Props) {
   return (
     <div className="flex items-start gap-3">
       <ExpertAvatar
@@ -35,7 +38,12 @@ export function TaskHeader({ titleId, title, expert, actions }: Props) {
           {ownerLine(expert)}
         </Text>
       </div>
-      {actions}
+      {status || actions ? (
+        <div className="flex h-9 shrink-0 items-center gap-1">
+          {status}
+          {actions}
+        </div>
+      ) : null}
     </div>
   );
 }

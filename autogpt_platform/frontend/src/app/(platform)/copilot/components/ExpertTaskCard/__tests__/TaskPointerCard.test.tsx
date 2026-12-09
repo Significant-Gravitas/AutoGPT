@@ -1,4 +1,4 @@
-import { render, screen } from "@/tests/integrations/test-utils";
+import { render, screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, test, vi } from "vitest";
 import {
@@ -43,18 +43,45 @@ describe("TaskPointerCard", () => {
     ).toBeDefined();
     expect(screen.getByText("Max, Sales Development Rep")).toBeDefined();
     expect(screen.getByText("Reading the 8 requests")).toBeDefined();
-    expect(screen.getByText("Status: Working, stage 2 of 4")).toBeDefined();
+    expect(screen.getByText("Status: Working")).toBeDefined();
     expect(screen.getByText("It runs in Max's chat.")).toBeDefined();
     expect(screen.queryByText(/^You can leave/)).toBeNull();
   });
 
   test("puts the status above the step line, as the task card does", () => {
     renderPointer();
-    const status = screen.getByText("Status: Working, stage 2 of 4");
+    const status = screen.getByText("Status: Working");
     const line = screen.getByTestId("expert-task-line");
     expect(
       status.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+
+  test("shows the task card's status mark, pulsing only while the other chat runs", () => {
+    const { rerender } = renderPointer({ isLive: true });
+    expect(screen.queryByTestId("expert-task-track")).toBeNull();
+    const dot = () =>
+      within(screen.getByTestId("expert-task-status")).getByTestId(
+        "task-status-dot",
+      );
+    expect(screen.getByTestId("expert-task-status").textContent).toBe(
+      "Working",
+    );
+    expect(dot().classList.contains("motion-safe:animate-pulse")).toBe(true);
+
+    rerender(
+      <TaskPointerCard
+        title="Follow up with yesterday's quote requests"
+        expert={MAX}
+        status="needs_you"
+        currentLine="Waiting on your answer"
+        chatHref="/copilot?sessionId=max-chat"
+      />,
+    );
+    expect(screen.getByTestId("expert-task-status").textContent).toBe(
+      "Needs you",
+    );
+    expect(dot().dataset.tone).toBe("needs_you");
   });
 
   test("links to the Expert's chat", () => {

@@ -7,20 +7,19 @@ interface Props {
   nextRun?: string | null;
 }
 
-/** A task set to run again later: nothing to do until then. */
+/** A task set to run again later: nothing to do until then. A plain line;
+ *  the header's mark says Scheduled. */
 export function ScheduledNotice({ nextRun }: Props) {
   return (
-    <div
-      data-testid="expert-task-scheduled"
-      className="flex flex-col gap-1 rounded-xl bg-info-surface px-3.5 py-3"
-    >
-      <div className="flex items-center gap-2" aria-hidden="true">
-        <Icon icon={RepeatIcon} size={16} tone="info" />
-        <Text as="span" variant="body" weight="medium" tone="info-strong">
-          Scheduled
-        </Text>
-      </div>
-      <Text variant="body" tone="body">
+    <div data-testid="expert-task-scheduled" className="flex items-start gap-2">
+      <Icon
+        icon={RepeatIcon}
+        size={14}
+        tone="muted"
+        aria-hidden="true"
+        className="mt-1 shrink-0"
+      />
+      <Text variant="body" tone="secondary">
         {nextRun
           ? `Next run ${nextRun}. Nothing to do until then.`
           : "It runs again on its schedule. Nothing to do until then."}

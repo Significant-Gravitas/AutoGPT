@@ -76,9 +76,7 @@ describe("the task card in its chat", () => {
       reply.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(within(card).getByText("Max, Sales Development Rep")).toBeDefined();
-    expect(
-      within(card).getByText("Status: Working, stage 2 of 4"),
-    ).toBeDefined();
+    expect(within(card).getByText("Status: Working")).toBeDefined();
     expect(tasksRequests).toEqual([`/api/proxy/api/tasks/chat/${SESSION}`]);
   });
 
@@ -89,7 +87,7 @@ describe("the task card in its chat", () => {
         live_status: "NEEDS_YOU",
         waiting_on: "Which list should I use?",
       },
-      "Status: Your call, stage 3 of 4",
+      "Status: Needs you",
       "Which list should I use?",
     ],
     [

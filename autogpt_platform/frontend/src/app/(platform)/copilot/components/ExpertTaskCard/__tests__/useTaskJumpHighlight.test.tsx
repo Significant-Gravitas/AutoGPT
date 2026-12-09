@@ -78,17 +78,30 @@ describe("useTaskJumpHighlight", () => {
     fireEvent.click(screen.getByRole("button", { name: "Jump" }));
 
     const card = screen.getByTestId("card");
-    expect(card.classList.contains("focus-visible:outline-brand/40")).toBe(
+    expect(card.classList.contains("focus-visible:outline-border-strong")).toBe(
       true,
     );
 
     act(() => vi.advanceTimersByTime(JUMP_HOLD_MS));
-    expect(card.classList.contains("focus-visible:outline-brand/40")).toBe(
+    expect(card.classList.contains("focus-visible:outline-border-strong")).toBe(
       false,
     );
     expect(card.classList.contains("focus-visible:outline-transparent")).toBe(
       true,
     );
+  });
+
+  test("the mark uses the neutral border role, never brand", () => {
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Jump" }));
+
+    for (const target of [
+      screen.getByTestId("start"),
+      screen.getByTestId("card"),
+    ]) {
+      expect(target.classList.contains("outline-border-strong")).toBe(true);
+      expect(target.className).not.toMatch(/brand/);
+    }
   });
 
   test("with reduced motion it jumps without gliding or fading", () => {

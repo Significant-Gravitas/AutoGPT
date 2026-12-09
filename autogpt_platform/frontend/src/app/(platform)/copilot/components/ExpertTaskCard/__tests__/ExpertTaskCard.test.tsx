@@ -37,23 +37,214 @@ function renderCard(props: Partial<ExpertTaskCardProps> = {}) {
   );
 }
 
-function currentStage() {
-  const track = screen.getByTestId("expert-task-track");
-  return within(track)
-    .getAllByText(/^(Asked|Working|Your call|Done)$/)
-    .find((label) => label.parentElement?.dataset.state === "current")
-    ?.textContent;
+function statusMark() {
+  return screen.getByTestId("expert-task-status");
+}
+
+// Hue only as a small mark: no tinted panel, no brand, no strong status
+// text. The pulse classes and the success tick are allowed.
+const TINTED =
+  /(info|error|warning|success|accent)-surface|brand|accent-strong|text-(info|error|warning)-foreground/;
+
+function tintedClasses(container: HTMLElement) {
+  return [...container.querySelectorAll("*")]
+    .map((element) => element.getAttribute("class") ?? "")
+    .filter((classes) => TINTED.test(classes));
 }
 
 describe("ExpertTaskCard status", () => {
   test.each([
-    ["working", "Status: Working, stage 2 of 4", "Working"],
-    ["needs_you", "Status: Your call, stage 3 of 4", "Your call"],
-    ["done", "Status: Done, stage 4 of 4", "Done"],
-  ] as const)("%s fills the track up to its stage", (status, spoken, stage) => {
-    renderCard({ status });
-    expect(screen.getByText(spoken)).toBeDefined();
-    expect(currentStage()).toBe(stage);
+    ["working", "Working", "working", "Status: Working"],
+    ["needs_you", "Needs you", "needs_you", "Status: Needs you"],
+    ["scheduled", "Scheduled", "quiet", "Status: Scheduled"],
+    ["stuck", "Stuck", "quiet", "Status: Stuck"],
+    ["cancelled", "Stopped", "quiet", "Status: Cancelled"],
+  ] as const)(
+    "no stage track; %s is a dot and a grey word",
+    (status, word, tone, spoken) => {
+      renderCard({ status });
+      expect(screen.queryByTestId("expert-task-track")).toBeNull();
+      const mark = statusMark();
+      expect(mark.textContent).toBe(word);
+      expect(within(mark).getByTestId("task-status-dot").dataset.tone).toBe(
+        tone,
+      );
+      expect(within(mark).getByText(word).className).toContain(
+        "text-foreground-secondary",
+      );
+      expect(screen.getByText(spoken)).toBeDefined();
+      expect(screen.queryByText(/stage \d of \d/)).toBeNull();
+    },
+  );
+
+  test("no stage track; done is the success tick and a grey word", () => {
+    renderCard({ status: "done", steps: steps(4) });
+    expect(screen.queryByTestId("expert-task-track")).toBeNull();
+    const mark = statusMark();
+    expect(mark.textContent).toBe("Done");
+    expect(within(mark).queryByTestId("task-status-dot")).toBeNull();
+    expect(mark.querySelector("svg")?.getAttribute("class")).toContain(
+      "text-success",
+    );
+    expect(screen.getByText("Status: Done")).toBeDefined();
+  });
+
+  test("the status mark ends the header, before the task's menu", () => {
+    renderCard({ onStopTracking: vi.fn() });
+    const mark = statusMark();
+    const title = screen.getByRole("heading", {
+      name: "Find 20 design agencies in Berlin",
+    });
+    const menu = screen.getByRole("button", { name: "More for this task" });
+    expect(
+      title.compareDocumentPosition(mark) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      mark.compareDocumentPosition(menu) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  test("a working card's dot pulses only while live", () => {
+    const { rerender } = renderCard({ status: "working", isLive: true });
+    const pulses = () =>
+      within(statusMark())
+        .getByTestId("task-status-dot")
+        .classList.contains("motion-safe:animate-pulse");
+    expect(pulses()).toBe(true);
+
+    rerender(
+      <ExpertTaskCard
+        title="Find 20 design agencies in Berlin"
+        expert={MAX}
+        status="working"
+        isLive={false}
+        steps={steps(1)}
+      />,
+    );
+    expect(pulses()).toBe(false);
+  });
+
+  test("Your call is never shown as passed", () => {
+    renderCard({ status: "done", steps: steps(4) });
+    expect(screen.queryByText("Your call")).toBeNull();
+    expect(screen.queryByText("Asked")).toBeNull();
+  });
+
+  test("no card uses a tinted panel, brand or strong status text", () => {
+    const cases: Partial<ExpertTaskCardProps>[] = [
+      {
+        status: "working",
+        isLive: true,
+        currentLine: "Checking each one",
+        defaultStepsOpen: true,
+      },
+      {
+        status: "working",
+        isLive: false,
+        currentLine: "Checking each one",
+        defaultStepsOpen: true,
+      },
+      {
+        status: "needs_you",
+        currentLine: "Which list should I use?",
+        decided: { verb: "sent", sent: 8, unconfirmed: 1 },
+        defaultStepsOpen: true,
+      },
+      { status: "scheduled", steps: [], nextRun: "Dec 8, 9:00 AM" },
+      {
+        status: "stuck",
+        stuckReason: "Gmail is not connected, so the drafts can't be saved.",
+        onRetry: vi.fn(),
+        defaultStepsOpen: true,
+      },
+      {
+        status: "done",
+        steps: steps(4),
+        result: { summary: "Found 20.", files: [{ id: "f1", name: "a.md" }] },
+        defaultStepsOpen: true,
+      },
+    ];
+    for (const props of cases) {
+      const { container, unmount } = renderCard(props);
+      expect(tintedClasses(container), String(props.status)).toEqual([]);
+      unmount();
+    }
+  });
+
+  test("the live line's dot is the small status dot: working, or waiting on the person", () => {
+    const { rerender } = renderCard({
+      status: "working",
+      currentLine: "Checking each one",
+    });
+    const dot = () =>
+      within(screen.getByTestId("expert-task-line")).getByTestId(
+        "task-status-dot",
+      );
+    expect(dot().classList.contains("size-1.5")).toBe(true);
+    expect(dot().dataset.tone).toBe("working");
+
+    rerender(
+      <ExpertTaskCard
+        title="Find 20 design agencies in Berlin"
+        expert={MAX}
+        status="needs_you"
+        currentLine="I need your answer."
+        steps={steps(1)}
+      />,
+    );
+    expect(dot().classList.contains("size-1.5")).toBe(true);
+    expect(dot().dataset.tone).toBe("needs_you");
+  });
+
+  test("a scheduled card's next run is a plain grey line", () => {
+    renderCard({ status: "scheduled", steps: [], nextRun: "Dec 8, 9:00 AM" });
+    const line = screen.getByText(
+      "Next run Dec 8, 9:00 AM. Nothing to do until then.",
+    );
+    expect(line.className).toContain("text-foreground-secondary");
+    expect(screen.getByTestId("expert-task-scheduled").className).not.toMatch(
+      /bg-/,
+    );
+  });
+
+  test("a stuck card's reason is in the error tone, with no panel behind it", () => {
+    renderCard({
+      status: "stuck",
+      stuckReason: "Gmail is not connected, so the drafts can't be saved.",
+      onRetry: vi.fn(),
+    });
+    const reason = screen.getByText(
+      "Gmail is not connected, so the drafts can't be saved.",
+    );
+    expect(reason.classList.contains("text-error")).toBe(true);
+    expect(screen.getByTestId("expert-task-stuck").className).not.toMatch(
+      /bg-/,
+    );
+    expect(
+      screen.getByRole("button", { name: "Ask Max to try again" }),
+    ).toBeDefined();
+  });
+
+  test("an answer that can't be confirmed is grey text beside a warning dot", () => {
+    renderCard({
+      status: "done",
+      steps: steps(4),
+      decided: { verb: "sent", sent: 8, unconfirmed: 1 },
+    });
+    const check = screen.getByText("Can't confirm 1. Please check.");
+    expect(check.className).toContain("text-foreground-secondary");
+    const dot = within(screen.getByTestId("expert-task-decided")).getByTestId(
+      "task-status-dot",
+    );
+    expect(dot.dataset.tone).toBe("needs_you");
+  });
+
+  test("the step in progress is the working dot, never brand", () => {
+    renderCard({ status: "working", isLive: true, defaultStepsOpen: true });
+    const doing = screen.getAllByTestId("expert-task-step")[1];
+    const dot = within(doing).getByTestId("task-status-dot");
+    expect(dot.dataset.tone).toBe("working");
+    expect(dot.classList.contains("motion-safe:animate-pulse")).toBe(true);
   });
 
   test("stuck says so with the reason and a way to try again", async () => {

@@ -11,6 +11,7 @@ import {
   type ExpertTaskStatus,
 } from "../../helpers";
 import { LiveLine } from "../LiveLine/LiveLine";
+import { StatusMark } from "../StatusMark/StatusMark";
 import { TaskHeader } from "../TaskHeader/TaskHeader";
 import { TaskStatus } from "../TaskStatus/TaskStatus";
 import { PointerActions } from "./PointerActions";
@@ -64,6 +65,7 @@ export function TaskPointerCard({
   const isOpen = isOpenStatus(status);
   const name = personName(expert);
   const showLine = Boolean(currentLine) && isOpen && status !== "stuck";
+  const isRunning = isLive && status === "working";
 
   return (
     <article
@@ -76,7 +78,12 @@ export function TaskPointerCard({
         className,
       )}
     >
-      <TaskHeader titleId={titleId} title={title} expert={expert} />
+      <TaskHeader
+        titleId={titleId}
+        title={title}
+        expert={expert}
+        status={<StatusMark status={status} live={isRunning} />}
+      />
       <TaskStatus
         status={status}
         expertName={name}
@@ -90,7 +97,7 @@ export function TaskPointerCard({
         <LiveLine
           text={currentLine}
           tone={status === "needs_you" ? "waiting" : "working"}
-          still={!(isLive && status === "working")}
+          still={!isRunning}
         />
       ) : null}
       {status === "done" && resultLine ? (

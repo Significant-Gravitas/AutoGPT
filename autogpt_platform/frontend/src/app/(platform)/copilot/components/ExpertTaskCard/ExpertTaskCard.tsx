@@ -6,6 +6,7 @@ import { DecidedSummary } from "./components/DecidedSummary/DecidedSummary";
 import { LeaveLine } from "./components/LeaveLine/LeaveLine";
 import { LiveLine } from "./components/LiveLine/LiveLine";
 import { NextStepOffer } from "./components/NextStepOffer/NextStepOffer";
+import { StatusMark } from "./components/StatusMark/StatusMark";
 import { StepList } from "./components/StepList/StepList";
 import { TaskHeader } from "./components/TaskHeader/TaskHeader";
 import { TaskMenu } from "./components/TaskMenu/TaskMenu";
@@ -133,6 +134,7 @@ export function ExpertTaskCard({
         titleId={card.titleId}
         title={title}
         expert={expert}
+        status={<StatusMark status={status} live={card.isRunning} />}
         actions={
           card.showMenu ? (
             <TaskMenu

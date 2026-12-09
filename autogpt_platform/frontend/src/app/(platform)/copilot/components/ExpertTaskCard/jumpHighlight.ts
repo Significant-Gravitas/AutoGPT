@@ -14,9 +14,13 @@ export interface ActiveHighlight {
 // a ring would have to win over. The outline keeps its width while fading,
 // so only its colour moves. The card takes focus on arrival, and its
 // focus-visible style draws a transparent outline, so the mark names its
-// colour under focus-visible too.
+// colour under focus-visible too. The mark is grey: brand is kept for
+// upgrade and promotion.
 const MARK_CLASSES = ["outline-solid", "outline-2", "outline-offset-2"];
-const ON_CLASSES = ["outline-brand/40", "focus-visible:outline-brand/40"];
+const ON_CLASSES = [
+  "outline-border-strong",
+  "focus-visible:outline-border-strong",
+];
 const OFF_CLASSES = [
   "outline-transparent",
   "focus-visible:outline-transparent",

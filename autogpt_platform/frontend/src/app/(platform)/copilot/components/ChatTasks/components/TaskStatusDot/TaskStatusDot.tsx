@@ -1,8 +1,14 @@
 import { cn } from "@/lib/utils";
 
 /** What the mark says: the person is needed, a new result waits to be
- *  looked at, work is going on, or nothing calls for a look. */
-export type TaskStatusTone = "needs_you" | "new" | "working" | "muted";
+ *  looked at, work is going on, or nothing calls for a look (muted beside
+ *  a face, quiet beside a status word). */
+export type TaskStatusTone =
+  | "needs_you"
+  | "new"
+  | "working"
+  | "muted"
+  | "quiet";
 
 // The one place a task's status takes a hue, and only as a small mark:
 // never a fill behind text. Blue means something to look at; the action
@@ -12,6 +18,7 @@ const TONES: Record<TaskStatusTone, string> = {
   new: "bg-info",
   working: "bg-action",
   muted: "bg-fill-medium",
+  quiet: "bg-fill-subtle",
 };
 
 const PLACES = {

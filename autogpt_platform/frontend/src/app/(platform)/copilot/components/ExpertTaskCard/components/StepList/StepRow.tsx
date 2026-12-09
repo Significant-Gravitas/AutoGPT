@@ -1,15 +1,19 @@
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { ease } from "@/components/styles/motion";
-import { AlertCircleIcon, CircleIcon } from "@hugeicons/core-free-icons";
+import {
+  AlertCircleIcon,
+  CircleIcon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons";
 import { AnimatePresence, motion } from "framer-motion";
+import { TaskStatusDot } from "../../../ChatTasks/components/TaskStatusDot/TaskStatusDot";
 import { ICON_ENTER, ICON_EXIT } from "../../../TaskProgressBar/animations";
-import { StatusIcon } from "../../../TaskProgressBar/components/StatusIcon/StatusIcon";
 import type { ExpertTaskStep } from "../../helpers";
 
 interface Props {
   step: ExpertTaskStep;
-  /** No turn runs: a step in progress waits, so it does not spin. */
+  /** No turn runs: a step in progress waits, so its dot does not pulse. */
   still?: boolean;
   reduceMotion: boolean;
 }
@@ -21,12 +25,8 @@ const SPOKEN_STATE: Record<ExpertTaskStep["state"], string> = {
   todo: "To do",
 };
 
-const PROGRESS_STATUS = {
-  done: "completed",
-  doing: "in_progress",
-  todo: "pending",
-} as const;
-
+// The step in progress is the working dot, pulsing while a turn works on
+// it; done is the success tick. No brand: the card stays monochrome.
 function StepIcon({
   state,
   still,
@@ -37,10 +37,17 @@ function StepIcon({
   if (state === "failed") {
     return <Icon icon={AlertCircleIcon} size={14} tone="error" />;
   }
-  if (state === "doing" && still) {
-    return <Icon icon={CircleIcon} size={14} tone="brand" />;
+  if (state === "done") {
+    return <Icon icon={Tick02Icon} size={14} tone="success" />;
   }
-  return <StatusIcon status={PROGRESS_STATUS[state]} />;
+  if (state === "doing") {
+    return (
+      <span className="flex size-3.5 items-center justify-center">
+        <TaskStatusDot tone="working" place="line" live={!still} />
+      </span>
+    );
+  }
+  return <Icon icon={CircleIcon} size={14} tone="subtle" />;
 }
 
 /** One to-do. A tick swaps its icon through a short blur; with reduced

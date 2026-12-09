@@ -64,8 +64,6 @@ export interface ExpertTaskMove {
   chatHref: string;
 }
 
-export const TRACK_STAGES = ["Asked", "Working", "Your call", "Done"] as const;
-
 const OTTO_ROLE = "Head of AI";
 const LONG_STEP_LIST = 12;
 const STEP_WINDOW = 8;
@@ -79,24 +77,28 @@ export function ownerLine(person: ExpertTaskPerson | null) {
   return role ? `${personName(person)}, ${role}` : personName(person);
 }
 
-export function trackIndex(status: ExpertTaskStatus): number | null {
-  if (status === "working") return 1;
-  if (status === "needs_you") return 2;
-  if (status === "done") return 3;
-  return null;
-}
+const STATUS_LABELS: Record<Exclude<ExpertTaskStatus, "cancelled">, string> = {
+  working: "Working",
+  needs_you: "Needs you",
+  scheduled: "Scheduled",
+  done: "Done",
+  stuck: "Stuck",
+};
 
 export function statusLabel(
   status: ExpertTaskStatus,
   cancelReason: ExpertTaskCancelReason = "cancelled",
 ) {
-  const index = trackIndex(status);
-  if (index !== null) return TRACK_STAGES[index];
-  if (status === "stuck") return "Stuck";
-  if (status === "scheduled") return "Scheduled";
+  if (status !== "cancelled") return STATUS_LABELS[status];
   if (cancelReason === "untracked") return "Stopped tracking";
   if (cancelReason === "reassigned") return "Given to someone else";
   return "Cancelled";
+}
+
+/** The grey word beside a task's status dot: a closed task, whatever
+ *  closed it, has stopped; its notice says why. */
+export function statusWord(status: ExpertTaskStatus) {
+  return status === "cancelled" ? "Stopped" : statusLabel(status);
 }
 
 /** "Given to Sam" once it is known who has it now. */
@@ -108,18 +110,17 @@ export function cancelledLabel(
   return statusLabel("cancelled", reason);
 }
 
+/** What a screen reader hears, and hears again when it changes. */
 export function statusText(
   status: ExpertTaskStatus,
   cancelReason?: ExpertTaskCancelReason,
   movedTo?: ExpertTaskMove | null,
 ) {
-  const index = trackIndex(status);
   const label =
     status === "cancelled"
       ? cancelledLabel(cancelReason ?? "cancelled", movedTo)
       : statusLabel(status, cancelReason);
-  if (index === null) return `Status: ${label}`;
-  return `Status: ${label}, stage ${index + 1} of ${TRACK_STAGES.length}`;
+  return `Status: ${label}`;
 }
 
 export function isOpenStatus(status: ExpertTaskStatus) {
@@ -130,6 +131,12 @@ export function countDone(steps: ExpertTaskStep[]) {
   return steps.filter((step) => step.state === "done").length;
 }
 
+/** "2 of 3 done": the count the card and the chip above the message box
+ *  both show. */
+export function stepsDone(steps: ExpertTaskStep[]) {
+  return `${countDone(steps)} of ${steps.length} done`;
+}
+
 export function stepsSummary(
   person: ExpertTaskPerson | null,
   steps: ExpertTaskStep[],
@@ -138,7 +145,7 @@ export function stepsSummary(
   // A long name would push the list's chevron onto a line of its own.
   const whose =
     name.length > LONG_NAME_CHARS ? "To-do list" : `${name}'s to-do list`;
-  return `${whose}: ${countDone(steps)} of ${steps.length} done`;
+  return `${whose}: ${stepsDone(steps)}`;
 }
 
 const LONG_NAME_CHARS = 20;

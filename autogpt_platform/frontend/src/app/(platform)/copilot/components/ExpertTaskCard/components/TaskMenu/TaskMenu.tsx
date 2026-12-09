@@ -33,7 +33,7 @@ export function TaskMenu({ teammates, onReassign, onStopTracking }: Props) {
           size="icon-sm"
           tone="quiet"
           aria-label="More for this task"
-          className="-mt-1 -mr-1 shrink-0"
+          className="-mr-1 shrink-0"
         >
           <Icon icon={MoreHorizontalIcon} size={18} />
         </Button>

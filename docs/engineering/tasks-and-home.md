@@ -1079,9 +1079,23 @@ chat never shows tasks.
   they come back. It closes from Needs you too because an answer typed in
   the chat leaves the card on Needs you until the task's record catches
   up. A list the person opened or closed stays as they left it, and a
-  stopped task always closes it. Moving into Needs you leaves it as it is. A screen reader hears the
-  track as stages ("Status: Working, stage 2 of 4"), since "step" is a
-  to-do item.
+  stopped task always closes it. Moving into Needs you leaves it as it is.
+  A screen reader hears the status as one line ("Status: Working",
+  "Status: Needs you"), again when it changes.
+- **One status mark.** The card's header ends with its status as a dot
+  and a grey word, the StatusBadge pattern (`StatusMark`, in
+  `ExpertTaskCard/components/`): Working with the action dot, pulsing
+  only while a turn works on it; Needs you with the warning dot; Done
+  with the success tick; Scheduled, Stuck and Stopped (any closed task)
+  with a light grey dot. The four-stage track (Asked, Working, Your call,
+  Done) is gone: it drew "Your call" as passed on a task that never asked.
+  The pointer card in the chat that handed the work out shows the same
+  mark. The notices carry no tinted fill: a scheduled task's next run is a
+  plain grey line beside a grey repeat icon, a stuck task's reason is in
+  the error tone on the words alone (with "Ask Max to try again"), and an
+  answer that can't be confirmed is grey text beside a warning dot. The
+  live line's dot and the step in progress use the same small dots
+  (`TaskStatusDot`): the step in progress is the action dot, never brand.
 - **Holding the chat's end.** The chat's scroll area holds a thread at its
   end a frame late, so task cards that grow while it is held there (a task
   finishing with its result and next step) move the scroll by their own
@@ -1135,8 +1149,8 @@ chat never shows tasks.
   scrolls to that card once the chat's tasks are in and the chat has
   settled, showing the card's loading shape until then. A jump first lets
   go of the chat's hold on its end, so it is not pulled back down, moves
-  focus to the card, and marks it with a soft outline that fades after a
-  moment, also while the card has keyboard focus.
+  focus to the card, and marks it with a grey outline (`border-strong`)
+  that fades after a moment, also while the card has keyboard focus.
 - **Who the answers went to.** With tasks on, the line an answered approval
   leaves in the chat ("Approval answered: … Results sent to Max. … Declined;
   nothing was sent to Max.") and the notes under a held call's row ("Nothing

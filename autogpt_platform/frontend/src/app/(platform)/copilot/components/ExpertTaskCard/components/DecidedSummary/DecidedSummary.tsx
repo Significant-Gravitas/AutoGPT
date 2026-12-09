@@ -1,6 +1,5 @@
-import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
-import { Alert02Icon } from "@hugeicons/core-free-icons";
+import { TaskStatusDot } from "../../../ChatTasks/components/TaskStatusDot/TaskStatusDot";
 import { decisionLines, type ExpertTaskDecision } from "../../helpers";
 
 interface Props {
@@ -27,14 +26,10 @@ export function DecidedSummary({ decision }: Props) {
       ) : null}
       {lines.check ? (
         <div className="flex items-start gap-2">
-          <Icon
-            icon={Alert02Icon}
-            size={16}
-            tone="warning"
-            aria-hidden="true"
-            className="mt-1 shrink-0"
-          />
-          <Text variant="body-md" tone="warning-strong">
+          <span className="flex h-6 shrink-0 items-center">
+            <TaskStatusDot tone="needs_you" place="line" />
+          </span>
+          <Text variant="body-md" tone="secondary">
             {lines.check}
           </Text>
         </div>

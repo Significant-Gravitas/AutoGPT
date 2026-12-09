@@ -1,5 +1,5 @@
 import { Text } from "@/components/atoms/Text/Text";
-import { cn } from "@/lib/utils";
+import { TaskStatusDot } from "../../../ChatTasks/components/TaskStatusDot/TaskStatusDot";
 
 interface Props {
   text: string;
@@ -13,14 +13,13 @@ interface Props {
 export function LiveLine({ text, tone, still = false }: Props) {
   return (
     <div className="flex items-start gap-2" data-testid="expert-task-line">
-      <span
-        aria-hidden="true"
-        className={cn(
-          "mt-2 size-2 shrink-0 rounded-full",
-          !still && "motion-safe:animate-pulse",
-          tone === "working" ? "bg-info" : "bg-warning",
-        )}
-      />
+      <span className="flex h-6 shrink-0 items-center">
+        <TaskStatusDot
+          tone={tone === "working" ? "working" : "needs_you"}
+          place="line"
+          live={!still}
+        />
+      </span>
       <Text
         variant="body-md"
         weight="medium"

@@ -1,13 +1,11 @@
 import {
   statusText,
-  trackIndex,
   type ExpertTaskCancelReason,
   type ExpertTaskMove,
   type ExpertTaskStatus,
 } from "../../helpers";
 import { CancelledNotice } from "../CancelledNotice/CancelledNotice";
 import { ScheduledNotice } from "../ScheduledNotice/ScheduledNotice";
-import { StatusTrack } from "../StatusTrack/StatusTrack";
 import { StuckNotice } from "../StuckNotice/StuckNotice";
 
 interface Props {
@@ -26,9 +24,10 @@ interface Props {
   isTracking?: boolean;
 }
 
-/** The track for Asked to Done, or Scheduled, Stuck and Cancelled in their
- *  own words. A screen reader hears one line, and hears it again when it
- *  changes. */
+/** What a screen reader hears of the status, and hears again when it
+ *  changes, then Scheduled, Stuck and Cancelled in their own words. The
+ *  header's mark shows the status itself. The spoken line takes no room,
+ *  so a card with no notice keeps its spacing. */
 export function TaskStatus({
   status,
   expertName,
@@ -43,11 +42,10 @@ export function TaskStatus({
   isTracking,
 }: Props) {
   return (
-    <div className="flex flex-col gap-3">
+    <>
       <p className="sr-only" aria-live="polite">
         {statusText(status, cancelReason, movedTo)}
       </p>
-      {trackIndex(status) !== null ? <StatusTrack status={status} /> : null}
       {status === "scheduled" ? <ScheduledNotice nextRun={nextRun} /> : null}
       {status === "stuck" ? (
         <StuckNotice
@@ -67,6 +65,6 @@ export function TaskStatus({
           isTracking={isTracking}
         />
       ) : null}
-    </div>
+    </>
   );
 }

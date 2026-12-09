@@ -1,10 +1,6 @@
 import { Button } from "@/components/atoms/Button/Button";
-import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
-import {
-  Alert02Icon,
-  ArrowReloadHorizontalIcon,
-} from "@hugeicons/core-free-icons";
+import { ArrowReloadHorizontalIcon } from "@hugeicons/core-free-icons";
 
 interface Props {
   reason?: string | null;
@@ -16,25 +12,19 @@ interface Props {
   isRetrying?: boolean;
 }
 
+/** What went wrong, in the error tone on the words alone, and a way to try
+ *  again. The header's mark says Stuck. */
 export function StuckNotice({
   reason,
   expertName,
   onRetry,
   isRetrying = false,
 }: Props) {
+  if (!reason && !onRetry) return null;
   return (
-    <div
-      data-testid="expert-task-stuck"
-      className="flex flex-col gap-2 rounded-xl bg-error-surface px-3.5 py-3"
-    >
-      <div className="flex items-center gap-2" aria-hidden="true">
-        <Icon icon={Alert02Icon} size={16} tone="error" />
-        <Text as="span" variant="body" weight="medium" tone="error-strong">
-          Stuck
-        </Text>
-      </div>
+    <div data-testid="expert-task-stuck" className="flex flex-col gap-2">
       {reason ? (
-        <Text variant="body" tone="body" className="break-words">
+        <Text variant="body" tone="error" className="break-words">
           {reason}
         </Text>
       ) : null}
