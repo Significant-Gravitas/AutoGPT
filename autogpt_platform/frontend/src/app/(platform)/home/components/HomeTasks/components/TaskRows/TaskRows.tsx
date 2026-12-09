@@ -50,23 +50,27 @@ export function TaskRow({ expert, title, line, titleId, end, onOpen }: Props) {
       </Text>
     </>
   );
+  // The hairline sits on the row; the hover fill is rounded inside it, so
+  // the line stays straight.
   return (
-    <li className="relative flex items-center gap-3 rounded-2xl px-3.5 py-3 transition-colors duration-fast hover:bg-surface-muted motion-reduce:transition-none @min-[580px]:gap-4">
-      <ExpertFace expert={expert} size={36} />
-      <div className="min-w-0 flex-1">
-        {onOpen ? (
-          <button
-            type="button"
-            onClick={onOpen}
-            className="block w-full text-left after:absolute after:inset-0 after:rounded-2xl focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-focus focus-visible:after:ring-inset"
-          >
-            {words}
-          </button>
-        ) : (
-          words
-        )}
+    <li>
+      <div className="relative my-0.5 flex items-center gap-3 rounded-2xl px-3.5 py-2.5 transition-colors duration-fast hover:bg-surface-muted motion-reduce:transition-none @min-[580px]:gap-4">
+        <ExpertFace expert={expert} size={36} />
+        <div className="min-w-0 flex-1">
+          {onOpen ? (
+            <button
+              type="button"
+              onClick={onOpen}
+              className="block w-full text-left after:absolute after:inset-0 after:rounded-2xl focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-focus focus-visible:after:ring-inset"
+            >
+              {words}
+            </button>
+          ) : (
+            words
+          )}
+        </div>
+        {end}
       </div>
-      {end}
     </li>
   );
 }
