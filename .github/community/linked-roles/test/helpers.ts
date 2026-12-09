@@ -239,6 +239,9 @@ export class FakeDiscord {
   refusedAdds = new Set<string>();
   // An HTTP status for Discord to answer every member read with.
   memberReadFailure: number | null = null;
+  // Runs once, after the next member read has been answered, to stand in for
+  // something that happens between that read and the Worker's next step.
+  afterMemberRead: ((userId: string) => Promise<void>) | null = null;
   refuseBadgeRemoval = false;
   // An HTTP status for Discord to answer every role-connection write with.
   connectionFailure: number | null = null;
@@ -292,18 +295,22 @@ export class FakeDiscord {
       return json({ id: grant.userId, username: `discord-${grant.userId}` });
     });
 
-    net.on("GET", new RegExp(`^${api}/guilds/${GUILD_ID}/members/([^/]+)$`), (request, url) => {
+    net.on("GET", new RegExp(`^${api}/guilds/${GUILD_ID}/members/([^/]+)$`), async (request, url) => {
       if (!isBot(request)) return json({ code: 0 }, 401);
       if (this.memberReadFailure !== null) return json({ code: 0 }, this.memberReadFailure);
       const userId = url.pathname.split("/").pop() ?? "";
       const member = this.members.get(userId);
       if (!member) return json({ message: "Unknown Member", code: 10007 }, 404);
-      return json({
+      const response = json({
         user: { id: userId },
-        roles: member.roles,
+        roles: [...member.roles],
         pending: member.pending,
         joined_at: new Date(member.joinedAt ?? LONG_AGO).toISOString(),
       });
+      const hook = this.afterMemberRead;
+      this.afterMemberRead = null;
+      if (hook) await hook(userId);
+      return response;
     });
 
     net.on("PUT", new RegExp(`^${api}/guilds/${GUILD_ID}/members/([^/]+)$`), (request, url, body) => {
@@ -373,6 +380,9 @@ export class FakeGitHub {
   installationTokens: string[] = [];
   revokedUserTokens = new Set<string>();
   searchFailure: number | null = null;
+  // Runs once, after the next search has been answered, to stand in for
+  // something that happens while the Worker is counting.
+  afterSearch: (() => Promise<void>) | null = null;
   private codes = new Map<string, { userId: number; challenge: string }>();
   private userTokens = new Map<string, number>();
   private serial = 0;
@@ -435,7 +445,7 @@ export class FakeGitHub {
       return user ? json({ id, login: user.login }) : json({ message: "Not Found" }, 404);
     });
 
-    net.on("GET", /^https:\/\/api\.github\.com\/search\/issues\?/, (request, url) => {
+    net.on("GET", /^https:\/\/api\.github\.com\/search\/issues\?/, async (request, url) => {
       if (!this.validInstallationToken(request)) return json({ message: "Bad credentials" }, 401);
       if (this.searchFailure !== null) return json({ message: "rate limited" }, this.searchFailure);
       const query = url.searchParams.get("q") ?? "";
@@ -447,7 +457,11 @@ export class FakeGitHub {
       const login = /author:(\S+)/.exec(query)?.[1] ?? "";
       const user = [...this.users.values()].find((candidate) => candidate.login === login);
       const count = user ? (query.includes("is:merged") ? user.merged : user.opened) : 0;
-      return json({ total_count: count, incomplete_results: false, items: [] });
+      const response = json({ total_count: count, incomplete_results: false, items: [] });
+      const hook = this.afterSearch;
+      this.afterSearch = null;
+      if (hook) await hook();
+      return response;
     });
 
     net.on("POST", new RegExp(`^https://api\\.github\\.com/app/installations/${INSTALLATION_ID}/access_tokens$`), async (request) => {

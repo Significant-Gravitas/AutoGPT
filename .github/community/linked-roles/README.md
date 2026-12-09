@@ -29,7 +29,7 @@ It runs on Cloudflare (Workers Free, with a D1 database and a cron every five mi
 - **Extra roles** are only ever taken off when the bot gave them. A member who already held one keeps it, and one a moderator takes off stays off. See [Extra roles](#extra-roles).
 - **Moving a link.** One GitHub account links to one Discord account. If a second Discord account links the same GitHub account, the link moves: the first account loses its tier roles and the extra roles the bot gave it. The person who controls the GitHub account did the work. The Worker has no Discord token for the first account, so that account keeps its GitHub Linked connection, and can claim the badge again, until it signs in at `/unlink`. If Discord won't take the first account's tier role off, the link doesn't move and the person can try again.
 - **Counts only go up.** A recount that comes back lower (GitHub's search index can lag) never takes a role away.
-- **Nothing secret about members is stored.** The member's Discord token stays in an encrypted, ten-minute cookie while they sign in. When the sign-in ends, the Worker asks Discord to revoke it; if that fails, or the member stops partway, it stays valid until Discord expires it. Once the Worker knows who they are, it asks GitHub to revoke their GitHub token; if that fails, the token stays valid until it expires.
+- **Nothing secret about members is stored.** The member's Discord token stays in an encrypted, ten-minute cookie while they sign in. When the sign-in ends, the Worker asks Discord to revoke it; if that fails, or the member stops partway, it stays valid until Discord expires it. Once the Worker knows who they are, it asks GitHub to revoke their GitHub token; if that fails, the token stays valid until it expires, eight hours after sign-in, since the setup keeps the GitHub App's user tokens expiring.
 
 | Path | What it does |
 |---|---|
@@ -105,6 +105,7 @@ Done once, in this order.
    - Webhook URL `https://roles.agpt.co/github/webhook`, with a generated secret.
    - Repository permission: Pull requests, read-only. Event: Pull request.
    - Installable only on this account.
+   - Keep **Expire user authorization tokens** on, so a sign-in token the Worker fails to revoke still lapses after eight hours.
    - Generate a client secret and a private key.
 
    Install it on the organisation, limited to the `AutoGPT` repository, and note the installation id.

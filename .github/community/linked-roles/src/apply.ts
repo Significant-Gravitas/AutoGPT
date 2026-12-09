@@ -81,7 +81,9 @@ async function applyExtras(
     }
     const entry: ExtraEntry = { role_id: roleId, by: "bot", at: now, off: false };
     const stored = await recordGivenExtra(env, link.discord_id, entry);
-    if (stored !== null) record.state = stored;
+    // The record is followed only if nothing else changed it since this apply
+    // last knew it. Otherwise the final save is refused and the link made due.
+    if (stored !== null && stored.before === record.state) record.state = stored.after;
     kept.push(entry);
     added.push(roleId);
   };

@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DAY, HOUR, MINUTE } from "../src/env";
-import { saveLink, selectBatch, type LinkRow } from "../src/store";
+import { markDirty, saveLink, selectBatch, type LinkRow } from "../src/store";
 import { batchSize, runCron } from "../src/sync";
 import { allLinks, insertLink, makeWorld, resetDb, seedTiers, type World } from "./helpers";
 
@@ -206,6 +206,20 @@ describe("recounts", () => {
 
     expect(await link("d1")).toMatchObject({ merged_prs: 5, dirty_since: null, dirty_merge: 0 });
     expect(world.discord.roles("d1")).toEqual(["role-merged-5"]);
+  });
+
+  it("keeps a merge's mark that arrives while an opened PR's recount runs", async () => {
+    const now = world.clock.now;
+    await linked("d1", 406, { opened: 3, merged: 1 }, { dirty_since: now });
+    world.github.users.set(406, { login: "user406", opened: 4, merged: 1 });
+    // A merge's webhook lands while the cron is still counting.
+    world.github.afterSearch = async () => {
+      await markDirty(world.env, 406, world.clock.now, true);
+    };
+
+    await runCron(world.env, world.deps);
+
+    expect(await link("d1")).toMatchObject({ opened_prs: 4, dirty_since: now, dirty_merge: 1 });
   });
 
   it("clears an opened PR's mark once the opened count rises", async () => {

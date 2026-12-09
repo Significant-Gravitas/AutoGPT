@@ -199,7 +199,8 @@ export async function completeLink(
   }
 
   // On a relink to a different GitHub account, the roles this member holds
-  // now decide which extra-role records the new link keeps.
+  // now decide which extra-role records the new link keeps. The record is read
+  // first, so `saveLink` can tell whether a grant landed after the roles.
   let heldRoles: string[] | null = null;
   const current = await getLinkByDiscord(env, input.discordId);
   if (current !== null && current.github_id !== github.id) {
@@ -219,6 +220,7 @@ export async function completeLink(
     now,
     dirty: counts === null,
     heldRoles,
+    expectedState: current?.extra_state ?? null,
   });
 
   let badgeWritten = false;

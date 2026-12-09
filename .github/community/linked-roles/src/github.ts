@@ -38,7 +38,8 @@ function parseUser(body: { id?: unknown; login?: unknown }, status: number, what
 // The GitHub App's user sign-in, with PKCE. The token only identifies the
 // member. Once `authenticatedUser` has read who they are, the Worker asks
 // GitHub to revoke it. A failed attempt is only logged, and the token then
-// stays valid until it expires.
+// stays valid until it expires, eight hours after sign-in with the GitHub
+// App's token expiry on, as the README's setup asks.
 export async function exchangeUserCode(
   env: Env,
   deps: Deps,
