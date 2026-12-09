@@ -25,8 +25,10 @@ function dirtyLapsed(row: LinkRow, now: number): boolean {
 }
 
 // Counts only go up: GitHub's search index can lag a merge, and a search that
-// comes back lower never takes a role away.
-async function recount(env: Env, deps: Deps, token: string, row: LinkRow, now: number): Promise<void> {
+// comes back lower never takes a role away. Returns false if the member linked
+// a different GitHub account while this one was counted: nothing is saved, and
+// the new link's own apply is already due.
+async function recount(env: Env, deps: Deps, token: string, row: LinkRow, now: number): Promise<boolean> {
   const user = await userById(deps, token, row.github_id);
   let { github_login: login, opened_prs: opened, merged_prs: merged } = row;
   // A deleted account keeps its counts. Its old login may belong to someone
@@ -39,12 +41,15 @@ async function recount(env: Env, deps: Deps, token: string, row: LinkRow, now: n
   }
   const rose = opened > row.opened_prs || merged > row.merged_prs;
   const clearDirty = row.dirty_since !== null && (rose || dirtyLapsed(row, now));
-  await saveCounts(env, row.discord_id, { login, opened, merged, syncedAt: now, clearDirty });
+  if (!(await saveCounts(env, row.discord_id, row.github_id, { login, opened, merged, syncedAt: now, clearDirty }))) {
+    return false;
+  }
   row.github_login = login;
   row.opened_prs = opened;
   row.merged_prs = merged;
   row.synced_at = now;
   if (clearDirty) row.dirty_since = null;
+  return true;
 }
 
 export interface CronReport {
@@ -72,11 +77,14 @@ export async function runCron(env: Env, deps: Deps): Promise<CronReport> {
   for (const { kind, row } of batch) {
     if (kind !== "due" && token !== null) {
       try {
-        await recount(env, deps, token, row, now);
+        if (!(await recount(env, deps, token, row, now))) {
+          log("recount_superseded", {});
+          continue;
+        }
         report.recounted++;
       } catch (error) {
         log("recount_failed", { error: String(error) });
-        await deferRecount(env, row.discord_id, now, dirtyLapsed(row, now));
+        await deferRecount(env, row.discord_id, row.github_id, now, dirtyLapsed(row, now));
         // A role that was already due is still set, from the stored counts.
         if (row.apply_due_at === null || row.apply_due_at > now) continue;
       }

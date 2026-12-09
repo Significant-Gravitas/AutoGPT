@@ -1,6 +1,6 @@
 import { DiscordError, getMember, removeRole, addRole, type Member } from "./discord";
 import { DAY, HOUR, MINUTE, log, type Deps, type Env } from "./env";
-import { markApplied, parseExtraState, scheduleApply, type ExtraEntry, type LinkRow } from "./store";
+import { markApplied, parseExtraState, recordGivenExtra, scheduleApply, type ExtraEntry, type LinkRow } from "./store";
 import { earnedExtras, pickTier, type ExtraRole, type Tier } from "./tier";
 
 export type ApplyOutcome = "applied" | "not_member" | "screening" | "failed";
@@ -43,7 +43,8 @@ function refused(error: unknown): boolean {
 //   removes it only if its entry says the bot gave it, and drops the entry.
 //   An entry saying a person took it off is kept.
 // A refusal from Discord is logged and tried again on the member's next
-// recheck, not every five minutes.
+// recheck, not every five minutes. A role the bot gives is recorded the moment
+// Discord accepts it, so another change failing later on the run can't lose it.
 async function applyExtras(
   env: Env,
   deps: Deps,
@@ -60,13 +61,16 @@ async function applyExtras(
   const give = async (roleId: string, previous: ExtraEntry | undefined) => {
     try {
       await addRole(env, deps, link.discord_id, roleId);
-      kept.push({ role_id: roleId, by: "bot", at: now, off: false });
-      added.push(roleId);
     } catch (error) {
       if (!refused(error)) throw error;
       log("extra_role_refused", { error: String(error) });
       if (previous) kept.push(previous);
+      return;
     }
+    const entry: ExtraEntry = { role_id: roleId, by: "bot", at: now, off: false };
+    await recordGivenExtra(env, link.discord_id, entry);
+    kept.push(entry);
+    added.push(roleId);
   };
 
   for (const roleId of earned) {
@@ -124,7 +128,7 @@ export async function applyTier(
     const member = await getMember(env, deps, link.discord_id);
     if (member === null || member.pending) {
       const dueAt = now + waitForMember(link, now);
-      await scheduleApply(env, link.discord_id, dueAt);
+      await scheduleApply(env, link.discord_id, link.github_id, dueAt);
       link.apply_due_at = dueAt;
       return member === null ? "not_member" : "screening";
     }
@@ -133,30 +137,41 @@ export async function applyTier(
     const managed = tierRoleIds(tiers, link, extras);
     // Discord refusing a tier role, for instance one ranked above the bot, won't
     // change on its own, so it waits for the member's next recheck rather than
-    // keeping them due every five minutes.
-    const change = async (apply: () => Promise<void>) => {
+    // keeping them due every five minutes. Returns whether the change was made.
+    const change = async (apply: () => Promise<void>): Promise<boolean> => {
       try {
         await apply();
+        return true;
       } catch (error) {
         if (!refused(error)) throw error;
         log("tier_role_refused", { error: String(error) });
+        return false;
       }
     };
     if (target !== null && !member.roles.includes(target)) {
       await change(() => addRole(env, deps, link.discord_id, target));
     }
+    // A deleted tier's role is known only as the role last given, so while
+    // Discord won't take it off it stays the one recorded, for the next recheck
+    // and for unlinking. Roles still in the tiers table are always managed.
+    let applied = target;
     for (const role of member.roles) {
-      if (role !== target && managed.has(role)) await change(() => removeRole(env, deps, link.discord_id, role));
+      if (role === target || !managed.has(role)) continue;
+      const removed = await change(() => removeRole(env, deps, link.discord_id, role));
+      if (!removed && role === link.applied_role_id && !tiers.some((tier) => tier.role_id === role)) applied = role;
     }
     const extraState = JSON.stringify(await applyExtras(env, deps, link, member, extras, now, added));
-    await markApplied(env, link.discord_id, target, extraState);
-    link.applied_role_id = target;
-    link.extra_state = extraState;
-    link.apply_due_at = null;
+    if (await markApplied(env, link.discord_id, link.github_id, applied, extraState)) {
+      link.applied_role_id = applied;
+      link.extra_state = extraState;
+      link.apply_due_at = null;
+    } else {
+      log("apply_superseded", {});
+    }
     return "applied";
   } catch (error) {
     log("apply_failed", { error: String(error) });
-    await scheduleApply(env, link.discord_id, now + RETRY_SOON_MS);
+    await scheduleApply(env, link.discord_id, link.github_id, now + RETRY_SOON_MS);
     link.apply_due_at = now + RETRY_SOON_MS;
     return "failed";
   }

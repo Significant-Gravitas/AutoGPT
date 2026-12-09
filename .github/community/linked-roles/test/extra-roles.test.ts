@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DAY, HOUR, MINUTE } from "../src/env";
 import { handleRequest } from "../src/index";
-import { parseExtraState, type LinkRow } from "../src/store";
+import { parseExtraState, saveLink, type LinkRow } from "../src/store";
 import { runCron } from "../src/sync";
 import {
   allLinks,
@@ -355,6 +355,73 @@ describe("extra roles beside the tiers", () => {
     await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dA", githubUserId: 323 });
     expect(world.discord.roles("dA")).toEqual(["role-contributor", "role-merged-5"]);
     expect(await entries("dA")).toEqual([{ role_id: ROLE, by: "bot", at: world.clock.now, off: false }]);
+  });
+
+  it("keeps who gave an extra role when a later one fails part way, and takes both off on unlink", async () => {
+    await env.DB.prepare(
+      "INSERT INTO extra_roles (role_id, name, min_opened, min_merged) VALUES ('role-veteran', 'Veteran', 1, 20)",
+    ).run();
+    await linked("d1", 330, 25);
+    let failing = true;
+    world.net.on("PUT", /\/members\/d1\/roles\/role-veteran$/, () => {
+      if (failing) return Response.json({ message: "Internal Server Error" }, { status: 500 });
+      world.discord.members.get("d1")?.roles.push("role-veteran");
+      return new Response(null, { status: 204 });
+    });
+
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-25"]);
+    expect(await entries("d1")).toEqual([{ role_id: ROLE, by: "bot", at: world.clock.now, off: false }]);
+    expect((await link("d1"))?.apply_due_at).toBe(world.clock.now + 4 * MINUTE);
+
+    failing = false;
+    world.clock.advance(5 * MINUTE);
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-25", "role-veteran"]);
+    expect((await entries("d1")).map((entry) => [entry.role_id, entry.by])).toEqual([
+      [ROLE, "bot"],
+      ["role-veteran", "bot"],
+    ]);
+
+    await unlinkThroughWeb(world, "d1");
+
+    expect(world.discord.roles("d1")).toEqual([]);
+  });
+
+  it("keeps who gave an extra role when the member relinks to another account during the change", async () => {
+    world.github.users.set(332, { login: "user332", opened: 0, merged: 0 });
+    await linked("dA", 331, 7);
+    let relinked = false;
+    world.net.on("PUT", /\/members\/dA\/roles\/role-contributor$/, async () => {
+      // The relink finishes while Discord is adding the role the old account earned.
+      if (!relinked) {
+        relinked = true;
+        await saveLink(world.env, {
+          discordId: "dA",
+          githubId: 332,
+          githubLogin: "user332",
+          opened: 0,
+          merged: 0,
+          now: world.clock.now,
+          dirty: false,
+        });
+      }
+      world.discord.members.get("dA")?.roles.push(ROLE);
+      return new Response(null, { status: 204 });
+    });
+
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("dA")).toEqual(["role-contributor", "role-merged-5"]);
+    expect(await link("dA")).toMatchObject({ github_id: 332, applied_role_id: null, apply_due_at: world.clock.now });
+    expect(await entries("dA")).toEqual([{ role_id: ROLE, by: "bot", at: world.clock.now, off: false }]);
+
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("dA")).toEqual([]);
+    expect(await entries("dA")).toEqual([]);
   });
 
   it("38. gives a second extra role added as a row, with no code change", async () => {

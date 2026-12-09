@@ -147,38 +147,71 @@ export interface CountUpdate {
   clearDirty: boolean;
 }
 
-// MAX here too: a recount that read the row before a relink saved higher
-// counts must not lower them.
-export async function saveCounts(env: Env, discordId: string, update: CountUpdate): Promise<void> {
-  await env.DB.prepare(
+// The cron's writes name the GitHub account it read the row for. If the member
+// linked a different GitHub account meanwhile, the write matches nothing: the
+// new link has its own counts, and its own apply is already due.
+
+// MAX here too: a recount that read the row before a relink to the same GitHub
+// account saved higher counts must not lower them. Returns whether it saved.
+export async function saveCounts(env: Env, discordId: string, githubId: number, update: CountUpdate): Promise<boolean> {
+  const result = await env.DB.prepare(
     `UPDATE links SET github_login = ?, opened_prs = MAX(opened_prs, ?), merged_prs = MAX(merged_prs, ?),
        synced_at = ?, dirty_since = CASE WHEN ? THEN NULL ELSE dirty_since END
-     WHERE discord_id = ?`,
+     WHERE discord_id = ? AND github_id = ?`,
   )
-    .bind(update.login, update.opened, update.merged, update.syncedAt, update.clearDirty ? 1 : 0, discordId)
+    .bind(update.login, update.opened, update.merged, update.syncedAt, update.clearDirty ? 1 : 0, discordId, githubId)
     .run();
+  return result.meta.changes > 0;
 }
 
 // After a failed recount the member goes to the back of the queue, so a
 // recount that keeps failing can't take a batch slot every run.
-export async function deferRecount(env: Env, discordId: string, now: number, clearDirty: boolean): Promise<void> {
+export async function deferRecount(
+  env: Env,
+  discordId: string,
+  githubId: number,
+  now: number,
+  clearDirty: boolean,
+): Promise<void> {
   await env.DB.prepare(
-    "UPDATE links SET synced_at = ?, dirty_since = CASE WHEN ? THEN NULL ELSE dirty_since END WHERE discord_id = ?",
+    `UPDATE links SET synced_at = ?, dirty_since = CASE WHEN ? THEN NULL ELSE dirty_since END
+     WHERE discord_id = ? AND github_id = ?`,
   )
-    .bind(now, clearDirty ? 1 : 0, discordId)
+    .bind(now, clearDirty ? 1 : 0, discordId, githubId)
     .run();
 }
 
+// Returns whether it saved.
 export async function markApplied(
   env: Env,
   discordId: string,
+  githubId: number,
   roleId: string | null,
   extraState: string,
-): Promise<void> {
-  await env.DB.prepare(
-    "UPDATE links SET applied_role_id = ?, extra_state = ?, apply_due_at = NULL WHERE discord_id = ?",
+): Promise<boolean> {
+  const result = await env.DB.prepare(
+    "UPDATE links SET applied_role_id = ?, extra_state = ?, apply_due_at = NULL WHERE discord_id = ? AND github_id = ?",
   )
-    .bind(roleId, extraState, discordId)
+    .bind(roleId, extraState, discordId, githubId)
+    .run();
+  return result.meta.changes > 0;
+}
+
+// Records an extra role the bot just gave, as soon as Discord accepts it, so a
+// failure later in the same apply can't lose who gave it. It goes on the
+// Discord account's row whatever GitHub account that row now holds, since a
+// relink keeps who gave each role. It replaces any entry for the same role.
+export async function recordGivenExtra(env: Env, discordId: string, entry: ExtraEntry): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE links SET extra_state = (
+       SELECT json_group_array(json(kept.value)) FROM (
+         SELECT entry.value AS value FROM json_each(CASE WHEN json_valid(links.extra_state) THEN links.extra_state ELSE '[]' END) AS entry
+          WHERE json_extract(entry.value, '$.role_id') IS NOT ?2
+         UNION ALL SELECT ?3
+       ) AS kept)
+     WHERE discord_id = ?1`,
+  )
+    .bind(discordId, entry.role_id, JSON.stringify(entry))
     .run();
 }
 
@@ -186,8 +219,10 @@ export async function isLinked(env: Env, githubId: number): Promise<boolean> {
   return (await env.DB.prepare("SELECT 1 AS found FROM links WHERE github_id = ?").bind(githubId).first()) !== null;
 }
 
-export async function scheduleApply(env: Env, discordId: string, dueAt: number): Promise<void> {
-  await env.DB.prepare("UPDATE links SET apply_due_at = ? WHERE discord_id = ?").bind(dueAt, discordId).run();
+export async function scheduleApply(env: Env, discordId: string, githubId: number, dueAt: number): Promise<void> {
+  await env.DB.prepare("UPDATE links SET apply_due_at = ? WHERE discord_id = ? AND github_id = ?")
+    .bind(dueAt, discordId, githubId)
+    .run();
 }
 
 // Up to `size` rows: members with new PRs first (least recently synced

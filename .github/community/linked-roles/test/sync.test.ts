@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DAY, HOUR, MINUTE } from "../src/env";
-import { selectBatch, type LinkRow } from "../src/store";
+import { saveLink, selectBatch, type LinkRow } from "../src/store";
 import { batchSize, runCron } from "../src/sync";
 import { allLinks, insertLink, makeWorld, resetDb, seedTiers, type World } from "./helpers";
 
@@ -61,6 +61,25 @@ describe("tier changes", () => {
     await runCron(world.env, world.deps);
 
     expect(world.discord.roles("d1")).toEqual(["role-merged-5"]);
+  });
+
+  it("keeps a deleted tier's role it couldn't take off, and takes it off at the next daily recheck", async () => {
+    await linked("d1", 205, { opened: 12, merged: 12 }, { applied_role_id: "role-merged-10" }, ["role-merged-10"]);
+    world.discord.refusedRoles.add("role-merged-10");
+
+    await env.DB.prepare("DELETE FROM tiers WHERE role_id = 'role-merged-10'").run();
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-merged-10", "role-merged-5"]);
+    expect((await link("d1"))?.applied_role_id).toBe("role-merged-10");
+    expect((await link("d1"))?.apply_due_at).toBeNull();
+
+    world.discord.refusedRoles.clear();
+    world.clock.advance(DAY + MINUTE);
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-merged-5"]);
+    expect((await link("d1"))?.applied_role_id).toBe("role-merged-5");
   });
 
   it("reconciles a member holding two tier roles to exactly one", async () => {
@@ -229,6 +248,40 @@ describe("recounts", () => {
     world.clock.advance(HOUR);
     await runCron(env1, world.deps);
     expect((await link("failing"))?.dirty_since).toBeNull();
+  });
+
+  it("drops a recount that a relink to another GitHub account overtook, and sets the new link's role", async () => {
+    await linked("d1", 210, { opened: 26, merged: 25 }, { dirty_since: world.clock.now, apply_due_at: 0 });
+    world.github.users.set(211, { login: "user211", opened: 0, merged: 0 });
+    let relinked = false;
+    world.net.on("GET", /^https:\/\/api\.github\.com\/search\/issues\?/, async (_request, url) => {
+      // The member finishes relinking to a new account while the old one's PRs are counted.
+      if (!relinked) {
+        relinked = true;
+        await saveLink(world.env, {
+          discordId: "d1",
+          githubId: 211,
+          githubLogin: "user211",
+          opened: 0,
+          merged: 0,
+          now: world.clock.now,
+          dirty: false,
+        });
+      }
+      const merged = (url.searchParams.get("q") ?? "").includes("is:merged");
+      return Response.json({ total_count: merged ? 25 : 26, incomplete_results: false, items: [] });
+    });
+
+    await runCron(world.env, world.deps);
+
+    expect(await link("d1")).toMatchObject({ github_id: 211, github_login: "user211", opened_prs: 0, merged_prs: 0 });
+    expect(world.discord.roles("d1")).toEqual([]);
+    expect((await link("d1"))?.apply_due_at).toBe(world.clock.now);
+
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual([]);
+    expect(world.net.count("PUT", /\/roles\//)).toBe(0);
   });
 
   it("still sets a due role when the member's recount fails", async () => {
