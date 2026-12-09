@@ -11,6 +11,10 @@ Home and the chat card lead a finished task's result with them. Each is kept
 only as one plain line a card may show (``words.card_line``); one that is
 not is left out, and the step is stored all the same.
 
+A chat with no task of its own takes the step on a task it handed to
+another chat that finished within the hour: Otto's chat, once an Expert's
+task finished, so its pointer card offers the step.
+
 Only while tasks are on for the user; the engines declare this tool only
 then. Never on a turn nobody watches (a schedule fired it, or an automation
 opened the chat): such a turn reads pages nobody sees it read, and a step it
@@ -27,8 +31,8 @@ from pydantic import BaseModel
 
 from backend.copilot.context import is_unattended_turn
 from backend.copilot.model import ChatSession
-from backend.copilot.tasks.cadence import repeat_button
 from backend.copilot.tasks.gating import tasks_enabled
+from backend.copilot.tasks.offered_step import next_step_from
 from backend.copilot.tasks.words import card_line
 from backend.data.db_accessors import expert_tasks_db
 from backend.data.expert_task_models import (
@@ -38,15 +42,12 @@ from backend.data.expert_task_models import (
     ExpertTaskNextStep,
     ExpertTaskResult,
 )
-from backend.util.cron import validate_cron
 
 from .base import BaseTool
 from .models import ErrorResponse, NextStepOfferedResponse, ToolResponseBase
 
 logger = logging.getLogger(__name__)
 
-# Field -> the most characters it may hold.
-_LIMITS = {"ask": 200, "button": 40, "title": 80, "prompt": 4_000}
 FOUND_MAX_CHARS = 140
 POINT_MAX_CHARS = 100
 MAX_POINTS = 3
@@ -135,7 +136,7 @@ class OfferNextStepTool(BaseTool):
                 ),
                 session_id=session_id,
             )
-        step, problem = _next_step(kwargs)
+        step, problem = next_step_from(kwargs)
         if step is None:
             return ErrorResponse(message=problem, session_id=session_id)
         task = await _task_for(user_id, session_id)
@@ -213,41 +214,24 @@ def _offered(step: ExpertTaskNextStep, found: _Found) -> str:
     )
 
 
-def _next_step(args: dict[str, Any]) -> tuple[ExpertTaskNextStep | None, str]:
-    """The step from the call's arguments, or None and what is wrong."""
-    fields = {key: str(args.get(key) or "").strip() for key in _LIMITS}
-    missing = [key for key, value in fields.items() if not value]
-    if missing:
-        return None, f"Give {', '.join(missing)}."
-    too_long = [key for key, limit in _LIMITS.items() if len(fields[key]) > limit]
-    if too_long:
-        return None, f"Shorten {', '.join(too_long)}."
-    cron = str(args.get("cron") or "").strip() or None
-    if cron is not None:
-        try:
-            validate_cron(cron, "UTC")
-        except ValueError:
-            return None, f"`cron` must be a 5-field cron expression, not {cron!r}."
-    return (
-        ExpertTaskNextStep(
-            ask=fields["ask"],
-            button=repeat_button(cron) if cron else fields["button"],
-            title=fields["title"],
-            prompt=fields["prompt"],
-            cron=cron,
-        ),
-        "",
-    )
-
-
 async def _task_for(user_id: str, session_id: str) -> ExpertTask | None:
-    """The chat's newest open task, else the one that finished last, if it
-    finished within the hour: a step days later would land on an old card
-    and replace the step that card offered then."""
-    tasks = await expert_tasks_db().list_chat_tasks(session_id, user_id)
+    """The chat's newest open task, else its own that finished last, else
+    the one it handed to another chat that finished last, if it finished
+    within the hour: a step days later would land on an old card and
+    replace the step that card offered then."""
+    db = expert_tasks_db()
+    tasks = await db.list_chat_tasks(session_id, user_id)
     open_tasks = [task for task in tasks if task.is_open]
     if open_tasks:
         return open_tasks[-1]
+    own = _just_finished(tasks)
+    if own is not None:
+        return own
+    return _just_finished(await db.list_pointer_tasks(session_id, user_id))
+
+
+def _just_finished(tasks: list[ExpertTask]) -> ExpertTask | None:
+    """Of *tasks*, the one that finished last, if within the hour."""
     since = datetime.now(UTC) - _JUST_FINISHED
     finished = [
         task

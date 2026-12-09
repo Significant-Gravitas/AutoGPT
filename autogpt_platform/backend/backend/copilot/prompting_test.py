@@ -847,6 +847,31 @@ class TestTaskNotes:
         )
         assert "When a task finishes, call" not in notes
 
+    def test_every_finished_task_offers_one_next_step_never_in_text(self):
+        """No finished task offered a step in testing, and Otto wrote its
+        repeat as plain text: the finishing line says every finished task
+        offers exactly one, through the tool."""
+        notes = prompting.get_task_supplement(True)
+
+        assert (
+            "Every finished task offers exactly one next step; never offer a "
+            "next step or a repeat in your text." in notes
+        )
+        assert "Never end your reply with an offer in text." not in notes
+
+    def test_otto_is_told_to_offer_a_repeat_through_the_tool(self):
+        line = "- Never offer a repeat in text: call `offer_next_step`."
+
+        assert line in prompting.get_task_supplement(True, otto=True)
+        assert line not in prompting.get_task_supplement(True, otto=False)
+
+    def test_the_next_step_lines_never_reach_a_prompt_with_tasks_off(self):
+        for prompt in (prompting.SHARED_TOOL_NOTES, CACHEABLE_SYSTEM_PROMPT):
+            assert "Every finished task offers" not in prompt
+            assert "Never offer a repeat in text" not in prompt
+        assert prompting.get_task_supplement(False) == ""
+        assert prompting.get_task_supplement(False, otto=True) == ""
+
     def test_the_finishing_line_never_reaches_a_prompt_with_tasks_off(self):
         assert "what you found" not in prompting.SHARED_TOOL_NOTES
         assert prompting.get_task_supplement(False) == ""

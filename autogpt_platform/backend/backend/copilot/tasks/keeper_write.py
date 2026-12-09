@@ -36,6 +36,7 @@ _READ_BY_LEVELS = {
     "origin",
     "last_sequence",
     "last_turn_at",
+    "next_step",
 }
 
 

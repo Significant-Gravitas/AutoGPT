@@ -22,6 +22,13 @@ model's own "finished" closed gets the plain result line
 (``words.fallback_result``), so nothing on a card rests on the Expert, or
 the model, saying it is done. The title is asked as a name for what was
 asked, never how far it got.
+
+Every finished task offers one next step: a task level 1 or Jev closed with
+none offered gets one from the same call (``next_step_words``), a one-time
+step whose yes only sends its button's words to the chat. Never a repeat
+(no cron, and words that name one are left out), never on a turn nobody
+watched, and only when each line passes ``card_line`` and the checks
+``offer_next_step`` makes (``offered_step``).
 """
 
 import asyncio
@@ -46,6 +53,11 @@ from backend.copilot.rate_limit import platform_spend_refusal
 from backend.copilot.tasks.facts import TaskFacts
 from backend.copilot.tasks.level1_models import Level1Decision
 from backend.copilot.tasks.level2 import finish_refusal
+from backend.copilot.tasks.level3_steps import (
+    NEXT_STEP_ASK,
+    next_step_event,
+    next_step_words,
+)
 from backend.copilot.tasks.packet import TaskPacket
 from backend.copilot.tasks.words import (
     RESULT_MAX_CHARS,
@@ -57,6 +69,7 @@ from backend.copilot.trial_cost_context import trial_cost_context
 from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskEventDraft,
+    ExpertTaskNextStep,
     ExpertTaskResult,
 )
 
@@ -79,7 +92,8 @@ SYSTEM_PROMPT = (
     "- Plain words on one line: no markdown, quotes, emoji or links.\n"
     "- Call the work a task and the helper the Expert.\n"
     "- Fill only the fields asked for and leave the others empty.\n"
-    'Reply with JSON: {"title": "", "result": "", "finished": ""}'
+    'Reply with JSON: {"title": "", "result": "", "finished": "", '
+    '"next_ask": "", "next_button": "", "next_title": ""}'
 )
 _ASKS = {
     "title": "- title: a name for what the customer asked for, 2 to 6 words, "
@@ -89,6 +103,7 @@ _ASKS = {
     "finished": "- finished: did this turn finish the task? yes, no or "
     "cannot_tell. Say yes only when the actions show that what was asked "
     "for was delivered.",
+    "next_step": NEXT_STEP_ASK,
 }
 
 
@@ -98,21 +113,26 @@ class KeeperWords(BaseModel):
     title: str = ""
     result: str = ""
     finished: str = ""
+    next_ask: str = ""
+    next_button: str = ""
+    next_title: str = ""
 
 
 class WordsNeeded(BaseModel):
     title: bool = False
     result: bool = False
     settle: bool = False
+    next_step: bool = False
 
     @property
     def any(self) -> bool:
-        return self.title or self.result or self.settle
+        return self.title or self.result or self.settle or self.next_step
 
 
 class Level3Outcome(BaseModel):
     decision: Level1Decision
     title: str | None = None
+    next_step: ExpertTaskNextStep | None = None
     events: list[ExpertTaskEventDraft] = []
 
 
@@ -129,10 +149,13 @@ def words_needed(
     *,
     settle: bool,
     plain_title: bool = False,
+    unattended: bool = False,
 ) -> WordsNeeded:
     """Which words this turn calls for, given *decision* so far: a task
-    level 1 or Jev closed gets its result line; a task still on its plain
-    title (*plain_title*, from ``titles.title_owed``) its title on its first
+    level 1 or Jev closed gets its result line, and its one next step when
+    it offered none and someone watched the turn (*unattended* is a turn a
+    schedule or an automation started); a task still on its plain title
+    (*plain_title*, from ``titles.title_owed``) its title on its first
     turn; and an unsure "finished" its answer."""
     closed = decision.status == S.DONE and facts.status != S.DONE
     starting = task.last_turn_at is None
@@ -140,6 +163,7 @@ def words_needed(
         title=plain_title and starting and task.origin != ExpertTaskOrigin.STARTER,
         result=closed,
         settle=settle,
+        next_step=closed and task.next_step is None and not unattended,
     )
 
 
@@ -187,9 +211,17 @@ def apply(
     if decision.status == S.DONE:
         decision = _with_result(decision, words, needed)
     title = _title(words) if needed.title else None
+    step = (
+        next_step_words(words.next_ask, words.next_button, words.next_title)
+        if needed.next_step
+        else None
+    )
+    if step is not None:
+        events = [*events, next_step_event(turn_id)]
     return Level3Outcome(
         decision=decision,
         title=title if title != task.title else None,
+        next_step=step,
         events=events,
     )
 

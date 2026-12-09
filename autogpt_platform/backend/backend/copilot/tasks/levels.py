@@ -14,8 +14,9 @@ longer fits before it is not started, and a level still running at the
 deadline is cut off, leaving level 1's decision as it was.
 
 ``LevelsResult.amend`` adds what the levels decided to level 1's write: the
-title, their events, and the level that set the status. The standing line is
-level 1's alone.
+title, level 3's one-time next step for a task closed with none, their
+events, and the level that set the status. The standing line is level 1's
+alone.
 """
 
 import asyncio
@@ -48,6 +49,7 @@ from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskChanges,
     ExpertTaskEventDraft,
+    ExpertTaskNextStep,
 )
 
 logger = logging.getLogger(__name__)
@@ -72,6 +74,8 @@ class LevelsRun(BaseModel):
     """The open task level 2 judges this run (``focus_task``)."""
     pick: TaskPick | None = None
     """Jev's answer to which task the turn was about, when it was asked."""
+    unattended: bool = False
+    """Nobody watched the turn: a schedule or an automation started it."""
 
     def fits(self, wait_s: float) -> bool:
         """Whether a call waited on for up to *wait_s* ends by the deadline."""
@@ -83,6 +87,8 @@ class LevelsResult(BaseModel):
 
     decision: Level1Decision
     title: str | None = None
+    next_step: ExpertTaskNextStep | None = None
+    """Level 3's one-time step, for a task closed with none offered."""
     events: list[ExpertTaskEventDraft] = []
 
     def amend(
@@ -91,6 +97,8 @@ class LevelsResult(BaseModel):
         """Level 1's write (``task_changes``) with the levels' part added."""
         if self.title is not None:
             changes = changes.model_copy(update={"title": self.title})
+        if self.next_step is not None:
+            changes = changes.model_copy(update={"next_step": self.next_step})
         level = _LEVEL_OF_REASON.get(self.decision.reason)
         if level is not None:
             events = [_by_level(event, level) for event in events]
@@ -221,6 +229,7 @@ async def _with_words(
         plain_title=await title_owed(
             task, chat_title=run.read.session.title, rows=run.read.rows
         ),
+        unattended=run.unattended,
     )
     if not needed.any or not run.fits(config.task_keeper_llm_wait_s):
         return result
@@ -238,6 +247,7 @@ async def _with_words(
     return LevelsResult(
         decision=outcome.decision,
         title=outcome.title,
+        next_step=outcome.next_step,
         events=[*checked.events, *outcome.events],
     )
 

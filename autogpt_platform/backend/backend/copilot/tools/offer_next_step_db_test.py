@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
-from prisma.enums import ExpertTaskStatus
+from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 
 from backend.copilot.context import set_turn_unattended
 from backend.copilot.model import ChatSession
@@ -126,6 +126,108 @@ async def test_a_task_that_finished_long_ago_takes_no_step(user_id):
     assert isinstance(result, ErrorResponse)
     stored = await expert_tasks.get_expert_task(task_id, user_id)
     assert stored is not None and stored.next_step is None
+
+
+async def _handed_out(
+    user_id: str, from_chat: str, ago: timedelta | None, **fields: object
+) -> str:
+    """A task this chat handed to another chat; finished *ago*, else open."""
+    other = await new_chat(user_id)
+    task = await expert_tasks.create_expert_task(
+        task_draft(
+            user_id,
+            other,
+            origin=ExpertTaskOrigin.HANDOFF,
+            from_session_id=from_chat,
+            **fields,
+        )
+    )
+    if ago is not None:
+        await expert_tasks.update_expert_task(
+            task.id,
+            user_id,
+            expected_version=task.version,
+            changes=ExpertTaskChanges(
+                status=ExpertTaskStatus.DONE, finished_at=datetime.now(UTC) - ago
+            ),
+            events=[],
+        )
+    return task.id
+
+
+async def test_in_otto_s_chat_the_step_goes_on_the_handed_out_task_that_just_finished(
+    user_id,
+):
+    """Otto's chat has no task of its own when the work went to an Expert:
+    the step attaches to the task it handed out, so its pointer card offers
+    it, instead of the tool failing and Otto offering it in text."""
+    otto_chat = await new_chat(user_id)
+    task_id = await _handed_out(user_id, otto_chat, timedelta(minutes=2))
+
+    result = await _offer(user_id, otto_chat, cron=None)
+
+    assert isinstance(result, NextStepOfferedResponse)
+    assert result.task_id == task_id
+    stored = await expert_tasks.get_expert_task(task_id, user_id)
+    assert stored is not None and stored.next_step is not None
+    assert (stored.next_step.button, stored.next_step.state) == (
+        STEP["button"],
+        "offered",
+    )
+
+
+async def test_of_two_handed_out_tasks_the_one_that_finished_last_takes_the_step(
+    user_id,
+):
+    otto_chat = await new_chat(user_id)
+    earlier = await _handed_out(user_id, otto_chat, timedelta(minutes=30))
+    latest = await _handed_out(user_id, otto_chat, timedelta(minutes=1))
+
+    result = await _offer(user_id, otto_chat, cron=None)
+
+    assert isinstance(result, NextStepOfferedResponse) and result.task_id == latest
+    stored = await expert_tasks.get_expert_task(earlier, user_id)
+    assert stored is not None and stored.next_step is None
+
+
+@pytest.mark.parametrize("ago", [None, timedelta(days=2)])
+async def test_a_handed_out_task_still_open_or_long_finished_takes_no_step(
+    user_id, ago
+):
+    otto_chat = await new_chat(user_id)
+    task_id = await _handed_out(user_id, otto_chat, ago)
+
+    assert isinstance(await _offer(user_id, otto_chat), ErrorResponse)
+    stored = await expert_tasks.get_expert_task(task_id, user_id)
+    assert stored is not None and stored.next_step is None
+
+
+async def test_the_chat_s_own_task_comes_before_one_it_handed_out(user_id):
+    chat_id = await new_chat(user_id)
+    await _handed_out(user_id, chat_id, timedelta(minutes=1))
+    own = await expert_tasks.create_expert_task(task_draft(user_id, chat_id))
+
+    result = await _offer(user_id, chat_id)
+
+    assert isinstance(result, NextStepOfferedResponse) and result.task_id == own.id
+
+
+async def test_another_user_s_handed_out_task_never_takes_the_step(user_id):
+    otto_chat = await new_chat(user_id)
+    async with task_user() as someone_else:
+        theirs = await new_chat(someone_else)
+        task = await expert_tasks.create_expert_task(
+            task_draft(
+                someone_else,
+                theirs,
+                origin=ExpertTaskOrigin.HANDOFF,
+                from_session_id=otto_chat,
+            )
+        )
+
+        assert isinstance(await _offer(user_id, otto_chat), ErrorResponse)
+        stored = await expert_tasks.get_expert_task(task.id, someone_else)
+        assert stored is not None and stored.next_step is None
 
 
 async def test_a_chat_with_no_task_offers_nothing(user_id):

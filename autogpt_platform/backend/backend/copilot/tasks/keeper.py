@@ -229,7 +229,13 @@ async def _keep(turn: TurnEnd, levels_deadline: float) -> None:
         for review in waiting
     }
     tied = signal_task(open_tasks)
-    run = LevelsRun(turn_id=turn.turn_id, read=read, deadline=levels_deadline)
+    run = LevelsRun(
+        turn_id=turn.turn_id,
+        read=read,
+        deadline=levels_deadline,
+        # As ``context.set_turn_unattended`` reads it for the turn itself.
+        unattended=turn.scheduled or read.session.metadata.origin == "automation",
+    )
     run = await focus_task(run, open_tasks)
     for task in open_tasks:
         try:

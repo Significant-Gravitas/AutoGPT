@@ -24,7 +24,7 @@ from backend.copilot.tasks.keeper_fixtures import (
     words_reply,
 )
 from backend.copilot.tasks.words import RESULT_MAX_CHARS, TITLE_MAX_CHARS
-from backend.data.expert_task_models import ExpertTaskResult
+from backend.data.expert_task_models import ExpertTaskNextStep, ExpertTaskResult
 
 S = ExpertTaskStatus
 MOVED = steps(("Find the venues", "done"), ("Email them", "doing"))
@@ -347,3 +347,165 @@ async def test_the_model_s_result_line_keeps_what_the_expert_found(small_model):
     kept = result.decision.result
     assert kept.summary == "Emailed all three venues"
     assert (kept.found, kept.points) == (found.found, found.points)
+
+
+# A one-time next step the small model may write for a task closed with none.
+STEP_WORDS = {
+    "next_ask": "Want me to draft a reply to each venue?",
+    "next_button": "Yes, draft the replies",
+    "next_title": "Replies to the venues",
+}
+
+
+def _offered(result: levels.LevelsResult) -> list:
+    return [event for event in result.events if event.kind == "next_step_offered"]
+
+
+async def test_a_task_closed_with_no_step_gets_a_one_time_step_from_the_words_call(
+    small_model,
+):
+    """Every finished task offers one next step: when the Expert offered
+    none, the words call that writes the result line also writes one, whose
+    yes only sends the button's words to the chat."""
+    small_model.return_value = words_reply(
+        result="Emailed all three venues", **STEP_WORDS
+    )
+
+    result = await run_levels_on(task=NAMED, decision=CLOSED)
+
+    small_model.assert_awaited_once()
+    assert "- next_step:" in _asked(small_model)
+    assert result.next_step == ExpertTaskNextStep(
+        ask="Want me to draft a reply to each venue?",
+        button="Yes, draft the replies",
+        title="Replies to the venues",
+        prompt="Yes, draft the replies",
+        cron=None,
+        state="offered",
+    )
+    [event] = _offered(result)
+    assert (event.level, event.turn_id) == (3, "turn-1")
+    assert event.data == {"repeats": False, "by": "keeper"}
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        {"next_button": "Yes, every Monday"},
+        {"next_button": "Yes, weekly"},
+        {"next_ask": "Want me to check the venues each morning?"},
+        {"next_title": "Daily venue check"},
+    ],
+)
+async def test_level_3_never_writes_a_cron_or_a_step_that_names_a_repeat(
+    small_model, words
+):
+    """Only the Expert's own call sets up a repeat, with the server's words
+    for its cron; a yes to level 3's step only sends its button's words, so a
+    step that promises a repeat is left out."""
+    small_model.return_value = words_reply(result="Sent", **(STEP_WORDS | words))
+
+    result = await run_levels_on(task=NAMED, decision=CLOSED)
+
+    assert "cron" not in _asked(small_model) + level3.SYSTEM_PROMPT
+    assert "cron" not in level3.KeeperWords.model_fields
+    assert result.next_step is None
+    assert _offered(result) == []
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        {"next_ask": ""},
+        {"next_button": ""},
+        {"next_title": ""},
+        {"next_ask": "Want me to read https://example.com for each venue?"},
+        {"next_button": "Yes, draft the replies for each one of the three venues"},
+        {"next_ask": "**Want** me to draft the replies?"},
+        {"next_title": "Replies to\nthe venues"},
+        {"next_ask": "Want the agent to draft the replies?"},
+    ],
+)
+async def test_step_words_a_card_may_not_show_leave_no_step(small_model, words):
+    small_model.return_value = words_reply(result="Sent", **(STEP_WORDS | words))
+
+    result = await run_levels_on(task=NAMED, decision=CLOSED)
+
+    assert result.decision.result is not None
+    assert result.decision.result.summary == "Sent"
+    assert result.next_step is None
+    assert _offered(result) == []
+
+
+async def test_a_task_that_already_offered_a_step_asks_for_none(small_model):
+    small_model.return_value = words_reply(result="Sent", **STEP_WORDS)
+    offered = ExpertTaskNextStep(
+        ask="Want me to do this every week?",
+        button="Yes, every Monday at 9:00 AM",
+        title="Venue emails",
+        prompt="Email the venues",
+        cron="0 9 * * 1",
+    )
+
+    result = await run_levels_on(
+        task=NAMED.model_copy(update={"next_step": offered}), decision=CLOSED
+    )
+
+    assert "- next_step:" not in _asked(small_model)
+    assert result.next_step is None
+    assert _offered(result) == []
+
+
+async def test_an_open_task_asks_for_no_step(small_model):
+    small_model.return_value = words_reply(title="Venue emails", **STEP_WORDS)
+
+    result = await run_levels_on(task=STARTING, decision=make_decision(steps=MOVED))
+
+    assert "- next_step:" not in _asked(small_model)
+    assert result.next_step is None
+
+
+async def test_a_turn_nobody_watched_asks_for_no_step(small_model):
+    """As ``offer_next_step`` refuses an unattended turn: its words come
+    from pages nobody saw it read."""
+    small_model.return_value = words_reply(result="Sent", **STEP_WORDS)
+
+    result = await run_levels_on(task=NAMED, decision=CLOSED, unattended=True)
+
+    assert "- next_step:" not in _asked(small_model)
+    assert result.next_step is None
+
+
+async def test_a_task_only_the_model_s_own_finished_closed_gets_no_step(
+    jev, small_model
+):
+    """Like its result line: no line the model writes reaches a task that
+    the saved facts or Jev did not close."""
+    jev.return_value = jev_result({"turn": choice("finished", 0.5)})
+    small_model.return_value = words_reply(finished="yes", **STEP_WORDS)
+    task = make_task(steps=steps(("Send", "doing")), last_sequence=1)
+    decision = make_decision(steps=steps(("Send", "doing")))
+
+    result = await run_levels_on(task=task, decision=decision, focus=task.id)
+
+    assert result.decision.status == S.DONE
+    assert "- next_step:" not in _asked(small_model)
+    assert result.next_step is None
+
+
+@pytest.mark.parametrize("failure", ["switched off", "call failed", "no answer"])
+async def test_with_level_3_off_or_failing_no_step_is_written(
+    small_model, mocker, failure
+):
+    small_model.return_value = words_reply(result="Sent", **STEP_WORDS)
+    if failure == "switched off":
+        mocker.patch.object(level3.config, "task_keeper_llm_enabled", False)
+    elif failure == "call failed":
+        small_model.side_effect = InferenceError("HTTP 500")
+    else:
+        small_model.side_effect = InferenceError("not json", USAGE, code="non_json")
+
+    result = await run_levels_on(task=NAMED, decision=CLOSED)
+
+    assert result.next_step is None
+    assert _offered(result) == []

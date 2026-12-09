@@ -217,15 +217,17 @@ async def run_levels_on(
     facts: TaskFacts | None = None,
     focus: str | None = None,
     deadline: float | None = None,
+    unattended: bool = False,
 ) -> levels.LevelsResult:
-    """Levels 2 and 3 after a turn that moved a two-step task on a step."""
+    """Levels 2 and 3 after a turn that moved a two-step task on a step;
+    *unattended* when nobody watched the turn (a schedule fired it)."""
     task = task or make_task(
         steps=steps(("Find the venues", "doing"), ("Email them", "todo")),
         last_sequence=1,
         last_turn_at=BASE_TIME,
     )
     moved = steps(("Find the venues", "done"), ("Email them", "doing"))
-    run = levels_run(focus=focus)
+    run = levels_run(focus=focus, unattended=unattended)
     if deadline is not None:
         run = run.model_copy(update={"deadline": deadline})
     return await levels.run_levels(
