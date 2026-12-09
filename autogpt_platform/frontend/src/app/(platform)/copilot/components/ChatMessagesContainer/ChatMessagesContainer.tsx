@@ -318,6 +318,7 @@ export function ChatMessagesContainer({
       expertIdentity,
       isResolvingExpertIdentity,
     }),
+    tasksOn,
   };
   const messages = useMemo(
     () => hideKickoffMessages(allMessages),

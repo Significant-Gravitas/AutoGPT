@@ -1082,6 +1082,13 @@ chat never shows tasks.
   roster no longer has, they name no one ("Result sent.", "Declined; nothing
   was sent."). With tasks off, and in a shared chat, they say Otto, as on
   dev.
+- **A to-do list's items are steps.** With tasks on, the tool chain's row for
+  a to-do list reads "Updating the steps…" and "Updated the steps" (and
+  "Failed while updating the steps"), and a settled chain's heading says
+  "updated the steps" (`ToolChain/stepsWords.ts`, reading `tasksOn` from
+  `ChatCopyContext`). With tasks off they say "tasks" as on dev. The bar
+  above the message box keeps its words for now: part 4 of the second pass
+  replaces it, with tasks on, by a chip naming the task.
 - **Notes from another chat.** With tasks on, a message another chat sent
   (Otto's hand-over, a teammate's delegated work, a message one chat sends
   another: a user row whose metadata carries `from_session_id`, or the

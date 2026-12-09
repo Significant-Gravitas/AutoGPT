@@ -12,12 +12,15 @@ export interface ChatCopy {
   /** Who an answered approval goes to: the chat's Expert with tasks on, else
    *  Otto. Null while the Expert's name loads, for lines that name no one. */
   answerer: string | null;
+  /** Tasks are on in this chat: a to-do list's items are its task's steps. */
+  tasksOn: boolean;
 }
 
 /** Outside a chat, and in every chat with tasks off, the lines read as on
- *  dev: Otto. */
+ *  dev: Otto, and the to-do list's own words. */
 export const ChatCopyContext = createContext<ChatCopy>({
   answerer: AUTOPILOT_NAME,
+  tasksOn: false,
 });
 
 interface AnswererArgs {

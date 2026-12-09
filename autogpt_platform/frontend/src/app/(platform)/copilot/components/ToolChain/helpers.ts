@@ -18,6 +18,7 @@ import { capabilityTargetRow, capabilityTargetToolName } from "./capabilityRow";
 import { type ChainCategory, getCatalogLabel } from "./toolCatalog";
 import type { HeldRowInfo } from "./heldRow";
 import { heldAskText, heldToolName } from "./heldRow";
+import { STEPS_SUMMARY } from "./stepsWords";
 import { asObject, integrationIconSrc } from "./resultHelpers";
 
 export type ChainRowState = "running" | "done" | "error";
@@ -380,10 +381,12 @@ const CATEGORY_SUMMARY: Record<ChainRow["category"], string> = {
 };
 
 // Streaming → live label of the running row; settled → verb-chain like
-// "Updated tasks, searched the web, ran commands".
+// "Updated tasks, searched the web, ran commands" ("updated the steps" with
+// tasks on).
 export function getChainHeading(
   rows: ChainRow[],
   isStreaming: boolean,
+  tasksOn = false,
 ): string {
   if (isStreaming) {
     const running = rows.findLast((r) => r.state === "running");
@@ -400,7 +403,10 @@ export function getChainHeading(
   const seenPhrases = new Set<string>();
   for (const row of rows) {
     if (row.category === "narration") continue;
-    const phrase = CATEGORY_SUMMARY[row.category];
+    const phrase =
+      tasksOn && row.category === "todo"
+        ? STEPS_SUMMARY
+        : CATEGORY_SUMMARY[row.category];
     if (!seenPhrases.has(phrase)) {
       seenPhrases.add(phrase);
       phrases.push(phrase);

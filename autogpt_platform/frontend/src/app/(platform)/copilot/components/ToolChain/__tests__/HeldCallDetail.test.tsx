@@ -15,7 +15,9 @@ function detail(
     answerer === undefined ? (
       view
     ) : (
-      <ChatCopyContext value={{ answerer }}>{view}</ChatCopyContext>
+      <ChatCopyContext value={{ answerer, tasksOn: false }}>
+        {view}
+      </ChatCopyContext>
     ),
   );
 }
