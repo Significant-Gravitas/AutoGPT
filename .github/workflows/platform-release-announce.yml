@@ -44,6 +44,10 @@ on:
         type: choice
         options: [manual, published, released, edited, deleted, unpublished]
         default: manual
+      release_id:
+        description: "Set by the relay. Leave it empty."
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -63,6 +67,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
           EVENT: ${{ github.event.action }}
+          RELEASE_ID: ${{ github.event.release.id }}
         # -f sends each value as a plain string; -F would read a value
         # starting with @ as a file.
         run: >-
@@ -71,6 +76,7 @@ jobs:
           --ref refs/heads/master
           -f "tag=$TAG"
           -f "event=$EVENT"
+          -f "release_id=$RELEASE_ID"
           -f target=production
           -f action=sync
 
@@ -137,6 +143,7 @@ jobs:
           ANNOUNCE_TAG: ${{ inputs.tag }}
           ANNOUNCE_ACTION: ${{ inputs.action }}
           ANNOUNCE_EVENT: ${{ inputs.event }}
+          ANNOUNCE_RELEASE_ID: ${{ inputs.release_id }}
           ANNOUNCE_ENVIRONMENT: ${{ inputs.target == 'production' && 'discord-announcements' || 'discord-announcements-test' }}
         # -I: isolated mode, so no other file can stand in for a standard
         # library module while the webhook is in the environment.
