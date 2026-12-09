@@ -117,6 +117,12 @@ export interface SuggestionSeed {
   title: string;
   /** Sent as the person's first message when they pick it. */
   prompt: string;
+  /** Why it is offered, as the plan words it ("Because ..."). */
+  why?: string;
+  /** The finished ask and what the customer will get, as the plan job
+   *  stores them with tasks on; an idea stored before has neither. */
+  ask?: string;
+  gets?: { label: string; detail: string }[];
 }
 
 /**
@@ -125,16 +131,25 @@ export interface SuggestionSeed {
  * script's marker in it. The wizard must have finished (it writes the list).
  */
 export async function seedSuggestedTask(userID: string, seed: SuggestionSeed) {
-  const tasks = [
-    {
-      id: randomUUID(),
-      title: seed.title,
-      prompt: seed.prompt,
-      icon: "sparkle",
-      state: "open",
-    },
-  ];
-  await withJourneyDatabase("seeding the suggested first task", async (db) => {
+  await seedSuggestedTasks(userID, [seed]);
+}
+
+/** As `seedSuggestedTask`, for several suggestions, in the order given. */
+export async function seedSuggestedTasks(
+  userID: string,
+  seeds: SuggestionSeed[],
+) {
+  const tasks = seeds.map((seed) => ({
+    id: randomUUID(),
+    title: seed.title,
+    prompt: seed.prompt,
+    icon: "sparkle",
+    state: "open",
+    ...(seed.why ? { why: seed.why } : {}),
+    ...(seed.ask ? { ask: seed.ask } : {}),
+    ...(seed.gets ? { gets: seed.gets } : {}),
+  }));
+  await withJourneyDatabase("seeding the suggested first tasks", async (db) => {
     const result = await db.query(
       `UPDATE platform."OnboardingBrainDump" SET "suggestedPrompts" = $2::jsonb
        WHERE "userId" = $1`,

@@ -39,6 +39,27 @@ export function homeHeading(page: Page) {
   return yourTasks(page).getByRole("heading", { level: 2 }).first();
 }
 
+/** The first visit's starter card, named by its ask. */
+export function starterCard(page: Page, ask: string) {
+  return yourTasks(page).getByRole("article", { name: ask, exact: true });
+}
+
+/** Checks the card spans Home's column (the tasks region's one child, which
+ *  sets Home's width), give or take a pixel of rounding. */
+export async function expectHomeWide(card: Locator, page: Page) {
+  const column = yourTasks(page).locator("> div").first();
+  const [cardBox, columnBox] = await Promise.all([
+    card.boundingBox(),
+    column.boundingBox(),
+  ]);
+  expect(cardBox, "the card should be on the page").not.toBeNull();
+  expect(columnBox, "Home's column should be on the page").not.toBeNull();
+  expect(
+    Math.abs(cardBox!.width - columnBox!.width),
+    `the card (${cardBox!.width}px) should span Home (${columnBox!.width}px)`,
+  ).toBeLessThan(2);
+}
+
 /** Checks In motion lists one task, with its steps' meter out of `total`
  *  ("Step 2 of 3"), and that the heading counts it, never "You're clear". */
 export async function expectOneTaskInMotion(page: Page, total: number) {

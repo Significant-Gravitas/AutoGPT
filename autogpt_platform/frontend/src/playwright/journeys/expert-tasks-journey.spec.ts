@@ -77,6 +77,7 @@ import approvalsTen from "./model-scripts/task-approvals-ten.json";
 import approvalsDeclined from "./model-scripts/task-approvals-declined.json";
 import {
   approveButton,
+  expectHomeWide,
   expectOneTaskInMotion,
   holdHomeFeed,
   holdSeen,
@@ -91,16 +92,18 @@ import {
   readyResult,
   recordHomeReads,
   reviewActionBody,
+  starterCard,
   teamMember,
   teamMemberLine,
   yourTasks,
 } from "./home-tasks";
 import {
-  seedSuggestedTask,
+  seedSuggestedTasks,
   skipHomeTour,
   startSuggestion,
   walkOnboardingWizard,
 } from "./onboarding-suggestions";
+import { finishOttosGreeting } from "./home-recent-work";
 import {
   expectChargedWhatWasBilled,
   type ModelScript,
@@ -1687,6 +1690,21 @@ test.describe("onboarding with tasks on", () => {
     const run = scriptedRun("task-starter-on");
     const title = "Plan my week";
     const ask = `Plan my week. ${run.marker}`;
+    // Worded as the plan job stores an idea with tasks on: its own ask and
+    // what the customer will get. Written by hand; no sample values.
+    const storedAsk = "Want a plan for your week, with what matters first?";
+    const gets = [
+      { label: "Your week", detail: "what to do each day, in order" },
+      { label: "What matters most", detail: "the few things to do first" },
+      { label: "What can wait", detail: "what to move to next week" },
+    ];
+    // Stored before ideas were worded: the server's fallback ask, and
+    // nothing on what the customer will get.
+    const before = {
+      title: "Summarize my inbox",
+      prompt: "Summarize my inbox.",
+      ask: "Want me to summarize my inbox?",
+    };
     let user = {} as JourneyUser;
     let sessionID = "";
     let task = {} as Task;
@@ -1700,12 +1718,67 @@ test.describe("onboarding with tasks on", () => {
     });
 
     await test.step("J13.2 Home greets them with their suggested first task", async () => {
-      await seedSuggestedTask(user.id!, { title, prompt: ask });
+      await seedSuggestedTasks(user.id!, [
+        {
+          title,
+          prompt: ask,
+          why: "Because your week fills up before Monday ends.",
+          ask: storedAsk,
+          gets,
+        },
+        { title: before.title, prompt: before.prompt },
+      ]);
       await page.reload();
       await skipHomeTour(page);
       await expect(startSuggestion(page, title)).toBeVisible({
         timeout: 30_000,
       });
+    });
+
+    await test.step("J13.2b once the greeting is done, the first visit's starter card spans Home, asks as stored and shows what they'll get", async () => {
+      await finishOttosGreeting(page);
+      await openTasksHome(page);
+      await expect(homeHeading(page)).toHaveText("Your team is ready");
+      const card = starterCard(page, storedAsk);
+      await expect(card, "the stored idea leads the first visit").toBeVisible();
+      await expectHomeWide(card, page);
+      const heading = card.getByRole("heading", { level: 3 });
+      await expect(heading).toHaveText(storedAsk);
+      await expect(heading).not.toHaveText(/^Want me to every/);
+      await expect(heading).toHaveText(/\?$/);
+      const pane = card.getByRole("heading", {
+        name: "What you'll get after the first run.",
+      });
+      await expect(pane).toBeVisible();
+      await expect(card.getByRole("term")).toHaveText(
+        gets.map((get) => get.label),
+      );
+      await expect(card.getByRole("definition")).toHaveText(
+        gets.map((get) => get.detail),
+      );
+      await expect(card.getByText(/sample/i)).toHaveCount(0);
+      await expect(
+        card.getByRole("button", { name: "Yes, start" }),
+        "Yes, start is the screen's one primary button",
+      ).toHaveClass(/bg-action/);
+      await expect(yourTasks(page).locator("button.bg-action")).toHaveCount(1);
+
+      await card.getByRole("button", { name: "Show me another" }).click();
+      const other = starterCard(page, before.ask);
+      await expect(
+        other,
+        "an idea stored before reads its fallback ask",
+      ).toBeVisible();
+      await expect(other.getByRole("heading", { level: 3 })).toBeFocused();
+      await expectHomeWide(other, page);
+      await expect(
+        other.getByRole("heading", {
+          name: "What you'll get after the first run.",
+        }),
+        "an idea stored before has nothing on what they'll get",
+      ).toHaveCount(0);
+      await other.getByRole("button", { name: "Show me another" }).click();
+      await expect(card.getByRole("heading", { level: 3 })).toBeFocused();
     });
 
     await test.step("J13.3 picking it sends it, marks it sent with its chat, and Otto starts on it", async () => {
@@ -1718,7 +1791,9 @@ test.describe("onboarding with tasks on", () => {
             (request.postDataJSON() as { state?: string }).state === "sent",
           { timeout: MODEL_TURN_TIMEOUT },
         ),
-        startSuggestion(page, title).click(),
+        starterCard(page, storedAsk)
+          .getByRole("button", { name: "Yes, start" })
+          .click(),
       ]);
       await expect(
         page.getByText(starterOn.turns[1].text!, { exact: true }),
