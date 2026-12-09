@@ -56,7 +56,7 @@ vi.mock("@/services/trials/useTrialCheckoutReturn", () => ({
 vi.mock("@/services/feature-flags/use-get-flag", () => ({
   Flag: {},
   useGetFlag: () => false,
-  useFlagStatus: () => ({ enabled: false, ready: true }),
+  useFlagStatus: () => ({ enabled: false, ready: true, answered: true }),
 }));
 vi.mock("@/hooks/usePlatformPayment", () => ({
   usePlatformPayment: () => ({ isPaymentEnabled: false, isResolved: true }),
