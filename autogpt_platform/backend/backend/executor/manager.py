@@ -10,6 +10,7 @@ from collections.abc import Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from time import sleep
 from typing import TYPE_CHECKING, Any, Awaitable, Literal, Optional, TypeVar, cast
 
 from pika.adapters.blocking_connection import BlockingChannel
@@ -572,7 +573,8 @@ async def execute_node(
     graph_version = data.graph_version
     node_exec_id = data.node_exec_id
     node_id = data.node_id
-    node_block = node.block
+    # A run keeps its stats on the instance, so it gets one of its own.
+    node_block = node.new_block()
     execution_context = data.execution_context
     creds_manager = execution_processor.creds_manager
 
@@ -587,7 +589,7 @@ async def execute_node(
     )
 
     if node_block.disabled:
-        raise ValueError(f"Block {node_block.id} is disabled and cannot be executed")
+        raise ValueError(node_block.disabled_message())
 
     input_model = cast(type[BlockSchema], node_block.input_schema)
     credential_fields_info = input_model.get_credentials_fields_info()
@@ -1207,7 +1209,7 @@ class ExecutionProcessor:
                     f"Couldn't keep the run's lock while holding this worker for "
                     f"stopped nodes {running}"
                 )
-            time.sleep(1)
+            sleep(1)
             # A block that never returns keeps its worker for good: keep saying so
             if time.monotonic() - warned >= STOPPED_NODE_WARNING_SECONDS:
                 warned = time.monotonic()
@@ -2013,7 +2015,7 @@ class ExecutionProcessor:
                         and (running_node_execution or running_node_evaluation)
                     ):
                         cluster_lock.refresh()
-                        time.sleep(0.1)
+                        sleep(0.1)
 
             # loop done --------------------------------------------------
 
@@ -2304,7 +2306,7 @@ class ExecutionManager(AppProcess):
         self.run_thread.start()
 
         while True:
-            time.sleep(1e5)
+            sleep(1e5)
 
     @continuous_retry()
     def _consume_execution_cancel(self):
@@ -2776,7 +2778,7 @@ class ExecutionManager(AppProcess):
                             if lock := self._execution_locks.get(graph_exec_id):
                                 lock.refresh()
 
-                    time.sleep(wait_interval)
+                    sleep(wait_interval)
                     waited += wait_interval
 
                 if self.active_graph_runs:

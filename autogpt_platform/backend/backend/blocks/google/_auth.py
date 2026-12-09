@@ -6,12 +6,10 @@ from backend.data.model import CredentialsField, CredentialsMetaInput, OAuth2Cre
 from backend.integrations.providers import ProviderName
 from backend.util.settings import Secrets
 
-# --8<-- [start:GoogleOAuthIsConfigured]
 secrets = Secrets()
 GOOGLE_OAUTH_IS_CONFIGURED = bool(
     secrets.google_client_id and secrets.google_client_secret
 )
-# --8<-- [end:GoogleOAuthIsConfigured]
 GoogleCredentials = OAuth2Credentials
 GoogleCredentialsInput = CredentialsMetaInput[
     Literal[ProviderName.GOOGLE], Literal["oauth2"]

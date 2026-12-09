@@ -1,3 +1,10 @@
+---
+description: Nightly skill learning turns verified work by AutoPilot and Experts into private, versioned skills; see what it learns and how to review or pause it.
+layout:
+  description:
+    visible: false
+---
+
 # Nightly skill learning
 
 AutoPilot and Experts can turn work they actually verified into reusable

@@ -1,6 +1,8 @@
 import type { Page, Request as PlaywrightRequest } from "@playwright/test";
 import {
   currentSessionID,
+  FOLLOW_UP_QUEUE_URL,
+  FOLLOW_UP_REFUSED_AS_TURN_ENDS,
   firstWords,
   hasActiveTurn,
   savedMessages,
@@ -28,8 +30,6 @@ const [ANSWER, FOLLOW_UP_ANSWER] = SCRIPT.turns.map((turn) => turn.text ?? "");
 const FOLLOW_UP = SCRIPT.turns[1].expect_user_text ?? "";
 const HELD_AFTER_WORDS = followUpScript.turns[0].stream?.hold_after_words ?? 0;
 const STREAMING_WORDS = Math.floor(HELD_AFTER_WORDS / 2);
-// POST queues a follow-up behind the running turn; GET peeks at the queue.
-const QUEUE_URL = /\/api\/chat\/sessions\/[^/]+\/messages\/pending$/;
 
 type Run = ReturnType<typeof scriptedRun>;
 
@@ -65,7 +65,7 @@ test.describe("copilot follow-up journey, as the answer ends", () => {
   // window between the last look and the turn's end is pinned by
   // backend/copilot/sdk/follow_up_after_last_look_test.py.
   test.use({
-    expectedResponses: [{ status: 409, method: "POST", url: QUEUE_URL }],
+    expectedResponses: [FOLLOW_UP_REFUSED_AS_TURN_ENDS],
   });
   test.beforeAll(requireScriptedModel);
 
@@ -148,7 +148,7 @@ async function queueFollowUp(page: Page) {
 function isQueuePost(request: PlaywrightRequest) {
   return (
     request.method() === "POST" &&
-    QUEUE_URL.test(new URL(request.url()).pathname)
+    FOLLOW_UP_QUEUE_URL.test(new URL(request.url()).pathname)
   );
 }
 
@@ -161,7 +161,7 @@ async function holdQueueRequests(page: Page) {
   const released = new Promise<void>((resolve) => {
     letThrough = resolve;
   });
-  await page.route(QUEUE_URL, async (route) => {
+  await page.route(FOLLOW_UP_QUEUE_URL, async (route) => {
     if (isQueuePost(route.request())) await released;
     // A journey that failed lets the request go as its page closes.
     await route.fallback().catch(() => undefined);

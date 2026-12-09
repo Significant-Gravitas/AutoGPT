@@ -73,10 +73,6 @@ def _scheduler():
     with (
         patch(f"{_FOLLOWUP}.get_scheduler_client", return_value=client),
         patch(f"{_FOLLOWUP}.user_db", return_value=user_db),
-        patch(
-            f"{_FOLLOWUP}.is_followups_feature_enabled",
-            AsyncMock(return_value=True),
-        ),
     ):
         yield client
 

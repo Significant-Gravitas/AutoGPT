@@ -25,6 +25,7 @@ on:
       - ".github/scripts/install-prisma-cli-with-retry.sh"
       - ".github/workflows/scripts/docker-ci-fix-compose-build-cache.py"
       - ".github/workflows/scripts/get_package_version_from_lockfile.py"
+      - ".github/workflows/scripts/install_poetry.sh"
       - "autogpt_platform/**"
   pull_request:
     paths:
@@ -49,6 +50,7 @@ on:
       - ".github/scripts/install-prisma-cli-with-retry.sh"
       - ".github/workflows/scripts/docker-ci-fix-compose-build-cache.py"
       - ".github/workflows/scripts/get_package_version_from_lockfile.py"
+      - ".github/workflows/scripts/install_poetry.sh"
       - "autogpt_platform/**"
   merge_group:
   workflow_dispatch:
@@ -101,7 +103,7 @@ jobs:
         run: |
           POETRY_VERSION=$(python ../../.github/workflows/scripts/get_package_version_from_lockfile.py poetry)
           echo "Installing Poetry version ${POETRY_VERSION}"
-          curl -sSL https://install.python-poetry.org | POETRY_VERSION=$POETRY_VERSION python3 -
+          bash "$GITHUB_WORKSPACE/.github/workflows/scripts/install_poetry.sh" "$POETRY_VERSION"
 
       - name: Set up Backend - Set up dependency cache
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -200,7 +202,7 @@ jobs:
           if-no-files-found: error
 
   e2e_test:
-    # A sharded leg adds its shard: "end-to-end tests (journeys 1/2)".
+    # A sharded leg adds its shard: "end-to-end tests (journeys 1/3)".
     name: end-to-end tests (${{ matrix.suite }}${{ matrix.shard_index && format(' {0}/{1}', matrix.shard_index, matrix.shard_total) || '' }})
     # Pinned: Playwright has no Chromium build for ubuntu-latest's 26.04 image.
     runs-on: ubuntu-24.04
@@ -225,20 +227,20 @@ jobs:
           # hosted feature flags, credits on. Advisory until proven stable
           # (ADVISORY_CHECK_RUNS in check_actions_status.py). No OpenAI key,
           # so the seed skips embeddings and finishes in ~30 s.
-          # Two Playwright shards (--shard=<shard_index>/<shard_total>), each
+          # Three Playwright shards (--shard=<shard_index>/<shard_total>), each
           # on its own runner. The legs differ only in shard_index; see "In
           # CI" in src/playwright/journeys/README.md to add one.
           - suite: journeys
             shard_index: 1
-            shard_total: 2
+            shard_total: 3
             config: playwright.journeys.config.ts
             # selfhost-journey asserts nothing hosted-only exists; it needs a
             # self-hosted stack (TODO in src/playwright/journeys/README.md).
             playwright_args: --project hosted
             # Pinned inventory of the whole suite, the same on every shard:
-            # 81 tests in 29 files; raise when adding journeys. Each shard's
+            # 124 tests in 36 files; raise when adding journeys. Each shard's
             # own floor is counted at run time ("Count the shard's tests").
-            min_tests: 81
+            min_tests: 124
             embeddings: false
             # Journeys sign up their own users and need no seeded data.
             seed: false
@@ -256,10 +258,23 @@ jobs:
           # The leg above, second shard.
           - suite: journeys
             shard_index: 2
-            shard_total: 2
+            shard_total: 3
             config: playwright.journeys.config.ts
             playwright_args: --project hosted
-            min_tests: 81
+            min_tests: 124
+            embeddings: false
+            seed: false
+            hosted: true
+            scripted_model: true
+            store_agents: true
+            known_failures: true
+          # The leg above, third shard.
+          - suite: journeys
+            shard_index: 3
+            shard_total: 3
+            config: playwright.journeys.config.ts
+            playwright_args: --project hosted
+            min_tests: 124
             embeddings: false
             seed: false
             hosted: true
@@ -277,7 +292,7 @@ jobs:
       # Every leg builds the same images; only smoke writes them.
       WRITE_BUILD_CACHE: ${{ matrix.suite == 'smoke' && ((github.event_name == 'push' && github.ref == 'refs/heads/dev') || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish_build_cache)) }}
       BUILDKIT_IMAGE: docker.io/moby/buildkit:v0.32.0@sha256:1f8167fcb0eca5b7126353d35299386945cbb8949cc516c592a49f80cfce4fa2
-      # Names the leg's artifacts and coverage upload: smoke, journeys-1, journeys-2.
+      # Names the leg's artifacts and coverage upload: smoke, journeys-1 to journeys-3.
       E2E_LEG: ${{ matrix.suite }}${{ matrix.shard_index && format('-{0}', matrix.shard_index) || '' }}
 
     steps:
