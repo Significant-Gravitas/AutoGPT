@@ -32,7 +32,7 @@ export function toIdeaView(idea: HomeIdea): HomeTaskIdeaView & {
 
 /** An idea as a task to start now, as the first visit lists them. */
 export function toStarterView(idea: HomeIdea): HomeTaskStarterView {
-  return { ...toIdeaView(idea), steps: [] };
+  return toIdeaView(idea);
 }
 
 export function toFinishedView(

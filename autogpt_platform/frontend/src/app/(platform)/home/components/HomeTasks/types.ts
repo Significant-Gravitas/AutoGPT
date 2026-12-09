@@ -229,9 +229,11 @@ export interface HomeTaskStarterView {
   title: string;
   ask: string;
   why: string;
+  /** What the customer will get, from the plan; empty when the idea has
+   *  none stored, and then the card has no right side. */
   gets?: HomeTaskIdeaGetView[];
-  eta?: string;
-  steps: string[];
+  /** One line under the ask on what happens. No stored idea carries one
+   *  yet, so the feed sets none and the card leaves it out. */
   note?: string;
 }
 

@@ -34,12 +34,15 @@ describe("Loading, failing and the first visit", () => {
     expect(
       screen.getByRole("heading", { name: "Your team is ready" }),
     ).toBeDefined();
-    expect(screen.getByText("Start here")).toBeDefined();
-    expect(screen.getByText("What Max will do")).toBeDefined();
     expect(
       screen.getByText("Nothing is sent to anyone. You get a list."),
     ).toBeDefined();
-    expect(screen.getByText("Usually ready in about 10 minutes")).toBeDefined();
+    expect(
+      screen.getByRole("heading", {
+        name: "What you'll get after the first run.",
+      }),
+    ).toBeDefined();
+    expect(screen.getByText("a named contact at each")).toBeDefined();
 
     await user.click(
       screen.getByRole("button", { name: /Draft your December newsletter/ }),
@@ -99,7 +102,7 @@ describe("Home's headings", () => {
     expect(outline(firstVisit)).toEqual([
       "H2 Your team is ready",
       "H3 Want me to find 20 design agencies in Berlin that could order from you?",
-      "H4 What Max will do",
+      "H4 What you'll get after the first run.",
       "H3 Or start with",
       "H3 Your team",
     ]);

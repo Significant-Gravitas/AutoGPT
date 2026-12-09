@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { cn } from "@/lib/utils";
 import type { HomeTaskStarterView, HomeTaskStarters } from "../../types";
+import { nextStarter } from "./helpers";
 import { StarterCard } from "./StarterCard";
 import { StarterList } from "./StarterList";
 
@@ -12,9 +12,10 @@ interface Props {
   onStart: (starter: HomeTaskStarterView) => void;
 }
 
-/** First visit: one starter in the card, the others as a list under it.
- *  A pick takes the row it was picked from out of the list, so focus goes
- *  to the picked starter's heading in the card. */
+/** First visit: one starter in the card, the width of Home, and the others
+ *  as a list under "Or start with". Picking one from the list, or "Show me
+ *  another", puts it in the card and takes it out of the list, so focus
+ *  goes to its ask in the card. */
 export function StarterSection({
   starters,
   startingId = null,
@@ -27,22 +28,19 @@ export function StarterSection({
   if (!lead) return null;
   return (
     <div>
-      <div
-        className={cn(
-          "rounded-3xl",
-          // Without the plan beside it, the card lines up with the list.
-          lead.steps.length === 0 && "@min-[580px]:max-w-[35rem]",
-        )}
-      >
-        <StarterCard
-          key={lead.id}
-          starter={lead}
-          autoFocus={pickedId === lead.id ? "always" : null}
-          isStarting={startingId === lead.id}
-          canStart={canStart && !startingId}
-          onStart={onStart}
-        />
-      </div>
+      <StarterCard
+        key={lead.id}
+        starter={lead}
+        autoFocus={pickedId === lead.id ? "always" : null}
+        isStarting={startingId === lead.id}
+        canStart={canStart && !startingId}
+        onStart={onStart}
+        onAnother={
+          list.length > 1
+            ? () => setPickedId(nextStarter(list, lead).id)
+            : undefined
+        }
+      />
       <StarterList
         starters={list.filter((item) => item.id !== lead.id)}
         onPick={(starter) => setPickedId(starter.id)}

@@ -1820,16 +1820,33 @@ and asks for no tasks.
   sign-in) the step in progress shows a clock in the warning tone and is
   read "Waiting on you". A stuck card keeps its failed step, and a result's
   finished task keeps "In progress".
-- **The first visit's starter** shows "What Max will do" only when the
-  starter has steps. Suggested tasks (`onboarding_dump/suggested_tasks.py`)
-  carry a title, a prompt, why and an owner, but no plan, so today the pane
-  is not shown rather than made up. Those the plan job stored with tasks on
-  may also carry what the customer will get (`gets`, see Starter tasks),
-  which the starter's view holds (`rowHelpers.toStarterView`) but does not
-  show yet. It needs suggested tasks to carry their
-  steps first. Without the pane the card stops at 35rem, as the quiet day's
-  idea card does, so it lines up with the "Or start with" list, and its
-  button says "Yes, start" as the idea card's does.
+- **The first visit** (no task at all, and ideas to offer) keeps "Your
+  team is ready" and leads with one starter card the width of Home
+  (`StarterCard`, a `CardShell` with no width cap). On the left: the Expert;
+  why it is offered in the calm grey pill (`LabelPill`), with "Because" as a
+  small grey word before a clause that reads after it (the plan's "Because
+  listings eat your evenings." loses its own "Because" and full stop, a bare
+  lower-case clause keeps its words), while a reason that is a sentence of
+  its own ("Most founders start here.", as the role sets write them) stands
+  alone in the pill; the ask as stored (an h3, never prefixed "Want me
+  to"); a line under it on what happens only when the view has one (no
+  stored idea carries one yet, so the feed sets none); then "Yes, start",
+  the screen's one primary button, and a secondary "Show me another" when
+  there is more than one starter, which moves the lead to the next starter
+  (back to the first past the last) and puts focus on its ask. On the right,
+  in the card's `surface-muted` work pane, "What you'll get after the first
+  run." (an h4) and the plan's stored lines (`gets`, see Starter tasks) as
+  label and description rows in a raised box (`FactTable`'s `raised`
+  variant: surface with a hairline); below 580 px of Home's width the pane
+  stacks under the buttons. An idea stored before, or one whose wording call
+  failed, has no lines: then there is no right side and the left fills the
+  card. Nothing is a sample: the lines say what will be there, never a value
+  (policy F), and the mock's box title ("Monday digest") is left out, since
+  no stored line carries one. The other starters are rows under "Or start
+  with" in one card the width of Home (`TaskRowList`), each opening into the
+  starter card. The starter's view no longer has steps or a time: suggested
+  tasks carry neither, so the "What Max will do" pane and the "Start here"
+  tag are gone.
 
 ## Otto's email
 

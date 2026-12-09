@@ -1,18 +1,33 @@
 import { Text } from "@/components/atoms/Text/Text";
+import { cn } from "@/lib/utils";
 import type { HomeTaskFact } from "../../types";
 
 interface Props {
   facts: HomeTaskFact[];
+  /** `muted` sits on a card, under its ask; `raised` sits on a card's
+   *  muted work pane, as a surface with a hairline. */
+  variant?: "muted" | "raised";
 }
 
-/** The few facts the decision rests on: To, From, Sends. */
-export function FactTable({ facts }: Props) {
+const BOX = {
+  muted: "mt-3.5 bg-surface-muted",
+  raised: "border border-separator bg-surface",
+};
+
+/** Short facts as label and value rows: what a decision rests on (To,
+ *  From, Sends), or what a starter will give. */
+export function FactTable({ facts, variant = "muted" }: Props) {
   if (!facts.length) return null;
   return (
-    <dl className="mt-3.5 divide-y divide-separator rounded-2xl bg-surface-muted px-3.5 py-1">
-      {facts.map((fact) => (
+    <dl
+      className={cn(
+        "divide-y divide-separator rounded-2xl px-3.5 py-1",
+        BOX[variant],
+      )}
+    >
+      {facts.map((fact, index) => (
         <div
-          key={fact.label}
+          key={`${index}:${fact.label}`}
           className="flex items-baseline justify-between gap-3 py-2.5"
         >
           <dt className="shrink-0">

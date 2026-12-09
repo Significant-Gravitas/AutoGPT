@@ -1,85 +1,95 @@
 import { useId } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { cn } from "@/lib/utils";
 import type { HomeTaskStarterView } from "../../types";
 import { type AutoFocus, useFocusOnMount } from "../../useFocusOnMount";
+import { AskLines } from "../AskCard/components/AskLines";
 import { CardShell } from "../CardShell/CardShell";
-import { CardTag } from "../CardTag/CardTag";
 import { ExpertByline } from "../ExpertByline/ExpertByline";
-import { StepsPane } from "../StepsPane/StepsPane";
+import { LabelPill } from "../LabelPill/LabelPill";
 import { WhyNowPill } from "../WhyNowPill/WhyNowPill";
+import { starterReason } from "./helpers";
+import { WhatYouGet } from "./WhatYouGet";
 
 interface Props {
   starter: HomeTaskStarterView;
   isStarting?: boolean;
   canStart?: boolean;
-  /** Set when the person picked this starter from the list. */
+  /** Set when the person moved to this starter: focus goes to its ask. */
   autoFocus?: AutoFocus;
   onStart: (starter: HomeTaskStarterView) => void;
+  /** Leads with the next starter; none when this is the only one. */
+  onAnother?: () => void;
 }
 
-/** The first visit's one starter task, with the plan beside it. */
+/** The first visit's one starter, the width of Home: why it is offered, the
+ *  ask, and what the customer will get beside it when the plan stored it. */
 export function StarterCard({
   starter,
   isStarting = false,
   canStart = true,
   autoFocus = null,
   onStart,
+  onAnother,
 }: Props) {
   const headingId = useId();
   useFocusOnMount(headingId, autoFocus);
-  const plan = (
-    <StepsPane
-      plan
-      titleAs="h4"
-      title={`What ${starter.expert.name} will do`}
-      steps={starter.steps.map((name) => ({ name, state: "todo" }))}
-      note={starter.note}
-    />
-  );
+  const reason = starterReason(starter.why);
+  const gets = starter.gets ?? [];
   return (
     <CardShell
       labelledBy={headingId}
+      stackWork
       main={
         <>
-          <ExpertByline
-            expert={starter.expert}
-            end={<CardTag>Start here</CardTag>}
-          />
+          <ExpertByline expert={starter.expert} />
+          {reason ? (
+            <div className="mt-4 flex">
+              {reason.label ? (
+                <LabelPill slot="because" label={reason.label}>
+                  {reason.text}
+                </LabelPill>
+              ) : (
+                <WhyNowPill>{reason.text}</WhyNowPill>
+              )}
+            </div>
+          ) : null}
           <Text
             id={headingId}
             tabIndex={-1}
             as="h3"
             variant="h4"
             leading="snug"
-            className="mt-4 mb-2 text-balance break-words"
+            className={cn(
+              "mb-2 text-balance break-words",
+              reason ? "mt-2.5" : "mt-4",
+            )}
           >
             {starter.ask}
           </Text>
-          {starter.why ? <WhyNowPill>{starter.why}</WhyNowPill> : null}
-          <div className="mt-auto flex pt-4">
+          <AskLines note={starter.note} />
+          <div className="mt-auto flex flex-wrap gap-2 pt-4">
             <Button
-              className="flex-auto"
               loading={isStarting}
               disabled={!canStart}
               onClick={() => onStart(starter)}
             >
               Yes, start
             </Button>
+            {onAnother ? (
+              <Button
+                variant="secondary"
+                disabled={isStarting}
+                onClick={onAnother}
+              >
+                Show me another
+              </Button>
+            ) : null}
           </div>
-          {starter.eta ? (
-            <Text
-              variant="body-sm"
-              tone="secondary"
-              align="center"
-              className="mt-3 mb-1"
-            >
-              {starter.eta}
-            </Text>
-          ) : null}
         </>
       }
-      work={starter.steps.length ? plan : null}
+      work={gets.length ? <WhatYouGet gets={gets} /> : null}
     />
   );
 }
