@@ -19,6 +19,7 @@ from typesafe_sdk import Choice
 from backend.blocks.typesafe._client import call_jev
 from backend.copilot.model import ChatSession
 from backend.copilot.model_hint_profiles import PROFILES, ModelProfile, render_hint
+from backend.copilot.onboarding_interview import is_onboarding_interview
 from backend.copilot.service import (
     split_leading_server_blocks,
     strip_injected_context_for_display,
@@ -67,6 +68,9 @@ async def build_model_hint(
 ) -> str:
     """The ``<model_hint>`` block for this turn, or ``""``."""
     if not user_id or not _api_key or not request.strip():
+        return ""
+    # An interview has no ``run_capability``: a hint would name a block it cannot run.
+    if is_onboarding_interview(session):
         return ""
     if not await is_feature_enabled(Flag.COPILOT_MODEL_HINTS, user_id, default=False):
         return ""

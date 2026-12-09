@@ -8,7 +8,7 @@ import pytest
 from backend.blocks import get_block
 from backend.blocks.typesafe._client import JevCallResult
 from backend.copilot import model_hints
-from backend.copilot.model import ChatMessage, ChatSession
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND, ChatMessage, ChatSession
 from backend.copilot.model_hint_profiles import (
     MODEL_HINT_TAG,
     PROFILES,
@@ -154,6 +154,19 @@ async def test_without_the_flag_or_a_key_jev_is_never_called(
     hint = await model_hints.build_model_hint(
         "user-1", ChatSession.new("user-1", dry_run=False), "Make me a logo"
     )
+
+    assert hint == ""
+    jev.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_onboarding_interview_gets_no_hint_and_jev_is_never_called(
+    jev: AsyncMock,
+):
+    session = ChatSession.new("user-1", dry_run=False)
+    session.metadata.kind = ONBOARDING_INTERVIEW_KIND
+
+    hint = await model_hints.build_model_hint("user-1", session, "Make me a logo")
 
     assert hint == ""
     jev.assert_not_awaited()
