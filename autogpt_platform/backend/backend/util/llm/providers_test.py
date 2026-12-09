@@ -780,6 +780,15 @@ class TestSmallCallNativeReasoning:
         assert small_call_openai_reasoning(model, max_tokens) == expected
 
     @pytest.mark.parametrize(
+        ("ceiling", "cap"), [(288, 288), (100_000, SMALL_CALL_REASONING_FLOOR)]
+    )
+    def test_the_openai_floor_stays_inside_the_window(self, ceiling: int, cap: int):
+        assert small_call_openai_reasoning("gpt-6.1-sol", 16, ceiling) == (
+            {"effort": "low"},
+            cap,
+        )
+
+    @pytest.mark.parametrize(
         ("model", "max_tokens", "expected"),
         [
             ("claude-sonnet-5-5", 16, {"type": "between_tools"}),
@@ -1055,6 +1064,23 @@ class TestSmallCallReasoning:
     ):
         assert small_call_reasoning("mistralai/mistral-large-4-0", max_tokens) == (
             expected
+        )
+
+    @pytest.mark.parametrize(
+        ("ceiling", "cap"),
+        [
+            # A near-full prompt left 288 tokens: the floor can't go past them.
+            (288, 288),
+            (1, 16),
+            # A short prompt leaves plenty: the full floor.
+            (100_000, SMALL_CALL_REASONING_FLOOR),
+            (None, SMALL_CALL_REASONING_FLOOR),
+        ],
+    )
+    def test_the_floor_stays_inside_the_window(self, ceiling: int | None, cap: int):
+        assert small_call_reasoning("mistralai/mistral-large-4-0", 16, ceiling) == (
+            {"reasoning": {"effort": "low"}},
+            cap,
         )
 
     def test_a_routing_variant_reasons_like_its_model(self):
