@@ -66,7 +66,7 @@ export function SessionFilesView({ sessionId, scope, onBack }: Props) {
           {needle ? `Nothing matches "${query.trim()}".` : "Nothing here yet."}
         </Text>
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-border-base bg-surface p-1.5">
+        <div className="overflow-hidden rounded-xl border border-border-base bg-surface p-1.5">
           {shown.map((file) => (
             <WorkspaceFileRow
               key={file.item.id}

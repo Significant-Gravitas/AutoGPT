@@ -26,7 +26,7 @@ interface Props {
  *  the expert's page; a row of them would not fit the panel. */
 export function WorkflowSteps({ chain }: Props) {
   return (
-    <ol className="flex flex-col rounded-2xl border border-border-base bg-surface p-1.5">
+    <ol className="flex flex-col rounded-xl border border-border-base bg-surface p-1.5">
       {chain.map((item, index) => (
         <li
           key={`${item.kind}-${item.provider ?? ""}-${index}`}

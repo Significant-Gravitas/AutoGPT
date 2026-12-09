@@ -22,7 +22,7 @@ interface Props {
  *  what ran and when. */
 export function RunRows({ runs }: Props) {
   return (
-    <div className="flex flex-col rounded-2xl border border-border-base bg-surface p-1.5">
+    <div className="flex flex-col rounded-xl border border-border-base bg-surface p-1.5">
       {runs.map((run) => (
         <RunRowButton key={run.key} run={run} />
       ))}

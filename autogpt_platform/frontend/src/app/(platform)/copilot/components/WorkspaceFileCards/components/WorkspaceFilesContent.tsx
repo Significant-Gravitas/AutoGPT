@@ -151,7 +151,10 @@ function Body({
     );
   }
 
-  const visibleFiles = showAll ? files : files.slice(0, COLLAPSED_FILE_COUNT);
+  const isExpanded = showAll && !onShowAll;
+  const visibleFiles = isExpanded
+    ? files
+    : files.slice(0, COLLAPSED_FILE_COUNT);
   const hiddenCount = files.length - visibleFiles.length;
 
   return (
@@ -189,7 +192,7 @@ function Body({
           onClick={onShowAll ?? (() => setShowAll(!showAll))}
           className="w-full py-2 text-center text-body-sm leading-inherit text-foreground-tertiary transition-colors hover:text-foreground-emphasis"
         >
-          {showAll ? "Show less" : `Show more (${hiddenCount})`}
+          {isExpanded ? "Show less" : `Show more (${hiddenCount})`}
         </button>
       )}
     </>

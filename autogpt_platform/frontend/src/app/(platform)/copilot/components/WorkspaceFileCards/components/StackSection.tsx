@@ -36,7 +36,7 @@ export function StackSection({
       {plain ? (
         <div>{children}</div>
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-border-base bg-surface p-1.5">
+        <div className="overflow-hidden rounded-xl border border-border-base bg-surface p-1.5">
           {children}
         </div>
       )}

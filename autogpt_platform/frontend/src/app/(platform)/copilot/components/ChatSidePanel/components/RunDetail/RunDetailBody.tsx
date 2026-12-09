@@ -61,7 +61,7 @@ export function RunDetailBody({ graphId, executionId, agent }: Props) {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="rounded-2xl border border-border-base bg-surface p-1.5">
+      <div className="rounded-xl border border-border-base bg-surface p-1.5">
         <Fact label="Status">
           <RunStatusBadge status={run.status} />
         </Fact>

@@ -59,7 +59,7 @@ export function ProfileView({
 
       {needsYou}
 
-      <div className="rounded-2xl border border-border-base bg-surface p-1.5">
+      <div className="rounded-xl border border-border-base bg-surface p-1.5">
         <ProfileNavRow
           icon={Calendar03Icon}
           label="Schedules"

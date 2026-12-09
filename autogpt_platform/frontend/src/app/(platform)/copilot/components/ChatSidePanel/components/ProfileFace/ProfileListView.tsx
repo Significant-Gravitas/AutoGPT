@@ -127,7 +127,7 @@ export function ProfileListView({
           Nothing matches &quot;{query.trim()}&quot;.
         </Text>
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-border-base bg-surface p-1.5">
+        <div className="overflow-hidden rounded-xl border border-border-base bg-surface p-1.5">
           {shown.map((item) => (
             <ProfileRow
               key={item.id}
