@@ -255,7 +255,7 @@ async def test_a_model_that_cannot_answer_changes_nothing(small_model, mocker, f
 
 
 def test_the_instructions_follow_the_copy_rules():
-    needed = level3.WordsNeeded(title=True, result=True, settle=True)
+    needed = level3.WordsNeeded(title=True, result=True, settle=True, next_step=True)
     text = level3.SYSTEM_PROMPT + level3.asks(needed)
 
     for word in ("agent", "graph", "copilot", "autopilot", " job"):
