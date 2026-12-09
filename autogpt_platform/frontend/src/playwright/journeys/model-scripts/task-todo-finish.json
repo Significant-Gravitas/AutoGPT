@@ -1,5 +1,5 @@
 {
-  "description": "Told to go on, the expert works through the open task: it ticks the first step and writes report.md, ticks the rest, offers the next step (a repeat on 29 February, which never fires during a run) with what it found and three points, and sums up. Its user message carries the task's <expert_task> block, so the expert carries on from the step in progress. expert-tasks-journey.spec.ts follows it (journeys 2, 3 and 11).",
+  "description": "Told to go on, the expert works through the open task: it ticks the first step and writes report.md, ticks the rest, offers the next step (a repeat on 29 February, which never fires during a run) with what it found and three points, and sums up. Its user message carries the task's <expert_task> block, so the expert carries on from the step in progress. expert-tasks-journey.spec.ts follows it (journeys 3 and 11; journey 2 runs task-todo-finish-held.json, the same turns with a held reply).",
   "title": "The weekly report",
   "turns": [
     {

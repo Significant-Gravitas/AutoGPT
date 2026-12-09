@@ -66,6 +66,7 @@ import starterOn from "./model-scripts/task-starter-on.json";
 import ottoTodo from "./model-scripts/task-otto-todo.json";
 import todoStart from "./model-scripts/task-todo-start.json";
 import todoFinish from "./model-scripts/task-todo-finish.json";
+import todoFinishHeld from "./model-scripts/task-todo-finish-held.json";
 import todoHeld from "./model-scripts/task-todo-held.json";
 import todoFirstReply from "./model-scripts/task-todo-first-reply.json";
 import unrelatedQuestion from "./model-scripts/task-unrelated-question.json";
@@ -76,7 +77,10 @@ import approvalsTen from "./model-scripts/task-approvals-ten.json";
 import approvalsDeclined from "./model-scripts/task-approvals-declined.json";
 import {
   approveButton,
+  expectOneTaskInMotion,
   holdHomeFeed,
+  homeHeading,
+  homeSection,
   includeToggle,
   includeToggles,
   isReviewAction,
@@ -300,18 +304,44 @@ test.describe("tasks, flag on", () => {
 
   test("J2. a to-do list becomes a task card whose steps tick and which finishes with a result and a next step", async ({
     page,
+    context,
     journeyUser,
+    heldReplies,
   }) => {
     test.setTimeout(JOURNEY_TIMEOUT);
     const chat = await startReportTask(page, "J2");
-    const finish = scriptedRun("task-todo-finish");
+    const finish = scriptedRun("task-todo-finish-held");
     let taskID = "";
 
-    await test.step("J2.3 the card's steps only move forward while the expert works", async () => {
+    await test.step("J2.3 told to go on, the expert works, its reply held open", async () => {
       taskID = chat.taskID;
-      const card = taskCard(page, taskID);
       await recordDoneSteps(page);
+      heldReplies.hold(finish.nonce);
       await sendMessage(page, `Go on and finish it. ${finish.marker}`);
+      await expect(
+        page.getByText(/^The report is/),
+        "the held reply should have started",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+    });
+
+    await test.step("J2.3b while the expert works, Home lists the task in motion with its step count, and never says You're clear", async () => {
+      const feed = await homeFeed(page);
+      expect(
+        feed.in_motion?.map((task) => task.id),
+        "the feed lists the task in motion",
+      ).toEqual([taskID]);
+      const home = await context.newPage();
+      try {
+        await openTasksHome(home);
+        await expectOneTaskInMotion(home, 3);
+      } finally {
+        await home.close();
+      }
+      await heldReplies.release(finish.nonce);
+    });
+
+    await test.step("J2.3c the card's steps only moved forward while the expert worked", async () => {
+      const card = taskCard(page, taskID);
       await expect(card, "the card should say Done").toHaveAttribute(
         "data-status",
         "done",
@@ -337,7 +367,8 @@ test.describe("tasks, flag on", () => {
         "the result should list report.md",
       ).toBeVisible();
       const offer = nextStepOffer(card);
-      const offered = (todoFinish as ModelScript).turns[2].tool_calls![0].input;
+      const offered = (todoFinishHeld as ModelScript).turns[2].tool_calls![0]
+        .input;
       await expect(
         offer,
         "the card should ask about the next step",
@@ -359,7 +390,8 @@ test.describe("tasks, flag on", () => {
       expect(task.result?.files.map((file) => file.name)).toEqual([
         "report.md",
       ]);
-      const offered = (todoFinish as ModelScript).turns[2].tool_calls![0].input;
+      const offered = (todoFinishHeld as ModelScript).turns[2].tool_calls![0]
+        .input;
       expect(
         [task.result?.found, task.result?.points],
         "the result keeps what the expert found and its points",
@@ -384,7 +416,7 @@ test.describe("tasks, flag on", () => {
 
     await test.step("J2.6 each model turn ran once and was charged as billed", async () => {
       expectEachTurnOnce(await readJournal(chat.nonce), todoStart);
-      expectEachTurnOnce(await readJournal(finish.nonce), todoFinish);
+      expectEachTurnOnce(await readJournal(finish.nonce), todoFinishHeld);
       await expectChargedWhatWasBilled(
         journeyUser.id!,
         [chat.nonce, finish.nonce],
@@ -529,13 +561,14 @@ test.describe("tasks, flag on", () => {
       ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
     });
 
-    await test.step("J7.4 the person leaves for Home while the expert works, and the reply finishes", async () => {
+    await test.step("J7.4 the person leaves for Home while the expert works: In motion lists the task with its step count; then the reply finishes", async () => {
       await openTasksHome(page);
+      await expectOneTaskInMotion(page, 3);
       await heldReplies.release(held.nonce);
       await expectChatSettled(page, chat.sessionID);
     });
 
-    await test.step("J7.5 Home shows the task's result, and marks it seen once shown", async () => {
+    await test.step("J7.5 Home shows the task's result under Ready for you, and marks it seen once shown", async () => {
       let resultCard: HomeCard | undefined;
       await expect
         .poll(
@@ -565,8 +598,10 @@ test.describe("tasks, flag on", () => {
       void seen.catch(() => undefined);
       await page.reload();
       await expect(
-        yourTasks(page).getByRole("button", { name: "Open report.md" }),
-        "Home's result card lists the file",
+        homeSection(page, "Ready for you").getByRole("button", {
+          name: "Open report.md",
+        }),
+        "Home's result card sits under Ready for you and lists the file",
       ).toBeVisible({ timeout: KEEPER_TIMEOUT });
       await seen;
       await expect
@@ -1152,17 +1187,22 @@ test.describe("tasks, flag on", () => {
       ).toHaveCount(0);
     });
 
-    await test.step("J17.3 Home shows the expert working while the reply is held, never Ready", async () => {
+    await test.step("J17.3 Home lists the task in motion and shows the expert working while the reply is held, never Ready or clear", async () => {
       const feed = await homeFeed(page);
       const row = feed.team.find((member) => member.expert?.id === expert.id);
       expect(row?.state, "the team row has the expert working").toBe("working");
       expect(feed.summary.working, "one task in motion").toBe(1);
+      expect(
+        feed.in_motion?.map((task) => task.id),
+        "the feed lists the task in motion",
+      ).toEqual([taskID]);
       await openTasksHome(page);
       const line = await teamMemberLine(page, expert.name);
       expect(line, "Home's team row never says Ready").not.toBe("Ready");
       expect(line, "Home's team row says what the expert works on").toBe(
         row?.line ?? "Working",
       );
+      await expectOneTaskInMotion(page, 3);
     });
 
     await test.step("J17.4 once the reply ends, the chat still has the one task", async () => {
@@ -1322,8 +1362,10 @@ test.describe("tasks, flag on", () => {
       ).toEqual(["result", "DONE"]);
       await page.reload();
       await expect(
-        yourTasks(page).getByRole("button", { name: "Open report.md" }),
-        "Home's result card lists the file",
+        homeSection(page, "Ready for you").getByRole("button", {
+          name: "Open report.md",
+        }),
+        "Home's result card sits under Ready for you and lists the file",
       ).toBeVisible({ timeout: KEEPER_TIMEOUT });
       await openChat(page, ottoChat);
       const pointer = pointerCards(page);
@@ -2095,7 +2137,7 @@ test.describe("tasks with approvals, flag on", () => {
     });
   });
 
-  test("J15. an approval that arrives while Home shows a result takes the front", async ({
+  test("J15. an approval that arrives while Home shows a result is in front under Needs you, and the result stays under Ready for you", async ({
     page,
     context,
     journeyUser,
@@ -2132,7 +2174,7 @@ test.describe("tasks with approvals, flag on", () => {
       );
     });
 
-    await test.step("J15.3 Home shows the result card in front", async () => {
+    await test.step("J15.3 Home shows the result card under Ready for you", async () => {
       let resultCard: HomeCard | undefined;
       await expect
         .poll(
@@ -2149,13 +2191,14 @@ test.describe("tasks with approvals, flag on", () => {
         )
         .toBe("result");
       resultAsk = resultCard!.ask;
-      const region = await openTasksHome(page);
+      await openTasksHome(page);
+      const ready = homeSection(page, "Ready for you");
       await expect(
-        region.getByRole("article", { name: resultAsk }),
-        "the result should be the card in front",
+        ready.getByRole("article", { name: resultAsk }),
+        "the result should sit under Ready for you",
       ).toBeVisible();
       await expect(
-        region.getByRole("button", { name: "Open report.md" }),
+        ready.getByRole("button", { name: "Open report.md" }),
       ).toBeVisible();
     });
 
@@ -2171,7 +2214,7 @@ test.describe("tasks with approvals, flag on", () => {
       expect(approval.taskID, "a task of its own").not.toBe(chat.taskID);
     });
 
-    await test.step("J15.5 back on Home, the ask takes the front from the result", async () => {
+    await test.step("J15.5 back on Home, the ask is in front under Needs you, and the result stays under Ready for you", async () => {
       await page.bringToFront();
       const read = page.waitForResponse(
         (response) =>
@@ -2185,27 +2228,22 @@ test.describe("tasks with approvals, flag on", () => {
         window.dispatchEvent(new Event("visibilitychange")),
       );
       await read;
-      const region = yourTasks(page);
       await expect(
-        region.getByRole("article", {
+        homeSection(page, "Needs you").getByRole("article", {
           name: `OK to create library folder “${folder}”?`,
         }),
-        "the new ask should be the card in front",
+        "the new ask should be the card in front under Needs you",
       ).toBeVisible();
       await expect(
-        region.getByRole("article", { name: resultAsk }),
-        "the result should wait as a step",
-      ).toHaveCount(0);
+        homeSection(page, "Ready for you").getByRole("article", {
+          name: resultAsk,
+        }),
+        "the result should stay under Ready for you, never a step",
+      ).toBeVisible();
       await expect(
-        region
-          .getByRole("group", { name: "Cards" })
-          .locator('[aria-current="step"]'),
-        "the step marked current should be the ask, first of two",
-      ).toHaveAttribute("aria-label", /, card 1 of 2$/);
-      await expect(
-        region.getByRole("heading", { level: 2, name: "1 thing needs you" }),
+        homeHeading(page),
         "the heading should count the ask in front",
-      ).toBeVisible();
+      ).toHaveText("One decision is waiting");
     });
 
     await test.step("J15.6 each model turn ran once and was charged as billed", async () => {

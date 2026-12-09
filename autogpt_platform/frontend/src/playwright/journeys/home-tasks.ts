@@ -6,8 +6,9 @@ import {
   type Route,
 } from "@playwright/test";
 
-// Home with tasks on (home/components/HomeTasks): one card at a time under
-// the message box, grouped approvals with a tick each, and the team row.
+// Home with tasks on (home/components/HomeTasks): a heading that sums up the
+// page, then the sections Needs you (one decision at a time), Ready for you,
+// In motion and Every week, grouped approvals with a tick each, and the team.
 
 /** Opens Home and returns its tasks region once the feed has drawn. */
 export async function openTasksHome(page: Page) {
@@ -25,6 +26,39 @@ export async function openTasksHome(page: Page) {
 
 export function yourTasks(page: Page) {
   return page.getByRole("region", { name: "Your tasks", exact: true });
+}
+
+/** One of Home's sections by its heading: "Needs you", "Ready for you",
+ *  "In motion", "Every week" or "Your team". */
+export function homeSection(page: Page, name: string) {
+  return yourTasks(page).getByRole("region", { name, exact: true });
+}
+
+/** The heading that sums up Home: "One decision is waiting". */
+export function homeHeading(page: Page) {
+  return yourTasks(page).getByRole("heading", { level: 2 }).first();
+}
+
+/** Checks In motion lists one task, with its steps' meter out of `total`
+ *  ("Step 2 of 3"), and that the heading counts it, never "You're clear". */
+export async function expectOneTaskInMotion(page: Page, total: number) {
+  const motion = homeSection(page, "In motion");
+  await expect(
+    motion.getByRole("listitem"),
+    "In motion should list the task",
+  ).toHaveCount(1);
+  const meter = motion.getByRole("progressbar");
+  await expect(meter, "the row's meter counts its steps").toHaveAttribute(
+    "aria-valuemax",
+    String(total),
+  );
+  const count = new RegExp(`^Step [1-${total}] of ${total}$`);
+  await expect(meter).toHaveAttribute("aria-valuetext", count);
+  await expect(motion.getByText(count)).toBeVisible();
+  await expect(
+    homeHeading(page),
+    "the heading counts the task in motion, never You're clear",
+  ).toHaveText("One task is in motion");
 }
 
 const HOME_FEED = "**/api/proxy/api/tasks/home";
