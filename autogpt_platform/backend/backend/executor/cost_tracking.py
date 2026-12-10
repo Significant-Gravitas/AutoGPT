@@ -181,7 +181,7 @@ def resolve_tracking(
     if provider in _WALLTIME_BILLED_PROVIDERS:
         return "walltime_seconds", round(stats.walltime, 3) if stats.walltime else 0.0
 
-    # Per-request: Google Maps, Ideogram, Nvidia, Apollo, etc.
+    # Per-request: Google Maps, Nvidia, Apollo, etc.
     # All billed per API call - count 1 per block execution.
     return "per_run", 1.0
 

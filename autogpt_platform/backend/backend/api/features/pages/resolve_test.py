@@ -476,7 +476,7 @@ async def test_a_gone_source_and_one_that_failed_to_load_read_differently(
 
 FIXTURE = (
     Path(__file__).parents[5]
-    / "frontend/src/app/(platform)/copilot/tools/DesignPage/__tests__"
+    / "frontend/src/app/(platform)/copilot/components/DesignPage/__tests__"
     / "pageOutput.json"
 )
 
