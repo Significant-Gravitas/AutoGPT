@@ -706,14 +706,21 @@ async def test_platform_info_reaches_a_client_without_ottos_instructions(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "filename",
+    ["notes.txt", "build_state.json"],
+    ids=["a file", "a name Otto keeps for its own working file"],
+)
 async def test_a_file_one_mcp_call_saves_is_found_by_name_in_the_next(
     mocker: pytest_mock.MockerFixture,
     no_tenancy_lookups: mock.AsyncMock,
     setup_test_data: dict[str, Any],
+    filename: str,
 ):
     """Each MCP call runs in a session made for it alone, so a path can't
     depend on that session: a name one call saves is the same file to the
-    next, as it is to the v2 files API."""
+    next, as it is to the v2 files API. The client chose the name, so it is
+    listed even when Otto uses the same name for a working file."""
     user_id = setup_test_data["user"].id
     mocker.patch(
         "backend.api.external.v2.mcp_server.get_access_token",
@@ -724,11 +731,11 @@ async def test_a_file_one_mcp_call_saves_is_found_by_name_in_the_next(
     mocker.patch.object(
         TOOL_LIMITERS["write_workspace_file"], "check", new_callable=mock.AsyncMock
     )
-    path = f"/mcp-{uuid.uuid4().hex[:8]}/notes.txt"
+    path = f"/mcp-{uuid.uuid4().hex[:8]}/{filename}"
 
     saved = await _call(
         "write_workspace_file",
-        {"filename": "notes.txt", "path": path, "content": "kept"},
+        {"filename": filename, "path": path, "content": "kept"},
     )
     read = await _call("read_workspace_file", {"path": path})
     listed = await _call("list_workspace_files", {})

@@ -357,6 +357,10 @@ class WorkspaceFileMetadataResponse(ToolResponseBase):
 
 # What write_workspace_file stamps on every file it writes.
 AGENT_CREATED_METADATA = {"origin": "agent-created"}
+# An MCP client names what it saves, so a name Otto reserves for its own
+# working files (build_state.json) is the user's choice there: the purpose
+# keeps the file listed.
+CLIENT_SAVED_METADATA = {**AGENT_CREATED_METADATA, "purpose": "deliverable"}
 
 
 class WorkspaceWriteResponse(ToolResponseBase):
@@ -1254,7 +1258,11 @@ class WriteWorkspaceFileTool(BaseTool):
                 path=path,
                 mime_type=mime_type,
                 overwrite=overwrite,
-                metadata=AGENT_CREATED_METADATA,
+                metadata=(
+                    CLIENT_SAVED_METADATA
+                    if session.external_caller
+                    else AGENT_CREATED_METADATA
+                ),
             )
 
             # Build informative source label and message.
