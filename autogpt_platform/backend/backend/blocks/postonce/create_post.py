@@ -57,7 +57,7 @@ class PostOnceCreatePostBlock(Block):
         )
         idempotency_key: str = SchemaField(
             description="Reusing a key with the same input returns the original "
-            "post instead of posting twice",
+            "post instead of posting twice. Defaults to this node run's ID",
             default="",
             advanced=True,
         )
@@ -109,7 +109,11 @@ class PostOnceCreatePostBlock(Block):
         **kwargs,
     ) -> BlockOutput:
         payload = build_payload(input_data, execution_context.user_timezone)
-        post = await self._create(credentials, payload, input_data.idempotency_key)
+        # Fall back to the node run's ID so a redelivered run cannot post twice.
+        idempotency_key = (
+            input_data.idempotency_key or execution_context.node_exec_id or ""
+        )
+        post = await self._create(credentials, payload, idempotency_key)
         for output in post_outputs(post):
             yield output
 

@@ -24,7 +24,7 @@ The block sends one `POST /posts` request with a target for each account ID, the
 | content_overrides | Different text for some accounts, keyed by account ID | Dict[str, str] | No |
 | platform_options | Platform settings keyed by account ID, e.g. {"<youtube account>": {"title": "Launch video"}} | Dict[str, Dict[str, Any]] | No |
 | external_id | Your own reference for this post | str | No |
-| idempotency_key | Reusing a key with the same input returns the original post instead of posting twice | str | No |
+| idempotency_key | Reusing a key with the same input returns the original post instead of posting twice. Defaults to this node run's ID | str | No |
 
 ### Outputs
 

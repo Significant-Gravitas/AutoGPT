@@ -28,6 +28,7 @@ from backend.blocks.postonce.analytics import (
     PostOnceGetPostAnalyticsBlock,
 )
 from backend.blocks.postonce.create_post import PostOnceCreatePostBlock, build_payload
+from backend.data.execution import ExecutionContext
 from backend.sdk import APIKeyCredentials, SecretStr
 from backend.sdk.registry import AutoRegistry
 
@@ -264,6 +265,38 @@ def test_main_create_post_fields_are_not_advanced():
     fields = PostOnceCreatePostBlock.Input.model_json_schema()["properties"]
     for name in ("content", "media_urls", "publish_at"):
         assert fields[name].get("advanced") is False, name
+
+
+@pytest.mark.parametrize(
+    "key, node_exec_id, sent",
+    [
+        ("", "node-exec-1", "node-exec-1"),
+        ("mine", "node-exec-1", "mine"),
+        ("", None, ""),
+    ],
+)
+@pytest.mark.asyncio
+async def test_create_post_keys_on_the_node_run_by_default(
+    key: str, node_exec_id: str | None, sent: str
+):
+    block = PostOnceCreatePostBlock()
+    create = mock.AsyncMock(return_value={"id": "p1", "status": "scheduled"})
+    input_data = PostOnceCreatePostBlock.Input.model_validate(
+        {
+            "credentials": CREDENTIALS_INPUT,
+            "account_ids": ["acc_1"],
+            "content": "Hello",
+            "idempotency_key": key,
+        }
+    )
+    with mock.patch.object(block, "_create", create):
+        async for _ in block.run(
+            input_data,
+            credentials=CREDENTIALS,
+            execution_context=ExecutionContext(node_exec_id=node_exec_id),
+        ):
+            pass
+    assert create.call_args.args[2] == sent
 
 
 @pytest.mark.parametrize(
