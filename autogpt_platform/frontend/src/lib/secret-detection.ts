@@ -95,10 +95,10 @@ const SAVEABLE_PATTERNS: {
     service: "GitHub",
     noun: "token",
   },
-  // Bot and user tokens; not the rotating "xoxe.xoxb-" form, which expires
-  // within hours.
+  // Bot tokens, which the Slack connection takes; not the rotating
+  // "xoxe.xoxb-" form, which expires within hours.
   {
-    pattern: /(?<![.\w])xox[bp]-\d+-[A-Za-z0-9-]{10,}/g,
+    pattern: /(?<![.\w])xoxb-\d+-[A-Za-z0-9-]{10,}/g,
     provider: "slack",
     service: "Slack",
     noun: "token",

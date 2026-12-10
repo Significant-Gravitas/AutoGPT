@@ -140,7 +140,9 @@ describe("a key pasted into the chat box", () => {
   it("saves as a connection, and the message sent names it instead of holding the key", async () => {
     const requests = arrange();
     renderHost();
-    const user = await pasteIntoComposer(`Use this key: ${OPENAI_KEY}`);
+    const user = await pasteIntoComposer(
+      `Use this key: ${OPENAI_KEY} for invoices`,
+    );
 
     const notice = screen.getByTestId("secret-paste-notice");
     await within(notice).findByText(/this looks like an openai key/i);
@@ -179,16 +181,19 @@ describe("a key pasted into the chat box", () => {
 
     // The box shows the connection's name where the key was.
     await waitFor(() =>
-      expect(composer().textContent).toBe(`Please Use this key: ${savedName}`),
+      expect(composer().textContent).toBe(
+        `Please Use this key: ${savedName} for invoices`,
+      ),
     );
     expect(composer().textContent).not.toContain(OPENAI_KEY);
     expect(within(notice).queryByText(/looks like/i)).toBeNull();
     // Typing goes on after the name.
-    expect(document.activeElement).toBe(composer());
-    await user.keyboard(" thanks");
+    // The caret sits right after the name, not at the end of the message.
+    await waitFor(() => expect(document.activeElement).toBe(composer()));
+    await user.keyboard(" now");
     await waitFor(() =>
       expect(composer().textContent).toBe(
-        `Please Use this key: ${savedName} thanks`,
+        `Please Use this key: ${savedName} now for invoices`,
       ),
     );
 
@@ -196,7 +201,7 @@ describe("a key pasted into the chat box", () => {
 
     await waitFor(() => expect(requests.streamBodies).toHaveLength(1));
     expect(sentMessages(requests)).toEqual([
-      `Please Use this key: [${savedName}](credential://openai/${CREDENTIAL_ID}) thanks`,
+      `Please Use this key: [${savedName}](credential://openai/${CREDENTIAL_ID}) now for invoices`,
     ]);
     expect(requests.streamBodies[0]).not.toContain(OPENAI_KEY);
   });

@@ -112,11 +112,6 @@ describe("findSaveableSecret", () => {
       "slack",
     ],
     [
-      "Slack user token",
-      sample("xo", "xp-123456789012-98765-AbCdEfGhIjKl"),
-      "slack",
-    ],
-    [
       "Stripe live key",
       sample("sk_", "live_" + ALNUM_40.slice(0, 24)),
       "stripe",
@@ -127,6 +122,8 @@ describe("findSaveableSecret", () => {
       "stripe",
     ],
   ])("offers to save a %s", (_name, secret, provider) => {
+    // The button only shows with the warning, so the warning must flag it too.
+    expect(containsLikelySecret(secret)).toBe(true);
     const found = findSaveableSecret(`use ${secret}. thanks`);
     expect(found?.provider).toBe(provider);
     expect(found?.value).toBe(secret);
@@ -137,6 +134,7 @@ describe("findSaveableSecret", () => {
     ["an OpenAI admin key", sample("sk-admin-", ALNUM_40)],
     ["an Anthropic OAuth token", sample("sk-ant-oat01-", ALNUM_40)],
     ["a GitHub server-to-server token", sample("ghs_", ALNUM_40.slice(0, 36))],
+    ["a Slack user token", sample("xo", "xp-123456789012-98765-AbCdEfGhIjKl")],
     ["a Slack refresh token", sample("xo", "xe-1-My0xNi0yNDY4MDEz-AbCdEfGh")],
     [
       "a Slack rotating bot token",
