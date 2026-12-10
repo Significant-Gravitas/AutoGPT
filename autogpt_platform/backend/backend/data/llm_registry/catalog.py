@@ -100,6 +100,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="claude-haiku-4-5-20251001",
                 display_name="Claude Haiku 4.5",
                 provider="anthropic",
+                # Thinks only when asked (Anthropic's thinking page, 2026-12-09).
+                small_call_reasoning="not_by_default",
                 creator="anthropic",
                 context_window=200000,
                 supports_image_input=True,
@@ -137,6 +139,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                # Thinks by default; takes thinking `disabled` at `high` effort or
+                # below, which covers its default (Anthropic's thinking page,
+                # 2026-12-09).
+                small_call_reasoning="off",
                 # OpenRouter live listing 2026-10-08 (anthropic/claude-haiku-5.5):
                 # $0.10/1M in, $0.50/1M out, cache read $0.01/1M, cache write
                 # (5m) $0.125/1M. Credits use that base tier (standard 1.5x
@@ -157,6 +163,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="claude-opus-4-5-20251101",
                 display_name="Claude Opus 4.5",
                 provider="anthropic",
+                # Thinks only when asked (Anthropic's thinking page, 2026-12-09).
+                small_call_reasoning="not_by_default",
                 creator="anthropic",
                 context_window=200000,
                 supports_image_input=True,
@@ -180,6 +188,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="claude-opus-4-6",
                 display_name="Claude Opus 4.6",
                 provider="anthropic",
+                # Thinks only when asked (Anthropic's thinking page, 2026-12-09).
+                small_call_reasoning="not_by_default",
                 creator="anthropic",
                 context_window=200000,
                 supports_image_input=True,
@@ -198,6 +208,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="claude-opus-4-7",
                 display_name="Claude Opus 4.7",
                 provider="anthropic",
+                # Thinks only when asked (Anthropic's thinking page, 2026-12-09).
+                small_call_reasoning="not_by_default",
                 creator="anthropic",
                 context_window=200000,
                 supports_image_input=True,
@@ -220,6 +232,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="claude-opus-4-8",
                 display_name="Claude Opus 4.8",
                 provider="anthropic",
+                # Thinks only when asked (Anthropic's thinking page, 2026-12-09).
+                small_call_reasoning="not_by_default",
                 creator="anthropic",
                 context_window=200000,
                 supports_image_input=True,
@@ -258,6 +272,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                # Thinks by default; takes thinking `disabled` at `high` effort or
+                # below, which covers its default (Anthropic's thinking page,
+                # 2026-12-09).
+                small_call_reasoning="off",
                 # Anthropic list price $5/$25 per Mtok; cache read $0.50,
                 # cache write (5m) $6.25.
                 cost=CatalogModelCost(
@@ -286,6 +304,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                # Thinking can't be turned off (`disabled` and `between_tools` are 400s);
+                # `low` is its least effort (Anthropic's thinking and effort pages,
+                # 2026-12-09).
+                small_call_reasoning="low",
                 # Sticker price $4/$20 per Mtok, undercutting Opus 5's
                 # $5/$25 at launch. Cache read $0.20/1M, cache write
                 # (5m) $5/1M — live OpenRouter rates as of 2026-09-22.
@@ -305,6 +327,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="claude-sonnet-4-5-20250929",
                 display_name="Claude Sonnet 4.5",
                 provider="anthropic",
+                # Thinks only when asked (Anthropic's thinking page, 2026-12-09).
+                small_call_reasoning="not_by_default",
                 creator="anthropic",
                 context_window=200000,
                 supports_image_input=True,
@@ -328,6 +352,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="claude-sonnet-4-6",
                 display_name="Claude Sonnet 4.6",
                 provider="anthropic",
+                # Thinks only when asked (Anthropic's thinking page, 2026-12-09).
+                small_call_reasoning="not_by_default",
                 creator="anthropic",
                 context_window=200000,
                 supports_image_input=True,
@@ -363,6 +389,9 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                # Thinks by default; takes thinking `disabled` (Anthropic's thinking
+                # page, 2026-12-09).
+                small_call_reasoning="off",
                 # Anthropic list price $2/$10 per Mtok; cache read $0.20,
                 # cache write (5m) $2.50 (platform.claude.com pricing page,
                 # read 2026-12-03; the scheduled rise to $3/$15 was
@@ -394,6 +423,9 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                # Thinks by default and answers `disabled` with a 400; `between_tools`
+                # turns up-front thinking off (Anthropic's thinking page, 2026-12-09).
+                small_call_reasoning="between_tools",
                 # Sticker price $2/$10 per Mtok, undercutting Sonnet 5's
                 # $3/$15 sticker. Cache read $0.10/1M (5% of input on Sonnet
                 # 5.5, not the usual 10%), cache write (5m) $2.50/1M, (1h)
@@ -427,6 +459,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                # Thinking can't be turned off (`disabled` and `between_tools` are 400s);
+                # `low` is its least effort (Anthropic's thinking and effort pages,
+                # 2026-12-09).
+                small_call_reasoning="low",
                 # $10/1M in, $50/1M out (Anthropic list price, unchanged
                 # from Fable 5) at the catalog's standard usd_per_1m x 150
                 # factor -> 1500/7500 credits, matching gpt-6-astra which
@@ -461,6 +497,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                # Thinking can't be turned off (`disabled` and `between_tools` are 400s);
+                # `low` is its least effort (Anthropic's thinking and effort pages,
+                # 2026-12-09).
+                small_call_reasoning="low",
                 # $8/1M in, $40/1M out (Anthropic list price, 20% below
                 # Fable 5.1's $10/$50; checked 2026-11-10 against the
                 # models/fable-5-2 "What's new" pricing table) at the
@@ -651,6 +691,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="amazon/nova-lite-v1",
                 display_name="Nova Lite V1",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="amazon",
                 context_window=300000,
                 supports_image_input=True,
@@ -668,6 +709,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="amazon/nova-micro-v1",
                 display_name="Nova Micro V1",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="amazon",
                 context_window=128000,
                 max_output_tokens=5120,
@@ -684,6 +726,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="amazon/nova-pro-v1",
                 display_name="Nova Pro V1",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="amazon",
                 context_window=300000,
                 supports_image_input=True,
@@ -702,6 +745,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="cohere/command-a-03-2025",
                 display_name="Command A 03.2025",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="cohere",
                 context_window=256000,
                 max_output_tokens=8192,
@@ -725,6 +769,9 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                # Answers 400 to `enabled: false` and `effort: none` ("thinking must be
+                # enabled"), and OpenRouter lists no effort level.
+                small_call_reasoning="mandatory",
                 # Live OpenRouter listing 2026-12-03: Cohere is the only
                 # endpoint, $0.30/$1.50 per 1M, cache read $0.15/1M.
                 cost=CatalogModelCost(
@@ -780,6 +827,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="deepseek/deepseek-chat",
                 display_name="DeepSeek Chat",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="deepseek",
                 context_window=64000,
                 max_output_tokens=2048,
@@ -801,6 +849,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=163840,
                 price_tier=1,
                 supports_reasoning=True,
+                small_call_reasoning="mandatory",
                 # OpenRouter 2026-12-02, median of 4 providers (SiliconFlow):
                 # $0.50/$2.18 per 1M.
                 cost=CatalogModelCost(
@@ -819,6 +868,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=384000,
                 price_tier=1,
                 supports_reasoning=True,
+                small_call_reasoning="none",
                 # OpenRouter 2026-12-09, median of 28 providers:
                 # $0.225/$0.90 per 1M, cache read $0.075.
                 cost=CatalogModelCost(
@@ -839,6 +889,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="none",
                 # Live OpenRouter listing 2026-12-09: DeepSeek's own endpoint
                 # is $0.66/$1.98 per 1M, cache read $0.022/1M; double that
                 # on weekdays 01:00-04:00 and 06:00-10:00 UTC. The headline
@@ -905,6 +956,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="google/gemini-2.5-flash-lite",
                 display_name="Gemini 2.5 Flash Lite",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="google",
                 context_window=1048576,
                 supports_image_input=True,
@@ -938,6 +990,9 @@ def _build_catalog() -> CatalogPayload:
                 slug="google/gemini-3-flash-preview",
                 display_name="Gemini 3 Flash Preview",
                 provider="open_router",
+                # OpenRouter lists a default effort but doesn't turn reasoning on by
+                # default, and a 16-token call spent no tokens on it (2026-12-03).
+                small_call_reasoning="not_by_default",
                 creator="google",
                 context_window=1048576,
                 supports_image_input=True,
@@ -963,6 +1018,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="none",
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=37.5,
@@ -981,6 +1037,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=65536,
                 price_tier=1,
                 supports_reasoning=True,
+                small_call_reasoning="none",
                 # Google deprecated the preview 2026-05-25 (OpenRouter still lists
                 # it). The GA model is the same price.
                 is_enabled=False,
@@ -1002,6 +1059,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=65536,
                 price_tier=2,
                 supports_reasoning=True,
+                small_call_reasoning="low",
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=300.0,
@@ -1025,6 +1083,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="minimal",
                 cost=CatalogModelCost(
                     run_credits=4,
                     input_credits_per_1m=225.0,
@@ -1045,6 +1104,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="minimal",
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=45.0,
@@ -1063,6 +1123,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=65536,
                 price_tier=1,
                 supports_reasoning=True,
+                small_call_reasoning="low",
                 # OpenRouter 2026-12-02, Google AI Studio's own endpoint:
                 # $0.75/$3.75 per 1M.
                 cost=CatalogModelCost(
@@ -1084,6 +1145,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="low",
                 # OpenRouter 2026-12-02, Google's own endpoint:
                 # $4.00/$20.00 per 1M, cache read $0.20, cache write $0.375.
                 cost=CatalogModelCost(
@@ -1107,6 +1169,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="low",
                 # Live OpenRouter listing 2026-11-13: $1.50/$7.50 per Mtok,
                 # cache read $0.075/1M, cache write $0.0833/1M.
                 cost=CatalogModelCost(
@@ -1130,6 +1193,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="low",
                 # OpenRouter 2026-12-02, Google's own endpoint:
                 # $4.00/$20.00 per 1M, cache read $0.20, cache write $0.375.
                 cost=CatalogModelCost(
@@ -1153,6 +1217,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="low",
                 # Live OpenRouter listing 2026-11-19: $3/$15 per Mtok,
                 # cache read $0.15/1M, cache write $0.0833/1M.
                 cost=CatalogModelCost(
@@ -1167,6 +1232,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="google/gemma-4-31b-it",
                 display_name="Gemma 4 31B",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="google",
                 context_window=262144,
                 supports_image_input=True,
@@ -1185,6 +1251,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="gryphe/mythomax-l2-13b",
                 display_name="MythoMax L2 13B",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="gryphe",
                 context_window=4096,
                 max_output_tokens=4096,
@@ -1209,6 +1276,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="off",
                 supports_parallel_tool_calls=True,
                 # Live OpenRouter rate as of 2026-10-17: $0.06/$0.18 per
                 # 1M, cache read $0.0042/1M (flagged by
@@ -1224,6 +1292,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="meta-llama/llama-4-maverick",
                 display_name="Llama 4 Maverick",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="meta",
                 context_window=1048576,
                 supports_image_input=True,
@@ -1241,6 +1310,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="meta-llama/llama-4-scout",
                 display_name="Llama 4 Scout",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="meta",
                 context_window=131072,
                 supports_image_input=True,
@@ -1263,6 +1333,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="minimal",
                 cost=CatalogModelCost(
                     run_credits=3,
                     input_credits_per_1m=187.5,
@@ -1282,6 +1353,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="minimal",
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=15.0,
@@ -1302,6 +1374,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="low",
                 # Meta list price $1.25/$4.25 per Mtok, cache read $0.15/1M --
                 # live OpenRouter listing 2026-10-16 (meta/muse-spark-open).
                 cost=CatalogModelCost(
@@ -1324,6 +1397,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="minimal",
                 # Meta list price $4/$20 per Mtok, cache read $0.20/1M --
                 # live OpenRouter listing 2026-10-13 (meta/muse-wonder).
                 cost=CatalogModelCost(
@@ -1346,6 +1420,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="minimal",
                 # Meta list price $0.10/$0.50 per Mtok, cache read
                 # $0.004/1M -- live OpenRouter listing 2026-11-10
                 # (meta/muse-ember).
@@ -1360,6 +1435,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="microsoft/phi-4",
                 display_name="Phi-4",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="microsoft",
                 context_window=16384,
                 max_output_tokens=16384,
@@ -1382,6 +1458,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="low",
                 # Live OpenRouter listing 2026-12-03: MiniMax's own endpoint
                 # (and the median of 12) is $0.15/$0.60 per 1M, cache read
                 # $0.015/1M; half that off-peak.
@@ -1396,6 +1473,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="mistralai/codestral-2508",
                 display_name="Codestral 2508",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="mistral-ai",
                 context_window=256000,
                 supports_pdf_input=True,
@@ -1410,6 +1488,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="mistralai/ministral-14b-2512",
                 display_name="Ministral 3 14B 2512",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="mistral-ai",
                 context_window=262144,
                 supports_image_input=True,
@@ -1430,6 +1509,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="mistralai/ministral-8b-2512",
                 display_name="Ministral 3 8B 2512",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="mistral-ai",
                 context_window=262144,
                 supports_image_input=True,
@@ -1450,6 +1530,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="mistralai/ministral-3b-2512",
                 display_name="Ministral 3 3B 2512",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="mistral-ai",
                 context_window=131072,
                 supports_image_input=True,
@@ -1470,6 +1551,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="mistralai/mistral-large-2512",
                 display_name="Mistral Large 3 2512",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="mistral-ai",
                 context_window=262144,
                 supports_image_input=True,
@@ -1495,6 +1577,11 @@ def _build_catalog() -> CatalogPayload:
                 # Reasons by default; a small call asks for low effort
                 # (``small_call_reasoning``).
                 supports_reasoning=True,
+                # Reasons at `high` by default. OpenRouter lists [high, none], but
+                # `none` and `enabled: false` get a 400 from Mistral, which takes only
+                # high, medium and low; at `low` a 16-token call still reasons its whole
+                # cap away, hence the floor.
+                small_call_reasoning="low",
                 # Live OpenRouter rate as of 2026-10-29: $0.70/$2.10 per 1M
                 # on every Mistral route (down from the $1.36/$4.18 seen on
                 # 2026-10-21); cache read $0.07; 150 credits per USD.
@@ -1540,6 +1627,9 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                # OpenRouter lists a default effort but doesn't turn reasoning on by
+                # default, and a 16-token call spent no tokens on it (2026-12-03).
+                small_call_reasoning="not_by_default",
                 # Live OpenRouter rate as of 2026-10-06: $1.50/$7.50 per 1M,
                 # no cached rate published.
                 cost=CatalogModelCost(
@@ -1580,6 +1670,9 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                # OpenRouter lists a default effort but doesn't turn reasoning on by
+                # default, and a 16-token call spent no tokens on it (2026-12-03).
+                small_call_reasoning="not_by_default",
                 # Live OpenRouter rate as of 2026-10-06: $0.15/$0.60 per 1M,
                 # cache read $0.015/1M.
                 cost=CatalogModelCost(
@@ -1617,6 +1710,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=262144,
                 price_tier=1,
                 supports_reasoning=True,
+                small_call_reasoning="off",
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=75,
@@ -1638,6 +1732,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=262144,
                 price_tier=2,
                 supports_reasoning=True,
+                small_call_reasoning="off",
                 # OpenRouter 2026-12-02, Moonshot AI's own endpoint: $0.95/$4.00 per 1M.
                 cost=CatalogModelCost(
                     run_credits=2,
@@ -1669,6 +1764,7 @@ def _build_catalog() -> CatalogPayload:
                 price_tier=3,
                 supports_tools=True,
                 supports_reasoning=True,
+                small_call_reasoning="none",
                 # Moonshot's premium tier — re-checked live 2026-09-25:
                 # the $0.8845/$10.5346 rate this entry was briefly moved to
                 # was itself a same-day snapshot that had already drifted;
@@ -1697,6 +1793,7 @@ def _build_catalog() -> CatalogPayload:
                 price_tier=3,
                 supports_tools=True,
                 supports_reasoning=True,
+                small_call_reasoning="none",
                 # Moonshot's K3 successor (multimodal reasoning). OpenRouter's
                 # default Moonshot AI route is $2/$10 per Mtok, cache read
                 # $0.20/1M -- live listing 2026-10-24. Kimi K3 is untouched.
@@ -1749,6 +1846,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=131072,
                 price_tier=1,
                 supports_reasoning=True,
+                small_call_reasoning="low",
                 # OpenRouter 2026-12-02, median of 21 providers (BaseTen):
                 # $0.10/$0.50 per 1M.
                 cost=CatalogModelCost(
@@ -1766,6 +1864,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=32768,
                 price_tier=1,
                 supports_reasoning=True,
+                small_call_reasoning="low",
                 # OpenRouter 2026-12-02, median of 10 providers (Parasail):
                 # $0.03/$0.15 per 1M.
                 cost=CatalogModelCost(
@@ -1778,6 +1877,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="perplexity/sonar",
                 display_name="Sonar",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="perplexity",
                 context_window=127000,
                 supports_image_input=True,
@@ -1798,6 +1898,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=16000,
                 price_tier=3,
                 supports_reasoning=True,
+                small_call_reasoning="mandatory",
                 cost=CatalogModelCost(
                     run_credits=10,
                     input_credits_per_1m=300.0,
@@ -1808,6 +1909,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="perplexity/sonar-pro",
                 display_name="Sonar Pro",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="perplexity",
                 context_window=200000,
                 supports_image_input=True,
@@ -1829,6 +1931,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=8000,
                 price_tier=2,
                 supports_reasoning=True,
+                small_call_reasoning="mandatory",
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=300.0,
@@ -1859,6 +1962,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=131072,
                 price_tier=2,
                 supports_reasoning=True,
+                small_call_reasoning="minimal",
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=300.0,
@@ -1877,6 +1981,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="off",
                 # OpenRouter live pricing: $0.113/$0.382 per Mtok, $0.014/Mtok
                 # cached input, $0.177/Mtok cache write — credit rates at the
                 # standard 1.5x margin (verified live 2026-12-09).
@@ -1900,6 +2005,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="none",
                 # Live OpenRouter listing 2026-11-17: $1.425/$4.275 per Mtok,
                 # cache read $0.07125/1M, cache write $1.78125/1M.
                 cost=CatalogModelCost(
@@ -1914,6 +2020,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="qwen/qwen3-coder",
                 display_name="Qwen 3 Coder",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="qwen",
                 context_window=262144,
                 max_output_tokens=262144,
@@ -1998,6 +2105,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="x-ai/grok-4.20",
                 display_name="Grok 4.20",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="xai",
                 context_window=2000000,
                 supports_image_input=True,
@@ -2023,6 +2131,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="low",
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=300.0,
@@ -2041,6 +2150,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=100000,
                 price_tier=3,
                 supports_reasoning=True,
+                small_call_reasoning="low",
                 # OpenRouter 2026-12-02, xAI's own endpoint: $1.25/$2.50 per 1M.
                 cost=CatalogModelCost(
                     run_credits=5,
@@ -2075,6 +2185,9 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=524288,
                 price_tier=2,
                 supports_reasoning=True,
+                # Answered nothing at 16 tokens on one of three short prompts (live,
+                # 2026-12-09); `low` with the floor answered each.
+                small_call_reasoning="low",
                 cost=CatalogModelCost(
                     run_credits=3,
                     input_credits_per_1m=120.0,
@@ -2094,6 +2207,9 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=131072,
                 price_tier=1,
                 supports_reasoning=True,
+                # OpenRouter doesn't flag it as reasoning by default, but it spent 9 to
+                # 16 of AI Condition's 16 tokens on it.
+                small_call_reasoning="off",
                 # Live OpenRouter rate as of 2026-09-28: $0.435/$0.87 per 1M,
                 # cache read $0.0036/1M. Xiaomi's flagship MiMo-V2.6 reasoning
                 # model, released 2026-09-22 (unpriced change from V2.5-Pro).
@@ -2116,6 +2232,9 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=131072,
                 price_tier=1,
                 supports_reasoning=True,
+                # OpenRouter doesn't flag it as reasoning by default, but it spent 9 to
+                # 16 of AI Condition's 16 tokens on it.
+                small_call_reasoning="off",
                 # Live OpenRouter rate as of 2026-09-28: $0.14/$0.28 per 1M,
                 # cache read $0.0028/1M. Xiaomi's cheap high-frequency MiMo-V2.6
                 # tier, released 2026-09-22 (unpriced change from V2.5).
@@ -2135,6 +2254,9 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=204800,
                 price_tier=1,
                 supports_reasoning=True,
+                # OpenRouter doesn't flag it as reasoning by default, but it spent 9 to
+                # 16 of AI Condition's 16 tokens on it.
+                small_call_reasoning="off",
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $0.60/$2.20 per 1M.
                 cost=CatalogModelCost(
                     run_credits=1,
@@ -2152,6 +2274,9 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=131072,
                 price_tier=1,
                 supports_reasoning=True,
+                # OpenRouter doesn't flag it as reasoning by default, but it spent 9 to
+                # 16 of AI Condition's 16 tokens on it.
+                small_call_reasoning="off",
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $0.30/$0.90 per 1M.
                 cost=CatalogModelCost(
                     run_credits=1,
@@ -2168,6 +2293,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=65535,
                 price_tier=1,
                 supports_reasoning=True,
+                small_call_reasoning="off",
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $0.60/$2.20 per 1M.
                 cost=CatalogModelCost(
                     run_credits=1,
@@ -2184,6 +2310,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=202752,
                 price_tier=1,
                 supports_reasoning=True,
+                small_call_reasoning="off",
                 # OpenRouter 2026-12-02, its only provider (Cloudflare):
                 # $0.0605/$0.40 per 1M.
                 cost=CatalogModelCost(
@@ -2201,6 +2328,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=80000,
                 price_tier=2,
                 supports_reasoning=True,
+                small_call_reasoning="off",
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $1.00/$3.20 per 1M.
                 cost=CatalogModelCost(
                     run_credits=2,
@@ -2217,6 +2345,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=131072,
                 price_tier=3,
                 supports_reasoning=True,
+                small_call_reasoning="off",
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $1.20/$4.00 per 1M.
                 cost=CatalogModelCost(
                     run_credits=4,
@@ -2234,6 +2363,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=131072,
                 price_tier=3,
                 supports_reasoning=True,
+                small_call_reasoning="off",
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $1.20/$4.00 per 1M.
                 cost=CatalogModelCost(
                     run_credits=4,
@@ -2250,6 +2380,7 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=943717,
                 price_tier=3,
                 supports_reasoning=True,
+                small_call_reasoning="low",
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $1.40/$4.40 per 1M.
                 cost=CatalogModelCost(
                     run_credits=5,
@@ -2261,6 +2392,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="z-ai/glm-5.4",
                 display_name="GLM 5.4",
                 provider="open_router",
+                small_call_reasoning="low",
                 creator="z.ai",
                 context_window=1048576,
                 supports_image_input=True,
@@ -2284,6 +2416,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="low",
                 # Live OpenRouter listing 2026-12-03: Z.AI's own endpoint is
                 # $0.15/$0.50 per 1M, cache read $0.03/1M (median of 37:
                 # $0.14/$0.50).
@@ -2491,6 +2624,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-5.2-2025-12-11",
                 display_name="GPT-5.2",
                 provider="openai",
+                # Effort defaults to `none` (OpenAI's model page, read 2026-12-10).
+                small_call_reasoning="not_by_default",
                 creator="openai",
                 context_window=400000,
                 supports_image_input=True,
@@ -2582,6 +2717,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-6-astra",
                 display_name="GPT-6 Astra",
                 provider="openai",
+                # Takes `low` to `max`, no `none` (OpenAI's model page, read 2026-12-10).
+                small_call_reasoning="low",
                 creator="openai",
                 context_window=1050000,
                 supports_image_input=True,
@@ -2608,6 +2745,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-6-sol",
                 display_name="GPT-6 Sol",
                 provider="openai",
+                # Defaults to `medium`; takes `none` (OpenAI's model page, read 2026-12-10).
+                small_call_reasoning="none",
                 creator="openai",
                 context_window=1050000,
                 supports_image_input=True,
@@ -2631,6 +2770,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-6.1-sol",
                 display_name="GPT-6.1 Sol",
                 provider="openai",
+                # Rejects `none` and `minimal` (OpenAI's reasoning guide).
+                small_call_reasoning="low",
                 creator="openai",
                 context_window=1050000,
                 supports_image_input=True,
@@ -2654,6 +2795,9 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-6.2-sol",
                 display_name="GPT-6.2 Sol",
                 provider="openai",
+                # Rejects `none`; OpenAI lists no other effort for it, and `low` is
+                # the next one on the GPT-6 models whose lists it gives.
+                small_call_reasoning="low",
                 creator="openai",
                 # Capped at the 272K base-price tier: OpenAI bills prompts
                 # above 272K at $4/$15 and the catalog has no tiered
@@ -2678,6 +2822,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-6.1-terra",
                 display_name="GPT-6.1 Terra",
                 provider="openai",
+                small_call_reasoning="none",
                 creator="openai",
                 context_window=1050000,
                 supports_image_input=True,
@@ -2701,6 +2846,9 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-6.2-astra",
                 display_name="GPT-6.2 Astra",
                 provider="openai",
+                # Rejects `none`; OpenAI lists no other effort for it, and `low` is
+                # the next one on the GPT-6 models whose lists it gives.
+                small_call_reasoning="low",
                 creator="openai",
                 # Capped at the 272K base-price tier: OpenAI bills prompts
                 # above 272K at $16/$60 and the catalog has no tiered
@@ -2724,6 +2872,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-6-luna",
                 display_name="GPT-6 Luna",
                 provider="openai",
+                small_call_reasoning="none",
                 creator="openai",
                 context_window=1050000,
                 supports_image_input=True,
@@ -2749,6 +2898,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-5.6-sol",
                 display_name="GPT-5.6 Sol",
                 provider="openai",
+                small_call_reasoning="none",
                 creator="openai",
                 context_window=1050000,
                 supports_image_input=True,
@@ -2768,6 +2918,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-5.6-terra",
                 display_name="GPT-5.6 Terra",
                 provider="openai",
+                # Defaults to `medium`; takes `none` (OpenAI's model page, read 2026-12-10).
+                small_call_reasoning="none",
                 creator="openai",
                 context_window=1050000,
                 supports_image_input=True,
@@ -2790,6 +2942,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-5.6-luna",
                 display_name="GPT-5.6 Luna",
                 provider="openai",
+                # Defaults to `medium`; takes `none` (OpenAI's model page, read 2026-12-10).
+                small_call_reasoning="none",
                 creator="openai",
                 context_window=1050000,
                 supports_image_input=True,
@@ -2811,6 +2965,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-5.5-2026-04-23",
                 display_name="GPT-5.5",
                 provider="openai",
+                # Defaults to `medium`; takes `none` (OpenAI's model page, read 2026-12-10).
+                small_call_reasoning="none",
                 creator="openai",
                 context_window=1050000,
                 supports_image_input=True,
@@ -2830,6 +2986,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-5.5-pro",
                 display_name="GPT-5.5 Pro",
                 provider="openai",
+                # Defaults to `high`; `medium` is its lowest effort (OpenAI's model page, read 2026-12-10).
+                small_call_reasoning="medium",
                 creator="openai",
                 context_window=1050000,
                 supports_image_input=True,
@@ -2849,6 +3007,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-5.4-2026-03-05",
                 display_name="GPT-5.4",
                 provider="openai",
+                # Effort defaults to `none` (OpenAI's model page, read 2026-12-10).
+                small_call_reasoning="not_by_default",
                 creator="openai",
                 context_window=1050000,
                 supports_image_input=True,
@@ -2868,6 +3028,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-5.4-mini-2026-03-17",
                 display_name="GPT-5.4 Mini",
                 provider="openai",
+                # Effort defaults to `none` (OpenAI's model page, read 2026-12-10).
+                small_call_reasoning="not_by_default",
                 creator="openai",
                 context_window=400000,
                 supports_image_input=True,
@@ -2904,6 +3066,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-5.4-pro",
                 display_name="GPT-5.4 Pro",
                 provider="openai",
+                # Defaults to `medium`, its lowest effort (OpenAI's model page, read 2026-12-10).
+                small_call_reasoning="medium",
                 creator="openai",
                 context_window=1050000,
                 supports_image_input=True,
@@ -2942,6 +3106,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-5.3-codex",
                 display_name="GPT-5.3 Codex",
                 provider="openai",
+                # Takes `low` to `xhigh`, no `none` (OpenAI's model page, read 2026-12-10).
+                small_call_reasoning="low",
                 creator="openai",
                 context_window=400000,
                 supports_image_input=True,
@@ -2958,6 +3124,8 @@ def _build_catalog() -> CatalogPayload:
                 slug="gpt-5.2-pro",
                 display_name="GPT-5.2 Pro",
                 provider="openai",
+                # Takes only `medium`, `high` and `xhigh` (OpenAI's model page, read 2026-12-10).
+                small_call_reasoning="medium",
                 creator="openai",
                 context_window=400000,
                 supports_image_input=True,
@@ -3085,6 +3253,8 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                # Takes only max, xhigh and high.
+                small_call_reasoning="high",
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=750.0,
@@ -3108,6 +3278,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
+                small_call_reasoning="not_by_default",
                 supports_parallel_tool_calls=True,
                 cost=CatalogModelCost(
                     run_credits=1,
@@ -3127,6 +3298,7 @@ def _build_catalog() -> CatalogPayload:
                 price_tier=2,
                 supports_tools=True,
                 supports_reasoning=True,
+                small_call_reasoning="none",
                 # OpenRouter live pricing (fp8 endpoint): $0.834/$2.501 per
                 # Mtok, $0.042/Mtok cached input — credit rates at the
                 # standard 1.5x margin (verified live 2026-09-21).
@@ -3150,6 +3322,7 @@ def _build_catalog() -> CatalogPayload:
                 price_tier=2,
                 supports_tools=True,
                 supports_reasoning=True,
+                small_call_reasoning="none",
                 # OpenRouter live pricing (Tencent fp4 endpoint): $0.417/$1.2505
                 # per Mtok, $0.021/Mtok cached input, credit rates at the
                 # standard 1.5x margin (verified live 2026-11-04).
@@ -3167,6 +3340,7 @@ def _build_catalog() -> CatalogPayload:
                 slug="unbiased/pareto",
                 display_name="Pareto",
                 provider="open_router",
+                small_call_reasoning="not_by_default",
                 creator="unbiased",
                 context_window=262144,
                 max_output_tokens=131072,

@@ -48,6 +48,11 @@ from openai.types.shared_params import Reasoning, ResponseFormatJSONObject
 from pydantic import Field
 from pydantic.dataclasses import dataclass
 
+from backend.data.llm_registry.catalog import get_catalog
+from backend.data.llm_registry.catalog_model import (
+    SMALL_CALL_STILL_REASONS,
+    SmallCallReasoning,
+)
 from backend.data.llm_registry.llm_models import (
     CLAUDE_5_FAMILY_PREFIXES,
     MODEL_DATE_SUFFIX_RE,
@@ -138,137 +143,12 @@ _FLEX_SUPPORTED_PROVIDERS: set[str] = {"openai", "open_router"}
 # away and answer nothing (1 in 5 store categories, 7 in 9 consult verdicts).
 NO_REASONING_MAX_TOKENS = 512
 
-# The native OpenAI and Anthropic paths: the least reasoning each model that
-# workflows move onto (#17071) accepts, from its provider's page on 2026-11-19.
-# Reasoning tokens count toward OpenAI's ``max_output_tokens``. A reply they use
-# up ends ``incomplete`` with no text, so AI Condition's 16-token call answers
-# nothing. GPT-6.1 Sol rejects ``none`` and ``minimal``, so ``low`` is its least.
-# GPT-6.2 Sol rejects ``none`` too; OpenAI lists no other effort for it, and
-# ``low`` is the next one on the GPT-6 models whose lists it gives. The Code
-# Generation block reads this too.
-OPENAI_LEAST_REASONING_EFFORT: dict[str, str] = {
-    "gpt-6-luna": "none",
-    "gpt-6.1-terra": "none",
-    "gpt-5.6-sol": "none",
-    "gpt-6.1-sol": "low",
-    "gpt-6.2-sol": "low",
-}
 # A small call on a model that still reasons at its least effort is capped at
 # no less than this, so the reasoning leaves room for the answer.
 SMALL_CALL_REASONING_FLOOR = 2048
-# Not OpenRouter efforts, two more ways a small call can reason least:
-# ``_REASONING_OFF`` sends ``reasoning.enabled: false``, for a model whose
-# reasoning is optional and on by default but takes no effort level;
-# ``_REASONING_DEFAULT`` sends no reasoning field, for a model that must reason
-# and takes no effort level, so only the floor applies.
-_REASONING_OFF = "off"
-_REASONING_DEFAULT = "default"
-# OpenRouter models that reason by default, and the least reasoning a small call
-# asks each for. Start from the model's ``reasoning`` in OpenRouter's models API
-# (``mandatory``, ``supported_efforts``): ``none`` or ``_REASONING_OFF`` where
-# reasoning is optional, else its lowest effort, or ``_REASONING_DEFAULT`` when
-# it lists none. Then confirm it with a live call: that list can name an effort
-# the provider rejects, and some models reason by default without saying so.
-# Their reasoning counts against ``max_tokens``, so a short call can spend its
-# whole cap on it and answer nothing. A model that still reasons (anything but
-# ``none`` and ``_REASONING_OFF``) gets a small call capped at no less than
-# ``SMALL_CALL_REASONING_FLOOR``. Claude 5 is handled by its family prefix
-# instead (reasoning off). ``providers_test`` fails when an enabled OpenRouter
-# model is neither here nor in its list of models that don't reason by default.
-# Read and checked live on 2026-12-03 with AI Condition's 16-token call.
-_OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
-    # Reasoning is mandatory; ``low`` is the lowest effort each takes.
-    "google/gemini-3.1-pro-preview": "low",
-    "google/gemini-3.8-flash": "low",
-    "google/gemini-4-argon": "low",
-    "google/gemini-4-carbon": "low",
-    "google/gemini-4-hydrogen": "low",
-    "google/gemini-4-neon": "low",
-    "meta/muse-spark-open": "low",
-    "openai/gpt-oss-120b": "low",
-    "openai/gpt-oss-20b": "low",
-    "x-ai/grok-4.20-multi-agent": "low",
-    "x-ai/grok-4.7": "low",
-    "z-ai/glm-5.3": "low",
-    "z-ai/glm-5.3-flash": "low",
-    "z-ai/glm-5.4": "low",
-    "minimax/minimax-m3.1-flash": "low",
-    # Answered nothing at 16 tokens on one of three short prompts (live,
-    # 2026-12-09); ``low`` with the floor answered each.
-    "minimax/minimax-m4": "low",
-    # Reasons at ``high`` by default. OpenRouter lists [high, none], but
-    # ``none`` and ``enabled: false`` get a 400 from Mistral, which takes only
-    # high, medium and low; at ``low`` a 16-token call still reasons its whole
-    # cap away, hence the floor.
-    "mistralai/mistral-large-4-0": "low",
-    # Reasoning is mandatory; ``minimal`` is the lowest effort each takes.
-    "google/gemini-3.5-flash": "minimal",
-    "google/gemini-3.5-flash-lite": "minimal",
-    "meta/muse-ember": "minimal",
-    "meta/muse-spark-1.3": "minimal",
-    "meta/muse-spark-1.3-contributor": "minimal",
-    "meta/muse-wonder": "minimal",
-    "qwen/qwen3.8-max-0902": "minimal",
-    # Takes only max, xhigh and high.
-    "sakana/fugu-ultra-v2": "high",
-    # Reasoning is mandatory and OpenRouter lists no effort level. Command A+
-    # answers 400 to ``enabled: false`` and ``effort: none`` ("thinking must be
-    # enabled").
-    "cohere/command-a-plus": _REASONING_DEFAULT,
-    "deepseek/deepseek-r1-0528": _REASONING_DEFAULT,
-    "perplexity/sonar-deep-research": _REASONING_DEFAULT,
-    "perplexity/sonar-reasoning-pro": _REASONING_DEFAULT,
-    # Reasoning is optional, on by default, and takes ``none``.
-    "deepseek/deepseek-v4-pro-0813": "none",
-    "deepseek/deepseek-v4.1-flash": "none",
-    "google/gemini-3.1-flash-lite": "none",
-    "google/gemini-3.1-flash-lite-preview": "none",
-    "moonshotai/kimi-k3": "none",
-    "moonshotai/kimi-k3.1-pro": "none",
-    "qwen/qwen4-max": "none",
-    "tencent/hy4": "none",
-    "tencent/hy4-preview": "none",
-    # Reasoning is optional and on by default, with no effort levels. OpenRouter
-    # doesn't flag GLM 4.6, 4.6V and MiMo V2.6 as on by default, but they spent
-    # 9 to 16 of the 16 tokens on it.
-    "inclusionai/ling-3.0-flash-vl": _REASONING_OFF,
-    "moonshotai/kimi-k2.5": _REASONING_OFF,
-    "moonshotai/kimi-k2.6": _REASONING_OFF,
-    "qwen/qwen3.8-flash": _REASONING_OFF,
-    "xiaomi/mimo-v2.6-flash": _REASONING_OFF,
-    "xiaomi/mimo-v2.6-pro": _REASONING_OFF,
-    "z-ai/glm-4.6": _REASONING_OFF,
-    "z-ai/glm-4.6v": _REASONING_OFF,
-    "z-ai/glm-4.7": _REASONING_OFF,
-    "z-ai/glm-4.7-flash": _REASONING_OFF,
-    "z-ai/glm-5": _REASONING_OFF,
-    "z-ai/glm-5-turbo": _REASONING_OFF,
-    "z-ai/glm-5v-turbo": _REASONING_OFF,
-}
-# Native Anthropic models that think before they answer when a request leaves
-# out ``thinking``, and the least thinking a small call asks each for, from
-# Anthropic's thinking and effort pages on 2026-12-09
-# (platform.claude.com/docs/en/build-with-claude/thinking and .../effort). Their
-# thinking counts against ``max_tokens``, so a short call can think its whole
-# cap away and answer nothing. Claude Opus 4.x and Sonnet 4.x don't think unless
-# asked, so they are left out.
-_ANTHROPIC_LEAST_THINKING: dict[str, dict[str, Any]] = {
-    # ``disabled`` returns a 400; ``between_tools`` turns up-front thinking off.
-    "claude-sonnet-5-5": {"thinking": {"type": "between_tools"}},
-    # ``low``, the least effort, with thinking left on. At ``low`` the model can
-    # still think, so the call is also capped at no less than
-    # ``SMALL_CALL_REASONING_FLOOR``. Opus 5.5 and Fable can't turn thinking off
-    # (``disabled`` and ``between_tools`` return a 400). Opus 5, Sonnet 5 and
-    # Haiku 5.5 can, but then they reason in the answer itself: on a 16-token
-    # AI Condition call that needs a step of reasoning they wrote it out and
-    # were cut off, while at ``low`` they answered (live, 2026-12-10).
-    "claude-opus-5": {"output_config": {"effort": "low"}},
-    "claude-sonnet-5": {"output_config": {"effort": "low"}},
-    "claude-haiku-5-5": {"output_config": {"effort": "low"}},
-    "claude-opus-5-5": {"output_config": {"effort": "low"}},
-    "claude-fable-5-1": {"output_config": {"effort": "low"}},
-    "claude-fable-5-2": {"output_config": {"effort": "low"}},
-}
+# Each model's least reasoning for a small call is declared in its catalog
+# entry (``small_call_reasoning``, see ``SmallCallReasoning``);
+# ``small_call_plan`` applies it the same way on every provider path.
 
 # Anthropic deprecated ``temperature`` on its newest model generation —
 # the API rejects it outright with "`temperature` is deprecated for
@@ -1472,34 +1352,69 @@ async def call_provider_openai_compat_sync(
         raise timeout_error(model, timeout_seconds) from exc
 
 
-def small_call_reasoning(
-    model: str, max_tokens: int, ceiling: int | None = None
-) -> tuple[dict[str, Any], int]:
-    """OpenRouter ``extra_body`` reasoning and ``max_tokens`` for a small call.
+def small_call_plan(
+    model: str,
+    provider: str,
+    max_tokens: int,
+    ceiling: int | None = None,
+    *,
+    raise_cap: bool = True,
+) -> tuple[SmallCallReasoning | None, int]:
+    """The least reasoning a call asks *model* for, and its ``max_tokens``.
 
-    A call capped at ``NO_REASONING_MAX_TOKENS`` or less turns reasoning off on
-    Claude 5. On a model in ``_OPENROUTER_LEAST_REASONING_EFFORT`` it asks for
-    that model's least reasoning (an effort, reasoning off, or the model's
-    default), and a model that still reasons at it is also capped at no less
-    than ``SMALL_CALL_REASONING_FLOOR``, or ``ceiling`` (the room left in the
-    context window) when that is lower. Any other call goes as it is, keeping
-    the model's own reasoning.
+    A call capped at ``NO_REASONING_MAX_TOKENS`` or less, on a model that
+    reasons by default, gets the least reasoning its catalog entry declares
+    (``small_call_reasoning``). A model that still reasons at it is also
+    capped at no less than ``SMALL_CALL_REASONING_FLOOR``, or ``ceiling`` (the
+    room left in the context window) when that is lower; ``raise_cap=False``
+    keeps the cap as asked. Any other call goes as it is: None and
+    ``max_tokens`` unchanged.
     """
     if max_tokens > NO_REASONING_MAX_TOKENS:
-        return {}, max_tokens
-    if strip_anthropic_vendor_prefix(model).startswith(CLAUDE_5_FAMILY_PREFIXES):
-        return {"reasoning": {"enabled": False}}, max_tokens
-    # A routing variant (``:nitro``, ``:free``) reasons like the model itself.
-    effort = _OPENROUTER_LEAST_REASONING_EFFORT.get(model.split(":", 1)[0])
-    if effort is None:
-        return {}, max_tokens
-    if effort == _REASONING_OFF:
-        return {"reasoning": {"enabled": False}}, max_tokens
-    if effort != "none":
+        return None, max_tokens
+    least = _declared_small_call_reasoning(model, provider)
+    if least is None or least == "not_by_default":
+        return None, max_tokens
+    if raise_cap and least in SMALL_CALL_STILL_REASONS:
         max_tokens = max(max_tokens, _reasoning_floor(ceiling))
-    if effort == _REASONING_DEFAULT:
-        return {}, max_tokens
-    return {"reasoning": {"effort": effort}}, max_tokens
+    return least, max_tokens
+
+
+def _declared_small_call_reasoning(
+    model: str, provider: str
+) -> SmallCallReasoning | None:
+    """*model*'s ``small_call_reasoning`` in the catalog, under *provider*."""
+    declared = _small_call_declarations().get(
+        (provider, _small_call_name(model, provider))
+    )
+    if declared is None and provider == "open_router":
+        # Copilot names Claude 5 on OpenRouter by names the catalog doesn't
+        # list (``anthropic/claude-haiku-5.5``); OpenRouter turns its
+        # thinking off with ``enabled: false``.
+        if strip_anthropic_vendor_prefix(model).startswith(CLAUDE_5_FAMILY_PREFIXES):
+            return "off"
+    return declared
+
+
+def _small_call_name(model: str, provider: str) -> str:
+    """The name a model is declared under: a routing variant (``:nitro``)
+    reasons like the model itself, and a native Claude model is matched in
+    any spelling (``anthropic/claude-opus-5.5``, a dated snapshot)."""
+    if provider == "anthropic":
+        native = strip_anthropic_vendor_prefix(model).replace(".", "-")
+        return MODEL_DATE_SUFFIX_RE.sub("", native)
+    if provider == "open_router":
+        return model.split(":", 1)[0]
+    return model
+
+
+@functools.cache
+def _small_call_declarations() -> dict[tuple[str, str], SmallCallReasoning]:
+    return {
+        (m.provider, _small_call_name(m.slug, m.provider)): m.small_call_reasoning
+        for m in get_catalog().models
+        if m.small_call_reasoning is not None
+    }
 
 
 def _reasoning_floor(ceiling: int | None) -> int:
@@ -1509,44 +1424,54 @@ def _reasoning_floor(ceiling: int | None) -> int:
     return min(SMALL_CALL_REASONING_FLOOR, ceiling)
 
 
+def openai_least_reasoning_effort(model: str) -> str | None:
+    """The least ``reasoning.effort`` a native OpenAI model takes, when its
+    catalog entry names one (``small_call_reasoning``). The Code Generation
+    block and Graphiti's client read it too."""
+    least = _small_call_declarations().get(("openai", model))
+    return None if least is None or least == "not_by_default" else least
+
+
+def small_call_reasoning(
+    model: str, max_tokens: int, ceiling: int | None = None
+) -> tuple[dict[str, Any], int]:
+    """OpenRouter ``extra_body`` reasoning and ``max_tokens`` for a call
+    (``small_call_plan``): ``reasoning.enabled: false`` to turn it off, else
+    the least effort; nothing for a model that must reason without one."""
+    least, max_tokens = small_call_plan(model, "open_router", max_tokens, ceiling)
+    if least is None or least == "mandatory":
+        return {}, max_tokens
+    if least == "off":
+        return {"reasoning": {"enabled": False}}, max_tokens
+    return {"reasoning": {"effort": least}}, max_tokens
+
+
 def small_call_openai_reasoning(
     model: str, max_tokens: int, ceiling: int | None = None
 ) -> tuple[Reasoning | None, int]:
-    """``reasoning`` and ``max_output_tokens`` for a native OpenAI call.
-
-    A call capped at ``NO_REASONING_MAX_TOKENS`` or less, on a model in
-    ``OPENAI_LEAST_REASONING_EFFORT``, asks for that model's least effort. A
-    model that still reasons at it is also capped at no less than
-    ``SMALL_CALL_REASONING_FLOOR``, or ``ceiling`` when that is lower. Any
-    other call goes as it is.
-    """
-    effort = OPENAI_LEAST_REASONING_EFFORT.get(model)
-    if effort is None or max_tokens > NO_REASONING_MAX_TOKENS:
+    """``reasoning`` and ``max_output_tokens`` for a native OpenAI call
+    (``small_call_plan``)."""
+    least, max_tokens = small_call_plan(model, "openai", max_tokens, ceiling)
+    if least is None:
         return None, max_tokens
-    if effort != "none":
-        max_tokens = max(max_tokens, _reasoning_floor(ceiling))
     # The API takes ``none``; this SDK's ``ReasoningEffort`` predates it.
-    return cast(Reasoning, {"effort": effort}), max_tokens
+    return cast(Reasoning, {"effort": least}), max_tokens
 
 
 def small_call_anthropic_thinking(
     model: str, max_tokens: int, ceiling: int | None = None
 ) -> tuple[dict[str, Any], int]:
-    """Request fields and ``max_tokens`` for a native Anthropic call.
-
-    A call capped at ``NO_REASONING_MAX_TOKENS`` or less, on a model in
-    ``_ANTHROPIC_LEAST_THINKING``, asks for that model's least thinking: off
-    where the model allows it, else its least effort. A model that still thinks
-    at it is also capped at no less than ``SMALL_CALL_REASONING_FLOOR``, or
-    ``ceiling`` when that is lower. Any other call goes as it is.
-    """
-    native = strip_anthropic_vendor_prefix(model).replace(".", "-")
-    least = _ANTHROPIC_LEAST_THINKING.get(MODEL_DATE_SUFFIX_RE.sub("", native))
-    if least is None or max_tokens > NO_REASONING_MAX_TOKENS:
+    """Request fields and ``max_tokens`` for a native Anthropic call
+    (``small_call_plan``): ``thinking`` to turn it off where the model allows
+    it, else ``output_config.effort``."""
+    least, max_tokens = small_call_plan(model, "anthropic", max_tokens, ceiling)
+    if least is None:
         return {}, max_tokens
-    if "output_config" in least:
-        max_tokens = max(max_tokens, _reasoning_floor(ceiling))
-    return least, max_tokens
+    if least == "off":
+        return {"thinking": {"type": "disabled"}}, max_tokens
+    if least == "between_tools":
+        return {"thinking": {"type": "between_tools"}}, max_tokens
+    return {"output_config": {"effort": least}}, max_tokens
 
 
 def timeout_error(target: str, timeout_seconds: float) -> TimeoutError:

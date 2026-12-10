@@ -112,6 +112,66 @@ class CatalogModelCost(BaseModel):
         return self
 
 
+# How a model reasons when a request leaves reasoning out, and so the least
+# reasoning a short call (capped at ``NO_REASONING_MAX_TOKENS`` or less, such as
+# AI Condition's 16 tokens) asks it for. Reasoning counts against the output
+# cap, so a model that reasons by default can spend a short call's whole cap
+# on it and answer nothing. ``backend/util/llm/providers.py`` turns the value
+# into each provider's request:
+#   not_by_default  reasons only when asked: nothing is sent.
+#   off             reasoning turned off with the provider's switch: OpenRouter
+#                   ``reasoning.enabled: false``, Anthropic ``thinking.type:
+#                   disabled``.
+#   between_tools   Anthropic ``thinking.type: between_tools`` (up-front
+#                   thinking off), for a model that rejects ``disabled``.
+#   none            reasoning effort ``none``.
+#   minimal, low,   the lowest effort the model takes: it still reasons, so
+#   medium, high    the call is also capped at no less than
+#                   ``SMALL_CALL_REASONING_FLOOR``.
+#   mandatory       must reason and takes no effort level: nothing is sent,
+#                   and the floor applies.
+# Start from the provider's own docs (Anthropic's thinking and effort pages,
+# OpenAI's model pages) or OpenRouter's models API (``reasoning``:
+# ``mandatory``, ``default_enabled``, ``supported_efforts``), then confirm with
+# a 16-token call: a listed effort can be rejected, and some models reason by
+# default without saying so. ``catalog_test`` fails when an enabled model on
+# OpenAI, Anthropic or OpenRouter has no value.
+SmallCallReasoning = Literal[
+    "not_by_default",
+    "off",
+    "between_tools",
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "mandatory",
+]
+# Values whose model still reasons, so a short call's cap is raised.
+SMALL_CALL_STILL_REASONS: frozenset[str] = frozenset(
+    {"minimal", "low", "medium", "high", "mandatory"}
+)
+# The values each provider's request can carry.
+SMALL_CALL_REASONING_BY_PROVIDER: dict[str, frozenset[str]] = {
+    "openai": frozenset({"not_by_default", "none", "minimal", "low", "medium", "high"}),
+    "anthropic": frozenset(
+        {"not_by_default", "off", "between_tools", "low", "medium", "high"}
+    ),
+    "open_router": frozenset(
+        {
+            "not_by_default",
+            "off",
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "mandatory",
+        }
+    ),
+}
+
+
 class CatalogModel(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -148,6 +208,9 @@ class CatalogModel(BaseModel):
     supports_tools: bool = False
     supports_json_output: bool = False
     supports_reasoning: bool = False
+    # See ``SmallCallReasoning``. None: not declared (only allowed off the
+    # three provider paths that send small-call reasoning, or when disabled).
+    small_call_reasoning: SmallCallReasoning | None = None
     supports_parallel_tool_calls: bool = False
     # Files the LLM blocks may send with a prompt: images (PNG, JPEG, GIF,
     # WebP) and PDFs. Set from the input modalities OpenRouter lists for the
@@ -165,6 +228,20 @@ class CatalogModel(BaseModel):
             and self.max_input_tokens > self.context_window
         ):
             raise ValueError("max_input_tokens must not exceed context_window")
+        return self
+
+    @model_validator(mode="after")
+    def _small_call_reasoning_fits_provider(self) -> "CatalogModel":
+        value = self.small_call_reasoning
+        if value is None:
+            return self
+        allowed = SMALL_CALL_REASONING_BY_PROVIDER.get(
+            self.provider, frozenset({"not_by_default"})
+        )
+        if value not in allowed:
+            raise ValueError(
+                f"small_call_reasoning={value!r} can't be sent on {self.provider}"
+            )
         return self
 
 

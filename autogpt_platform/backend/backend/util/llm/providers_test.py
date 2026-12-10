@@ -27,7 +27,6 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from pydantic import ValidationError
 
-from backend.data.llm_registry.catalog import get_catalog
 from backend.util import egress_proxy
 from backend.util.llm import providers as providers_mod
 from backend.util.llm.http_attempts import record_http_request, record_http_response
@@ -46,6 +45,7 @@ from backend.util.llm.providers import (
     request_timeout,
     small_call_anthropic_thinking,
     small_call_openai_reasoning,
+    small_call_plan,
     small_call_reasoning,
 )
 from backend.util.request import parse_url
@@ -1127,40 +1127,6 @@ class TestSmallCallWireRequest:
         assert sent == [_wire_body(model, dict(controls))]
 
 
-# Enabled OpenRouter models that don't reason unless asked: OpenRouter's models
-# API doesn't flag reasoning as on by default for them (Gemini 3 Flash Preview
-# and Mistral Medium 3.5 and Small 2603 list a default effort, but not as on),
-# and a 16-token AI Condition call spent no tokens on it (read 2026-12-03). Mercury 2.5 and Pareto are no longer
-# served on OpenRouter (404 on 2026-12-03).
-OPENROUTER_NO_DEFAULT_REASONING = {
-    "amazon/nova-lite-v1",
-    "amazon/nova-micro-v1",
-    "amazon/nova-pro-v1",
-    "cohere/command-a-03-2025",
-    "deepseek/deepseek-chat",
-    "google/gemini-2.5-flash-lite",
-    "google/gemini-3-flash-preview",
-    "google/gemma-4-31b-it",
-    "gryphe/mythomax-l2-13b",
-    "inception/mercury-2.5",
-    "meta-llama/llama-4-maverick",
-    "meta-llama/llama-4-scout",
-    "microsoft/phi-4",
-    "mistralai/codestral-2508",
-    "mistralai/ministral-14b-2512",
-    "mistralai/ministral-3b-2512",
-    "mistralai/ministral-8b-2512",
-    "mistralai/mistral-large-2512",
-    "mistralai/mistral-medium-3-5",
-    "mistralai/mistral-small-2603",
-    "perplexity/sonar",
-    "perplexity/sonar-pro",
-    "qwen/qwen3-coder",
-    "unbiased/pareto",
-    "x-ai/grok-4.20",
-}
-
-
 class TestSmallCallReasoning:
     """A model's reasoning on OpenRouter counts against ``max_tokens``, so a
     small call on a model that reasons by default asks for its least: none on
@@ -1222,6 +1188,33 @@ class TestSmallCallReasoning:
             cap,
         )
 
+    @pytest.mark.parametrize(
+        ("provider", "model", "least", "cap"),
+        [
+            ("openai", "gpt-6.1-sol", "low", SMALL_CALL_REASONING_FLOOR),
+            ("openai", "gpt-6-luna", "none", 16),
+            ("openai", "gpt-5.4-2026-03-05", None, 16),
+            ("anthropic", "claude-opus-5-5", "low", SMALL_CALL_REASONING_FLOOR),
+            ("anthropic", "claude-haiku-5-5", "off", 16),
+            ("anthropic", "claude-opus-4-8", None, 16),
+            ("open_router", "perplexity/sonar-reasoning-pro", "mandatory", 2048),
+            ("open_router", "z-ai/glm-5", "off", 16),
+            ("open_router", "perplexity/sonar", None, 16),
+        ],
+    )
+    def test_one_plan_for_every_provider(
+        self, provider: str, model: str, least: str | None, cap: int
+    ):
+        assert small_call_plan(model, provider, 16) == (least, cap)
+
+    def test_a_caller_can_keep_its_own_cap(self):
+        # A user's explicit limit can be kept as asked: the least reasoning is
+        # still sent, the cap isn't raised.
+        assert small_call_plan("claude-opus-5-5", "anthropic", 16, raise_cap=False) == (
+            "low",
+            16,
+        )
+
     def test_a_routing_variant_reasons_like_its_model(self):
         assert small_call_reasoning("mistralai/mistral-large-4-0:nitro", 16) == (
             {"reasoning": {"effort": "low"}},
@@ -1231,8 +1224,8 @@ class TestSmallCallReasoning:
     @pytest.mark.parametrize("effort", ["low", "none"])
     def test_the_floor_applies_only_to_a_model_that_still_reasons(self, effort: str):
         with patch.dict(
-            "backend.util.llm.providers._OPENROUTER_LEAST_REASONING_EFFORT",
-            {"vendor/new-reasoner": effort},
+            providers_mod._small_call_declarations(),
+            {("open_router", "vendor/new-reasoner"): effort},
         ):
             body, cap = small_call_reasoning("vendor/new-reasoner", 16)
         assert body == {"reasoning": {"effort": effort}}
@@ -1268,27 +1261,6 @@ class TestSmallCallReasoning:
         self, model: str, expected: tuple
     ):
         assert small_call_reasoning(model, 16) == expected
-
-    def test_every_enabled_openrouter_model_is_handled(self):
-        """A new OpenRouter model that reasons by default answers nothing on a
-        small call until it has an entry, so each enabled one needs a decision:
-        an entry in ``_OPENROUTER_LEAST_REASONING_EFFORT``, or a place in
-        ``OPENROUTER_NO_DEFAULT_REASONING``."""
-        enabled = {
-            m.slug
-            for m in get_catalog().models
-            if m.provider == "open_router" and m.is_enabled
-        }
-        table = set(providers_mod._OPENROUTER_LEAST_REASONING_EFFORT)
-
-        unhandled = enabled - table - OPENROUTER_NO_DEFAULT_REASONING
-        assert not unhandled, (
-            f"{sorted(unhandled)}: check the model's `reasoning` in OpenRouter's "
-            "models API and a 16-token call, then add it to "
-            "_OPENROUTER_LEAST_REASONING_EFFORT (providers.py) or to "
-            "OPENROUTER_NO_DEFAULT_REASONING (this file)"
-        )
-        assert not table & OPENROUTER_NO_DEFAULT_REASONING
 
     @pytest.mark.asyncio
     async def test_call_provider_sends_it_on_openrouter(self):

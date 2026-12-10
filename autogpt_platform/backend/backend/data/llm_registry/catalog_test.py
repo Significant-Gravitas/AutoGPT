@@ -23,7 +23,11 @@ from backend.blocks.llm import (
 from backend.data.block_cost_config import BLOCK_COSTS, MODEL_COST, TOKEN_COST
 from backend.data.llm_registry import llm_models
 from backend.data.llm_registry.catalog import get_catalog
-from backend.data.llm_registry.catalog_model import CATALOG_SCHEMA_VERSION, CatalogModel
+from backend.data.llm_registry.catalog_model import (
+    CATALOG_SCHEMA_VERSION,
+    SMALL_CALL_REASONING_BY_PROVIDER,
+    CatalogModel,
+)
 from backend.data.llm_registry.llm_models import retired_model_fallback
 
 CATALOG = get_catalog()
@@ -380,6 +384,49 @@ def test_metadata_matches_pre_catalog_snapshot():
     snapshot = json.loads(_SNAPSHOT_PATH.read_text())
     for slug, fields in snapshot["model_metadata"].items():
         assert MODEL_METADATA[LLMModel(slug)]._asdict() == fields, slug
+
+
+def test_every_enabled_model_declares_its_small_call_reasoning():
+    """A model that reasons by default answers a short call (AI Condition's 16
+    tokens) with nothing until its catalog entry says how to ask it for less,
+    so every enabled model on a path that sends it needs a decision, even
+    ``not_by_default``. ``supports_reasoning`` can't stand in for it: it is
+    unset on OpenAI's models and on some OpenRouter ones that reason."""
+    missing = sorted(
+        m.slug
+        for m in CATALOG.models
+        if m.is_enabled
+        and m.provider in SMALL_CALL_REASONING_BY_PROVIDER
+        and m.small_call_reasoning is None
+    )
+    assert not missing, (
+        f"{missing}: set small_call_reasoning in catalog.py (see SmallCallReasoning "
+        "in catalog_model.py for how to read it from the provider)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "value"),
+    [
+        ("openai", "off"),
+        ("openai", "mandatory"),
+        ("anthropic", "none"),
+        ("anthropic", "minimal"),
+        ("open_router", "between_tools"),
+        ("groq", "low"),
+    ],
+)
+def test_small_call_reasoning_a_provider_cant_send_is_refused(
+    provider: str, value: str
+):
+    with pytest.raises(ValueError, match="can't be sent"):
+        CatalogModel(
+            slug="vendor/model",
+            display_name="Model",
+            provider=provider,
+            context_window=1000,
+            small_call_reasoning=value,  # type: ignore[arg-type]
+        )
 
 
 def test_exactly_one_enabled_recommended_model():

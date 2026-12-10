@@ -27,9 +27,9 @@ class GraphitiOpenAIClient(OpenAIClient):
         if reasoning == "auto":
             # Imported here: the providers module loads the database client,
             # which the scripted-model test harness imports this one without.
-            from backend.util.llm.providers import OPENAI_LEAST_REASONING_EFFORT
+            from backend.util.llm.providers import openai_least_reasoning_effort
 
-            least = OPENAI_LEAST_REASONING_EFFORT.get(bare_model(model))
+            least = openai_least_reasoning_effort(bare_model(model))
             if least is not None:
                 return least
         return cls._resolve_reasoning_effort(model, reasoning)
