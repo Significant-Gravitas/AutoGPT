@@ -710,4 +710,3 @@ function clearAccountDraftsQuietly(outgoingOwnerId?: string) {
     console.debug("Couldn't clear unsaved drafts:", error);
   });
 }
-

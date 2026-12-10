@@ -14,8 +14,8 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
-from prisma.models import ChatSession as PrismaChatSession
 from prisma.enums import ReviewStatus
+from prisma.models import ChatSession as PrismaChatSession
 from prisma.models import Expert, PendingHumanReview
 from prisma.types import ChatSessionCreateInput
 
