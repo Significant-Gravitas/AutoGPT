@@ -54,7 +54,7 @@ export function answeredLabel(
   }
   const byOutcome = new Map<
     AnswerKind | null,
-    { names: string[]; noted: boolean }
+    { names: string[]; notes: number }
   >();
   for (const message of messages.slice(wakeIndex + 1)) {
     if (getHeldCallRowKind(message.metadata) !== "result") break;
@@ -72,17 +72,17 @@ export function answeredLabel(
       recorded === "closed" && isHeldReadId(str(held?.review_id))
         ? "closed-read"
         : recorded;
-    const group = byOutcome.get(kind) ?? { names: [], noted: false };
+    const group = byOutcome.get(kind) ?? { names: [], notes: 0 };
     byOutcome.set(kind, {
       names: [...group.names, name],
-      noted: group.noted || str(held?.note) !== null,
+      notes: group.notes + (str(held?.note) !== null ? 1 : 0),
     });
   }
   if (!byOutcome.size) return "Approval answered";
-  const clauses = [...byOutcome].map(([outcome, { names, noted }]) =>
+  const clauses = [...byOutcome].map(([outcome, { names, notes }]) =>
     [
       `${names.join(", ")}.`,
-      outcome && sentOn(outcome, names.length > 1, noted, who),
+      outcome && sentOn(outcome, names.length > 1, notes, who),
     ]
       .filter(Boolean)
       .join(" "),
@@ -111,29 +111,40 @@ export function heldNoteText(metadata: unknown): string | null {
 function sentOn(
   outcome: AnswerKind,
   several: boolean,
-  noted: boolean,
+  notes: number,
   who: string,
 ): string {
-  const clause = outcomeClause(outcome, several, noted, who);
-  if (!noted || outcome === "approved" || outcome === "rejected") return clause;
-  return `${clause} ${several ? "Your notes were" : "Your note was"} sent to ${who}.`;
+  const clause = outcomeClause(outcome, several, notes, who);
+  if (!notes || ["approved", "rejected", "expired"].includes(outcome))
+    return clause;
+  return `${clause} ${yourNotes(notes, true)} ${wasSent(notes)} to ${who}.`;
+}
+
+function yourNotes(notes: number, capital: boolean) {
+  return `${capital ? "Your" : "your"} ${notes > 1 ? "notes" : "note"}`;
+}
+
+function wasSent(notes: number) {
+  return notes > 1 ? "were sent" : "was sent";
 }
 
 function outcomeClause(
   outcome: AnswerKind,
   several: boolean,
-  noted: boolean,
+  notes: number,
   who: string,
 ): string {
   switch (outcome) {
     case "approved":
-      return `${several ? "Results" : "Result"} sent to ${who}${noted ? ", with your note" : ""}.`;
+      return `${several ? "Results" : "Result"} sent to ${who}${notes ? `, with ${yourNotes(notes, false)}` : ""}.`;
     case "rejected":
-      return noted
-        ? `Declined; your note was sent to ${who}.`
+      return notes
+        ? `Declined; ${yourNotes(notes, false)} ${wasSent(notes)} to ${who}.`
         : `Declined; nothing was sent to ${who}.`;
     case "expired":
-      return `Expired; nothing was sent to ${who}.`;
+      return notes
+        ? `Expired; only ${yourNotes(notes, false)} ${wasSent(notes)} to ${who}.`
+        : `Expired; nothing was sent to ${who}.`;
     case "closed":
       return "Closed; nothing ran.";
     case "closed-read":

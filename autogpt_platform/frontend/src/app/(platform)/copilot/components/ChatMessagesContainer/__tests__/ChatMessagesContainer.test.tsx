@@ -1954,8 +1954,7 @@ describe("ChatMessagesContainer — held call rows", () => {
     ],
     [
       "expired",
-      'Approval answered: Post to "a.example.com". Expired; nothing was sent to Otto. ' +
-        "Your note was sent to Otto.",
+      'Approval answered: Post to "a.example.com". Expired; only your note was sent to Otto.',
       "Use the shared drive instead",
     ],
   ])(

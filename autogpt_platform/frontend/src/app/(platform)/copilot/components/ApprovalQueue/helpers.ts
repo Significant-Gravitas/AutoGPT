@@ -264,7 +264,8 @@ export function takesNote(item: ApprovalItem) {
   return item.toolName !== WORKFLOW_STEP_TOOL;
 }
 
-// The longest note the server takes with an answer.
+// The longest note the server takes with an answer: `ReviewItem.message` in
+// backend/api/features/graph_executions/review/model.py.
 export const MAX_NOTE_LENGTH = 2000;
 
 // Nothing to read beyond the headline, so a compact line may answer it in place.

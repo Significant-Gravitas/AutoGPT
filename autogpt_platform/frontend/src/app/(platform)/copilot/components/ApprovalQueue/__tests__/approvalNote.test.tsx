@@ -116,7 +116,15 @@ test("the note field keeps what was typed, and Enter answers nothing", async () 
   await expectTypingKept(field, "共有ドライブを使って");
   await userEvent.type(field, "{Enter}");
 
+  // Still waiting for an answer: nothing sent, nothing in flight.
+  expect(
+    (screen.getByRole("button", { name: "Reject" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(false);
+  expect(screen.getByRole("article").getAttribute("aria-busy")).toBe("false");
+  await new Promise((resolve) => setTimeout(resolve, 200));
   expect(sent).toHaveLength(0);
+  expect(screen.queryByText("· Rejected")).toBeNull();
   expect(field.value).toBe("共有ドライブを使って");
 });
 
