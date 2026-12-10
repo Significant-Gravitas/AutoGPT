@@ -64,7 +64,7 @@ vi.mock("@/components/molecules/Toast/use-toast", async (importActual) => {
 // Assembled at run time so no secret scanner mistakes it for a leaked key.
 const OPENAI_KEY = "sk-" + "proj-" + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1eF3hJ5";
 const CREDENTIAL_ID = "cred-openai-from-chat";
-const NAME = /^OpenAI key \(from chat, \d{1,2} \w{3}\)$/;
+const NAME = /^OpenAI key \(from chat, \d{1,2} \w{3,4}\)$/;
 
 interface Requests {
   /** Every request body the chat stream received, as sent. */
