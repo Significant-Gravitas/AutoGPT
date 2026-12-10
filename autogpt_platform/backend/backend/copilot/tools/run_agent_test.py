@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import orjson
 import pytest
+import pytest_asyncio
 from pydantic import SecretStr
 
 from backend.api.features.library import db as library_db_module
@@ -42,6 +43,36 @@ setup_llm_test_data = setup_llm_test_data
 setup_test_data = setup_test_data
 setup_firecrawl_test_data = setup_firecrawl_test_data
 setup_subagent_test_data = setup_subagent_test_data
+
+
+@pytest.fixture(autouse=True)
+def mock_personal_scope_for_unit_tests(request, monkeypatch):
+    if "server" not in request.fixturenames:
+        monkeypatch.setattr(
+            "backend.copilot.tools.utils.orgs_db",
+            lambda: MagicMock(
+                get_user_default_team=AsyncMock(
+                    return_value=("personal-org", "personal-team")
+                )
+            ),
+        )
+
+
+@pytest_asyncio.fixture(autouse=True, loop_scope="session")
+async def schedule_lease_database(request):
+    from backend.data.tenancy import (
+        connect_live_transaction_lease_database,
+        disconnect_live_transaction_lease_database,
+    )
+
+    owned = False
+    if "server" in request.fixturenames:
+        owned = await connect_live_transaction_lease_database()
+    try:
+        yield
+    finally:
+        if owned:
+            await disconnect_live_transaction_lease_database()
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -1358,7 +1389,7 @@ async def test_run_agent_attributes_execution_to_session_org(mocker, expert_id):
     )
     default_team = AsyncMock(return_value=("personal-org", "personal-team"))
     mocker.patch(
-        "backend.copilot.tools.run_agent.orgs_db",
+        "backend.copilot.tools.utils.orgs_db",
         return_value=MagicMock(get_user_default_team=default_team),
     )
 
@@ -1601,7 +1632,7 @@ async def test_run_agent_personal_session_stays_personal(mocker):
     )
     default_team = AsyncMock(return_value=("personal-org", "personal-team"))
     mocker.patch(
-        "backend.copilot.tools.run_agent.orgs_db",
+        "backend.copilot.tools.utils.orgs_db",
         return_value=MagicMock(get_user_default_team=default_team),
     )
 
@@ -2052,7 +2083,7 @@ def _completed_run_mocks(
         "backend.copilot.tools.run_agent._safe_link_to_chat_share", AsyncMock()
     )
     mocker.patch(
-        "backend.copilot.tools.run_agent.orgs_db",
+        "backend.copilot.tools.utils.orgs_db",
         return_value=MagicMock(
             get_user_default_team=AsyncMock(return_value=("org-1", "team-1"))
         ),

@@ -1449,7 +1449,7 @@ async def prepare_block_for_execution(
         ).from_outside()
     if block.disabled:
         return ErrorResponse(
-            message=f"Block '{block_id}' is disabled", session_id=session_id
+            message=block.disabled_message(), session_id=session_id
         ).from_outside()
 
     # Before credentials: resolving them can provision a managed profile.

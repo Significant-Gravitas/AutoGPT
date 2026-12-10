@@ -3252,6 +3252,9 @@ async def test_computer_use_off_refuses_everything(make_handler) -> None:
 
     assert isinstance(response, ErrorMessage)
     assert response.payload.code == ErrorCode.CAPABILITY_NOT_GRANTED
+    # Off is something a person did here, and no longer the state a
+    # computer is in until somebody opts in.
+    assert response.payload.message == "Computer use is turned off on this computer."
 
 
 async def test_screenshots_are_relayed_up_to_the_rate_limit(make_handler) -> None:
@@ -4810,15 +4813,21 @@ async def test_a_child_session_starts_while_another_chats_call_holds_the_driver(
             await asyncio.sleep(0.02)
 
         await child._preflight_computer_use()  # doesn't raise
+        # And says nothing of computer use: the check didn't run, which is
+        # no finding that it can't work.
+        assert child._computer_use_problem is None
         result = await slow
-        # The parent, which owns the driver, still fails a check that can't run.
+        # The parent, which owns the driver, makes something of a check that
+        # can't run: it goes on without computer use, which HELLO offers on
+        # macOS only once a check has passed, and says that it did not start.
         busy = asyncio.create_task(driver.call_tool("drag", {"pid": -2}, timeout=30))
         for _ in range(250):
             if len(_records(fake_log, "call")) >= 2:
                 break
             await asyncio.sleep(0.02)
-        with pytest.raises(daemon_module.DaemonPreflightError):
-            await parent._preflight_computer_use()
+        await parent._preflight_computer_use()
+        assert parent._computer_use_problem == "not_starting"
+        assert driver.permissions_granted is False
         await busy
     finally:
         await parent._computer_handler.close()

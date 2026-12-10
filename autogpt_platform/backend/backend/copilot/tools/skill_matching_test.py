@@ -43,9 +43,6 @@ def available_skills(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     ]
     lookup = AsyncMock(return_value=skills)
     monkeypatch.setattr(session_registry, "list_all_skills", lookup)
-    monkeypatch.setattr(
-        session_registry, "is_skills_feature_enabled", AsyncMock(return_value=True)
-    )
     base = CapabilityIndex(
         [
             CapabilityEntry(id=f"tool:{name}", name=name, kind="tool", purpose=name)
@@ -227,18 +224,6 @@ async def test_read_skill_allowlist_grants_the_dispatcher_and_surfaces_matches(
     assert "skill:partner-first-touch-outreach" in notice
     assert 'run_capability(id="skill:<name>")' in notice
     assert "read_skill(name=" not in notice
-
-
-async def test_flag_off_has_no_lookup(
-    available_skills: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(
-        session_registry, "is_skills_feature_enabled", AsyncMock(return_value=False)
-    )
-    assert not await skill_matching.build_matched_skills_notice(
-        "user-1", expert_session(), "Find a partner contact"
-    )
-    available_skills.assert_not_awaited()
 
 
 async def test_lookup_failure_does_not_block_the_turn(

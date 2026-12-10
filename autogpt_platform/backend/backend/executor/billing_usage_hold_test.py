@@ -240,11 +240,12 @@ async def test_a_block_priced_by_its_inputs_holds_what_its_run_charges(case):
 def test_a_node_saved_on_a_retired_codex_model_holds_what_its_replacement_holds():
     inputs = {"prompt": "write a function", "credentials": _OPENAI}
 
-    retired = usage_hold(CodeGenerationBlock(), {**inputs, "model": "gpt-5.1-codex"})
+    for model in ("gpt-5.1-codex", "gpt-5.3-codex"):
+        retired = usage_hold(CodeGenerationBlock(), {**inputs, "model": model})
 
-    assert retired == usage_hold(
-        CodeGenerationBlock(), {**inputs, "model": CodexModel.GPT5_3_CODEX}
-    )
+        assert retired == usage_hold(
+            CodeGenerationBlock(), {**inputs, "model": CodexModel.GPT6_2_SOL}
+        )
 
 
 @pytest.mark.parametrize("timeout", [60, 600])

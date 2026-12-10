@@ -9,6 +9,7 @@ import {
   usePostV2ExecuteAPreset,
 } from "@/app/api/__generated__/endpoints/presets/presets";
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
+import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import type { LibraryAgentPresetUpdatable } from "@/app/api/__generated__/models/libraryAgentPresetUpdatable";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { okData } from "@/app/api/helpers";
@@ -19,7 +20,7 @@ import {
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   emptyRequiredNumbers,
   missingInputsToast,
@@ -30,6 +31,7 @@ import {
   mergePresetInputs,
   splitPresetInputs,
 } from "../SelectedTriggerView/helpers";
+import { useSeedPresetForm } from "../shared/useSeedPresetForm";
 
 type Args = {
   templateId: string;
@@ -76,18 +78,22 @@ export function useSelectedTemplateView({
     Record<string, CredentialsMetaInput>
   >({});
 
-  useEffect(() => {
-    if (query.data) {
-      setName(query.data.name || "");
-      setDescription(query.data.description || "");
-      applyPresetInputs({
-        presetInputs: query.data.inputs,
-        inputSchema,
-        triggerConfigSchema,
-      });
-      setCredentials(query.data.credentials || {});
-    }
-  }, [query.data, inputSchema, triggerConfigSchema]);
+  function seedForm(preset: LibraryAgentPreset) {
+    setName(preset.name || "");
+    setDescription(preset.description || "");
+    applyPresetInputs({
+      presetInputs: preset.inputs,
+      inputSchema,
+      triggerConfigSchema,
+    });
+    setCredentials(preset.credentials || {});
+  }
+
+  const applySaved = useSeedPresetForm({
+    presetID: templateId,
+    preset: query.data,
+    seed: seedForm,
+  });
 
   const updateMutation = usePatchV2UpdateAnExistingPreset({
     request: getTenantRequestInit(organizationId, teamId),
@@ -97,6 +103,10 @@ export function useSelectedTemplateView({
           toast({
             title: "Template updated",
           });
+          // The form takes what was stored, once; the refetch below is a
+          // re-read of the same preset, so it leaves the form alone.
+          const saved = okData(response);
+          if (saved) applySaved(saved);
           queryClient.invalidateQueries({
             queryKey: getTeamScopedQueryKey(
               getGetV2GetASpecificPresetQueryKey(templateId),
@@ -266,19 +276,6 @@ export function useSelectedTemplateView({
     query.isSuccess && !query.data
       ? { status: 404, statusText: "Not found" }
       : undefined;
-
-  useEffect(() => {
-    if (updateMutation.isSuccess && query.data) {
-      setName(query.data.name || "");
-      setDescription(query.data.description || "");
-      applyPresetInputs({
-        presetInputs: query.data.inputs,
-        inputSchema,
-        triggerConfigSchema,
-      });
-      setCredentials(query.data.credentials || {});
-    }
-  }, [updateMutation.isSuccess, query.data, inputSchema, triggerConfigSchema]);
 
   return {
     template: query.data,

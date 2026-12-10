@@ -11,6 +11,7 @@ from pydantic import SecretStr
 
 from backend.blocks._base import BlockType
 from backend.blocks.apollo.models import Contact
+from backend.blocks.basic import StoreValueBlock
 from backend.blocks.exa.search import ExaSearchBlock
 from backend.blocks.google._drive import GoogleDriveFile
 from backend.copilot.constants import COPILOT_NODE_PREFIX, COPILOT_SESSION_PREFIX
@@ -1144,7 +1145,8 @@ async def test_prepare_block_not_found() -> None:
 
 @pytest.mark.asyncio
 async def test_prepare_block_disabled() -> None:
-    block = _make_simple_block(disabled=True)
+    block = StoreValueBlock()
+    block.disabled = True
     excl_ids, excl_types = _patch_excluded()
     with (
         patch("backend.copilot.tools.helpers.get_block", return_value=block),
@@ -1160,7 +1162,7 @@ async def test_prepare_block_disabled() -> None:
             dry_run=False,
         )
     assert isinstance(result, ErrorResponse)
-    assert "disabled" in result.message
+    assert result.message == block.disabled_message()
 
 
 @pytest.mark.asyncio

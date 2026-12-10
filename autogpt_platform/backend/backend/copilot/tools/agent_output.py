@@ -41,6 +41,7 @@ from .models import (
 from .utils import fetch_graph_from_store_slug
 
 logger = logging.getLogger(__name__)
+_RUN_ERROR_MAX_CHARS = 500
 
 
 class AgentOutputInput(BaseModel):
@@ -431,6 +432,8 @@ class AgentOutputTool(BaseTool):
         available_executions: list[GraphExecutionMeta],
         session_id: str | None,
         card_chat: str | None = None,
+        *,
+        include_run_error: bool = False,
     ) -> AgentOutputResponse:
         """Build the response based on execution data. ``card_chat``: the chat
         whose approval card a parked run waits on."""
@@ -468,6 +471,15 @@ class AgentOutputTool(BaseTool):
                 for ne in execution.node_executions
             ]
 
+        run_error = None
+        if (
+            include_run_error
+            and execution.status == ExecutionStatus.FAILED
+            and execution.stats
+            and execution.stats.error
+        ):
+            run_error = execution.stats.error[:_RUN_ERROR_MAX_CHARS]
+
         execution_info = ExecutionOutputInfo(
             execution_id=execution.id,
             status=execution.status.value,
@@ -477,6 +489,7 @@ class AgentOutputTool(BaseTool):
             inputs_summary=execution.inputs if execution.inputs else None,
             node_executions=node_executions_data,
             nodes_failed=node_failures or None,
+            run_error=run_error,
         )
 
         available_list = None
@@ -655,6 +668,9 @@ class AgentOutputTool(BaseTool):
                 [],
                 session_id,
                 await _card_chat(user_id, execution),
+                include_run_error=(
+                    input_data.show_execution_details and not session.external_caller
+                ),
             )
 
         # Resolve agent from identifiers
@@ -727,6 +743,9 @@ class AgentOutputTool(BaseTool):
             available_executions,
             session_id,
             await _card_chat(user_id, execution),
+            include_run_error=(
+                input_data.show_execution_details and not session.external_caller
+            ),
         )
 
 

@@ -1689,19 +1689,6 @@ async def test_skills_update_notice_truncates_long_added_lists():
     assert "list_skills" in notice
 
 
-@pytest.mark.asyncio
-async def test_skills_update_notice_empty_when_flag_disabled():
-    """The COPILOT_SKILLS kill-switch suppresses the notice like the index."""
-    with patch(
-        "backend.copilot.tools.skills.is_skills_feature_enabled",
-        new=AsyncMock(return_value=False),
-    ):
-        result = await build_skills_update_notice(
-            "user-1", prior_contents=["<available_skills>\n</available_skills>\n\nhi"]
-        )
-    assert result == ""
-
-
 # ---------------------------------------------------------------------------
 # Engine prepend wiring (SDK helper + baseline helper)
 # ---------------------------------------------------------------------------
@@ -2106,37 +2093,14 @@ async def test_read_user_skill_with_body_returns_full_text():
     assert "# Body" in result.body
 
 
-# ---------------------------------------------------------------------------
-# COPILOT_SKILLS PostHog kill-switch — default-on; flag-off must collapse
-# the per-turn ``<available_skills>`` block to empty AND make every MCP tool
-# return a structured ``feature_disabled`` error.  This is the rollback story
-# if the feature regresses in prod.
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
-async def test_build_skills_context_empty_when_flag_disabled():
-    with patch(
-        "backend.copilot.tools.skills.is_skills_feature_enabled",
-        new=AsyncMock(return_value=False),
-    ):
-        result = await build_skills_context("user-1")
-
-    assert result == ""
-
-
-@pytest.mark.asyncio
-async def test_build_skills_context_normal_when_flag_enabled():
+async def test_build_skills_context_lists_user_skill():
     fake_manager = _FakeWorkspaceManager()
     fake_manager.files["/skills/x/SKILL.md"] = render_skill_markdown(
         ParsedSkill(name="x", description="ok", body="b")
     ).encode()
     with (
         _patch_skills_path(fake_manager),
-        patch(
-            "backend.copilot.tools.skills.is_skills_feature_enabled",
-            new=AsyncMock(return_value=True),
-        ),
         patch(
             "backend.copilot.tools.skills._read_skills_cache",
             new=AsyncMock(return_value=None),
@@ -2149,40 +2113,6 @@ async def test_build_skills_context_normal_when_flag_enabled():
         result = await build_skills_context("user-1")
 
     assert "name: x" in result
-
-
-@pytest.mark.asyncio
-async def test_store_skill_returns_feature_disabled_when_flag_off():
-    tool = StoreSkillTool()
-    session = _make_session()
-    with patch(
-        "backend.copilot.tools.skills.is_skills_feature_enabled",
-        new=AsyncMock(return_value=False),
-    ):
-        result = await tool._execute(
-            user_id="user-1",
-            session=session,
-            name="x",
-            description="d",
-            body="b",
-        )
-
-    assert isinstance(result, ErrorResponse)
-    assert result.error == "feature_disabled"
-
-
-@pytest.mark.asyncio
-async def test_list_skills_returns_feature_disabled_when_flag_off():
-    tool = ListSkillsTool()
-    session = _make_session()
-    with patch(
-        "backend.copilot.tools.skills.is_skills_feature_enabled",
-        new=AsyncMock(return_value=False),
-    ):
-        result = await tool._execute(user_id="user-1", session=session)
-
-    assert isinstance(result, ErrorResponse)
-    assert result.error == "feature_disabled"
 
 
 # ---------------------------------------------------------------------------
@@ -3619,7 +3549,6 @@ async def test_unknown_command_does_not_read_workspace_skill_files(warm_cache):
         _patch_skills_path(fake),
         patch.object(skills, "get_redis_async", AsyncMock(return_value=redis)),
         patch.object(si, "resolve_skill_scope", AsyncMock(return_value=None)),
-        patch.object(si, "is_skills_feature_enabled", AsyncMock(return_value=True)),
     ):
         for message in ("/me", "/done", "/typo", "/foo:bar"):
             assert (

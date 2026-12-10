@@ -164,6 +164,7 @@ class _Database:
             organizationId=ORG_ID,
             teamId=TEAM_ID,
             isMultiplayer=False,
+            metadata={},
         )
         self.messages = messages
         self.files = {file.id: file for file in files}
@@ -184,9 +185,14 @@ class _Database:
             **_: Any,
         ) -> Any:
             found = (await find_many(where))[:1]
-            if found and include and include.get("File"):
-                return found[0].model_copy(update={"File": self.files[found[0].fileId]})
-            return found[0] if found else None
+            if not found:
+                return None
+            included: dict[str, Any] = {}
+            if include and include.get("File"):
+                included["File"] = self.files[found[0].fileId]
+            if include and include.get("Session"):
+                included["Session"] = self.session
+            return found[0].model_copy(update=included) if included else found[0]
 
         async def count(where: dict[str, Any] | None = None, **_: Any) -> int:
             return len(await find_many(where))

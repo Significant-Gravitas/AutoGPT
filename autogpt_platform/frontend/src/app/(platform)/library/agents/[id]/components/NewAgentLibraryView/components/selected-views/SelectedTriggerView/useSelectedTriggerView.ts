@@ -6,6 +6,7 @@ import {
   useGetV2GetASpecificPreset,
   usePatchV2UpdateAnExistingPreset,
 } from "@/app/api/__generated__/endpoints/presets/presets";
+import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import type { LibraryAgentPresetUpdatable } from "@/app/api/__generated__/models/libraryAgentPresetUpdatable";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { okData } from "@/app/api/helpers";
@@ -22,9 +23,10 @@ import {
   readFormValues,
   withCalendarDates,
 } from "../../modals/RunAgentInputs/helpers";
+import { useSeedPresetForm } from "../shared/useSeedPresetForm";
 import { mergeTriggerPresetInputs, splitTriggerPresetInputs } from "./helpers";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 type Args = {
   triggerId: string;
@@ -80,18 +82,22 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     setMaskKey(split.maskKey);
   }
 
-  useEffect(() => {
-    if (query.data) {
-      setName(query.data.name || "");
-      setDescription(query.data.description || "");
-      applyPresetInputs({
-        presetInputs: query.data.inputs,
-        inputSchema,
-        triggerConfigSchema,
-      });
-      setCredentials(query.data.credentials || {});
-    }
-  }, [query.data, inputSchema, triggerConfigSchema]);
+  function seedForm(preset: LibraryAgentPreset) {
+    setName(preset.name || "");
+    setDescription(preset.description || "");
+    applyPresetInputs({
+      presetInputs: preset.inputs,
+      inputSchema,
+      triggerConfigSchema,
+    });
+    setCredentials(preset.credentials || {});
+  }
+
+  const applySaved = useSeedPresetForm({
+    presetID: triggerId,
+    preset: query.data,
+    seed: seedForm,
+  });
 
   const updateMutation = usePatchV2UpdateAnExistingPreset({
     request: getTenantRequestInit(organizationId, teamId),
@@ -101,6 +107,10 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
           toast({
             title: "Trigger updated",
           });
+          // The form takes what was stored, once; the refetch below is a
+          // re-read of the same preset, so it leaves the form alone.
+          const saved = okData(response);
+          if (saved) applySaved(saved);
           queryClient.invalidateQueries({
             queryKey: getTeamScopedQueryKey(
               getGetV2GetASpecificPresetQueryKey(triggerId),
@@ -204,19 +214,6 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     query.isSuccess && !query.data
       ? { status: 404, statusText: "Not found" }
       : undefined;
-
-  useEffect(() => {
-    if (updateMutation.isSuccess && query.data) {
-      setName(query.data.name || "");
-      setDescription(query.data.description || "");
-      applyPresetInputs({
-        presetInputs: query.data.inputs,
-        inputSchema,
-        triggerConfigSchema,
-      });
-      setCredentials(query.data.credentials || {});
-    }
-  }, [updateMutation.isSuccess, query.data, inputSchema, triggerConfigSchema]);
 
   return {
     trigger: query.data,

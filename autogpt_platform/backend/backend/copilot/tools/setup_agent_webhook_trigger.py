@@ -44,10 +44,13 @@ from .models import (
 )
 from .utils import (
     build_missing_credentials_from_graph,
+    chat_tenancy,
     create_credential_meta_from_match,
     get_or_create_library_agent,
     get_user_credentials,
     match_user_credentials_to_graph,
+    own_workflow_outside_tenant,
+    workflow_in_another_organization,
 )
 
 logger = logging.getLogger(__name__)
@@ -358,6 +361,9 @@ class SetupAgentWebhookTriggerTool(BaseTool):
             ) != (session.organization_id, session.team_id):
                 scoped_library_agent = None
 
+        org_id, _ = await chat_tenancy(user_id, session)
+        # Keyed on the caller's own id: get_graph's org mode is for a
+        # membership-verified request context, which a chat does not carry.
         # Sub-graphs are needed to aggregate the full set of required credentials.
         graph = await graph_db().get_graph(
             graph_id,
@@ -367,6 +373,9 @@ class SetupAgentWebhookTriggerTool(BaseTool):
             organization_id=session.organization_id,
             team_id=session.team_id,
         )
+        # A trigger takes its workflow's org, so one in another org is refused.
+        if own_workflow_outside_tenant(graph, user_id, org_id):
+            return None, workflow_in_another_organization(session_id)
         if not graph or (
             scoped_library_agent is None
             and (graph.organization_id, graph.team_id)

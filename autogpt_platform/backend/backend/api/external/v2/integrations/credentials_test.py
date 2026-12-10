@@ -1,12 +1,14 @@
 """v2 credential creation checks a login's scope and refuses blank secrets."""
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import fastapi
 import fastapi.testclient
 import pytest
 import pytest_mock
 from prisma.enums import APIKeyPermission
+
+from backend.util.posthog_test_helpers import sent_properties
 
 from ..errors import add_v2_exception_handlers
 from ..tenancy import TenantContext, require_auth
@@ -119,3 +121,14 @@ def test_padded_secret_is_stored_stripped(create: AsyncMock):
     assert stored.api_key.get_secret_value() == "sk-padded"
     assert stored.title == "K"
     assert "sk-padded" not in response.text
+
+
+def test_created_credential_is_reported(create: AsyncMock, posthog_capture: Mock):
+    response = client.post("/integrations/credentials", json=_api_key("sk-x"))
+
+    assert response.status_code == 201
+    (connected,) = sent_properties(posthog_capture, "integration_connected")
+    assert connected["provider"] == "openai"
+    assert connected["credential_type"] == "api_key"
+    assert connected["method"] == "manual"
+    assert connected["surface"] == "api"

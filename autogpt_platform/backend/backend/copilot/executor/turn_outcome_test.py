@@ -119,7 +119,7 @@ async def _run(
     with (
         patch(f"{_PROCESSOR}.ChatConfig", return_value=config),
         patch(f"{_PROCESSOR}.load_test_engine", AsyncMock(return_value=load_test)),
-        patch(f"{_PROCESSOR}.resolve_use_sdk", AsyncMock(return_value=engine == "sdk")),
+        patch(f"{_PROCESSOR}.resolve_use_sdk", MagicMock(return_value=engine == "sdk")),
         patch(f"{_PROCESSOR}.stream_chat_completion_dummy", side_effect=stream),
         patch(f"{_PROCESSOR}.stream_chat_completion_baseline", side_effect=stream),
         patch(

@@ -1700,6 +1700,17 @@ class TestPR10WebhookTenancy:
             "backend.copilot.tools.run_agent.execution_utils.add_graph_execution",
             self.mock_add_graph_execution,
         )
+        self.mock_get_default_team = AsyncMock(return_value=("org-1", "team-1"))
+        mocker.patch(
+            "backend.api.features.orgs.db.get_user_default_team",
+            self.mock_get_default_team,
+        )
+        # orgs_db() hands back that module only while Prisma is connected; with no
+        # database it returns an RPC client, which the patch above never reaches.
+        mocker.patch(
+            "backend.copilot.tools.utils.orgs_db",
+            return_value=MagicMock(get_user_default_team=self.mock_get_default_team),
+        )
         # _run_agent's post-execution side effects must not leave the test:
         # _safe_link_to_chat_share crosses the DatabaseManager RPC boundary,
         # and a half-up service leaves the socket read hanging FOREVER (its
@@ -2144,6 +2155,14 @@ class TestPR15MarketplaceOrg:
     @pytest.fixture(autouse=True)
     def setup_pr15_mocks(self, mocker):
         """Mock prisma models used by store db functions."""
+        mocker.patch(
+            "backend.data.personal_scope.Team.prisma",
+            return_value=MagicMock(find_first=AsyncMock(return_value=None)),
+        )
+        mocker.patch(
+            "backend.api.features.store.db.agent_graph_attachment_barriers",
+            side_effect=_allowed_graph_barrier,
+        )
         self.mock_agent_graph_actions = AsyncMock()
         mocker.patch(
             "backend.api.features.store.db.prisma.models.AgentGraph.prisma",
@@ -2181,8 +2200,7 @@ class TestPR15MarketplaceOrg:
     async def test_create_submission_sets_owning_org_id(self):
         """A new organization listing connects the caller's organization as its owner."""
 
-        mock_graph = MagicMock()
-        mock_graph.id = GRAPH_ID
+        mock_graph = _make_graph_row()
         mock_graph.organizationId = "org-1"
         mock_graph.teamId = None
         mock_graph.User = MagicMock()

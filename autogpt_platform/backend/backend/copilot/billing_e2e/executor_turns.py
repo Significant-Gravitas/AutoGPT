@@ -69,7 +69,7 @@ class Executor:
             processor, "credit_db", lambda: MagicMock(**granted_leases())
         )
         monkeypatch.setattr(
-            processor, "resolve_use_sdk", AsyncMock(return_value=use_sdk)
+            processor, "resolve_use_sdk", MagicMock(return_value=use_sdk)
         )
         monkeypatch.setattr(
             processor, "_building_mode_forces_sdk", AsyncMock(return_value=False)

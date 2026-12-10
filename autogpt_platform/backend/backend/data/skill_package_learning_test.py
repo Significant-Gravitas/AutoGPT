@@ -136,9 +136,6 @@ async def test_nightly_package_can_run_update_and_restore(
         AsyncMock(return_value=True),
     )
     monkeypatch.setattr("backend.util.workspace.scan_content_safe", AsyncMock())
-    monkeypatch.setattr(
-        skills, "is_skills_feature_enabled", AsyncMock(return_value=True)
-    )
     reviewer = AsyncMock(side_effect=[proposal(1), proposal(2)])
     monkeypatch.setattr(nightly, "review_evidence", reviewer)
     try:

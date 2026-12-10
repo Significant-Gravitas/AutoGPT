@@ -84,8 +84,12 @@ def _reset_and_mock_state(monkeypatch):
 
 
 def make_session(session_id: str = "test-session-123") -> ChatSession:
-    # Every tool call scopes its credentials to the chat's organization.
-    return MagicMock(spec=ChatSession, session_id=session_id, organization_id=None)
+    return MagicMock(
+        spec=ChatSession,
+        session_id=session_id,
+        external_caller=False,
+        organization_id=None,
+    )
 
 
 def _run_result(rc: int = 0, stdout: str = "", stderr: str = "") -> tuple:
@@ -1340,7 +1344,14 @@ class TestSaveBrowserState:
 
 class TestRestoreBrowserState:
     @pytest.mark.asyncio
-    async def test_restores_url_cookies_and_storage(self):
+    async def test_restores_url_cookies_and_storage(self, monkeypatch):
+        from backend.util import request as network
+
+        async def resolve_example(hostname):
+            assert hostname == "example.com"
+            return ["93.184.216.34"]
+
+        monkeypatch.setattr(network, "_resolve_host", resolve_example)
         session = make_session("restore-sess")
         state = {
             "url": "https://example.com/page",

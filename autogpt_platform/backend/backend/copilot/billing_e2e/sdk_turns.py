@@ -141,7 +141,7 @@ class SdkTurns:
             "_build_system_prompt": AsyncMock(
                 return_value=("You are a test assistant. Reply briefly.", None)
             ),
-            "build_skills_context": AsyncMock(return_value=""),
+            "skills_context_block": AsyncMock(return_value=None),
             "build_skills_update_notice": AsyncMock(return_value=None),
             "build_session_context": AsyncMock(return_value=""),
             # A first turn reads the user's team from the database manager,

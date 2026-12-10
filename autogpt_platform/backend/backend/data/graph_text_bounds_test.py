@@ -7,12 +7,13 @@ and the copilot — rather than on the model.
 
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from backend.data import graph as graph_db
 from backend.data.graph import GRAPH_TEXT_MAX_LENGTHS, Graph, GraphModel
+from backend.util.cron import MAX_CRON_LENGTH
 
 # Module-level, so the name is not mangled by the class-scope rule.
 _create_graph = vars(graph_db)["__create_graph"]
@@ -54,6 +55,10 @@ def _stop_at_the_first_query(mocker) -> None:
 @asynccontextmanager
 async def _unlocked(*_args, **_kwargs):
     yield
+
+
+def _cron_of_length(length: int) -> str:
+    return "0" * (length - len(" * * * *")) + " * * * *"
 
 
 @pytest.mark.asyncio
@@ -120,3 +125,88 @@ async def test_a_sub_graph_is_bounded_too():
 
     with pytest.raises(ValueError, match="Graph name is too long"):
         await _create_graph(None, graph, "user-1")
+
+
+def _stored_schedules(mocker) -> list[str | None]:
+    """Let the save run up to its first write and record the recommended
+    schedule each graph row would be written with."""
+    written: list[str | None] = []
+
+    async def create_many(data):
+        written.extend(row.get("recommendedScheduleCron") for row in data)
+        raise _ReachedTheFirstQuery
+
+    prisma = MagicMock()
+    prisma.find_first = AsyncMock(return_value=None)
+    prisma.find_many = AsyncMock(return_value=[])
+    prisma.create_many = create_many
+    mocker.patch.object(graph_db.AgentGraph, "prisma", return_value=prisma)
+    return written
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cron",
+    [
+        "0 9 * * 1-999999999",
+        "0 9 1 1-999999999 *",
+        "0 9 1-999999999 * *",
+        "*/0 * * * *",
+        "60 * * * *",
+        "0 9 * * 8",
+        "not a cron",
+        "0 9 31 2 *",
+        _cron_of_length(MAX_CRON_LENGTH + 1),
+    ],
+)
+async def test_a_save_drops_an_invalid_recommended_schedule(cron: str, mocker):
+    written = _stored_schedules(mocker)
+    graph = _graph(recommended_schedule_cron=cron)
+
+    with pytest.raises(_ReachedTheFirstQuery):
+        await _create_graph(None, graph, "user-1")
+    assert written == [None]
+
+
+@pytest.mark.asyncio
+async def test_a_sub_graph_invalid_recommended_schedule_is_dropped_too(mocker):
+    written = _stored_schedules(mocker)
+    sub = _graph(recommended_schedule_cron="0 9 * * 0-999999999")
+    graph = _graph(recommended_schedule_cron="0 9 * * 1", sub_graphs=[sub])
+
+    with pytest.raises(_ReachedTheFirstQuery):
+        await _create_graph(None, graph, "user-1")
+    assert written == ["0 9 * * 1", None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cron",
+    ["0 9 * * 1-5", "*/15 * * * *", "0 8 1 1,6 *", _cron_of_length(MAX_CRON_LENGTH)],
+)
+async def test_a_save_keeps_a_valid_recommended_schedule(cron: str, mocker):
+    written = _stored_schedules(mocker)
+    graph = _graph(recommended_schedule_cron=cron)
+
+    with pytest.raises(_ReachedTheFirstQuery):
+        await _create_graph(None, graph, "user-1")
+    assert written == [cron]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "copy_with", [graph_db.fork_graph, graph_db.copy_graph], ids=["fork", "copy"]
+)
+@pytest.mark.parametrize(
+    "cron",
+    ["*/0 * * * *", _cron_of_length(MAX_CRON_LENGTH + 1)],
+    ids=["invalid", "overlong"],
+)
+async def test_a_stored_invalid_schedule_does_not_block_a_fork_or_copy(
+    copy_with, cron, mocker
+):
+    source = _stored(mocker, name="a workflow", recommended_schedule_cron=cron)
+
+    with pytest.raises(_ReachedTheFirstQuery):
+        await copy_with("graph-1", 1, "user-1")
+    assert source.recommended_schedule_cron is None

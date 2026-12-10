@@ -1106,7 +1106,9 @@ async def test_service():
         service.stop()
 
 
-async def wait_until_service_ready(base_url: str, timeout: float = 10):
+# CI has no forkserver preload, so each child imports the backend cold: up to
+# ~9.5 s on a runner. 90 s keeps ~10x margin; a ready service passes at once.
+async def wait_until_service_ready(base_url: str, timeout: float = 90):
     start_time = time.time()
     while time.time() - start_time <= timeout:
         async with httpx.AsyncClient(timeout=5) as client:

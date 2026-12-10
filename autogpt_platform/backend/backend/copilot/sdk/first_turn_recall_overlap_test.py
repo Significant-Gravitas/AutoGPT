@@ -270,7 +270,7 @@ async def test_failed_setup_and_persistence_stop_context_and_recall():
                     queries,
                     [
                         (f"{_SVC}.build_session_context", dict(new=held_read(0))),
-                        (f"{_SVC}.build_skills_context", dict(new=held_read(1))),
+                        (f"{_SVC}.skills_context_block", dict(new=held_read(1))),
                         (
                             f"{_SVC}.first_message_expert_context",
                             dict(new=held_read(2)),

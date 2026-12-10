@@ -1,3 +1,5 @@
+import ast
+import inspect
 import json
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -2159,6 +2161,48 @@ async def _review(is_approved: bool):
     )
 
 
+def test_review_compares_every_field_an_edit_can_write():
+    edit = ast.parse(inspect.getsource(db.edit_store_submission))
+    edit_values = next(
+        call
+        for call in ast.walk(edit)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "StoreListingVersionUpdateManyMutationInput"
+    )
+    review = ast.parse(inspect.getsource(db._ensure_reviewed_content_unchanged))
+    count = next(
+        call
+        for call in ast.walk(review)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "count"
+    )
+    where = next(keyword.value for keyword in count.keywords if keyword.arg == "where")
+    assert isinstance(where, ast.Dict)
+    checked = {key.value for key in where.keys if isinstance(key, ast.Constant)}
+    assert checked - {"id"} == {keyword.arg for keyword in edit_values.keywords}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "schedule,expected", [("bad cron", None), ("0 9 * * fri-mon", "0 9 * * fri-mon")]
+)
+async def test_approval_copies_only_valid_recommended_schedules(
+    mocker, review_mocks, schedule, expected
+):
+    submission = review_mocks.version.model_copy(
+        update={"recommendedScheduleCron": schedule}
+    )
+    graph_db = prisma.models.AgentGraph.prisma()
+
+    await db._approve_direct_submission(mocker.MagicMock(), submission)
+
+    assert (
+        graph_db.update.await_args.kwargs["data"]["recommendedScheduleCron"] == expected
+    )
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_dependency_conflict_stops_the_parent_review(mocker, review_mocks):
     graph = review_mocks.version.AgentGraph
@@ -2176,6 +2220,25 @@ async def test_a_dependency_conflict_stops_the_parent_review(mocker, review_mock
         await _review(is_approved=True)
 
     approve.assert_awaited_once()
+    review_mocks.slv.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("is_approved", [True, False], ids=["approve", "reject"])
+async def test_a_verdict_refuses_a_submission_edited_since_its_read(
+    review_mocks, is_approved: bool
+):
+    review_mocks.slv.count = AsyncMock(return_value=0)
+
+    with pytest.raises(ConflictError, match="changed during review"):
+        await _review(is_approved=is_approved)
+
+    where = review_mocks.slv.count.await_args.kwargs["where"]
+    assert (where["id"], where["name"], where["imageUrls"]) == (
+        "version-id",
+        "Test Agent",
+        {"equals": review_mocks.version.imageUrls},
+    )
     review_mocks.slv.update.assert_not_awaited()
 
 

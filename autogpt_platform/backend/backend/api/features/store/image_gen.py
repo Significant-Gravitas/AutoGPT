@@ -266,18 +266,24 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
     name = graph.name
     description = f"{name} ({graph.description})" if graph.description else name
 
+    # FLUX.2 Klein can't spell, and its Replicate API takes no negative prompt,
+    # so the prompt itself asks for a picture without any writing in it.
     prompt = (
-        "Create a visually striking retro-futuristic vector pop art illustration "
-        f'prominently featuring "{name}" in bold typography. The image clearly and '
-        f"literally depicts a {description}, along with recognizable objects directly "
+        "Create a visually striking, purely visual and wordless retro-futuristic "
+        "vector pop art illustration. The image clearly and literally depicts a "
+        f"{description}, through simple physical objects, characters and symbols "
         f"associated with the primary function of a {name}. "
-        f"Ensure the imagery is concrete, intuitive, and immediately understandable, "
-        f"clearly conveying the purpose of a {name}. "
+        "Ensure the imagery is concrete, intuitive, and immediately understandable, "
+        "telling the story through pictures alone. Draw anything that would "
+        "usually carry writing, such as screens, papers, charts or signs, as blank "
+        "shapes, colour blocks or simple pictograms. "
         "Maintain vibrant, limited-palette colors, sharp vector lines, "
         "geometric shapes, flat illustration techniques, and solid colors "
         "without gradients or shading. Preserve a retro-futuristic aesthetic "
         "influenced by mid-century futurism and 1960s psychedelia, "
-        "prioritizing clear visual storytelling and thematic clarity above all else."
+        "prioritizing clear visual storytelling and thematic clarity above all else. "
+        "The image contains no text at all: no letters, words, numbers, labels, "
+        "captions, logos or typography."
     )
 
     auth = {"Authorization": f"Bearer {settings.secrets.replicate_api_key}"}

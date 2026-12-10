@@ -69,10 +69,6 @@ def world():
         _patch_skills_path(fake),
         patch("backend.copilot.tools.skills.workspace_db", return_value=workspace),
         patch("backend.copilot.tools.skills.experts_db", return_value=experts),
-        patch(
-            "backend.copilot.tools.skills.is_skills_feature_enabled",
-            new=AsyncMock(return_value=True),
-        ),
     ):
         yield fake, experts
 

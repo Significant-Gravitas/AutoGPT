@@ -4,7 +4,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.copilot.model import ChatSession, clear_pending_question
+from backend.copilot.model import (
+    ONBOARDING_INTERVIEW_KIND,
+    ChatSession,
+    clear_pending_question,
+)
 from backend.copilot.tools.ask_question import (
     MAX_OPTION_LENGTH,
     MAX_OPTIONS,
@@ -47,6 +51,48 @@ async def test_single_question(tool: AskQuestionTool, session: ChatSession):
     assert len(result.questions) == 1
     assert result.questions[0].question == "Which channel?"
     assert result.questions[0].keyword == "channel"
+
+
+TWO_LINES = "Which channel?\nPick the one you check daily."
+
+
+@pytest.mark.asyncio
+async def test_an_interview_s_question_is_asked_on_one_line(
+    tool: AskQuestionTool, session: ChatSession
+):
+    """The card's answer quotes a question by its first line; in an interview
+    the rest would be read as the person's own words."""
+    session.metadata.kind = ONBOARDING_INTERVIEW_KIND
+
+    with patch("backend.copilot.tools.ask_question.chat_db", MagicMock()) as db:
+        db.return_value.set_session_pending_question = AsyncMock()
+        result = await tool._execute(
+            user_id=None,
+            session=session,
+            questions=[{"question": TWO_LINES, "keyword": "channel"}],
+        )
+
+    assert isinstance(result, ClarificationNeededResponse)
+    assert result.questions[0].question == (
+        "Which channel? Pick the one you check daily."
+    )
+    assert "\n" not in result.message
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_chat_s_question_keeps_its_lines(
+    tool: AskQuestionTool, session: ChatSession
+):
+    with patch("backend.copilot.tools.ask_question.chat_db", MagicMock()) as db:
+        db.return_value.set_session_pending_question = AsyncMock()
+        result = await tool._execute(
+            user_id=None,
+            session=session,
+            questions=[{"question": TWO_LINES, "keyword": "channel"}],
+        )
+
+    assert isinstance(result, ClarificationNeededResponse)
+    assert result.questions[0].question == TWO_LINES
 
 
 @pytest.mark.asyncio

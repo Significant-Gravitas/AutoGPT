@@ -13,8 +13,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pydantic import SecretStr
 
+from backend.blocks.ayrshare.post_to_instagram import PostToInstagramBlock
 from backend.blocks.ayrshare.post_to_linkedin import PostToLinkedInBlock
-from backend.blocks.ayrshare.post_to_x import PostToXBlock
 from backend.copilot.context import _current_permissions, set_turn_unattended
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.tools.ayrshare_managed import (
@@ -141,7 +141,7 @@ def assert_no_sso_link(result: ToolResponseBase) -> None:
 
 @pytest.mark.asyncio(loop_scope="session")
 class TestBlockWithoutCredential:
-    @pytest.mark.parametrize("block", [PostToLinkedInBlock(), PostToXBlock()])
+    @pytest.mark.parametrize("block", [PostToLinkedInBlock(), PostToInstagramBlock()])
     async def test_provisions_the_profile_and_returns_the_connect_card(self, block):
         # Repro of SECRT-2878: every prod session ended on "requires
         # credentials that are not configured".
@@ -377,25 +377,27 @@ class TestPostToUnlinkedNetwork:
         spend = AsyncMock()
         post = AsyncMock(
             side_effect=BlockExecutionError(
-                "Ayrshare API request failed (400): Twitter is not linked",
-                "PostToXBlock",
-                "x",
+                "Ayrshare API request failed (400): LinkedIn is not linked",
+                "PostToLinkedInBlock",
+                "linkedin",
             )
         )
         with ayrshare_backend(has_profile=True):
-            result = await _run(PostToXBlock(), post, spend)
+            result = await _run(PostToLinkedInBlock(), post, spend)
 
         assert isinstance(result, SetupRequirementsResponse)
         assert "with the Connect button in the card" in result.message
-        assert "Twitter is not linked" in result.message
+        assert "LinkedIn is not linked" in result.message
         # Debited before the post, given back when Ayrshare refused it.
         assert [c.kwargs["cost"] for c in spend.await_args_list] == [2, -2]
 
     async def test_other_ayrshare_errors_stay_errors(self):
         post = AsyncMock(
-            side_effect=BlockExecutionError("Duplicate post", "PostToXBlock", "x")
+            side_effect=BlockExecutionError(
+                "Duplicate post", "PostToLinkedInBlock", "linkedin"
+            )
         )
-        result = await _run(PostToXBlock(), post, AsyncMock())
+        result = await _run(PostToLinkedInBlock(), post, AsyncMock())
 
         assert isinstance(result, ErrorResponse)
         assert "Duplicate post" in result.message
@@ -404,9 +406,9 @@ class TestPostToUnlinkedNetwork:
 def _unlinked_post() -> AsyncMock:
     return AsyncMock(
         side_effect=BlockExecutionError(
-            "Ayrshare API request failed (400): Twitter is not linked",
-            "PostToXBlock",
-            "x",
+            "Ayrshare API request failed (400): LinkedIn is not linked",
+            "PostToLinkedInBlock",
+            "linkedin",
         )
     )
 
@@ -420,7 +422,7 @@ async def _connect(session):
 
 
 async def _post_to_unlinked_network(session):
-    return await _run(PostToXBlock(), _unlinked_post(), AsyncMock())
+    return await _run(PostToLinkedInBlock(), _unlinked_post(), AsyncMock())
 
 
 @pytest.mark.asyncio(loop_scope="session")

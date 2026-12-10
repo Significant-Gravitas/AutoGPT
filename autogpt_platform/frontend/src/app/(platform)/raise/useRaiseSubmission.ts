@@ -2,6 +2,7 @@ import { useCreateRaisedExpert } from "@/services/experts/scoped-mutations";
 import type { RaiseResult } from "@/app/api/__generated__/models/raiseResult";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
@@ -15,11 +16,12 @@ import {
 import {
   clearDraft,
   getExpertLimitCode,
+  readDraftSnapshot,
   type RaiseDraft,
   type RaiseKit,
 } from "./helpers";
 
-export function useRaiseSubmission() {
+export function useRaiseSubmission(userId: string) {
   const queryClient = useQueryClient();
   const router = useRouter();
   const { mutateAsync: createRaisedExpert, isPending } =
@@ -34,6 +36,12 @@ export function useRaiseSubmission() {
     if (submitLatch.current) return;
     submitLatch.current = true;
     setIsLocked(true);
+    const draftSnapshot = readDraftSnapshot();
+    const activeUserId = useAuthStore.getState().user?.id;
+    let accountChanged = false;
+    const stopWatchingAccount = useAuthStore.subscribe(({ user }) => {
+      if (user?.id !== activeUserId) accountChanged = true;
+    });
     try {
       const response = await createRaisedExpert({
         data: {
@@ -48,6 +56,8 @@ export function useRaiseSubmission() {
           attachments: toRaiseAttachments(kit.attachments),
         },
       });
+      clearDraft(userId, draftSnapshot);
+      if (accountChanged) return;
       const result = response.data as RaiseResult;
       if (result.failed_attachments?.length) {
         toast({
@@ -58,12 +68,12 @@ export function useRaiseSubmission() {
           ),
         });
       }
-      clearDraft();
       // The copilot page only fires the kickoff for an expert it finds in the
       // roster, and the sidebar keeps that roster cached, so refresh it before
       // handing over or the new expert is treated as unknown and the kickoff
       // param is dropped.
       await invalidateExpertRosterQueries(queryClient);
+      if (accountChanged) return;
       // kickoff=1 has the expert open the thread itself: introduce who it is,
       // say what it can take on, and start or ask for its first job.
       router.push(
@@ -77,7 +87,13 @@ export function useRaiseSubmission() {
     } catch (error) {
       submitLatch.current = false;
       setIsLocked(false);
-      reportFailure(error, draft.name);
+      if (!accountChanged) reportFailure(error, draft.name);
+    } finally {
+      stopWatchingAccount();
+      if (accountChanged) {
+        submitLatch.current = false;
+        setIsLocked(false);
+      }
     }
   }
 

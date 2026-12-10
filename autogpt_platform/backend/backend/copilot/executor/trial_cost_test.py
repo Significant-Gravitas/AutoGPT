@@ -76,7 +76,7 @@ async def test_delayed_trial_cost_and_later_paid_turn_are_separate(use_sdk):
         ),
         patch(
             "backend.copilot.executor.processor.resolve_use_sdk",
-            AsyncMock(return_value=use_sdk),
+            MagicMock(return_value=use_sdk),
         ),
         patch(
             "backend.copilot.executor.processor._building_mode_forces_sdk",

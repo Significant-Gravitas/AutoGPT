@@ -12,6 +12,8 @@ from backend.api.features.experts import experts_db, onboarding
 from backend.api.features.experts import reset as expert_reset
 from backend.api.features.experts import scheduling
 from backend.api.features.experts import setup as expert_setup
+from backend.api.features.experts import starter_skills
+from backend.api.features.experts.avatar_generation import GenerationCategory
 from backend.api.features.experts.errors import ExpertScheduleCleanupError
 from backend.api.features.experts.kickoff import (
     SERVER_KICKOFF_SURFACES,
@@ -76,6 +78,7 @@ router = APIRouter(
 
 router.include_router(avatar_routes.router)
 router.include_router(onboarding.router)
+router.include_router(starter_skills.router)
 
 # Templates are marketplace content: the expert page shows them to signed-out
 # visitors, so they live on a router without the session requirement. It must
@@ -141,6 +144,12 @@ class CreateRaisedExpertRequest(BaseModel):
     attachments: list[RaiseAttachment] = Field(
         default_factory=list, max_length=MAX_RAISE_ATTACHMENTS
     )
+    # The area the expert works in. With one, the expert starts with the
+    # area's skills and, when `about` is blank, a profile written from its name.
+    category: GenerationCategory | None = None
+    # True has the server send the new expert's hello, for a client that
+    # opens no page which sends it.
+    kickoff: bool = False
 
     # "before" so the length bounds apply to the trimmed name and a blank one
     # fails with the message below rather than the generic min_length error.
@@ -178,7 +187,7 @@ async def list_expert_templates(
     Unpaginated: the roster is small, and every caller reads the whole list.
     """
     templates = await experts_db.list_templates(
-        search_query=search_query, category=category
+        search_query=search_query, category=category, user_id=user_id
     )
     return await experts_db.with_bundled_skills(templates, user_id)
 
@@ -256,7 +265,7 @@ async def create_raised_expert(
     ctx: RequestContext = Security(get_request_context),
 ) -> RaiseResult:
     try:
-        return await experts_db.create_raised_expert(
+        result = await experts_db.create_raised_expert(
             user_id,
             request.name,
             request.role,
@@ -268,6 +277,7 @@ async def create_raised_expert(
             weekly_budget=request.weekly_budget,
             attachments=request.attachments,
             organization_id=ctx.org_id,
+            category=request.category,
         )
     except experts_db.FirstJobUnavailableError as e:
         raise fastapi.HTTPException(
@@ -294,6 +304,17 @@ async def create_raised_expert(
             status_code=503,
             detail="Your expert workspace is still being set up. Try again shortly.",
         ) from e
+    if request.kickoff:
+        spawn_background_task(
+            start_expert_kickoff(
+                user_id,
+                result.expert.id,
+                organization_id=ctx.org_id,
+                team_id=ctx.team_id,
+            ),
+            name=f"expert-kickoff-{result.expert.id}",
+        )
+    return result
 
 
 @router.get("", operation_id="list_experts")

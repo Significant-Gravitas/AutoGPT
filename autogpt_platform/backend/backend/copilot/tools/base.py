@@ -50,6 +50,7 @@ from .models import (
     NeedLoginResponse,
     ResponseType,
     ToolResponseBase,
+    answering_external_caller,
 )
 
 if TYPE_CHECKING:
@@ -585,6 +586,7 @@ class BaseTool:
             tool_transaction(self.name, tool_call_id, session.session_id) as span,
             tool_call_context(tool_call_id),
             trial_reads_fresh(),
+            answering_external_caller(session.external_caller),
             tool_span(
                 self.name,
                 user_id=user_id,

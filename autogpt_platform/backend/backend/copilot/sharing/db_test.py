@@ -28,7 +28,7 @@ from prisma.models import (
 )
 
 from backend.blocks._base import BlockType
-from backend.copilot.model import ChatMessage
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND, ChatMessage
 from backend.copilot.sharing.db import (
     _build_shared_execution_file_allowlist,
     _collect_execution_ids_from_messages,
@@ -465,6 +465,21 @@ class TestEnableChatShareState:
             await enable_chat_session_share(
                 SESSION_ID, "other-user", auto_share_executions=False
             )
+
+    @pytest.mark.asyncio
+    async def test_an_onboarding_interview_is_never_shared(self, mock_prisma_calls):
+        interview = _mock_session()
+        interview.metadata = {"kind": ONBOARDING_INTERVIEW_KIND}
+        mock_prisma_calls["session"].return_value.find_first = AsyncMock(
+            return_value=interview
+        )
+
+        with pytest.raises(ValueError, match="not found for user"):
+            await enable_chat_session_share(
+                SESSION_ID, USER_ID, auto_share_executions=False
+            )
+
+        mock_prisma_calls["session"].return_value.update.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_reshare_cascades_old_chat_link_executions_before_rekey(

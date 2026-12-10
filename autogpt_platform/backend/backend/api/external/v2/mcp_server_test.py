@@ -2,6 +2,8 @@
 
 import json
 import logging
+import re
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest import mock
@@ -18,6 +20,7 @@ from prisma.enums import APIKeyPermission
 from starlette.routing import Match
 
 from backend.api.external.v2.mcp_calls import TOOL_LIMITERS, _starts_a_paid_run
+from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_server import (
     EXTERNAL_USE_EXCLUSIONS,
     META_KEY_REQUIRED_SCOPES,
@@ -168,6 +171,23 @@ def test_the_protected_resource_document_answers_where_clients_look():
     assert any(
         route.matches(scope)[0] == Match.FULL for route in app.routes
     ), f"nothing on the root app answers {derived.path}"
+
+
+def test_the_docs_list_every_permission_a_client_asks_for():
+    """A client asks for every permission in `mcp_scopes()`, and the consent
+    page refuses an app that isn't allowed one. So an app registered from the
+    docs stops signing in the day a tool needs a permission they leave out:
+    add it to the docs, and to every registered MCP app, before that ships."""
+    docs = Path(__file__).parents[6] / "docs/platform/integrating/mcp-server.md"
+    listed = re.search(
+        r"every permission the server's tools need: ([^.]+)\.",
+        docs.read_text(encoding="utf-8"),
+    )
+
+    assert listed, "the MCP server docs no longer list the permissions"
+    assert sorted(re.split(r", | and ", listed.group(1))) == sorted(
+        scope.replace("_", " ").title() for scope in mcp_scopes()
+    )
 
 
 async def test_a_rejected_tool_call_is_an_error_not_a_successful_denial(
@@ -611,6 +631,35 @@ async def test_a_refusal_reaches_the_client_as_an_error_and_a_result_does_not(
     assert (reply["type"], reply["message"]) == (response.type, response.message)
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["a result", "a failure"])
+async def test_a_result_leaves_out_the_session_made_for_the_call(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock, fails: bool
+):
+    """Each call runs in a session made for it, so its id would change on every
+    call and mean nothing to the client."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("delete_folder")),
+    )
+
+    async def answer(self, user_id, session, **kwargs):
+        if fails:
+            raise RuntimeError("the folder store is down")
+        return FolderDeletedResponse(
+            message="Folder deleted",
+            folder_id="folder-1",
+            session_id=session.session_id,
+        )
+
+    mocker.patch.object(type(TOOL_REGISTRY["delete_folder"]), "_execute", answer)
+
+    result = await _call("delete_folder", {"folder_id": "folder-1"})
+
+    reply = json.loads(result.content[0].text)
+    assert reply["type"] == ("error" if fails else "folder_deleted"), reply
+    assert "session_id" not in reply
+
+
 async def test_a_tool_called_over_mcp_runs_without_waiting_for_an_approval(
     mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
 ):
@@ -624,7 +673,7 @@ async def test_a_tool_called_over_mcp_runs_without_waiting_for_an_approval(
         "backend.api.external.v2.mcp_server.get_access_token",
         return_value=_token(*_tool_scopes("delete_folder")),
     )
-    mocker.patch("backend.copilot.gate.is_feature_enabled", return_value=True)
+    mocker.patch("backend.copilot.gate.get_flag_variant", return_value=True)
     mocker.patch(
         "backend.copilot.gate.supervise",
         return_value=Judgement(allowed=False, reason="Nobody asked for it."),

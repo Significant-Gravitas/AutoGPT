@@ -534,7 +534,7 @@ Adding new flags:
 
 1. Add the flag to `FrontendFlag` in `backend/backend/util/feature_flag/frontend.py`; the frontend's `Flag` is generated from it (`pnpm generate:api`)
 2. Give it a default in `defaultFlags` (`use-get-flag.ts`); `tsc` fails until you do
-3. Create the flag in each environment's PostHog project; the backend evaluates it there and serves it through `/api/feature-flags`
+3. Create the flag in both PostHog projects, Dev and Prod, before review, in the state that matches its default; CI fails until both define it (`docs/engineering/feature-flags.md`, "Adding a flag"). The backend evaluates it there and serves it through `/api/feature-flags`
 
 ---
 

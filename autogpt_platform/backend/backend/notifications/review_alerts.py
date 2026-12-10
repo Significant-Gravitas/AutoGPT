@@ -8,6 +8,7 @@ approving the last item resolves the condition instead of leaving a stale alert
 behind.
 """
 
+import asyncio
 import logging
 
 from prisma.enums import AlertCause, ReviewStatus
@@ -17,12 +18,17 @@ from prisma.types import PendingHumanReviewWhereInput
 from backend.api.features.library.db import get_library_agent_id_by_graph_id
 from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_SESSION_PREFIX
 from backend.data import alerts as alerts_db
+from backend.data.alerts import LIVE_STATUSES
 from backend.data.graph import get_graph_metadata
 from backend.notifications.alert_causes import AwaitingReviewCause
+from backend.notifications.push.triggers import push_review_waiting
 from backend.util.logging import TruncatedLogger
 from backend.util.tenancy_urls import builder_path, copilot_path, library_agent_path
 
 logger = TruncatedLogger(logging.getLogger(__name__), prefix="[ReviewAlerts]")
+
+# Strong refs for in-flight phone pushes; asyncio only keeps weak ones.
+_push_tasks: set[asyncio.Task] = set()
 
 
 async def sync_awaiting_review(
@@ -63,7 +69,8 @@ async def sync_awaiting_review(
         where["status"] = ReviewStatus.WAITING
         waiting = await PendingHumanReview.prisma().find_many(
             where=where,
-            order={"createdAt": "asc"},
+            # nodeExecId breaks ties, so parallel syncs agree on the newest.
+            order=[{"createdAt": "asc"}, {"nodeExecId": "asc"}],
         )
         if not waiting:
             await alerts_db.resolve_alert_condition(user_id, cause_key)
@@ -114,6 +121,7 @@ async def sync_awaiting_review(
             count=len(waiting),
             since_label=f"{oldest.day} {oldest.strftime('%b %Y')}, {oldest.strftime('%H:%M')} UTC",
         )
+        previous_count = await _previous_count(user_id, cause_key)
         await alerts_db.raise_alert_condition(
             user_id=user_id,
             cause=AlertCause.AWAITING_REVIEW,
@@ -123,8 +131,35 @@ async def sync_awaiting_review(
             team_id=team_id,
             source_graph_execution_id=graph_exec_id,
         )
+        task = asyncio.create_task(
+            push_review_waiting(
+                user_id, cause_key, cause, previous_count, waiting[-1].nodeExecId
+            )
+        )
+        _push_tasks.add(task)
+        task.add_done_callback(_push_tasks.discard)
     except Exception:
         logger.warning(
             f"Could not sync the awaiting-review alert for user {user_id} {scope}",
             exc_info=True,
         )
+
+
+async def _previous_count(user_id: str, cause_key: str) -> int:
+    """The count the live alert last held, read before raising overwrites it.
+
+    A resolved condition counts from 0, so raising it again rings the phone
+    again. A failed read also counts from 0: it may ring the phone once more,
+    but must not stop the email alert from being raised.
+    """
+    try:
+        existing = await alerts_db.get_alert_condition(user_id, cause_key)
+    except Exception:
+        logger.warning(
+            f"Could not read the awaiting-review alert {cause_key} for user {user_id}",
+            exc_info=True,
+        )
+        return 0
+    if existing and existing.status in LIVE_STATUSES:
+        return existing.data.get("count", 0)
+    return 0

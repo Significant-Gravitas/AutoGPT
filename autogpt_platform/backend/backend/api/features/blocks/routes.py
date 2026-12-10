@@ -29,6 +29,7 @@ from backend.api.live_auth import (
     requires_live_resource_permission as requires_resource_permission,
 )
 from backend.api.model import CloudStorageUploadResponse
+from backend.api.utils.json_body import json_body_response
 from backend.blocks import get_block, get_blocks
 from backend.blocks._base import AnyBlockSchema
 from backend.data.block import BlockInput, CompletedBlockOutput
@@ -40,10 +41,9 @@ from backend.executor import utils as execution_utils
 from backend.executor.direct_block_execution import (
     DirectBlockExecutionBusyError,
     DirectBlockExecutionLimitError,
-    DirectBlockExecutionSlot,
     DirectBlockExecutionTimeoutError,
     claim_direct_block_execution_slot,
-    run_block_off_loop,
+    run_block_in_child,
 )
 from backend.monitoring.instrumentation import record_block_execution
 from backend.util.cache import cached
@@ -59,6 +59,15 @@ settings = Settings()
 # Tags stay per-route: two are "blocks" and the upload is "files".
 # execute_graph_block keeps its extra Depends(enforce_payment_paywall).
 router = APIRouter(dependencies=[Security(requires_user)])
+
+# Running one block is running something in the request's org and team, so it
+# takes the same role pair as a workflow run (graphs/routes.py GraphRunContext).
+BlockRunContext = Annotated[
+    RequestContext,
+    requires_resource_permission(
+        OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS, hold_until_return=False
+    ),
+]
 
 
 @asynccontextmanager
@@ -149,6 +158,7 @@ async def get_graph_blocks() -> Response:
     summary="Execute graph block",
     tags=["blocks"],
     dependencies=[Depends(enforce_payment_paywall)],
+    response_model=CompletedBlockOutput,
     responses={
         402: {"description": "Subscription required (NO_TIER user, paywall on)"},
     },
@@ -157,20 +167,14 @@ async def execute_graph_block(
     block_id: str,
     data: BlockInput,
     user_id: Annotated[str, Security(get_user_id)],
-    ctx: Annotated[
-        RequestContext,
-        requires_resource_permission(
-            OrgAction.EXECUTE_RESOURCES,
-            TeamAction.EXECUTE_AGENTS,
-            hold_until_return=False,
-        ),
-    ],
-) -> CompletedBlockOutput:
+    ctx: BlockRunContext,
+    response: Response,
+) -> Response:
     obj = get_block(block_id)
     if not obj:
         raise HTTPException(status_code=404, detail=f"Block #{block_id} not found.")
     if obj.disabled:
-        raise HTTPException(status_code=403, detail=f"Block #{block_id} is disabled.")
+        raise HTTPException(status_code=403, detail=obj.disabled_message())
 
     user = await get_user_by_id(user_id)
     if not user:
@@ -188,7 +192,7 @@ async def execute_graph_block(
         ) from e
 
     with slot:
-        return await _run_direct_block(obj, data, user_id, user.timezone, ctx, slot)
+        return await _run_direct_block(obj, data, user_id, user.timezone, ctx, response)
 
 
 async def _run_direct_block(
@@ -197,8 +201,8 @@ async def _run_direct_block(
     user_id: str,
     user_timezone: str,
     ctx: RequestContext,
-    slot: DirectBlockExecutionSlot,
-) -> CompletedBlockOutput:
+    response: Response,
+) -> Response:
     try:
         async with _live_resource_action(
             user_id, ctx, OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS
@@ -221,9 +225,8 @@ async def _run_direct_block(
 
     start_time = time.time()
     try:
-        output = await run_block_off_loop(
-            obj.execute(data, user_id=user_id, execution_context=execution_context),
-            slot,
+        output = await run_block_in_child(
+            obj, data, user_id=user_id, execution_context=execution_context
         )
 
         # Record successful block execution with duration
@@ -236,12 +239,19 @@ async def _run_direct_block(
         async with _live_resource_action(
             user_id, ctx, OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS
         ):
-            return output
+            return json_body_response(output, response)
     except DirectBlockExecutionTimeoutError as e:
         duration = time.time() - start_time
         block_type = obj.__class__.__name__
         record_block_execution(block_type=block_type, status="error", duration=duration)
         raise HTTPException(status_code=HTTP_504_GATEWAY_TIMEOUT, detail=str(e)) from e
+    except DirectBlockExecutionBusyError as e:
+        duration = time.time() - start_time
+        block_type = obj.__class__.__name__
+        record_block_execution(block_type=block_type, status="error", duration=duration)
+        raise HTTPException(
+            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)
+        ) from e
     except Exception:
         # Record failed block execution
         duration = time.time() - start_time

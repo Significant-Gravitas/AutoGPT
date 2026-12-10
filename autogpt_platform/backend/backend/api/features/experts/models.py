@@ -312,6 +312,10 @@ class Expert(BaseModel):
     boundaries: str
     protected_soul_rules: list[str]
     is_template: bool
+    # Roster templates only (``experts.visibility``): a draft is shown only to
+    # staff, and an access flag only to the users that PostHog flag is on for.
+    is_draft: bool = False
+    access_flag: str | None = None
     source_template_id: str | None
     is_archived: bool
     workflows: list[ExpertWorkflowRef]

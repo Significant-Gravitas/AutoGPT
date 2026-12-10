@@ -12,6 +12,7 @@ import pytest
 from prisma.enums import ReviewStatus
 
 from backend.blocks._base import BlockType
+from backend.blocks.basic import StoreValueBlock
 from backend.copilot.capabilities.index import CapabilityIndex
 from backend.copilot.capabilities.mcp_review import (
     COPILOT_MCP_NODE_PREFIX,
@@ -87,16 +88,10 @@ def skills():
     """The session's skill list is per user and read through Redis and the
     workspace; stub it empty so no test here reaches either.  A test that
     wants skills sets ``skills.return_value``."""
-    with (
-        patch(
-            "backend.copilot.tools.session_registry.is_skills_feature_enabled",
-            AsyncMock(return_value=True),
-        ),
-        patch(
-            "backend.copilot.tools.session_registry.list_all_skills",
-            AsyncMock(return_value=[]),
-        ) as listed,
-    ):
+    with patch(
+        "backend.copilot.tools.session_registry.list_all_skills",
+        AsyncMock(return_value=[]),
+    ) as listed:
         yield listed
 
 
@@ -836,6 +831,30 @@ async def test_run_mcp_catalog_write_runs_without_review():
     assert run.await_args.kwargs["tool_arguments"] == {"a": 1}
 
 
+async def test_run_mcp_catalog_irreversible_tool_pauses_with_gate_off():
+    with (
+        patch(
+            "backend.copilot.tools.run_capability.RunMCPToolTool._execute", AsyncMock()
+        ) as run,
+        patch(
+            "backend.copilot.tools.run_capability.open_mcp_review",
+            AsyncMock(return_value="copilot-mcp-x:1"),
+        ),
+        patch(
+            "backend.copilot.tools.run_capability.gate_active",
+            AsyncMock(return_value=False),
+        ),
+    ):
+        result = await RunCapabilityTool()._execute(
+            USER,
+            make_session(USER),
+            id="mcp:mcp.ramp.com",
+            input={"tool": "ramp_pay_with_x402", "arguments": {}},
+        )
+    assert isinstance(result, ReviewRequiredResponse)
+    run.assert_not_awaited()
+
+
 async def test_run_mcp_open_world_write_pauses_for_review():
     with (
         patch(
@@ -903,6 +922,12 @@ def _review(
     return review
 
 
+def _switched_off_block() -> StoreValueBlock:
+    block = StoreValueBlock()
+    block.disabled = True
+    return block
+
+
 async def test_resume_block_review_delegates_to_continue_run_block():
     with patch(
         "backend.copilot.tools.resume_capability.ContinueRunBlockTool._execute",
@@ -932,7 +957,7 @@ async def test_resume_with_overrides_uses_up_a_disabled_blocks_approval():
         patch("backend.copilot.tools.continue_run_block.review_db", return_value=db),
         patch(
             "backend.copilot.tools.resume_capability.get_block",
-            return_value=MagicMock(disabled=True),
+            return_value=_switched_off_block(),
         ),
         patch(
             "backend.copilot.tools.resume_capability.RunBlockTool._execute",
@@ -942,7 +967,8 @@ async def test_resume_with_overrides_uses_up_a_disabled_blocks_approval():
         result = await ResumeCapabilityTool()._execute(
             USER, session, review_id=review_id, input_overrides={"text": "changed"}
         )
-    assert isinstance(result, ErrorResponse) and "disabled" in result.message
+    assert isinstance(result, ErrorResponse)
+    assert result.message == _switched_off_block().disabled_message()
     run.assert_not_awaited()
     db.delete_review_by_node_exec_id.assert_awaited_once_with(review_id, USER)
 

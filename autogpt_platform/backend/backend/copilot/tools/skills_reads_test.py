@@ -17,16 +17,9 @@ def _history(index: str) -> list[str]:
     return [f"<available_skills>\n{index}\n</available_skills>\n\nhello"]
 
 
-@pytest.fixture
-def skills_on(monkeypatch):
-    monkeypatch.setattr(
-        skills, "is_skills_feature_enabled", AsyncMock(return_value=True)
-    )
-
-
 @pytest.mark.asyncio
 async def test_a_turn_reads_updates_and_versions_together_after_listing(
-    skills_on, fake_learning_store, monkeypatch
+    fake_learning_store, monkeypatch
 ):
     """Queued updates, heads and seen versions meet after the listing."""
     versions = Rendezvous(3)
@@ -71,7 +64,7 @@ async def test_a_turn_reads_updates_and_versions_together_after_listing(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("unreadable", ["heads", "seen"])
 async def test_unreadable_versions_skip_only_the_version_check(
-    skills_on, fake_learning_store, monkeypatch, unreadable
+    fake_learning_store, monkeypatch, unreadable
 ):
     """Queued updates are still announced, and the versions the chat saw are
     left as they were for a later turn to compare against."""
@@ -104,9 +97,7 @@ async def test_unreadable_versions_skip_only_the_version_check(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("first_turn", [True, False])
-async def test_a_skill_paused_during_listing_is_not_offered(
-    skills_on, monkeypatch, first_turn
-):
+async def test_a_skill_paused_during_listing_is_not_offered(monkeypatch, first_turn):
     """A pause committed before listing finishes affects this turn's index."""
     started = asyncio.Event()
     release = asyncio.Event()
@@ -144,7 +135,7 @@ async def test_a_skill_paused_during_listing_is_not_offered(
 
 @pytest.mark.asyncio
 async def test_a_cancelled_turn_ends_once_its_reads_have_wound_down(
-    skills_on, fake_learning_store, monkeypatch
+    fake_learning_store, monkeypatch
 ):
     """Cancelling a turn mid-read cancels every read it started and waits for
     each to wind down; the cancellation reaches the caller instead of

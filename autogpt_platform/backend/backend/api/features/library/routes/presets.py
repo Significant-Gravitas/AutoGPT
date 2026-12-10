@@ -6,6 +6,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security, st
 
 from backend.api.features.experts import experts_db
 from backend.api.live_auth import live_dependency, requires_live_resource_permission
+from backend.data import graph as graph_db
 from backend.data.entitlement import enforce_payment_paywall
 from backend.data.execution import ExecutionTrigger, GraphExecutionMeta
 from backend.data.model import CredentialsMetaInput
@@ -187,6 +188,18 @@ async def setup_trigger(
     Sets up a webhook-triggered `LibraryAgentPreset` for a `LibraryAgent`.
     Returns the correspondingly created `LibraryAgentPreset` with `webhook_id` set.
     """
+    # 404s a workflow the request's org does not see. setup_triggered_preset below
+    # resolves it by owner, so what this adds is a refusal for the caller's other orgs.
+    if not await graph_db.get_graph(
+        params.graph_id,
+        params.graph_version,
+        user_id=user_id,
+        organization_id=ctx.org_id,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workflow #{params.graph_id} not found.",
+        )
     try:
         return await setup_triggered_preset(
             user_id=user_id,

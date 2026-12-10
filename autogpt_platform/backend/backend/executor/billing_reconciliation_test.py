@@ -703,7 +703,7 @@ async def test_charge_node_usage_leaves_the_baseline_alone_when_refused(
 TOKENS_MODEL = "claude-haiku-4-5-20251001"
 # OpenRouter models bill the provider's reported cost (COST_USD).
 COST_USD_MODEL = "moonshotai/kimi-k3"
-COST_USD_MODEL_WITHOUT_A_RATE = "z-ai/glm-5"
+COST_USD_MODEL_WITH_RATE_REMOVED = "z-ai/glm-5"
 ESTIMATED_INPUT = 1_000_000
 
 
@@ -776,16 +776,20 @@ async def test_a_stopped_llm_call_is_billed_its_estimated_input(
 
 @pytest.mark.asyncio
 async def test_a_stopped_call_on_a_model_with_no_input_rate_keeps_its_pre_flight_charge(
-    tmp_block_costs_override,
+    tmp_block_costs_override, monkeypatch
 ):
     from backend.blocks.llm import LLMModel
     from backend.data.block_cost_config import TOKEN_COST
 
-    assert LLMModel(COST_USD_MODEL_WITHOUT_A_RATE) not in TOKEN_COST
+    # Which catalog models carry a rate changes as rates are authored, so
+    # take this one's away rather than depend on the catalog.
+    monkeypatch.delitem(
+        TOKEN_COST, LLMModel(COST_USD_MODEL_WITH_RATE_REMOVED), raising=False
+    )
     exec_entry = _llm_priced_node(
         tmp_block_costs_override,
         BlockCostType.COST_USD,
-        COST_USD_MODEL_WITHOUT_A_RATE,
+        COST_USD_MODEL_WITH_RATE_REMOVED,
     )
     stats = NodeExecutionStats(abandoned_input_token_count=ESTIMATED_INPUT)
 

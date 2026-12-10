@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from "react";
+import { memo, type ReactNode, useContext } from "react";
 import type { ToolUIPart, UIDataTypes, UIMessage, UITools } from "ai";
 import { Text } from "@/components/atoms/Text/Text";
 import {
@@ -16,6 +16,7 @@ import type { ExpertIdentity } from "../../../../useExpertMap";
 import { TurnStatsBar } from "../../../JobStatsBar/TurnStatsBar";
 import { ScheduledChatNoticeCard } from "../../../ScheduledChatNoticeCard/ScheduledChatNoticeCard";
 import { WorkCard } from "../../../WorkCard/WorkCard";
+import { MessageFootersContext } from "../../MessageFootersContext";
 import { ChainMessageParts } from "../ChainMessageParts";
 import { MessageAttachments } from "../MessageAttachments";
 import { MessagePartRenderer } from "../MessagePartRenderer";
@@ -143,6 +144,7 @@ export const MessageRow = memo(function MessageRow({
     fileUrlBuilder ??
     ((fileId: string) =>
       getWorkspaceDownloadHref(fileId, organizationId ?? null, teamId ?? null));
+  const showsFooters = useContext(MessageFootersContext);
 
   // A run-post rides structured metadata — render a compact WorkCard
   // instead of the raw markdown wall (legacy posts have no metadata and
@@ -188,6 +190,7 @@ export const MessageRow = memo(function MessageRow({
       )
     : undefined;
   const showActions =
+    showsFooters &&
     isLastInTurn &&
     !isCurrentlyStreaming &&
     textParts.length > 0 &&
@@ -236,7 +239,7 @@ export const MessageRow = memo(function MessageRow({
             ))}
           </UserMessageClamp>
         )}
-        {isLastInTurn && !isCurrentlyStreaming && (
+        {showsFooters && isLastInTurn && !isCurrentlyStreaming && (
           <TurnStatsBar
             turnMessages={turnMessages ?? [message]}
             elapsedSeconds={elapsedSeconds}
@@ -253,7 +256,7 @@ export const MessageRow = memo(function MessageRow({
           showQueueBadge={
             !readOnly && isSessionQueued && !!turnStat?.isLatestUserMessage
           }
-          showCopy={textParts.length > 0}
+          showCopy={showsFooters && textParts.length > 0}
           createdAt={turnStat?.createdAt}
           copyText={copyText}
           sessionID={sessionID}

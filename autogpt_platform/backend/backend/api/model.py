@@ -167,3 +167,8 @@ class OnboardingNotificationPayload(NotificationPayload):
 class CopilotCompletionPayload(NotificationPayload):
     session_id: str
     status: Literal["completed", "failed"]
+    # The person pressed Stop; the turn still reads as failed.
+    cancelled: bool = False
+    # What started the turn (`turn_tracing.turn_origin`): "chat" when someone
+    # sent a message. None when the path that ended the turn did not know.
+    turn_origin: str | None = None

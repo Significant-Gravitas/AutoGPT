@@ -3,8 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { ArtifactRef } from "../../../store";
 import type { ArtifactClassification } from "../helpers";
-import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { fetchArtifactResource } from "../artifactRequest";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { decodeArtifactText } from "./decodeArtifactText";
 import { validatePDFBlob } from "./validatePDFBlob";
 
 // Cap on cached text artifacts. Long sessions with many large artifacts
@@ -118,6 +119,13 @@ async function fetchArtifactResponse(artifact: ArtifactRef): Promise<Response> {
   }
 
   throw new Error("Failed to fetch artifact");
+}
+
+export async function readArtifactText(response: Response): Promise<string> {
+  if (typeof response.arrayBuffer === "function") {
+    return decodeArtifactText(await response.arrayBuffer());
+  }
+  return response.text();
 }
 
 interface ArtifactCacheRef {
@@ -316,7 +324,7 @@ export function useArtifactContent(
       };
     }
     fetchArtifactResponse(artifact)
-      .then((res) => res.text())
+      .then((res) => readArtifactText(res))
       .then((text) => {
         if (!cancelled) {
           if (cache.size >= CONTENT_CACHE_MAX) {

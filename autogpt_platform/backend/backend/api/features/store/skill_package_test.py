@@ -10,7 +10,6 @@ licence file at the root, and a script that has to stay executable.
 import hashlib
 import os
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
 
 import prisma.models
 import pytest
@@ -152,12 +151,8 @@ async def expert(creator: str) -> str:
 
 
 @pytest.fixture(autouse=True)
-def skills_enabled():
-    with patch(
-        "backend.copilot.tools.skills.is_skills_feature_enabled",
-        new=AsyncMock(return_value=True),
-    ):
-        yield
+def reset_execution_context():
+    yield
     # The context var outlives the test and would scope the next one's reads.
     set_execution_context(None, None)
 

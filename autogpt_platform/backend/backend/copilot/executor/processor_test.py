@@ -2,9 +2,8 @@
 
 Nothing outside the server can name an engine, so the decision is one
 chain: the SDK kill switch, then a Claude Code subscription, then the
-``COPILOT_SDK`` flag, then the config default. The tests import the real
-production helper from ``processor.py`` so that chain has meaningful
-coverage.
+config default. The tests import the real production helper from
+``processor.py`` so that chain has meaningful coverage.
 """
 
 import asyncio
@@ -136,106 +135,48 @@ def allowance_admits_every_turn(mocker):
 class TestResolveUseSdk:
     """Which engine runs a turn — entirely the server's call."""
 
-    @pytest.mark.asyncio
-    async def test_subscription_override_routes_to_sdk(self):
-        with patch(
-            "backend.copilot.engine.is_feature_enabled",
-            new=AsyncMock(return_value=False),
-        ):
-            assert (
-                await resolve_use_sdk(
-                    "user-1",
-                    use_claude_code_subscription=True,
-                    config_default=False,
-                )
-                is True
+    def test_subscription_override_routes_to_sdk(self):
+        assert (
+            resolve_use_sdk(
+                use_claude_code_subscription=True,
+                config_default=False,
             )
+            is True
+        )
 
-    @pytest.mark.asyncio
-    async def test_feature_flag_routes_to_sdk(self):
-        with patch(
-            "backend.copilot.engine.is_feature_enabled",
-            new=AsyncMock(return_value=True),
-        ):
-            assert (
-                await resolve_use_sdk(
-                    "user-1",
-                    use_claude_code_subscription=False,
-                    config_default=False,
-                )
-                is True
+    def test_config_default_routes_to_sdk(self):
+        assert (
+            resolve_use_sdk(
+                use_claude_code_subscription=False,
+                config_default=True,
             )
+            is True
+        )
 
-    @pytest.mark.asyncio
-    async def test_config_default_is_the_flag_fallback(self):
-        captured: dict[str, object] = {}
-
-        async def _flag(_flag_name, _user, default=False):
-            captured["default"] = default
-            return default
-
-        with patch("backend.copilot.engine.is_feature_enabled", new=_flag):
-            assert (
-                await resolve_use_sdk(
-                    "user-1",
-                    use_claude_code_subscription=False,
-                    config_default=True,
-                )
-                is True
+    def test_everything_disabled_routes_to_baseline(self):
+        assert (
+            resolve_use_sdk(
+                use_claude_code_subscription=False,
+                config_default=False,
             )
-        assert captured["default"] is True
+            is False
+        )
 
-    @pytest.mark.asyncio
-    async def test_everything_disabled_routes_to_baseline(self):
-        with patch(
-            "backend.copilot.engine.is_feature_enabled",
-            new=AsyncMock(return_value=False),
-        ):
-            assert (
-                await resolve_use_sdk(
-                    "user-1",
-                    use_claude_code_subscription=False,
-                    config_default=False,
-                )
-                is False
-            )
-
-    @pytest.mark.asyncio
-    async def test_thinking_unavailable_forces_baseline(self):
-        """The kill switch wins over subscription and flag alike.
+    def test_thinking_unavailable_forces_baseline(self):
+        """The kill switch wins over subscription and config alike.
 
         Set where the SDK transport simply cannot run — today
         ``CHAT_USE_LOCAL=true``, since Ollama does not speak Anthropic's
         wire protocol.
         """
-        with patch(
-            "backend.copilot.engine.is_feature_enabled",
-            new=AsyncMock(return_value=True),
-        ):
-            assert (
-                await resolve_use_sdk(
-                    "user-1",
-                    use_claude_code_subscription=True,
-                    config_default=True,
-                    thinking_available=False,
-                )
-                is False
+        assert (
+            resolve_use_sdk(
+                use_claude_code_subscription=True,
+                config_default=True,
+                thinking_available=False,
             )
-
-    @pytest.mark.asyncio
-    async def test_anonymous_user_is_routable(self):
-        with patch(
-            "backend.copilot.engine.is_feature_enabled",
-            new=AsyncMock(return_value=False),
-        ):
-            assert (
-                await resolve_use_sdk(
-                    None,
-                    use_claude_code_subscription=False,
-                    config_default=False,
-                )
-                is False
-            )
+            is False
+        )
 
 
 class _TrackedStream:
@@ -1675,6 +1616,7 @@ async def test_a_refused_owners_turn_ends_before_anything_runs(
         error_code=code,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="scheduled",
     )
     alert.assert_not_called()
 
@@ -1741,6 +1683,7 @@ async def test_unowned_expert_session_fails_before_engine_work() -> None:
         error_code=None,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -1816,6 +1759,7 @@ async def test_expert_tenancy_errors_publish_actionable_copy(
         error_code=None,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2527,6 +2471,7 @@ async def test_codex_release_failure_does_not_fail_successful_turn():
         error_code=None,
         turn_id="turn-codex",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2583,6 +2528,7 @@ async def test_codex_checkpoint_failure_fails_closed_after_successful_turn():
         error_code=None,
         turn_id="turn-codex",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2620,6 +2566,7 @@ async def test_codex_queue_route_mismatch_fails_before_credential_acquire():
         error_code=None,
         turn_id="turn-codex",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2664,6 +2611,7 @@ async def test_codex_entitlement_is_checked_before_credential_acquire():
         error_code=None,
         turn_id="turn-codex",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2714,6 +2662,7 @@ async def test_codex_busy_credential_fails_closed_without_platform_fallback():
         error_code=None,
         turn_id="turn-codex",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2848,8 +2797,8 @@ class TestSyncFailCloseSession:
         manager._executor.submit.return_value = future
         cluster_lock.try_acquire.return_value = manager.executor_id
         channel = MagicMock()
-        channel.connection.add_callback_threadsafe.side_effect = (
-            lambda callback: callback()
+        channel.connection.add_callback_threadsafe.side_effect = lambda callback: (
+            callback()
         )
         with (
             patch(
@@ -2889,13 +2838,17 @@ class TestSyncFailCloseSession:
             "backend.copilot.executor.processor.stream_registry.mark_session_completed",
             new=mock_mark,
         ):
-            sync_fail_close_session("sess-1", "turn-1", _make_log(), exec_loop)
+            sync_fail_close_session(
+                "sess-1", "turn-1", _make_log(), exec_loop, "scheduled"
+            )
 
         mock_mark.assert_awaited_once()
         assert mock_mark.await_args is not None
         assert mock_mark.await_args.args[0] == "sess-1"
         assert "shut down" in mock_mark.await_args.kwargs["error_message"].lower()
         assert mock_mark.await_args.kwargs["turn_id"] == "turn-1"
+        # A turn nobody sent stays off the phone when the worker shuts down.
+        assert mock_mark.await_args.kwargs["turn_origin"] == "scheduled"
 
     def test_swallows_redis_error(self, exec_loop) -> None:
         # Raising from the mock ensures the helper catches the exception
@@ -3351,7 +3304,7 @@ class TestExecuteAsyncLoadTestAccounts:
             ),
             patch(
                 "backend.copilot.executor.processor.resolve_use_sdk",
-                AsyncMock(return_value=True),
+                MagicMock(return_value=True),
             ),
             patch(
                 "backend.copilot.executor.processor.stream_chat_completion_dummy",

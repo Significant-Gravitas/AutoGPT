@@ -79,13 +79,6 @@ ollama_credentials = APIKeyCredentials(
     expires_at=None,
 )
 
-ideogram_credentials = APIKeyCredentials(
-    id="760f84fc-b270-42de-91f6-08efe1b512d0",
-    provider="ideogram",
-    api_key=SecretStr(settings.secrets.ideogram_api_key),
-    title="Use Credits for Ideogram",
-    expires_at=None,
-)
 replicate_credentials = APIKeyCredentials(
     id="6b9fc200-4726-4973-86c9-cd526f5ce5db",
     provider="replicate",
@@ -275,7 +268,6 @@ elevenlabs_credentials = APIKeyCredentials(
 
 DEFAULT_CREDENTIALS = [
     ollama_credentials,
-    ideogram_credentials,
     replicate_credentials,
     openai_credentials,
     aiml_api_credentials,
@@ -314,6 +306,22 @@ SYSTEM_CREDENTIAL_IDS = {cred.id for cred in DEFAULT_CREDENTIALS}
 
 # Set of providers that have built-in system credentials available
 SYSTEM_PROVIDERS = {cred.provider for cred in DEFAULT_CREDENTIALS}
+
+# The platform's own keys that it no longer supplies, with what to do instead.
+# Saved nodes can still name one, and a run says this rather than "unknown
+# credentials".
+RETIRED_SYSTEM_CREDENTIALS: dict[str, str] = {
+    # Ideogram: users bring their own key; images on credits run on Replicate.
+    "760f84fc-b270-42de-91f6-08efe1b512d0": (
+        "Ideogram can no longer run on credits. Connect your own Ideogram API "
+        "key, or use the AI Image Generator block to create images with credits."
+    ),
+}
+
+
+def retired_system_credential_message(credential_id: str) -> str | None:
+    """What to tell the user whose saved node names a retired platform key."""
+    return RETIRED_SYSTEM_CREDENTIALS.get(credential_id)
 
 
 def is_system_credential(credential_id: str) -> bool:
@@ -438,8 +446,6 @@ class IntegrationCredentialsStore:
         all_credentials.append(ollama_credentials)
 
         # These will only be added if the API key is set
-        if settings.secrets.ideogram_api_key:
-            all_credentials.append(ideogram_credentials)
         if settings.secrets.groq_api_key:
             all_credentials.append(groq_credentials)
         if settings.secrets.replicate_api_key:

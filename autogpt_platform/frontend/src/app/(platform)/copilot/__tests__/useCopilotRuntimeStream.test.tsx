@@ -109,3 +109,38 @@ it("puts back the text of a refused send, even after a second send was refused w
     expect(useCopilotUIStore.getState().initialPrompt).toBe(FIRST),
   );
 });
+
+it("publishes the chat's messages for the side panel to read", async () => {
+  const backend = holdFirstSend();
+  const { result } = renderStream();
+
+  let send: Promise<void> = Promise.resolve();
+  act(() => {
+    send = result.current.sendMessage({ text: FIRST });
+  });
+  await waitFor(() =>
+    expect(result.current.messages.length).toBeGreaterThan(0),
+  );
+
+  // The files, runs and schedules in the side panel are read from this
+  // snapshot, so a chat that never publishes one shows an empty panel.
+  await waitFor(() =>
+    expect(
+      useCopilotStreamStore.getState().getMessageSnapshot(SESSION_ID),
+    ).toEqual(result.current.messages),
+  );
+
+  await act(async () => {
+    backend.refuse();
+    await send;
+  });
+
+  // The refused send's row is dropped from the chat, and from the snapshot
+  // with it.
+  await waitFor(() => expect(result.current.messages).toEqual([]));
+  await waitFor(() =>
+    expect(
+      useCopilotStreamStore.getState().getMessageSnapshot(SESSION_ID),
+    ).toEqual([]),
+  );
+});

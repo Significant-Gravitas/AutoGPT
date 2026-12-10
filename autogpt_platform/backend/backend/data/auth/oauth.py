@@ -17,14 +17,16 @@ import logging
 import re
 import secrets
 import uuid
+from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from autogpt_libs.api_key.keysmith import APIKeySmith
 from prisma import Prisma
 from prisma.enums import APIKeyPermission as APIPermission
+from prisma.errors import UniqueViolationError
 from prisma.models import OAuthAccessToken as PrismaOAuthAccessToken
 from prisma.models import OAuthApplication as PrismaOAuthApplication
 from prisma.models import OAuthAuthorizationCode as PrismaOAuthAuthorizationCode
@@ -65,6 +67,9 @@ def _hash_token(token: str) -> str:
 AUTHORIZATION_CODE_TTL = timedelta(minutes=10)
 ACCESS_TOKEN_TTL = timedelta(hours=1)
 REFRESH_TOKEN_TTL = timedelta(days=30)
+# A client that registered itself is deleted after this long without an
+# authorization or a token issued to it.
+IDLE_REGISTERED_CLIENT_TTL = timedelta(days=30)
 
 ACCESS_TOKEN_PREFIX = "agpt_xt_"
 REFRESH_TOKEN_PREFIX = "agpt_rt_"
@@ -139,7 +144,9 @@ class OAuthApplicationInfo(BaseModel):
     redirect_uris: list[str]
     grant_types: list[str]
     scopes: list[APIPermission]
-    owner_id: str
+    owner_id: Optional[str] = Field(
+        description="None for a client that registered itself"
+    )
     is_active: bool
     # Public clients (PKCE-only desktop / mobile / SPA apps) skip the
     # client_secret check. See `validate_client_credentials` for the
@@ -175,8 +182,8 @@ class OAuthApplicationInfo(BaseModel):
 class OAuthApplicationInfoWithSecret(OAuthApplicationInfo):
     """OAuth application with client secret hash (for validation)"""
 
-    client_secret_hash: str
-    client_secret_salt: str
+    client_secret_hash: Optional[str]
+    client_secret_salt: Optional[str]
 
     @staticmethod
     def from_db(app: PrismaOAuthApplication):
@@ -188,6 +195,8 @@ class OAuthApplicationInfoWithSecret(OAuthApplicationInfo):
 
     def verify_secret(self, plaintext_secret: str) -> bool:
         """Verify a plaintext client secret against the stored hash"""
+        if self.client_secret_hash is None:
+            return False
         # Use keysmith.verify_key() with stored salt
         return keysmith.verify_key(
             plaintext_secret, self.client_secret_hash, self.client_secret_salt
@@ -402,8 +411,86 @@ async def validate_client_credentials(
     )
 
 
+async def register_public_client(
+    name: str,
+    redirect_uris: list[str],
+    grant_types: list[str],
+    scopes: list[APIPermission],
+) -> OAuthApplicationInfo:
+    """Register a client that registered itself (RFC 7591): no owner, no secret."""
+    app = await PrismaOAuthApplication.prisma().create(
+        data={
+            "id": str(uuid.uuid4()),
+            "name": name,
+            "clientId": f"agpt_client_{secrets.token_urlsafe(16)}",
+            "redirectUris": redirect_uris,
+            "grantTypes": grant_types,
+            "scopes": scopes,
+            "isPublic": True,
+        }
+    )
+    return OAuthApplicationInfo.from_db(app)
+
+
+async def save_metadata_document_client(
+    client_id: str,
+    name: str,
+    redirect_uris: list[str],
+    grant_types: list[str],
+    scopes: list[APIPermission],
+) -> OAuthApplicationInfo:
+    """Store a client that identifies itself with a Client ID Metadata
+    Document: its client ID is the document's URL, it has no owner and no
+    secret, and its row follows the document each time it's fetched. An app
+    with an owner under the same client ID, which an admin can register while
+    the document is being fetched, is left as it is and returned."""
+    updated = await PrismaOAuthApplication.prisma().update_many(
+        where={"clientId": client_id, "ownerId": None},
+        data={
+            "name": name,
+            "redirectUris": redirect_uris,
+            "grantTypes": grant_types,
+            "scopes": scopes,
+        },
+    )
+    if not updated:
+        try:
+            await PrismaOAuthApplication.prisma().create(
+                data={
+                    "id": str(uuid.uuid4()),
+                    "clientId": client_id,
+                    "name": name,
+                    "redirectUris": redirect_uris,
+                    "grantTypes": grant_types,
+                    "scopes": scopes,
+                    "isPublic": True,
+                }
+            )
+        except UniqueViolationError:
+            pass  # Created meanwhile: an admin's app, or another fetch's row.
+    app = await PrismaOAuthApplication.prisma().find_unique_or_raise(
+        where={"clientId": client_id}
+    )
+    return OAuthApplicationInfo.from_db(app)
+
+
+# An app's private-use scheme is a reverse domain name (RFC 8252 §7.1), so it
+# carries a dot. These MCP clients use one without. Any other dotless scheme
+# could be one the browser runs itself, and the consent page navigates to the
+# redirect URI, so javascript: would run in its own origin; or it could be the
+# operating system's (ms-msdt:, search-ms:).
+APP_SCHEMES_WITHOUT_A_DOT = frozenset({"cursor"})
+# A dotted scheme names its app after a domain the app's maker owns, so one
+# under these makers' names belongs to the operating system: a Settings pane,
+# the camera.
+OS_SCHEME_PREFIXES = ("com.apple.", "x-apple.", "microsoft.", "windows.")
+MAX_REDIRECT_URI_LENGTH = 2048
+
+
 def is_safe_oauth_redirect_uri(redirect_uri: str) -> bool:
-    if not redirect_uri or len(redirect_uri) > 2048:
+    """A redirect URI an app may register: https to any host, http on the
+    loopback interface, or a desktop app's private-use scheme."""
+    if not redirect_uri or len(redirect_uri) > MAX_REDIRECT_URI_LENGTH:
         return False
     if any(
         char.isspace() or char == "\\" or ord(char) < 32 or ord(char) == 127
@@ -418,31 +505,90 @@ def is_safe_oauth_redirect_uri(redirect_uri: str) -> bool:
     except ValueError:
         return False
 
-    if (
-        parsed.fragment
-        or parsed.username is not None
-        or parsed.password is not None
-        or not host
-    ):
+    if parsed.fragment or parsed.username is not None or parsed.password is not None:
         return False
-    if parsed.scheme == "https":
-        return True
-    if parsed.scheme != "http":
+    if parsed.scheme in ("http", "https"):
+        # Only here does a browser resolve the host, so only here must it be
+        # spelled one way. An app's link may name any host it likes.
+        if not host or not is_canonical_host(host):
+            return False
+        return parsed.scheme == "https" or is_loopback_host(host)
+    return _is_app_scheme(parsed.scheme) and bool(parsed.netloc or parsed.path)
+
+
+# Browsers keep an underscore as it is, so it's no other spelling of a host.
+_LABEL = r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?"
+_CANONICAL_HOST = re.compile(rf"(?:{_LABEL}\.)*{_LABEL}")
+
+
+def is_canonical_host(host: str) -> bool:
+    """A host spelled the one way a browser reaches it: lowercase ASCII labels
+    (an international name in its xn-- form), or an IP address as the browser
+    writes it. Other spellings of the same host, percent-encoded, in Unicode,
+    with a trailing dot, or an address such as 127.1 or 2130706433, would slip
+    past checks that compare host names."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        # The URL Standard reads a host whose last label is a number as IPv4.
+        if re.fullmatch(r"[0-9]+|0x[0-9a-f]*", host.rsplit(".", 1)[-1]):
+            return False
+        return bool(_CANONICAL_HOST.fullmatch(host))
+    # An IPv4 address mapped into IPv6 is that IPv4 address by another name.
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
         return False
+    return str(address) == host
+
+
+def is_loopback_host(host: str) -> bool:
     if host == "localhost":
         return True
-
     try:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
 
 
+def _is_app_scheme(scheme: str) -> bool:
+    if not re.fullmatch(r"[a-z][a-z0-9+.-]*", scheme):
+        return False
+    if scheme.startswith(OS_SCHEME_PREFIXES):
+        return False
+    return "." in scheme or scheme in APP_SCHEMES_WITHOUT_A_DOT
+
+
 def validate_redirect_uri(app: OAuthApplicationInfo, redirect_uri: str) -> bool:
-    """Validate that a redirect URI is safe and exactly registered."""
-    return (
-        is_safe_oauth_redirect_uri(redirect_uri) and redirect_uri in app.redirect_uris
+    """Validate that a redirect URI is safe and registered: exactly, or, for
+    http on the loopback interface, on any port (RFC 8252 §7.3), as a native
+    app listens wherever it can. Claude Code's metadata document lists its loopback
+    redirects without one."""
+    return is_safe_oauth_redirect_uri(redirect_uri) and is_registered_redirect_uri(
+        app.redirect_uris, redirect_uri
     )
+
+
+def is_registered_redirect_uri(registered: list[str], redirect_uri: str) -> bool:
+    """Whether the URI is one of these: exactly, or, for http on the loopback
+    interface, on any port."""
+    if redirect_uri in registered:
+        return True
+    presented = _without_loopback_port(redirect_uri)
+    return presented is not None and any(
+        _without_loopback_port(uri) == presented for uri in registered
+    )
+
+
+def _without_loopback_port(uri: str) -> Optional[str]:
+    """A loopback http URI with its port removed, else None."""
+    try:
+        parts = urlsplit(uri)
+        host = parts.hostname
+    except ValueError:
+        return None
+    if parts.scheme != "http" or not host or not is_loopback_host(host):
+        return None
+    netloc = f"[{host}]" if ":" in host else host
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, ""))
 
 
 def validate_scopes(
@@ -478,6 +624,7 @@ async def create_authorization_code(
     code = _generate_authorization_code()
     now = datetime.now(timezone.utc)
     expires_at = now + AUTHORIZATION_CODE_TTL
+    await _mark_registered_client_used(application_id, now)
 
     saved_code = await PrismaOAuthAuthorizationCode.prisma().create(
         data={
@@ -544,6 +691,8 @@ async def consume_authorization_code(
                 auth_code.codeChallengeMethod,
             ):
                 raise InvalidGrantError("PKCE verification failed")
+
+        await _mark_registered_client_used(application_id, now, tx=tx)
 
         consumed = await delegate.update_many(
             where={
@@ -792,11 +941,15 @@ async def _revoke_refresh_family(family_id: str, now: datetime) -> None:
 
 
 async def refresh_tokens(
-    refresh_token: str, application_id: str
+    refresh_token: str,
+    application_id: str,
+    grantable: Optional[Collection[str]] = None,
 ) -> tuple[OAuthAccessToken, OAuthRefreshToken]:
     """
     Use a refresh token to create new access and refresh tokens.
     Returns (new_access_token, new_refresh_token) both with plaintext tokens included.
+    With `grantable`, a token carrying a scope outside it is refused, so the
+    client has to authorize again.
 
     Raises:
         InvalidGrantError: If refresh token is invalid, expired, or revoked
@@ -836,6 +989,19 @@ async def refresh_tokens(
     # Before the claim, so the app's grant still works once a ban is lifted.
     if await is_user_banned(rt.userId):
         raise InvalidGrantError("the account this token belongs to is banned")
+
+    scopes = [APIPermission(s) for s in rt.scopes]
+    # Before the claim: a refused token isn't spent, so a retry isn't read as reuse.
+    if grantable is not None and (
+        outside := {s.value for s in scopes} - set(grantable)
+    ):
+        raise InvalidGrantError(
+            "refresh token carries permissions this application can no longer "
+            f"get: {', '.join(sorted(outside))}; authorize again"
+        )
+
+    # Before the claim, so a failure here leaves the refresh token usable.
+    await _mark_registered_client_used(application_id, now)
 
     # The checks above read a snapshot, so two concurrent refreshes can both
     # pass them. Only the request whose conditional write flips revokedAt from
@@ -879,6 +1045,21 @@ async def refresh_tokens(
         )
 
     return new_access_token, new_refresh_token
+
+
+async def _mark_registered_client_used(
+    application_id: str, now: datetime, *, tx: Prisma | None = None
+) -> None:
+    # Only clients that registered themselves: an update would also move an owned
+    # app's `updatedAt`, which the owner's app list shows.
+    delegate = (
+        PrismaOAuthApplication.prisma(tx)
+        if tx is not None
+        else PrismaOAuthApplication.prisma()
+    )
+    await delegate.update_many(
+        where={"id": application_id, "ownerId": None}, data={"lastUsedAt": now}
+    )
 
 
 async def revoke_refresh_token(
@@ -1093,6 +1274,8 @@ async def cleanup_expired_oauth_tokens() -> dict[str, int]:
     - Expired authorization codes (10 min TTL)
     - Expired access tokens (1 hour TTL)
     - Expired refresh tokens (30 day TTL)
+    - Clients that registered themselves and went 30 days without an authorization
+      or a token
 
     Returns a dict with counts of deleted tokens by type.
     """
@@ -1113,10 +1296,21 @@ async def cleanup_expired_oauth_tokens() -> dict[str, int]:
         where={"expiresAt": {"lt": now}}
     )
 
+    unused_clients_result = await PrismaOAuthApplication.prisma().delete_many(
+        where={
+            "ownerId": None,
+            "lastUsedAt": {"lt": now - IDLE_REGISTERED_CLIENT_TTL},
+            "AuthorizationCodes": {"none": {}},
+            "AccessTokens": {"none": {}},
+            "RefreshTokens": {"none": {}},
+        }
+    )
+
     deleted = {
         "authorization_codes": codes_result,
         "access_tokens": access_result,
         "refresh_tokens": refresh_result,
+        "unused_registered_clients": unused_clients_result,
     }
 
     total = sum(deleted.values())

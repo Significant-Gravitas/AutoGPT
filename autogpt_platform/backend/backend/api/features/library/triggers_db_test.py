@@ -159,6 +159,12 @@ async def _set_up_trigger(
         ),
         owner,
     )
+    # test_create_graph stamps a synthetic org id; the route reads the workflow
+    # in the org the request resolves, which is the owner's personal one.
+    org_id, _ = await get_user_default_team(owner)
+    await prisma.models.AgentGraph.prisma().update_many(
+        where={"id": graph.id}, data={"organizationId": org_id}
+    )
     if expert_id:
         library_agent = await prisma.models.LibraryAgent.prisma().find_first_or_raise(
             where={"userId": owner, "agentGraphId": graph.id}

@@ -53,8 +53,8 @@ def _webhook(**fields) -> MagicMock:
         triggered_nodes=[],
         triggered_presets=[],
     )
-    for name, value in fields.items():
-        setattr(webhook, name, value)
+    for key, value in fields.items():
+        setattr(webhook, key, value)
     return webhook
 
 
@@ -153,12 +153,17 @@ async def test_ping_uses_the_stored_key():
 
 @pytest.mark.asyncio
 async def test_orphan_cleanup_prunes_with_the_stored_key():
-    path = "backend.api.features.integrations.router"
+    path = "backend.data.integrations"
     manager = _webhook_manager()
-    linked = _webhook(triggered_nodes=[MagicMock(id="node-1", graph_id="graph-1")])
+    no_rows = MagicMock(find_many=AsyncMock(return_value=[]))
     with (
-        patch(f"{path}.get_webhook", AsyncMock(side_effect=[linked, _webhook()])),
-        patch(f"{path}.set_node_webhook", AsyncMock()),
+        patch(f"{path}.AgentNode.prisma", return_value=no_rows),
+        patch(f"{path}.AgentPreset.prisma", return_value=no_rows),
+        patch(
+            f"{path}.IntegrationWebhook.prisma",
+            return_value=MagicMock(find_first=AsyncMock(return_value=_webhook())),
+        ),
+        patch(f"{path}.get_webhook", AsyncMock(return_value=_webhook())),
         patch(
             "backend.integrations.webhooks.utils.get_webhook_manager",
             return_value=manager,

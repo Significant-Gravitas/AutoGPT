@@ -1188,6 +1188,18 @@ class TestCreateStreamingResponse:
         assert "\n" not in response.headers["Content-Disposition"]
         assert "inline" in response.headers["Content-Disposition"]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mime_type", ["text/csv", "text/plain"])
+    async def test_text_download_does_not_force_utf8_charset(self, mime_type: str):
+        from backend.api.features.workspace.routes import _create_streaming_response
+
+        cp1252_bytes = b"Employee,Rate\r\nZo\xeb,\x8021.50\r\n"
+        file = _make_file(name="export.csv", mime_type=mime_type)
+        response = _create_streaming_response(_stream_of(cp1252_bytes), file)
+        assert response.headers["Content-Type"] == mime_type
+        assert "charset=" not in response.headers["Content-Type"].lower()
+        assert await _read_body(response) == cp1252_bytes
+
 
 # -- create_file_download_response tests --
 

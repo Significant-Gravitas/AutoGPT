@@ -8,6 +8,7 @@ import {
   Pulse01Icon,
   ReceiptTextIcon,
   Robot01Icon,
+  ShieldKeyIcon,
   SlidersHorizontalIcon,
   UserIcon,
   UserMultipleIcon,
@@ -60,6 +61,7 @@ export function getAdminNavItems(): AdminNavItem[] {
       Icon: Calculator01Icon,
     },
     { label: "Memory Inspector", href: "/admin/memory", Icon: BrainIcon },
+    { label: "OAuth Apps", href: "/admin/oauth-apps", Icon: ShieldKeyIcon },
     {
       label: "Admin settings",
       href: "/admin/settings",

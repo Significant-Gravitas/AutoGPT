@@ -116,6 +116,7 @@ async def test_an_expired_api_key_fails_the_node_as_the_users_error(
     )
     with (
         patch("backend.data.graph.get_block", return_value=block),
+        patch("backend.data.graph.get_block_definition", return_value=block),
         patch("backend.executor.utils.get_block", return_value=block),
         patch.object(type(block), "run", run),
         patch(

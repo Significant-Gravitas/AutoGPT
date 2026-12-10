@@ -64,6 +64,7 @@ from backend.copilot.model import (
     invalidate_session_cache,
 )
 from backend.copilot.offers import EntitlementUnavailable, advanced_tier_entitled
+from backend.copilot.onboarding_interview import analytics_surface
 from backend.copilot.org_cost_context import capture_org_cost_context
 from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
 from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
@@ -680,6 +681,7 @@ async def _promote_head(user_id: str) -> bool | None:
                 expert_id=head.expert_id,
                 origin=head.metadata.origin,
                 source_platform=head.metadata.source_platform,
+                surface=analytics_surface(head),
             )
         except Exception:
             logger.warning("Failed to track promoted chat turn", exc_info=True)

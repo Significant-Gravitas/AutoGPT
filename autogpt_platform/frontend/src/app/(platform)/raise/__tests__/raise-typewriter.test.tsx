@@ -43,7 +43,7 @@ afterEach(() => {
 });
 
 test("renders restored conversation messages instantly after reload", async () => {
-  saveDraft({
+  saveDraft("user-1", {
     step: "name",
     hasStarted: true,
     category: "marketing",

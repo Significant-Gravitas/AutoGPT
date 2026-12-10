@@ -291,7 +291,11 @@ async def test_generated_thumbnail_upload_and_reuse(
     assert model_input["aspect_ratio"] == "16:9"
     assert model_input["output_megapixels"] == "1"
     assert model_input["output_format"] == "jpg"
-    assert f'"{graph.name}"' in model_input["prompt"]
+    prompt = model_input["prompt"]
+    assert f"depicts a {graph.name} ({graph.description})" in prompt
+    assert f'"{graph.name}"' not in prompt
+    assert "bold typography" not in prompt
+    assert "no text at all: no letters, words, numbers" in prompt
     if bucket:
         uploaded, content_type = objects[expected_path]
         assert content_type == "image/jpeg"

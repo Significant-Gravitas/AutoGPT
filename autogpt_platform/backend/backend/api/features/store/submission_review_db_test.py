@@ -298,3 +298,90 @@ async def test_approval_refuses_a_submission_replaced_during_review(
         ).active_version_id == replacement.id
     finally:
         await clean_up(owner, [graph_id])
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("changes_summary_only", [False, True])
+async def test_approval_refuses_a_submission_edited_during_review(
+    server, monkeypatch, changes_summary_only
+):
+    tag = uuid4().hex[:12]
+    owner = await seed_creator(tag, avatar_url="")
+    graph_id = f"graph-{tag}"
+    try:
+        live, pending = await seed_listing(graph_id, owner, [APPROVED, PENDING])
+        get_sub_graphs = store_db.get_sub_graphs
+        versions = prisma.models.StoreListingVersion.prisma()
+
+        async def edit_after_review_read(graph):
+            if changes_summary_only:
+                await versions.update(
+                    where={"id": pending},
+                    data={"changesSummary": "Updated release notes"},
+                )
+            else:
+                await store_db.edit_store_submission(
+                    owner, pending, name="Edited", sub_heading="Edited"
+                )
+            return await get_sub_graphs(graph)
+
+        monkeypatch.setattr(store_db, "ensure_embedding", AsyncMock())
+        with monkeypatch.context() as overlap:
+            overlap.setattr(store_db, "get_sub_graphs", edit_after_review_read)
+            with pytest.raises(ConflictError, match="changed during review"):
+                await approve(pending, owner)
+
+        edited = await versions.find_unique_or_raise(where={"id": pending})
+        assert edited.submissionStatus == PENDING
+        if changes_summary_only:
+            assert edited.changesSummary == "Updated release notes"
+        else:
+            assert edited.name == "Edited"
+        page = await store_db.get_store_agent_details(owner, graph_id)
+        assert page.active_version_id == live
+
+        await approve(pending, owner)
+        page = await store_db.get_store_agent_details(owner, graph_id)
+        assert (page.active_version_id, page.agent_name) == (pending, edited.name)
+    finally:
+        await clean_up(owner, [graph_id])
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_edit_refuses_a_submission_approved_since_its_check(
+    server, monkeypatch
+):
+    from backend.api.features.store import exceptions as store_exceptions
+
+    tag = uuid4().hex[:12]
+    owner = await seed_creator(tag, avatar_url="")
+    graph_id = f"graph-{tag}"
+    try:
+        [pending] = await seed_listing(graph_id, owner, [PENDING])
+        versions = prisma.models.StoreListingVersion.prisma()
+        read = type(versions).find_first
+        approved_after_read = False
+
+        async def approve_after_read(actions, **kwargs):
+            nonlocal approved_after_read
+            version = await read(actions, **kwargs)
+            if version and version.id == pending and not approved_after_read:
+                approved_after_read = True
+                await approve(pending, owner)
+            return version
+
+        monkeypatch.setattr(store_db, "ensure_embedding", AsyncMock())
+        with monkeypatch.context() as overlap:
+            overlap.setattr(type(versions), "find_first", approve_after_read)
+            with pytest.raises(store_exceptions.InvalidOperationError):
+                await store_db.edit_store_submission(
+                    owner, pending, name="Edited", sub_heading="Edited"
+                )
+
+        assert approved_after_read
+        stored = await versions.find_unique_or_raise(where={"id": pending})
+        assert (stored.submissionStatus, stored.name) == (APPROVED, graph_id)
+        page = await store_db.get_store_agent_details(owner, graph_id)
+        assert (page.active_version_id, page.agent_name) == (pending, graph_id)
+    finally:
+        await clean_up(owner, [graph_id])

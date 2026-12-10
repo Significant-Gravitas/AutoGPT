@@ -94,6 +94,7 @@ from backend.integrations.credential_scope import credential_scope
 from backend.integrations.credentials_store import (
     is_system_credential,
     provider_matches,
+    retired_system_credential_message,
 )
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
@@ -836,7 +837,8 @@ async def _execute_node_authorized(
     graph_version = data.graph_version
     node_exec_id = data.node_exec_id
     node_id = data.node_id
-    node_block = node.block
+    # A run keeps its stats on the instance, so it gets one of its own.
+    node_block = node.new_block()
     execution_context = data.execution_context
     creds_manager = execution_processor.creds_manager.scoped(
         execution_context.organization_id
@@ -853,7 +855,7 @@ async def _execute_node_authorized(
     )
 
     if node_block.disabled:
-        raise ValueError(f"Block {node_block.id} is disabled and cannot be executed")
+        raise ValueError(node_block.disabled_message())
 
     input_model = cast(type[BlockSchema], node_block.input_schema)
     credential_fields_info = input_model.get_credentials_fields_info()
@@ -1067,6 +1069,14 @@ async def _execute_node_authorized(
                 continue  # Block runs without credentials
 
             credentials_meta = input_type(**field_value)
+            if retired := retired_system_credential_message(credentials_meta.id):
+                if simulate:
+                    # A simulated block never uses its key.
+                    input_data[field_name] = None
+                    continue
+                # A run created before a platform key was retired, then
+                # resumed, skipped the validation that explains it.
+                raise ValueError(retired)
             # An expert run uses only the credentials granted to it.
             if execution_context.expert_id is not None and not is_system_credential(
                 credentials_meta.id

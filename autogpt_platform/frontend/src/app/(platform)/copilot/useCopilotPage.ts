@@ -183,6 +183,7 @@ function useCopilotPageSession() {
     sessionSentFrom,
     sessionAutopilotMode,
     sessionIsMultiplayer,
+    isInterviewSession,
   } = useChatSession({
     dryRun: isDryRun,
     executionTarget: isLocalPCEnabled ? newChatExecutionTarget : undefined,
@@ -303,6 +304,7 @@ function useCopilotPageSession() {
     sessionSentFrom,
     sessionAutopilotMode,
     sessionIsMultiplayer,
+    isInterviewSession,
     chatLlmAuthProvider,
     expertIdentity,
     isResolvingExpertIdentity,
@@ -361,6 +363,7 @@ function useCopilotPageChat(
     sessionSentFrom,
     sessionAutopilotMode,
     sessionIsMultiplayer,
+    isInterviewSession,
     chatLlmAuthProvider,
     expertIdentity,
     isResolvingExpertIdentity,
@@ -514,6 +517,7 @@ function useCopilotPageChat(
   // Chip state machine (peek sync + auto-continue promotion + mid-turn poll)
   // lives in a dedicated hook so this component is just glue.
   const { queuedMessages, queueMessage, holdForStop } = useCopilotPendingChips({
+    sessionTenantScope,
     sessionId,
     status,
     messages,
@@ -805,6 +809,7 @@ function useCopilotPageChat(
     sessionSentFrom,
     sessionAutopilotMode,
     sessionIsMultiplayer,
+    isInterviewSession,
     chatLlmAuthProvider,
     expertIdentity,
     isResolvingExpertIdentity,

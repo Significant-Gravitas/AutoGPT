@@ -28,9 +28,6 @@ async def test_read_repairs_owner_write_with_learning_disabled_and_respects_use_
     monkeypatch.setattr("backend.util.workspace.scan_content_safe", AsyncMock())
     flag = AsyncMock(return_value=False)
     monkeypatch.setattr(nightly, "is_feature_enabled", flag)
-    monkeypatch.setattr(
-        skills, "is_skills_feature_enabled", AsyncMock(return_value=True)
-    )
     monkeypatch.setattr(skills, "workdir_root", lambda _: str(tmp_path / "sandbox"))
     monkeypatch.setattr(skills, "read_workdir_bytes", AsyncMock(return_value=None))
     monkeypatch.setattr(skills, "remove_from_workdir", AsyncMock(return_value=[]))

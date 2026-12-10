@@ -51,6 +51,7 @@ from backend.integrations.credential_lease import (
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.mcp_catalog import get_mcp_catalog_entry_for_url
 from backend.integrations.providers import ProviderName
+from backend.util.product_analytics import track_integration_connected
 from backend.util.request import (
     ALLOWED_SCHEMES,
     AUTH_STATUS_CODES,
@@ -694,6 +695,14 @@ async def mcp_oauth_callback(
 
         await manager.create(user_id, credentials)
 
+        track_integration_connected(
+            user_id=user_id,
+            provider=ProviderName.MCP.value,
+            credential_type=credentials.type,
+            method="oauth",
+            mcp_server_url=meta["server_url"],
+        )
+
         return to_meta_response(credentials)
 
 
@@ -861,6 +870,13 @@ async def mcp_store_token(
             metadata=metadata,
         )
         await creds_manager.create(user_id, credentials)
+    track_integration_connected(
+        user_id=user_id,
+        provider=ProviderName.MCP.value,
+        credential_type=credentials.type,
+        method="manual",
+        mcp_server_url=server_url,
+    )
 
     # Deleted only after the new credential is stored, and through
     # `creds_manager.delete` so the lock and credentials-changed hook run.

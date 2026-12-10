@@ -60,6 +60,31 @@ async def test_the_input_goes_to_the_earliest_waiting_run_of_this_node_in_this_r
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_upsert_returns_persisted_pins_in_time_order_before_the_new_pin(
+    server: SpinTestServer,
+):
+    node_id, _, run_id, _ = await _graph_with_two_runs(server)
+    result, _ = await execution.upsert_execution_input(node_id, run_id, "input_#_a", 42)
+    # Insert the older nested default second so insertion order differs from pin time.
+    await prisma.models.AgentNodeExecutionInputOutput.prisma().create(
+        data={
+            "referencedByInputExecId": result.node_exec_id,
+            "name": "input_#_a_$_0",
+            "data": prisma.Json(2),
+            "time": datetime.now(timezone.utc) - timedelta(hours=1),
+        }
+    )
+
+    _, inputs = await execution.upsert_execution_input(node_id, run_id, "data", "x")
+
+    assert list(inputs.items()) == [
+        ("input_#_a_$_0", 2),
+        ("input_#_a", 42),
+        ("data", "x"),
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_node_exec_id_picks_that_run_and_refuses_it_once_it_has_the_input(
     server: SpinTestServer,
 ):

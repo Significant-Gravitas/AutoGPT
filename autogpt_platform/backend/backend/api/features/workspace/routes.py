@@ -90,14 +90,19 @@ def _create_streaming_response(
     disposition = _sanitize_filename_for_header(
         file.name, disposition="inline" if inline else "attachment"
     )
+    headers = {
+        "Content-Disposition": disposition,
+        "Content-Security-Policy": "sandbox",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if file.mime_type:
+        # Set Content-Type explicitly so Starlette does not append
+        # `; charset=utf-8` to text/* downloads whose encoding is unknown.
+        headers["Content-Type"] = file.mime_type
     return StreamingResponse(
         content=content,
         media_type=file.mime_type,
-        headers={
-            "Content-Disposition": disposition,
-            "Content-Security-Policy": "sandbox",
-            "X-Content-Type-Options": "nosniff",
-        },
+        headers=headers,
     )
 
 

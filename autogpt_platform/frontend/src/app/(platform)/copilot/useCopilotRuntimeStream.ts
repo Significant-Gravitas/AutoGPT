@@ -260,6 +260,20 @@ export function useCopilotRuntimeStream({
   useInsertionEffect(() => {
     messagesRef.current = messages;
   });
+  // The side panel reads the chat from this snapshot (its files, runs and
+  // schedules), as it does on the AI SDK path. An empty list is published
+  // only after this mount published messages for the session (a refused
+  // first send dropped its row): before history loads, an earlier visit's
+  // snapshot stays.
+  const publishedSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!sessionId) return;
+    if (messages.length === 0 && publishedSessionRef.current !== sessionId) {
+      return;
+    }
+    publishedSessionRef.current = messages.length > 0 ? sessionId : null;
+    useCopilotStreamStore.getState().setMessageSnapshot(sessionId, messages);
+  }, [sessionId, messages]);
   const turnStats = withLatestUser(
     messages,
     statsOfAssistantRuns(

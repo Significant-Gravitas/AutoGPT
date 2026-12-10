@@ -141,12 +141,14 @@ async def test_oauth2_tokens_are_revoked_before_the_stored_copy_is_deleted():
 @pytest.mark.asyncio
 async def test_webhooks_in_use_need_confirmation_and_nothing_is_deleted():
     creds = _oauth2_cred()
+
     with (
         patch(
             f"{ROUTER}.get_all_webhooks_by_creds",
             new=AsyncMock(return_value=[_hook(in_use=True)]),
         ),
         _workflows_owned_by(USER_ID),
+        patch(f"{ROUTER}.webhooks_have_triggers", new=AsyncMock(return_value=True)),
         patch(f"{ROUTER}.creds_manager") as manager,
         patch(f"{ROUTER}._get_provider_oauth_handler") as get_handler,
     ):
@@ -174,6 +176,7 @@ def _hook_the_provider_refuses_to_delete() -> MagicMock:
 @pytest.mark.asyncio
 async def test_skipping_failed_prunes_still_deletes_and_revokes():
     creds = _oauth2_cred()
+
     handler = MagicMock()
     handler.revoke_tokens = AsyncMock(return_value=True)
     with (
@@ -181,6 +184,8 @@ async def test_skipping_failed_prunes_still_deletes_and_revokes():
             f"{ROUTER}.get_all_webhooks_by_creds",
             new=AsyncMock(return_value=[_hook(in_use=False)]),
         ),
+        patch(f"{ROUTER}.webhooks_have_triggers", new=AsyncMock(return_value=False)),
+        patch(f"{ROUTER}.unlink_webhook_triggers", new=AsyncMock()),
         patch(
             f"{ROUTER}.get_webhook_manager",
             return_value=_hook_the_provider_refuses_to_delete(),
@@ -203,11 +208,14 @@ async def test_skipping_failed_prunes_still_deletes_and_revokes():
 @pytest.mark.asyncio
 async def test_the_disconnect_route_still_stops_on_a_prune_error(force: bool):
     creds = _oauth2_cred()
+
     with (
         patch(
             f"{ROUTER}.get_all_webhooks_by_creds",
             new=AsyncMock(return_value=[_hook(in_use=False)]),
         ),
+        patch(f"{ROUTER}.webhooks_have_triggers", new=AsyncMock(return_value=False)),
+        patch(f"{ROUTER}.unlink_webhook_triggers", new=AsyncMock()),
         patch(
             f"{ROUTER}.get_webhook_manager",
             return_value=_hook_the_provider_refuses_to_delete(),
@@ -299,12 +307,14 @@ def test_route_still_asks_for_confirmation_when_webhooks_are_in_use(
     authenticated: None, test_user_id: str
 ):
     creds = _oauth2_cred()
+
     with (
         patch(
             f"{ROUTER}.get_all_webhooks_by_creds",
             new=AsyncMock(return_value=[_hook(in_use=True)]),
         ),
         _workflows_owned_by(test_user_id),
+        patch(f"{ROUTER}.webhooks_have_triggers", new=AsyncMock(return_value=True)),
         patch(f"{ROUTER}.creds_manager") as manager,
     ):
         manager.store.get_creds_by_id = AsyncMock(return_value=creds)
