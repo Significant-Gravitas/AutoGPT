@@ -425,7 +425,14 @@ test.describe("organizations journey: making one while organizations are off", (
   }) => {
     const before = await listOrgs(page);
     const personal = await personalOrg(page);
+    // The page asks for its flags as it loads. The button's absence is checked
+    // once they have been served, not against the default shown before.
+    const flagsServed = page.waitForResponse(
+      (response) =>
+        response.url().includes("/api/feature-flags") && response.ok(),
+    );
     await openLibrary(page);
+    await flagsServed;
     const menu = await openOrgMenu(page);
     await expect(orgRow(menu, personal)).toBeVisible();
     await expect(

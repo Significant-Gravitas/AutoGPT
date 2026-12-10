@@ -74,37 +74,47 @@ export async function createTeamOrg(page: Page, stamp: string) {
 }
 
 // $1 the owner's personal organization, $2 the name, $3 the slug. One
-// statement, so it lands whole or not at all.
+// statement, so it lands whole or not at all. Every value create_org sets is
+// written here too, defaults included, so a changed default can't make the
+// two differ.
 const TEAM_ORG_INSERT = `
 WITH owner AS (
   SELECT "userId" FROM platform."OrgMember"
   WHERE "orgId" = $1 AND "isOwner" AND status = 'ACTIVE'
 ), org AS (
   INSERT INTO platform."Organization"
-    (id, name, slug, "isPersonal", "bootstrapUserId", "updatedAt")
-  SELECT gen_random_uuid()::text, $2, $3, false, "userId", now() FROM owner
+    (id, name, slug, "isPersonal", settings, "bootstrapUserId", "updatedAt")
+  SELECT gen_random_uuid()::text, $2, $3, false, '{}'::jsonb, "userId", now()
+  FROM owner
   RETURNING id, name, slug, "isPersonal", "bootstrapUserId" AS owner
 ), member AS (
   INSERT INTO platform."OrgMember"
-    (id, "orgId", "userId", "isOwner", "isAdmin", "updatedAt")
-  SELECT gen_random_uuid()::text, id, owner, true, true, now() FROM org
+    (id, "orgId", "userId", "isOwner", "isAdmin", status, "updatedAt")
+  SELECT gen_random_uuid()::text, id, owner, true, true, 'ACTIVE'::platform."OrgMemberStatus", now()
+  FROM org
 ), team AS (
   INSERT INTO platform."Team"
-    (id, name, "orgId", "isDefault", "createdByUserId", "updatedAt")
-  SELECT gen_random_uuid()::text, 'Default', id, true, owner, now() FROM org
+    (id, name, "orgId", "isDefault", "joinPolicy", "createdByUserId",
+     "updatedAt")
+  SELECT gen_random_uuid()::text, 'Default', id, true, 'OPEN'::platform."TeamJoinPolicy", owner, now()
+  FROM org
   RETURNING id, "createdByUserId" AS owner
 ), team_member AS (
   INSERT INTO platform."TeamMember"
-    (id, "teamId", "userId", "isAdmin", "updatedAt")
-  SELECT gen_random_uuid()::text, id, owner, true, now() FROM team
+    (id, "teamId", "userId", "isAdmin", status, "updatedAt")
+  SELECT gen_random_uuid()::text, id, owner, true, 'ACTIVE'::platform."OrgMemberStatus", now()
+  FROM team
 ), profile AS (
   INSERT INTO platform."OrganizationProfile"
     ("organizationId", username, "displayName", "updatedAt")
   SELECT id, slug, name, now() FROM org
 ), seat AS (
   INSERT INTO platform."OrganizationSeatAssignment"
-    (id, "organizationId", "userId", "assignedByUserId", "updatedAt")
-  SELECT gen_random_uuid()::text, id, owner, owner, now() FROM org
+    (id, "organizationId", "userId", "seatType", status, "assignedByUserId",
+     "updatedAt")
+  SELECT gen_random_uuid()::text, id, owner, 'FREE'::platform."SeatType",
+    'ACTIVE'::platform."SeatStatus", owner, now()
+  FROM org
 ), balance AS (
   INSERT INTO platform."OrgBalance" ("orgId", balance, "updatedAt")
   SELECT id, 0, now() FROM org
