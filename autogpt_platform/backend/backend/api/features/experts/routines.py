@@ -46,7 +46,7 @@ from backend.api.features.experts.routine_jobs import (
 )
 from backend.copilot.credential_selection import CredentialPin, CredentialPins
 from backend.copilot.permissions import CopilotPermissions
-from backend.copilot.scheduled_chats.forget import forget_routine
+from backend.copilot.scheduled_chats.forget import end_routine_pause, forget_routine
 from backend.data.user import get_user_by_id
 from backend.util.clients import get_scheduler_client
 from backend.util.cron import validate_cron
@@ -335,6 +335,17 @@ async def enable_routine(
     # names the new ones: a failure here leaves an extra run to explain, while
     # clearing first would leave a routine that says it is running and is not.
     await delete_routine_schedules(user_id, row)
+    # Its new jobs fire, so a pause its failures left is over. The routine is
+    # on whatever this does, so a failure is logged, not raised: the paused
+    # row then ends on its next run.
+    try:
+        await end_routine_pause(user_id, row.id)
+    except Exception:
+        logger.warning(
+            "Could not end the pause of switched-on routine %s",
+            row.id,
+            exc_info=True,
+        )
     return to_model(updated)
 
 

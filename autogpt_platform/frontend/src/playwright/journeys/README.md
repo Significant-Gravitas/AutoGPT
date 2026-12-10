@@ -418,6 +418,13 @@ AutoPilot at it, in place of `CHAT_TEST_MODE`'s canned reply.
 - **An id a tool returned**, such as a schedule's, passed on to the next
   tool call: `$from_tool_result` in the call's input reads it from that
   result (`scripted_model/README.md`).
+- **A routine's runs** are turns the scheduler starts, with the routine's
+  instructions as their message. So the journey has the expert's
+  `schedule_routine` call write instructions that hold the marker of the
+  script its runs follow, read from the owner's message with
+  `$from_user_text`. Every run of a routine in a thread of its own sends the
+  instructions again, so each run starts its script over. A routine set to
+  run every minute runs within a minute (`routines-journey.spec.ts`).
 
 - **Chat helpers** are in `copilot-chat.ts`. `recordChatStreams` records the
   body of every chat stream as the browser received it (Chromium keeps no

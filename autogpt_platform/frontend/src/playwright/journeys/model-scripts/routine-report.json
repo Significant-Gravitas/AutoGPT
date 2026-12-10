@@ -1,0 +1,14 @@
+{
+  "description": "One run of a routine: its report, with no tool to call. Each run of a routine in a thread of its own sends its instructions again, which start this script over. routines-journey.spec.ts follows it.",
+  "title": "Routine report",
+  "turns": [
+    {
+      "text": "Routine report: everything on the list is on track.",
+      "usage": {
+        "input_tokens": 2600,
+        "output_tokens": 12,
+        "cache_read_input_tokens": 20000
+      }
+    }
+  ]
+}

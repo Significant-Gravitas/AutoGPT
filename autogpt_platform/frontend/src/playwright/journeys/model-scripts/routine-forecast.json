@@ -1,0 +1,41 @@
+{
+  "description": "One run of a routine that writes a forecast with the AI Text Generator on Claude, which needs the owner's Anthropic key. Without one the run's only step fails; with one the block calls the provider (this server) with it. routines-journey.spec.ts follows it.",
+  "title": "Forecast",
+  "turns": [
+    {
+      "text": "Writing the forecast with Claude.",
+      "tool_calls": [
+        {
+          "name": "run_capability",
+          "input": {
+            "id": "block:1f292d4a-41a4-4977-9684-7c8d560b9f91",
+            "input": {
+              "prompt": "Write a one-line weather forecast.",
+              "model": "claude-haiku-4-5-20251001"
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3200,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 1800
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "run_capability",
+          "contains": "Scripted reply"
+        }
+      ],
+      "text": "That's the forecast run.",
+      "usage": {
+        "input_tokens": 600,
+        "output_tokens": 8,
+        "cache_read_input_tokens": 25800
+      }
+    }
+  ]
+}

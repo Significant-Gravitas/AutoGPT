@@ -1,0 +1,41 @@
+{
+  "description": "Asked in its chat for a routine, an expert switches one on that runs every minute in a thread of its own, with the title and instructions the owner gave. The instructions carry the marker of the script each run follows. routines-journey.spec.ts follows it.",
+  "title": "Set up a routine",
+  "turns": [
+    {
+      "text": "I'll set that up as a routine.",
+      "tool_calls": [
+        {
+          "name": "run_capability",
+          "input": {
+            "id": "tool:schedule_routine",
+            "input": {
+              "title": {
+                "$from_user_text": { "pattern": "called \"([^\"]+)\"" }
+              },
+              "prompt": {
+                "$from_user_text": { "pattern": "instructions: <<<(.+?)>>>" }
+              },
+              "crons": ["* * * * *"],
+              "session_mode": "THREAD",
+              "enabled": true
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3400,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 22000,
+        "cache_creation_input_tokens": 1200
+      }
+    },
+    {
+      "expect_tool_results": [
+        { "tool": "run_capability", "contains": "is on" }
+      ],
+      "text": "Done. It runs every minute, in a thread of its own.",
+      "usage": { "input_tokens": 3700, "output_tokens": 14 }
+    }
+  ]
+}
