@@ -5,6 +5,7 @@ import pytest
 import pytest_mock
 from prisma.enums import ReviewStatus
 
+from backend.api.features.experts.spend_approval import spend_review_id
 from backend.copilot.constants import step_card_id
 from backend.data.human_review import (
     get_or_create_human_review,
@@ -166,6 +167,47 @@ async def test_get_pending_reviews_for_user(
     assert call_args.kwargs["take"] == 10
 
 
+@pytest.mark.asyncio(loop_scope="function")
+async def test_an_experts_waiting_spend_approvals_group_as_one_node(
+    mocker: pytest_mock.MockFixture,
+):
+    # One node per expert gives the chat one Approve for all her paused runs.
+    def spend_row(graph_exec_id: str) -> Mock:
+        row = Mock()
+        row.nodeExecId = spend_review_id("e-1", graph_exec_id)
+        row.userId = "user-1"
+        row.graphExecId = graph_exec_id
+        row.chatSessionId = None
+        row.graphId = "graph-1"
+        row.graphVersion = 1
+        row.payload = {"expert": "Maria"}
+        row.instructions = "Maria needs your approval to keep spending"
+        row.editable = False
+        row.status = ReviewStatus.WAITING
+        row.reviewMessage = None
+        row.wasEdited = False
+        row.processed = False
+        row.createdAt = datetime.datetime.now(datetime.UTC)
+        row.updatedAt = None
+        row.reviewedAt = None
+        return row
+
+    prisma = mocker.patch("backend.data.human_review.PendingHumanReview.prisma")
+    prisma.return_value.count = AsyncMock(return_value=2)
+    prisma.return_value.find_many = AsyncMock(
+        side_effect=[[], [spend_row("exec-1"), spend_row("exec-2")]]
+    )
+    node_execs = mocker.patch("backend.data.human_review.AgentNodeExecution.prisma")
+    node_execs.return_value.find_many = AsyncMock(return_value=[])
+    graph_execs = mocker.patch("backend.data.human_review.AgentGraphExecution.prisma")
+    graph_execs.return_value.find_many = AsyncMock(return_value=[])
+
+    reviews = await get_pending_reviews_for_user("user-1")
+
+    assert [r.node_id for r in reviews] == ["expert-spend:e-1", "expert-spend:e-1"]
+    assert {r.graph_exec_id for r in reviews} == {"exec-1", "exec-2"}
+
+
 @pytest.mark.parametrize("named", ["its own step", "another step"])
 @pytest.mark.asyncio(loop_scope="function")
 async def test_a_step_card_hides_only_the_step_it_was_opened_for(
@@ -280,12 +322,15 @@ async def test_process_all_reviews_for_execution_success(
         new=AsyncMock(return_value=[updated_review]),
     )
 
-    # Mock get_node_execution to return node with node_id (async function)
+    # Mock the batched node_id resolution (AgentNodeExecution.prisma().find_many)
     mock_node_exec = Mock()
-    mock_node_exec.node_id = "test_node_def_789"
-    mocker.patch(
-        "backend.data.execution.get_node_execution",
-        new=AsyncMock(return_value=mock_node_exec),
+    mock_node_exec.id = "test_node_123"
+    mock_node_exec.agentNodeId = "test_node_def_789"
+    mock_node_exec_prisma = mocker.patch(
+        "backend.data.human_review.AgentNodeExecution.prisma"
+    )
+    mock_node_exec_prisma.return_value.find_many = AsyncMock(
+        return_value=[mock_node_exec]
     )
 
     result = await process_all_reviews_for_execution(
@@ -299,6 +344,11 @@ async def test_process_all_reviews_for_execution_success(
     assert "test_node_123" in result
     assert result["test_node_123"].status == ReviewStatus.APPROVED
     assert result["test_node_123"].node_id == "test_node_def_789"
+
+    # The node id comes from the bare row: nothing is joined to it
+    node_exec_read = mock_node_exec_prisma.return_value.find_many.await_args.kwargs
+    assert node_exec_read["where"]["id"] == {"in": ["test_node_123"]}
+    assert "include" not in node_exec_read
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -420,12 +470,18 @@ async def test_process_all_reviews_mixed_approval_rejection(
         new=AsyncMock(return_value=[approved_review, rejected_review]),
     )
 
-    # Mock get_node_execution to return node with node_id (async function)
-    mock_node_exec = Mock()
-    mock_node_exec.node_id = "test_node_def_789"
-    mocker.patch(
-        "backend.data.execution.get_node_execution",
-        new=AsyncMock(return_value=mock_node_exec),
+    # Mock the batched node_id resolution (AgentNodeExecution.prisma().find_many)
+    mock_node_execs = []
+    for node_exec_id in ["test_node_123", "test_node_456"]:
+        mock_node_exec = Mock()
+        mock_node_exec.id = node_exec_id
+        mock_node_exec.agentNodeId = "test_node_def_789"
+        mock_node_execs.append(mock_node_exec)
+    mock_node_exec_prisma = mocker.patch(
+        "backend.data.human_review.AgentNodeExecution.prisma"
+    )
+    mock_node_exec_prisma.return_value.find_many = AsyncMock(
+        return_value=mock_node_execs
     )
 
     result = await process_all_reviews_for_execution(
@@ -441,6 +497,9 @@ async def test_process_all_reviews_mixed_approval_rejection(
     assert "test_node_456" in result
     assert result["test_node_123"].node_id == "test_node_def_789"
     assert result["test_node_456"].node_id == "test_node_def_789"
+
+    # Both node ids come from one read
+    mock_node_exec_prisma.return_value.find_many.assert_awaited_once()
 
 
 @pytest.mark.asyncio(loop_scope="function")

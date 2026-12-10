@@ -26,22 +26,24 @@ export function PaymentRecoveryCard({ payment, fallback }: Props) {
         >
           <Icon icon={CreditCardIcon} size={17} />
         </span>
-        <Text variant="small-medium" tone="secondary">
+        <Text variant="small" weight="medium" tone="secondary">
           Payment
         </Text>
       </div>
       <Text
         variant="h4"
         as="h2"
-        // TODO(tokens): SECRT-3152, the 23px size has no role.
-        className="mb-3 mt-4 text-[23px] leading-8 tracking-display"
+        leading="8"
+        tracking="display"
+        className="mt-4 mb-3"
       >
         Your payment didn’t go through
       </Text>
       <Text
         variant="small"
         tone="secondary"
-        className="max-w-[38rem] leading-6"
+        leading="6"
+        className="max-w-[38rem]"
       >
         {payment?.description ?? fallback}
       </Text>

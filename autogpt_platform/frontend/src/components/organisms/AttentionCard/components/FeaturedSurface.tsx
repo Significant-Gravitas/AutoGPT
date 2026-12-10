@@ -13,18 +13,16 @@ export function FeaturedSurface({ density, children }: FeaturedSurfaceProps) {
   return (
     <div
       data-slot="attention-card-featured-surface"
-      // TODO(tokens): no radius token for 15px, the 16px card inside its 1px
-      // border.
       className={cn(
-        "relative overflow-hidden rounded-[15px] bg-surface",
+        "relative overflow-hidden rounded-2xl-inner bg-surface",
         densityVariants({ density }),
       )}
     >
       <div
         aria-hidden
         data-slot="attention-card-featured-glow"
-        // TODO(tokens): no token for the purple and indigo radial glow.
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(120%_60%_at_0%_0%,rgba(168,85,247,0.10),transparent_60%),radial-gradient(120%_60%_at_100%_100%,rgba(99,102,241,0.06),transparent_60%)]"
+        // oxlint-disable-next-line design-system/no-arbitrary-values -- the brand and indigo radial glow is a gradient, which has no token
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(120%_60%_at_0%_0%,rgb(var(--color-brand)/0.10),transparent_60%),radial-gradient(120%_60%_at_100%_100%,rgb(var(--color-indigo)/0.06),transparent_60%)]"
       />
       <div data-slot="attention-card-featured-body" className="relative">
         {children}

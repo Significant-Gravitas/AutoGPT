@@ -32,8 +32,7 @@ const VERDICTS: Record<string, VerdictStyle> = {
   block: {
     label: "Blocked",
     icon: Alert02Icon,
-    // TODO(tokens): no fitting role for text-red-600 #D93636; #D93636 is error-hover (a fill and line colour)
-    chip: "bg-error-surface text-red-600",
+    chip: "bg-error-surface text-error-foreground",
   },
   insufficient: {
     label: "Not checked",
@@ -73,29 +72,35 @@ export function ConsultVerdictCard({ output }: Props) {
         />
         <div className="min-w-0 flex-1">
           <Text
-            variant="body-medium"
-            className="truncate text-foreground-emphasis"
+            tone="emphasis"
+            variant="body"
+            weight="medium"
+            className="truncate"
           >
             {str(reviewer, "name") ?? "A teammate"}
           </Text>
-          <Text variant="small" className="truncate text-foreground-tertiary">
+          <Text tone="muted" variant="small" className="truncate">
             {str(reviewer, "role") ?? "checked this"}
           </Text>
         </div>
         <span
           className={cn(
-            "flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5",
+            "flex shrink-0 items-center gap-1 rounded-pill px-2 py-0.5",
             style.chip,
           )}
         >
           <Icon icon={style.icon} size={14} />
-          <Text variant="small-medium">{style.label}</Text>
+          <Text variant="small" weight="medium">
+            {style.label}
+          </Text>
         </span>
       </div>
       {reason ? (
-        <Text variant="small" className="mt-2 px-0.5 text-foreground-secondary">
-          {reason}
-        </Text>
+        <div className="mt-2 px-0.5">
+          <Text tone="secondary" variant="small">
+            {reason}
+          </Text>
+        </div>
       ) : null}
       {quotes.length > 0 ? (
         <ul className="mt-2 space-y-1">
@@ -104,7 +109,7 @@ export function ConsultVerdictCard({ output }: Props) {
               key={`${index}-${quote}`}
               className="border-l-2 border-border-base pl-2 text-foreground-tertiary"
             >
-              <Text variant="small" className="text-foreground-tertiary">
+              <Text tone="muted" variant="small">
                 {quote}
               </Text>
             </li>

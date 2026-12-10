@@ -1,4 +1,4 @@
-import React, { useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowExpandIcon,
   ArrowUpRight01Icon,
@@ -21,14 +21,23 @@ export interface DesktopStreamValue {
   requires_auth?: boolean;
 }
 
+const DESKTOP_PREVIEW_PATH = "/api/proxy/api/desktop-preview";
+
 function isStreamUrl(url: unknown): url is string {
   if (typeof url !== "string") return false;
-  // A root-relative path is our own proxy link; anything absolute must be
-  // https, or a javascript: URL would run in our origin under
-  // allow-scripts allow-same-origin.
-  if (url.startsWith("/") && !url.startsWith("//")) return true;
+  // The frame runs allow-scripts allow-same-origin, so on our own origin it may
+  // load only the desktop-preview route, and anywhere else only https.
+  if (url.startsWith("/") && !url.startsWith("//")) {
+    return (
+      new URL(url, "https://origin.invalid").pathname === DESKTOP_PREVIEW_PATH
+    );
+  }
   try {
-    return new URL(url).protocol === "https:";
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === "https:" &&
+      parsed.origin !== globalThis.location?.origin
+    );
   } catch {
     return false;
   }
@@ -63,9 +72,20 @@ export function DesktopStreamPreview({
 }: PreviewProps) {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const ownerOnly = value.requires_auth === true && !ownerView;
+  const [canFullscreen, setCanFullscreen] = useState(false);
 
-  function handleFullscreen() {
-    frameRef.current?.requestFullscreen();
+  useEffect(() => {
+    setCanFullscreen(!!document.fullscreenEnabled);
+  }, []);
+
+  async function handleFullscreen() {
+    const frame = frameRef.current;
+    if (!frame || typeof frame.requestFullscreen !== "function") return;
+    try {
+      await frame.requestFullscreen();
+    } catch {
+      // A denied request leaves the frame inline; nothing else to do.
+    }
   }
 
   return (
@@ -75,33 +95,41 @@ export function DesktopStreamPreview({
         <div className="flex items-center gap-2 text-foreground-body">
           <Icon icon={ComputerIcon} size={16} />
           <Text
-            variant={
-              textSize === "body-md" ? "body-md-medium" : "body-medium-tight"
-            }
+            variant={textSize === "body-md" ? "body-md" : "body"}
+            weight="medium"
+            leading={textSize === "body-md" ? undefined : "5"}
             as="span"
             tone="body"
           >
             Interactive Desktop
           </Text>
           <span className="flex rounded bg-surface-active px-1.5 py-0.5">
-            <Text variant="small-uppercase-tight" as="span" tone="secondary">
+            <Text
+              variant="small"
+              transform="uppercase"
+              leading="4"
+              as="span"
+              tone="secondary"
+            >
               {value.provider}
             </Text>
           </span>
         </div>
         {!ownerOnly && (
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleFullscreen}
-              className="flex items-center gap-1 rounded px-2 py-1 text-foreground-secondary hover:bg-surface-active"
-              aria-label="Fullscreen"
-            >
-              <Icon icon={ArrowExpandIcon} size={14} />
-              <Text variant="small-tight" as="span" tone="secondary">
-                Fullscreen
-              </Text>
-            </button>
+            {canFullscreen && (
+              <button
+                type="button"
+                onClick={handleFullscreen}
+                className="flex items-center gap-1 rounded px-2 py-1 text-foreground-secondary hover:bg-surface-active"
+                aria-label="Fullscreen"
+              >
+                <Icon icon={ArrowExpandIcon} size={14} />
+                <Text variant="small" leading="4" as="span" tone="secondary">
+                  Fullscreen
+                </Text>
+              </button>
+            )}
             <a
               href={value.url}
               target="_blank"
@@ -109,7 +137,7 @@ export function DesktopStreamPreview({
               className="flex items-center gap-1 rounded px-2 py-1 text-foreground-secondary hover:bg-surface-active"
             >
               <Icon icon={ArrowUpRight01Icon} size={14} />
-              <Text variant="small-tight" as="span" tone="secondary">
+              <Text variant="small" leading="4" as="span" tone="secondary">
                 Open in new tab
               </Text>
             </a>
@@ -117,9 +145,10 @@ export function DesktopStreamPreview({
         )}
       </div>
       {ownerOnly ? (
-        <div className="flex aspect-video w-full items-center justify-center bg-action-hover px-6">
+        <div className="flex aspect-video w-full items-center justify-center bg-surface-inverse-hover px-6">
           <Text
-            variant={textSize === "body-md" ? "body-md" : "body-tight"}
+            variant={textSize === "body-md" ? "body-md" : "body"}
+            leading={textSize === "body-md" ? undefined : "5"}
             tone="subtle"
             className="text-center"
           >
@@ -132,12 +161,12 @@ export function DesktopStreamPreview({
           src={value.url}
           sandbox="allow-scripts allow-same-origin allow-popups"
           allow="clipboard-read; clipboard-write; fullscreen"
-          className="aspect-video w-full bg-action-hover"
+          className="aspect-video w-full bg-surface-inverse-hover"
           title={`Interactive desktop (${value.sandbox_id})`}
         />
       )}
       <div className="border-t border-border-base bg-surface-muted px-3 py-2">
-        <Text variant="small-medium-tight" tone="body">
+        <Text variant="small" weight="medium" leading="4" tone="body">
           {value.requires_auth
             ? "Only the owner of this chat can view the live desktop. "
             : ""}
