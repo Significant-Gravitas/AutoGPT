@@ -46,22 +46,25 @@ export function SecretPasteNotice({
             </AttentionCard.Icon>
             {offer ? (
               // The button sits beside the text, and under it on a phone.
-              <AttentionCard.Content className="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
-                <span className="min-w-0 flex-1">
-                  This looks like {article(offer.service)} {offer.service}{" "}
-                  {offer.noun}. Anything you send here is saved in the chat. To
-                  let {assistantName} use it, save it as a connection instead.
-                </span>
-                <AttentionCard.Actions placement="inline">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="small"
-                    onClick={onSave}
-                  >
-                    Save as a connection
-                  </Button>
-                </AttentionCard.Actions>
+              <AttentionCard.Content>
+                <div className="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
+                  <span className="min-w-0 flex-1">
+                    This looks like {article(offer.service)} {offer.service}{" "}
+                    {offer.noun}. Anything you send here is saved in the chat.
+                    To let {assistantName} use it, save it as a connection
+                    instead.
+                  </span>
+                  <AttentionCard.Actions placement="inline">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="small"
+                      onClick={onSave}
+                    >
+                      Save as a connection
+                    </Button>
+                  </AttentionCard.Actions>
+                </div>
               </AttentionCard.Content>
             ) : (
               <AttentionCard.Content asChild>
