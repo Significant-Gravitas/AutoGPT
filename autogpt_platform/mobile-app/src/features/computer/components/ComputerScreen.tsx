@@ -1,5 +1,6 @@
 import { Cancel01Icon, KeyboardIcon, TouchInteraction01Icon } from "@hugeicons/core-free-icons";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 
@@ -28,79 +29,83 @@ export function ComputerScreen({ link, title, onClose }: Props) {
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-      <View style={styles.header}>
-        <View style={styles.titles}>
-          <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>
-            {title}
-          </Text>
-          {statusText() ? <Text style={styles.detail}>{statusText()}</Text> : null}
+      {/* The footer rides above the keyboard, so "I'm done" stays in reach while typing. */}
+      <KeyboardAvoidingView behavior="padding" style={styles.body}>
+        <View style={styles.header}>
+          <View style={styles.titles}>
+            <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>
+              {title}
+            </Text>
+            {statusText() ? <Text style={styles.detail}>{statusText()}</Text> : null}
+          </View>
+          <IconButton icon={Cancel01Icon} label="Close" onPress={onClose} />
         </View>
-        <IconButton icon={Cancel01Icon} label="Close" onPress={onClose} />
-      </View>
-      <View style={styles.stage}>
-        {viewer.source && !viewer.hasFailed ? (
-          <WebView
-            ref={attachScreen}
-            source={viewer.source}
-            onShouldStartLoadWithRequest={viewer.handleShouldStartLoad}
-            onLoadEnd={viewer.handleLoadEnd}
-            onError={viewer.handleLoadFailed}
-            onHttpError={viewer.handleLoadFailed}
-            onContentProcessDidTerminate={viewer.handleLoadFailed}
-            onRenderProcessGone={viewer.handleLoadFailed}
-            incognito
-            cacheEnabled={false}
-            cacheMode="LOAD_NO_CACHE"
-            setSupportMultipleWindows={false}
-            javaScriptCanOpenWindowsAutomatically={false}
-            allowsLinkPreview={false}
-            keyboardDisplayRequiresUserAction={false}
-            style={styles.web}
-          />
-        ) : null}
-        {!viewer.isControlling && !viewer.hasFailed ? (
-          <View accessibilityLabel="Live screen, view only" style={StyleSheet.absoluteFill} />
-        ) : null}
-        {viewer.isLoading ? (
-          <View style={styles.centered}>
-            <ActivityIndicator color={colors.textTertiary} />
-          </View>
-        ) : null}
-        {viewer.hasFailed ? (
-          <View style={styles.centered}>
-            <Text style={styles.message}>This screen is no longer live.</Text>
-            <Button label="Close" onPress={onClose} variant="secondary" size="small" />
-          </View>
-        ) : null}
-      </View>
-      {viewer.hasFailed ? null : (
-        <View style={styles.footer}>
-          {viewer.isControlling ? (
-            <>
-              <Button
-                label="Keyboard"
-                leadingIcon={KeyboardIcon}
-                onPress={viewer.showKeyboard}
-                variant="secondary"
-              />
-              <Button label="I'm done" onPress={viewer.handBack} />
-            </>
-          ) : (
-            <Button
-              label="Take control"
-              leadingIcon={TouchInteraction01Icon}
-              onPress={viewer.takeControl}
-              disabled={viewer.isLoading}
+        <View style={styles.stage}>
+          {viewer.source && !viewer.hasFailed ? (
+            <WebView
+              ref={attachScreen}
+              source={viewer.source}
+              onShouldStartLoadWithRequest={viewer.handleShouldStartLoad}
+              onLoadEnd={viewer.handleLoadEnd}
+              onError={viewer.handleLoadFailed}
+              onHttpError={viewer.handleLoadFailed}
+              onContentProcessDidTerminate={viewer.handleLoadFailed}
+              onRenderProcessGone={viewer.handleLoadFailed}
+              incognito
+              cacheEnabled={false}
+              cacheMode="LOAD_NO_CACHE"
+              setSupportMultipleWindows={false}
+              javaScriptCanOpenWindowsAutomatically={false}
+              allowsLinkPreview={false}
+              keyboardDisplayRequiresUserAction={false}
+              style={styles.web}
             />
-          )}
+          ) : null}
+          {!viewer.isControlling && !viewer.hasFailed ? (
+            <View accessibilityLabel="Live screen, view only" style={StyleSheet.absoluteFill} />
+          ) : null}
+          {viewer.isLoading ? (
+            <View style={styles.centered}>
+              <ActivityIndicator color={colors.textTertiary} />
+            </View>
+          ) : null}
+          {viewer.hasFailed ? (
+            <View style={styles.centered}>
+              <Text style={styles.message}>This screen is no longer live.</Text>
+              <Button label="Close" onPress={onClose} variant="secondary" size="small" />
+            </View>
+          ) : null}
         </View>
-      )}
+        {viewer.hasFailed ? null : (
+          <View style={styles.footer}>
+            {viewer.isControlling ? (
+              <>
+                <Button
+                  label="Keyboard"
+                  leadingIcon={KeyboardIcon}
+                  onPress={viewer.showKeyboard}
+                  variant="secondary"
+                />
+                <Button label="I'm done" onPress={viewer.handBack} />
+              </>
+            ) : (
+              <Button
+                label="Take control"
+                leadingIcon={TouchInteraction01Icon}
+                onPress={viewer.takeControl}
+                disabled={viewer.isLoading}
+              />
+            )}
+          </View>
+        )}
+      </KeyboardAvoidingView>
     </View>
   );
 }
 
 const useStyles = createStyles((colors) => ({
   screen: { flex: 1, backgroundColor: colors.background },
+  body: { flex: 1 },
   header: {
     flexDirection: "row",
     alignItems: "center",
