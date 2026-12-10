@@ -50,3 +50,26 @@ async def test_revid_payload_names_no_openai_image_model(monkeypatch, block_clas
 def test_callum_voice_uses_replacement_voice_id():
     assert revid.Voice.CALLUM.voice_id == "fs2OqxduwXgp9foh2xjK"
     assert "N2lVS1w4EtoT3dr4eOWO" not in {voice.voice_id for voice in revid.Voice}
+
+
+def test_default_voices_exclude_expiring_elevenlabs_ids():
+    expected_ids = {
+        revid.Voice.LILY: "22N9cF8z0o7y23njdyaY",
+        revid.Voice.DANIEL: "fnYMz3F5gMEDGMWcH1ex",
+        revid.Voice.BRIAN: "8dEUmyPMdDdK91vboYih",
+        revid.Voice.JESSICA: "g7LVvkPWALzPxOQbF6OE",
+        revid.Voice.CALLUM: "fs2OqxduwXgp9foh2xjK",
+        revid.Voice.EVA: "WQP7cQUF5aAS6Axh5yaa",
+    }
+    for voice, expected_id in expected_ids.items():
+        assert voice.voice_id == expected_id
+
+    expiring_ids = {
+        "N2lVS1w4EtoT3dr4eOWO",
+        "pFZP5JQG7iQjIQuC4Bku",
+        "onwK4e9ZLuTAKqWW03F9",
+        "nPczCjzI2devNBz1zQrb",
+        "cgSgspJ2msm6clMCkdW9",
+        "FGY2WhTYpPnrIDTdsKH5",
+    }
+    assert expiring_ids.isdisjoint({voice.voice_id for voice in revid.Voice})

@@ -134,13 +134,13 @@ class Voice(str, Enum):
     @property
     def voice_id(self):
         voice_id_map = {
-            Voice.LILY: "pFZP5JQG7iQjIQuC4Bku",
-            Voice.DANIEL: "onwK4e9ZLuTAKqWW03F9",
-            Voice.BRIAN: "nPczCjzI2devNBz1zQrb",
-            Voice.JESSICA: "cgSgspJ2msm6clMCkdW9",
+            Voice.LILY: "22N9cF8z0o7y23njdyaY",
+            Voice.DANIEL: "fnYMz3F5gMEDGMWcH1ex",
+            Voice.BRIAN: "8dEUmyPMdDdK91vboYih",
+            Voice.JESSICA: "g7LVvkPWALzPxOQbF6OE",
             Voice.CHARLOTTE: "XB0fDUnXU5powFXDhCwa",
             Voice.CALLUM: "fs2OqxduwXgp9foh2xjK",
-            Voice.EVA: "FGY2WhTYpPnrIDTdsKH5",
+            Voice.EVA: "WQP7cQUF5aAS6Axh5yaa",
         }
         return voice_id_map[self]
 
