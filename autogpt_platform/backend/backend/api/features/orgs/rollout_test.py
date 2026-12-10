@@ -73,10 +73,12 @@ def posthog_answers(mocker, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     read = mocker.patch("backend.util.feature_flag._evaluate_flag_value")
 
-    def answer(enabled: bool | None):
+    def answer(enabled: bool | None, authoritative: bool = True):
         # None: PostHog couldn't answer, so the read falls back to its default.
+        # authoritative=False: PostHog answered, but for a user whose details
+        # couldn't be read, so the answer isn't the account's own.
         read.side_effect = lambda key, user_id, default=None, **_: (
-            (default, False) if enabled is None else (enabled, True)
+            (default, False) if enabled is None else (enabled, authoritative)
         )
         return read
 
@@ -101,11 +103,15 @@ ROUTES = pytest.mark.parametrize(
 
 
 @ROUTES
-@pytest.mark.parametrize("posthog", [False, None], ids=["off", "unanswered"])
-def test_refused_while_the_flag_is_off(
-    app, org_db, posthog_answers, mock_jwt_user, call, db_call, posthog
+@pytest.mark.parametrize(
+    "posthog, authoritative",
+    [(False, True), (None, True), (True, False)],
+    ids=["off", "unanswered", "on-without-the-accounts-details"],
+)
+def test_refused_unless_the_flag_is_on_for_the_account(
+    app, org_db, posthog_answers, mock_jwt_user, call, db_call, posthog, authoritative
 ):
-    read = posthog_answers(posthog)
+    read = posthog_answers(posthog, authoritative)
 
     response = call(app)
 

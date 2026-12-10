@@ -3,7 +3,7 @@ convert one itself."""
 
 from fastapi import HTTPException
 
-from backend.util.feature_flag import Flag, is_feature_enabled
+from backend.util.feature_flag import Flag, evaluate_feature_flag
 
 
 async def require_org_creation(user_id: str) -> None:
@@ -23,6 +23,10 @@ async def org_creation_enabled(user_id: str) -> bool:
 
     An explicit ``FORCE_FLAG_SHOW_ORG_SETTINGS`` decides for every account on
     an installation (the flag read applies it); otherwise the rollout flag
-    decides for the account, and is off when it can't be read.
+    decides for the account. A read PostHog couldn't answer, or answered
+    without the account's details, is a no.
     """
-    return await is_feature_enabled(Flag.SHOW_ORG_SETTINGS, user_id, default=False)
+    enabled, authoritative = await evaluate_feature_flag(
+        Flag.SHOW_ORG_SETTINGS, user_id
+    )
+    return enabled and authoritative
