@@ -1,5 +1,5 @@
 import { CollectionTable } from "@/app/(platform)/collections/components/CollectionTable/CollectionTable";
-import { StatsBlockView } from "@/app/(platform)/copilot/tools/RenderUI/components/StatsBlockView";
+import { StatsBlockView } from "@/app/(platform)/copilot/components/RenderUI/components/StatsBlockView";
 import type { PageCollectionNumbers } from "@/app/api/__generated__/models/pageCollectionNumbers";
 import type { PageCollectionTable } from "@/app/api/__generated__/models/pageCollectionTable";
 import { Text } from "@/components/atoms/Text/Text";
