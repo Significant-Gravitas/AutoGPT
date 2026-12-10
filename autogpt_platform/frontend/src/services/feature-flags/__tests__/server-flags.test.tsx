@@ -65,6 +65,23 @@ describe("server backend", () => {
     });
   });
 
+  it("reads a flag the answer left out as left out at once, before any timeout", async () => {
+    serveFlags({ flags: { [GENERIC_TRIGGER_AGENTS]: true }, configured: true });
+
+    const { result } = renderHook(() => useFlagStatus(Flag.TASK_PROGRESS_BAR), {
+      wrapper: withQueryClient(),
+    });
+
+    await waitFor(() => expect(result.current.leftOut).toBe(true), {
+      timeout: 1_000,
+    });
+    expect(result.current).toMatchObject({
+      enabled: false,
+      ready: false,
+      answered: false,
+    });
+  });
+
   it("answers every flag with its default when the server has no vendor", async () => {
     serveFlags({ flags: {}, configured: false });
 

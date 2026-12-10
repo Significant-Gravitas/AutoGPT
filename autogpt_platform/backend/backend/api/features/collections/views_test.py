@@ -3,6 +3,7 @@
 import csv
 import io
 import uuid
+from datetime import date, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -22,7 +23,12 @@ from backend.api.features.pages.service import check, resolve_page
 from backend.api.model import CreateGraph
 from backend.api.rest_api import app as rest_app
 from backend.data.collections import db as collections_db
-from backend.data.collections.model import FieldSpec, FieldType, workflow_writer
+from backend.data.collections.model import (
+    CollectionInfo,
+    FieldSpec,
+    FieldType,
+    workflow_writer,
+)
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
 from backend.util.test import SpinTestServer
@@ -124,7 +130,7 @@ async def test_a_board_shows_a_column_per_option_with_its_draft_button(desk):
     button = {
         "label": "Draft",
         "workflow": desk["workflow"],
-        "inputs": {"input_1": "keyword"},
+        "inputs": {"input_1": "Keyword", "input_2": "status"},
     }
 
     page, problems = await _resolve(
@@ -137,6 +143,11 @@ async def test_a_board_shows_a_column_per_option_with_its_draft_button(desk):
                 "group_by": "status",
                 "card_title": "keyword",
                 "card_fields": ["volume"],
+                "filter": [
+                    {"field": "keyword", "op": "contains", "value": "cohort"},
+                    {"field": "volume", "op": "gt", "value": 0},
+                    {"field": "status", "op": "not_empty"},
+                ],
                 "buttons": [button],
             },
         ),
@@ -156,7 +167,7 @@ async def test_a_board_shows_a_column_per_option_with_its_draft_button(desk):
         "status": "New",
     }
     assert [(b.label, b.graph_id, b.inputs) for b in board.buttons] == [
-        ("Draft", desk["graph"], {"input_1": "keyword"})
+        ("Draft", desk["graph"], {"input_1": "keyword", "input_2": "status"})
     ]
 
 
@@ -209,6 +220,44 @@ async def test_cards_and_a_chart_read_the_same_rows(desk):
     assert by_week.block.x_labels == ["Week of 2026-11-02", "Week of 2026-11-09"]
 
 
+async def test_a_chart_draws_its_latest_50_groups_and_clips_a_long_label(desk):
+    long_status = "Waiting on the client's legal team to sign the revised statement"
+    days = [
+        {"keyword": f"day {i}", "posted_on": str(date(2026, 9, 1) + timedelta(i))}
+        for i in range(50)
+    ]
+    await collections_db.write_rows(
+        desk["user_id"],
+        desk["collection"],
+        [*days, {"keyword": "held up", "status": long_status}],
+        writer="otto",
+    )
+    source = {"type": "collection", "id": desk["collection"]}
+
+    page, problems = await _resolve(
+        desk,
+        _design(
+            desk,
+            {
+                "kind": "collection_chart",
+                "source": source,
+                "group_by": "posted_on",
+                "bucket": "day",
+                "filter": [{"field": "posted_on", "op": "not_empty"}],
+            },
+            {"kind": "collection_chart", "source": source, "group_by": "status"},
+        ),
+    )
+
+    by_day, by_status = page.sections[:2]
+    assert problems == []
+    assert isinstance(by_day, PageCollectionChart) and by_day.block
+    assert by_day.block.title == "50 of 52 points"
+    assert by_day.block.x_labels[-1] == "2026-11-12"
+    assert isinstance(by_status, PageCollectionChart) and by_status.block
+    assert by_status.block.x_labels[-2] == long_status[:59] + "…"
+
+
 @pytest.mark.parametrize(
     "section, message",
     [
@@ -252,8 +301,28 @@ async def test_cards_and_a_chart_read_the_same_rows(desk):
             },
             "names a workflow that has no section on this page",
         ),
+        (
+            {
+                "kind": "collection_cards",
+                "card_title": "keyword",
+                "buttons": [
+                    {
+                        "label": "Go",
+                        "workflow": "WORKFLOW",
+                        "inputs": {"input_1": "keyword"},
+                    }
+                ],
+            },
+            "button leaves out required input 'input_2'",
+        ),
     ],
-    ids=["board on text", "chart on number", "missing input", "workflow off the page"],
+    ids=[
+        "board on text",
+        "chart on number",
+        "missing input",
+        "workflow off the page",
+        "required input left out",
+    ],
 )
 async def test_a_section_that_does_not_fit_says_why(desk, section, message):
     for button in section.get("buttons", []):
@@ -264,6 +333,25 @@ async def test_a_section_that_does_not_fit_says_why(desk, section, message):
     _, problems = await _resolve(desk, _design(desk, {**section, "source": source}))
 
     assert any(message in p.message for p in problems), problems
+
+
+async def test_a_field_name_that_reads_as_a_formula_is_inert_in_the_export():
+    info = CollectionInfo.model_validate(
+        {
+            "id": "c1",
+            "name": "Leads",
+            "fields": [
+                {"name": '=HYPERLINK("x")', "type": "text"},
+                {"name": "company", "type": "text"},
+            ],
+            "revision": 1,
+            "updated_at": "2026-11-22T09:00:00Z",
+        }
+    )
+
+    header = next(csv.reader(io.StringIO(routes.rows_csv(info, []))))
+
+    assert header == ['\'=HYPERLINK("x")', "company"]
 
 
 async def test_the_export_is_every_row_with_formulas_made_inert(desk):
@@ -288,6 +376,10 @@ async def test_the_export_is_every_row_with_formulas_made_inert(desk):
             transport=ASGITransport(app=app), base_url="http://test"
         ) as http:
             mine = await http.get(f"/api/collections/{desk['collection']}/export")
+            rename = await http.patch(
+                f"/api/collections/{desk['collection']}", json={"rename": "請求書"}
+            )
+            renamed = await http.get(f"/api/collections/{desk['collection']}/export")
             as_user["id"] = await _user()
             theirs = await http.get(f"/api/collections/{desk['collection']}/export")
 
@@ -298,4 +390,8 @@ async def test_the_export_is_every_row_with_formulas_made_inert(desk):
     assert rows[0] == ["keyword", "volume", "status", "posted_on"]
     assert len(rows) == 6
     assert ['\'=HYPERLINK("x")', "-40", "New", ""] in rows
+    assert rename.status_code == 200 and renamed.status_code == 200
+    assert renamed.headers["content-disposition"] == (
+        "attachment; filename*=UTF-8''%E8%AB%8B%E6%B1%82%E6%9B%B8.csv"
+    )
     assert theirs.status_code == 404

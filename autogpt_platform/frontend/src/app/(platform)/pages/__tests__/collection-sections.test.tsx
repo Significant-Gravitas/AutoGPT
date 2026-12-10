@@ -144,8 +144,9 @@ test("searching and flipping a chip ask the rows route for exactly that", async 
     "nordkai",
   );
 
-  await waitFor(() => expect(screen.queryByText("INV-2003")).toBeNull());
-  expect(screen.getByText("INV-2002")).toBeDefined();
+  // Each keystroke's partial search answers with no rows, so wait for the last.
+  expect(await screen.findByText("INV-2002")).toBeDefined();
+  expect(screen.queryByText("INV-2003")).toBeNull();
   await userEvent.click(
     screen.getAllByRole("button", { name: "Needs review" })[0],
   );

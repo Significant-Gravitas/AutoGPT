@@ -414,10 +414,14 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
         yield "deleted", await self._delete(user_id, input_data) > 0
 
     async def _delete(self, user_id: str, input_data: Input) -> int:
+        # The id wins over the key, as in Get and Update; passing both would
+        # delete two rows when they name different ones.
         return await collections_db().delete_rows(
             user_id,
             input_data.collection,
-            keys=[input_data.key] if input_data.key else None,
+            keys=(
+                [input_data.key] if input_data.key and not input_data.row_id else None
+            ),
             row_ids=[input_data.row_id] if input_data.row_id else None,
         )
 
@@ -482,7 +486,16 @@ class CreateCollectionBlock(CollectionBlockBase):
         if execution_context.dry_run:
             yield "created", False
             return
-        created = await self._create(user_id, input_data)
+        try:
+            created = await self._create(user_id, input_data)
+        except CollectionError:
+            # A parallel run may have made it since the look above.
+            existing = await self._existing(user_id, input_data.name)
+            if existing is None:
+                raise
+            yield "collection_id", existing.id
+            yield "created", False
+            return
         yield "collection_id", created.id
         yield "created", True
 

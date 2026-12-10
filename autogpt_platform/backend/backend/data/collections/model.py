@@ -122,6 +122,9 @@ class CollectionRowRecord(BaseModel):
     # Where each held value came from; absent for one held before it was recorded.
     pending_from: dict[str, HeldFrom] = Field(default_factory=dict)
     manual_fields: list[str] = Field(default_factory=list)
+    # Of those, the fields no workflow, expert, Otto or import has ever written:
+    # what the owner typed in the app, which the read screen leaves unjudged.
+    typed_fields: list[str] = Field(default_factory=list)
     written_by: Writer
     revision: int
     created_at: datetime
@@ -130,6 +133,10 @@ class CollectionRowRecord(BaseModel):
     links: dict[str, list[LinkRef]] = Field(default_factory=dict)
     # Values one link away ("company.domain") that a page asked for.
     hops: dict[str, Any] = Field(default_factory=dict)
+
+    def outside_values(self) -> dict[str, Any]:
+        """Every value but those only the owner ever typed."""
+        return {k: v for k, v in self.values.items() if k not in self.typed_fields}
 
 
 ConditionOp = Literal[
@@ -164,7 +171,10 @@ class Sort(BaseModel):
 
 
 class RowQuery(BaseModel):
-    conditions: list[Condition] = Field(default_factory=list, max_length=MAX_CONDITIONS)
+    # One past what a person sets: a board column adds its own condition.
+    conditions: list[Condition] = Field(
+        default_factory=list, max_length=MAX_CONDITIONS + 1
+    )
     sort: Sort | None = None
     search: str | None = Field(default=None, max_length=200)
     # Field -> options, from the chips a person flips; ORed within a field.

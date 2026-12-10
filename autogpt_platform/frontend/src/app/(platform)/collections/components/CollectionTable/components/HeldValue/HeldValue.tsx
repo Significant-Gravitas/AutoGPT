@@ -176,11 +176,12 @@ function Quoted({ label, text }: { label: string; text: string }) {
       <Text variant="small" tone="secondary">
         {label}
       </Text>
-      <div className="rounded-md bg-surface-muted px-2 py-1.5">
-        <Text
-          variant="body"
-          className="line-clamp-4 break-words whitespace-pre-wrap"
-        >
+      {/* Scrolls rather than clamps: two values can differ past the fourth line. */}
+      <div
+        tabIndex={0}
+        className="max-h-32 overflow-y-auto rounded-md bg-surface-muted px-2 py-1.5"
+      >
+        <Text variant="body" className="break-words whitespace-pre-wrap">
           {text || "Nothing"}
         </Text>
       </div>

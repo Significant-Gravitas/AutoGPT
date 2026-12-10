@@ -174,11 +174,18 @@ export function CollectionTable({
             <Text variant="body" tone="secondary">
               {table.isNarrowing
                 ? "Looking…"
-                : table.waitingOnly
-                  ? "No updates waiting."
-                  : "No rows."}
+                : table.narrowFailed
+                  ? "Couldn't load the matching rows."
+                  : table.waitingOnly
+                    ? "No updates waiting."
+                    : "No rows."}
             </Text>
-            {table.waitingOnly && !table.isNarrowing ? (
+            {table.narrowFailed && !table.isNarrowing ? (
+              <Button size="xs" variant="outline" onClick={table.retryNarrow}>
+                Try again
+              </Button>
+            ) : null}
+            {table.waitingOnly && !table.isNarrowing && !table.narrowFailed ? (
               <Button size="xs" variant="outline" onClick={table.toggleWaiting}>
                 Show all rows
               </Button>

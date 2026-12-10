@@ -48,7 +48,7 @@ class RowRun(BaseModel):
     graph_id: str
     graph_version: int
     input: str
-    values: list[str]
+    values: list[Any]
 
 
 class PageRun(BaseModel):

@@ -17357,6 +17357,17 @@
               "minimum": 0,
               "title": "Index"
             }
+          },
+          {
+            "name": "based_on",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "description": "The revision the index was read from, refused once stale.",
+              "title": "Based On"
+            },
+            "description": "The revision the index was read from, refused once stale."
           }
         ],
         "responses": {
@@ -25954,6 +25965,11 @@
             "items": { "type": "string" },
             "type": "array",
             "title": "Manual Fields"
+          },
+          "typed_fields": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Typed Fields"
           },
           "written_by": { "type": "string", "title": "Written By" },
           "revision": { "type": "integer", "title": "Revision" },
@@ -37040,7 +37056,12 @@
             "title": "Pin To",
             "description": "A library workflow id."
           },
-          "unpin": { "type": "boolean", "title": "Unpin", "default": false }
+          "unpin": { "type": "boolean", "title": "Unpin", "default": false },
+          "based_on": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Based On",
+            "description": "The revision the order was read from, refused once stale."
+          }
         },
         "type": "object",
         "title": "PageEdit"
@@ -37365,7 +37386,8 @@
             ],
             "title": "Catalogue"
           },
-          "saved": { "type": "boolean", "title": "Saved", "default": false }
+          "saved": { "type": "boolean", "title": "Saved", "default": false },
+          "clipped": { "type": "boolean", "title": "Clipped", "default": false }
         },
         "type": "object",
         "required": ["message"],
@@ -40545,11 +40567,7 @@
           "graph_id": { "type": "string", "title": "Graph Id" },
           "graph_version": { "type": "integer", "title": "Graph Version" },
           "input": { "type": "string", "title": "Input" },
-          "values": {
-            "items": { "type": "string" },
-            "type": "array",
-            "title": "Values"
-          }
+          "values": { "items": {}, "type": "array", "title": "Values" }
         },
         "type": "object",
         "required": [
