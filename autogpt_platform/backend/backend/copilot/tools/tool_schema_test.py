@@ -322,8 +322,8 @@ from ._test_data import make_session
 # dev a8af1a85568 plus the interview:
 #     merged tree                                 78,393 (90 tools)
 #     + headroom                      +300        78,693
-# render_ui's block schema adds its whole size. Only sessions with
-# copilot-visual-answers on declare it:
+# render_ui's block schema adds its whole size. Only sessions a person
+# reads declare it:
 #     dev + render_ui                 +4,402      82,606
 # Raised for request_work_check and flag_mistake, the two tools this PR adds:
 # both open a chat card, so they must be eager. Measured on this branch,
@@ -607,7 +607,8 @@ def test_total_schema_char_budget() -> None:
 # with dev 9bc5fb01023:
 #     merged tree                                 78,197
 #     + headroom                       +300       78,497
-# On conflict keep the higher value: this line must cover every in-flight PR.
+# On conflict, re-measure the merged tree and add the headroom: the higher value
+# alone fails when both sides add tools.
 _SESSION_WIRE_BUDGET = 78_497
 
 

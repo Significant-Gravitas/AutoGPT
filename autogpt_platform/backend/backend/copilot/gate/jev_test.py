@@ -324,6 +324,13 @@ def _asks() -> float:
     )
 
 
+def test_every_rubric_question_has_a_reason_code():
+    # A question without a code would raise in supervise() the first time Jev
+    # flagged it.
+    assert set(jev.QUESTION_CODES) == set(jev.RUBRIC_QUESTIONS)
+    assert set(jev.JUDGED_QUESTION_CODES) == set(jev.JUDGED_RUBRIC_QUESTIONS)
+
+
 def _jev(name: str) -> AsyncMock:
     return AsyncMock(return_value=_result(_ANSWERS[name]))
 

@@ -373,8 +373,8 @@ def origin_disabled_tools(origin: "ChatSessionOrigin | None") -> frozenset[str]:
 
 
 async def flag_disabled_tools(session: "ChatSession") -> frozenset[str]:
-    """Tools a per-user flag keeps out of this turn; both engines hide them."""
-    return await render_ui_disabled_tools(session) | await pages_disabled_tools(session)
+    """Tools this turn's surface or a per-user flag keeps out; both engines hide them."""
+    return render_ui_disabled_tools(session) | await pages_disabled_tools(session)
 
 
 # The tools only an onboarding interview is offered: its end signal closes the
