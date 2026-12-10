@@ -7,13 +7,22 @@ stored ``<flag>-test`` arm of "on".
 
 import asyncio
 import os
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 import backend.util.feature_flag.posthog as ph
+from backend.copilot.gate import active_mode, gate_mode
+from backend.copilot.model import ChatSession, ChatSessionMetadata
 from backend.data.experiments import Experiment
-from backend.util.feature_flag import Flag, account_arms, frontend, is_feature_enabled
+from backend.util.feature_flag import (
+    Flag,
+    account_arms,
+    frontend,
+    get_flag_variant,
+    is_feature_enabled,
+)
 from backend.util.feature_flag.frontend import FrontendFlag, evaluate_frontend_flags
 from backend.util.settings import Config
 
@@ -174,6 +183,46 @@ async def test_the_browser_is_served_the_flag_for_that_account(mocker, listed):
     served = await evaluate_frontend_flags(USER)
 
     assert served.flags[FrontendFlag.COPILOT_AUTO_MODE] is True
+
+
+@pytest.mark.parametrize("arm, gate", [("on", "enforce"), ("control", "off")])
+async def test_the_action_gate_reads_the_arm_as_every_boolean_reader_does(
+    mocker, listed, arm, gate
+):
+    """The gate reads the flag as a variant (true or "enforce" holds calls for
+    approval), so an account's arm reaches that read too: its chats get
+    approval cards, as its mode selector and metering are on."""
+    listed(AUTO_MODE)
+    _stored_arm(mocker, arm)
+    session = _web_chat()
+
+    assert await get_flag_variant(AUTO_MODE, USER) is (arm == "on")
+    assert await gate_mode(USER, session) == gate
+    assert (await active_mode(USER, session) is not None) is (gate == "enforce")
+    assert await is_feature_enabled(AUTO_MODE, USER) is (gate == "enforce")
+
+
+async def test_with_posthog_configured_the_gate_never_reads_the_arm(
+    mocker, listed, posthog_configured
+):
+    posthog_configured.return_value = True
+    listed(AUTO_MODE)
+    read = _stored_arm(mocker, "on")
+
+    assert await gate_mode(USER, _web_chat()) == "off"
+    read.assert_not_awaited()
+
+
+def _web_chat() -> ChatSession:
+    return ChatSession(
+        session_id="session-1",
+        user_id=USER,
+        usage=[],
+        started_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+        metadata=ChatSessionMetadata(origin="interactive"),
+        messages=[],
+    )
 
 
 def test_the_tasks_flags_arm_is_the_tasks_test_group():

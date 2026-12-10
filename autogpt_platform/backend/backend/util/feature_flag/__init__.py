@@ -755,6 +755,10 @@ async def get_flag_variant(flag_key: Flag, user_id: str, default: Any = False) -
     override = _env_flag_override(flag_key)
     if override is not None:
         return override
+    # A test stack with no PostHog: this account turned the flag on for itself,
+    # which reads as true here as it does for ``is_feature_enabled``.
+    if await account_arms.turned_on_by_arm(flag_key.value, user_id):
+        return True
     value, _ = await _evaluate_flag_value(flag_key.value, user_id, default)
     return value
 
