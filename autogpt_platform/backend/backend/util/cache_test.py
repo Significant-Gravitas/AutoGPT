@@ -1468,8 +1468,17 @@ async def _stop_and_join(
 
 def _close_loop(loop: asyncio.AbstractEventLoop) -> None:
     """Shut down async generators before closing ``loop``."""
+    task = asyncio.ensure_future(loop.shutdown_asyncgens(), loop=loop)
     try:
-        loop.run_until_complete(loop.shutdown_asyncgens())
+        loop.run_until_complete(task)
+    except BaseException:
+        if not task.done():
+            task.cancel()
+            try:
+                loop.run_until_complete(task)
+            except BaseException:
+                pass
+        raise
     finally:
         loop.close()
 
