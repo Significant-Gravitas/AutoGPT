@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
 import { expect, Locator, Page } from "@playwright/test";
+import { showsWithin, waitForFirst } from "../utils/waits";
 import { BasePage } from "./base.page";
 
 export function createUniqueAgentName(prefix: string): string {
@@ -496,31 +497,45 @@ export class BuildPage extends BasePage {
   }
 
   async dismissSaveToast(): Promise<void> {
+    // Only a save shows the toast, a moment after the URL names the saved
+    // graph, so give it a second to arrive. Nothing on the page says it
+    // won't: Sonner adds it from a timer.
     const closeToastButton = this.page.getByRole("button", {
       name: "Close toast",
     });
-    // Toast is optional — only shown after a save action
-    if (await closeToastButton.isVisible({ timeout: 1000 })) {
+    if (await showsWithin(closeToastButton, 1000)) {
       await closeToastButton.click();
     }
 
-    // If the toast appeared but is not yet hidden, wait for it. If it never
-    // appeared at all the locator is simply hidden already — no-op.
+    // Closed, it still fades out; one that never showed is hidden already.
     const savedToast = this.page.getByText("Workflow saved successfully");
-    if (await savedToast.isVisible({ timeout: 500 })) {
-      await expect(savedToast).toBeHidden({ timeout: 10000 });
-    }
+    await expect(savedToast).toBeHidden({ timeout: 10000 });
   }
 
   // Starts a run and returns its id. The builder keeps the last run's id in
   // the URL, so a rerun only counts once the URL holds a different one.
   async startRun(): Promise<string> {
     const previousRunID = this.getCurrentRunID();
+    const isNewRunID = (runID: string | null) =>
+      Boolean(runID) && runID !== previousRunID;
     await this.clickRunButton();
 
-    // The run-input dialog is optional — agents without required inputs skip it
+    // Run saves the graph first. Then a graph with inputs or credentials
+    // opens the run-input dialog and any other starts its run, so either can
+    // come a moment after the click.
     const runDialog = this.page.locator('[data-id="run-input-dialog-content"]');
-    if (await runDialog.isVisible({ timeout: 5000 })) {
+    const first = await waitForFirst(
+      {
+        run: () => isNewRunID(this.getCurrentRunID()),
+        dialog: () => runDialog.isVisible(),
+      },
+      {
+        timeout: 15_000,
+        message: "Run should open the run-input dialog or start a run",
+      },
+    );
+    if (first === "dialog") {
+      // Once: each click starts a run.
       await this.page
         .locator('[data-id="run-input-manual-run-button"]')
         .click();
@@ -531,13 +546,9 @@ export class BuildPage extends BasePage {
     await expect(
       this.page,
       "the run should get a new flowExecutionID",
-    ).toHaveURL(
-      (url) => {
-        const runID = url.searchParams.get("flowExecutionID");
-        return Boolean(runID) && runID !== previousRunID;
-      },
-      { timeout: 15_000 },
-    );
+    ).toHaveURL((url) => isNewRunID(url.searchParams.get("flowExecutionID")), {
+      timeout: 15_000,
+    });
     const runID = this.getCurrentRunID();
     if (!runID) throw new Error(`No flowExecutionID in ${this.page.url()}`);
     return runID;

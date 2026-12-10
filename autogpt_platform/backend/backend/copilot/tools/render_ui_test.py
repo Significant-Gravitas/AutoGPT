@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -252,18 +251,15 @@ def test_parameters_are_flat_and_keep_title_fields():
     assert None in tone["enum"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "overrides, flag_on, hidden",
+    "overrides, hidden",
     [
-        pytest.param({}, True, False, id="person_in_the_chat"),
-        pytest.param({"origin": "automation"}, True, False, id="scheduled_follow_up"),
-        pytest.param({}, False, True, id="flag_off"),
-        pytest.param({"source_platform": "slack"}, True, True, id="chat_platform"),
-        pytest.param({"text_only_result": True}, True, True, id="text_only_caller"),
+        pytest.param({}, False, id="person_in_the_chat"),
+        pytest.param({"origin": "automation"}, False, id="scheduled_follow_up"),
+        pytest.param({"source_platform": "slack"}, True, id="chat_platform"),
+        pytest.param({"text_only_result": True}, True, id="text_only_caller"),
         pytest.param(
             {"origin": "automation", "delegated_by_session_id": "parent"},
-            True,
             True,
             id="thread_reporting_back",
         ),
@@ -272,22 +268,15 @@ def test_parameters_are_flat_and_keep_title_fields():
                 "delegated_by_session_id": "parent",
                 "handed_off_from_expert_id": "expert",
             },
-            True,
             False,
             id="handed_off_thread",
         ),
     ],
 )
-async def test_render_ui_availability(
-    overrides: dict[str, Any], flag_on: bool, hidden: bool
-):
+def test_render_ui_availability(overrides: dict[str, Any], hidden: bool):
     session = ChatSession.new(user_id="test-user", dry_run=False, **overrides)
 
-    with patch(
-        "backend.copilot.tools.render_ui.is_feature_enabled",
-        AsyncMock(return_value=flag_on),
-    ):
-        disabled = await render_ui_disabled_tools(session)
+    disabled = render_ui_disabled_tools(session)
 
     assert (RENDER_UI_TOOL in disabled) is hidden
 
@@ -304,6 +293,10 @@ async def test_render_ui_availability(
         pytest.param(
             CopilotPermissions(tools=["render_ui", "web_fetch"], tools_exclude=False),
             id="allow_list",
+        ),
+        pytest.param(
+            CopilotPermissions(tools=["render_ui"], tools_exclude=False),
+            id="allow_list_of_render_ui_only",
         ),
     ],
 )

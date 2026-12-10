@@ -162,6 +162,8 @@ class AutoPilotBlock(Block):
     # legitimately long autopilot runs; rely on per-LLM-call timeouts and
     # downstream sub-graph caps for bounding.
     execution_timeout_seconds: int | None = None
+    # Outlasts the turn's own wait, so its timeout branch still enqueues recovery.
+    direct_run_timeout_seconds = _AUTOPILOT_BLOCK_MAX_WAIT_SECONDS + 300
 
     class Input(BlockSchemaInput):
         """Input schema for the AutoPilot block."""

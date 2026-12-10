@@ -248,3 +248,40 @@ describe("RecentChatItem — pinning", () => {
     expect(onPin).toHaveBeenCalledWith("s1", true);
   });
 });
+
+describe("a chat's title in the sidebar", () => {
+  it("fades out at the edge instead of ending in an ellipsis", () => {
+    renderItem(makeProps());
+
+    const title = screen
+      .getByText("My chat")
+      .closest("[data-slot=overflow-text]");
+
+    expect(title?.className).toContain("mask-r-from");
+    expect(title?.className).not.toContain("text-ellipsis");
+  });
+
+  it("shows the full title and the day it was created when the row takes focus", async () => {
+    renderItem(
+      makeProps({
+        session: {
+          ...baseSession,
+          title: "Plan the launch",
+          created_at: "2026-06-30T12:00:00Z",
+        },
+      }),
+    );
+
+    fireEvent.focus(screen.getByRole("link", { name: "Plan the launch" }));
+
+    const card = await screen.findByRole("tooltip");
+    expect(card.textContent).toContain("Plan the launch");
+    // Formatted as the row formats it, whatever the runner's locale.
+    expect(card.textContent).toContain(
+      new Date("2026-06-30T12:00:00Z").toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+      }),
+    );
+  });
+});
