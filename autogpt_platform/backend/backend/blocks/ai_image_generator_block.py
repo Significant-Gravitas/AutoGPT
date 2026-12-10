@@ -302,8 +302,10 @@ class AIImageGeneratorBlock(Block):
                     "aspect_ratio": SIZE_TO_NANO_BANANA_RATIO[input_data.size],
                     "resolution": "2K",
                     "output_format": "jpg",
-                    "safety_filter_level": "block_only_high",
                 }
+                # Nano Banana 3 has no safety_filter_level input.
+                if input_data.model != ImageGenModel.NANO_BANANA_3:
+                    input_params["safety_filter_level"] = "block_only_high"
                 output = await self._run_client(
                     credentials, model_map[input_data.model], input_params
                 )

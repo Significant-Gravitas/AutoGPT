@@ -9,7 +9,11 @@ from pydantic import SecretStr
 
 from backend.blocks.ai_image_customizer import AIImageCustomizerBlock, GeminiImageModel
 from backend.blocks.ai_image_generator_block import AIImageGeneratorBlock, ImageGenModel
-from backend.blocks.flux_kontext import AIImageEditorBlock, ImageEditorModel
+from backend.blocks.flux_kontext import (
+    NANO_BANANA_MODELS,
+    AIImageEditorBlock,
+    ImageEditorModel,
+)
 from backend.executor.utils import block_usage_cost
 from backend.integrations.credentials_store import replicate_credentials
 
@@ -43,26 +47,44 @@ def test_nano_banana_3_is_the_default_model():
     )
 
 
-@pytest.mark.parametrize(
-    "block, model, credits",
-    [
-        # $0.0504 per image at 2K x 1.5 = 7.56
-        (AIImageGeneratorBlock(), ImageGenModel.NANO_BANANA_3, 8),
-        # $0.0336 per image at 1K x 1.5 = 5.04
-        (AIImageCustomizerBlock(), GeminiImageModel.NANO_BANANA_3, 6),
-        (AIImageEditorBlock(), ImageEditorModel.NANO_BANANA_3, 6),
-    ],
-)
-def test_nano_banana_3_costs_at_least_1_5x_the_replicate_price(block, model, credits):
+_COSTS = [
+    # $0.0504 per image at 2K x 1.5 = 7.56
+    (AIImageGeneratorBlock, ImageGenModel.NANO_BANANA_3, 8),
+    # $0.0336 per image at 1K x 1.5 = 5.04
+    (AIImageCustomizerBlock, GeminiImageModel.NANO_BANANA_3, 6),
+    (AIImageEditorBlock, ImageEditorModel.NANO_BANANA_3, 6),
+]
+
+
+@pytest.mark.parametrize("block_class, model, credits", _COSTS)
+def test_nano_banana_3_costs_at_least_1_5x_the_replicate_price(
+    block_class, model, credits
+):
+    block = block_class()
     cost, cost_filter = block_usage_cost(
         block, {"model": model, "credentials": _PLATFORM_CREDENTIALS}
     )
     assert cost_filter["model"] == model
     assert cost == credits
 
+    # A saved graph keeps the model as its plain string value.
+    saved_cost, _ = block_usage_cost(
+        block, {"model": model.value, "credentials": _PLATFORM_CREDENTIALS}
+    )
+    assert saved_cost == credits
+
     # The default (no model saved on the node) is priced as Nano Banana 3 too.
     default_cost, _ = block_usage_cost(block, {"credentials": _PLATFORM_CREDENTIALS})
     assert default_cost == credits
+
+
+@pytest.mark.parametrize("block_class, model, credits", _COSTS)
+def test_nano_banana_3_on_the_users_own_replicate_key_costs_nothing(
+    block_class, model, credits
+):
+    own_key = {"id": "user-own-replicate", "provider": "replicate", "type": "api_key"}
+    cost, _ = block_usage_cost(block_class(), {"model": model, "credentials": own_key})
+    assert cost == 0
 
 
 @pytest.mark.asyncio
@@ -88,6 +110,7 @@ async def test_generator_sends_nano_banana_3_at_2k():
     assert model_name == "google/nano-banana-3"
     assert sent["resolution"] == "2K"
     assert sent["aspect_ratio"] == "1:1"
+    assert "safety_filter_level" not in sent
 
 
 @pytest.mark.asyncio
@@ -148,3 +171,47 @@ async def test_editor_sends_nano_banana_3_at_1k_with_the_input_image():
     sent = client.async_run.await_args.kwargs["input"]
     assert sent["resolution"] == "1K"
     assert sent["image_input"] == ["data:image/png;base64,MQ=="]
+    assert "safety_filter_level" not in sent
+
+
+async def _editor_sends(model: ImageEditorModel, aspect_ratio: str) -> dict:
+    client = _replicate_client()
+    with patch("backend.blocks.flux_kontext.ReplicateClient", return_value=client):
+        await AIImageEditorBlock().run_model(
+            api_key=SecretStr("key"),
+            model=model,
+            prompt="add a hat",
+            input_image_b64=None,
+            aspect_ratio=aspect_ratio,
+            seed=None,
+            user_id="u1",
+            graph_exec_id="g1",
+        )
+    return client.async_run.await_args.kwargs["input"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model", [ImageEditorModel.NANO_BANANA_2, ImageEditorModel.NANO_BANANA_PRO]
+)
+async def test_editor_leaves_other_nano_banana_models_as_they_were(model):
+    sent = await _editor_sends(model, "1:1")
+    assert "resolution" not in sent
+    assert sent["safety_filter_level"] == "block_only_high"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", list(NANO_BANANA_MODELS))
+@pytest.mark.parametrize(
+    "asked, sent_ratio",
+    [("9:21", "9:16"), ("1:2", "9:16"), ("2:1", "16:9"), ("4:3", "4:3")],
+)
+async def test_editor_sends_nano_banana_a_ratio_it_supports(model, asked, sent_ratio):
+    sent = await _editor_sends(model, asked)
+    assert sent["aspect_ratio"] == sent_ratio
+
+
+@pytest.mark.asyncio
+async def test_editor_sends_flux_kontext_every_ratio_as_asked():
+    sent = await _editor_sends(ImageEditorModel.FLUX_KONTEXT_PRO, "2:1")
+    assert sent["aspect_ratio"] == "2:1"
