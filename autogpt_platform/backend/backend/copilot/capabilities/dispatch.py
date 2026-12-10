@@ -114,8 +114,9 @@ def _resolve_set_action(
 
 def _json_object(text: str) -> Mapping[str, Any] | str:
     """*text* decoded when it is a JSON object, else *text* as it came."""
+    # Text nested past the parser's depth raises RecursionError, not ValueError.
     try:
         decoded = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return text
     return decoded if isinstance(decoded, Mapping) else text

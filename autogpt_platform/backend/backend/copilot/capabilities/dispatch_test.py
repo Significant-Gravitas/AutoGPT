@@ -383,7 +383,14 @@ def test_a_group_reads_an_input_sent_as_json_text():
 
 @pytest.mark.parametrize(
     "args",
-    [{}, {"action": "nope"}, {"action": "run", "input": "Lead scraper"}],
+    [
+        {},
+        {"action": "nope"},
+        {"action": "run", "input": "Lead scraper"},
+        pytest.param(
+            {"action": "run", "input": "[" * 100_000}, id="nested-past-the-parser"
+        ),
+    ],
 )
 def test_a_group_call_that_names_no_member_with_an_object_is_not_dispatched(args):
     """It reaches the group itself: a catalogue, or the group's own refusal."""

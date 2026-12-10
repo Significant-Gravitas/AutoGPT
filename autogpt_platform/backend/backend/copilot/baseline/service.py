@@ -2877,17 +2877,12 @@ async def stream_chat_completion_baseline(
     # it was asked for: narrow it to the onboarding card and nothing else.
     # Otherwise hide what the origin gate would refuse anyway. The onboarding
     # interview's own tools are hidden from every other kind of session.
-    # ``workflow.start_building`` loads the same guide, as on the SDK engine.
     disabled_tools = (
-        (
-            kickoff_turn_disabled_tools()
-            if is_expert_kickoff_turn(session)
-            else origin_disabled_tools(session.metadata.origin)
-            | render_ui_disabled_tools(session)
-        )
-        | interview_disabled_tools(session.metadata.kind)
-        | {"get_agent_building_guide"}
-    )
+        kickoff_turn_disabled_tools()
+        if is_expert_kickoff_turn(session)
+        else origin_disabled_tools(session.metadata.origin)
+        | render_ui_disabled_tools(session)
+    ) | interview_disabled_tools(session.metadata.kind)
     # A group offers only the actions this turn can run. The build tools are
     # hidden from the offer only: reached another way, their gate answers.
     tools = get_available_tools(
