@@ -61,8 +61,8 @@ def get_redis() -> RedisCluster:
 
 # An asyncio connection belongs to the loop that opened it, so each loop gets
 # a client of its own. Only the loop holds it, so nothing here keeps a loop
-# alive, and closing the loop closes it first, whoever does that: asyncio.run,
-# pytest-asyncio, or a worker's own teardown that skips shutdown_asyncgens().
+# alive, and loop owners must call ``shutdown_asyncgens()`` before
+# ``loop.close()`` so the registered finalizer closes the client first.
 _LOOP_ATTR = "_shared_cache_redis"
 _LOOP_FINALIZER_ATTR = "_shared_cache_redis_finalizer"
 
