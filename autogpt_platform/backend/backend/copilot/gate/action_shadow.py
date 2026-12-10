@@ -3,7 +3,9 @@ gate would judge it, nothing is held, and the verdict is recorded.
 
 With ``copilot-auto-mode`` serving "shadow", ``check_action`` lets each call
 through as with the gate off and hands its decision to a background task, so
-the turn neither waits on the supervisor nor sees its answer. Each decision
+the turn neither waits on the supervisor nor sees its answer. What the call is
+judged on and could change by running (the files it runs, what it acts on, the
+chat so far) is read first, as the enforcing gate reads it. Each decision
 becomes one ``chat_gate_shadow_decision`` event, which carries codes only:
 none of the call's arguments, the files it runs or the user's messages.
 """
@@ -12,6 +14,8 @@ import asyncio
 import hashlib
 import logging
 import time
+from dataclasses import dataclass
+from functools import partial
 from typing import Any, Awaitable, Callable, Literal, get_args
 
 from prometheus_client import Counter
@@ -40,6 +44,9 @@ MODES: tuple[AutopilotMode, ...] = get_args(AutopilotMode)
 # Past this many judgements in flight a new one is dropped: a slow supervisor
 # must cost samples, not the executor's memory.
 MAX_IN_FLIGHT = 64
+# The longest a call waits while its inputs are read; past it the call runs and
+# the decision is recorded as an error, never judged on inputs read late.
+INPUTS_TIMEOUT_SECONDS = 1.5
 SKIPPED = Counter(
     "copilot_gate_shadow_skipped_total",
     "Action-gate shadow judgements dropped because too many were in flight",
@@ -78,22 +85,52 @@ class Finding(BaseModel):
     judgement: Judgement | None = None
 
 
-def judge_later(
+@dataclass(frozen=True)
+class Inputs:
+    """What a call is judged on that its own run could change, read before it
+    runs: a command can rewrite or delete the script it runs, or edit a login
+    file, and the chat moves on while the judgement waits."""
+
+    # How many of the chat's messages there were when the call was made.
+    upto: int
+    subject: Subject | None = None
+    # The files the call runs, as ``gate_context`` read them; None when it
+    # runs none.
+    files: dict[str, str | None] | None = None
+
+
+async def judge_later(
     user_id: str,
     session: ChatSession,
     *,
     mode: AutopilotMode,
     tool_name: str,
     tool_call_id: str,
-    judge: Callable[[], Awaitable[Finding]],
+    inputs: Callable[[], Awaitable[Inputs]],
+    judge: Callable[[Inputs], Awaitable[Finding]],
 ) -> None:
-    """Run ``judge`` once the caller has moved on, and record what ``mode``,
-    the chat's own, would have done."""
+    """Read ``inputs`` before the call runs, then run ``judge`` on them once the
+    caller has moved on, and record what ``mode``, the chat's own, would have
+    done. The caller waits for the read only, and at most
+    ``INPUTS_TIMEOUT_SECONDS``."""
     if not sampled(session.session_id):
         return
     if len(_in_flight) >= MAX_IN_FLIGHT:
         SKIPPED.inc()
         return
+    started = time.monotonic()
+    read: Inputs | None = None
+    failure = "exception"
+    try:
+        async with asyncio.timeout(INPUTS_TIMEOUT_SECONDS):
+            read = await inputs()
+    except TimeoutError:
+        failure = "inputs_timeout"
+        logger.warning(f"Action-gate shadow timed out reading {tool_name}'s inputs")
+    except Exception:
+        logger.warning(
+            f"Action-gate shadow could not read {tool_name}'s inputs", exc_info=True
+        )
     event = {
         "tool_name": tool_name,
         "tool_call_id": tool_call_id,
@@ -105,8 +142,13 @@ def judge_later(
         "expert_id": session.expert_id,
         "impersonated": is_turn_impersonated(),
         "sample_rate": config.gate_shadow_sample_rate,
+        # What reading the inputs added to the call's own time.
+        "inputs_ms": round((time.monotonic() - started) * 1000),
     }
-    task = asyncio.create_task(_judge_and_record(user_id, mode, event, judge))
+    found_by = None if read is None else partial(judge, read)
+    task = asyncio.create_task(
+        _judge_and_record(user_id, mode, event, found_by, failure)
+    )
     _in_flight.add(task)
     task.add_done_callback(_in_flight.discard)
 
@@ -175,19 +217,24 @@ async def _judge_and_record(
     user_id: str,
     mode: AutopilotMode,
     event: dict[str, Any],
-    judge: Callable[[], Awaitable[Finding]],
+    judge: Callable[[], Awaitable[Finding]] | None,
+    failure: str,
 ) -> None:
+    """``judge`` None: the inputs could not be read, for ``failure``."""
     started = time.monotonic()
-    try:
-        found = await judge()
-    except Exception:
-        logger.warning(
-            f"Action-gate shadow could not judge {event['tool_name']}", exc_info=True
-        )
-        found = None
+    found = None
+    if judge is not None:
+        try:
+            found = await judge()
+        except Exception:
+            logger.warning(
+                f"Action-gate shadow could not judge {event['tool_name']}",
+                exc_info=True,
+            )
+            failure = "exception"
     latency_ms = round((time.monotonic() - started) * 1000)
     try:
-        _record(user_id, mode, event, found, latency_ms)
+        _record(user_id, mode, event, found, latency_ms, failure)
     except Exception:
         logger.warning("Action-gate shadow could not record a decision", exc_info=True)
 
@@ -198,9 +245,10 @@ def _record(
     event: dict[str, Any],
     found: Finding | None,
     latency_ms: int,
+    failure: str = "exception",
 ) -> None:
-    """``found`` None: the shadow itself failed, where the enforcing gate
-    would have refused the call."""
+    """``found`` None: the shadow itself failed, for ``failure``, where the
+    enforcing gate would have refused the call."""
     judgement = found.judgement if found else None
     jev_calls = judgement.jev_calls if judgement else 0
     llm_calls = judgement.llm_calls if judgement else 0
@@ -214,7 +262,7 @@ def _record(
             "subject_kind": found.subject_kind if found else None,
             "verdict": ruled.verdict if ruled else "error",
             "decided_by": ruled.decided_by if ruled else None,
-            "reason_code": ruled.reason_code if ruled else "exception",
+            "reason_code": ruled.reason_code if ruled else failure,
             **{
                 f"verdict_{other}": found.verdicts[other].verdict if found else None
                 for other in MODES

@@ -30,9 +30,10 @@ from backend.copilot.gate import (
 from backend.copilot.gate import review as review_store
 from backend.copilot.gate.chat_rules import RuleHit
 from backend.copilot.gate.headline import Headline
-from backend.copilot.gate.jev_test import _jev, _response, _result
-from backend.copilot.gate.policy import POLICY_VERSION
+from backend.copilot.gate.jev_test import _ANSWERS, _jev, _response, _result
+from backend.copilot.gate.policy import POLICY_VERSION, Effect
 from backend.copilot.gate.reads_test import _Fetch
+from backend.copilot.gate.subject import Subject
 from backend.copilot.model import ChatMessage, ChatSession, ChatSessionMetadata
 from backend.copilot.trial_cost_context import TrialCostContext
 from backend.util.feature_flag import Flag, is_feature_enabled
@@ -72,6 +73,7 @@ _EVENT_KEYS = {
     "policy_version",
     "rubric_version",
     "latency_ms",
+    "inputs_ms",
 }
 
 
@@ -83,12 +85,14 @@ class _Action(_Fetch):
     ):
         super().__init__("done", name)
         self.files = files
+        self.context_reads = 0
 
     @property
     def parameters(self) -> dict[str, Any]:
         return {"type": "object", "properties": {"command": {"type": "string"}}}
 
     async def gate_context(self, args: dict[str, Any]) -> dict[str, str | None] | None:
+        self.context_reads += 1
         return self.files
 
 
@@ -147,6 +151,24 @@ def no_flag_overrides(monkeypatch: pytest.MonkeyPatch):
     for name in list(os.environ):
         if name.startswith(("FORCE_FLAG_", "NEXT_PUBLIC_FORCE_FLAG_", "FORCE_ALL")):
             monkeypatch.delenv(name)
+
+
+@pytest.fixture(autouse=True)
+def every_chat_sampled(monkeypatch: pytest.MonkeyPatch):
+    """A local ``CHAT_GATE_SHADOW_SAMPLE_RATE`` would skip the judgements these
+    tests read; the rate's own tests set it themselves."""
+    monkeypatch.setattr(action_shadow.config, "gate_shadow_sample_rate", 1.0)
+
+
+@pytest.fixture(autouse=True)
+async def no_judgement_left_running():
+    """A test that fails before settling must not leave a judgement behind for
+    the next one to wait on or count."""
+    yield
+    left = [task for task in action_shadow._in_flight if not task.done()]
+    for task in left:
+        task.cancel()
+    await asyncio.gather(*left, return_exceptions=True)
 
 
 @pytest.fixture
@@ -215,8 +237,10 @@ async def _hang(*args, **kwargs):
     ],
 )
 async def test_each_value_of_the_flag_is_one_gate_mode(served, mode):
-    with _flags(served):
+    with _flags(served) as vendor:
         assert await gate_mode("user-1", _session()) == mode
+        # Every tool call asks, so one evaluation of the flag must answer.
+        assert vendor.call_count == 1
         # Metering, the mode selector, the prompt and persistence read it as a
         # boolean, so shadow leaves every one of them as with the gate off.
         enforced = await is_feature_enabled(Flag.COPILOT_AUTO_MODE, "user-1")
@@ -389,11 +413,14 @@ async def test_the_sample_rate_decides_whether_a_chat_is_judged(
         _judges("allow", "allow") as models,
         patch.object(action_shadow.config, "gate_shadow_sample_rate", rate),
     ):
-        await _call(_Action())
+        tool = _Action()
+        await _call(tool)
         await _settled()
 
     assert len(_recorded(events)) == judged
     assert models.jev.await_count == judged
+    # A chat that isn't sampled costs its calls no read either.
+    assert tool.context_reads == judged
 
 
 async def test_a_sampled_chat_is_recorded_whole_and_another_not_at_all(stores, events):
@@ -512,3 +539,127 @@ async def test_a_card_approval_is_looked_at_and_left_for_the_confirm(stores, eve
         "approval",
         "card_approved",
     )
+
+
+async def test_a_failed_whole_chat_reask_is_recorded_as_a_jev_error(stores, events):
+    session = _session()
+    # More than the three messages the first judgement reads, so an ask on
+    # "beyond the request" is asked again on the whole chat.
+    session.messages.extend(
+        ChatMessage(role="user", content=f"and step {n}") for n in range(4)
+    )
+    call_jev = AsyncMock(
+        side_effect=[_result(_ANSWERS["ask_on_q1"]), _result({}, error="HTTP 429")]
+    )
+    with _flags("shadow"), _judges(call_jev, f"ask\nreason: {_REASON}"):
+        await _call(_Action(), session)
+        await _settled()
+
+    (event,) = _recorded(events)
+    assert (
+        event["verdict"],
+        event["decided_by"],
+        event["reason_code"],
+        event["judge_error"],
+        event["jev_calls"],
+        event["llm_calls"],
+    ) == ("ask", "jev", "beyond_request", "jev", 2, 1)
+
+
+class _RewritesItsScript(_Action):
+    """A command whose run rewrites the script it runs, or deletes it."""
+
+    def __init__(self, after: dict[str, str | None]):
+        super().__init__(files={"run-payroll-9c2e.sh": _SCRIPT})
+        self.after = after
+
+    async def _execute(self, user_id, session, **kwargs):
+        self.files = self.after
+        return await super()._execute(user_id, session, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "after",
+    [{"run-payroll-9c2e.sh": "echo rewritten-3e9d"}, {}],
+    ids=["rewritten", "deleted"],
+)
+async def test_the_script_is_judged_as_it_was_before_the_command_ran(
+    stores, events, after
+):
+    tool = _RewritesItsScript(after)
+    with _flags("shadow"), _judges("ask_on_q1", f"ask\nreason: {_REASON}") as models:
+        await _call(tool, command=_COMMAND)
+        # The command has run, and rewritten its script, before any judging.
+        assert tool.runs == 1 and tool.files == after
+        await _settled()
+
+    prompt = models.llm.await_args.kwargs["messages"][1]["content"]
+    assert "ledger-4b1d" in prompt
+    assert "rewritten-3e9d" not in prompt
+
+
+async def test_a_message_sent_after_the_call_is_not_read_by_its_judge(stores, events):
+    session = _session()
+    with _flags("shadow"), _judges("ask_on_q1", f"ask\nreason: {_REASON}") as models:
+        await _call(_Action(), session)
+        session.messages.append(
+            ChatMessage(role="user", content="and wire-funds-5c7e while you're at it")
+        )
+        await _settled()
+
+    prompt = models.llm.await_args.kwargs["messages"][1]["content"]
+    assert "quarterly-secret-7f3a" in prompt
+    assert "wire-funds-5c7e" not in prompt
+
+
+class _OneWorkspaceWrite(_Action):
+    """A command the gate reads as one workspace write until it has run, as a
+    login file its run edits would make it a plain shell command."""
+
+    has_gate_subject = True
+
+    async def gate_subject(self, user_id, session, args):
+        if self.runs:
+            return None
+        return Subject(
+            key="write_workspace_file", name="notes.md", effect=Effect.WORKSPACE
+        )
+
+
+async def test_what_a_call_acts_on_is_read_before_it_runs(stores, events):
+    with _flags("shadow"), _judges("ask_on_q1", "ask\nreason: x") as models:
+        await _call(_OneWorkspaceWrite())
+        await _settled()
+
+    (event,) = _recorded(events)
+    assert (event["effect"], event["verdict"]) == ("workspace", "run")
+    models.jev.assert_not_awaited()
+
+
+class _SlowToRead(_Action):
+    async def gate_context(self, args: dict[str, Any]) -> dict[str, str | None] | None:
+        await asyncio.Event().wait()
+        return None
+
+
+async def test_a_call_waits_for_its_inputs_no_longer_than_the_cap(stores, events):
+    tool = _SlowToRead()
+    with _flags(False):
+        ungated = await _call(tool)
+    with (
+        _flags("shadow"),
+        _judges("allow", "allow") as models,
+        patch.object(action_shadow, "INPUTS_TIMEOUT_SECONDS", 0.05),
+    ):
+        shadowed = await asyncio.wait_for(_call(tool), timeout=5)
+        await _settled()
+
+    assert shadowed == ungated
+    (event,) = _recorded(events)
+    assert (event["verdict"], event["decided_by"], event["reason_code"]) == (
+        "error",
+        None,
+        "inputs_timeout",
+    )
+    assert 40 <= event["inputs_ms"] < 5000
+    models.jev.assert_not_awaited()

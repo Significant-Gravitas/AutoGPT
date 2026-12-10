@@ -512,6 +512,12 @@ _VARIANTS_READ_AS_ON: dict[str, frozenset[str]] = {
 }
 
 
+def read_as_boolean(flag_key: Flag, value: Any) -> bool:
+    """How a boolean read of *flag_key* takes *value*, a value
+    :func:`get_flag_variant` returned: true, or a variant read as on."""
+    return value is True or _variant_read_as_boolean(flag_key.value, value) is True
+
+
 def _variant_read_as_boolean(flag_key: str, value: Any) -> bool | None:
     """How a boolean read takes *value* when *flag_key* is also served as
     variants; None for any other flag, or a value that is not a variant."""
