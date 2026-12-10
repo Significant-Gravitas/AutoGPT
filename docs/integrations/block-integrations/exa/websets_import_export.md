@@ -1,7 +1,16 @@
+---
+description: Import CSV data into Exa Websets and export webset data as JSON, CSV or JSON Lines.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Websets Import Export
 <!-- MANUAL: file_description -->
 Blocks for importing and exporting data with Exa websets.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Create Import
 
