@@ -44,7 +44,7 @@ export const NodeContextMenu = ({ nodeId, subGraphID }: Props) => {
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className="py-2">
+      <DropdownMenuTrigger className="py-2" aria-label="Block actions">
         <Icon icon={MoreVerticalIcon} size={16} />
       </DropdownMenuTrigger>
       <SecondaryDropdownMenuContent side="right" align="start">
@@ -67,7 +67,7 @@ export const NodeContextMenu = ({ nodeId, subGraphID }: Props) => {
         )}
 
         <SecondaryDropdownMenuItem variant="destructive" onClick={handleDelete}>
-          <Icon icon={Delete02Icon} size={20} className="mr-2 text-error" />
+          <Icon icon={Delete02Icon} size={20} tone="error" className="mr-2" />
           <span>Delete</span>
         </SecondaryDropdownMenuItem>
       </SecondaryDropdownMenuContent>

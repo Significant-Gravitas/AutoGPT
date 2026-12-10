@@ -1,5 +1,7 @@
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
-import { useEffect, useState } from "react";
+import { useIsHydrated } from "@/lib/hooks/useIsHydrated";
+import { useState } from "react";
+import { useReturnFocus } from "./useReturnFocus";
 
 type Args = {
   controlled:
@@ -8,25 +10,40 @@ type Args = {
         set: (open: boolean) => Promise<void> | void;
       }
     | undefined;
+  forceOpen?: boolean;
 };
 
-export function useDialogInternal({ controlled }: Args) {
+export function useDialogInternal({ controlled, forceOpen = false }: Args) {
   const [isOpen, setIsOpen] = useState(false);
+  const open = forceOpen || (controlled ? controlled.isOpen : isOpen);
 
-  const breakpoint = useBreakpoint();
+  const isLargeNow = isLargeScreen(useBreakpoint());
+  const isHydrated = useIsHydrated();
 
-  const [isLgScreenUp, setIsLgScreenUp] = useState(isLargeScreen(breakpoint));
+  // A dialog takes the screen's form, a modal or a drawer, when it opens, and
+  // keeps it until its content has finished closing: switching between them
+  // remounts everything in it, and with it whatever was typed there, and
+  // would cut short its closing animation. Opened again before then, it
+  // keeps the same content and so the same form. A closed dialog follows
+  // the screen, so opening it never swaps it, and the button just pressed,
+  // out from under the user. Before the page hydrates the screen isn't
+  // measured yet, so nothing is held then.
+  const [openedAsLarge, setOpenedAsLarge] = useState<boolean | null>(null);
+  const [isContentMounted, setIsContentMounted] = useState(false);
+  const [wasOpen, setWasOpen] = useState(false);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open && isHydrated && !isContentMounted) setOpenedAsLarge(isLargeNow);
+  } else if (open && isHydrated && openedAsLarge === null) {
+    // Open since before the page hydrated: held once the screen is measured
+    setOpenedAsLarge(isLargeNow);
+  }
+  const isHeld = open || isContentMounted;
+  const isLgScreenUp = isHeld ? (openedAsLarge ?? isLargeNow) : isLargeNow;
 
-  useEffect(() => {
-    setIsLgScreenUp(isLargeScreen(breakpoint));
-  }, [breakpoint]);
-
-  // if first opened as modal, or drawer - we need to keep it this way
-  // because, given the current implementation, we can't switch between modal and drawer without a full remount
+  const { handleCloseAutoFocus } = useReturnFocus(open, isContentMounted);
 
   async function handleOpen() {
-    setIsLgScreenUp(isLargeScreen(breakpoint));
-
     if (controlled) {
       await controlled.set(true);
     } else {
@@ -43,9 +60,11 @@ export function useDialogInternal({ controlled }: Args) {
   }
 
   return {
-    isOpen: controlled ? controlled.isOpen : isOpen,
+    isOpen: open,
     handleOpen,
     handleClose,
+    handleCloseAutoFocus,
     isLgScreenUp,
+    setIsContentMounted,
   };
 }

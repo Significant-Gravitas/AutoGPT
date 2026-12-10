@@ -74,8 +74,9 @@ import contextlib
 import json
 import logging
 import math
-import time
+from asyncio import sleep
 from collections.abc import Awaitable, Callable, Mapping
+from time import time
 from typing import Any, Literal
 
 from e2b import (
@@ -92,6 +93,7 @@ from pydantic import BaseModel, ConfigDict
 from backend.blocks.desktop._api import DesktopSession, resolve_volume
 from backend.copilot.credential_selection import selected_credentials
 from backend.copilot.integration_creds import (
+    expert_allowed_ids,
     grant_to_box,
     placeholder_env,
     placeholder_grants,
@@ -116,6 +118,7 @@ from backend.util.e2b_template import (
     ensure_template,
     forget_template,
 )
+from backend.util.sandbox_limits import SandboxLimitError
 from backend.util.sandbox_login import run_internal, take_baseline
 from backend.util.sandbox_metadata import MountState, SandboxMetadata, owned_by_user
 
@@ -355,6 +358,15 @@ class SandboxNotOwnedError(Exception):
     """A sandbox id resolved to a box that is not the owner's."""
 
 
+class SandboxUnavailableError(Exception):
+    """A turn's sandbox could not be set up.  The message is written for the user."""
+
+    code = "sandbox_unavailable"
+
+    def __init__(self) -> None:
+        super().__init__("Your sandbox could not be started. Please try again.")
+
+
 async def connect_owned(
     sandbox_id: str,
     owner: SandboxOwner,
@@ -447,6 +459,7 @@ async def _connect_pinned(
         sandbox_id,
         owner.egress_owner(swap_user_id, ()),
         apply_network=pin_egress,
+        resumes=info.state != SandboxState.RUNNING,
         owner_at_pin=ceiling_at_pin,
         api_key=api_key,
         timeout=timeout,
@@ -471,7 +484,7 @@ async def _shared_ceiling(
     """
     if not owner.is_expert:
         return providers
-    now = time.time()
+    now = time()
     try:
         redis = await get_redis_async()
         pinned = await redis.eval(
@@ -858,7 +871,7 @@ async def _placeholder_grants(
     A chat's own box (*session_id*) starts with the chat's picks, so a chat
     that picked account B is not also granted the default A.  An expert's box
     is shared by its chats, so no one chat's pick applies: it starts with the
-    user's default for each connected provider.
+    user's default for each provider, among the credentials granted to it.
 
     Commands get their variables per call as well (``bash_exec``); these are
     for what does not start through a command, the desktop's browser and
@@ -870,8 +883,15 @@ async def _placeholder_grants(
     assert egress_owner.user_id is not None  # ``swaps`` requires one
     try:
         selected = await selected_credentials(session_id) if session_id else None
+        allowed_ids = await expert_allowed_ids(
+            egress_owner.user_id,
+            egress_owner.id if egress_owner.kind == "expert" else None,
+        )
         return await placeholder_grants(
-            egress_owner.user_id, providers=egress_owner.providers, selected=selected
+            egress_owner.user_id,
+            providers=egress_owner.providers,
+            selected=selected,
+            allowed_ids=allowed_ids,
         )
     except Exception as exc:
         # Commands still get theirs; a box without them is no less safe.
@@ -956,6 +976,8 @@ async def get_or_create_owner_sandbox(
                     template=template,
                     session_id=session_id,
                 )
+            except SandboxLimitError:
+                raise
             except Exception as exc:
                 if value in retried_ids:
                     raise
@@ -966,7 +988,7 @@ async def get_or_create_owner_sandbox(
                 logger.warning(
                     "[E2B] Reconnect to %.12s failed (%s); retrying once", value, exc
                 )
-                await asyncio.sleep(_RECONNECT_RETRY_DELAY_SECONDS)
+                await sleep(_RECONNECT_RETRY_DELAY_SECONDS)
                 continue
             if sandbox:
                 logger.info("[E2B] Reconnected to %.12s for %s", value, owner)
@@ -981,7 +1003,7 @@ async def get_or_create_owner_sandbox(
 
         if value == _CREATING_SENTINEL:
             # Another coroutine is creating — wait for it to finish.
-            await asyncio.sleep(_WAIT_INTERVAL_SECONDS)
+            await sleep(_WAIT_INTERVAL_SECONDS)
             continue
 
         # No sandbox and no active creation.  Our own image is built on the
@@ -996,7 +1018,7 @@ async def get_or_create_owner_sandbox(
         )
         if not claimed:
             # Race lost — another coroutine just claimed it.
-            await asyncio.sleep(0.1)
+            await sleep(0.1)
             continue
 
         # We hold the slot — create the sandbox with per-attempt timeout and
@@ -1054,6 +1076,8 @@ async def get_or_create_owner_sandbox(
                     )
                     last_exc = None
                     break
+                except SandboxLimitError:
+                    raise
                 except Exception as exc:
                     last_exc = exc
                     logger.warning(
@@ -1077,7 +1101,7 @@ async def get_or_create_owner_sandbox(
                         )
                         mounts = None
                     if attempt < _SANDBOX_CREATE_MAX_RETRIES:
-                        await asyncio.sleep(2 ** (attempt - 1))  # 1 s, 2 s
+                        await sleep(2 ** (attempt - 1))  # 1 s, 2 s
 
             if last_exc is not None:
                 # The template may have gone away since this process last
@@ -1366,7 +1390,7 @@ async def keep_sandbox_running(
 
 async def _extend_running_limit(sandbox: "AsyncSandbox", seconds: int) -> bool:
     """Set the box's limit to *seconds* from now unless it already ends later."""
-    wanted_end = time.time() + seconds
+    wanted_end = time() + seconds
     try:
         info = await asyncio.wait_for(
             sandbox.get_info(), timeout=_E2B_API_TIMEOUT_SECONDS

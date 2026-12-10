@@ -1,4 +1,3 @@
-import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 
@@ -59,15 +58,20 @@ export function ContentCardHeader({
 
 export function ContentCardTitle({
   children,
+  size = "default",
   className,
 }: {
   children: React.ReactNode;
+  size?: "default" | "small";
   className?: string;
 }) {
   return (
     <Text
-      variant="body-medium"
-      className={cn("truncate text-foreground-emphasis", className)}
+      variant={size === "small" ? "small" : "body"}
+      weight="medium"
+      leading={size === "small" ? "4" : undefined}
+      tone="emphasis"
+      className={cn("truncate", className)}
     >
       {children}
     </Text>
@@ -84,10 +88,9 @@ export function ContentCardSubtitle({
   return (
     <Text
       variant="small"
-      className={cn(
-        "mt-0.5 truncate font-mono text-foreground-emphasis",
-        className,
-      )}
+      mono
+      tone="emphasis"
+      className={cn("mt-0.5 truncate", className)}
     >
       {children}
     </Text>
@@ -96,15 +99,19 @@ export function ContentCardSubtitle({
 
 export function ContentCardDescription({
   children,
+  size = "default",
   className,
 }: {
   children: React.ReactNode;
+  size?: "default" | "small";
   className?: string;
 }) {
   return (
     <Text
-      variant="body"
-      className={cn("mt-2 text-foreground-emphasis", className)}
+      variant={size === "small" ? "small" : "body"}
+      leading={size === "small" ? "4" : undefined}
+      tone="emphasis"
+      className={cn("mt-2", className)}
     >
       {children}
     </Text>
@@ -123,21 +130,7 @@ export function ContentMessage({
   className?: string;
 }) {
   return (
-    <Text variant="body" className={cn("text-foreground-emphasis", className)}>
-      {children}
-    </Text>
-  );
-}
-
-export function ContentHint({
-  children,
-  className,
-}: {
-  children: React.ReactNode;
-  className?: string;
-}) {
-  return (
-    <Text variant="small" className={cn("text-foreground-tertiary", className)}>
+    <Text variant="body" tone="emphasis" className={className}>
       {children}
     </Text>
   );
@@ -157,7 +150,7 @@ export function ContentCodeBlock({
   return (
     <pre
       className={cn(
-        "whitespace-pre-wrap rounded-lg border bg-surface-hover p-3 text-xs text-foreground-emphasis",
+        "rounded-lg border bg-surface-hover p-3 text-caption whitespace-pre-wrap text-foreground-emphasis",
         className,
       )}
     >
@@ -179,63 +172,16 @@ export function ContentBadge({
 }) {
   return (
     <Text
-      variant="small"
+      variant="caption-sm"
       as="span"
+      tone="emphasis"
+      leading="inherit"
       className={cn(
-        "shrink-0 rounded-full border bg-muted px-2 py-0.5 text-caption-sm leading-inherit text-foreground-emphasis",
+        "shrink-0 rounded-pill border bg-surface-hover px-2 py-0.5",
         className,
       )}
     >
       {children}
     </Text>
-  );
-}
-
-export function ContentLink({
-  href,
-  children,
-  className,
-  ...rest
-}: Omit<React.ComponentProps<typeof Link>, "className"> & {
-  className?: string;
-}) {
-  return (
-    <Link
-      variant="primary"
-      isExternal
-      href={href}
-      className={cn("shrink-0 text-xs text-brand", className)}
-      {...rest}
-    >
-      {children}
-    </Link>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/*  Lists                                                             */
-/* ------------------------------------------------------------------ */
-
-export function ContentSuggestionsList({
-  items,
-  max = 5,
-  className,
-}: {
-  items: string[];
-  max?: number;
-  className?: string;
-}) {
-  if (items.length === 0) return null;
-  return (
-    <ul
-      className={cn(
-        "mt-2 list-disc space-y-1 pl-5 font-sans text-caption leading-4.5 text-foreground-emphasis",
-        className,
-      )}
-    >
-      {items.slice(0, max).map((s) => (
-        <li key={s}>{s}</li>
-      ))}
-    </ul>
   );
 }
