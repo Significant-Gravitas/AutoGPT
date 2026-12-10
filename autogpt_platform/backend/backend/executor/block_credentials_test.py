@@ -36,6 +36,7 @@ from backend.executor import block_credentials
 from backend.executor.block_credentials import BlockCredentials
 from backend.executor.direct_block_execution import start_run_parent, stop_run_parent
 from backend.integrations.credentials_store import (
+    RETIRED_SYSTEM_CREDENTIALS,
     IntegrationCredentialsStore,
     e2b_credentials,
 )
@@ -103,6 +104,7 @@ async def test_a_block_that_needs_credentials_runs_on_the_callers_stored_credent
         ("missing", "needs credentials in field 'credentials'"),
         ("another user's", "needs credentials in field 'credentials'"),
         ("the platform's", "field 'credentials' are the platform's own"),
+        ("a retired platform key's", "Connect your own Ideogram API key"),
     ],
 )
 async def test_a_credential_the_caller_cannot_use_is_refused_before_the_charge(
@@ -117,6 +119,12 @@ async def test_a_credential_the_caller_cannot_use_is_refused_before_the_charge(
         block_input = {"code": "print(1)"}
     elif credential == "another user's":
         block_input = _code_input(await _store_e2b_key(await _user()))
+    elif credential == "a retired platform key's":
+        block_input = _code_input(
+            e2b_credentials.model_copy(
+                update={"id": next(iter(RETIRED_SYSTEM_CREDENTIALS))}
+            )
+        )
     else:
         block_input = _code_input(e2b_credentials)
 

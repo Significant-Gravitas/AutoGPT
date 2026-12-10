@@ -2,7 +2,6 @@ from enum import Enum
 from typing import Any
 
 
-# --8<-- [start:ProviderName]
 class ProviderName(str, Enum):
     """
     Provider names for integrations.
@@ -26,6 +25,7 @@ class ProviderName(str, Enum):
     GOOGLE = "google"
     GOOGLE_MAPS = "google_maps"
     GROQ = "groq"
+    HEYGEN = "heygen"
     HTTP = "http"
     HUBSPOT = "hubspot"
     ENRICHLAYER = "enrichlayer"
@@ -115,8 +115,6 @@ class ProviderName(str, Enum):
             cls,
             core_schema.str_schema(),
         )
-
-    # --8<-- [end:ProviderName]
 
 
 def provider_key(provider: "ProviderName | str") -> str:

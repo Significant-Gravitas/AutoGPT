@@ -57,7 +57,7 @@ from backend.copilot.model_router import (
     resolve_model_route,
 )
 from backend.copilot.ai_spans import stamp_turn_trace_id
-from backend.copilot.budget_gate import gate_auto_continue
+from backend.copilot.budget_gate import AutoContinueGate, gate_auto_continue
 from backend.copilot.budget_signal import build_turn_budget_block
 from backend.copilot.sandbox_status import build_sandbox_replaced_notice
 from backend.copilot.continuation import as_model_prompt
@@ -156,6 +156,14 @@ from ..model import (
     maybe_append_user_message,
     upsert_chat_session,
 )
+from ..onboarding_interview import (
+    build_interview_state_block,
+    get_interview_detected_tools,
+    get_onboarding_interview_supplement,
+    interview_is_over,
+    analytics_surface,
+    is_onboarding_interview,
+)
 from ..pending_message_helpers import (
     combine_pending_with_current,
     drain_pending_safe,
@@ -216,7 +224,7 @@ from ..builder_context import (
     build_builder_system_prompt_suffix,
 )
 from ..expert_context import build_expert_identity_suffix
-from ..expert_kickoff import is_expert_kickoff_turn
+from ..expert_kickoff import is_expert_kickoff_turn, is_hidden_chat_message
 from ..service import (
     _build_system_prompt,
     _update_title_async,
@@ -234,6 +242,7 @@ from ..token_tracking import persist_and_record_usage
 from ..tools import (
     ToolGroup,
     expert_tool_disabled_groups,
+    interview_disabled_tools,
     kickoff_turn_disabled_tools,
     origin_disabled_tools,
     tool_names_in_groups,
@@ -256,7 +265,7 @@ from ..tools.local_pc_shim import LocalPCShim, get_shim_manager
 from ..tools.sandbox import WORKSPACE_PREFIX, make_session_path
 from ..tools.seen_capabilities import build_seen_capabilities_notice
 from ..tools.session_context import build_session_context
-from ..tools.skills import build_skills_context, build_skills_update_notice
+from ..tools.skills import build_skills_update_notice, skills_context_block
 from ..tracking import track_user_message
 from ..transcript import (
     _run_compression,
@@ -287,7 +296,7 @@ from .compaction import (
 from .cli_io import send_user_blocks, send_user_text
 from .env import DISABLE_SLASH_COMMANDS_FLAG, cli_prompt_text
 from .env import build_sdk_env  # noqa: F401 — re-export for backward compat
-from .first_turn_context import FirstTurnContext
+from .first_turn_context import FirstTurnContext, context_after_compaction
 from .governor import TurnGovernor
 from .launch_env import launch_options
 from .openrouter_cost import TurnGenerations, record_turn_cost_from_openrouter
@@ -2052,6 +2061,7 @@ async def _apply_building_mode_restart(
         + oversight_supplement
         + team_building_supplement
         + get_chat_platform_supplement(session.metadata.source_platform)
+        + get_onboarding_interview_supplement(session.metadata.kind)
         + graphiti_supplement
         + auto_mode_supplement
         + building_suffix
@@ -4907,6 +4917,25 @@ async def _maybe_prepend_builder_context(
     return block + query_message if block else query_message
 
 
+async def _maybe_prepend_interview_state(
+    session: ChatSession, user_id: str | None, query_message: str
+) -> str:
+    """Prepend an onboarding interview's per-turn ``<interview_state>`` block.
+
+    Same query-only contract as ``<builder_context>``: re-derived on every
+    send from the session's rows and never written into them. On every turn
+    an interview runs, user turn or not, so none reaches the model without
+    its place in the interview; a no-op for every other kind of session.
+    """
+    if not is_onboarding_interview(session):
+        return query_message
+    detected_tools = await get_interview_detected_tools(user_id)
+    return (
+        build_interview_state_block(session, detected_tools=detected_tools)
+        + query_message
+    )
+
+
 # What a Local PC chat says when its computer refuses the chat's folder grant.
 _LOCAL_PC_FOLDER_CHANGED = (
     "The folder this chat uses on your computer was moved or replaced, or "
@@ -5430,6 +5459,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             expert_id=session.expert_id,
             origin=session.metadata.origin,
             source_platform=session.metadata.source_platform,
+            surface=analytics_surface(session),
         )
 
     # Structured log prefix: [SDK][<session>][T<turn>]
@@ -5545,6 +5575,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     learning_turn_start = len(session.messages)
     learning_initiating_user = find_initiating_user_row(session, message)
     learning_initiating_text = message
+    # A hidden row (a kickoff the server wrote) is not the user's words, so
+    # this turn is not remembered or learned from as if it were.
+    from_hidden_row = is_hidden_chat_message(message_metadata) or (
+        learning_initiating_user is not None
+        and is_hidden_chat_message(learning_initiating_user.metadata)
+    )
     # State of the latest failed attempt: rolled-back messages + any
     # _HandledStreamError info to emit on final-failure exit. The retry loop
     # mutates this via capture()/clear(); the post-loop block calls
@@ -5696,7 +5732,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     if user_id
                     else None
                 ),
-                build_skills_context(user_id, expert_id=session.expert_id),
+                skills_context_block(user_id, expert_id=session.expert_id),
                 first_message_expert_context(
                     user_id, session.expert_id, session.messages
                 ),
@@ -5736,7 +5772,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             with contextlib.suppress(BaseException):
                 e2b_sandbox = await e2b_task
             raise
-        graphiti_enabled = _graphiti_enabled(user_id)
+        graphiti_enabled = _graphiti_enabled(user_id, session)
         e2b_sandbox = await e2b_task
         setup_failure: StreamError | None = None
         if e2b_refusal is not None:
@@ -5820,6 +5856,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             + oversight_supplement
             + team_building_supplement
             + chat_platform_supplement
+            # Empty unless the session is an onboarding interview.
+            + get_onboarding_interview_supplement(session.metadata.kind)
             + graphiti_supplement
             + auto_mode_supplement
             + builder_session_suffix
@@ -5929,19 +5967,22 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             else frozenset()
         )
         # A machine-authored session cannot staff the team, so it is not
-        # offered the proposal tools its own guard would refuse.
+        # offered the proposal tools its own guard would refuse. The
+        # onboarding interview's own tools are hidden from every other kind of
+        # session.
         hidden_tools = (
             _hidden_short_names_for_permissions(permissions)
             | tool_names_in_groups(disabled_tool_groups)
             | {"get_agent_building_guide"}
             | kickoff_hidden
             | origin_disabled_tools(session.metadata.origin)
+            | interview_disabled_tools(session.metadata.kind)
             | (
                 _hidden_short_names_for_local_pc(e2b_sandbox)
                 if isinstance(e2b_sandbox, LocalPCShim)
                 else frozenset()
             )
-            | await render_ui_disabled_tools(session)
+            | render_ui_disabled_tools(session)
         )
         # run_capability reaches deferred tools by id; the same hidden set
         # must bound it, so it travels with the turn's execution context.
@@ -6061,6 +6102,19 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             kickoff_hidden_mcp = {f"{MCP_TOOL_PREFIX}{n}" for n in kickoff_hidden}
             allowed = [n for n in allowed if n not in kickoff_hidden_mcp]
 
+        # The ``<env_context>`` body of the first user message: the Local PC
+        # machine, or the working directory a non-E2B turn's file tools
+        # resolve against. The re-send after a compaction names it again.
+        env_ctx_content = ""
+        if is_local_pc:
+            env_ctx_content = build_local_pc_env_context(
+                platform=e2b_sandbox.platform,
+                arch=e2b_sandbox.arch,
+                allowed_root=e2b_sandbox.allowed_root,
+            )
+        elif not use_e2b and sdk_cwd:
+            env_ctx_content = f"working_dir: {sdk_cwd}"
+
         security_hooks = create_security_hooks(
             user_id,
             sdk_cwd=sdk_cwd,
@@ -6070,6 +6124,16 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             governor=governor,
             builtin_tool_spans=config.posthog_builtin_tool_spans,
             allowed_tools=allowed,
+            # Compaction replaces the first user message with a summary;
+            # the SessionStart hook hands its blocks back, rebuilt.
+            context_after_compaction=functools.partial(
+                context_after_compaction,
+                session,
+                user_id,
+                env_ctx=env_ctx_content,
+                hidden_tools=hidden_tools,
+                log_prefix=log_prefix,
+            ),
         )
 
         # Bound before ``CLIPrelaunch`` spawns the CLI: the SDK reads its stderr
@@ -6324,27 +6388,14 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             # (``_append_warm_context`` below).
             # Only a first turn (no history) started its context reads.
             if first_turn_context is not None:
-                # Build env_ctx for the working directory and pass it into
-                # inject_user_context so it is prepended AFTER
-                # sanitize_user_supplied_context runs — preventing the trusted
-                # <env_context> block from being stripped by the sanitizer.
-                env_ctx_content = ""
-                if is_local_pc:
-                    env_ctx_content = build_local_pc_env_context(
-                        platform=e2b_sandbox.platform,
-                        arch=e2b_sandbox.arch,
-                        allowed_root=e2b_sandbox.allowed_root,
-                    )
-                elif not use_e2b and sdk_cwd:
-                    env_ctx_content = f"working_dir: {sdk_cwd}"
                 # The session block lands in the per-turn user message (after
                 # the last cache breakpoint) so it does NOT bust the
                 # cross-session prefix cache. A failed skills read leaves the
                 # index empty rather than blocking the turn.
                 (
                     session_ctx_content,
-                    skills_ctx_content,
-                    expert_ctx_content,
+                    skills_block,
+                    expert_blocks,
                 ) = await first_turn_context.results()
                 # Pass env_ctx and its siblings to inject_user_context so they are
                 # prepended AFTER sanitize_user_supplied_context runs — preventing
@@ -6361,10 +6412,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     session.messages,
                     env_ctx=env_ctx_content,
                     session_ctx=session_ctx_content,
-                    skills_ctx=skills_ctx_content,
+                    skills_ctx=skills_block.body if skills_block else "",
                     user_id=user_id,
                     expert_id=session.expert_id,
-                    expert_ctx=expert_ctx_content,
+                    expert_blocks=expert_blocks,
                 )
                 if prefixed_message is not None:
                     current_message = prefixed_message
@@ -6541,6 +6592,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # transcript: the snapshot is stale-by-definition after the turn ends.
         query_message = await _maybe_prepend_builder_context(
             session, user_id, is_user_message, query_message
+        )
+        # An onboarding interview's reply count, wrap-up and goodbye — same
+        # contract.
+        query_message = await _maybe_prepend_interview_state(
+            session, user_id, query_message
         )
         # Skill-drift notice — same query-only contract as builder
         # context: never persisted, re-diffed every turn.
@@ -6776,6 +6832,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 # same live graph snapshot + guide as the initial attempt.
                 state.query_message = await _maybe_prepend_builder_context(
                     session, user_id, is_user_message, state.query_message
+                )
+                state.query_message = await _maybe_prepend_interview_state(
+                    session, user_id, state.query_message
                 )
                 state.query_message = await _maybe_prepend_skills_update(
                     session, user_id, is_user_message, state.query_message
@@ -7426,31 +7485,19 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             await _detach_turn_local_executor(e2b_sandbox, session, user_id, config)
 
         # --- Graphiti: ingest conversation turn for temporal memory ---
-        if _graphiti_ingest_allowed(
+        if not from_hidden_row and _graphiti_ingest_allowed(
             expert_identity_validated=expert_identity_validated,
             graphiti_enabled=graphiti_enabled,
             user_id=user_id,
             message=message,
             is_user_message=is_user_message,
         ):
-            # Extract last assistant message from THIS TURN only (not all
-            # session history) to avoid distilling stale content from prior
-            # turns when the current turn errors before producing output.
-            _this_turn_msgs = (
-                session.messages[pre_attempt_msg_count:] if session else []
-            )
-            _assistant_msgs = [
-                m.content or "" for m in _this_turn_msgs if m.role == "assistant"
-            ]
-            _last_assistant = _assistant_msgs[-1] if _assistant_msgs else ""
-
             _ingest_task = asyncio.create_task(
                 _enqueue_graphiti_turn(
                     user_id,
                     session,
                     session_id,
                     message,
-                    _last_assistant,
                 )
             )
             _background_tasks.add(_ingest_task)
@@ -7460,7 +7507,13 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # Independent of Graphiti: a memory-service failure must not change
         # what the nightly learner can consider. Fire-and-forget; the
         # helper honors the user's learning preferences and never raises.
-        if expert_identity_validated and user_id and message and is_user_message:
+        if (
+            expert_identity_validated
+            and user_id
+            and message
+            and is_user_message
+            and not from_hidden_row
+        ):
             _capture_task = asyncio.create_task(
                 capture_chat_turn(
                     user_id,
@@ -7632,9 +7685,14 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     # accepted into a queue no turn will drain again (#17247).
     # -------------------------------------------------------------------------
     if not ended_with_stream_error and not (governor is not None and governor.landed):
-        auto_continue = await gate_auto_continue(
-            session, user_id, platform_billed=not is_codex_transport
-        )
+        if is_onboarding_interview(session) and interview_is_over(session):
+            # An interview that has said goodbye takes no more turns, from
+            # any route; what was queued during the goodbye stays queued.
+            auto_continue = AutoContinueGate(proceed=False)
+        else:
+            auto_continue = await gate_auto_continue(
+                session, user_id, platform_billed=not is_codex_transport
+            )
         if auto_continue.pause is not None:
             yield StreamTurnPaused.of(auto_continue.pause)
         _auto_pending_messages = (
@@ -7732,10 +7790,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 return
 
 
-def _graphiti_enabled(user_id: str | None) -> bool:
-    """Memory is on for every signed-in user. The setup reads it without
-    waiting for a first turn's recall (``_fetch_graphiti_context``)."""
-    return bool(user_id)
+def _graphiti_enabled(user_id: str | None, session: ChatSession) -> bool:
+    """Memory is on for every signed-in user, except in an onboarding
+    interview, whose words reach the memory graph once, when the take is
+    handed off. The setup reads it without waiting for a first turn's recall
+    (``_fetch_graphiti_context``)."""
+    return bool(user_id) and not is_onboarding_interview(session)
 
 
 async def _fetch_graphiti_context(
@@ -7753,7 +7813,7 @@ async def _fetch_graphiti_context(
     never stored in the user's message. Skips the fetch on follow-up turns
     (history > 1 message) and when the user is anonymous.
     """
-    if not _graphiti_enabled(user_id):
+    if not _graphiti_enabled(user_id, session):
         return False, ""
     if not (user_id and len(session.messages) <= 1):
         return True, ""
@@ -7787,13 +7847,11 @@ async def _enqueue_graphiti_turn(
     session: ChatSession,
     session_id: str,
     message: str,
-    assistant_msg: str,
 ) -> None:
     await enqueue_conversation_turn(
         user_id,
         session_id,
         message,
-        assistant_msg=assistant_msg,
         expert_id=session.expert_id,
         bridge_origin=session.metadata.source_platform is not None,
     )

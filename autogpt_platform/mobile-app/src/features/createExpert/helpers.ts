@@ -1,7 +1,7 @@
 // Relative imports keep this module free of the auth client, so its test loads
 // without native modules.
 import { PLAN_REQUIRED_MESSAGE } from "../chat/chatErrors";
-import type { CreateExpertBody } from "../../lib/api/experts";
+import type { AreaStarterSkills, CreateExpertBody } from "../../lib/api/experts";
 import { palette } from "../../lib/expertPalette";
 
 import { managedAvatars } from "./catalog";
@@ -22,7 +22,6 @@ const FAMILY_DETAILS: Record<Family, { label: string; color: string; role: strin
 };
 
 export const NAME_MAX_LENGTH = 100;
-export const JOB_TITLE_MAX_LENGTH = 100;
 
 /** Where a new expert starts, as on the web. */
 export const DEFAULT_FAMILY: Family = "general";
@@ -55,20 +54,25 @@ export function canCreate(name: string) {
   return name.trim().length > 0;
 }
 
+/** The skills an expert created in `family` starts with; none until they load. */
+export function starterSkillsFor(areas: AreaStarterSkills[] | undefined, family: Family) {
+  return areas?.find((area) => area.category === family)?.skills ?? [];
+}
+
 interface Draft {
   name: string;
-  jobTitle: string;
   family: Family;
 }
 
-export function createExpertBody({ name, jobTitle, family }: Draft): CreateExpertBody {
+export function createExpertBody({ name, family }: Draft): CreateExpertBody {
   const trimmedName = name.trim();
   return {
     name: trimmedName,
     role: FAMILY_DETAILS[family].role,
-    job_title: jobTitle.trim() || null,
     avatar_url: defaultAvatarPath(family, trimmedName),
     color: FAMILY_DETAILS[family].color,
+    category: family,
+    kickoff: true,
   };
 }
 

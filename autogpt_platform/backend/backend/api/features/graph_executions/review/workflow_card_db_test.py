@@ -66,13 +66,13 @@ async def client(server, mock_jwt_user) -> AsyncGenerator[httpx.AsyncClient, Non
 
 @pytest.fixture
 def flags():
-    """Auto mode on for this user; unified approvals as each test sets it."""
-    values = {Flag.COPILOT_AUTO_MODE: True, Flag.COPILOT_UNIFIED_APPROVALS: True}
+    """Auto mode on for this user."""
+    values = {Flag.COPILOT_AUTO_MODE: True}
 
     async def read(flag, user_id, default=False):
         return values[flag]
 
-    with patch("backend.copilot.gate.is_feature_enabled", AsyncMock(side_effect=read)):
+    with patch("backend.copilot.gate.get_flag_variant", AsyncMock(side_effect=read)):
         yield values
 
 
@@ -442,20 +442,6 @@ async def test_a_paywalled_owners_step_parks_however_the_gate_would_run_it(
     assert await run.card() is None
     assert spy.await_args.kwargs.get("alert", True) is True
     supervise.assert_not_awaited()
-
-
-async def test_a_card_opened_before_the_flag_went_off_still_resumes_its_run(
-    setup_test_user, test_user_id, flags, client, resumed
-):
-    chat, run = await _parked(test_user_id)
-    flags[Flag.COPILOT_UNIFIED_APPROVALS] = False
-
-    await _answer(client, run.card_id, approved=True)
-
-    resumed.assert_awaited_once()
-    later = await _Run(test_user_id, chat.session_id).create()
-    paused, _ = await later.step()
-    assert paused and await later.card() is None
 
 
 @pytest_asyncio.fixture(loop_scope="session")
