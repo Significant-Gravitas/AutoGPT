@@ -531,6 +531,19 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
                 },
             },
         ),
+        BlockCost(
+            # Nano Banana 3: $0.0336/image at 1K x 1.5 = 5.04, rounded up.
+            # Source: replicate.com/google/nano-banana-3 pricing, read 2026-12-10.
+            cost_amount=6,
+            cost_filter={
+                "model": FluxKontextModelName.NANO_BANANA_3,
+                "credentials": {
+                    "id": replicate_credentials.id,
+                    "provider": replicate_credentials.provider,
+                    "type": replicate_credentials.type,
+                },
+            },
+        ),
     ],
     AIMusicGeneratorBlock: [
         BlockCost(
@@ -746,6 +759,19 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
                 },
             },
         ),
+        BlockCost(
+            # Nano Banana 3: $0.0504/image at 2K x 1.5 = 7.56, rounded up.
+            # Source: replicate.com/google/nano-banana-3 pricing, read 2026-12-10.
+            cost_amount=8,
+            cost_filter={
+                "model": ImageGenModel.NANO_BANANA_3,
+                "credentials": {
+                    "id": replicate_credentials.id,
+                    "provider": replicate_credentials.provider,
+                    "type": replicate_credentials.type,
+                },
+            },
+        ),
     ],
     AIImageCustomizerBlock: [
         BlockCost(
@@ -774,6 +800,19 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
             cost_amount=21,  # Nano Banana 2: same pricing tier as Pro
             cost_filter={
                 "model": GeminiImageModel.NANO_BANANA_2,
+                "credentials": {
+                    "id": replicate_credentials.id,
+                    "provider": replicate_credentials.provider,
+                    "type": replicate_credentials.type,
+                },
+            },
+        ),
+        BlockCost(
+            # Nano Banana 3: $0.0336/image at 1K x 1.5 = 5.04, rounded up.
+            # Source: replicate.com/google/nano-banana-3 pricing, read 2026-12-10.
+            cost_amount=6,
+            cost_filter={
+                "model": GeminiImageModel.NANO_BANANA_3,
                 "credentials": {
                     "id": replicate_credentials.id,
                     "provider": replicate_credentials.provider,
