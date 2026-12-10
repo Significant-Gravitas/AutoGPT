@@ -113,16 +113,28 @@ async def _generate_with_gemini(
         contents=[types.Part.from_text(text=avatar_prompt(request)), *references],
         config=types.GenerateContentConfig(
             response_modalities=["IMAGE"],
-            image_config=types.ImageConfig(
-                aspect_ratio="1:1", image_size="1K", output_mime_type="image/png"
+            image_config=types.ImageConfig(aspect_ratio="1:1", image_size="1K"),
+            thinking_config=types.ThinkingConfig(
+                thinking_level=types.ThinkingLevel.MINIMAL
             ),
         ),
     )
     for candidate in response.candidates or []:
         for part in (candidate.content.parts if candidate.content else None) or []:
             if part.inline_data and part.inline_data.data and not part.thought:
-                return part.inline_data.data
+                return await asyncio.to_thread(as_png, part.inline_data.data)
     raise ValueError("Image provider returned no image")
+
+
+def as_png(content: bytes) -> bytes:
+    """The Gemini Developer API returns an opaque image as JPEG and takes no
+    output format; the avatar is stored and checked as PNG."""
+    with Image.open(io.BytesIO(content)) as image:
+        if image.format == "PNG":
+            return content
+        png = io.BytesIO()
+        image.convert("RGB").save(png, format="PNG")
+        return png.getvalue()
 
 
 async def _generate_with_openai(

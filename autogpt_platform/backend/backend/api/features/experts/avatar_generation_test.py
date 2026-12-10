@@ -261,14 +261,15 @@ async def test_gemini_round_trip_sends_prompt_and_references_and_returns_validat
 
     from backend.api.features.experts import avatar_generation
 
-    png = io.BytesIO()
-    studio_tile((165, 176, 154)).save(png, format="PNG")
-    content = png.getvalue()
+    # The Gemini Developer API returns an opaque image as JPEG.
+    jpeg = io.BytesIO()
+    studio_tile((165, 176, 154)).save(jpeg, format="JPEG")
     thought = SimpleNamespace(
         thought=True, inline_data=SimpleNamespace(data=b"draft", mime_type="image/png")
     )
     image = SimpleNamespace(
-        thought=None, inline_data=SimpleNamespace(data=content, mime_type="image/png")
+        thought=None,
+        inline_data=SimpleNamespace(data=jpeg.getvalue(), mime_type="image/jpeg"),
     )
     response = SimpleNamespace(
         candidates=[SimpleNamespace(content=SimpleNamespace(parts=[thought, image]))]
@@ -282,7 +283,9 @@ async def test_gemini_round_trip_sends_prompt_and_references_and_returns_validat
 
     result = await avatar_generation.generate_avatar(request)
 
-    assert result.getvalue() == content
+    with Image.open(result) as returned:
+        assert returned.format == "PNG"
+        assert returned.size == (1024, 1024)
     assert calls[0]["client"]["api_key"] == "test-key"
     sent = calls[1]
     assert sent["model"] == "gemini-nano-banana-3"
@@ -295,7 +298,7 @@ async def test_gemini_round_trip_sends_prompt_and_references_and_returns_validat
     assert sent["config"].response_modalities == ["IMAGE"]
     assert sent["config"].image_config.aspect_ratio == "1:1"
     assert sent["config"].image_config.image_size == "1K"
-    assert sent["config"].image_config.output_mime_type == "image/png"
+    assert sent["config"].thinking_config.thinking_level == "MINIMAL"
 
 
 @pytest.mark.asyncio
