@@ -9,6 +9,8 @@ MAX_RULES_PER_COLLECTION = 5
 # Runs one rule may start; the owner may lower them, never raise them.
 RULE_HOURLY_CAP = 60
 RULE_DAILY_CAP = 500
+# The most a rule's monthly dollar limit can be, in cents; the owner sets it.
+MAX_RULE_MONTHLY_CAP_CENTS = 1_000_000
 # Runs all of one user's rules may start in an hour.
 USER_HOURLY_RULE_RUNS = 200
 # A change made this many rule runs deep fires nothing, which ends every cycle.
@@ -42,6 +44,10 @@ class RuleSpec(BaseModel):
     )
     hourly_cap: int = Field(default=RULE_HOURLY_CAP, ge=1, le=RULE_HOURLY_CAP)
     daily_cap: int = Field(default=RULE_DAILY_CAP, ge=1, le=RULE_DAILY_CAP)
+    # What its runs may cost over the last 30 days before it pauses itself.
+    monthly_cap_cents: int | None = Field(
+        default=None, ge=1, le=MAX_RULE_MONTHLY_CAP_CENTS
+    )
     enabled: bool = True
 
 
@@ -64,6 +70,10 @@ class RuleUpdate(BaseModel):
     enabled: bool | None = None
     hourly_cap: int | None = Field(default=None, ge=1, le=RULE_HOURLY_CAP)
     daily_cap: int | None = Field(default=None, ge=1, le=RULE_DAILY_CAP)
+    # Sent as null, it removes the limit; left out, it stays as it is.
+    monthly_cap_cents: int | None = Field(
+        default=None, ge=1, le=MAX_RULE_MONTHLY_CAP_CENTS
+    )
 
 
 class CollectionRuleInfo(BaseModel):
@@ -82,6 +92,7 @@ class CollectionRuleInfo(BaseModel):
     paused_reason: str | None = None
     hourly_cap: int
     daily_cap: int
+    monthly_cap_cents: int | None = None
     runs_last_hour: int = 0
     # What the runs it started in the last 30 days cost; a workflow one of
     # those runs started itself is not counted.

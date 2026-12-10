@@ -21,7 +21,7 @@ from backend.util.test import SpinTestServer
 
 from . import db, rule_dispatch, rule_store
 from .model import IMPORTED, FieldSpec, FieldType, workflow_writer
-from .rule_model import MAX_RULE_DEPTH, RuleSpec, RuleUpdate, RuleWorkflow
+from .rule_model import MAX_RULE_DEPTH, RuleSpec, RuleStart, RuleUpdate, RuleWorkflow
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -217,12 +217,89 @@ async def test_home_hears_of_a_rule_that_paused_itself_until_it_is_switched_off(
     assert await rule_store.paused_rule_notices(user_id) == []
 
 
+@pytest.mark.parametrize(
+    "limit_cents, paused",
+    [(None, None), (50, None), (42, "Reached its limit of $0.42 in 30 days")],
+)
+async def test_a_rule_pauses_once_its_runs_over_30_days_cost_its_monthly_limit(
+    user_id: str, deals: str, limit_cents: int | None, paused: str | None
+):
+    workflow = await _workflow(user_id, preflight_cents=10)
+    spec = _spec(workflow, "row_added", monthly_cap_cents=limit_cents)
+    rule = await rule_store.set_rule(user_id, "Deals", spec, workflow)
+    await _fired(rule.id, user_id, await _run(user_id, workflow, cost=12), days_ago=1)
+    await _fired(rule.id, user_id, await _run(user_id, workflow, cost=30), days_ago=29)
+    await _fired(rule.id, user_id, await _run(user_id, workflow, cost=500), days_ago=31)
+    await db.write_rows(user_id, "Deals", [{"deal": "Pilot"}], writer=SYNC)
+
+    starts = await _claim_all(rule.id)
+
+    (listed,) = await rule_store.list_rules(user_id, deals)
+    assert (len(starts), listed.paused_reason) == (0 if paused else 1, paused)
+
+
+@pytest.mark.parametrize("own_run, started", [(True, 2), (False, 3)])
+async def test_runs_still_going_count_at_what_the_workflows_finished_runs_cost(
+    user_id: str, deals: str, own_run: bool, started: int
+):
+    """$1.00 limit, $0.40 a run: a burst of changes stops a run past the limit,
+    priced by the rule's own finished runs, else by the workflow's."""
+    workflow = await _workflow(user_id, preflight_cents=10)
+    spec = _spec(workflow, "row_added", monthly_cap_cents=100)
+    rule = await rule_store.set_rule(user_id, "Deals", spec, workflow)
+    run = await _run(user_id, workflow, cost=40)
+    if own_run:
+        await _fired(rule.id, user_id, run, days_ago=1)
+        # Run by hand: the workflow's, not the rule's, so not its price.
+        await _run(user_id, workflow, cost=10)
+    rows = [{"deal": deal} for deal in ("Annual", "Pilot", "Renewal", "Upsell")]
+    await db.write_rows(user_id, "Deals", rows, writer=SYNC)
+
+    starts = await _claim_all(rule.id)
+
+    (listed,) = await rule_store.list_rules(user_id, deals)
+    assert (len(starts), listed.paused_reason) == (
+        started,
+        "Reached its limit of $1.00 in 30 days",
+    )
+
+
+async def test_the_owner_sets_changes_and_removes_a_rules_monthly_limit(
+    user_id: str, deals: str
+):
+    workflow = await _workflow(user_id, preflight_cents=10)
+    spec = _spec(workflow, "row_added", monthly_cap_cents=500)
+
+    estimate = await rule_store.estimate_rule(
+        user_id, "Deals", spec, workflow, runs_per_day=10
+    )
+    rule = await rule_store.set_rule(user_id, "Deals", spec, workflow)
+    left = await rule_store.update_rule(
+        user_id, deals, rule.id, RuleUpdate(enabled=False)
+    )
+    raised = await rule_store.update_rule(
+        user_id, deals, rule.id, RuleUpdate(monthly_cap_cents=1250)
+    )
+    removed = await rule_store.update_rule(
+        user_id, deals, rule.id, RuleUpdate.model_validate({"monthly_cap_cents": None})
+    )
+
+    assert "Never more than $5.00 a month" in estimate.describe()
+    assert [r.monthly_cap_cents for r in (rule, left, raised, removed)] == [
+        500,
+        500,
+        1250,
+        None,
+    ]
+
+
 def _spec(
     workflow: RuleWorkflow,
     event: str,
     *,
     field: str | None = None,
     value: str | None = None,
+    monthly_cap_cents: int | None = None,
 ) -> RuleSpec:
     return RuleSpec.model_validate(
         {
@@ -231,8 +308,17 @@ def _spec(
             "field": field,
             "value": value,
             "workflow": workflow.library_agent_id,
+            "monthly_cap_cents": monthly_cap_cents,
         }
     )
+
+
+async def _claim_all(rule_id: str) -> list[RuleStart]:
+    """This rule's starts, out of every change waiting, from any test."""
+    starts: list[RuleStart] = []
+    while claimed := await rule_dispatch.claim_rule_starts():
+        starts += [s for s in claimed if s.rule_id == rule_id]
+    return starts
 
 
 async def _change(

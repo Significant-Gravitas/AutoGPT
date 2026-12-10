@@ -22,7 +22,7 @@ from prisma.models import (
 
 from backend.data.db import query_raw_with_schema, transaction
 
-from . import files, history, links, rules
+from . import files, history, links, rule_cost, rules
 from .fields import FieldSet, stored_fields
 from .model import Condition, FieldType, RowQuery, RuleRan, rule_writer
 from .query import Params, where_clause
@@ -324,6 +324,9 @@ async def _over_cap(tx: Any, rule: CollectionRule, now: datetime) -> str | None:
             f"Your rules ran {USER_HOURLY_RULE_RUNS} times in an hour, the limit "
             "across all of them"
         )
+    limit = rule.monthlyCapCents
+    if limit is not None and await rule_cost.spent(tx, rule, now) >= limit:
+        return f"Reached its limit of {rule_cost.dollars(limit)} in 30 days"
     return None
 
 

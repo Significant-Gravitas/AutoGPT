@@ -1850,6 +1850,8 @@ model CollectionRule {
   pausedReason   String?
   hourlyCap      Int      @default(60)
   dailyCap       Int      @default(500)
+  // What its runs may cost over the last 30 days, in cents; none when unset.
+  monthlyCapCents Int?
   failedStarts   Int      @default(0)
 
   Fires CollectionRuleFire[]

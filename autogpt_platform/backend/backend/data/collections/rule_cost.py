@@ -5,7 +5,7 @@ started in the last 30 days cost."""
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from prisma.models import Collection, CollectionRowChange
+from prisma.models import Collection, CollectionRowChange, CollectionRule, LibraryAgent
 from pydantic import BaseModel
 
 from backend.data.db import query_raw_with_schema
@@ -44,31 +44,51 @@ class RuleEstimate(BaseModel):
     month_cents: int | None = None
     cap_runs_per_day: int
     cap_month_cents: int
+    monthly_cap_cents: int | None = None
 
     def describe(self) -> str:
         """The line Otto quotes and the approval card shows."""
         least = self.run_basis == "minimum"
         run = (
-            f"{_dollars(self.run_cents)} or more a run (its steps' prices; it has "
+            f"{dollars(self.run_cents)} or more a run (its steps' prices; it has "
             f"run fewer than {MIN_RUNS_AVERAGED} times)"
             if least
-            else f"{_dollars(self.run_cents)} a run (the average of its last "
+            else f"{dollars(self.run_cents)} a run (the average of its last "
             f"{self.runs_averaged} runs)"
         )
-        capped = _dollars(self.cap_month_cents)
-        cap = f"At its cap of {self.cap_runs_per_day:,} runs a day, " + (
-            f"{capped} a month or more." if least else f"up to {capped} a month."
+        capped = dollars(self.cap_month_cents)
+        cap = self._dollar_limit() or (
+            f"At its cap of {self.cap_runs_per_day:,} runs a day, "
+            + (f"{capped} a month or more." if least else f"up to {capped} a month.")
         )
         if self.month_cents is None or self.runs_per_day is None:
             return f"How often it would run isn't known. {run}. {cap}"
         rate = f"{_count(self.runs_per_day)} runs a day{_SOURCES[self.volume_basis]}"
-        over = (
-            " At that rate it would reach its cap and pause."
-            if self.runs_per_day > self.cap_runs_per_day
-            else ""
-        )
-        month = f"{'At least' if least else 'About'} {_dollars(self.month_cents)}"
+        over_cap = self.runs_per_day > self.cap_runs_per_day
+        month = f"{'At least' if least else 'About'} {dollars(self.month_cents)}"
+        limit = self.monthly_cap_cents
+        if limit is not None and self.month_cents >= limit:
+            # Leading with the uncapped figure reads as what the rule may spend.
+            stop = (
+                f"its cap of {self.cap_runs_per_day:,} runs a day"
+                if over_cap
+                else "the limit"
+            )
+            return (
+                f"{cap} Without the limit, {rate} at {run} would cost "
+                f"{month.lower()} a month, so it would reach {stop} and pause."
+            )
+        over = " At that rate it would reach its cap and pause." if over_cap else ""
         return f"{month} a month: {rate} at {run}. {cap}{over}"
+
+    def _dollar_limit(self) -> str:
+        if self.monthly_cap_cents is None:
+            return ""
+        limit = dollars(self.monthly_cap_cents)
+        return (
+            f"Never more than {limit} a month, give or take one run: it pauses "
+            f"when its runs over the last 30 days reach {limit}."
+        )
 
 
 class RuleMonthCost(BaseModel):
@@ -112,6 +132,7 @@ async def estimate(
         month_cents=month,
         cap_runs_per_day=cap,
         cap_month_cents=round(run_cents * cap * MONTH_DAYS),
+        monthly_cap_cents=spec.monthly_cap_cents,
     )
 
 
@@ -141,7 +162,48 @@ async def month_costs(
     }
 
 
-async def _recent_runs(user_id: str, graph_id: str) -> tuple[int, float]:
+async def spent(tx: Any, rule: CollectionRule, now: datetime) -> float:
+    """What the rule's runs over the last 30 days cost, in cents, counting each
+    run still going at what its finished runs cost, so a burst of changes stops
+    at the rule's limit instead of running past it before any run has finished."""
+    rows = await query_raw_with_schema(
+        "SELECT COALESCE(SUM(cost), 0)::float AS cents, "
+        "count(*) FILTER (WHERE done)::int AS finished, "
+        "COALESCE(SUM(cost) FILTER (WHERE done), 0)::float AS finished_cents, "
+        "count(*) FILTER (WHERE going)::int AS going "
+        "FROM (SELECT COALESCE((e.\"stats\"->>'cost')::numeric, 0) AS cost, "
+        f'e."executionStatus" IN {_FINISHED} AS done, '
+        f'(f."status" = \'claimed\' OR e."executionStatus" NOT IN {_FINISHED}) '
+        "AS going "
+        'FROM {schema_prefix}"CollectionRuleFire" f '
+        'LEFT JOIN {schema_prefix}"AgentGraphExecution" e '
+        'ON e."id" = f."runId" AND e."userId" = f."userId" '
+        'WHERE f."ruleId" = $1 AND f."userId" = $2 '
+        "AND f.\"status\" IN ('claimed', 'started') "
+        "AND f.\"at\" >= ($3::timestamptz AT TIME ZONE 'UTC')) runs",
+        rule.id,
+        rule.userId,
+        now - timedelta(days=VOLUME_DAYS),
+        client=tx,
+    )
+    found = rows[0] if rows else {}
+    cents, going = float(found.get("cents") or 0), int(found.get("going") or 0)
+    if not going:
+        return cents
+    finished = int(found.get("finished") or 0)
+    if finished:
+        return cents + going * float(found.get("finished_cents") or 0) / finished
+    agent = await LibraryAgent.prisma(tx).find_first(
+        where={"id": rule.libraryAgentId, "userId": rule.userId}
+    )
+    graph_id = agent.agentGraphId if agent else ""
+    _, average = await _recent_runs(rule.userId, graph_id, client=tx)
+    return cents + going * average
+
+
+async def _recent_runs(
+    user_id: str, graph_id: str, client: Any = None
+) -> tuple[int, float]:
     """How many of the workflow's last runs finished, and their average cost."""
     if not graph_id:
         return 0, 0.0
@@ -156,6 +218,7 @@ async def _recent_runs(user_id: str, graph_id: str) -> tuple[int, float]:
         user_id,
         graph_id,
         RUNS_AVERAGED,
+        client=client,
     )
     found = rows[0] if rows else {}
     return int(found.get("runs") or 0), float(found.get("average") or 0)
@@ -231,6 +294,8 @@ async def _dates_ahead(
     return count / VOLUME_DAYS if count else None
 
 
+_FINISHED = "('COMPLETED', 'FAILED', 'TERMINATED')"
+
 _SOURCES: dict[VolumeBasis | None, str] = {
     "stated": "",
     "changes": " (its changes over the last 30 days)",
@@ -239,7 +304,7 @@ _SOURCES: dict[VolumeBasis | None, str] = {
 }
 
 
-def _dollars(cents: float) -> str:
+def dollars(cents: float) -> str:
     if 0 < cents < 1:
         return "under $0.01"
     return f"${cents / 100:,.2f}"
