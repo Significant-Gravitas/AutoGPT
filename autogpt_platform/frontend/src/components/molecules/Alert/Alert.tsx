@@ -1,6 +1,11 @@
 import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
-import { InfoIcon, AlertTriangleIcon, XCircleIcon } from "lucide-react";
+import {
+  Alert02Icon,
+  CancelCircleIcon,
+  InformationCircleIcon,
+} from "@hugeicons/core-free-icons";
+import { createIconComponent } from "@/components/atoms/Icon/Icon";
 
 import { cn } from "@/lib/utils";
 
@@ -22,10 +27,16 @@ const alertVariants = cva(
   },
 );
 
+// `builder`: the builder's banners, on a node or over the canvas, rounder
+// than one in the flow of a page.
+const SHAPES = {
+  builder: "rounded-xlarge",
+} as const;
+
 const variantIcons = {
-  default: InfoIcon,
-  warning: AlertTriangleIcon,
-  error: XCircleIcon,
+  default: createIconComponent(InformationCircleIcon),
+  warning: createIconComponent(Alert02Icon),
+  error: createIconComponent(CancelCircleIcon),
 } as const;
 
 interface AlertProps
@@ -34,10 +45,14 @@ interface AlertProps
   children: React.ReactNode;
   /** Override the default variant icon (e.g. a domain-specific icon). */
   icon?: React.ComponentType<{ className?: string }>;
+  shape?: keyof typeof SHAPES;
 }
 
 const Alert = React.forwardRef<HTMLDivElement, AlertProps>(
-  ({ className, variant = "default", icon, children, ...props }, ref) => {
+  (
+    { className, variant = "default", icon, shape, children, ...props },
+    ref,
+  ) => {
     const currentVariant = variant || "default";
     const IconComponent = icon ?? variantIcons[currentVariant];
 
@@ -46,10 +61,15 @@ const Alert = React.forwardRef<HTMLDivElement, AlertProps>(
         ref={ref}
         role="alert"
         data-slot="alert"
-        className={cn(alertVariants({ variant: currentVariant }), className)}
+        className={cn(
+          alertVariants({ variant: currentVariant }),
+          shape && SHAPES[shape],
+          className,
+        )}
         {...props}
       >
         <IconComponent
+          aria-hidden
           data-slot="alert-icon"
           className="h-[1.125rem] w-[1.125rem]"
         />
@@ -68,7 +88,7 @@ const AlertTitle = React.forwardRef<
   <h5
     ref={ref}
     data-slot="alert-title"
-    className={cn("mb-1 font-medium leading-none tracking-tight", className)}
+    className={cn("mb-1 leading-none font-medium tracking-tight", className)}
     {...props}
   />
 ));

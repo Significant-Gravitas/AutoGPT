@@ -47,6 +47,9 @@ afterEach(() => {
 });
 
 describe("isProtectedPage", () => {
+  it("requires sign-in to raise an expert", () => {
+    expect(isProtectedPage("/raise")).toBe(true);
+  });
   it("matches a protected page exactly", () => {
     expect(isProtectedPage("/copilot")).toBe(true);
   });

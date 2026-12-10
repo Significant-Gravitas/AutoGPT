@@ -20,7 +20,7 @@ export function SpendApprovalCard({
   return (
     <div
       data-slot="spend-approval-card"
-      className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-2xl border border-border-base bg-surface py-3 pl-4 pr-3"
+      className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-2xl border border-border-base bg-surface py-3 pr-3 pl-4"
     >
       <SpendRing spent={summary.spent} threshold={summary.threshold}>
         <ExpertAvatar
@@ -30,7 +30,7 @@ export function SpendApprovalCard({
         />
       </SpendRing>
       <div className="min-w-0 flex-1">
-        <Text variant="body-semibold" tone="primary">
+        <Text variant="body" weight="semibold" tone="primary">
           {summary.expertName} has done {summary.spent} credits of work{" "}
           {summary.period}
         </Text>

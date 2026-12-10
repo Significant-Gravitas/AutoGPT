@@ -28,6 +28,7 @@ export function BuilderChatPanel({ className }: Props) {
     stop,
     onSend,
     queuedMessages,
+    isTurnSettling,
     isBootstrapping,
     hasNoModel,
     revertTargetVersion,
@@ -58,7 +59,7 @@ export function BuilderChatPanel({ className }: Props) {
   return (
     <div
       className={cn(
-        "pointer-events-none fixed bottom-4 right-4 z-50 flex flex-col items-end gap-2",
+        "pointer-events-none fixed right-4 bottom-4 z-overlay flex flex-col items-end gap-2",
         className,
       )}
     >
@@ -81,37 +82,48 @@ export function BuilderChatPanel({ className }: Props) {
               {hasNoModel ? (
                 <NoModelNotice />
               ) : activeError && activeRetry ? (
-                <Text
-                  variant="body-tight"
-                  tone="secondary"
-                  as="div"
-                  className="flex flex-1 flex-col items-center justify-center gap-3 px-4 py-6 text-center"
-                >
-                  <Text variant="body-medium-tight" tone="body">
-                    {activeErrorTitle}
-                  </Text>
-                  <Text variant="body-tight" tone="muted">
-                    Something went wrong. Retry to try again.
-                  </Text>
-                  <button
-                    type="button"
-                    onClick={activeRetry}
-                    className="rounded-md border border-border-strong bg-surface px-3 py-1.5 text-foreground-body shadow-sm hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                <div className="flex flex-1 flex-col px-4 py-6">
+                  <Text
+                    variant="body"
+                    leading="5"
+                    tone="secondary"
+                    as="div"
+                    className="flex flex-1 flex-col items-center justify-center gap-3 text-center"
                   >
-                    <Text variant="body-medium-tight" as="span" tone="inherit">
-                      Retry
+                    <Text
+                      variant="body"
+                      weight="medium"
+                      leading="5"
+                      tone="body"
+                    >
+                      {activeErrorTitle}
                     </Text>
-                  </button>
-                </Text>
+                    <Text variant="body" leading="5" tone="muted">
+                      Something went wrong. Retry to try again.
+                    </Text>
+                    <button
+                      type="button"
+                      onClick={activeRetry}
+                      className="rounded-md border border-border-strong bg-surface px-3 py-1.5 text-foreground-body shadow-sm hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-brand focus-visible:outline-none"
+                    >
+                      <Text
+                        variant="body"
+                        weight="medium"
+                        leading="5"
+                        as="span"
+                        tone="inherit"
+                      >
+                        Retry
+                      </Text>
+                    </button>
+                  </Text>
+                </div>
               ) : isBootstrapping ? (
-                <Text
-                  variant="body-tight"
-                  tone="muted"
-                  as="div"
-                  className="flex flex-1 items-center justify-center px-4 py-6"
-                >
-                  Preparing builder chat…
-                </Text>
+                <div className="flex flex-1 items-center justify-center px-4 py-6">
+                  <Text variant="body" leading="5" tone="muted" as="div">
+                    Preparing builder chat…
+                  </Text>
+                </div>
               ) : sessionId ? (
                 <>
                   <div className="flex min-h-0 flex-1 flex-col">
@@ -122,9 +134,10 @@ export function BuilderChatPanel({ className }: Props) {
                       isLoading={false}
                       sessionID={sessionId}
                       queuedMessages={queuedMessages}
+                      isTurnSettling={isTurnSettling}
                     />
                   </div>
-                  <div className="relative shrink-0 border-t border-separator bg-surface px-3 pb-2 pt-2">
+                  <div className="relative shrink-0 border-t border-separator bg-surface px-3 pt-2 pb-2">
                     <ChatInput
                       inputId="builder-chat-input"
                       onSend={onSend}
@@ -139,14 +152,11 @@ export function BuilderChatPanel({ className }: Props) {
                   </div>
                 </>
               ) : (
-                <Text
-                  variant="body-tight"
-                  tone="muted"
-                  as="div"
-                  className="flex flex-1 items-center justify-center px-4 py-6"
-                >
-                  Open a workflow to start chatting with the builder.
-                </Text>
+                <div className="flex flex-1 items-center justify-center px-4 py-6">
+                  <Text variant="body" leading="5" tone="muted" as="div">
+                    Open a workflow to start chatting with the builder.
+                  </Text>
+                </div>
               )}
             </div>
           </div>
@@ -159,10 +169,10 @@ export function BuilderChatPanel({ className }: Props) {
         aria-expanded={isOpen}
         aria-label={isOpen ? "Close chat" : "Chat with builder"}
         className={cn(
-          "pointer-events-auto flex h-12 w-12 items-center justify-center rounded-full shadow-lg transition-colors",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2",
+          "pointer-events-auto flex h-12 w-12 items-center justify-center rounded-pill shadow-lg transition-colors",
+          "focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:outline-none",
           isOpen
-            ? "bg-action text-action-foreground hover:bg-foreground-body"
+            ? "bg-action text-action-foreground hover:bg-fill-bold"
             : "border border-node-border bg-surface text-foreground-body hover:bg-surface-muted",
         )}
       >

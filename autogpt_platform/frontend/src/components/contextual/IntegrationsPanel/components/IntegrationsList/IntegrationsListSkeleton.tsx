@@ -4,6 +4,7 @@ import { motion, useReducedMotion } from "framer-motion";
 import type { Variants } from "framer-motion";
 
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
+import { duration, ease } from "@/components/styles/motion";
 
 const SKELETON_CONTAINER_VARIANTS: Variants = {
   hidden: {},
@@ -17,7 +18,7 @@ const SKELETON_ITEM_VARIANTS: Variants = {
   show: {
     opacity: 1,
     y: 0,
-    transition: { duration: 0.3, ease: [0.16, 1, 0.3, 1] },
+    transition: { duration: duration.slow, ease: ease.emphasized },
   },
 };
 
@@ -57,7 +58,7 @@ export function IntegrationsListSkeleton() {
             <Skeleton className="size-4 rounded" />
           </div>
           {/* Mirrors first credential row inside accordion content */}
-          <div className="flex items-center justify-between border-t border-border-base py-3 pl-3 pr-5">
+          <div className="flex items-center justify-between border-t border-border-base py-3 pr-5 pl-3">
             <div className="flex items-center gap-3">
               <Skeleton className="size-5 rounded" />
               <div className="flex flex-col gap-1.5">

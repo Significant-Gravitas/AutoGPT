@@ -75,6 +75,7 @@ export function AgentImages({ images }: AgentImagesProps) {
                     <Icon icon={ImageNotFound01Icon} className="h-5 w-5" />
                   </div>
                 ) : thumbnail.kind === "image" ? (
+                  // eslint-disable-next-line @next/next/no-img-element -- listing images and YouTube thumbnails can be on hosts next/image isn't configured for
                   <img
                     src={thumbnail.src}
                     alt={`Thumbnail ${index + 1}`}
@@ -91,7 +92,7 @@ export function AgentImages({ images }: AgentImagesProps) {
                     <span className="sr-only">{thumbnail.label}</span>
                   </div>
                 ) : (
-                  <div className="flex h-full w-full items-center justify-center bg-surface-active text-xs text-foreground-tertiary">
+                  <div className="flex h-full w-full items-center justify-center bg-surface-active text-caption text-foreground-tertiary">
                     Video
                   </div>
                 )}

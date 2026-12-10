@@ -20,9 +20,11 @@ export function MarketingFooter({ footerText }: Props) {
   return (
     <div className="flex flex-col gap-3">
       <Text
-        variant="small-medium"
+        variant="small"
+        weight="medium"
         tone="muted"
-        className="uppercase tracking-caps"
+        transform="uppercase"
+        tracking="caps"
       >
         {footerText}
       </Text>

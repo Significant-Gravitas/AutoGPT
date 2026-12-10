@@ -3,6 +3,7 @@
 import { Text } from "@/components/atoms/Text/Text";
 import { globalRegistry } from "@/components/contextual/OutputRenderers";
 import { codeRenderer } from "@/components/contextual/OutputRenderers/renderers/CodeRenderer";
+import { SandboxedHtmlFrame } from "@/components/contextual/SandboxedHtmlFrame/SandboxedHtmlFrame";
 import { Suspense, useState } from "react";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import type { ArtifactRef } from "../../../store";
@@ -17,9 +18,6 @@ import {
   wrapWithHeadInjection,
 } from "@/lib/iframe-sandbox-csp";
 import { useArtifactContent } from "./useArtifactContent";
-
-// Text is typed with <p> props; the retry buttons keep their type="button".
-const BUTTON_TYPE = { type: "button" } as const;
 
 interface Props {
   artifact: ArtifactRef;
@@ -45,22 +43,28 @@ function ArtifactContentLoader({
         role="alert"
         className="flex flex-col items-center justify-center gap-3 p-8 text-center"
       >
-        <Text variant="body-tight" as="p" tone="muted">
+        <Text variant="body" leading="5" as="p" tone="muted">
           Failed to load content
         </Text>
-        <Text variant="small-tight" as="p" tone="subtle">
+        <Text variant="small" leading="4" as="p" tone="subtle">
           {error}
         </Text>
-        <Text
-          as="button"
-          variant="small-medium-tight"
-          tone="body"
-          {...BUTTON_TYPE}
+        <button
+          type="button"
           onClick={retry}
-          className="rounded-md border border-border-base bg-surface px-3 py-1.5 shadow-sm transition-colors hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60"
+          className="rounded-md border border-border-base bg-surface px-3 py-1.5 shadow-sm transition-colors hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-brand/60 focus-visible:outline-none"
         >
-          Try again
-        </Text>
+          <Text
+            as="span"
+            variant="small"
+            weight="medium"
+            leading="4"
+            tone="body"
+            className="block"
+          >
+            Try again
+          </Text>
+        </button>
       </div>
     );
   }
@@ -71,6 +75,7 @@ function ArtifactContentLoader({
         artifactID={artifact.id}
         artifactTitle={artifact.title}
         artifactType={classification.type}
+        content={content}
       >
         <ArtifactRenderer
           artifact={artifact}
@@ -103,23 +108,29 @@ function ArtifactImage({ src, alt }: { src: string; alt: string }) {
         role="alert"
         className="flex flex-col items-center justify-center gap-3 p-8 text-center"
       >
-        <Text variant="body-tight" as="p" tone="muted">
+        <Text variant="body" leading="5" as="p" tone="muted">
           Failed to load image
         </Text>
-        <Text
-          as="button"
-          variant="small-medium-tight"
-          tone="body"
-          {...BUTTON_TYPE}
+        <button
+          type="button"
           onClick={() => {
             setError(false);
             setLoaded(false);
             setRetryNonce((n) => n + 1);
           }}
-          className="rounded-md border border-border-base bg-surface px-3 py-1.5 shadow-sm transition-colors hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60"
+          className="rounded-md border border-border-base bg-surface px-3 py-1.5 shadow-sm transition-colors hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-brand/60 focus-visible:outline-none"
         >
-          Try again
-        </Text>
+          <Text
+            as="span"
+            variant="small"
+            weight="medium"
+            leading="4"
+            tone="body"
+            className="block"
+          >
+            Try again
+          </Text>
+        </button>
       </div>
     );
   }
@@ -155,23 +166,29 @@ function ArtifactVideo({ src }: { src: string }) {
         role="alert"
         className="flex flex-col items-center justify-center gap-3 p-8 text-center"
       >
-        <Text variant="body-tight" as="p" tone="muted">
+        <Text variant="body" leading="5" as="p" tone="muted">
           Failed to load video
         </Text>
-        <Text
-          as="button"
-          variant="small-medium-tight"
-          tone="body"
-          {...BUTTON_TYPE}
+        <button
+          type="button"
           onClick={() => {
             setError(false);
             setLoaded(false);
             setRetryNonce((n) => n + 1);
           }}
-          className="rounded-md border border-border-base bg-surface px-3 py-1.5 shadow-sm transition-colors hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60"
+          className="rounded-md border border-border-base bg-surface px-3 py-1.5 shadow-sm transition-colors hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-brand/60 focus-visible:outline-none"
         >
-          Try again
-        </Text>
+          <Text
+            as="span"
+            variant="small"
+            weight="medium"
+            leading="4"
+            tone="body"
+            className="block"
+          >
+            Try again
+          </Text>
+        </button>
       </div>
     );
   }
@@ -226,9 +243,8 @@ function ArtifactRenderer({
   }
 
   if (classification.type === "pdf" && pdfUrl) {
-    // No sandbox — Chrome/Edge block PDF rendering in sandboxed iframes
-    // (Chromium bug #413851). The blob URL has a null origin so it can't
-    // access the parent page regardless.
+    // Chromium does not render PDFs in sandboxed iframes. The fetch hook
+    // validates the response before creating this unsandboxed blob URL.
     return (
       <iframe src={pdfUrl} className="h-full w-full" title={artifact.title} />
     );
@@ -239,14 +255,18 @@ function ArtifactRenderer({
   // Source view: always show raw text
   if (isSourceView) {
     return (
-      <Text
-        variant="body-mono-tight"
-        as="pre"
-        tone="emphasis"
-        className="whitespace-pre-wrap break-words p-4"
-      >
-        {content}
-      </Text>
+      <div className="p-4">
+        <Text
+          variant="body"
+          mono
+          leading="5"
+          as="pre"
+          tone="emphasis"
+          className="break-words whitespace-pre-wrap"
+        >
+          {content}
+        </Text>
+      </div>
     );
   }
 
@@ -258,9 +278,8 @@ function ArtifactRenderer({
       tailwindScript + FRAGMENT_LINK_INTERCEPTOR_SCRIPT,
     );
     return (
-      <iframe
-        sandbox="allow-scripts"
-        srcDoc={wrapped}
+      <SandboxedHtmlFrame
+        html={wrapped}
         className="h-full w-full border-0"
         title={artifact.title}
       />
@@ -335,14 +354,18 @@ function ArtifactRenderer({
 
   // Fallback: plain text
   return (
-    <Text
-      variant="body-mono-tight"
-      as="pre"
-      tone="emphasis"
-      className="whitespace-pre-wrap break-words p-4"
-    >
-      {content}
-    </Text>
+    <div className="p-4">
+      <Text
+        variant="body"
+        mono
+        leading="5"
+        as="pre"
+        tone="emphasis"
+        className="break-words whitespace-pre-wrap"
+      >
+        {content}
+      </Text>
+    </div>
   );
 }
 

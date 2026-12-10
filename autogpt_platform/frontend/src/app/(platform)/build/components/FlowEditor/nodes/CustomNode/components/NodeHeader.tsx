@@ -68,8 +68,8 @@ export const NodeHeader = ({ data, nodeId }: Props) => {
                 onChange={(e) => setEditedTitle(e.target.value)}
                 autoFocus
                 className={cn(
-                  "m-0 h-fit w-full border-none bg-transparent p-0 focus:outline-none focus:ring-0",
-                  "font-sans text-body-lg font-semibold leading-6 text-foreground-emphasis",
+                  "m-0 h-fit w-full border-none bg-transparent p-0 focus:ring-0 focus:outline-none",
+                  "font-sans text-body-lg leading-6 font-semibold text-foreground-emphasis",
                 )}
                 onBlur={handleTitleEdit}
                 onKeyDown={handleTitleKeyDown}
@@ -80,7 +80,8 @@ export const NodeHeader = ({ data, nodeId }: Props) => {
                   <TooltipTrigger asChild>
                     <div>
                       <Text
-                        variant="large-semibold"
+                        variant="large"
+                        weight="semibold"
                         className="line-clamp-1 hover:cursor-text"
                       >
                         {displayTitle}
@@ -96,7 +97,12 @@ export const NodeHeader = ({ data, nodeId }: Props) => {
           </div>
 
           <div className="flex items-center gap-2">
-            <Text variant="small-medium" tone="muted" className="shrink-0">
+            <Text
+              variant="small"
+              weight="medium"
+              tone="muted"
+              className="shrink-0"
+            >
               #{nodeId.split("-")[0]}
             </Text>
             <NodeContextMenu

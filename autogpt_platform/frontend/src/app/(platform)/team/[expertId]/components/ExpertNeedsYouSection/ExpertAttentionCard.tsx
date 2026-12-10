@@ -65,7 +65,8 @@ export function ExpertAttentionCard({ item, isProcessing, onDecision }: Props) {
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex flex-wrap items-center gap-2">
             <Text
-              variant="body-medium"
+              variant="body"
+              weight="medium"
               as="span"
               tone="emphasis"
               className="break-words"
@@ -73,7 +74,7 @@ export function ExpertAttentionCard({ item, isProcessing, onDecision }: Props) {
               {item.title}
             </Text>
             {item.priority === "high" ? (
-              <span className="rounded bg-warning-surface px-1.5 py-px font-sans text-caption font-medium text-warning-foreground ring-1 ring-inset ring-warning-foreground/10">
+              <span className="rounded bg-warning-surface px-1.5 py-px font-sans text-caption font-medium text-warning-foreground ring-1 ring-warning-foreground/10 ring-inset">
                 Waiting
               </span>
             ) : null}

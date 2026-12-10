@@ -19,7 +19,7 @@ interface Props {
 const TILE_POSITIONS = [
   "left-2 top-3 -rotate-12 group-hover:-translate-x-1.5 group-hover:-rotate-[16deg]",
   "right-2 top-3 rotate-12 group-hover:translate-x-1.5 group-hover:rotate-[16deg]",
-  "left-1/2 top-0 z-10 -translate-x-1/2 group-hover:-translate-y-1",
+  "left-1/2 top-0 z-raised -translate-x-1/2 group-hover:-translate-y-1",
 ];
 
 /** The side panel's empty state: three white tiles, the outer two tilted out
@@ -33,13 +33,13 @@ export function PanelEmptyState({
   textSize = "body",
 }: Props) {
   return (
-    <div className="group flex flex-col items-center px-6 pb-8 pt-10 text-center">
+    <div className="group flex flex-col items-center px-6 pt-10 pb-8 text-center">
       <div aria-hidden className="relative mb-7 h-24 w-36">
         {tiles.map((tile, index) => (
           <div
             key={index}
             className={cn(
-              "absolute flex h-20 w-16 items-center justify-center rounded-xl bg-surface transition-transform duration-300 ease-out smooth-shadow-ring-sm motion-reduce:transition-none",
+              "absolute flex h-20 w-16 items-center justify-center rounded-xl bg-surface smooth-shadow-ring-sm transition-transform duration-300 ease-out motion-reduce:transition-none",
               TILE_POSITIONS[index],
             )}
           >
@@ -47,7 +47,7 @@ export function PanelEmptyState({
           </div>
         ))}
       </div>
-      <Text tone="primary" variant="large-medium">
+      <Text tone="primary" variant="large" weight="medium">
         {title}
       </Text>
       <Text tone="muted" variant={textSize} className="mt-1.5 max-w-[17rem]">

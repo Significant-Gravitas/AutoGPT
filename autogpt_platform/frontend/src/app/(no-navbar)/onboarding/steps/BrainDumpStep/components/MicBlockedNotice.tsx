@@ -55,14 +55,14 @@ export function MicBlockedNotice({
     >
       <Icon icon={MicOff01Icon} size={18} className="mt-0.5 shrink-0" />
       <Text variant="body" tone="secondary">
-        <Text variant="body-medium" as="span">
+        <Text variant="body" weight="medium" as="span">
           {copy.reason}
         </Text>{" "}
         {copy.howTo}{" "}
         <button
           type="button"
           onClick={onRetry}
-          className="inline whitespace-nowrap rounded-sm border border-transparent align-baseline font-sans text-body font-medium text-foreground-base underline underline-offset-4 transition-colors hover:text-foreground-strong focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus"
+          className="inline rounded-sm border border-transparent align-baseline font-sans text-body font-medium whitespace-nowrap text-foreground-base underline underline-offset-4 transition-colors hover:text-foreground-strong focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none"
         >
           try the microphone again
         </button>

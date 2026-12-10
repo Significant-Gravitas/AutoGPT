@@ -256,6 +256,64 @@ test("groups the week's runs and deliverables by who did them", async () => {
   ).toBeDefined();
 });
 
+test("tells a run whose step failed apart from a plain completion", async () => {
+  // A failed step doesn't fail its run: it completes, with errors.
+  mockDashboard({
+    ...dashboard,
+    recent_work: {
+      ...recentWork,
+      completed_with_errors_count: 1,
+      groups: [
+        {
+          actor: {
+            kind: "workflow",
+            name: "Inbox Triage",
+            link: "/library/agents/lib-4",
+          },
+          latest_at: NOW,
+          runs: [
+            {
+              id: "run-4",
+              status: "completed_with_errors",
+              failed_step_count: 2,
+              title: "Sorted 12 emails",
+              summary: "Completed with errors: 2 steps failed.",
+              agent_name: "Inbox Triage",
+              occurred_at: NOW,
+              duration_seconds: 60,
+              cost_cents: 4,
+              link: "/library/agents/lib-4?activeTab=runs&activeItem=run-4",
+              trigger: "schedule",
+            },
+          ],
+          items: [],
+          run_count: 1,
+        },
+        ...(recentWork.groups ?? []),
+      ],
+    },
+  });
+
+  render(<HomeRecap />);
+
+  const tile = await screen.findByRole("region", { name: "Recent work" });
+  expect(within(tile).getByText("3 completed")).toBeDefined();
+  // A phone shows "1 with errors"; wider screens add the Library's word.
+  expect(within(tile).getByText("1 with errors").textContent).toBe(
+    "1 completed with errors",
+  );
+  expect(within(tile).getByText("1 failed")).toBeDefined();
+
+  const run = within(
+    screen.getByRole("article", { name: "Inbox Triage" }),
+  ).getByRole("link", { name: /^Completed with errors\s*Sorted 12 emails/ });
+  expect(
+    within(run).getByRole("img", { name: "Completed with errors" }),
+  ).toBeDefined();
+  expect(within(run).getByText("2 steps failed")).toBeDefined();
+  expect(within(run).queryByText("Failed")).toBeNull();
+});
+
 test("puts the team first and the workflows that ran on their own after them", async () => {
   mockDashboard(dashboard);
 
