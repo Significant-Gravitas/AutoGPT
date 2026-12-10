@@ -1,32 +1,41 @@
 import asyncio
+import contextlib
 import gc
 import inspect
 import logging
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from .first_turn_context import FirstTurnContext
+from backend.copilot.context_blocks import ContextBlock
+from backend.copilot.rate_limit import SubscriptionTier
+
+from .first_turn_context import AFTER_COMPACTION_LEAD, FirstTurnContext
 from .retry_scenarios_test import TestFirstTurnWarmContextIsEphemeral as _FirstTurn
 from .retry_scenarios_test import TestFollowUpWarmContextCallSite as _FollowUp
 
 _SVC = "backend.copilot.sdk.service"
+_FTC = "backend.copilot.sdk.first_turn_context"
 _EXPERT_CONTEXT = "backend.copilot.service.build_expert_context"
 _SESSION_BLOCK = "session_id: test-session-id; pending_followups: 1"
-_SKILLS_INDEX = "- name: weekly-report — writes the weekly report"
-_TEAM_BLOCK = "<team_context>Pat writes reports</team_context>\n\n"
+_SKILLS = ContextBlock(
+    tag="available_skills",
+    head="Skills are reusable procedures.",
+    items=("- name: weekly-report — writes the weekly report",),
+)
+_TEAM = [ContextBlock(tag="team_context", head="Pat writes reports")]
 
 
-async def _value(value: str, started: asyncio.Event | None = None) -> str:
+async def _value(value: object, started: asyncio.Event | None = None) -> object:
     if started is not None:
         started.set()
     return value
 
 
-def _read_marking(started: asyncio.Event, value: str):
+def _read_marking(started: asyncio.Event, value: object):
     """A context read that marks when it started."""
 
-    async def read(*args, **kwargs) -> str:
+    async def read(*args, **kwargs) -> object:
         started.set()
         return value
 
@@ -66,7 +75,7 @@ async def test_a_failed_skills_read_leaves_the_index_empty(caplog) -> None:
     )
 
     with caplog.at_level(logging.ERROR):
-        assert await context.results() == ("session", "", "expert")
+        assert await context.results() == ("session", None, "expert")
     assert "failed to build skills_ctx" in caplog.text
 
 
@@ -138,6 +147,10 @@ async def test_a_failed_read_the_turn_never_awaited_is_not_reported() -> None:
     nobody retrieved."""
     reported: list[str] = []
     loop = asyncio.get_running_loop()
+    # The tests share this loop: a failed task an earlier one left behind is
+    # collected here, before anything is listened for, so only this context's
+    # reads are judged below.
+    gc.collect()
     loop.set_exception_handler(lambda _, ctx: reported.append(ctx["message"]))
     try:
         context = FirstTurnContext(
@@ -164,8 +177,8 @@ async def test_a_first_turn_reads_its_context_while_setup_runs() -> None:
         name: AsyncMock(side_effect=_read_marking(started[name], value))
         for name, value in (
             ("session", _SESSION_BLOCK),
-            ("skills", _SKILLS_INDEX),
-            ("expert", _TEAM_BLOCK),
+            ("skills", _SKILLS),
+            ("expert", _TEAM),
         )
     }
     during_setup: list[bool] = []
@@ -190,7 +203,7 @@ async def test_a_first_turn_reads_its_context_while_setup_runs() -> None:
                 dict(new=AsyncMock(side_effect=warm_context)),
             ),
             (f"{_SVC}.build_session_context", dict(new=reads["session"])),
-            (f"{_SVC}.build_skills_context", dict(new=reads["skills"])),
+            (f"{_SVC}.skills_context_block", dict(new=reads["skills"])),
             (_EXPERT_CONTEXT, dict(new=reads["expert"])),
         ],
     )
@@ -200,7 +213,7 @@ async def test_a_first_turn_reads_its_context_while_setup_runs() -> None:
     (stored,) = _FirstTurn._stored(db)
     assert "pending_followups: 1" in stored
     assert "weekly-report" in stored
-    assert "<team_context>Pat writes reports</team_context>" in stored
+    assert "<team_context>\nPat writes reports\n</team_context>" in stored
     assert stored.endswith("hi")
 
 
@@ -215,7 +228,7 @@ async def test_a_follow_up_reads_no_first_turn_context() -> None:
         refresh=AsyncMock(return_value=None),
         extra=[
             (f"{_SVC}.build_session_context", dict(new=reads[0])),
-            (f"{_SVC}.build_skills_context", dict(new=reads[1])),
+            (f"{_SVC}.skills_context_block", dict(new=reads[1])),
             (_EXPERT_CONTEXT, dict(new=reads[2])),
         ],
     )
@@ -252,7 +265,7 @@ async def test_a_first_turn_that_fails_in_setup_stops_its_context_reads() -> Non
                     dict(new=AsyncMock(side_effect=RuntimeError("prompt store down"))),
                 ),
                 (f"{_SVC}.build_session_context", dict(new=hanging("session"))),
-                (f"{_SVC}.build_skills_context", dict(new=hanging("skills"))),
+                (f"{_SVC}.skills_context_block", dict(new=hanging("skills"))),
                 (_EXPERT_CONTEXT, dict(new=hanging("expert"))),
             ],
         )
@@ -260,3 +273,112 @@ async def test_a_first_turn_that_fails_in_setup_stops_its_context_reads() -> Non
         await asyncio.sleep(0)
 
     assert sorted(cancelled) == ["expert", "session", "skills"]
+
+
+@pytest.mark.asyncio
+async def test_a_compaction_gets_the_first_message_blocks_back() -> None:
+    """End to end through the SDK turn: what the SessionStart hook hands back
+    after a compaction is the stored first message's own blocks, rebuilt from
+    the same reads, behind the lead that says what they are."""
+    understanding = MagicMock()
+    hooks_kwargs: list[dict] = []
+
+    def record_hooks(*args, **kwargs) -> MagicMock:
+        hooks_kwargs.append(kwargs)
+        return MagicMock()
+
+    reads = {
+        "build_session_context": AsyncMock(return_value=_SESSION_BLOCK),
+        "skills_context_block": AsyncMock(return_value=_SKILLS),
+    }
+    shared = [
+        (_EXPERT_CONTEXT, dict(new=AsyncMock(return_value=_TEAM))),
+        (
+            "backend.copilot.service.format_understanding_for_prompt",
+            dict(return_value="Business: Acme"),
+        ),
+        (
+            "backend.copilot.rate_limit.get_user_tier",
+            dict(new=AsyncMock(return_value=SubscriptionTier.PRO)),
+        ),
+    ]
+    db = await _FirstTurn()._run(
+        _FirstTurn._first_turn("hi"),
+        _FollowUp._clients([]),
+        first_block=None,
+        refresh=AsyncMock(return_value=None),
+        extra=[
+            *((f"{_SVC}.{name}", dict(new=read)) for name, read in reads.items()),
+            *shared,
+            (
+                f"{_SVC}._build_system_prompt",
+                dict(new=AsyncMock(return_value=("system prompt", understanding))),
+            ),
+            (f"{_SVC}.create_security_hooks", dict(side_effect=record_hooks)),
+        ],
+    )
+    (stored,) = _FirstTurn._stored(db)
+    (kwargs,) = hooks_kwargs
+
+    with contextlib.ExitStack() as stack:
+        for name, read in reads.items():
+            stack.enter_context(patch(f"{_FTC}.{name}", new=read))
+        for target, patch_kwargs in shared:
+            stack.enter_context(patch(target, **patch_kwargs))
+        stack.enter_context(
+            patch(
+                f"{_FTC}.fetch_business_understanding",
+                new=AsyncMock(return_value=understanding),
+            )
+        )
+        parts = await kwargs["context_after_compaction"]()
+
+    assert stored.endswith("hi")
+    assert parts == [AFTER_COMPACTION_LEAD + stored.removesuffix("hi")]
+    # The turn's hidden tools bound what a shortened block may point at.
+    resend = kwargs["context_after_compaction"]
+    assert "get_agent_building_guide" in resend.keywords["hidden_tools"]
+    for tag in (
+        "available_skills",
+        "team_context",
+        "session_context",
+        "env_context",
+        "user_context",
+    ):
+        assert f"<{tag}>" in parts[0]
+
+
+@pytest.mark.asyncio
+async def test_a_compaction_on_a_later_turn_gets_the_blocks_back() -> None:
+    """A chat usually compacts on a later turn, which starts no first-turn
+    reads: its SessionStart hook still re-sends the blocks, working
+    directory included."""
+    hooks_kwargs: list[dict] = []
+
+    def record_hooks(*args, **kwargs) -> MagicMock:
+        hooks_kwargs.append(kwargs)
+        return MagicMock()
+
+    await _FirstTurn()._run(
+        _FirstTurn._second_turn("first message", "and then?"),
+        _FollowUp._clients([]),
+        first_block=None,
+        refresh=AsyncMock(return_value=None),
+        extra=[(f"{_SVC}.create_security_hooks", dict(side_effect=record_hooks))],
+    )
+    (kwargs,) = hooks_kwargs
+
+    with (
+        patch(
+            f"{_FTC}.build_session_context",
+            new=AsyncMock(return_value=_SESSION_BLOCK),
+        ),
+        patch(f"{_FTC}.skills_context_block", new=AsyncMock(return_value=_SKILLS)),
+        patch(_EXPERT_CONTEXT, new=AsyncMock(return_value=_TEAM)),
+        patch(f"{_FTC}.fetch_business_understanding", new=AsyncMock(return_value=None)),
+    ):
+        (part,) = await kwargs["context_after_compaction"]()
+
+    assert part.startswith(AFTER_COMPACTION_LEAD)
+    for text in ("<env_context>\nworking_dir: ", _SESSION_BLOCK, "weekly-report"):
+        assert text in part

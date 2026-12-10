@@ -33,7 +33,6 @@ from backend.blocks.enrichlayer.linkedin import (
 )
 from backend.blocks.fal.ai_video_generator import AIVideoGeneratorBlock
 from backend.blocks.flux_kontext import AIImageEditorBlock, FluxKontextModelName
-from backend.blocks.ideogram import IdeogramModelBlock
 from backend.blocks.jina.chunking import JinaChunkingBlock
 from backend.blocks.jina.embeddings import JinaEmbeddingBlock
 from backend.blocks.jina.fact_checker import FactCheckerBlock
@@ -84,7 +83,6 @@ from backend.integrations.credentials_store import (
     enrichlayer_credentials,
     fal_credentials,
     groq_credentials,
-    ideogram_credentials,
     jina_credentials,
     llama_api_credentials,
     mem0_credentials,
@@ -456,30 +454,6 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
                 },
             },
         )
-    ],
-    # Ideogram V2/default = $0.08/image; V3 Quality = $0.09/image.
-    IdeogramModelBlock: [
-        BlockCost(
-            cost_amount=12,
-            cost_filter={
-                "credentials": {
-                    "id": ideogram_credentials.id,
-                    "provider": ideogram_credentials.provider,
-                    "type": ideogram_credentials.type,
-                }
-            },
-        ),
-        BlockCost(
-            cost_amount=14,
-            cost_filter={
-                "ideogram_model_name": "V_3",
-                "credentials": {
-                    "id": ideogram_credentials.id,
-                    "provider": ideogram_credentials.provider,
-                    "type": ideogram_credentials.type,
-                },
-            },
-        ),
     ],
     ReplicateFluxAdvancedModelBlock: [
         BlockCost(
