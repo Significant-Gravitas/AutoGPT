@@ -11,6 +11,8 @@ from backend.api.features.experts import experts_db, onboarding
 from backend.api.features.experts import reset as expert_reset
 from backend.api.features.experts import scheduling
 from backend.api.features.experts import setup as expert_setup
+from backend.api.features.experts import starter_skills
+from backend.api.features.experts.avatar_generation import GenerationCategory
 from backend.api.features.experts.errors import ExpertScheduleCleanupError
 from backend.api.features.experts.kickoff import (
     SERVER_KICKOFF_SURFACES,
@@ -47,9 +49,10 @@ from backend.api.features.experts.reset import ExpertResetResult
 from backend.blocks.desktop._api import DesktopStream
 from backend.copilot.computer import (
     ComputerInfo,
+    DesktopRefused,
     describe_computer,
     mounts_for,
-    open_desktop,
+    open_desktop_from_ui,
 )
 from backend.copilot.config import ChatConfig
 from backend.copilot.rate_limit import enforce_payment_paywall
@@ -70,6 +73,7 @@ router = APIRouter(
 
 router.include_router(avatar_routes.router)
 router.include_router(onboarding.router)
+router.include_router(starter_skills.router)
 
 # Templates are marketplace content: the expert page shows them to signed-out
 # visitors, so they live on a router without the session requirement. It must
@@ -135,6 +139,12 @@ class CreateRaisedExpertRequest(BaseModel):
     attachments: list[RaiseAttachment] = Field(
         default_factory=list, max_length=MAX_RAISE_ATTACHMENTS
     )
+    # The area the expert works in. With one, the expert starts with the
+    # area's skills and, when `about` is blank, a profile written from its name.
+    category: GenerationCategory | None = None
+    # True has the server send the new expert's hello, for a client that
+    # opens no page which sends it.
+    kickoff: bool = False
 
     # "before" so the length bounds apply to the trimmed name and a blank one
     # fails with the message below rather than the generic min_length error.
@@ -172,7 +182,7 @@ async def list_expert_templates(
     Unpaginated: the roster is small, and every caller reads the whole list.
     """
     templates = await experts_db.list_templates(
-        search_query=search_query, category=category
+        search_query=search_query, category=category, user_id=user_id
     )
     return await experts_db.with_bundled_skills(templates, user_id)
 
@@ -244,9 +254,12 @@ async def hire_expert(
 async def create_raised_expert(
     request: CreateRaisedExpertRequest,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = Security(
+        autogpt_auth_lib.get_request_context
+    ),
 ) -> RaiseResult:
     try:
-        return await experts_db.create_raised_expert(
+        result = await experts_db.create_raised_expert(
             user_id,
             request.name,
             request.role,
@@ -257,6 +270,7 @@ async def create_raised_expert(
             about=request.about,
             weekly_budget=request.weekly_budget,
             attachments=request.attachments,
+            category=request.category,
         )
     except experts_db.FirstJobUnavailableError as e:
         raise fastapi.HTTPException(
@@ -278,6 +292,17 @@ async def create_raised_expert(
             status_code=409,
             detail={"code": "raised_expert_lifetime_limit", "limit": e.limit},
         )
+    if request.kickoff:
+        spawn_background_task(
+            start_expert_kickoff(
+                user_id,
+                result.expert.id,
+                organization_id=ctx.org_id,
+                team_id=ctx.team_id,
+            ),
+            name=f"expert-kickoff-{result.expert.id}",
+        )
+    return result
 
 
 @router.get("", operation_id="list_experts")
@@ -432,7 +457,7 @@ async def get_expert_computer(
     operation_id="postV2StartExpertDesktop",
     responses={
         404: {"description": "Expert not found"},
-        429: {"description": "Too many sandboxes are running"},
+        429: {"description": "Usage allowance spent, or too many sandboxes running"},
         502: {"description": "The desktop could not be started"},
         503: {"description": "E2B is not configured"},
     },
@@ -457,13 +482,13 @@ async def start_expert_desktop(
             status_code=503, detail="E2B is not configured on this deployment."
         )
     try:
-        stream, _created, _shared = await open_desktop(
+        stream, _created, _shared = await open_desktop_from_ui(
             SandboxOwner(kind="expert", id=expert_id),
             mounts_for(user_id, expert_id),
             api_key,
             user_id=user_id,
         )
-    except SandboxLimitError as refusal:
+    except (DesktopRefused, SandboxLimitError) as refusal:
         raise fastapi.HTTPException(status_code=429, detail=str(refusal))
     except Exception as exc:
         logger.error(

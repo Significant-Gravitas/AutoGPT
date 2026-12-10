@@ -37,8 +37,8 @@ export class FakeWebSocket {
   beginClose() {
     this.readyState = FakeWebSocket.CLOSING;
   }
-  serverClose(code: number) {
+  serverClose(code: number, reason = "") {
     this.readyState = FakeWebSocket.CLOSED;
-    this.onclose?.({ code, reason: "", wasClean: code !== 1006 });
+    this.onclose?.({ code, reason, wasClean: code !== 1006 });
   }
 }

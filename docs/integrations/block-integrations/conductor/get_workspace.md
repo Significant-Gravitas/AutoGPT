@@ -1,7 +1,16 @@
+---
+description: Get the details, status, shared preview URL and agent sessions of one Conductor workspace.
+layout:
+  description:
+    visible: false
+---
+
 # Conductor Get Workspace
 <!-- MANUAL: file_description -->
 Everything about one Conductor workspace: details, status, shared preview URL and its agent sessions. Requires your own Conductor API key, created at [app.conductor.build/users/api-keys](https://app.conductor.build/users/api-keys) and added through AutoGPT’s credentials UI. Select that credential for each Conductor block; no server-wide default key is used.
 <!-- END MANUAL -->
+
+[Conductor on AutoGPT](https://agpt.co/integrations/conductor/)
 
 ## Conductor Get Workspace
 
