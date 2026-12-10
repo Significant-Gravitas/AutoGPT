@@ -74,7 +74,10 @@ async def _close_on_loop_shutdown(
     try:
         yield
     finally:
-        await _close(client)
+        try:
+            await _close(client)
+        except Exception as e:
+            logger.warning(f"Could not close the cache's Redis client: {e!r}")
 
 
 async def get_async_redis() -> AsyncRedisCluster:
