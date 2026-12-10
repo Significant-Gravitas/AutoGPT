@@ -1,12 +1,12 @@
-import { ChartBlockView } from "@/app/(platform)/copilot/tools/RenderUI/components/ChartBlockView";
-import { GalleryBlockView } from "@/app/(platform)/copilot/tools/RenderUI/components/GalleryBlockView";
-import { StatsBlockView } from "@/app/(platform)/copilot/tools/RenderUI/components/StatsBlockView";
+import { ChartBlockView } from "@/app/(platform)/copilot/components/RenderUI/components/ChartBlockView";
+import { GalleryBlockView } from "@/app/(platform)/copilot/components/RenderUI/components/GalleryBlockView";
+import { StatsBlockView } from "@/app/(platform)/copilot/components/RenderUI/components/StatsBlockView";
 import {
   TableBlockView,
   type TableRowAction,
-} from "@/app/(platform)/copilot/tools/RenderUI/components/TableBlockView";
-import { TimelineBlockView } from "@/app/(platform)/copilot/tools/RenderUI/components/TimelineBlockView";
-import { WorkflowDiagramBlockView } from "@/app/(platform)/copilot/tools/RenderUI/components/WorkflowDiagramBlockView";
+} from "@/app/(platform)/copilot/components/RenderUI/components/TableBlockView";
+import { TimelineBlockView } from "@/app/(platform)/copilot/components/RenderUI/components/TimelineBlockView";
+import { WorkflowDiagramBlockView } from "@/app/(platform)/copilot/components/RenderUI/components/WorkflowDiagramBlockView";
 import type { PageCards } from "@/app/api/__generated__/models/pageCards";
 import type { PageLatestResult } from "@/app/api/__generated__/models/pageLatestResult";
 import { Text } from "@/components/atoms/Text/Text";
