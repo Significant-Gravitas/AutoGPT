@@ -251,15 +251,7 @@ class _Reader:
 
     def today(self) -> Awaitable[date]:
         """The owner's date where they are, for filters like "due today"."""
-        return self._once(("today", ""), self._today)
-
-    async def _today(self) -> date:
-        user = await user_db().get_user_by_id(self.user_id)
-        try:
-            zone = ZoneInfo(user.timezone)
-        except (ValueError, ZoneInfoNotFoundError):
-            zone = ZoneInfo("UTC")
-        return datetime.now(zone).date()
+        return self._once(("today", ""), lambda: owner_today(self.user_id))
 
     def recent(self, graph_id: str) -> Awaitable[list[GraphExecutionMeta]]:
         return self._once(("recent", graph_id), lambda: self._recent(graph_id))
@@ -1014,3 +1006,13 @@ def _first(*values: Any) -> Any:
 def _later(run: GraphExecutionMeta, than: GraphExecutionMeta) -> bool:
     never = datetime.min.replace(tzinfo=UTC)
     return (run.started_at or never) > (than.started_at or never)
+
+
+async def owner_today(user_id: str) -> date:
+    """The owner's date where they are; UTC's when their time zone is unknown."""
+    user = await user_db().get_user_by_id(user_id)
+    try:
+        zone = ZoneInfo(user.timezone)
+    except (ValueError, ZoneInfoNotFoundError):
+        zone = ZoneInfo("UTC")
+    return datetime.now(zone).date()

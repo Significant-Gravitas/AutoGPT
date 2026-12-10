@@ -3,12 +3,14 @@
 import csv
 import io
 from typing import Annotated, Any, Literal
+from urllib.parse import quote
 
 import autogpt_libs.auth as autogpt_auth_lib
 from fastapi import APIRouter, Depends, Path, Query, Response, Security
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
+from backend.api.features.pages.resolve import owner_today
 from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data.collections import db
 from backend.data.collections.model import (
@@ -144,6 +146,8 @@ async def list_rows(
         waiting_only=waiting,
         offset=offset,
         limit=limit,
+        # The page that sent this filter read "today" in the owner's zone.
+        today=await owner_today(user_id),
     )
     return await db.query_rows(user_id, owned.id, query)
 
@@ -172,9 +176,7 @@ async def export_collection(
     return Response(
         content=rows_csv(owned, rows),
         media_type="text/csv",
-        headers={
-            "Content-Disposition": f'attachment; filename="{_file_name(owned.name)}.csv"'
-        },
+        headers={"Content-Disposition": _disposition(owned.name)},
     )
 
 
@@ -311,7 +313,7 @@ def rows_csv(collection: CollectionInfo, rows: list[CollectionRowRecord]) -> str
     out = io.StringIO()
     writer = csv.writer(out)
     names = [field.name for field in collection.fields]
-    writer.writerow(names)
+    writer.writerow([_csv_cell(name) for name in names])
     for row in rows:
         writer.writerow([_csv_cell(row.values.get(name)) for name in names])
     return out.getvalue()
@@ -333,6 +335,14 @@ def _csv_cell(value: Any) -> str:
 
 
 _FORMULA_STARTS = {"=", "+", "-", "@", "\t", "\r"}
+
+
+def _disposition(name: str) -> str:
+    file_name = f"{_file_name(name)}.csv"
+    if file_name.isascii():
+        return f'attachment; filename="{file_name}"'
+    # Starlette sends headers as Latin-1; RFC 5987 carries any other name.
+    return f"attachment; filename*=UTF-8''{quote(file_name, safe='')}"
 
 
 def _file_name(name: str) -> str:

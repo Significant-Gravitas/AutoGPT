@@ -12,6 +12,15 @@ import { http, HttpResponse } from "msw";
 import { expect, test, vi } from "vitest";
 import PageViewPage from "../[id]/page";
 
+const mockToast = vi.hoisted(() => vi.fn());
+
+vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/molecules/Toast/use-toast")
+  >()),
+  useToast: () => ({ toast: mockToast, dismiss: vi.fn() }),
+}));
+
 vi.mock("next/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/navigation")>()),
   useParams: () => ({ id: "page-1" }),
@@ -158,10 +167,30 @@ test("dropping a card in its own column writes nothing", async () => {
   expect(edits).toEqual([]);
 });
 
+test("the move picker can take a card out of every column", async () => {
+  const edits = serve();
+  render(<PageViewPage />);
+
+  fireEvent.click(
+    await screen.findByRole("combobox", {
+      name: "Move cohort retention chart",
+    }),
+  );
+  fireEvent.click(await screen.findByRole("option", { name: "No value" }));
+
+  await waitFor(() => expect(edits).toHaveLength(1));
+  expect(edits[0]).toEqual({
+    row: "i1",
+    body: { values: { status: null }, based_on: 2 },
+  });
+});
+
 test("a card's button runs the workflow with that row's value and rereads when it ends", async () => {
   serve();
   const started: unknown[] = [];
   let pageReads = 0;
+  // Starting the run follows it, which reads the page too; count from the end.
+  let readsAtEnd: number | null = null;
   server.use(
     http.get("/api/proxy/api/pages/:pageID", () => {
       pageReads += 1;
@@ -174,9 +203,10 @@ test("a card's button runs the workflow with that row's value and rereads when i
         return HttpResponse.json({ id: "run-1", graph_id: "graph-draft" });
       },
     ),
-    http.get("/api/proxy/api/graphs/graph-draft/executions/run-1", () =>
-      HttpResponse.json({ id: "run-1", status: "COMPLETED" }),
-    ),
+    http.get("/api/proxy/api/graphs/graph-draft/executions/run-1", () => {
+      readsAtEnd ??= pageReads;
+      return HttpResponse.json({ id: "run-1", status: "COMPLETED" });
+    }),
   );
   render(<PageViewPage />);
 
@@ -191,10 +221,40 @@ test("a card's button runs the workflow with that row's value and rereads when i
       { inputs: { keyword: "cohort retention chart" } },
     ]),
   );
-  const readsAfterStart = pageReads;
-  await waitFor(() => expect(pageReads).toBeGreaterThan(readsAfterStart), {
+  await waitFor(() => expect(readsAtEnd).not.toBeNull(), { timeout: 8_000 });
+  await waitFor(() => expect(pageReads).toBeGreaterThan(readsAtEnd ?? 0), {
     timeout: 8_000,
   });
+});
+
+test("a run that started but can't be checked says so, not that it didn't start", async () => {
+  serve();
+  server.use(
+    http.post("/api/proxy/api/graphs/graph-draft/execute/3", () =>
+      HttpResponse.json({ id: "run-1", graph_id: "graph-draft" }),
+    ),
+    http.get("/api/proxy/api/graphs/graph-draft/executions/run-1", () =>
+      HttpResponse.json({ detail: "Unavailable" }, { status: 503 }),
+    ),
+  );
+  render(<PageViewPage />);
+
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "Draft: cohort retention chart",
+    }),
+  );
+
+  await waitFor(
+    () =>
+      expect(mockToast).toHaveBeenCalledWith({
+        title: "The run started, but its progress couldn't be checked",
+      }),
+    { timeout: 8_000 },
+  );
+  expect(mockToast).not.toHaveBeenCalledWith(
+    expect.objectContaining({ title: "Couldn't start the run" }),
+  );
 });
 
 test("cards show their fields and a chart with nothing to show says so", async () => {

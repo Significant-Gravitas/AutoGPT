@@ -136,7 +136,10 @@ class Sort(BaseModel):
 
 
 class RowQuery(BaseModel):
-    conditions: list[Condition] = Field(default_factory=list, max_length=MAX_CONDITIONS)
+    # One past what a person sets: a board column adds its own condition.
+    conditions: list[Condition] = Field(
+        default_factory=list, max_length=MAX_CONDITIONS + 1
+    )
     sort: Sort | None = None
     search: str | None = Field(default=None, max_length=200)
     # Field -> options, from the chips a person flips; ORed within a field.

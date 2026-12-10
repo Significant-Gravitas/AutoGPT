@@ -457,11 +457,19 @@ def _button_problems(
     for button in buttons:
         problems += _ref_problems(button.workflow, on_page, sources)
         target = sources.workflows.get(button.workflow)
-        inputs = (target.input_schema.get("properties") or {}) if target else {}
+        if target is None:
+            continue
+        inputs = target.input_schema.get("properties") or {}
         problems += [
             f"the '{button.label}' button's workflow has no input named '{name}'"
             for name in button.inputs
-            if target is not None and name not in inputs
+            if name not in inputs
+        ]
+        # A button runs at once with the row's values; nothing asks for the rest.
+        problems += [
+            f"the '{button.label}' button leaves out required input '{name}'"
+            for name in target.input_schema.get("required") or []
+            if name not in button.inputs
         ]
     return problems
 

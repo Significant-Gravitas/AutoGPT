@@ -5,6 +5,7 @@ and the page sections that show a collection."""
 import json
 import uuid
 from collections.abc import AsyncIterator
+from datetime import date
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -235,6 +236,30 @@ async def test_another_user_and_a_name_in_place_of_an_id_answer_404(client, ledg
     assert (
         await collections_db.query_rows(ledger[0], collection, RowQuery())
     ).total == 3
+
+
+async def test_a_due_today_filter_reads_the_owners_day_not_utcs(client, ledger):
+    http, _ = client
+    user_id, collection = ledger
+    await collections_db.write_rows(
+        user_id,
+        collection,
+        [
+            {"invoice_no": "INV-4", "due": "2026-11-18"},
+            {"invoice_no": "INV-5", "due": "2026-11-19"},
+        ],
+        writer=workflow_writer("graph-intake"),
+    )
+    where = json.dumps({"conditions": [{"field": "due", "op": "today"}]})
+
+    owners_day = AsyncMock(return_value=date(2026, 11, 18))
+    with patch.object(routes, "owner_today", owners_day):
+        page = await http.get(
+            f"/api/collections/{collection}/rows", params={"where": where}
+        )
+
+    assert [r["values"]["invoice_no"] for r in page.json()["rows"]] == ["INV-4"]
+    owners_day.assert_awaited_once_with(user_id)
 
 
 async def test_the_tool_does_each_action_for_otto_and_experts(ledger):

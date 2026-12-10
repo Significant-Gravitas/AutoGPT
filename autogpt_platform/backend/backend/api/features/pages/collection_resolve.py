@@ -45,6 +45,9 @@ from .sources import PageSources
 
 TABLE_PAGE_ROWS = 50
 BOARD_COLUMN_ROWS = 25
+# ChartBlock's own limits: 50 points, 60-character labels.
+CHART_POINTS = 50
+CHART_LABEL_CHARS = 60
 NO_VALUE = "No value"
 
 
@@ -57,7 +60,7 @@ async def resolve_collection(
     today: date,
 ) -> PageSection:
     by_name = _by_name(source.fields)
-    buttons = _buttons(section_buttons(section), sources)
+    buttons = _buttons(section_buttons(section), sources, by_name)
     button_fields = {f for b in section_buttons(section) for f in b.inputs.values()}
     keep = {
         by_name[n.casefold()].name for n in button_fields if n.casefold() in by_name
@@ -259,13 +262,16 @@ async def _chart(
     )
     block = None
     if groups:
+        shown = groups[-CHART_POINTS:]
         name = "Rows" if section.value == "count" or measured is None else measured.name
         block = ChartBlock(
             type="chart",
-            title=section.title,
+            title=_with_count(section.title, len(shown), len(groups)),
             kind=section.chart,
-            x_labels=[_group_label(g.label, section.bucket, group) for g in groups],
-            series=[ChartSeries(name=name, values=[g.value or 0.0 for g in groups])],
+            x_labels=[
+                _clip(_group_label(g.label, section.bucket, group)) for g in shown
+            ],
+            series=[ChartSeries(name=name, values=[g.value or 0.0 for g in shown])],
             unit=measured.unit if measured and section.value != "count" else None,
         )
     return PageCollectionChart(
@@ -273,19 +279,28 @@ async def _chart(
     )
 
 
-def _buttons(buttons: list[RowButton], sources: PageSources) -> list[PageButton]:
+def _buttons(
+    buttons: list[RowButton],
+    sources: PageSources,
+    by_name: dict[str, CollectionField],
+) -> list[PageButton]:
     resolved = []
     for button in buttons:
         target = sources.workflows.get(button.workflow)
         if target is None:
             continue
+        # Rows carry each field's current name, not a design's alias or casing.
+        inputs: dict[str, str] = {}
+        for name, field in button.inputs.items():
+            found = by_name.get(field.casefold())
+            inputs[name] = found.name if found else field
         resolved.append(
             PageButton(
                 label=button.label,
                 library_agent_id=target.id,
                 graph_id=target.graph_id,
                 graph_version=target.graph_version,
-                inputs=dict(button.inputs),
+                inputs=inputs,
             )
         )
     return resolved
@@ -303,6 +318,19 @@ def _group_label(label: str | None, bucket: str, field: CollectionField) -> str:
     if field.type is FieldType.DATE and bucket == "week":
         return f"Week of {label}"
     return label
+
+
+def _clip(text: str) -> str:
+    if len(text) <= CHART_LABEL_CHARS:
+        return text
+    return text[: CHART_LABEL_CHARS - 1] + "…"
+
+
+def _with_count(title: str | None, shown: int, total: int) -> str | None:
+    if shown == total:
+        return title
+    note = f"{shown} of {total} points"
+    return f"{title} · {note}"[:120] if title else note
 
 
 def _column(field: CollectionField) -> PageTableColumn:

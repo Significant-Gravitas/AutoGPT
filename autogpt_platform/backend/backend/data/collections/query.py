@@ -201,7 +201,7 @@ def _day_count(op: str, value: Any) -> int:
         raise CollectionError(f"'{op}' takes a number of days")
     try:
         days = int(float(value))
-    except ValueError:
+    except (ValueError, OverflowError):
         raise CollectionError(f"'{op}' takes a number of days") from None
     if not 1 <= days <= 366:
         raise CollectionError(f"'{op}' takes 1 to 366 days")
