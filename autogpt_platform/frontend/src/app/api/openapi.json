@@ -16683,6 +16683,17 @@
               "minimum": 0,
               "title": "Index"
             }
+          },
+          {
+            "name": "based_on",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "description": "The revision the index was read from, refused once stale.",
+              "title": "Based On"
+            },
+            "description": "The revision the index was read from, refused once stale."
           }
         ],
         "responses": {
@@ -35712,7 +35723,12 @@
             "title": "Pin To",
             "description": "A library workflow id."
           },
-          "unpin": { "type": "boolean", "title": "Unpin", "default": false }
+          "unpin": { "type": "boolean", "title": "Unpin", "default": false },
+          "based_on": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Based On",
+            "description": "The revision the order was read from, refused once stale."
+          }
         },
         "type": "object",
         "title": "PageEdit"
@@ -39135,11 +39151,7 @@
           "graph_id": { "type": "string", "title": "Graph Id" },
           "graph_version": { "type": "integer", "title": "Graph Version" },
           "input": { "type": "string", "title": "Input" },
-          "values": {
-            "items": { "type": "string" },
-            "type": "array",
-            "title": "Values"
-          }
+          "values": { "items": {}, "type": "array", "title": "Values" }
         },
         "type": "object",
         "required": [

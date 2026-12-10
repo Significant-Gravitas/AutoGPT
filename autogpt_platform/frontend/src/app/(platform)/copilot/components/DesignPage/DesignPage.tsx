@@ -25,7 +25,7 @@ interface Props {
 }
 
 export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
-  const { onSend } = useCopilotChatActions();
+  const { onSend, chatSurface } = useCopilotChatActions();
   const [isSent, setIsSent] = useState(false);
   const output = parsePageOutput(part);
   const stored = useListPages({
@@ -72,7 +72,7 @@ export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
           applied.
         </Text>
       ) : null}
-      {output.saved && output.page.id ? (
+      {output.saved && output.page.id && chatSurface !== "share" ? (
         <NextLink href={`/pages/${output.page.id}`} className="w-fit underline">
           <Text as="span" variant="body" weight="medium">
             Open it in Pages

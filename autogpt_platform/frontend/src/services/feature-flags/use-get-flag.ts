@@ -186,8 +186,14 @@ const FLAG_RESOLUTION_TIMEOUT_MS = 5000;
  */
 export function useFlagStatus<T extends Flag>(
   flag: T,
-): { enabled: FlagValues[T]; ready: boolean; answered: boolean } {
-  const { value, resolved } = useFlagSource(flag);
+): {
+  enabled: FlagValues[T];
+  ready: boolean;
+  answered: boolean;
+  /** The answer arrived without this flag; its default stands until a later one. */
+  leftOut: boolean;
+} {
+  const { value, resolved, arrived = false } = useFlagSource(flag);
   const pwOverrides = usePwFlagOverrides();
   const override = pwFlagOverride(pwOverrides, flag) ?? envFlagOverride(flag);
 
@@ -208,15 +214,16 @@ export function useFlagStatus<T extends Flag>(
   // Until hydration ends a Playwright override can't be read yet, so a route
   // gate must not act on the default it would replace.
   if (isPwMockEnabled && pwOverrides === null) {
-    return { enabled: served, ready: false, answered: false };
+    return { enabled: served, ready: false, answered: false, leftOut: false };
   }
   if (override !== undefined || isPwMockEnabled) {
-    return { enabled: served, ready: true, answered: true };
+    return { enabled: served, ready: true, answered: true, leftOut: false };
   }
   return {
     enabled: served,
     ready: resolved || timedOut,
     answered: resolved,
+    leftOut: arrived && !resolved,
   };
 }
 
