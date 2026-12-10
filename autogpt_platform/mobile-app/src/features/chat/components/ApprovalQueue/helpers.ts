@@ -58,7 +58,7 @@ export interface ApprovalItem {
 
 export interface Receipt {
   item: ApprovalItem;
-  outcome: "approved" | "rejected" | "elsewhere";
+  outcome: "approved" | "rejected" | "elsewhere" | "unconfirmed";
   text: string;
 }
 
@@ -181,6 +181,11 @@ export function answeredReceipt(item: ApprovalItem, approved: boolean): Receipt 
 
 export function elsewhereReceipt(item: ApprovalItem): Receipt {
   return { item, outcome: "elsewhere", text: "Answered elsewhere" };
+}
+
+/** Answered, but the server never confirmed which way: this phone's answer or another's. */
+export function unconfirmedReceipt(item: ApprovalItem): Receipt {
+  return { item, outcome: "unconfirmed", text: "Answered" };
 }
 
 /** Cards answered before this screen opened whose calls have not run yet. */

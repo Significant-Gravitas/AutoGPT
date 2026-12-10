@@ -25,6 +25,7 @@ import {
   reviewAnswer,
   seededReceipts,
   turnStarts,
+  unconfirmedReceipt,
   type ApprovalItem,
   type CardStatus,
   type Receipt,
@@ -126,7 +127,7 @@ export function useApprovalQueue({ sessionID, isBusy, onTurnFollows, onToast }: 
       await refresh();
     } else {
       await refresh();
-      settleUnconfirmed(item, approved, result);
+      settleUnconfirmed(item, result);
     }
     setStatuses((prev) => {
       const next = { ...prev };
@@ -143,15 +144,16 @@ export function useApprovalQueue({ sessionID, isBusy, onTurnFollows, onToast }: 
 
   // An answer without a confirmation may still have landed, its reply lost on
   // the way back; or another device answered first, and the server refused
-  // this one. Either way a card gone from the fresh list is answered, and the
-  // server starts the next turn once none wait.
-  function settleUnconfirmed(item: ApprovalItem, approved: boolean, result: ReviewResult | null) {
+  // this one. Either way a card gone from the fresh list is answered, though
+  // which way only a confirmation says, and the server starts the next turn
+  // once none wait.
+  function settleUnconfirmed(item: ApprovalItem, result: ReviewResult | null) {
     const left = queueItems(queryClient.getQueryData<PendingReview[]>(reviewKeys.session(sessionID)));
     if (left.some((other) => other.key === item.key)) {
       setFailed((prev) => [...prev, item.key]);
       return;
     }
-    settle(result ? elsewhereReceipt(item) : answeredReceipt(item, approved), left.length === 0);
+    settle(result ? elsewhereReceipt(item) : unconfirmedReceipt(item), left.length === 0);
   }
 
   // Starts the turn with what is answered; the rest stay here, still answerable.

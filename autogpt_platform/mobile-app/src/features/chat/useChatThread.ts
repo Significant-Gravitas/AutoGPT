@@ -202,18 +202,24 @@ export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args
     }
     isFollowing.current = true;
     let isTurnFound = false;
+    let hasFailed = false;
     try {
       isTurnFound = await waitForServerTurn();
+    } catch {
+      hasFailed = true;
     } finally {
       // Released before the turn streams, so an answer given during it queues.
       isFollowing.current = false;
     }
     if (isTurnFound && isMounted.current) {
       if (isChatBusy()) followPending.current = true;
-      else await syncWithServer();
+      else await syncWithServer().catch(() => (hasFailed = true));
     }
+    // A follow queued meanwhile runs now. Each answer queues at most one, so
+    // a failed fetch retries once per answer, after a pause, never in a loop.
     if (followPending.current && isMounted.current && !isChatBusy()) {
       followPending.current = false;
+      if (hasFailed) await new Promise((resolve) => setTimeout(resolve, FOLLOW_INTERVAL_MS));
       await followServerTurn();
     }
   }
