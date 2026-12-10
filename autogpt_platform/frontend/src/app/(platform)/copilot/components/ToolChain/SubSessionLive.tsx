@@ -12,10 +12,7 @@ import { LinkSquare01Icon } from "@hugeicons/core-free-icons";
 import type { ToolUIPart } from "ai";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import {
-  getAnimationText,
-  getToolCategory,
-} from "../../tools/GenericTool/helpers";
+import { getAnimationText, getToolCategory } from "../GenericTool/helpers";
 import { useExpertMap } from "../../useExpertMap";
 import { extractToolOutputsFromRaw } from "../../helpers/convertChatSessionToUiMessages";
 import type { ChainRow } from "./helpers";
@@ -310,7 +307,9 @@ export function SubSessionPendingCard({
           size={28}
         />
         <Text
-          variant="body-medium-tight"
+          variant="body"
+          weight="medium"
+          leading="5"
           tone="emphasis"
           className="min-w-0 flex-1 truncate"
         >
@@ -331,7 +330,7 @@ export function SubSessionPendingCard({
           <Link
             href={`/copilot?sessionId=${liveSessionId}`}
             aria-label="Open sub-session"
-            className="shrink-0 rounded-full p-1 text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground-body"
+            className="shrink-0 rounded-pill p-1 text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground-body"
           >
             <Icon icon={LinkSquare01Icon} size={14} />
           </Link>

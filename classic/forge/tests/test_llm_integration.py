@@ -27,11 +27,14 @@ from forge.models.json_schema import JSONSchema
 # Skip conditions
 # ---------------------------------------------------------------------------
 HAS_OPENAI_KEY = bool(os.environ.get("OPENAI_API_KEY"))
-HAS_ANTHROPIC_KEY = bool(os.environ.get("ANTHROPIC_API_KEY"))
+# CI has no Anthropic key: it exchanges its OIDC token for ANTHROPIC_AUTH_TOKEN.
+HAS_ANTHROPIC_KEY = bool(
+    os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
+)
 
 skip_no_openai = pytest.mark.skipif(not HAS_OPENAI_KEY, reason="OPENAI_API_KEY not set")
 skip_no_anthropic = pytest.mark.skipif(
-    not HAS_ANTHROPIC_KEY, reason="ANTHROPIC_API_KEY not set"
+    not HAS_ANTHROPIC_KEY, reason="ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN not set"
 )
 
 # ---------------------------------------------------------------------------
