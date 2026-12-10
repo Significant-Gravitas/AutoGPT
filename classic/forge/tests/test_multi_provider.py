@@ -97,9 +97,14 @@ class TestAnthropicAvailability:
         ):
             monkeypatch.delenv(name, raising=False)
 
-    def test_a_token_alone_makes_anthropic_available(self, monkeypatch):
+    @pytest.mark.parametrize("api_key_variable", [None, ""], ids=["unset", "empty"])
+    def test_a_token_alone_makes_anthropic_available(
+        self, monkeypatch, api_key_variable
+    ):
         from forge.llm.providers.anthropic import AnthropicProvider
 
+        if api_key_variable is not None:
+            monkeypatch.setenv("ANTHROPIC_API_KEY", api_key_variable)
         monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "sk-ant-oat01-test")
         provider = MultiProvider()._get_provider(ModelProviderName.ANTHROPIC)
         assert isinstance(provider, AnthropicProvider)

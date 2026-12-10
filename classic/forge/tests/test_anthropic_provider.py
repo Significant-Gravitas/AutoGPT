@@ -136,9 +136,17 @@ class TestAnthropicCredentials:
         assert kwargs["api_key"] == "sk-test"
         assert kwargs["base_url"] == "https://custom.api"
 
-    def test_a_token_alone_is_sent_as_a_bearer_token(self, monkeypatch):
-        """CI has no API key: it exchanges its OIDC token for ANTHROPIC_AUTH_TOKEN."""
-        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    @pytest.mark.parametrize("api_key_variable", [None, ""], ids=["unset", "empty"])
+    def test_a_token_alone_is_sent_as_a_bearer_token(
+        self, monkeypatch, api_key_variable
+    ):
+        """CI has no API key: it exchanges its OIDC token for ANTHROPIC_AUTH_TOKEN.
+        An empty ANTHROPIC_API_KEY, which the SDK reads by itself, mustn't replace
+        the token."""
+        if api_key_variable is None:
+            monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        else:
+            monkeypatch.setenv("ANTHROPIC_API_KEY", api_key_variable)
         creds = AnthropicCredentials(auth_token=SecretStr("sk-ant-oat01-test"))
         assert creds.get_api_access_kwargs() == {"auth_token": "sk-ant-oat01-test"}
 

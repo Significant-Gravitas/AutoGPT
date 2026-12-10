@@ -277,9 +277,12 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
 
         from anthropic import AsyncAnthropic
 
-        self._client = AsyncAnthropic(
-            **self._credentials.get_api_access_kwargs()  # type: ignore
-        )
+        access = self._credentials.get_api_access_kwargs()
+        self._client = AsyncAnthropic(**access)  # type: ignore
+        if "api_key" not in access:
+            # Given no key, the SDK reads ANTHROPIC_API_KEY itself, and any key it
+            # finds, even an empty one, replaces the bearer token in its requests.
+            self._client.api_key = None
 
     async def get_available_models(self) -> Sequence[ChatModelInfo[AnthropicModelName]]:
         return await self.get_available_chat_models()
