@@ -13,6 +13,7 @@ import {
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { cn } from "@/lib/utils";
+import { formatCount } from "@/lib/pluralize";
 import Image from "next/image";
 import { isLocalStoreMediaUrl } from "@/lib/store-media";
 import { useRef, useState } from "react";
@@ -127,9 +128,7 @@ export function FeaturedAgentCard({ agent, backgroundColor }: Props) {
 
       <div className="relative mt-auto flex w-full items-center pt-3">
         <span className="text-caption text-foreground-tertiary">
-          {agent.runs === 0
-            ? "No runs"
-            : `${(agent.runs ?? 0).toLocaleString()} runs`}
+          {agent.runs === 0 ? "No runs" : formatCount(agent.runs ?? 0, "run")}
         </span>
       </div>
       {agent.creator && agent.slug && agent.agent_graph_id && (
