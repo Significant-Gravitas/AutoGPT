@@ -33,10 +33,9 @@ interface Props {
   expertName: string | null;
   onApprove: (rule?: ChatRule, scope?: RuleScope) => void;
   onReject: () => void;
-  // The note sent with the answer: undefined while closed. Without a
-  // handler the card offers none.
+  // The note sent with the answer. Without a handler the card has no field.
   answerNote?: string;
-  onAnswerNote?: (text: string | null) => void;
+  onAnswerNote?: (text: string) => void;
   // Outside the chat: why a mode-held call asks.
   note?: string | null;
   // Home's dialog pins them in its own footer.
@@ -52,14 +51,13 @@ export function ApprovalCard({
   onReject,
   note = null,
   hideActions = false,
-  answerNote,
+  answerNote = "",
   onAnswerNote,
 }: Props) {
   const fields = useApprovalFields(item);
   const reason = reasonLine(item) ?? note;
   const read = isHeldRead(item);
   const busy = status !== "idle";
-  const noteOpen = answerNote !== undefined;
   const noteable = !hideActions && !!onAnswerNote && takesNote(item);
   const reader = expertName ?? AUTOPILOT_NAME;
 
@@ -70,24 +68,12 @@ export function ApprovalCard({
       expertName={expertName}
       onApprove={onApprove}
       onReject={onReject}
-      aside={
-        noteable && !noteOpen ? (
-          <Button
-            variant="link-quiet"
-            size="inline-xs"
-            tone="quiet"
-            disabled={busy}
-            onClick={() => onAnswerNote?.("")}
-          >
-            Add a note
-          </Button>
-        ) : null
-      }
     />
   );
 
   // Nothing to read beyond the headline: the card is one row, as a list line is.
-  if (isBare(item) && !failed && !reason && !noteOpen) {
+  // The note field needs a line of its own.
+  if (isBare(item) && !failed && !reason && !noteable) {
     return (
       <article
         aria-busy={busy}
@@ -133,14 +119,13 @@ export function ApprovalCard({
             referenceTotals={item.referenceTotals}
           />
         )}
-        {noteable && noteOpen && (
+        {noteable && (
           <ApprovalNoteField
             id={`approval-note-${item.reviewId}`}
             reader={reader}
             value={answerNote}
             disabled={busy}
             onChange={(text) => onAnswerNote?.(text)}
-            onClose={() => onAnswerNote?.(null)}
           />
         )}
         {actions}

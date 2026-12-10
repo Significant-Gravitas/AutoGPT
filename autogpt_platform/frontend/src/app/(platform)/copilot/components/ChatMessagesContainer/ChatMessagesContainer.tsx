@@ -24,7 +24,11 @@ import { CopilotPendingReviews } from "../CopilotPendingReviews/CopilotPendingRe
 import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages";
 import { hideKickoffMessages } from "../../expertKickoff";
 import { Text } from "@/components/atoms/Text/Text";
-import { answeredLabel, getHeldCallRowKind } from "./heldCallRows";
+import {
+  answeredLabel,
+  getHeldCallRowKind,
+  heldNoteText,
+} from "./heldCallRows";
 import { extractReviewTargets, getLatestCompactionPhase } from "./helpers";
 import { reviewRefetchKey } from "./reviewRefetchKey";
 import {
@@ -477,10 +481,11 @@ export function ChatMessagesContainer({
     if (getRowHeldCallKind(message) === "answered") {
       return (
         <Text tone="muted" variant="small" className="py-1 text-center">
-          {answeredLabel(renderRows, rowIndex)}
+          {answeredLabel(renderRows, rowIndex, expertIdentity?.name)}
         </Text>
       );
     }
+    const shown = asNoteBubble(message);
 
     const isLastRow = rowIndex === renderRows.length - 1;
     const isAssistant = message.role === "assistant";
@@ -503,7 +508,7 @@ export function ChatMessagesContainer({
 
     return (
       <MessageRow
-        message={message}
+        message={shown}
         isLastAssistant={isLastAssistant}
         isLatestAnswer={isLatestAnswer}
         isCurrentlyStreaming={isCurrentlyStreaming}
@@ -710,15 +715,28 @@ function getRowHeldCallKind(message: ChatMessage) {
 }
 
 // A held call's result row renders nothing, so it stays out of the list: an
-// empty row would still take a gap.
+// empty row would still take a gap. One that carries the person's note shows
+// the note as their own message.
 function toTranscriptRows(renderRows: ChatMessage[]): TranscriptRow[] {
   const rows: TranscriptRow[] = [];
   renderRows.forEach((message, rowIndex) => {
-    if (getRowHeldCallKind(message) !== "result") {
+    if (
+      getRowHeldCallKind(message) !== "result" ||
+      heldNoteText(message.metadata) !== null
+    ) {
       rows.push({ message, rowIndex });
     }
   });
   return rows;
+}
+
+// The result row's note as a plain user message; the row itself, which
+// carries the call's output for the model, is never shown.
+function asNoteBubble(message: ChatMessage): ChatMessage {
+  if (getRowHeldCallKind(message) !== "result") return message;
+  const text = heldNoteText(message.metadata);
+  if (text === null) return message;
+  return { ...message, parts: [{ type: "text", text }], metadata: undefined };
 }
 
 /** Whether the last assistant message's last text part is a persisted error

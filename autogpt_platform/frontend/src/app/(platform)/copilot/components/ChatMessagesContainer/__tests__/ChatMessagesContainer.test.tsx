@@ -1944,27 +1944,76 @@ describe("ChatMessagesContainer — held call rows", () => {
   it.each([
     [
       "rejected",
-      'Approval answered: Post to "a.example.com" (“Use the shared drive instead”). ' +
-        "Declined; your note was sent to Otto.",
+      'Approval answered: Post to "a.example.com". Declined; your note was sent to Otto.',
+      "Rejected: Use the shared drive instead",
     ],
     [
       "approved",
-      'Approval answered: Post to "a.example.com" (“Use the shared drive instead”). ' +
-        "Result sent to Otto, with your note.",
+      'Approval answered: Post to "a.example.com". Result sent to Otto, with your note.',
+      "Approved: Use the shared drive instead",
     ],
     [
       "expired",
-      'Approval answered: Post to "a.example.com" (“Use the shared drive instead”). ' +
-        "Expired; nothing was sent to Otto. Your note was sent to Otto.",
+      'Approval answered: Post to "a.example.com". Expired; nothing was sent to Otto. ' +
+        "Your note was sent to Otto.",
+      "Use the shared drive instead",
     ],
-  ])("shows the note sent with a %s card", (outcome, label) => {
+  ])(
+    "shows the note sent with a %s card as the person's own message",
+    (outcome, label, bubble) => {
+      render(
+        <ChatMessagesContainer
+          {...baseProps}
+          messages={answeredCards([
+            {
+              id: "a",
+              outcome,
+              read: false,
+              note: "Use the shared drive instead",
+            },
+          ])}
+        />,
+      );
+
+      expect(screen.getByText(label)).toBeDefined();
+      const own = screen
+        .getAllByTestId("message-user")
+        .find((row) => row.textContent?.includes(bubble));
+      expect(own?.textContent).toBe(bubble);
+      // What the model reads stays out of the chat.
+      expect(screen.queryByText(/held_call_result/)).toBeNull();
+    },
+  );
+
+  it("shows no message for a card answered without a note", () => {
     render(
       <ChatMessagesContainer
         {...baseProps}
         messages={answeredCards([
+          { id: "a", outcome: "rejected", read: false },
+        ])}
+      />,
+    );
+
+    expect(screen.queryAllByTestId("message-user")).toHaveLength(0);
+  });
+
+  it("names the Expert in the line, in an Expert's chat", () => {
+    render(
+      <ChatMessagesContainer
+        {...baseProps}
+        expertIdentity={{
+          id: "e1",
+          name: "Frankie",
+          avatarUrl: null,
+          role: null,
+          isArchived: false,
+          readOnlyReason: null,
+        }}
+        messages={answeredCards([
           {
             id: "a",
-            outcome,
+            outcome: "rejected",
             read: false,
             note: "Use the shared drive instead",
           },
@@ -1972,7 +2021,11 @@ describe("ChatMessagesContainer — held call rows", () => {
       />,
     );
 
-    expect(screen.getByText(label)).toBeDefined();
+    expect(
+      screen.getByText(
+        'Approval answered: Post to "a.example.com". Declined; your note was sent to Frankie.',
+      ),
+    ).toBeDefined();
   });
 
   interface AnsweredCard {

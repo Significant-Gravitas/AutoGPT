@@ -36,9 +36,11 @@ export function countHeldCalls(
 
 // What a wake row says: the cards its turn delivered, by their own headlines,
 // and what each answer sent on, from the result row's recorded outcome.
+// `who` hears the answers: the chat's Expert, or Otto.
 export function answeredLabel(
   messages: UIMessage<unknown, UIDataTypes, UITools>[],
   wakeIndex: number,
+  who: string = AUTOPILOT_NAME,
 ): string {
   const asks = new Map<string, string>();
   for (const message of messages.slice(0, wakeIndex)) {
@@ -70,18 +72,17 @@ export function answeredLabel(
       recorded === "closed" && isHeldReadId(str(held?.review_id))
         ? "closed-read"
         : recorded;
-    const note = str(held?.note);
     const group = byOutcome.get(kind) ?? { names: [], noted: false };
     byOutcome.set(kind, {
-      names: [...group.names, note ? `${name} (“${shortNote(note)}”)` : name],
-      noted: group.noted || note !== null,
+      names: [...group.names, name],
+      noted: group.noted || str(held?.note) !== null,
     });
   }
   if (!byOutcome.size) return "Approval answered";
   const clauses = [...byOutcome].map(([outcome, { names, noted }]) =>
     [
       `${names.join(", ")}.`,
-      outcome && sentOn(outcome, names.length > 1, noted),
+      outcome && sentOn(outcome, names.length > 1, noted, who),
     ]
       .filter(Boolean)
       .join(" "),
@@ -89,44 +90,57 @@ export function answeredLabel(
   return `Approval answered: ${clauses.join(" ")}`;
 }
 
+// The note a person sent with their answer, as their own message reads it:
+// "Rejected: use the shared drive instead". Null when they wrote none.
+export function heldNoteText(metadata: unknown): string | null {
+  if (getHeldCallRowKind(metadata) !== "result") return null;
+  const held = (metadata as { held_call: Record<string, unknown> }).held_call;
+  const note = str(held?.note);
+  if (!note) return null;
+  const read = isHeldReadId(str(held?.review_id));
+  const outcome = str(held?.outcome);
+  if (outcome === "approved")
+    return `${read ? "Released" : "Approved"}: ${note}`;
+  if (outcome === "rejected")
+    return `${read ? "Kept out" : "Rejected"}: ${note}`;
+  return note;
+}
+
 // Every answer writes a result row, but only an approval's carries a result;
 // a note written with the answer goes with it whatever came of the card.
-function sentOn(outcome: AnswerKind, several: boolean, noted: boolean): string {
-  const clause = outcomeClause(outcome, several, noted);
+function sentOn(
+  outcome: AnswerKind,
+  several: boolean,
+  noted: boolean,
+  who: string,
+): string {
+  const clause = outcomeClause(outcome, several, noted, who);
   if (!noted || outcome === "approved" || outcome === "rejected") return clause;
-  return `${clause} ${several ? "Your notes were" : "Your note was"} sent to ${AUTOPILOT_NAME}.`;
+  return `${clause} ${several ? "Your notes were" : "Your note was"} sent to ${who}.`;
 }
 
 function outcomeClause(
   outcome: AnswerKind,
   several: boolean,
   noted: boolean,
+  who: string,
 ): string {
   switch (outcome) {
     case "approved":
-      return `${several ? "Results" : "Result"} sent to ${AUTOPILOT_NAME}${noted ? ", with your note" : ""}.`;
+      return `${several ? "Results" : "Result"} sent to ${who}${noted ? ", with your note" : ""}.`;
     case "rejected":
       return noted
-        ? `Declined; your note was sent to ${AUTOPILOT_NAME}.`
-        : `Declined; nothing was sent to ${AUTOPILOT_NAME}.`;
+        ? `Declined; your note was sent to ${who}.`
+        : `Declined; nothing was sent to ${who}.`;
     case "expired":
-      return `Expired; nothing was sent to ${AUTOPILOT_NAME}.`;
+      return `Expired; nothing was sent to ${who}.`;
     case "closed":
       return "Closed; nothing ran.";
     case "closed-read":
-      return `Closed; nothing was released, or ${AUTOPILOT_NAME} already had it.`;
+      return `Closed; nothing was released, or ${who} already had it.`;
     case "unknown":
       return "Unclear; check before relying on it.";
   }
-}
-
-const NOTE_SHOWN_CHARS = 140;
-
-function shortNote(note: string): string {
-  const line = note.split(/\s+/).join(" ");
-  return line.length > NOTE_SHOWN_CHARS
-    ? `${line.slice(0, NOTE_SHOWN_CHARS - 1).trimEnd()}…`
-    : line;
 }
 
 function heldReviewId(output: unknown): string | null {

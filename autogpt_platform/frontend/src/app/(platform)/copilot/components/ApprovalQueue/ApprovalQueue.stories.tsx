@@ -243,16 +243,13 @@ export const SendFailed: Story = {
   parameters: { msw: { handlers: [answerAfter(300, 503)] } },
 };
 
-// The optional note, opened and typed; Approve or Reject sends it with the answer.
+// The optional note, typed; Approve or Reject sends it with the answer.
 export const WithANote: Story = {
   args: queueOf([folder("a", "Q3 reports")]),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await userEvent.click(
-      await canvas.findByRole("button", { name: "Add a note" }),
-    );
     await userEvent.type(
-      canvas.getByRole("textbox", { name: "Note for Otto" }),
+      await canvas.findByRole("textbox", { name: "Note for Otto" }),
       "Use the shared drive instead",
     );
   },

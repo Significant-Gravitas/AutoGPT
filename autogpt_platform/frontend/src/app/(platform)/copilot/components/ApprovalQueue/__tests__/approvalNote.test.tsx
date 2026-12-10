@@ -46,11 +46,8 @@ function renderQueue(expertName: string | null = null) {
   );
 }
 
-async function openNote(reader = "Otto") {
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Add a note" }),
-  );
-  return screen.getByRole("textbox", { name: `Note for ${reader}` });
+async function noteField(reader = "Otto") {
+  return screen.findByRole("textbox", { name: `Note for ${reader}` });
 }
 
 afterEach(() => {
@@ -61,10 +58,7 @@ test("a card answered without a note sends what it sent before", async () => {
   const sent = serve();
   renderQueue();
 
-  expect(
-    await screen.findByRole("button", { name: "Add a note" }),
-  ).toBeDefined();
-  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(((await noteField()) as HTMLInputElement).value).toBe("");
   await userEvent.click(screen.getByRole("button", { name: "Reject" }));
 
   await waitFor(() => expect(sent).toHaveLength(1));
@@ -78,16 +72,15 @@ test("a card answered without a note sends what it sent before", async () => {
 });
 
 test.each([
-  ["Reject", false],
-  ["Approve", true],
+  ["Reject", false, "Rejected"],
+  ["Approve", true, "Approved"],
 ])(
-  "%s sends the note with the decision, in one request",
-  async (button, approved) => {
+  "%s sends the note with the decision, in one request, and shows it",
+  async (button, approved, receipt) => {
     const sent = serve();
     renderQueue();
 
-    const field = await openNote();
-    await userEvent.type(field, "  Use the shared drive instead ");
+    await userEvent.type(await noteField(), "  Use the shared drive instead ");
     await userEvent.click(screen.getByRole("button", { name: button }));
 
     await waitFor(() => expect(sent).toHaveLength(1));
@@ -98,15 +91,17 @@ test.each([
         message: "Use the shared drive instead",
       }),
     ]);
+    // The answer's receipt keeps the note in view until the chat shows it.
+    expect(await screen.findByText(`· ${receipt}`)).toBeDefined();
+    expect(screen.getByText("“Use the shared drive instead”")).toBeDefined();
   },
 );
 
-test("a note left empty sends no message", async () => {
+test("a note left blank sends no message", async () => {
   const sent = serve();
   renderQueue();
 
-  const field = await openNote();
-  await userEvent.type(field, "   ");
+  await userEvent.type(await noteField(), "   ");
   await userEvent.click(screen.getByRole("button", { name: "Reject" }));
 
   await waitFor(() => expect(sent).toHaveLength(1));
@@ -117,8 +112,7 @@ test("the note field keeps what was typed, and Enter answers nothing", async () 
   const sent = serve();
   renderQueue();
 
-  const field = (await openNote()) as HTMLInputElement;
-  expect(document.activeElement).toBe(field);
+  const field = (await noteField()) as HTMLInputElement;
   await expectTypingKept(field, "共有ドライブを使って");
   await userEvent.type(field, "{Enter}");
 
@@ -126,47 +120,46 @@ test("the note field keeps what was typed, and Enter answers nothing", async () 
   expect(field.value).toBe("共有ドライブを使って");
 });
 
-test("Escape on an empty note puts the link back", async () => {
-  serve();
-  renderQueue();
-
-  await openNote();
-  await userEvent.keyboard("{Escape}");
-
-  expect(screen.queryByRole("textbox")).toBeNull();
-  expect(screen.getByRole("button", { name: "Add a note" })).toBeDefined();
-});
-
-test("in an Expert's chat the note is addressed to the Expert", async () => {
-  serve();
+test("in an Expert's chat the card names the Expert, not Otto", async () => {
+  serve([folder("a", "Q3 reports", 6), folder("b", "Invoices", 5)]);
   renderQueue("Frankie");
 
-  expect(await openNote("Frankie")).toBeDefined();
+  expect(
+    await screen.findAllByRole("textbox", { name: "Note for Frankie" }),
+  ).toHaveLength(2);
+  expect(
+    screen.getByText(
+      "Ask First is on, so Frankie asks before changing anything outside the workspace.",
+    ),
+  ).toBeDefined();
+  await userEvent.click(screen.getByRole("button", { name: "Reject all 2…" }));
+  expect(
+    screen.getByText("Reject all 2? Frankie will be told none of them ran."),
+  ).toBeDefined();
+  expect(screen.queryByText(/Otto/)).toBeNull();
 });
 
-test("a workflow step's card offers no note, since its answer goes to the run", async () => {
+test("a workflow step's card has no note, since its answer goes to the run", async () => {
   serve([
     heldReview({ id: "step", tool: "workflow_step", args: { input: {} } }),
   ]);
   renderQueue();
 
   await screen.findByRole("button", { name: "Reject" });
-  expect(screen.queryByRole("button", { name: "Add a note" })).toBeNull();
+  expect(screen.queryByRole("textbox")).toBeNull();
 });
 
 test("a send that failed keeps the note, and the retry sends it", async () => {
   const sent = serve(undefined, true);
   renderQueue();
 
-  const field = await openNote();
-  await userEvent.type(field, "Use the shared drive instead");
+  await userEvent.type(await noteField(), "Use the shared drive instead");
   await userEvent.click(screen.getByRole("button", { name: "Reject" }));
   await screen.findByRole("alert");
 
-  expect(
-    (screen.getByRole("textbox", { name: "Note for Otto" }) as HTMLInputElement)
-      .value,
-  ).toBe("Use the shared drive instead");
+  expect(((await noteField()) as HTMLInputElement).value).toBe(
+    "Use the shared drive instead",
+  );
   await userEvent.click(screen.getByRole("button", { name: "Reject" }));
 
   await waitFor(() => expect(sent).toHaveLength(2));
@@ -182,12 +175,10 @@ test("answering several cards at once sends each card's own note", async () => {
   ]);
   renderQueue();
 
-  const [first] = await screen.findAllByRole("button", { name: "Add a note" });
-  await userEvent.click(first);
-  await userEvent.type(
-    screen.getByRole("textbox", { name: "Note for Otto" }),
-    "Put it under Finance",
-  );
+  const [first] = await screen.findAllByRole("textbox", {
+    name: "Note for Otto",
+  });
+  await userEvent.type(first, "Put it under Finance");
   await userEvent.click(screen.getByRole("button", { name: "Approve both" }));
 
   await waitFor(() => expect(sent).toHaveLength(1));

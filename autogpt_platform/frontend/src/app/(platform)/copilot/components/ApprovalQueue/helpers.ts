@@ -225,7 +225,16 @@ export function modeLabel(mode: string | null) {
   return null;
 }
 
-export function modeLine(mode: string | null) {
+// In an Expert's chat the line names the Expert, who is not "he".
+export function modeLine(
+  mode: string | null,
+  expertName: string | null = null,
+) {
+  if (expertName) {
+    if (mode === "ask_first")
+      return `Ask First is on, so ${expertName} asks before changing anything outside the workspace.`;
+    return `${expertName} asks before anything that reaches outside the platform.`;
+  }
   if (mode === "ask_first")
     return `Ask First is on, so ${AUTOPILOT_NAME} asks before he changes anything outside his workspace.`;
   return `${AUTOPILOT_NAME} asks before anything that reaches outside the platform.`;

@@ -22,6 +22,8 @@ import { duration } from "@/components/styles/motion";
 
 export interface Receipt extends HeldReceipt {
   item: ApprovalItem;
+  // The note sent with the answer, shown with it.
+  note?: string;
 }
 
 interface Args {
@@ -106,7 +108,7 @@ export function useApprovalQueue({
     seen.current = new Map(items.map((item) => [item.reviewId, item]));
   }, [items]);
 
-  // null closes the note; an empty string opens it.
+  // null forgets the note, once its answer is sent.
   function setNote(ids: string[], text: string | null) {
     setNotes((prev) => {
       const next = { ...prev };
@@ -161,6 +163,7 @@ export function useApprovalQueue({
           item,
           outcome: approved ? ("approved" as const) : ("rejected" as const),
           text: receiptText(item, approved),
+          note: notes[item.reviewId]?.trim() || undefined,
         })),
       ]);
       setConfirmRejectAll(false);
@@ -246,7 +249,7 @@ export function useApprovalQueue({
     expand: () => setCollapsedOver(null),
     statusOf: (id: string) => statuses[id] ?? "idle",
     hasFailed: (id: string) => failed.includes(id),
-    noteOf: (id: string): string | undefined => notes[id],
+    noteOf: (id: string) => notes[id] ?? "",
     setNote: (id: string, text: string | null) => setNote([id], text),
     openId,
     setOpenId,
@@ -278,7 +281,7 @@ function isTurnStarting(
 }
 
 // What the person wrote with the answer, which Otto reads with the decision;
-// nothing at all when the note is closed or blank.
+// nothing at all when the note is blank.
 function noteMessage(note: string | undefined) {
   const message = note?.trim();
   return message ? { message } : {};

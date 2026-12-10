@@ -3,6 +3,7 @@
 import type { HomeExpert } from "@/app/api/__generated__/models/homeExpert";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { HeldReviewDialog } from "@/app/(platform)/home/components/NeedsYou/components/HeldReviewDialog";
+import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { cn } from "@/lib/utils";
 import { ApprovalCard } from "./components/ApprovalCard/ApprovalCard";
 import { CompactApprovalLine } from "./components/CompactApprovalLine";
@@ -111,7 +112,7 @@ export function ApprovalQueue({
       />
       {showModeLine && pending.length > 0 && (
         <p className="border-b border-separator px-4 py-2 text-body text-foreground-tertiary">
-          {modeLine(mode)}
+          {modeLine(mode, expertName)}
         </p>
       )}
       <ol className="divide-y divide-separator">
@@ -157,6 +158,7 @@ export function ApprovalQueue({
       </ul>
       {(pending.length >= 2 || queue.canContinue) && (
         <QueueFooter
+          who={expertName ?? AUTOPILOT_NAME}
           rejectAll={
             pending.length >= 2
               ? {
