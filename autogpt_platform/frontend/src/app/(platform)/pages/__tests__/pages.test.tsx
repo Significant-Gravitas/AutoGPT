@@ -253,6 +253,27 @@ test("renaming and undoing a change reach their routes", async () => {
   await waitFor(() => expect(restored).toHaveBeenCalledTimes(1));
 });
 
+test("changing a section with Otto names the page by title and links it", async () => {
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () => HttpResponse.json(page())),
+  );
+
+  render(<PageViewPage />);
+
+  const [change] = await screen.findAllByRole("button", {
+    name: /with Otto$/,
+  });
+  await userEvent.click(change);
+
+  expect(router.push).toHaveBeenCalledWith("/copilot?sessionId=chat-1");
+  const prompt = sessionStorage.getItem(COPILOT_PROMPT_KEYS.prompt);
+  expect(prompt).toMatch(/^On my page "Competitors", change /);
+  expect(prompt).not.toContain("page-1");
+  expect(sessionStorage.getItem(COPILOT_PROMPT_KEYS.reference)).toBe(
+    "[Competitors](/pages/page-1)",
+  );
+});
+
 test("another account's page reads as unavailable", async () => {
   server.use(
     http.get("/api/proxy/api/pages/:pageID", () =>

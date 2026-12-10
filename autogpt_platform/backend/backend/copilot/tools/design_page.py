@@ -219,7 +219,8 @@ async def _save(
     page = await resolve_record(user_id, saved)
     where = " It also opens with the workflow in the library." if pin else ""
     return _page_response(
-        f"Saved at revision {saved.revision}. The page is in Pages.{where}",
+        f"Saved at revision {saved.revision}. The page is in Pages; link it as "
+        f"/pages/{saved.id}.{where}",
         session_id,
         page,
         saved=True,

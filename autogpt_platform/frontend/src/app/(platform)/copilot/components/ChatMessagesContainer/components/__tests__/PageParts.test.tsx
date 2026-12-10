@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import output from "../../../DesignPage/__tests__/pageOutput.json";
 import { APPLY_MESSAGE, DISCARD_MESSAGE } from "../../../DesignPage/helpers";
 import { CopilotChatActionsProvider } from "../../../CopilotChatActionsProvider/CopilotChatActionsProvider";
+import { useCopilotUIStore } from "../../../../store";
 import type { MessagePart } from "../../helpers";
 import { ChainMessageParts } from "../ChainMessageParts";
 
@@ -72,19 +73,24 @@ describe("page preview card", () => {
     expect(onSend).toHaveBeenCalledWith(message);
   });
 
-  it("links a saved page into Pages and offers no buttons", () => {
+  it("shows a saved page as a card that opens it in the panel, with no buttons", () => {
     const page = { ...output.page, id: "page-1", revision: 1 };
     server.use(
       http.get("*/api/pages", () =>
         HttpResponse.json({ pages: [listed("page-1", 1)] }),
       ),
     );
+    useCopilotUIStore.getState().closeArtifactPanel();
     renderParts([pagePart({ output: { ...output, saved: true, page } })]);
 
     expect(screen.getByText("Page saved")).toBeDefined();
+    // The page itself is in the card; drawing it here too showed it twice.
+    expect(screen.queryByText("Pick a keyword to draft.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
-    const link = screen.getByRole("link", { name: "Open it in Pages" });
-    expect(link.getAttribute("href")).toBe("/pages/page-1");
+    fireEvent.click(screen.getByRole("button", { name: "Posts Page" }));
+    expect(
+      useCopilotUIStore.getState().artifactPanel.activeArtifact,
+    ).toMatchObject({ id: "page-1", page: true });
   });
 
   it("refuses to apply a preview of a page that has moved on", async () => {

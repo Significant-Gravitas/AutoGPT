@@ -298,7 +298,10 @@ test("a stale section says so, and asking Otto reopens the page's chat", async (
 
   expect(router.push).toHaveBeenCalledWith("/copilot?sessionId=chat-1");
   expect(sessionStorage.getItem(COPILOT_PROMPT_KEYS.prompt)).toContain(
-    'On my page "Lead research" (page id page-1), change section 2',
+    'On my page "Lead research", change section 2',
+  );
+  expect(sessionStorage.getItem(COPILOT_PROMPT_KEYS.reference)).toBe(
+    "[Lead research](/pages/page-1)",
   );
   expect(sessionStorage.getItem(COPILOT_PROMPT_KEYS.autosubmit)).toBeNull();
 });

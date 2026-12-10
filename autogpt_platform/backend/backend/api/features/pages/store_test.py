@@ -308,6 +308,7 @@ async def test_the_tool_previews_saves_updates_reads_and_refuses_a_stale_save(
     assert (
         created["saved"] is True
         and created["page"]["pinned_library_agent_id"] == workflow
+        and f"/pages/{page_id}" in created["message"]
     )
     assert read["design"]["title"] == "First"
     assert unbased["error"] == "invalid_page"

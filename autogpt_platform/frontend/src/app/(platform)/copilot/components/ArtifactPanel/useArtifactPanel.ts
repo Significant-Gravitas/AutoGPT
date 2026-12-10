@@ -56,7 +56,8 @@ export function useArtifactPanel() {
     classification.type !== "video" &&
     classification.type !== "download-only" &&
     classification.type !== "pdf" &&
-    classification.type !== "expert";
+    classification.type !== "expert" &&
+    classification.type !== "page";
 
   function handleCopy() {
     if (!activeArtifact || !canCopy) return;

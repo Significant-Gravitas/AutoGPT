@@ -59,6 +59,8 @@ export interface ArtifactRef {
   sizeBytes?: number;
   /** Set when the ref is an expert rather than a workspace file. */
   expert?: ExpertArtifact;
+  /** Set when the ref is one of the user's pages: `id` is the page's. */
+  page?: true;
   /** Set once Otto has overwritten the file: the id it had when the panel first
    *  showed it. Versions sharing this are one document to the panel: same place
    *  on the page, same source view. */
@@ -214,7 +216,9 @@ function persistCompletedSessions(ids: Set<string>) {
 interface CopilotUIState {
   /** Prompt extracted from URL hash (e.g. /copilot#prompt=...) for input prefill. */
   initialPrompt: string | null;
-  setInitialPrompt: (prompt: string | null) => void;
+  /** Sent after the prompt's text but never shown in the composer, e.g. a page link. */
+  initialPromptReference: string | null;
+  setInitialPrompt: (prompt: string | null, reference?: string | null) => void;
 
   /** Text of a message that never went out. Unlike `initialPrompt`, the
    *  composer adds it to whatever the user has typed since. */
@@ -355,7 +359,9 @@ let _computerOverClosedPanel = false;
 
 export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
   initialPrompt: null,
-  setInitialPrompt: (prompt) => set({ initialPrompt: prompt }),
+  initialPromptReference: null,
+  setInitialPrompt: (prompt, reference = null) =>
+    set({ initialPrompt: prompt, initialPromptReference: reference }),
 
   recoveredDraft: null,
   restoreDraft: (text) =>

@@ -7,8 +7,9 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import type { ToolUIPart } from "ai";
-import NextLink from "next/link";
 import { useState } from "react";
+import { ArtifactCard } from "../ArtifactCard/ArtifactCard";
+import { pageArtifactRef } from "../ChatMessagesContainer/pageLinks";
 import { useCopilotChatActions } from "../CopilotChatActionsProvider/useCopilotChatActions";
 import { GenericTool } from "../GenericTool/GenericTool";
 import {
@@ -65,7 +66,7 @@ export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
       >
         {output.saved ? "Page saved" : "Page preview"}
       </Text>
-      <Page page={output.page} />
+      {output.saved ? null : <Page page={output.page} />}
       {outdated ? (
         <Text variant="body" tone="secondary" role="status">
           A newer version of this page exists, so this preview can&apos;t be
@@ -73,11 +74,9 @@ export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
         </Text>
       ) : null}
       {output.saved && output.page.id ? (
-        <NextLink href={`/pages/${output.page.id}`} className="w-fit underline">
-          <Text as="span" variant="body" weight="medium">
-            Open it in Pages
-          </Text>
-        </NextLink>
+        <ArtifactCard
+          artifact={pageArtifactRef(output.page.id, output.page.title)}
+        />
       ) : !output.saved && !outdated ? (
         <div className="flex gap-2">
           <Button
