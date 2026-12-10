@@ -269,7 +269,6 @@ export const NoteInTheChat: StoryObj = {
     >
       <div className="flex h-[28rem] flex-col">
         <ChatMessagesContainer
-          readOnly
           status="ready"
           error={undefined}
           isLoading={false}
@@ -321,6 +320,14 @@ export const NoteInTheChat: StoryObj = {
       </div>
     </CopilotChatActionsProvider>
   ),
+  // The card is answered, so nothing waits any more.
+  parameters: {
+    msw: {
+      handlers: [
+        http.get("*/api/review/session/*", () => HttpResponse.json([])),
+      ],
+    },
+  },
 };
 
 export const Narrow: Story = {
