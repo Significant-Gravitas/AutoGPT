@@ -1,6 +1,7 @@
 """Tests for chat API routes: session title update, file attachment validation, usage, and rate limiting."""
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -7437,6 +7438,64 @@ def test_auto_routing_keeps_the_chat_with_otto_when_nobody_fits(
     assert response.json()["expert_id"] is None
     assert response.json()["metadata"]["auto_routed"] is False
     assert create.call_args.kwargs["expert_id"] is None
+
+
+@pytest.mark.parametrize("posthog_state", ["no client", "no such flag", "unreachable"])
+def test_auto_routing_is_off_unless_posthog_turns_it_on(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+    posthog_state: str,
+) -> None:
+    """Prod has no ``copilot-auto-routing`` flag: the real flag reader (not a
+    patched one) must read a missing key, a missing flag and an unreachable
+    PostHog all as off, so Jev is never asked."""
+    from backend.util import feature_flag
+    from backend.util.feature_flag import posthog as flag_posthog
+
+    # No env override either: prod sets none.
+    mocker.patch.dict("os.environ", {}, clear=False)
+    for name in (
+        "FORCE_FLAG_COPILOT_AUTO_ROUTING",
+        "NEXT_PUBLIC_FORCE_FLAG_COPILOT_AUTO_ROUTING",
+        "FORCE_ALL_FLAGS",
+        "NEXT_PUBLIC_FORCE_ALL_FLAGS",
+    ):
+        os.environ.pop(name, None)
+    flag_client = MagicMock()
+    if posthog_state == "no such flag":
+        flag_client.get_feature_flag_result.return_value = None
+    elif posthog_state == "unreachable":
+        flag_client.get_feature_flag_result.side_effect = ConnectionError("down")
+    mocker.patch.object(
+        flag_posthog,
+        "get_flag_client",
+        return_value=None if posthog_state == "no client" else flag_client,
+    )
+    mocker.patch.object(flag_posthog, "_known_unanswered", return_value=False)
+    mocker.patch.object(
+        feature_flag,
+        "_fetch_user_context_status",
+        new=AsyncMock(
+            return_value=(feature_flag._anonymous_context(test_user_id), True)
+        ),
+    )
+    create = _mock_create_chat_session(mocker)
+    pick = mocker.patch.object(
+        chat_routes.auto_routing,
+        "pick_expert",
+        new_callable=AsyncMock,
+        return_value=_make_expert("expert-1"),
+    )
+
+    response = client.post(
+        "/sessions", json={"route_message": "Draft this week's newsletter"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["expert_id"] is None
+    assert response.json()["metadata"]["auto_routed"] is False
+    pick.assert_not_awaited()
+    assert create.call_args.kwargs["auto_routed"] is False
 
 
 def test_auto_routing_does_nothing_while_the_flag_is_off(
