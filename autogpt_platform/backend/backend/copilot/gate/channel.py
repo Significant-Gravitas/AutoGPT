@@ -195,7 +195,12 @@ def _reason_line(payload: dict[str, Any]) -> str | None:
         return None
     if kind == "supervisor":
         doubt = payload.get("doubt")
-        return supervisor_line(reason, doubt if isinstance(doubt, str) else None)
+        decided_by = payload.get("decided_by")
+        return supervisor_line(
+            reason,
+            doubt if isinstance(doubt, str) else None,
+            decided_by if isinstance(decided_by, str) else None,
+        )
     if kind in ("subject", "rule"):
         return reason
     if kind == "spend":

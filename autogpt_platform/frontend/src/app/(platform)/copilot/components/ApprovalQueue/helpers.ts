@@ -66,6 +66,8 @@ export interface ApprovalItem {
   reasonKind: ReasonKind;
   // Null on the LLM's own verdict and on a row written before.
   doubt: Doubt | null;
+  // Which supervisor judged ("llm", "jev+llm"); null when no model did.
+  decidedBy: string | null;
   mode: string | null;
   // A held read's flagged passage, which the card quotes.
   passage: string | null;
@@ -117,6 +119,7 @@ export function toApprovalItem(review: PendingHumanReviewModel): ApprovalItem {
     reason: str(payload, "reason") ?? "",
     reasonKind: (str(payload, "reason_kind") as ReasonKind | null) ?? "mode",
     doubt: toDoubt(payload.doubt),
+    decidedBy: str(payload, "decided_by"),
     mode: str(payload, "mode"),
     passage: str(payload, "passage"),
     spend: toSpend(payload.spend),
@@ -210,7 +213,7 @@ export function reasonLine(item: ApprovalItem): string | null {
     return `It contains instructions aimed at ${item.reader}, so it was held back. ${item.reader} hasn't seen it.`;
   if (!item.reason) return null;
   if (item.reasonKind === "supervisor")
-    return supervisorLine(item.reason, item.doubt);
+    return supervisorLine(item.reason, item.doubt, item.decidedBy);
   if (item.reasonKind === "subject" || item.reasonKind === "rule")
     return item.reason;
   return null;

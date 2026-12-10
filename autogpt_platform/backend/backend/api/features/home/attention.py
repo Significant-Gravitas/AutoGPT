@@ -142,7 +142,7 @@ def _gate_payload(review: PendingHumanReviewModel) -> GateReviewPayload | None:
 
 def _gate_reason(gate: GateReviewPayload, review: PendingHumanReviewModel) -> str:
     if gate.reason_kind == "supervisor" and gate.reason:
-        return supervisor_line(gate.reason, gate.doubt)
+        return supervisor_line(gate.reason, gate.doubt, gate.decided_by)
     if gate.reason_kind in ("subject", "rule", "content") and gate.reason:
         return gate.reason
     return f"{review.expert_name or AUTOPILOT_NAME} is waiting for your approval."
