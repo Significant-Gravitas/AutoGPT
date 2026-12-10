@@ -165,6 +165,22 @@ describe("Settings memory page", () => {
     await waitFor(() => expect(forgotten).toEqual(["edge-2"]));
   });
 
+  it("names a memory with no text by the two things it connects", async () => {
+    mockHappyPath();
+    server.use(
+      getListMyMemoryFactsMockHandler200({
+        expert_id: null,
+        items: [{ ...FACTS.items[0], fact: "" }],
+      }),
+    );
+    render(<SettingsMemoryPage />);
+
+    expect(await screen.findByText("User → Emberline")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: 'Forget "User → Emberline"' }),
+    ).toBeDefined();
+  });
+
   it("gates the scope erase behind typed confirmation", async () => {
     mockHappyPath();
     let erased = false;
