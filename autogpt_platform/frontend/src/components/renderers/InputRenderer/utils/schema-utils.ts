@@ -16,6 +16,12 @@ export function isOneOfSchema(schema: RJSFSchema | undefined): boolean {
   );
 }
 
+/** True for a schema that declares no type, such as an `Any` input's or a
+ * `list[Any]`'s items. */
+export function isUntypedSchema(schema: RJSFSchema): boolean {
+  return !schema.type && !schema.anyOf && !schema.oneOf && !schema.allOf;
+}
+
 export const isAnyOfChild = (
   uiSchema: UiSchema<any, RJSFSchema, any> | undefined,
 ): boolean => {

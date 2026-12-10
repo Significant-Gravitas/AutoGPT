@@ -1,8 +1,11 @@
 import { RJSFSchema } from "@rjsf/utils";
+import { isUntypedSchema } from "./schema-utils";
 
 /**
  * Pre-processes the input schema to ensure all properties have a type defined.
  * If a property doesn't have a type, it assigns a union of all supported JSON Schema types.
+ * Array items without a type keep none: each item is shown as the type of the
+ * value it holds (see ArraySchemaField).
  */
 
 export function preprocessInputSchema(schema: RJSFSchema): RJSFSchema {
@@ -21,34 +24,16 @@ export function preprocessInputSchema(schema: RJSFSchema): RJSFSchema {
         const processedProperty = { ...property };
 
         // Only add type if no type is defined AND no anyOf/oneOf/allOf is present
-        if (
-          !processedProperty.type &&
-          !processedProperty.anyOf &&
-          !processedProperty.oneOf &&
-          !processedProperty.allOf
-        ) {
+        if (isUntypedSchema(processedProperty)) {
           processedProperty.anyOf = [
             { type: "string" },
             { type: "number" },
             { type: "integer" },
             { type: "boolean" },
-            { type: "array", items: { type: "string" } },
+            { type: "array", items: {} },
             { type: "object", title: "Object", additionalProperties: true },
             { type: "null" },
           ];
-        }
-
-        // when encountering an array with items missing type
-        if (processedProperty.type === "array" && processedProperty.items) {
-          const items = processedProperty.items as RJSFSchema;
-          if (!items.type && !items.anyOf && !items.oneOf && !items.allOf) {
-            processedProperty.items = {
-              type: "string",
-              title: items.title ?? "",
-            };
-          } else {
-            processedProperty.items = preprocessInputSchema(items);
-          }
         }
 
         // Recursively process nested objects
