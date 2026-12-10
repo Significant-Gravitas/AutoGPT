@@ -31,9 +31,7 @@ async def invalidate_versions_for_source(
         first_fallback = await versions.latest_independent_version_id(user_id, head.id)
         candidate_ids = [first_fallback] if first_fallback is not None else []
         loaded_all = False
-        restored = False
-        conflict = False
-        write_failed = False
+        attempted_restore = False
         idx = 0
         while idx < len(candidate_ids):
             candidate_id = candidate_ids[idx]
@@ -54,6 +52,7 @@ async def invalidate_versions_for_source(
                         vid for vid in more_ids if vid != first_fallback
                     )
                 continue
+            attempted_restore = True
             outcome = await restore_version(
                 user_id=user_id,
                 expert_id=expert_id,
@@ -64,16 +63,7 @@ async def invalidate_versions_for_source(
                 suppress_behavior=False,
                 replacing_version_id=replaced,
             )
-            if outcome.status == "applied":
-                restored = True
-                break
-            if outcome.status == "conflict":
-                conflict = True
-                break
-            if outcome.status == "write_failed":
-                write_failed = True
-                break
-            if outcome.status in {"stale_eligibility", "blocked_content"}:
+            if outcome.status == "stale_eligibility":
                 if not loaded_all:
                     loaded_all = True
                     more_ids = await versions.list_independent_version_ids(
@@ -85,7 +75,7 @@ async def invalidate_versions_for_source(
                 continue
             break
 
-        if not restored and not conflict and not write_failed:
+        if not attempted_restore:
             # Conditional: a deletion (or a newer version) landing since the
             # head was read must not inherit this pause.
             await versions.pause_use_if_current(user_id, head.id, replaced)
