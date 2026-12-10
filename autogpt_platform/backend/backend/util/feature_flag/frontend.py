@@ -19,6 +19,7 @@ from . import (
     _evaluate_flag_value,
     _flag_backend_configured,
     _flag_backend_gave_up,
+    _variant_read_as_boolean,
     defined_flag_keys,
     evaluate_flags_in_memory,
 )
@@ -58,6 +59,12 @@ class FrontendFlag(str, Enum):
     # The share of chat sessions whose stream is shadowed and checked, 0 to 1.
     COPILOT_STREAM_SHADOW = "copilot-stream-shadow"
     COPILOT_STREAM_RUNTIME = "copilot-stream-runtime"
+    # The onboarding wizard's typed interview with Otto, in place of the brain
+    # dump step.
+    ONBOARDING_INTERVIEW = Flag.ONBOARDING_INTERVIEW.value
+    # The interview offers a voice call with Otto. Needs ONBOARDING_INTERVIEW:
+    # the typed interview is where a call's endings point.
+    ONBOARDING_INTERVIEW_VOICE = Flag.ONBOARDING_INTERVIEW_VOICE.value
     # The onboarding steps in the order an experiment wants them: the named
     # steps lead and the rest keep their default order (frontend `resolveStepOrder`).
     ONBOARDING_STEP_ORDER = "onboarding-step-order"
@@ -142,9 +149,17 @@ async def _visitor_flags(visitor_id: str) -> dict[FrontendFlag, Any]:
     )
     flags = dict(await _anonymous_flags())
     for flag in FrontendFlag:
-        if _takes_own_answer(flag, own.get(flag.value)):
-            flags[flag] = own[flag.value]
+        value = _read_as_switch(flag, own.get(flag.value))
+        if _takes_own_answer(flag, value):
+            flags[flag] = value
     return flags
+
+
+def _read_as_switch(flag: FrontendFlag, value: Any) -> Any:
+    # A switch also served as variants, such as auto mode's "shadow", is the
+    # boolean the shared read and every backend reader take it as.
+    as_boolean = _variant_read_as_boolean(flag.value, value)
+    return value if as_boolean is None else as_boolean
 
 
 async def _evaluate(user_id: str) -> dict[FrontendFlag, Any]:
