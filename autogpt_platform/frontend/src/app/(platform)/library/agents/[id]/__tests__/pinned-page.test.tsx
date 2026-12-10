@@ -239,6 +239,60 @@ test("starts a run from the form and follows it until it finishes", async () => 
   expect(followed).toContainEqual(["new-run"]);
 });
 
+test("a refreshed default fills only the fields the user has not typed in", async () => {
+  const regionField = {
+    ...COMPANY_FIELD,
+    input: "region",
+    label: "Region",
+    required: false,
+    input_schema: { type: "string", title: "region" },
+  };
+  function formPage(company: string, region: string) {
+    return page({
+      sections: withSection(1, {
+        kind: "run_form",
+        index: 1,
+        ...SOURCE,
+        fields: [
+          { ...COMPANY_FIELD, default: company },
+          { ...regionField, default: region },
+        ],
+        button_label: "Find leads",
+      }),
+    });
+  }
+  let refreshed = false;
+  serveLibrary();
+  server.use(
+    http.get(PINNED_URL, () =>
+      HttpResponse.json(
+        refreshed ? formPage("Globex", "US") : formPage("Acme", "EU"),
+      ),
+    ),
+  );
+
+  renderView();
+
+  const company = (await screen.findByLabelText(
+    /Company name/,
+  )) as HTMLInputElement;
+  await waitFor(() => expect(company.value).toBe("Acme"));
+  await userEvent.clear(company);
+  await userEvent.type(company, "Initech");
+  // A bound source finished a run: the next read brings new defaults.
+  refreshed = true;
+  window.dispatchEvent(new Event("visibilitychange"));
+
+  await waitFor(() =>
+    expect((screen.getByLabelText(/Region/) as HTMLInputElement).value).toBe(
+      "US",
+    ),
+  );
+  expect(
+    (screen.getByLabelText(/Company name/) as HTMLInputElement).value,
+  ).toBe("Initech");
+});
+
 test("a row button runs its workflow with that row's value and follows it", async () => {
   const runs: { url: string; body: unknown }[] = [];
   const followed: string[][] = [];
@@ -364,8 +418,9 @@ test("moving and removing sections and unpinning reach their routes", async () =
     }),
     http.delete(
       "/api/proxy/api/pages/:pageID/sections/:index",
-      ({ params }) => {
-        removed.push(String(params.index));
+      ({ params, request }) => {
+        const basedOn = new URL(request.url).searchParams.get("based_on");
+        removed.push(`${params.index} at revision ${basedOn}`);
         return HttpResponse.json(page());
       },
     ),
@@ -378,13 +433,15 @@ test("moving and removing sections and unpinning reach their routes", async () =
       name: "Move the Recent runs · Leads section up",
     }),
   );
-  await waitFor(() => expect(edits).toEqual([{ order: [0, 1, 3, 2] }]));
+  await waitFor(() =>
+    expect(edits).toEqual([{ order: [0, 1, 3, 2], based_on: 1 }]),
+  );
   await userEvent.click(
     screen.getByRole("button", {
       name: "Remove the Recent runs · Leads section",
     }),
   );
-  await waitFor(() => expect(removed).toEqual(["3"]));
+  await waitFor(() => expect(removed).toEqual(["3 at revision 1"]));
   await userEvent.click(
     screen.getByRole("button", { name: "Use the standard view" }),
   );

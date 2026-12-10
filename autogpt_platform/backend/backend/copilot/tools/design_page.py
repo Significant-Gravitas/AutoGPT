@@ -14,6 +14,7 @@ from backend.api.features.pages.resolved import (
     PageExpertWork,
     PageLatestResult,
     PageRecentRuns,
+    PageRunForm,
     PageRunHistory,
     PageWaiting,
     ResolvedPage,
@@ -275,6 +276,9 @@ def _outside_parts(page: ResolvedPage) -> list[Any]:
             parts.append([fact.fact for fact in s.facts])
         elif isinstance(s, PageWaiting):
             parts.append([review.payload for review in s.reviews])
+        elif isinstance(s, PageRunForm):
+            # A default can be another workflow's output or the last run's input.
+            parts.append([field.default for field in s.fields])
         elif isinstance(s, PageCollectionTable):
             parts.append([[row.values, row.pending] for row in s.rows])
         elif isinstance(s, PageCollectionNumbers):
@@ -291,7 +295,13 @@ def _clipped(page: ResolvedPage) -> ResolvedPage:
                     "other_outputs": {
                         name: [_clip_value(v) for v in values]
                         for name, values in s.other_outputs.items()
-                    }
+                    },
+                    "row_runs": [
+                        r.model_copy(
+                            update={"values": [_clip_value(v) for v in r.values]}
+                        )
+                        for r in s.row_runs
+                    ],
                 }
             )
             if isinstance(s, PageLatestResult)
