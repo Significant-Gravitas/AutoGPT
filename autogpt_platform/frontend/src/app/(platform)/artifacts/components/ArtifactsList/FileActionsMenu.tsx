@@ -51,7 +51,7 @@ export function FileActionsMenu({ file, className }: Props) {
             type="button"
             aria-label={`Actions for ${file.name}`}
             className={cn(
-              "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-foreground-tertiary transition-colors hover:bg-surface-hover hover:text-foreground-strong",
+              "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-pill text-foreground-tertiary transition-colors hover:bg-surface-hover hover:text-foreground-strong",
               className,
             )}
             data-testid="artifacts-card-menu"
@@ -66,11 +66,9 @@ export function FileActionsMenu({ file, className }: Props) {
             data-testid="artifacts-download"
           >
             {isDownloading ? (
-              <Icon
-                icon={Loading03Icon}
-                size={16}
-                className="mr-2 animate-spin"
-              />
+              <span className="mr-2 flex animate-spin">
+                <Icon icon={Loading03Icon} size={16} />
+              </span>
             ) : (
               <Icon icon={Download04Icon} size={16} className="mr-2" />
             )}
@@ -108,16 +106,13 @@ export function FileActionsMenu({ file, className }: Props) {
           <DropdownMenuItem
             onSelect={handleDelete}
             disabled={isDeleting}
-            // TODO(tokens): no fitting role for text-red-600 #D93636; #D93636 is error-hover, a hover fill
-            className="text-red-600 focus:bg-error-surface focus:text-error-foreground"
+            tone="danger"
             data-testid="artifacts-delete"
           >
             {isDeleting ? (
-              <Icon
-                icon={Loading03Icon}
-                size={16}
-                className="mr-2 animate-spin"
-              />
+              <span className="mr-2 flex animate-spin">
+                <Icon icon={Loading03Icon} size={16} />
+              </span>
             ) : (
               <Icon icon={Delete02Icon} size={16} className="mr-2" />
             )}

@@ -1,4 +1,3 @@
-import { Button } from "@/components/atoms/Button/Button";
 import { scrollbarStyles } from "@/components/styles/scrollbars";
 import { isComposingEvent } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
@@ -23,6 +22,7 @@ export function DrawerWrap({
   variant,
   testId,
   handleClose,
+  handleCloseAutoFocus,
   isForceOpen,
   className,
 }: Props) {
@@ -37,19 +37,19 @@ export function DrawerWrap({
   }
 
   const closeBtn = (
-    <Button
-      variant="legacy-link"
+    <button
+      type="button"
       aria-label="Close"
       onClick={handleClose}
       data-slot="drawer-close"
-      className="!focus-visible:ring-0 p-0"
+      className="inline-flex h-9 items-center justify-center rounded-md text-foreground-strong transition-colors focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none"
     >
       <Icon
         data-slot="drawer-close-icon"
         icon={Cancel01Icon}
         width={isCompact ? "1.25rem" : "1.5rem"}
       />
-    </Button>
+    </button>
   );
 
   return (
@@ -67,6 +67,7 @@ export function DrawerWrap({
         )}
         data-testid={testId}
         onEscapeKeyDown={handleEscapeKeyDown}
+        onCloseAutoFocus={handleCloseAutoFocus}
         // No onInteractOutside close: Radix dismisses outside taps itself and
         // vetoes the focus a closing DropdownMenu hands back to its trigger.
       >
@@ -98,10 +99,9 @@ export function DrawerWrap({
             hasVisibleTitle ? (
               closeBtn
             ) : (
-              // TODO(tokens): no role for gray-200 (#E5E7EB).
               <div
                 data-slot="drawer-close-wrap"
-                className={`${modalStyles.iconWrap} transition-colors duration-200 hover:bg-gray-200`}
+                className={`${modalStyles.iconWrap} transition-colors duration-200 hover:bg-surface-active`}
               >
                 {closeBtn}
               </div>
@@ -118,7 +118,7 @@ export function DrawerWrap({
           <div
             data-slot="drawer-viewport"
             className={cn(
-              "flex-1 overflow-y-auto overflow-x-hidden",
+              "flex-1 overflow-x-hidden overflow-y-auto",
               scrollbarStyles,
             )}
           >
