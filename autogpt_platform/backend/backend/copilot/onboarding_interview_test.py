@@ -682,9 +682,18 @@ class _OnboardingRows:
         return self.ids[user_id]
 
 
+# The user's personal organization and its default team.
+PERSONAL_SCOPE = ("org-personal", "team-default")
+
+
 @pytest.fixture
 def onboarding_rows(mocker: MockerFixture) -> _OnboardingRows:
     rows = _OnboardingRows()
+    mocker.patch.object(
+        onboarding_interview,
+        "get_user_default_team",
+        new=AsyncMock(return_value=PERSONAL_SCOPE),
+    )
     mocker.patch.object(
         onboarding_interview,
         "claim_onboarding_interview_session_id",
@@ -765,16 +774,35 @@ async def test_each_open_offers_a_fresh_random_id(
 
 
 @pytest.mark.asyncio
-async def test_the_interview_is_created_outside_any_organization_or_team(
+async def test_the_interview_is_created_in_the_users_personal_organization(
     mocker: MockerFixture, onboarding_rows: _OnboardingRows
 ) -> None:
+    """In the personal organization's default team, where the chat routes,
+    which match a session's organization and team, will find it."""
     _, chat_db = _session_store(mocker)
 
     await get_or_create_onboarding_interview_session("user-1")
 
     call = chat_db.create_chat_session.await_args.kwargs
-    assert call["organization_id"] is None
-    assert call["team_id"] is None
+    assert (call["organization_id"], call["team_id"]) == PERSONAL_SCOPE
+
+
+@pytest.mark.asyncio
+async def test_no_interview_is_made_without_a_personal_organization(
+    mocker: MockerFixture, onboarding_rows: _OnboardingRows
+) -> None:
+    """An interview with no organization would be refused by every chat
+    route, so none is made."""
+    _, chat_db = _session_store(mocker)
+    mocker.patch(
+        "backend.copilot.onboarding_interview.get_user_default_team",
+        new=AsyncMock(return_value=(None, None)),
+    )
+
+    with pytest.raises(RuntimeError, match="no personal organization"):
+        await get_or_create_onboarding_interview_session("user-1")
+
+    chat_db.create_chat_session.assert_not_awaited()
 
 
 @pytest.mark.asyncio

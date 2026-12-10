@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from backend.api.features.orgs.db import get_user_default_team
 from backend.copilot.constants import (
     COMPACTION_TOOL_NAME,
     COPILOT_ERROR_PREFIX,
@@ -481,8 +482,10 @@ async def get_or_create_onboarding_interview_session(user_id: str) -> "ChatSessi
     interview. Deleting the interview's session forgets the id, so the next
     start is a new interview; an id whose session is gone all the same is
     created again at it, and one that names a chat of another kind is
-    replaced by a new id. Created outside any organization or team, and on
-    the platform route: someone who just signed up has no other connection.
+    replaced by a new id. Created in the user's personal organization and its
+    default team, where the chat routes look for it (the personal organization
+    is made on first use for a brand-new account), and on the platform route:
+    someone who just signed up has no other connection.
     """
     session_id = await claim_onboarding_interview_session_id(user_id, str(uuid.uuid4()))
     existing = await get_chat_session(session_id, user_id)
@@ -493,12 +496,17 @@ async def get_or_create_onboarding_interview_session(user_id: str) -> "ChatSessi
         existing = await get_chat_session(session_id, user_id)
     if existing is not None:
         return _as_interview(existing)
+    organization_id, team_id = await get_user_default_team(user_id)
+    if organization_id is None:
+        raise RuntimeError(
+            f"User {user_id} has no personal organization to hold the interview"
+        )
     try:
         await chat_db().create_chat_session(
             session_id=session_id,
             user_id=user_id,
-            organization_id=None,
-            team_id=None,
+            organization_id=organization_id,
+            team_id=team_id,
             metadata=ChatSessionMetadata(
                 kind=ONBOARDING_INTERVIEW_KIND,
                 origin="interactive",
