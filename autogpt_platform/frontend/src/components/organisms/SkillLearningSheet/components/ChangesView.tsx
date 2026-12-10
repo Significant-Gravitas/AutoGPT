@@ -35,12 +35,12 @@ export function ChangesView({ version, versions, onSelect }: Props) {
         data-slot="skill-learning-sheet-changes-version-field"
         className="flex flex-col gap-1"
       >
-        <Text variant="small-medium" tone="primary">
+        <Text variant="small" weight="medium" tone="primary">
           Version
         </Text>
         <select
           data-slot="skill-learning-sheet-changes-version-picker"
-          className="rounded-md border border-border-base px-2 py-1 text-sm"
+          className="rounded-md border border-border-base px-2 py-1 text-body"
           value={version.id}
           onChange={(event) => onSelect(event.target.value)}
           aria-label="Choose a version"
@@ -77,11 +77,11 @@ export function ChangesView({ version, versions, onSelect }: Props) {
               data-slot="skill-learning-sheet-changes-item"
               className="rounded-lg bg-surface-muted p-3"
             >
-              <Text variant="small-medium" tone="primary">
+              <Text variant="small" weight="medium" tone="primary">
                 {change.step}
               </Text>
               {change.before ? (
-                <Text variant="small" tone="muted" className="line-through">
+                <Text variant="small" tone="muted" decoration="line-through">
                   {change.before}
                 </Text>
               ) : null}
@@ -105,7 +105,7 @@ export function ChangesView({ version, versions, onSelect }: Props) {
       {showRaw ? (
         <pre
           data-slot="skill-learning-sheet-changes-raw-diff"
-          className="overflow-x-auto rounded-lg bg-action-hover p-3 text-xs text-action-foreground"
+          className="overflow-x-auto rounded-lg bg-surface-inverse-hover p-3 text-caption text-foreground-inverse"
         >
           {lineDiff(before, after) || "(no line-level differences)"}
         </pre>

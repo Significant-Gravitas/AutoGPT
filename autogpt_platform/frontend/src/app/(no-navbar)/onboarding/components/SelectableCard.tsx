@@ -32,14 +32,19 @@ export function SelectableCard({
       )}
     >
       {selected && (
-        <span className="absolute right-2 top-2 flex size-4 items-center justify-center rounded-full bg-action-hover text-action-foreground">
+        <span className="absolute top-2 right-2 flex size-4 items-center justify-center rounded-full bg-action-hover text-action-foreground">
           <Icon icon={Tick02Icon} size={10} />
         </span>
       )}
       <span className="flex items-center justify-center text-foreground-tertiary">
         {icon}
       </span>
-      <Text variant="body-medium" as="span" className="whitespace-nowrap">
+      <Text
+        variant="body"
+        weight="medium"
+        as="span"
+        className="whitespace-nowrap"
+      >
         {label}
       </Text>
     </button>

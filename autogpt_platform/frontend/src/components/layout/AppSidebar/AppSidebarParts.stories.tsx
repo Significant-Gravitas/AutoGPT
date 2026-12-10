@@ -1,4 +1,4 @@
-import { getGetV2ListSessionsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { getGetV2ListSessionGroupsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { getGetFeatureFlagsMockHandler200 } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags.msw";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -24,7 +24,7 @@ import {
 import type { Meta, StoryObj } from "@storybook/nextjs";
 import { http, HttpResponse } from "msw";
 import { NuqsAdapter } from "nuqs/adapters/react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { AppSidebar } from "./AppSidebar";
 import { AppSidebarHeader } from "./components/AppSidebarHeader/AppSidebarHeader";
 import {
@@ -72,9 +72,11 @@ const meta: Meta = {
     nextjs: { navigation: { pathname: "/marketplace" } },
     msw: {
       handlers: [
-        getGetV2ListSessionsMockHandler200({
-          sessions: SESSIONS,
-          total: SESSIONS.length,
+        getGetV2ListSessionGroupsMockHandler200({
+          groups: [
+            { expert_id: null, total: SESSIONS.length, sessions: SESSIONS },
+          ],
+          pinned: [],
         }),
         getListExpertIdentitiesMockHandler([]),
         getGetFeatureFlagsMockHandler200({ flags: {}, configured: false }),
@@ -149,7 +151,7 @@ function PartFrame({ label, collapsed = false, testID, children }: FrameProps) {
         data-collapsible={collapsed ? "icon" : ""}
         data-side="left"
         className={cn(
-          "group relative flex flex-col rounded-medium border border-separator bg-sidebar text-sidebar-foreground",
+          "group relative flex flex-col rounded-medium border border-separator bg-surface-muted text-foreground-emphasis",
           collapsed ? "w-[--sidebar-width-icon]" : "w-72",
         )}
       >
@@ -323,6 +325,28 @@ function FullSidebar({ open }: { open: boolean }) {
     </SidebarProvider>
   );
 }
+
+// As the app mounts it: drag the sidebar's right edge to resize it; released
+// under the snap width it settles to the icon rail.
+function ResizableSidebar() {
+  return (
+    <SidebarProvider
+      resizable
+      style={
+        { "--sidebar-width": "var(--shell-sidebar-width)" } as CSSProperties
+      }
+    >
+      <AppSidebar />
+      <SidebarInset surface="muted" className="gap-4 p-4">
+        <SidebarStateReadout />
+      </SidebarInset>
+    </SidebarProvider>
+  );
+}
+
+export const FullSidebarResizable: Story = {
+  render: () => <ResizableSidebar />,
+};
 
 export const FullSidebarExpanded: Story = {
   render: () => <FullSidebar open />,

@@ -48,7 +48,7 @@ async def test_queued_approvals_charge_their_original_allowances(
     user_id, generation = enrollment.user_id, str(uuid4())
     await _start_trial(enrollment.id, user_id)
     monkeypatch.setattr(
-        "backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)
+        "backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True)
     )
     monkeypatch.setattr(turn_queue, "track_user_message", MagicMock())
     monkeypatch.setattr(

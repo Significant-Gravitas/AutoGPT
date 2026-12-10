@@ -17,6 +17,8 @@ export interface BuilderDraft {
   nodeCounter: number;
   savedAt: number;
   flowVersion?: number;
+  // The account that wrote it; not indexed, so the schema stays at version 1.
+  ownerId?: string;
 }
 
 class BuilderDatabase extends Dexie {

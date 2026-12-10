@@ -17,6 +17,7 @@ import {
 import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/IntegrationLogo";
 import { Delete02Icon, Loading03Icon } from "@hugeicons/core-free-icons";
 import { motion, useReducedMotion, type Variants } from "framer-motion";
+import { duration, ease } from "@/components/styles/motion";
 
 export const TYPE_LABELS: Record<string, string> = {
   api_key: "API Key",
@@ -43,7 +44,7 @@ const ITEM_VARIANTS: Variants = {
   show: {
     opacity: 1,
     y: 0,
-    transition: { duration: 0.3, ease: [0.16, 1, 0.3, 1] },
+    transition: { duration: duration.slow, ease: ease.emphasized },
   },
 };
 const REDUCED_ITEM_VARIANTS: Variants = {
@@ -125,16 +126,21 @@ export function ExpertIntegrationGroups({
                       size={20}
                     />
                   </span>
-                  <Text variant="body-md-medium" as="span" tone="primary">
+                  <Text
+                    variant="body-md"
+                    weight="medium"
+                    as="span"
+                    tone="primary"
+                  >
                     {group.name}
                   </Text>
-                  <span className="inline-flex items-center justify-center rounded-md bg-surface-hover px-1.5 py-0.5 font-sans text-caption font-medium tabular-nums text-foreground-secondary">
+                  <span className="inline-flex items-center justify-center rounded-md bg-surface-hover px-1.5 py-0.5 font-sans text-caption font-medium text-foreground-secondary tabular-nums">
                     {group.integrations.length}
                   </span>
                 </div>
               </AccordionTrigger>
               {/* oxlint-disable-next-line design-system/no-restyle -- AccordionContent has no flush variant (src/components is P9's) */}
-              <AccordionContent className="px-0 pb-0 pt-0">
+              <AccordionContent className="px-0 pt-0 pb-0">
                 <div className="flex flex-col divide-y divide-separator border-t border-border-base">
                   {group.integrations.map((integration) => (
                     <ExpertIntegrationRow
@@ -164,12 +170,12 @@ function ExpertIntegrationRow({ integration, isRemoving, onRemove }: RowProps) {
   const name = formatCredentialName(integration.title, integration.provider);
   return (
     <div
-      className="flex w-full items-center justify-between py-2.5 pl-3 pr-4"
+      className="flex w-full items-center justify-between py-2.5 pr-4 pl-3"
       data-testid="expert-integration-row"
     >
       <div className="flex flex-col gap-0.5">
         <div className="flex items-center gap-2">
-          <Text variant="body-md-medium" as="span" tone="primary">
+          <Text variant="body-md" weight="medium" as="span" tone="primary">
             {name}
           </Text>
           <span className="inline-flex items-center justify-center rounded-md bg-surface-hover px-1.5 py-0.5 font-sans text-caption leading-4 text-foreground-secondary">
@@ -190,7 +196,7 @@ function ExpertIntegrationRow({ integration, isRemoving, onRemove }: RowProps) {
           disabled={isRemoving}
           aria-busy={isRemoving}
           aria-label={`Remove ${name}`}
-          className="inline-flex size-7 items-center justify-center rounded-md text-foreground-tertiary transition-colors hover:bg-surface-hover hover:text-error focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-foreground-subtle disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex size-7 items-center justify-center rounded-md text-foreground-tertiary transition-colors hover:bg-surface-hover hover:text-error focus-visible:ring-1 focus-visible:ring-foreground-subtle focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
         >
           {isRemoving ? (
             <span className="inline-flex animate-spin">

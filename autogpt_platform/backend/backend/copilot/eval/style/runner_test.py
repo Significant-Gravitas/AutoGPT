@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pydantic import ValidationError
 
+from backend.api.features.store.skill_catalog_checkout import catalog_overridden
 from backend.copilot.config import ChatConfig
 
 from .assembly import load_baseline, load_fixtures, load_rubric, roster_experts
@@ -39,7 +40,9 @@ from .runner import (
 
 try:
     roster_experts()
-except Exception as exc:  # the catalog is a separate repo; no roster, no eval
+except Exception as exc:  # another catalog the environment names is unreadable
+    if not catalog_overridden():
+        raise
     pytest.skip(f"skills catalog roster unavailable: {exc}", allow_module_level=True)
 from .scorer import response_score
 

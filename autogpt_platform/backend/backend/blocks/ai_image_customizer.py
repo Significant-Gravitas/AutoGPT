@@ -1,4 +1,3 @@
-import asyncio
 from enum import Enum
 from typing import Literal
 
@@ -22,13 +21,14 @@ from backend.data.model import (
     SchemaField,
 )
 from backend.integrations.providers import ProviderName
-from backend.util.file import MediaFileType, store_media_file
+from backend.util.file import MediaFileType, check_total_file_size, store_media_file
 
 
 class GeminiImageModel(str, Enum):
     NANO_BANANA = "google/nano-banana"
     NANO_BANANA_PRO = "google/nano-banana-pro"
     NANO_BANANA_2 = "google/nano-banana-2"
+    NANO_BANANA_3 = "google/nano-banana-3"
 
 
 class AspectRatio(str, Enum):
@@ -79,7 +79,7 @@ class AIImageCustomizerBlock(Block):
         )
         model: GeminiImageModel = SchemaField(
             description="The AI model to use for image generation and editing",
-            default=GeminiImageModel.NANO_BANANA_2,
+            default=GeminiImageModel.NANO_BANANA_3,
             title="Model",
         )
         images: list[MediaFileType] = SchemaField(
@@ -113,7 +113,7 @@ class AIImageCustomizerBlock(Block):
             output_schema=AIImageCustomizerBlock.Output,
             test_input={
                 "prompt": "Make the scene more vibrant and colorful",
-                "model": GeminiImageModel.NANO_BANANA_2,
+                "model": GeminiImageModel.NANO_BANANA_3,
                 "images": [],
                 "aspect_ratio": AspectRatio.MATCH_INPUT_IMAGE,
                 "output_format": OutputFormat.JPG,
@@ -143,16 +143,18 @@ class AIImageCustomizerBlock(Block):
     ) -> BlockOutput:
         try:
             # Convert local file paths to Data URIs (base64) so Replicate can access them
-            processed_images = await asyncio.gather(
-                *(
-                    store_media_file(
-                        file=img,
-                        execution_context=execution_context,
-                        return_format="for_external_api",  # Get content for Replicate API
-                    )
-                    for img in input_data.images
+            # One at a time, so the total is checked before the next is loaded.
+            processed_images: list[MediaFileType] = []
+            total_size = 0
+            for img in input_data.images:
+                data_uri = await store_media_file(
+                    file=img,
+                    execution_context=execution_context,
+                    return_format="for_external_api",  # Get content for Replicate API
                 )
-            )
+                total_size += len(data_uri)
+                check_total_file_size(total_size)
+                processed_images.append(data_uri)
 
             result = await self.run_model(
                 api_key=credentials.api_key,
@@ -189,6 +191,11 @@ class AIImageCustomizerBlock(Block):
             "aspect_ratio": aspect_ratio,
             "output_format": output_format,
         }
+
+        if model_name == GeminiImageModel.NANO_BANANA_3.value:
+            # Replicate bills Nano Banana 3 by output resolution; pin the
+            # tier that block_cost_config.py prices.
+            input_params["resolution"] = "1K"
 
         # Add images to input if provided (API expects "image_input" parameter)
         if images:

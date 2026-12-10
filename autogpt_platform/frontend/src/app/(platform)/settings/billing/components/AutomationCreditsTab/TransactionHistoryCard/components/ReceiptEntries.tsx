@@ -23,9 +23,9 @@ export function ReceiptEntries({ transaction }: Props) {
         {!!transaction.charges?.length && (
           <Button
             variant="ghost"
-            size="small"
-            // oxlint-disable-next-line design-system/no-restyle -- a bare text toggle inside the receipt; no Button variant drops the padding
-            className="min-h-11 min-w-0 px-0 text-foreground-secondary"
+            size="inline"
+            tone="secondary"
+            className="min-h-11"
             onClick={() => setEntriesOpen(!entriesOpen)}
             aria-expanded={entriesOpen}
             aria-controls={entriesOpen ? entriesID : undefined}
@@ -42,9 +42,9 @@ export function ReceiptEntries({ transaction }: Props) {
         {reference && (
           <Button
             variant="ghost"
-            size="small"
-            // oxlint-disable-next-line design-system/no-restyle -- a bare text toggle inside the receipt; no Button variant drops the padding
-            className="min-h-11 min-w-0 px-0 text-foreground-secondary"
+            size="inline"
+            tone="secondary"
+            className="min-h-11"
             onClick={() => setReferenceOpen(!referenceOpen)}
             aria-expanded={referenceOpen}
             aria-controls={referenceOpen ? referenceID : undefined}
@@ -63,7 +63,7 @@ export function ReceiptEntries({ transaction }: Props) {
           <Text variant="small" tone="secondary">
             {referenceLabel(transaction)}
           </Text>
-          <Text variant="small-mono" as="code" className="break-all">
+          <Text variant="small" mono as="code" className="break-all">
             {reference}
           </Text>
         </div>
@@ -106,7 +106,11 @@ function ChargeEntries({ transaction }: Props) {
                   <Text variant="small">{chargeLabel(charge.charge_type)}</Text>
                 </td>
                 <td className="py-2 text-right align-top">
-                  <TransactionAmount amount={charge.amount} variant="small" />
+                  <TransactionAmount
+                    amount={charge.amount}
+                    variant="small"
+                    weight="normal"
+                  />
                 </td>
               </tr>
             );
