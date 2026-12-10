@@ -31,6 +31,7 @@ from prisma.enums import ExpertTaskOrigin
 
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatMessage, ChatSession, ChatSessionInfo
+from backend.copilot.onboarding_interview import is_onboarding_interview
 from backend.copilot.response_model import (
     StreamToolInputAvailable,
     StreamToolOutputAvailable,
@@ -101,8 +102,11 @@ class EarlyTaskStart:
     ) -> "EarlyTaskStart | None":
         """The watch for *entry*'s turn in *session* as loaded at its start,
         with the flag read started in the background. None when the turn has
-        no user, the chat is archived, or tasks cannot be on for anyone."""
+        no user, the chat is archived or an onboarding interview (whose
+        questions are never a task), or tasks cannot be on for anyone."""
         if not entry.user_id or session.archived_at is not None:
+            return None
+        if is_onboarding_interview(session):
             return None
         if not tasks_may_be_on():
             return None

@@ -2,7 +2,7 @@ import { useCostReplyMoment } from "@/app/(platform)/components/ContextualTips/u
 import { parseSpecialMarkers } from "../../helpers/messageMarkers";
 import { CredentialMentionText } from "../CredentialMention/CredentialMentionText";
 import { cn } from "@/lib/utils";
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import {
   Conversation,
   ConversationContent,
@@ -65,6 +65,7 @@ import { ChatErrorBanner } from "./components/ChatErrorBanner/ChatErrorBanner";
 import { UnconfirmedSendError } from "../../stream/turnRuntime";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { ChatTasksProvider } from "../ChatTasks/ChatTasksProvider";
+import { InterviewSurfaceContext } from "./InterviewSurfaceContext";
 import { ChatTasksTrailer } from "../ChatTasks/components/ChatTasksTrailer/ChatTasksTrailer";
 import { TaskRowFrame } from "../ChatTasks/components/TaskRowFrame/TaskRowFrame";
 
@@ -308,9 +309,14 @@ export function ChatMessagesContainer({
   showThreadHeader = true,
 }: Props) {
   const isCompact = variant === "compact";
-  // Tasks are the owner's: a shared copy and a chat with no id show none.
+  // Tasks are the owner's: a shared copy and a chat with no id show none,
+  // and the onboarding interview, which is never a task, shows none either.
+  const isInterview = useContext(InterviewSurfaceContext);
   const tasksOn =
-    useGetFlag(Flag.EXPERT_TASKS) === true && !readOnly && !!sessionID;
+    useGetFlag(Flag.EXPERT_TASKS) === true &&
+    !readOnly &&
+    !!sessionID &&
+    !isInterview;
   // With tasks on, answers go to this chat's own Expert; off, to Otto as on dev.
   const chatCopy = {
     answerer: chatAnswerer({

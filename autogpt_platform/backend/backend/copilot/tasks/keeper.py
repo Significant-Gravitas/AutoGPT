@@ -45,6 +45,7 @@ from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatMessage, ChatSessionInfo
+from backend.copilot.onboarding_interview import is_onboarding_interview
 from backend.copilot.tasks.approvals import park_context, settle_review_alert
 from backend.copilot.tasks.delivered import log_delivered
 from backend.copilot.tasks.facts import TaskFacts, TurnOutcome, gather_facts
@@ -201,6 +202,9 @@ async def _keep(turn: TurnEnd, levels_deadline: float) -> None:
         read_from=min((task.last_sequence for task in open_tasks), default=None),
     )
     if read is None:
+        return
+    # The onboarding interview asks with ask_question, yet is never a task.
+    if is_onboarding_interview(read.session):
         return
     parks = None
     if read.session.archived_at is None:

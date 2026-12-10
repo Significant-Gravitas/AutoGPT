@@ -12,7 +12,7 @@ from prisma.enums import ExpertTaskOrigin
 from pytest_mock import MockerFixture
 
 from backend.copilot.executor.utils import CoPilotExecutionEntry
-from backend.copilot.model import ChatSession
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND, ChatSession
 from backend.copilot.response_model import (
     StreamTextDelta,
     StreamToolInputAvailable,
@@ -491,6 +491,18 @@ async def test_nothing_is_watched_without_a_user_or_in_an_archived_chat(
 
     assert EarlyTaskStart.for_turn(_entry(**entry), chat) is None
     assert spawned == []
+
+
+async def test_an_onboarding_interview_is_never_watched_though_it_asks(
+    spawned, flag, started
+):
+    """The interview asks its questions with ask_question; none starts a task."""
+    chat = _session()
+    chat.metadata.kind = ONBOARDING_INTERVIEW_KIND
+
+    assert EarlyTaskStart.for_turn(_entry(), chat) is None
+    assert spawned == []
+    flag.assert_not_called()
 
 
 async def test_nothing_is_watched_where_tasks_cannot_be_on(spawned, flag, may_be_on):
