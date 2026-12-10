@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { RunRow } from "./components/RunRow";
 import { COLLAPSED_ROWS, formatBriefingDate, hasRecapContent } from "./helpers";
 import { useBriefingCard } from "./useBriefingCard";
+import { duration } from "@/components/styles/motion";
 
 interface Props {
   briefing: BriefingResponse;
@@ -50,16 +51,15 @@ export function BriefingCard({ briefing, className }: Props) {
         data-slot="briefing-card-header"
         className="mb-2 flex items-center gap-2 px-2"
       >
-        <Icon icon={News01Icon} size={16} className="text-foreground-subtle" />
-        <Text variant="body" className="text-foreground-body">
+        <Icon icon={News01Icon} size={16} tone="subtle" />
+        <Text variant="body" tone="body">
           Recap
         </Text>
         {/* Both stops stay at or below purple-600 so the lightest painted
             pixel still clears WCAG AA (4.5:1) against the white card. */}
         <Text
           variant="body"
-          // oxlint-disable-next-line design-system/no-raw-colors -- purple gradient text, no from- role holds purple-800
-          className="bg-gradient-to-r from-purple-800 to-brand-hover bg-clip-text text-transparent"
+          className="bg-gradient-to-r from-accent-strong to-brand-hover bg-clip-text text-transparent"
         >
           {formatBriefingDate(briefing.briefing_date)}
         </Text>
@@ -122,7 +122,7 @@ export function BriefingCard({ briefing, className }: Props) {
             // Separator would move the button, and its focus outline, 1px.
             className="flex w-full items-center justify-center gap-1.5 border-t border-separator px-4 py-3 text-foreground-tertiary transition-colors hover:bg-surface-muted hover:text-foreground-strong"
           >
-            <Text variant="small-medium" className="text-inherit">
+            <Text variant="small" weight="medium" tone="inherit">
               {isShowingAll
                 ? "Show less"
                 : `Show all results (${run_items.length})`}
@@ -130,10 +130,8 @@ export function BriefingCard({ briefing, className }: Props) {
             <Icon
               icon={ArrowDown01Icon}
               size={14}
-              className={cn(
-                "transition-transform",
-                isShowingAll && "rotate-180",
-              )}
+              motion="transform"
+              className={cn(isShowingAll && "rotate-180")}
             />
           </button>
         ) : null}
@@ -158,7 +156,7 @@ function ScrollArrow({
     <motion.div
       initial={false}
       animate={{ opacity: isVisible ? 1 : 0 }}
-      transition={{ duration: shouldReduceMotion ? 0 : 0.15 }}
+      transition={{ duration: shouldReduceMotion ? 0 : duration.fast }}
       data-slot="briefing-card-scroll-arrow"
       className={cn(
         "pointer-events-none absolute inset-x-0 flex h-12 items-center justify-center",
@@ -175,7 +173,7 @@ function ScrollArrow({
         aria-label={isUp ? "Scroll up" : "Scroll down"}
         data-slot="briefing-card-scroll-arrow-control"
         className={cn(
-          "flex size-8 items-center justify-center rounded-full bg-surface text-foreground-tertiary smooth-shadow-ring-sm shadow-foreground-base transition-colors hover:text-foreground-strong",
+          "flex size-8 items-center justify-center rounded-pill bg-surface text-foreground-tertiary smooth-shadow-ring-sm shadow-scrim transition-colors hover:text-foreground-strong",
           isVisible && "pointer-events-auto",
         )}
       >

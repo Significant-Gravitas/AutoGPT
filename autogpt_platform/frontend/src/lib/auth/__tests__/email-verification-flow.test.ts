@@ -39,6 +39,7 @@ vi.mock("better-auth/next-js", () => ({
 }));
 vi.mock("better-auth/plugins", () => ({
   admin: vi.fn(() => ({ id: "admin" })),
+  bearer: vi.fn(() => ({ id: "bearer", hooks: { before: [], after: [] } })),
   jwt: vi.fn(() => ({ id: "jwt" })),
 }));
 vi.mock("../supabase-bridge", () => ({
@@ -67,10 +68,13 @@ vi.mock("../provision-platform-user", () => ({
 }));
 
 const sentEmails = vi.hoisted(
-  () => [] as Array<{ to: string; type: string; url: string }>,
+  () =>
+    [] as Array<{ to: string; type: string; url: string; newEmail?: string }>,
 );
 // Addresses the mail provider refuses at send time, as sendAuthEmail reports it.
 const refusedAtSend = vi.hoisted(() => new Set<string>());
+// Its own lookup is tested in ban-record.test.ts and access-blocks-flow.test.ts.
+vi.mock("../ban-record", () => ({ assertNotBannedAddress: vi.fn() }));
 vi.mock("../email", () => ({
   sendAuthEmail: vi.fn(async (email: (typeof sentEmails)[number]) => {
     if (refusedAtSend.has(email.to)) {
@@ -221,6 +225,13 @@ function lastResetToken(to: string, type = "set_password") {
 function lastVerifyLink(to: string) {
   const email = sentEmails.filter(
     (sent) => sent.to === to && sent.type === "verify_email",
+  );
+  return email.at(-1)?.url;
+}
+
+function lastNewAddressLink(to: string) {
+  const email = sentEmails.filter(
+    (sent) => sent.to === to && sent.type === "verify_new_email",
   );
   return email.at(-1)?.url;
 }
@@ -886,6 +897,32 @@ describe("with AUTH_REQUIRE_EMAIL_VERIFICATION=true", () => {
     expect(signedIn.status).toBe(200);
   });
 
+  it("sends every reset link back to the reset page", async () => {
+    const { handler } = await createAuthHandler(true);
+    await signUp(handler, "verified@example.com");
+    await emailsSent();
+    await handler(new Request(lastVerifyLink("verified@example.com") ?? ""));
+    await post(handler, "/request-password-reset", {
+      email: "verified@example.com",
+      redirectTo: `${baseURL}/library`,
+    });
+    await emailsSent();
+
+    const link = sentEmails
+      .filter(
+        (sent) =>
+          sent.to === "verified@example.com" && sent.type === "reset_password",
+      )
+      .at(-1)?.url;
+    expect(new URL(link ?? "").searchParams.get("callbackURL")).toBe(
+      `${baseURL}/reset-password`,
+    );
+    const opened = await handler(new Request(link ?? ""));
+    const landing = new URL(opened.headers.get("location") ?? "", baseURL);
+    expect(landing.pathname).toBe("/reset-password");
+    expect(landing.searchParams.get("token")).toBeTruthy();
+  });
+
   it("re-sends the link through the resend endpoint", async () => {
     const { handler } = await createAuthHandler(true);
     await signUp(handler, "new@example.com");
@@ -979,7 +1016,7 @@ describe("with AUTH_REQUIRE_EMAIL_VERIFICATION off", () => {
     await emailsSent();
 
     const toB = sentEmails.filter(
-      (sent) => sent.to === "b@example.com" && sent.type === "verify_email",
+      (sent) => sent.to === "b@example.com" && sent.type === "verify_new_email",
     );
     expect(toB).toHaveLength(2);
   });
@@ -1114,11 +1151,18 @@ describe("password reset links", () => {
       await emailsSent();
       const token = lastResetToken("attacker@example.com", "reset_password");
 
-      // Applied on the spot: the account is unverified.
+      // Applied on the spot with verification off; with it on, once the new
+      // address's link is opened, as a mail scanner would.
       await api.changeEmail({
         body: { newEmail: "victim@gmail.com" },
         headers: session,
       });
+      if (requireVerification) {
+        await emailsSent();
+        await handler(
+          new Request(lastNewAddressLink("victim@gmail.com") ?? ""),
+        );
+      }
       await post(handler, "/reset-password", {
         token,
         newPassword: "the-attackers-new-password", // pragma: allowlist secret
@@ -1180,7 +1224,7 @@ describe("password reset links", () => {
     await handler(new Request(confirm?.url ?? "", { headers: session }));
     await emailsSent();
     await handler(
-      new Request(lastVerifyLink("new@example.com") ?? "", {
+      new Request(lastNewAddressLink("new@example.com") ?? "", {
         headers: session,
       }),
     );
@@ -1312,10 +1356,66 @@ describe("change-email verification emails", () => {
         const confirm = sentEmails.find((sent) => sent.type === "change_email");
         await handler(new Request(confirm?.url ?? ""));
         await emailsSent();
-        expect(lastVerifyLink("new@example.com")).toContain("/verify-email");
+        expect(lastNewAddressLink("new@example.com")).toContain(
+          "/verify-email",
+        );
       }
     },
   );
+
+  it("send the new address its own email, not the sign-up one", async () => {
+    const { api: signUpAPI, db } = await createAuthHandler(false);
+    const session = await signUpSignedIn(signUpAPI, "old@example.com");
+    db.UserAuthIdentity[0].emailVerified = true;
+    const { handler, api } = await createAuthHandler(true, db);
+    sentEmails.length = 0;
+
+    await api.changeEmail({
+      body: { newEmail: "new@example.com", callbackURL: "/" },
+      headers: session,
+    });
+    await emailsSent();
+    const confirm = sentEmails.find((sent) => sent.type === "change_email");
+    await handler(new Request(confirm?.url ?? ""));
+    await emailsSent();
+
+    expect(
+      sentEmails.map(({ to, type, newEmail }) => ({ to, type, newEmail })),
+    ).toEqual([
+      {
+        to: "old@example.com",
+        type: "change_email",
+        newEmail: "new@example.com",
+      },
+      { to: "new@example.com", type: "verify_new_email", newEmail: undefined },
+    ]);
+  });
+
+  it("move an unverified account only once the new address opens its link (verification on)", async () => {
+    const { api: signUpAPI, db } = await createAuthHandler(false);
+    const session = await signUpSignedIn(signUpAPI, "old@example.com");
+    const { handler, api } = await createAuthHandler(true, db);
+    sentEmails.length = 0;
+
+    await api.changeEmail({
+      body: { newEmail: "new@example.com", callbackURL: "/" },
+      headers: session,
+    });
+    await emailsSent();
+    const addressBeforeTheLink = db.UserAuthIdentity[0].email;
+    const mailed = [...sentEmails];
+    for (const { url } of mailed) await handler(new Request(url));
+    await emailsSent();
+
+    expect(db.UserAuthSession).toHaveLength(1);
+    expect(addressBeforeTheLink).toBe("old@example.com");
+    expect(mailed.map(({ to, type }) => ({ to, type }))).toEqual([
+      { to: "new@example.com", type: "verify_new_email" },
+    ]);
+    expect(db.UserAuthIdentity).toEqual([
+      expect.objectContaining({ email: "new@example.com" }),
+    ]);
+  });
 
   it("still caps sign-in's own sends", async () => {
     const { handler } = await createAuthHandler(true);

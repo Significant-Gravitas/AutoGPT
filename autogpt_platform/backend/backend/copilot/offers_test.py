@@ -16,7 +16,9 @@ from backend.copilot.offers import (
 )
 from backend.copilot.transports import ChatTransportResponse
 from backend.data.llm_registry import registry
+from backend.util.feature_flag import EXPERIMENT_FLAGS, Flag
 from backend.util.settings import BehaveAs
+from backend.util.testing import Rendezvous
 
 USER_ID = "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
 
@@ -50,7 +52,7 @@ def hosted(mocker: pytest_mock.MockerFixture):
     mocker.patch.object(offers.settings.config, "behave_as", BehaveAs.CLOUD)
     mocker.patch.object(transports.settings.config, "behave_as", BehaveAs.CLOUD)
     mocker.patch.object(
-        provider_tiers, "resolve_use_sdk", new=AsyncMock(return_value=False)
+        provider_tiers, "resolve_use_sdk", new=MagicMock(return_value=False)
     )
     mocker.patch.object(
         provider_tiers,
@@ -222,7 +224,7 @@ async def test_tiers_follow_the_engine_the_user_will_actually_run_on(
 ) -> None:
     """The engine is the server's decision, so it is knowable before a turn."""
     mocker.patch.object(
-        provider_tiers, "resolve_use_sdk", new=AsyncMock(return_value=True)
+        provider_tiers, "resolve_use_sdk", new=MagicMock(return_value=True)
     )
     _mock_transports(mocker, [_transport(default=True)])
 
@@ -315,14 +317,17 @@ def _upsell(
     mocker: pytest_mock.MockerFixture,
     *,
     entitled: bool = False,
-    flag: bool = True,
-) -> None:
+    arm: str | bool | None = offers.UPSELL_ARM,
+) -> AsyncMock:
+    """Returns the mocked read of the experiment arm."""
     mocker.patch.object(
         offers,
         "has_codex_access",
         new=AsyncMock(return_value=entitled),
     )
-    mocker.patch.object(offers, "is_feature_enabled", new=AsyncMock(return_value=flag))
+    return mocker.patch.object(
+        offers, "get_flag_variant", new=AsyncMock(return_value=arm)
+    )
 
 
 def _locked(offer_list: list) -> list:
@@ -330,11 +335,13 @@ def _locked(offer_list: list) -> list:
 
 
 @pytest.mark.asyncio
+# True is an override forcing the flag on.
+@pytest.mark.parametrize("arm", [offers.UPSELL_ARM, True])
 async def test_a_plan_that_excludes_chatgpt_says_so_instead_of_hiding_it(
-    mocker: pytest_mock.MockerFixture,
+    mocker: pytest_mock.MockerFixture, arm: str | bool
 ) -> None:
     _mock_transports(mocker, [_transport("platform", None)])
-    _upsell(mocker)
+    _upsell(mocker, arm=arm)
 
     locked = _locked(await get_connection_offers("user"))
 
@@ -400,13 +407,37 @@ async def test_entitlement_outage_does_not_show_a_false_upsell(
 
 
 @pytest.mark.asyncio
-async def test_the_upsell_stays_off_until_its_cohort_is_opened(
-    mocker: pytest_mock.MockerFixture,
+# False is the flag of an experiment not yet launched; None, no answer.
+@pytest.mark.parametrize("arm", ["control", False, None])
+async def test_only_the_upsell_arm_sees_the_upsell(
+    mocker: pytest_mock.MockerFixture, arm: str | bool | None
 ) -> None:
     _mock_transports(mocker, [_transport("platform", None)])
-    _upsell(mocker, flag=False)
+    _upsell(mocker, arm=arm)
 
     assert _locked(await get_connection_offers("user")) == []
+
+
+def test_reading_the_arm_counts_as_the_experiments_exposure() -> None:
+    # PostHog counts exposure from `$feature_flag_called`, which only a read
+    # of a flag in EXPERIMENT_FLAGS sends.
+    assert Flag.CHAT_CONNECTION_UPSELL.value in EXPERIMENT_FLAGS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["entitled", "connected", "self-hosted"])
+async def test_only_someone_the_upsell_could_reach_enters_the_experiment(
+    mocker: pytest_mock.MockerFixture, reason: str
+) -> None:
+    if reason == "self-hosted":
+        mocker.patch.object(offers.settings.config, "behave_as", BehaveAs.LOCAL)
+    connected = [_transport("codex", "cred-1")] if reason == "connected" else []
+    _mock_transports(mocker, [_transport("platform", None), *connected])
+    read_arm = _upsell(mocker, entitled=reason == "entitled")
+
+    await get_connection_offers("user")
+
+    read_arm.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -600,3 +631,46 @@ class TestAdvancedTierEntitlement:
             new=AsyncMock(side_effect=RuntimeError("billing down")),
         )
         assert await advanced_tier_allowed(USER_ID) is True
+
+
+@pytest.mark.asyncio
+async def test_the_platform_models_entitlement_and_connections_are_read_side_by_side(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """Three independent reads: the platform's models, Advanced entitlement and
+    connections."""
+    meeting = Rendezvous(3)
+    mocker.patch.object(
+        provider_tiers, "resolve_use_sdk", new=MagicMock(return_value=True)
+    )
+
+    async def route(mode, tier, user_id, *, config):
+        # The tiers are routed one after the other, so only the first can meet.
+        if tier == "standard":
+            await meeting.arrive()
+        return SimpleNamespace(model=f"{mode}-{tier}-model", source="config")
+
+    mocker.patch.object(
+        provider_tiers, "resolve_model_route", new=AsyncMock(side_effect=route)
+    )
+    mocker.patch.object(
+        offers, "has_entitlement", new=AsyncMock(side_effect=meeting.returning(False))
+    )
+    mocker.patch.object(
+        offers,
+        "get_chat_transports",
+        new=AsyncMock(
+            side_effect=meeting.returning(
+                [_transport(default=True), _transport("codex", "cred-1", "ChatGPT")]
+            )
+        ),
+    )
+
+    platform, chatgpt = await get_connection_offers(USER_ID)
+
+    assert [t.display_model for t in platform.tiers] == [
+        "thinking-standard-model",
+        "thinking-advanced-model",
+    ]
+    assert [t.selectable for t in platform.tiers] == [True, False]
+    assert chatgpt.provider_family == "openai"

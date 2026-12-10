@@ -54,10 +54,7 @@ export function ExpertCard({ expert, isHired, category }: Props) {
   const areaAccent = getCategoryAccent(area);
 
   return (
-    <div
-      // oxlint-disable-next-line design-system/no-arbitrary-values -- the card's hover lift shadow has no shadow token
-      className="group relative flex flex-col overflow-hidden rounded-2xl border border-border-base/80 bg-surface text-left shadow-message-table transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-border-strong hover:shadow-[0_16px_40px_-16px_rgba(16,24,40,0.18)]"
-    >
+    <div className="group relative flex flex-col overflow-hidden rounded-2xl border border-border-base/80 bg-surface text-left shadow-message-table transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-border-strong hover:shadow-lift">
       <div
         className="pointer-events-none absolute inset-x-0 top-0 h-[4.5rem]"
         // oxlint-disable-next-line design-system/no-inline-styles -- the card band is tinted at runtime with the expert's own colour
@@ -90,7 +87,9 @@ export function ExpertCard({ expert, isHired, category }: Props) {
 
         {skills.length > 0 ? (
           <div>
-            <div className="mb-1 text-sm text-foreground-tertiary">Skills:</div>
+            <div className="mb-1 text-body text-foreground-tertiary">
+              Skills:
+            </div>
             <div className="flex flex-col items-start">
               {named.map((skill) => (
                 <span
@@ -142,19 +141,19 @@ export function ExpertCard({ expert, isHired, category }: Props) {
         ) : null}
 
         <div className="mt-auto flex items-center justify-end pt-2">
-          <span className="flex items-center gap-1.5 text-base font-medium text-foreground-subtle transition-colors duration-200 group-hover:text-foreground-strong">
+          <span className="flex items-center gap-1.5 text-body-lg font-medium text-foreground-subtle transition-colors duration-200 group-hover:text-foreground-strong">
             View
             <Icon
               icon={ArrowRight02Icon}
               size={16}
               aria-hidden
-              // oxlint-disable-next-line design-system/no-restyle -- the arrow nudges on hover; Icon has no motion prop
-              className="transition-transform duration-200 group-hover:translate-x-0.5"
+              motion="transform"
+              className="group-hover:translate-x-0.5"
             />
           </span>
         </div>
       </Link>
-      <div className="absolute top-5 right-5 z-10">
+      <div className="absolute top-5 right-5 z-raised">
         <ExpertHireControl expert={expert} isHired={isHired} />
       </div>
     </div>

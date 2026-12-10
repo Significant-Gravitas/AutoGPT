@@ -1,6 +1,6 @@
 import { RunAgentInputs } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/modals/RunAgentInputs/RunAgentInputs";
 import { Text } from "@/components/atoms/Text/Text";
-import type { ReviewField } from "./helpers";
+import { payloadValue, type ReviewField } from "./helpers";
 
 interface Props {
   fields: ReviewField[];
@@ -52,7 +52,7 @@ function ReviewInputField({
         <RunAgentInputs
           schema={field.schema}
           value={value}
-          onChange={onChange}
+          onChange={(next) => onChange(payloadValue(field.schema, next))}
         />
       );
     case "group":
@@ -63,7 +63,7 @@ function ReviewInputField({
         >
           <legend
             data-slot="review-input-field-group-label"
-            className="px-1 text-sm font-medium"
+            className="px-1 text-body font-medium"
           >
             {field.label}
           </legend>
@@ -104,10 +104,15 @@ function StaticField({
       data-slot="review-input-fields-static-field"
       className="flex flex-col gap-1"
     >
-      <Text variant="large-medium">{label}</Text>
+      <Text variant="large" weight="medium">
+        {label}
+      </Text>
       <Text
         variant="body"
-        className={mono ? "font-mono text-sm whitespace-pre-wrap" : undefined}
+        mono={mono}
+        leading={mono ? "5" : undefined}
+        as="p"
+        className={mono ? "whitespace-pre-wrap" : undefined}
       >
         {text}
       </Text>
