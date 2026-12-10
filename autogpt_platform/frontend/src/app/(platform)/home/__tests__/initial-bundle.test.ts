@@ -37,7 +37,6 @@ const LAZY_MODULES = [
   "components/renderers/InputRenderer/FormRenderer.tsx",
   "components/contextual/CredentialsInput/components/CredentialsGroupedView/CredentialsGroupedView.tsx",
   "components/contextual/IntegrationsPanel/IntegrationsPanel.tsx",
-  "app/(platform)/copilot/tools/RunAgent/components/AgentDetailsCard/AgentDetailsCard.tsx",
 ];
 
 const STATIC_IMPORT =
@@ -58,6 +57,9 @@ describe("/home's first download", () => {
   });
 
   it.each(LAZY_MODULES)("leaves %s to a later chunk", (module) => {
+    expect(existsSync(path.join(SRC_ROOT, module)), `${module} exists`).toBe(
+      true,
+    );
     expect(
       graph.parent.has(module) && chainTo(module),
       `${module} is imported`,
