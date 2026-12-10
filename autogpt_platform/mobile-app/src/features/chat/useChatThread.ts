@@ -10,6 +10,7 @@ import {
   type SessionDetail,
 } from "@/lib/api/chat";
 import { homeKeys } from "@/lib/api/home";
+import { reviewKeys } from "@/lib/api/reviews";
 import { SignedOutError } from "@/lib/auth/errors";
 import { isSessionGone, queryClient, sessionGeneration, signOut } from "@/lib/session";
 import { useMountEffect } from "@/lib/useMountEffect";
@@ -28,6 +29,10 @@ import { useEarlierMessages } from "./useEarlierMessages";
 
 const RECOVERY_DELAY_MS = 1500;
 const MAX_RECOVERIES = 3;
+// An answered card's turn starts on the server as the answer lands, or once
+// the running turn ends; its stream can show up a beat later.
+const FOLLOW_ATTEMPTS = 8;
+const FOLLOW_INTERVAL_MS = 500;
 const STOP_FAILED_MESSAGE = "Couldn't stop Otto. Check your connection and try again.";
 
 interface Args {
@@ -53,6 +58,12 @@ export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args
           void queryClient.invalidateQueries({ queryKey: chatKeys.sessions });
           // A finished turn can settle something Home lists as waiting.
           void queryClient.invalidateQueries({ queryKey: homeKeys.dashboard });
+          // It can also have held a call for approval.
+          void queryClient.invalidateQueries({ queryKey: reviewKeys.session(sessionID) });
+          if (followPending.current) {
+            followPending.current = false;
+            void followServerTurn().catch(() => undefined);
+          }
         },
         // A dead session goes back to Login instead of a stuck error line.
         onError: (chatError) => {
@@ -70,6 +81,8 @@ export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args
   const isSyncing = useRef(false);
   const isMounted = useRef(true);
   const recoveries = useRef(0);
+  const followPending = useRef(false);
+  const isFollowing = useRef(false);
   // Held from Stop until the server has stopped the turn: it drops any
   // message queued behind a cancelled one, so none may be sent meanwhile.
   const [isStopping, setIsStopping] = useState(false);
@@ -177,6 +190,31 @@ export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args
     if (fresh.active_stream) await resumeTurn();
   }
 
+  // An answered approval card starts the chat's next turn on the server; wait
+  // for it, then show it and pick its stream up.
+  async function followServerTurn() {
+    if (isChatBusy()) {
+      followPending.current = true;
+      return;
+    }
+    if (isFollowing.current) return;
+    isFollowing.current = true;
+    try {
+      for (let attempt = 1; attempt <= FOLLOW_ATTEMPTS; attempt += 1) {
+        if (attempt > 1) await new Promise((resolve) => setTimeout(resolve, FOLLOW_INTERVAL_MS));
+        if (!isMounted.current || isChatBusy()) return;
+        if (isSyncing.current) continue;
+        const fresh = await getSession(sessionID);
+        // A quick turn may be over already: the last try shows what landed.
+        if (!fresh.active_stream && attempt < FOLLOW_ATTEMPTS) continue;
+        if (isMounted.current && !isSyncing.current && !isChatBusy()) await syncWithServer();
+        return;
+      }
+    } finally {
+      isFollowing.current = false;
+    }
+  }
+
   useMountEffect(() => {
     isMounted.current = true;
     const first = takePendingFirstMessage(sessionID);
@@ -259,5 +297,6 @@ export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args
     hasEarlier: earlier.hasEarlier,
     isLoadingEarlier: earlier.isLoadingEarlier,
     loadEarlier,
+    followServerTurn,
   };
 }
