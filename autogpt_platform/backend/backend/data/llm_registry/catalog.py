@@ -1400,6 +1400,16 @@ def _build_catalog() -> CatalogPayload:
                 context_window=256000,
                 supports_pdf_input=True,
                 price_tier=1,
+                # Mistral retires it 2026-12-31 and lists no alternative
+                # (https://docs.mistral.ai/getting-started/models/, read
+                # 2026-12-10); OpenRouter's expiration_date is the same day.
+                # Mistral has no code model left, so it goes to Mistral Small 4
+                # ("unifying instruct, reasoning, and coding"), which is cheaper
+                # ($0.15/$0.60 per 1M vs $0.30/$0.90) but reads no PDF files: from
+                # that day a node that sends one fails, naming the model.
+                is_enabled=False,
+                fallback_model_slug="mistralai/mistral-small-2603",
+                shutdown_at=date(2026, 12, 31),
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=45.0,

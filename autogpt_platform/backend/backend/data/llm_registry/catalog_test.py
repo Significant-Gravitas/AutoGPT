@@ -25,6 +25,7 @@ from backend.data.llm_registry import llm_models
 from backend.data.llm_registry.catalog import get_catalog
 from backend.data.llm_registry.catalog_model import CATALOG_SCHEMA_VERSION, CatalogModel
 from backend.data.llm_registry.llm_models import retired_model_fallback
+from backend.util.llm.attachments import check_model_accepts
 
 CATALOG = get_catalog()
 
@@ -132,6 +133,12 @@ PROVIDER_SHUTDOWNS: dict[str, str] = {
     "mistralai/mistral-medium-3-5": "mistralai/mistral-large-4-0",
     "gpt-5.1-2025-11-13": "gpt-6.1-sol",
     "gpt-5.4-nano-2026-03-17": "gpt-6-luna",
+    # Read 2026-12-10: Mistral's models page
+    # (https://docs.mistral.ai/getting-started/models/) and OpenRouter's
+    # expiration_date both retire Codestral 2508 on 2026-12-31. Mistral lists
+    # no alternative and no code model of its own stays on; Small 4 unifies
+    # instruct, reasoning and coding.
+    "mistralai/codestral-2508": "mistralai/mistral-small-2603",
 }
 # Still served when switched off: these run as themselves until shutdown_at.
 STILL_SERVED = frozenset(
@@ -154,6 +161,7 @@ STILL_SERVED = frozenset(
         "mistralai/mistral-medium-3-5",
         "gpt-5.1-2025-11-13",
         "gpt-5.4-nano-2026-03-17",
+        "mistralai/codestral-2508",
     }
 )
 
@@ -181,6 +189,33 @@ def test_models_their_provider_shuts_down_are_switched_off(
         assert retired_model_fallback(slug) is None
         monkeypatch.setattr(llm_models, "_today", lambda: shutdown_at)
     assert retired_model_fallback(slug) == LLMModel(replacement)
+
+
+def test_codestral_falls_back_to_a_cheaper_current_mistral_model():
+    """A saved Codestral node runs Mistral Small 4 from 2026-12-31, on the
+    same OpenRouter credentials, at a lower rate and with room for the same
+    prompts. Small 4 reads no PDF files, so a node that sends one fails
+    before any call, naming the model."""
+    by_slug = {m.slug: m for m in CATALOG.models}
+    codestral = by_slug["mistralai/codestral-2508"]
+    small = by_slug[codestral.fallback_model_slug or ""]
+
+    assert small.slug == "mistralai/mistral-small-2603"
+    assert small.is_enabled and small.shutdown_at is None
+    assert (small.provider, small.creator) == (codestral.provider, codestral.creator)
+    assert small.context_window >= codestral.context_window
+    assert small.cost and codestral.cost
+    assert small.cost.run_credits == codestral.cost.run_credits
+    assert (small.cost.input_credits_per_1m or 0) < (
+        codestral.cost.input_credits_per_1m or 0
+    )
+    assert (small.cost.output_credits_per_1m or 0) < (
+        codestral.cost.output_credits_per_1m or 0
+    )
+
+    check_model_accepts(LLMModel.CODESTRAL, {"pdf"})
+    with pytest.raises(ValueError, match="Mistral Small 4 can't read PDF files"):
+        check_model_accepts(LLMModel.MISTRAL_SMALL_4, {"pdf"})
 
 
 # Models shut down with their provider's whole service, or for every account
