@@ -139,10 +139,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
-                # Thinks by default; takes thinking `disabled` at `high` effort or
-                # below, which covers its default (Anthropic's thinking page,
-                # 2026-12-09).
-                small_call_reasoning="off",
+                # Thinks by default. It takes thinking `disabled`, but then reasons in
+                # the answer itself and was cut off on a 16-token call that needed a
+                # step of reasoning; at `low` it answered (live, 2026-12-10).
+                small_call_reasoning="low",
                 # OpenRouter live listing 2026-10-08 (anthropic/claude-haiku-5.5):
                 # $0.10/1M in, $0.50/1M out, cache read $0.01/1M, cache write
                 # (5m) $0.125/1M. Credits use that base tier (standard 1.5x
@@ -272,10 +272,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
-                # Thinks by default; takes thinking `disabled` at `high` effort or
-                # below, which covers its default (Anthropic's thinking page,
-                # 2026-12-09).
-                small_call_reasoning="off",
+                # Thinks by default. It takes thinking `disabled`, but then reasons in
+                # the answer itself and was cut off on a 16-token call that needed a
+                # step of reasoning; at `low` it answered (live, 2026-12-10).
+                small_call_reasoning="low",
                 # Anthropic list price $5/$25 per Mtok; cache read $0.50,
                 # cache write (5m) $6.25.
                 cost=CatalogModelCost(
@@ -389,9 +389,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
-                # Thinks by default; takes thinking `disabled` (Anthropic's thinking
-                # page, 2026-12-09).
-                small_call_reasoning="off",
+                # Thinks by default. It takes thinking `disabled`, but then reasons in
+                # the answer itself and was cut off on a 16-token call that needed a
+                # step of reasoning; at `low` it answered (live, 2026-12-10).
+                small_call_reasoning="low",
                 # Anthropic list price $2/$10 per Mtok; cache read $0.20,
                 # cache write (5m) $2.50 (platform.claude.com pricing page,
                 # read 2026-12-03; the scheduled rise to $3/$15 was

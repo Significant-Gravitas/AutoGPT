@@ -1195,7 +1195,7 @@ class TestSmallCallReasoning:
             ("openai", "gpt-6-luna", "none", 16),
             ("openai", "gpt-5.4-2026-03-05", None, 16),
             ("anthropic", "claude-opus-5-5", "low", SMALL_CALL_REASONING_FLOOR),
-            ("anthropic", "claude-haiku-5-5", "off", 16),
+            ("anthropic", "claude-haiku-5-5", "low", SMALL_CALL_REASONING_FLOOR),
             ("anthropic", "claude-opus-4-8", None, 16),
             ("open_router", "perplexity/sonar-reasoning-pro", "mandatory", 2048),
             ("open_router", "z-ai/glm-5", "off", 16),
