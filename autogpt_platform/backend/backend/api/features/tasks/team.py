@@ -8,8 +8,6 @@ from datetime import datetime
 from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel
 
-from backend.copilot.tasks.words import fallback_standing
-
 from .models import (
     HomeFeedSummary,
     HomeTaskCard,
@@ -91,7 +89,8 @@ def _count_view(
     member = counts[key]
     if view.live_status == S.WORKING:
         member.working += 1
-        line = _working_line(view)
+        # The view words it: the answer it carries, else what it does now.
+        line = view.standing
         if member.line_at is None or view.updated_at > member.line_at:
             member.line, member.line_at = line, view.updated_at
         working = TeamWorkingTask(
@@ -104,20 +103,6 @@ def _count_view(
         member.next_run_at is None or view.next_run_at < member.next_run_at
     ):
         member.next_run_at = view.next_run_at
-
-
-def _working_line(view: TaskView) -> str | None:
-    """What a working task is doing: its standing line while its record says
-    it works, or while it carries an answer the keeper has not read yet ("3
-    approved. Max is on it."). Any other task that waits on the person, or
-    is stuck, reads as working only while its chat runs: its standing still
-    says what it waited on, which no card asks any more, so the step in
-    progress stands in for it."""
-    if view.answered is not None:
-        return view.answered.line
-    if view.status == S.WORKING:
-        return view.standing
-    return fallback_standing(view.steps, S.WORKING, None)
 
 
 def _row(expert: TaskExpert | None, counts: _Counts) -> TeamMemberState:

@@ -112,7 +112,7 @@ def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:
         steps=task.steps,
         steps_done=sum(step.state == "done" for step in task.steps),
         steps_total=len(task.steps),
-        standing=carrying.line if carrying else shown_standing(task),
+        standing=live_standing(task, live, carrying),
         waiting_on=task.waiting_on,
         result=shown_result(task),
         plain_result=_plain_result(task),
@@ -209,6 +209,21 @@ def task_detail(
             for event in events
         ],
     )
+
+
+def live_standing(
+    task: ExpertTask, live: ExpertTaskStatus, carrying: TaskAnsweredView | None
+) -> str | None:
+    """Where the task stands now: the answer it carries ("3 approved. Max is
+    on it."); the step in progress while it works only because its chat runs
+    a turn, as its stored line still says what it waited on (a sign-in, a
+    pause, approvals), which no card asks while the chat runs; else its
+    stored line."""
+    if carrying is not None:
+        return carrying.line
+    if live == ExpertTaskStatus.WORKING and task.status != ExpertTaskStatus.WORKING:
+        return fallback_standing(task.steps, ExpertTaskStatus.WORKING, None)
+    return shown_standing(task)
 
 
 def shown_standing(task: ExpertTask) -> str | None:

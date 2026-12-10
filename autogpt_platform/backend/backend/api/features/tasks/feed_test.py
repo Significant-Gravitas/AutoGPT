@@ -6,7 +6,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from backend.api.features.onboarding_dump.models import IdeaGet, SuggestedTask
-from backend.copilot.tasks.words import QUESTION, approvals_line
+from backend.copilot.tasks.words import (
+    PAUSED,
+    QUESTION,
+    SIGN_IN,
+    approvals_line,
+    fallback_standing,
+)
 from backend.data.expert_task_models import ExpertTaskResult, ExpertTaskStep
 from backend.data.expert_task_reads import AskingText
 
@@ -469,6 +475,44 @@ def test_in_motion_lists_the_tasks_being_worked_on_newest_first():
     assert [view.id for view in feed.in_motion] == ["a", "r", "w"]
     assert [view.live_status for view in feed.in_motion] == [S.WORKING] * 3
     assert feed.summary.working == 3
+
+
+_WAITS = [
+    pytest.param(SIGN_IN, False, id="a sign-in"),
+    pytest.param(PAUSED, False, id="a pause"),
+    pytest.param(approvals_line(3), True, id="approvals still waiting"),
+]
+
+
+@pytest.mark.parametrize("waiting_on, with_cards", _WAITS)
+def test_a_task_in_motion_only_because_its_chat_runs_names_its_step(
+    waiting_on, with_cards
+):
+    """Its record still says what it waited on, which no card asks while the
+    chat runs: In motion names the step in progress, as the team row does,
+    never "Waiting on ..."."""
+    steps = [ExpertTaskStep(name="Find the right person at each studio", state="doing")]
+    waiting = task_row(
+        "t1",
+        S.NEEDS_YOU,
+        steps=steps,
+        waiting_on=waiting_on,
+        standing=fallback_standing(steps, S.NEEDS_YOU, waiting_on),
+    )
+    cards = (
+        {"links": {"t1": [approval_link("t1", "r1")]}, "reviews": [waiting_card("r1")]}
+        if with_cards
+        else {}
+    )
+
+    feed = compose(
+        [waiting], chats={"chat-t1": chat_row("chat-t1", "running")}, **cards
+    )
+
+    assert feed.cards == []
+    [view] = feed.in_motion
+    assert view.standing == "Find the right person at each studio"
+    assert [member.line for member in feed.team if member.line] == [view.standing]
 
 
 def test_in_motion_shows_at_most_twenty_and_counts_them_all():
