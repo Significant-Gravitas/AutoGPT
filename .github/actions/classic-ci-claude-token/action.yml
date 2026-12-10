@@ -4,8 +4,8 @@ description: >-
   through Anthropic workload identity federation, so Classic CI stores no API
   key. The calling job needs `id-token: write`.
 
-# The federation rule (autogpt-classic-ci) accepts only the classic-*
-# workflows, and only on pull requests and on dev and master. Its tokens can
+# Classic CI's federation rule accepts only the classic-* workflows, and only
+# on pull requests and on dev and master. Its tokens can
 # only call the model, expire after an hour, and spend only from the classic-ci
 # workspace, which has its own monthly spend limit. The IDs below aren't
 # secrets. Fork pull requests get no OIDC token from GitHub, so they can't use
@@ -28,10 +28,10 @@ runs:
       id: exchange
       uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
       env:
-        FEDERATION_RULE_ID: fdrl_REPLACE_ME
+        FEDERATION_RULE_ID: fdrl_01WG5eBwRA8hnDfXfsBLiWXC
         ORGANIZATION_ID: 4b23652a-56ed-4674-8a1c-6b2f66c8a71c
-        SERVICE_ACCOUNT_ID: svac_01QRf1wteE8GqNbFGvPh6TDx
-        WORKSPACE_ID: wrkspc_REPLACE_ME
+        SERVICE_ACCOUNT_ID: svac_01KXw9zJNBh6aqeVTUJ78JD2
+        WORKSPACE_ID: wrkspc_01Wedgi9uj5P9ZaXtWYoYVq8
       with:
         script: |
           const assertion = await core.getIDToken('https://api.anthropic.com');
