@@ -1,4 +1,4 @@
-import { ChartBlockView } from "@/app/(platform)/copilot/tools/RenderUI/components/ChartBlockView";
+import { ChartBlockView } from "@/app/(platform)/copilot/components/RenderUI/components/ChartBlockView";
 import type { PageExpertActivity } from "@/app/api/__generated__/models/pageExpertActivity";
 import type { PageExpertLearned } from "@/app/api/__generated__/models/pageExpertLearned";
 import type { PageExpertStatus } from "@/app/api/__generated__/models/pageExpertStatus";
