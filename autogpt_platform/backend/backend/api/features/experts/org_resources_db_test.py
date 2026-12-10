@@ -72,9 +72,6 @@ async def organizations(mocker, tmp_path):
     mocker.patch.object(
         experts_db, "spawn_background_task", side_effect=lambda coro, **_: coro.close()
     )
-    mocker.patch.object(
-        skills, "is_skills_feature_enabled", AsyncMock(return_value=True)
-    )
     try:
         yield user.id, [org.id for org in orgs]
     finally:

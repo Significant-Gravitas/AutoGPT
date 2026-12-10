@@ -593,8 +593,8 @@ async def test_a_chat_with_legacy_and_new_rows_syncs_one_alert(
     mock_prisma.return_value.count = AsyncMock(return_value=0)
     _mock_transaction(mocker)
     mocker.patch(
-        "backend.data.execution.get_node_execution", new=AsyncMock(return_value=None)
-    )
+        "backend.data.human_review.AgentNodeExecution.prisma"
+    ).return_value.find_many = AsyncMock(return_value=[])
     sync = mocker.patch(
         "backend.data.human_review._sync_awaiting_review_safely", new=AsyncMock()
     )

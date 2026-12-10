@@ -1,5 +1,5 @@
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { CopilotTenantScopeProvider } from "../../../../../CopilotTenantScopeContext";
+import { CopilotTenantScopeProvider } from "../../../CopilotTenantScopeContext";
 import {
   act,
   render,

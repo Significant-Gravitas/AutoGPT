@@ -460,6 +460,8 @@ async def _queue_and_tell(on_queued: AsyncMock) -> QueuePendingMessageResponse:
     return await queue_pending_for_http(
         session_id="sess-1",
         user_id="user-1",
+        organization_id="org-1",
+        team_id="team-1",
         message="hi",
         context=None,
         file_ids=None,
@@ -535,6 +537,8 @@ async def test_queue_pending_tells_of_a_cancelled_push_only_when_it_landed(
         queue_pending_for_http(
             session_id="sess-1",
             user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
             message="hi",
             context=None,
             file_ids=None,

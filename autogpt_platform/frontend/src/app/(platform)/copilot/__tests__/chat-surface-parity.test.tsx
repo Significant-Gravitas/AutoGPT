@@ -198,6 +198,7 @@ const OTHER_SURFACES: Surface[] = [
     mount: (messages) =>
       render(
         <InterviewChat
+          draftKey="test-interview-draft"
           sessionId={SESSION_ID}
           messages={messages}
           status="ready"

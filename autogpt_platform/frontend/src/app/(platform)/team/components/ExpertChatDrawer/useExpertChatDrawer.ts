@@ -218,6 +218,9 @@ export function useExpertChatDrawer({
     isReconnecting,
     isFinishProbing,
   } = useCopilotStream({
+    sessionTenantScope: sessionId
+      ? sessionScopes.current.get(sessionId)
+      : undefined,
     userId,
     sessionId,
     hydratedMessages,
@@ -291,6 +294,9 @@ export function useExpertChatDrawer({
   }, [pendingOnboarding.sessionId, sessionId]);
 
   const { queuedMessages, queueMessage } = useCopilotPendingChips({
+    sessionTenantScope: sessionId
+      ? sessionScopes.current.get(sessionId)
+      : undefined,
     sessionId,
     status,
     messages,
@@ -500,7 +506,9 @@ export function useExpertChatDrawer({
     const isInFlight = status === "streaming" || status === "submitted";
     if (isInFlight) {
       try {
-        await queueFollowUpMessage(sessionId, message.text);
+        const scope = sessionScopes.current.get(sessionId);
+        if (!scope) throw new Error("Conversation scope is not ready");
+        await queueFollowUpMessage(sessionId, message.text, scope);
         queueMessage(message.text);
       } catch (err) {
         if (

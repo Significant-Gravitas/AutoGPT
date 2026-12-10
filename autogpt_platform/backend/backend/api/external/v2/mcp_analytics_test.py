@@ -81,6 +81,16 @@ def queued(mocker: pytest_mock.MockerFixture) -> Iterator[list[dict[str, Any]]]:
         client.shutdown()
 
 
+@pytest.fixture(autouse=True)
+def granted_tool_access(mocker: pytest_mock.MockerFixture) -> None:
+    """A tool checks its organization's live access, a read of the membership
+    tables; every call here is in a scope it may act in."""
+    scope_db = mock.MagicMock(
+        has_live_resource_access=mock.AsyncMock(return_value=True)
+    )
+    mocker.patch("backend.copilot.tools.base.credit_db", return_value=scope_db)
+
+
 @pytest.fixture
 def a_folder_deleted(mocker: pytest_mock.MockerFixture) -> mock.AsyncMock:
     """`delete_folder` calls that pass every check and delete the folder."""

@@ -9,6 +9,13 @@ from prisma.enums import APIKeyPermission
 from backend.data.auth import oauth
 
 
+@pytest.fixture(autouse=True)
+def registered_client_use(mocker):
+    """Both exchanges record a registered client's use; that write is not the
+    race under test."""
+    mocker.patch.object(oauth, "_mark_registered_client_used", AsyncMock())
+
+
 def _transaction_factory():
     @asynccontextmanager
     async def transaction():

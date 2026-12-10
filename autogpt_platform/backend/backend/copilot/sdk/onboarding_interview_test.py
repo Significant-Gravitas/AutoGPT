@@ -237,14 +237,22 @@ async def test_the_end_signal_closes_the_interview_on_this_engine_too() -> None:
     and the call is never dropped."""
     session = _session(ONBOARDING_INTERVIEW_KIND)
     sent = await _run_turn(session)
-    server = create_copilot_mcp_server(hidden_tool_names=sent["hidden"])
     close = AsyncMock(return_value=True)
 
+    # The server binds the turn's context when it is built, as a turn builds it.
     set_execution_context("test-user", session, hidden_tools=frozenset(sent["hidden"]))
     try:
+        server = create_copilot_mcp_server(hidden_tool_names=sent["hidden"])
         with (
             patch.object(end_interview, "close_on_end_signal", close),
             patch("backend.copilot.gate.gate_active", AsyncMock(return_value=False)),
+            # A tool checks the chat's organization access, a membership read.
+            patch(
+                "backend.copilot.tools.base.credit_db",
+                return_value=MagicMock(
+                    has_live_resource_access=AsyncMock(return_value=True)
+                ),
+            ),
         ):
             result = await server["instance"].request_handlers[CallToolRequest](
                 CallToolRequest(

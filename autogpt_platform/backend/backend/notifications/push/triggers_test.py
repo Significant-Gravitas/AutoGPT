@@ -94,7 +94,12 @@ def alerts(mocker):
 
 def _seed_waiting(mocker, count: int, *, first: int = 0) -> None:
     rows = [
-        MagicMock(nodeExecId=f"review-{i}", createdAt=NOW)
+        MagicMock(
+            nodeExecId=f"review-{i}",
+            createdAt=NOW,
+            organizationId="org-1",
+            teamId="team-1",
+        )
         for i in range(first, first + count)
     ]
     mocker.patch.object(
@@ -116,7 +121,9 @@ async def test_a_waiting_approval_reaches_the_phone_once(mocker, alerts, sent):
     assert user_id == USER
     assert message.kind == "approval" and message.category == "needs_you"
     assert message.title == "Otto is waiting on your review"
-    assert message.href == f"/copilot?sessionId={SESSION}"
+    assert message.href == (
+        f"/copilot?organizationId=org-1&teamId=team-1&sessionId={SESSION}"
+    )
     assert message.collapse_id == f"awaiting_review:chat:{SESSION}"
     assert message.badge == 1
 

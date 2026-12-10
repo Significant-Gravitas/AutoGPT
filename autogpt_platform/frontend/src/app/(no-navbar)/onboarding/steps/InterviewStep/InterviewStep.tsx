@@ -30,6 +30,7 @@ export function InterviewStep() {
 
   const chat = interview.sessionId ? (
     <InterviewChat
+      draftKey={interview.draftKey}
       sessionId={interview.sessionId}
       messages={interview.messages}
       status={interview.status}

@@ -3,7 +3,7 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import type { SharedCopyRequestHistory } from "@/app/api/__generated__/models/sharedCopyRequestHistory";
 import type { UIMessage } from "ai";
 import { extractDbSequence } from "../../helpers/convertChatSessionToUiMessages";
-import { formatToolName, truncate } from "../../tools/GenericTool/helpers";
+import { formatToolName, truncate } from "../../components/GenericTool/helpers";
 
 export const HISTORY_OPTIONS: {
   value: SharedCopyRequestHistory;

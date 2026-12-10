@@ -109,14 +109,21 @@ async def _write(writer: str, **supplied: str):
 @contextmanager
 def _queries(write: Exception, ownership: Exception | None = None):
     """The folder write raises *write*; a folder read raises *ownership*, or
-    answers as if the folder were the user's and had no subfolders."""
+    answers as if the folder were the user's, in the write's own organization
+    and team, and had no subfolders."""
     client = MagicMock(
         create=AsyncMock(side_effect=write),
         update=AsyncMock(side_effect=write),
+        update_many=AsyncMock(side_effect=write),
         find_many=AsyncMock(return_value=[]),
     )
+    folder = MagicMock(organization_id=None, team_id=None)
     with (
         patch.object(prisma.models.LibraryFolder, "prisma", return_value=client),
-        patch.object(library_db, "get_folder", AsyncMock(side_effect=ownership)),
+        patch.object(
+            library_db,
+            "get_folder",
+            AsyncMock(side_effect=ownership, return_value=folder),
+        ),
     ):
         yield

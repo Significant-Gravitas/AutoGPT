@@ -17,6 +17,7 @@ import { coveredCount, METER_TOPICS } from "./Endings/helpers";
 type ChatProps = React.ComponentProps<typeof ChatMessagesContainer>;
 
 interface Props {
+  draftKey: string;
   sessionId: string;
   messages: ChatProps["messages"];
   status: ChatProps["status"];
@@ -48,6 +49,7 @@ interface Props {
 }
 
 export function InterviewChat({
+  draftKey,
   sessionId,
   messages,
   status,
@@ -147,6 +149,7 @@ export function InterviewChat({
             <div className="flex items-end gap-2">
               <div className="min-w-0 flex-1">
                 <ChatInput
+                  draftKey={draftKey}
                   inputId="onboarding-interview-input"
                   onSend={onSend}
                   disabled={isLeaving}

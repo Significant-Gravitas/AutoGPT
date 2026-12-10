@@ -1,9 +1,10 @@
 """A share token never reads an onboarding interview: each public read by
 token answers as it does for a token that shares nothing."""
 
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from prisma.models import ChatSession as PrismaChatSession
@@ -13,8 +14,8 @@ from backend.copilot.model import ONBOARDING_INTERVIEW_KIND
 from backend.copilot.sharing import db
 from backend.copilot.sharing.db import (
     get_chat_session_by_share_token,
-    get_shared_chat_file,
     get_shared_chat_messages_paginated,
+    shared_chat_file_access,
 )
 
 TOKEN = "550e8400-e29b-41d4-a716-446655440000"
@@ -81,44 +82,56 @@ async def test_a_token_on_an_ordinary_chat_still_reads_its_messages(session_look
     read_page.assert_awaited_once()
 
 
+@pytest.fixture
+def share_row(session_lookup):
+    """The file read locks the share row by token, then reads its chat."""
+    tx = MagicMock()
+    tx.query_raw = AsyncMock(return_value=[{"id": "sess-shared"}])
+
+    @asynccontextmanager
+    async def fake_transaction():
+        yield tx
+
+    with patch.object(db, "transaction", fake_transaction):
+        yield session_lookup
+
+
 @pytest.mark.asyncio
-async def test_an_allowlisted_file_of_an_interview_is_not_served():
-    record = SimpleNamespace(
-        sessionId="sess-shared",
-        File=SimpleNamespace(),
-        Session=_session(_INTERVIEW),
-    )
+async def test_an_allowlisted_file_of_an_interview_is_not_served(share_row):
+    share_row.find_unique = AsyncMock(return_value=_session(_INTERVIEW))
     with (
         patch.object(SharedChatFile, "prisma") as file_prisma,
         patch.object(db, "_is_shareable", return_value=True),
     ):
-        file_prisma.return_value.find_first = AsyncMock(return_value=record)
+        async with shared_chat_file_access(TOKEN, FILE_ID) as file:
+            assert file is None
 
-        assert await get_shared_chat_file(TOKEN, FILE_ID) is None
-
-    include = file_prisma.return_value.find_first.await_args.kwargs["include"]
-    assert include == {"File": True, "Session": True}
+    file_prisma.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_an_allowlisted_file_of_an_ordinary_chat_is_served():
-    record = SimpleNamespace(
-        sessionId="sess-shared", File=SimpleNamespace(), Session=_session({})
-    )
+async def test_an_allowlisted_file_of_an_ordinary_chat_is_served(share_row):
+    share_row.find_unique = AsyncMock(return_value=_session({}))
+    record = SimpleNamespace(sessionId="sess-shared")
+    served = object()
     with (
         patch.object(SharedChatFile, "prisma") as file_prisma,
+        patch.object(UserWorkspaceFile, "prisma") as workspace_file_prisma,
         patch.object(db, "_is_shareable", return_value=True),
+        patch.object(db.WorkspaceFile, "from_db", return_value=served),
     ):
         file_prisma.return_value.find_first = AsyncMock(return_value=record)
+        workspace_file_prisma.return_value.find_first = AsyncMock(
+            return_value=SimpleNamespace()
+        )
 
-        assert await get_shared_chat_file(TOKEN, FILE_ID) == "sess-shared"
+        async with shared_chat_file_access(TOKEN, FILE_ID) as file:
+            assert file is served
 
 
 @pytest.mark.asyncio
-async def test_a_file_an_interview_names_is_not_found_by_rescanning_it(
-    session_lookup,
-):
-    session_lookup.find_first = AsyncMock(return_value=_session(_INTERVIEW))
+async def test_a_file_an_interview_names_is_not_found_by_rescanning_it(share_row):
+    share_row.find_unique = AsyncMock(return_value=_session(_INTERVIEW))
     with (
         patch.object(SharedChatFile, "prisma") as file_prisma,
         patch.object(UserWorkspace, "prisma") as workspace_prisma,
@@ -132,7 +145,8 @@ async def test_a_file_an_interview_names_is_not_found_by_rescanning_it(
         workspace_prisma.return_value.find_unique = AsyncMock()
         workspace_file_prisma.return_value.find_first = AsyncMock()
 
-        assert await get_shared_chat_file(TOKEN, FILE_ID) is None
+        async with shared_chat_file_access(TOKEN, FILE_ID) as file:
+            assert file is None
 
     referenced.assert_not_awaited()
     file_prisma.return_value.create.assert_not_awaited()

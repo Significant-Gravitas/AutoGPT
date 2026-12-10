@@ -350,8 +350,8 @@ from ._test_data import make_session
 #     merged tree                                 85,774
 #     + headroom                       +300       86,074
 # On conflict keep the higher value: this line must cover every in-flight PR.
-# Dev f815b739 plus Orgs: measured 86,414, plus 300 headroom.
-_CHAR_BUDGET = 86_714
+# Dev 8671b3d10d plus Orgs: measured 86,881, plus 300 headroom.
+_CHAR_BUDGET = 87_181
 
 
 @pytest.fixture(scope="module")

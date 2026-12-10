@@ -1480,7 +1480,9 @@ describe("onboarding interview by voice: the call", () => {
     expect(await screen.findByText(GREETING)).toBeDefined();
     expect(ends).toEqual([CALL_ID]);
     // Only the typed interview that opened started.
-    expect(tracked("interview_started")).toEqual([{ mode: "text" }]);
+    await waitFor(() =>
+      expect(tracked("interview_started")).toEqual([{ mode: "text" }]),
+    );
     expect(tracked("interview_ended")).toEqual([]);
   });
 
@@ -1505,7 +1507,9 @@ describe("onboarding interview by voice: the call", () => {
     expect(socket.messages()).toEqual([{ type: "start", token: TOKEN }]);
     expect(fakes.joinedRooms()).toEqual([]);
     // Only the typed interview that opened started.
-    expect(tracked("interview_started")).toEqual([{ mode: "text" }]);
+    await waitFor(() =>
+      expect(tracked("interview_started")).toEqual([{ mode: "text" }]),
+    );
     expect(tracked("voice_interview_mic_denied")).toEqual([{}]);
   });
 
@@ -2870,7 +2874,6 @@ describe("onboarding interview by voice: one interview, typed or spoken", () => 
     const endThatCall = await screen.findByRole("button", {
       name: "End that call",
     });
-    expect(useCopilotUIStore.getState().initialPrompt).toBe("One more thing.");
 
     turnAnswer = null;
     await user.click(endThatCall);

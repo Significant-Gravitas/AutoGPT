@@ -139,6 +139,7 @@ def setup_app_auth(mock_jwt_user, mock_shared_cache, test_user_id, monkeypatch):
     app.dependency_overrides.clear()
 
 
+@pytest.mark.usefixtures("blocks_run_in_process")
 def test_execute_graph_block_rechecks_live_permission_before_charge(
     mocker: pytest_mock.MockFixture,
 ) -> None:
@@ -168,6 +169,7 @@ def test_execute_graph_block_rechecks_live_permission_before_charge(
     block.execute.assert_not_called()
 
 
+@pytest.mark.usefixtures("blocks_run_in_process")
 def test_execute_graph_block_releases_transaction_during_provider_iteration(
     mocker: pytest_mock.MockFixture,
 ) -> None:
@@ -189,7 +191,7 @@ def test_execute_graph_block_releases_transaction_during_provider_iteration(
     async def charge(**_kwargs):
         assert active is True
 
-    block = Mock(disabled=False, execution_timeout_seconds=5)
+    block = Mock(disabled=False, direct_run_timeout_seconds=5)
     block.execute = execute
     mocker.patch("backend.api.features.blocks.routes.get_block", return_value=block)
     mocker.patch(

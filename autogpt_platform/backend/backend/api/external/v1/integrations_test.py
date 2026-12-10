@@ -165,6 +165,7 @@ def test_completed_oauth_is_reported(
         expires_at=9999999999,
         scopes=["repo"],
         callback_url="https://app.example/callback",
+        organization_id="test-org",
     )
     monkeypatch.setattr(
         integrations_mod.creds_manager.store,

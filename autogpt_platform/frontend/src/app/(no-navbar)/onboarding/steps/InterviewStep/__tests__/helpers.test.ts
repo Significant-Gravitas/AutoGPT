@@ -313,6 +313,35 @@ describe("a refusal because a voice call holds the interview", () => {
     ).toBeNull();
   });
 
+  it.each(["call_in_progress", "onboarding_interview_closed"])(
+    "reads %s from a status-preserving transport refusal",
+    (code) => {
+      const detail = { code, call_id: CALL_ID };
+      expect(
+        turnRefusalOf(
+          new ApiError("This message wasn't sent.", 409, { detail }),
+        ),
+      ).toEqual({
+        kind: code === "call_in_progress" ? "call_in_progress" : "closed",
+        callId: CALL_ID,
+      });
+      expect(turnRefusalOf(new ApiError("Failed", 503, { detail }))).toBeNull();
+    },
+  );
+
+  it("recognizes the interview's own close in a status-preserving refusal", () => {
+    expect(
+      isInterviewClosedError(
+        new ApiError("Closed", 409, { detail: "onboarding_interview_closed" }),
+      ),
+    ).toBe(true);
+    expect(
+      isInterviewClosedError(
+        new ApiError("Closed", 503, { detail: "onboarding_interview_closed" }),
+      ),
+    ).toBe(false);
+  });
+
   it("reads the call a refused typed turn names from the response the chat reports", () => {
     const refused = new Error(
       JSON.stringify({

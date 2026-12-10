@@ -214,6 +214,13 @@ async def _stable_review_graphs(
                     raise NotFoundError(
                         f"Store listing version {store_listing_version_id} not found"
                     )
+                # The verdict is for the content read when the review arrived:
+                # an edit since then is refused, as the locked check refuses one
+                # made after this point.
+                if _reviewed_content(locked_submission) != _reviewed_content(
+                    submission
+                ):
+                    raise ConflictError(_CHANGED_DURING_REVIEW)
                 locked_sub_graphs = await _get_exact_store_subgraphs(
                     locked_submission.AgentGraph
                 )
@@ -1654,7 +1661,9 @@ async def edit_store_submission(
                     current_version.submissionStatus
                     != prisma.enums.SubmissionStatus.PENDING
                 ):
-                    display_status = current_version.submissionStatus.value.lower()
+                    display_status = prisma.enums.SubmissionStatus(
+                        current_version.submissionStatus
+                    ).value.lower()
                     raise store_exceptions.InvalidOperationError(
                         f"Cannot edit a {display_status} submission. "
                         "Only pending submissions can be edited."
@@ -1667,7 +1676,7 @@ async def edit_store_submission(
                         "id": store_listing_version_id,
                         "submissionStatus": prisma.enums.SubmissionStatus.PENDING,
                     },
-                    data=prisma.types.StoreListingVersionUpdateInput(
+                    data=prisma.types.StoreListingVersionUpdateManyMutationInput(
                         name=name,
                         videoUrl=video_url,
                         agentOutputDemoUrl=agent_output_demo_url,
@@ -2244,10 +2253,29 @@ async def _ensure_reviewed_content_unchanged(
             "recommendedScheduleCron": submission.recommendedScheduleCron,
         }
     ):
-        raise ConflictError(
-            "This submission changed during review. "
-            "Refresh the listing before reviewing it."
-        )
+        raise ConflictError(_CHANGED_DURING_REVIEW)
+
+
+_CHANGED_DURING_REVIEW = (
+    "This submission changed during review. Refresh the listing before reviewing it."
+)
+
+
+def _reviewed_content(submission: prisma.models.StoreListingVersion) -> tuple:
+    """The fields an edit can write, as `_ensure_reviewed_content_unchanged`
+    compares them."""
+    return (
+        submission.name,
+        submission.subHeading,
+        submission.description,
+        submission.changesSummary,
+        submission.instructions,
+        submission.categories,
+        submission.imageUrls,
+        submission.videoUrl,
+        submission.agentOutputDemoUrl,
+        submission.recommendedScheduleCron,
+    )
 
 
 async def _approve_direct_submission(

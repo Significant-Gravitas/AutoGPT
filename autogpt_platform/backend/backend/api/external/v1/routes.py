@@ -124,8 +124,10 @@ async def execute_graph_block(
     block_id: str,
     data: BlockInput,
     response: Response,
-    auth: APIAuthorizationInfo = require_permission(
-        APIKeyPermission.EXECUTE_BLOCK, hold_until_return=False
+    auth: APIAuthorizationInfo = Security(
+        require_resource_permission(
+            APIKeyPermission.EXECUTE_BLOCK, hold_until_return=False
+        )
     ),
 ) -> Response:
     async with live_resource_access_barrier(

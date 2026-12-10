@@ -80,6 +80,7 @@ export function useBuilderChatSend({
     sessionId,
   );
   const chips = useCopilotPendingChips({
+    sessionTenantScope: tenantScope,
     sessionId,
     status,
     messages,

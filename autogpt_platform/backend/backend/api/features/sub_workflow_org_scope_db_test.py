@@ -25,9 +25,9 @@ from backend.api.features.library import db as library_db
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.basic import StoreValueBlock
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data import graph as graph_db
 from backend.data.db import prisma
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.execution import GraphExecutionEntry
 from backend.data.org_migration import create_personal_org
 from backend.util.exceptions import GraphNotAccessibleError
@@ -41,6 +41,7 @@ class World(BaseModel):
 
     user: str
     work: str
+    work_team: str
     parents: dict[str, str]
     subs: dict[str, str]
 
@@ -76,8 +77,11 @@ async def world() -> AsyncIterator[World]:
                 "isAdmin": True,
             }
         )
+        await prisma.teammember.create(
+            data={"teamId": work_team.id, "userId": user, "status": "ACTIVE"}
+        )
         subs = {
-            "work workflow": await _workflow(user, work.id),
+            "work workflow": await _workflow(user, work.id, work_team.id),
             "personal workflow": await _workflow(user, personal),
             # From before org tagging, or a web-app copy, which isn't tagged.
             "untagged workflow": await _workflow(user, None),
@@ -111,6 +115,7 @@ async def world() -> AsyncIterator[World]:
         yield World(
             user=user,
             work=work.id,
+            work_team=work_team.id,
             parents=parents,
             subs={kind: sub.id for kind, sub in subs.items()},
         )
@@ -119,7 +124,12 @@ async def world() -> AsyncIterator[World]:
             if prisma.is_connected():
                 users = {"in": [user, creator]}
                 await prisma.storelisting.delete_many(where={"owningUserId": users})
-                await prisma.libraryagent.delete_many(where={"userId": users})
+                await prisma.libraryagent.delete_many(
+                    where={"OR": [{"userId": users}, {"organizationId": {"in": orgs}}]}
+                )
+                await prisma.agentgraph.delete_many(
+                    where={"organizationId": {"in": orgs}}
+                )
                 await prisma.user.delete_many(where={"id": users})
                 await prisma.organization.delete_many(where={"id": {"in": orgs}})
         finally:
@@ -154,9 +164,6 @@ def queue(mocker) -> AsyncMock:
         AsyncMock(return_value=MagicMock(publish_message=publish)),
     )
     mocker.patch(
-        "backend.executor.utils.is_user_paywalled", AsyncMock(return_value=False)
-    )
-    mocker.patch(
         "backend.executor.utils.is_user_refused", AsyncMock(return_value=False)
     )
     # The block waits on the sub-run's events, which only a running executor sends.
@@ -169,9 +176,9 @@ def queue(mocker) -> AsyncMock:
     [
         ("work workflow", True),
         ("personal workflow", False),
-        ("untagged workflow", True),
+        ("untagged workflow", False),
         ("marketplace workflow", True),
-        ("published personal workflow", True),
+        ("published personal workflow", False),
         ("submitted personal workflow", False),
     ],
 )
@@ -181,14 +188,26 @@ async def test_a_sub_workflow_runs_only_from_its_organization_or_the_marketplace
 ):
     response = await api.post(
         f"/graphs/{world.parents[sub]}/execute/1",
-        headers={USER_HEADER: world.user, "X-Org-Id": world.work},
+        headers={
+            USER_HEADER: world.user,
+            "X-Org-Id": world.work,
+            "X-Team-Id": world.work_team,
+        },
         json={"inputs": {}, "dry_run": True},
     )
     assert response.status_code == 200, response.text
     parent_run = GraphExecutionEntry.model_validate_json(
         queue.await_args.kwargs["message"]
     )
-    node = (await graph_db.get_graph(world.parents[sub], 1, world.user)).nodes[0]
+    node = (
+        await graph_db.get_graph(
+            world.parents[sub],
+            1,
+            world.user,
+            organization_id=world.work,
+            team_id=world.work_team,
+        )
+    ).nodes[0]
     # As the executor shapes a sub-workflow node's input (manager.py).
     input_data = AgentExecutorBlock.Input(**node.input_default)
     input_data.user_id = world.user
@@ -222,7 +241,9 @@ async def _no_outputs(self, **kwargs):
     yield
 
 
-async def _workflow(user_id: str, org_id: str | None) -> graph_db.GraphModel:
+async def _workflow(
+    user_id: str, org_id: str | None, team_id: str | None = None
+) -> graph_db.GraphModel:
     return await graph_db.create_graph(
         graph_db.make_graph_model(
             graph_db.Graph(
@@ -238,6 +259,7 @@ async def _workflow(user_id: str, org_id: str | None) -> graph_db.GraphModel:
         ),
         user_id,
         organization_id=org_id,
+        team_id=team_id,
     )
 
 
@@ -275,11 +297,14 @@ async def _publish(
             "slug": f"briefing-{uuid.uuid4().hex[:8]}",
             "agentGraphId": graph.id,
             "owningUserId": user_id,
+            "owningOrgId": graph.organization_id,
         }
     )
     await prisma.storelistingversion.create(
         data={
             "storeListingId": listing.id,
+            "organizationId": graph.organization_id,
+            "teamId": graph.team_id,
             "version": 1,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,

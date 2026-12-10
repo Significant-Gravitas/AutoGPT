@@ -1,8 +1,9 @@
-"""Otto runs a workflow or a preset of the user's own, and sets up a trigger on a
-workflow, only from a chat in the organization it belongs to, and bills that
-organization; a marketplace listing runs from any of them, the user's own
-included: the real run_agent and trigger tools against workflows, library entries
-and presets in Postgres. Only the executor's queue is stubbed."""
+"""Workflow tools retain private workspace boundaries across org navigation.
+
+Real Postgres covers scoped library and preset lookups, independent marketplace
+installs, and refusal to reuse private resources from another workspace. Only
+the executor's queue is stubbed.
+"""
 
 import uuid
 from collections.abc import AsyncIterator
@@ -64,8 +65,11 @@ async def world(mocker) -> AsyncIterator[World]:
         await prisma.orgmember.create(
             data={"orgId": work.id, "userId": user.id, "status": "ACTIVE"}
         )
+        await prisma.teammember.create(
+            data={"teamId": work_team.id, "userId": user.id, "status": "ACTIVE"}
+        )
         graph, library_agent = await _workflow(user.id, *personal)
-        preset = await _preset(user.id, graph)
+        preset = await _preset(user.id, graph, *personal)
         listed, _ = await _workflow(user.id, *personal)
         others, _ = await _workflow(creator.id, *creator_personal)
         others_slug = await _slug(creator, others)
@@ -78,10 +82,10 @@ async def world(mocker) -> AsyncIterator[World]:
         )
         # Its own org check alone refuses this one: the lookup finds a
         # marketplace workflow in the library from any org.
-        marketplace_preset = await _preset(user.id, others)
+        marketplace_preset = await _preset(user.id, others, *personal)
         # The org-scoped lookup alone refuses this one: untagged, it passes the
         # preset's own org check.
-        untagged_preset = await _preset(user.id, graph)
+        untagged_preset = await _preset(user.id, graph, *personal)
         await prisma.execute_raw(
             'UPDATE "AgentPreset" SET "organizationId" = NULL, "teamId" = NULL '
             'WHERE "id" = $1',
@@ -108,14 +112,28 @@ async def world(mocker) -> AsyncIterator[World]:
         # The same, with a preset: made while a marketplace submission put the
         # workflow in the library, which the user has since dropped.
         withdrawn, _ = await _workflow(creator.id, work.id, None)
-        await _publish_to_store(
-            creator.id,
-            withdrawn,
-            slug_prefix="withdrawn",
-            name="Withdrawn",
-            description="",
-            sub_heading="",
-            categories=["testing"],
+        listing = await prisma.storelisting.create(
+            data={
+                "slug": f"withdrawn-{uuid.uuid4().hex[:8]}",
+                "agentGraphId": withdrawn.id,
+                "owningUserId": creator.id,
+                "owningOrgId": work.id,
+            }
+        )
+        await prisma.storelistingversion.create(
+            data={
+                "storeListingId": listing.id,
+                "agentGraphId": withdrawn.id,
+                "agentGraphVersion": withdrawn.version,
+                "organizationId": work.id,
+                "teamId": withdrawn.team_id,
+                "name": "Withdrawn",
+                "subHeading": "",
+                "description": "",
+                "imageUrls": [],
+                "categories": [],
+                "submissionStatus": "APPROVED",
+            }
         )
         withdrawn_entry = (
             await library_db.create_library_agent(
@@ -126,7 +144,7 @@ async def world(mocker) -> AsyncIterator[World]:
                 team_id=work_team.id,
             )
         )[0]
-        shared_preset = await _preset(user.id, withdrawn)
+        shared_preset = await _preset(user.id, withdrawn, work.id, work_team.id)
         assert shared_preset.organization_id == work.id
         await prisma.libraryagent.update_many(
             where={"id": withdrawn_entry.id}, data={"isDeleted": True}
@@ -187,11 +205,11 @@ def queue(mocker) -> AsyncMock:
         ("preset", "personal", True),
         ("preset", "work", False),
         ("own marketplace listing", "personal", True),
-        ("own marketplace listing", "work", True),
+        ("own marketplace listing", "work", False),
         ("someone else's marketplace listing", "work", True),
         ("preset on a marketplace workflow", "personal", True),
         ("preset on a marketplace workflow", "work", False),
-        ("untagged preset", "personal", True),
+        ("untagged preset", "personal", False),
         ("untagged preset", "work", False),
         # Not the user's own, so the lookup finds no workflow: the entry's own
         # organization is what tells them where it is.
@@ -219,7 +237,16 @@ async def test_otto_runs_a_workflow_only_from_its_organization_or_the_marketplac
         assert result.get("execution_id") == "exec-1", result
         assert queue.await_args.kwargs["organization_id"] == world.orgs[chat_org][0]
     else:
-        assert result.get("error") == "workflow_in_another_organization", result
+        assert result.get("type") == "error", result
+        assert "execution_id" not in result, result
+        if call == "own marketplace listing":
+            assert result["error"].endswith(
+                "is no longer owned in this workspace"
+            ), result
+        elif "preset_id" in world.calls[call]:
+            assert result.get("error") == "preset_not_found", result
+        else:
+            assert result["message"].endswith("not found"), result
         queue.assert_not_awaited()
 
 
@@ -234,11 +261,10 @@ async def test_otto_runs_a_workflow_only_from_its_organization_or_the_marketplac
     ],
 )
 @pytest.mark.asyncio(loop_scope="session")
-async def test_the_gate_asks_nothing_for_a_workflow_the_run_refuses(
+async def test_the_gate_keeps_private_lookup_misses_conservative(
     world: World, call: str
 ):
-    """Were the lookup to raise past the gate, the call would be refused as
-    unchecked instead of telling the user where the workflow is."""
+    """Missing private IDs retain the gate's conservative lookup-miss behavior."""
     session = make_session(user_id=world.user)
     session.organization_id, session.team_id = world.orgs["work"]
 
@@ -246,7 +272,7 @@ async def test_the_gate_asks_nothing_for_a_workflow_the_run_refuses(
         world.user, session, dict(world.calls[call])
     )
 
-    assert subject is NO_OP
+    assert subject is (None if call in {"library agent", "graph id"} else NO_OP)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -273,7 +299,8 @@ async def test_the_gates_resolution_is_not_reused_from_another_organization(
 
     assert isinstance(response.output, str)
     result = orjson.loads(response.output)
-    assert result.get("error") == "workflow_in_another_organization", result
+    assert result.get("type") == "error", result
+    assert result["message"].endswith("not found"), result
     queue.assert_not_awaited()
 
 
@@ -301,7 +328,12 @@ async def test_otto_sets_up_a_trigger_only_from_its_workflows_organization(
     )
 
     assert isinstance(response.output, str)
-    assert orjson.loads(response.output).get("error") == error
+    expected = error
+    if chat_org == "work":
+        expected = (
+            "library_agent_not_found" if call == "library agent" else "graph_not_found"
+        )
+    assert orjson.loads(response.output).get("error") == expected
 
 
 @pytest.mark.parametrize(
@@ -375,7 +407,12 @@ async def _workflow(
     )
 
 
-async def _preset(user_id: str, graph: graph_db.GraphModel) -> LibraryAgentPreset:
+async def _preset(
+    user_id: str,
+    graph: graph_db.GraphModel,
+    organization_id: str | None,
+    team_id: str | None,
+) -> LibraryAgentPreset:
     return await library_db.create_preset(
         user_id,
         LibraryAgentPresetCreatable(
@@ -386,6 +423,9 @@ async def _preset(user_id: str, graph: graph_db.GraphModel) -> LibraryAgentPrese
             name="Weekly",
             description="",
         ),
+        organization_id=organization_id,
+        team_id=team_id,
+        enforce_scope=True,
     )
 
 

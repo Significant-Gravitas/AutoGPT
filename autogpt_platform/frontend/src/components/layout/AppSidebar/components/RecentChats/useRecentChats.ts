@@ -33,6 +33,7 @@ export interface RecentChatSession {
   is_processing?: boolean | null;
   is_pinned?: boolean | null;
   is_multiplayer?: boolean | null;
+  created_at?: string | null;
   updated_at: string;
   organization_id?: string | null;
   team_id?: string | null;
