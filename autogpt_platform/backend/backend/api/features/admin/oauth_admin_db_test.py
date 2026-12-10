@@ -5,6 +5,7 @@ changes a row that is already there.
 Needs only the database (no ``server`` fixture): the fixture connects itself.
 """
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -228,9 +229,10 @@ async def test_a_refresh_under_way_cannot_keep_a_scope_taken_away(
     api: httpx.AsyncClient, admin_id: str, mocker: pytest_mock.MockerFixture
 ):
     """A refresh claims its token, then mints the replacements with the same
-    scopes. The scope is taken away between the two here: the claimed token
-    no longer looks live, and the pair is minted after the clean-up ran, so
-    only ending the whole family reaches it."""
+    scopes. The scope is taken away between the two here. The claim and the
+    mint are one transaction, so the clean-up waits on the claimed token until
+    the pair is committed; it then ends the whole family, the new pair with
+    it, whether or not the refresh saw the family end."""
     app = (await api.post("/admin/apps", json=_NEW_APP)).json()
     held = await oauth_data.create_refresh_token(
         app["id"],
@@ -238,20 +240,28 @@ async def test_a_refresh_under_way_cannot_keep_a_scope_taken_away(
         [APIKeyPermission.EXECUTE_GRAPH, APIKeyPermission.READ_GRAPH],
     )
     mint = oauth_data.create_refresh_token
+    narrowing: list[asyncio.Task[httpx.Response]] = []
 
     async def narrow_then_mint(*args, **kwargs):
-        narrowed = await api.patch(
-            f"/admin/apps/{app['id']}", json={"scopes": ["READ_GRAPH"]}
+        narrowing.append(
+            asyncio.create_task(
+                api.patch(f"/admin/apps/{app['id']}", json={"scopes": ["READ_GRAPH"]})
+            )
         )
-        assert narrowed.status_code == 200
+        # Let the clean-up start, so it reaches the claimed token first.
+        await asyncio.sleep(0.5)
         return await mint(*args, **kwargs)
 
     mocker.patch.object(
         oauth_data, "create_refresh_token", side_effect=narrow_then_mint
     )
 
-    with pytest.raises(oauth_data.RefreshTokenFamilyRevokedError):
+    try:
         await oauth_data.refresh_tokens(held.token.get_secret_value(), app["id"])
+    except oauth_data.RefreshTokenFamilyRevokedError:
+        pass
+    [narrowed] = [await task for task in narrowing]
+    assert narrowed.status_code == 200
 
     assert (
         await OAuthRefreshToken.prisma().count(

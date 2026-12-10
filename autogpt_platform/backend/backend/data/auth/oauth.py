@@ -692,7 +692,8 @@ async def consume_authorization_code(
             ):
                 raise InvalidGrantError("PKCE verification failed")
 
-        await _mark_registered_client_used(application_id, now, tx=tx)
+        # Before the claim, so a failure here leaves the code redeemable.
+        await _mark_registered_client_used(application_id, now)
 
         consumed = await delegate.update_many(
             where={
@@ -1047,17 +1048,10 @@ async def refresh_tokens(
     return new_access_token, new_refresh_token
 
 
-async def _mark_registered_client_used(
-    application_id: str, now: datetime, *, tx: Prisma | None = None
-) -> None:
+async def _mark_registered_client_used(application_id: str, now: datetime) -> None:
     # Only clients that registered themselves: an update would also move an owned
     # app's `updatedAt`, which the owner's app list shows.
-    delegate = (
-        PrismaOAuthApplication.prisma(tx)
-        if tx is not None
-        else PrismaOAuthApplication.prisma()
-    )
-    await delegate.update_many(
+    await PrismaOAuthApplication.prisma().update_many(
         where={"id": application_id, "ownerId": None}, data={"lastUsedAt": now}
     )
 

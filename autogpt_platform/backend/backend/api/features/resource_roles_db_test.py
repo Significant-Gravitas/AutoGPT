@@ -148,9 +148,11 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
     shown = await _submission(
         member, await _workflow(member, org.id, team.id), org.id, "shown.png"
     )
+    # Another organization's submission: its workflow is there too, since a
+    # listing version sits where its workflow and listing do.
     unshown = await _submission(
         member,
-        await _workflow(member, org.id, team.id),
+        await _workflow(member, *personal[member]),
         personal[member][0],
         "unshown.png",
     )
@@ -283,6 +285,9 @@ async def _submission(
             "categories": [],
             "imageUrls": [submission_media.url(media_owner, "images", image)],
             "submissionStatus": "PENDING",
+            # A version sits where its workflow and listing do.
+            "organizationId": graph.organization_id,
+            "teamId": graph.team_id,
         }
     )
     return f"/store/submissions/media/{media_owner}/images/{image}"
