@@ -2,7 +2,7 @@ import { isComposingEvent } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
 import { forwardRef, ReactNode, useState } from "react";
 import CurrencyInput from "react-currency-input-field";
-import { Text } from "../Text/Text";
+import { Text, type TextProps } from "../Text/Text";
 import type { Variant } from "../Text/helpers";
 import { InformationTooltip } from "@/components/molecules/InformationTooltip/InformationTooltip";
 import { BaseInput, type BaseInputProps } from "./BaseInput";
@@ -28,6 +28,7 @@ export interface TextFieldProps
   hint?: ReactNode;
   size?: "small" | "medium";
   labelVariant?: Variant;
+  labelWeight?: TextProps["weight"];
   labelClassName?: string;
   labelTooltip?: string;
   wrapperClassName?: string;
@@ -50,8 +51,10 @@ export interface TextFieldProps
   amountPrefix?: string;
   amountSuffix?: string;
   /** `body-md` sets the value at the text-body-md role (15px/1.5rem) for
-   *  sizes whose text is text-body, e.g. inside a profile tab. */
-  textSize?: "body" | "body-md";
+   *  sizes whose text is text-body, e.g. inside a profile tab. `body-lg`
+   *  sets it at 16px, the size below which iPhones zoom in on a focused
+   *  field. */
+  textSize?: "body" | "body-md" | "body-lg";
 }
 
 // `<Input bare>` renders only the element, as the deleted components/ui/input
@@ -90,7 +93,8 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
     hint,
     error,
     size = "medium",
-    labelVariant = "large-medium",
+    labelVariant = "large",
+    labelWeight = "medium",
     labelClassName,
     labelTooltip,
     wrapperClassName,
@@ -143,7 +147,12 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
     className,
   );
 
-  const bodyTextClass = textSize === "body-md" ? "text-body-md" : "text-body";
+  const bodyTextClass =
+    textSize === "body-md"
+      ? "text-body-md"
+      : textSize === "body-lg"
+        ? "text-body-lg"
+        : "text-body";
 
   const errorStyles =
     error && "!border !border-error focus:border-error focus:ring-error";
@@ -208,6 +217,7 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
               "h-[2.875rem]",
               "py-2.5",
               textSize === "body-md" && "text-body-md",
+              textSize === "body-lg" && "text-body-lg",
             ],
           )}
           placeholder={placeholder || label}
@@ -259,6 +269,7 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
             "py-2.5",
             // Medium sets no size by default; body-md is opt-in.
             textSize === "body-md" && "text-body-md",
+            textSize === "body-lg" && "text-body-lg",
           ],
         )}
         placeholder={placeholder || label}
@@ -285,7 +296,7 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
           type="button"
           onClick={handleTogglePassword}
           disabled={props.disabled}
-          className="absolute right-4 top-1/2 -translate-y-1/2 text-foreground-subtle transition-colors hover:text-foreground-secondary disabled:cursor-not-allowed disabled:opacity-50"
+          className="absolute top-1/2 right-4 -translate-y-1/2 text-foreground-subtle transition-colors hover:text-foreground-secondary disabled:cursor-not-allowed disabled:opacity-50"
           aria-label={showPassword ? "Hide password" : "Show password"}
           aria-pressed={showPassword}
           aria-controls={inputId}
@@ -314,19 +325,24 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
       className={cn("relative mb-6 w-full", wrapperClassName)}
     >
       {input}
-      <Text
-        data-slot="input-error"
-        variant="small-medium"
-        as="span"
-        tone="error"
+      <span
         className={cn(
-          "absolute left-0 top-full mt-1 transition-opacity duration-200",
+          "absolute top-full left-0 mt-1 transition-opacity duration-200",
           error ? "opacity-100" : "opacity-0",
         )}
       >
-        {error || " "}{" "}
-        {/* Always render with space to maintain consistent height calculation */}
-      </Text>
+        <Text
+          data-slot="input-error"
+          variant="small"
+          weight="medium"
+          as="span"
+          tone="error"
+          className="block"
+        >
+          {error || " "}{" "}
+          {/* Always render with space to maintain consistent height calculation */}
+        </Text>
+      </span>
     </div>
   );
 
@@ -343,9 +359,11 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
             <Text
               data-slot="input-label-text"
               variant={labelVariant}
+              weight={labelWeight}
               as="span"
+              tone="base"
               // oxlint-disable-next-line design-system/require-static-classes -- labelClassName is a caller override that existing call sites outside the design system still use
-              className={cn("text-foreground-base", labelClassName)}
+              className={labelClassName}
             >
               {label}
             </Text>

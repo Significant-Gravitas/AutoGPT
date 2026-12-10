@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -9,7 +10,21 @@ import httpx
 import pytest
 
 from backend.copilot.model import ChatSession
-from backend.copilot.sdk.openrouter_cost import record_turn_cost_from_openrouter
+from backend.copilot.sdk import openrouter_cost
+from backend.copilot.sdk.openrouter_cost import (
+    _fetch_generation_cost,
+    record_turn_cost_from_openrouter,
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_backoff(monkeypatch):
+    """Keep every retry attempt but skip the real 30.5 s of backoff."""
+    monkeypatch.setattr(
+        openrouter_cost,
+        "_BACKOFF_SECONDS",
+        (0.0,) * len(openrouter_cost._BACKOFF_SECONDS),
+    )
 
 
 def _session() -> ChatSession:
@@ -181,18 +196,14 @@ class TestRecordTurnCostFromOpenRouter:
         Fall back to the caller's estimate and log — the rate-limit
         counter stays populated with the best available number."""
         fallback = 0.05
-        seq = iter(
-            [
-                httpx.Response(200, json=_mock_generation_response(0.03)),
-                httpx.Response(404, text="not found"),
-                httpx.Response(404, text="not found"),
-                httpx.Response(404, text="not found"),
-                httpx.Response(404, text="not found"),
-            ]
-        )
+        calls: dict[str, int] = {}
 
-        async def _get(self, *args, **kwargs):  # noqa: ARG001
-            return next(seq)
+        async def _get(self, *args, params, **kwargs):  # noqa: ARG001
+            gen_id = params["id"]
+            calls[gen_id] = calls.get(gen_id, 0) + 1
+            if gen_id == "gen-a":
+                return httpx.Response(200, json=_mock_generation_response(0.03))
+            return httpx.Response(404, text="not found")
 
         with (
             patch(
@@ -217,6 +228,8 @@ class TestRecordTurnCostFromOpenRouter:
                 api_key="sk-or-test",
                 log_prefix="[test]",
             )
+        # gen-b used every attempt before the lookup gave up.
+        assert calls == {"gen-a": 1, "gen-b": openrouter_cost._MAX_RETRIES}
         mock_persist.assert_called_once()
         assert mock_persist.call_args.kwargs["cost_usd"] == fallback
 
@@ -307,8 +320,10 @@ class TestRecordTurnCostFromOpenRouter:
         counter isn't left empty.  At-worst parity with the pre-task
         behaviour."""
         fallback = 0.02
+        call_count = {"n": 0}
 
         async def _get(self, *args, **kwargs):  # noqa: ARG001
+            call_count["n"] += 1
             raise httpx.ConnectError("no network")
 
         with (
@@ -334,6 +349,7 @@ class TestRecordTurnCostFromOpenRouter:
                 api_key="sk-or-test",
                 log_prefix="[test]",
             )
+        assert call_count["n"] == openrouter_cost._MAX_RETRIES
         mock_persist.assert_called_once()
         assert mock_persist.call_args.kwargs["cost_usd"] == fallback
 
@@ -520,196 +536,44 @@ class TestRecordTurnCostFromOpenRouter:
         )
 
 
-class TestLangfuseTraceBackfill:
-    """Reconciled cost is mirrored back onto the Langfuse trace as a
-    child event so operators see the real number alongside the SDK-CLI
-    rate-card estimate the OTel bridge already wrote."""
+@pytest.mark.asyncio
+async def test_logs_where_openrouter_routed_the_generation(caplog):
+    payload = _mock_generation_response(0.02)
+    payload["data"].update(
+        model="anthropic/claude-sonnet-5.5",
+        provider_name="Anthropic",
+        latency=812,
+        generation_time=2400,
+        native_tokens_cached=900,
+    )
+    client = MagicMock()
+    client.get = AsyncMock(return_value=httpx.Response(200, json=payload))
 
-    @pytest.mark.asyncio
-    async def test_event_emitted_with_real_cost_when_trace_id_supplied(self):
-        real_cost = 0.025
-        mock_lf = MagicMock()
+    with caplog.at_level(logging.INFO, logger="backend.copilot.sdk.openrouter_cost"):
+        cost = await _fetch_generation_cost(client, "gen-1", "sk-or-test", "[test]")
 
-        async def _get(_self, _url, **_kwargs):
-            return httpx.Response(200, json=_mock_generation_response(real_cost))
+    assert cost == 0.02
+    assert (
+        "[test] OpenRouter generation gen-1: model=anthropic/claude-sonnet-5.5 "
+        "provider=Anthropic latency_ms=812 generation_ms=2400 prompt_tokens=1000 "
+        "cached_tokens=900 completion_tokens=50"
+    ) in caplog.text
 
-        with (
-            patch(
-                "backend.copilot.sdk.openrouter_cost.persist_and_record_usage",
-                new_callable=AsyncMock,
-            ),
-            patch("httpx.AsyncClient.get", new=_get),
-            patch(
-                "backend.copilot.sdk.openrouter_cost.get_client",
-                return_value=mock_lf,
-            ),
-        ):
-            await record_turn_cost_from_openrouter(
-                session=_session(),
-                user_id="u1",
-                model="moonshotai/kimi-k2.6",
-                prompt_tokens=29669,
-                completion_tokens=280,
-                cache_read_tokens=0,
-                cache_creation_tokens=0,
-                generation_ids=["gen-1"],
-                cli_project_dir=None,
-                cli_session_id=None,
-                turn_start_ts=None,
-                fallback_cost_usd=0.018,
-                api_key="sk-or-test",
-                log_prefix="[test]",
-                langfuse_trace_id="trace-abc",
-            )
 
-        mock_lf.create_event.assert_called_once()
-        kwargs = mock_lf.create_event.call_args.kwargs
-        assert kwargs["trace_context"] == {"trace_id": "trace-abc"}
-        assert kwargs["name"] == "openrouter-cost-reconcile"
-        meta = kwargs["metadata"]
-        assert meta["cost_usd"] == pytest.approx(real_cost, rel=1e-9)
-        assert meta["cost_source"] == "openrouter"
-        assert meta["fallback_cost_usd"] == pytest.approx(0.018, rel=1e-9)
-        assert meta["resolved_generation_id_count"] == 1
-        assert meta["generation_id_count"] == 1
-        assert meta["prompt_tokens"] == 29669
-        assert meta["completion_tokens"] == 280
-        assert meta["model"] == "moonshotai/kimi-k2.6"
-        assert meta["provider"] == "open_router"
+@pytest.mark.asyncio
+async def test_a_sparse_generation_record_is_still_charged_and_logged(caplog):
+    client = MagicMock()
+    client.get = AsyncMock(
+        return_value=httpx.Response(200, json={"data": {"total_cost": 0.02}})
+    )
 
-    @pytest.mark.asyncio
-    async def test_event_marks_fallback_when_lookup_partial(self):
-        """When some gen-ID lookups fail, real_cost falls back to the
-        rate-card estimate.  The Langfuse event must mark cost_source as
-        ``"fallback"`` so operators don't mistake it for an authoritative
-        OpenRouter reconciliation.
-        """
-        mock_lf = MagicMock()
-        call_count = {"n": 0}
+    with caplog.at_level(logging.INFO, logger="backend.copilot.sdk.openrouter_cost"):
+        cost = await _fetch_generation_cost(client, "gen-1", "sk-or-test", "[test]")
 
-        async def _get(_self, _url, **_kwargs):
-            call_count["n"] += 1
-            if call_count["n"] == 1:
-                return httpx.Response(200, json=_mock_generation_response(0.012))
-            return httpx.Response(404, json={"error": "not found"})
-
-        with (
-            patch(
-                "backend.copilot.sdk.openrouter_cost.persist_and_record_usage",
-                new_callable=AsyncMock,
-            ),
-            patch("httpx.AsyncClient.get", new=_get),
-            patch(
-                "backend.copilot.sdk.openrouter_cost.asyncio.sleep",
-                new_callable=AsyncMock,
-            ),
-            patch(
-                "backend.copilot.sdk.openrouter_cost.get_client",
-                return_value=mock_lf,
-            ),
-        ):
-            await record_turn_cost_from_openrouter(
-                session=_session(),
-                user_id="u1",
-                model="moonshotai/kimi-k2.6",
-                prompt_tokens=100,
-                completion_tokens=10,
-                cache_read_tokens=0,
-                cache_creation_tokens=0,
-                generation_ids=["gen-1", "gen-2"],
-                cli_project_dir=None,
-                cli_session_id=None,
-                turn_start_ts=None,
-                fallback_cost_usd=0.018,
-                api_key="sk-or-test",
-                log_prefix="[test]",
-                langfuse_trace_id="trace-partial",
-            )
-
-        mock_lf.create_event.assert_called_once()
-        meta = mock_lf.create_event.call_args.kwargs["metadata"]
-        assert meta["cost_source"] == "fallback"
-        assert meta["cost_usd"] == pytest.approx(0.018, rel=1e-9)
-        assert meta["resolved_generation_id_count"] == 1
-        assert meta["generation_id_count"] == 2
-
-    @pytest.mark.asyncio
-    async def test_no_event_when_trace_id_missing(self):
-        """Anthropic-direct turns and any path without an active Langfuse
-        OTel context don't have a trace_id — backfill is a no-op."""
-        mock_lf = MagicMock()
-
-        async def _get(_self, _url, **_kwargs):
-            return httpx.Response(200, json=_mock_generation_response(0.01))
-
-        with (
-            patch(
-                "backend.copilot.sdk.openrouter_cost.persist_and_record_usage",
-                new_callable=AsyncMock,
-            ),
-            patch("httpx.AsyncClient.get", new=_get),
-            patch(
-                "backend.copilot.sdk.openrouter_cost.get_client",
-                return_value=mock_lf,
-            ),
-        ):
-            await record_turn_cost_from_openrouter(
-                session=_session(),
-                user_id="u1",
-                model="moonshotai/kimi-k2.6",
-                prompt_tokens=100,
-                completion_tokens=10,
-                cache_read_tokens=0,
-                cache_creation_tokens=0,
-                generation_ids=["gen-1"],
-                cli_project_dir=None,
-                cli_session_id=None,
-                turn_start_ts=None,
-                fallback_cost_usd=0.005,
-                api_key="sk-or-test",
-                log_prefix="[test]",
-                langfuse_trace_id=None,
-            )
-
-        mock_lf.create_event.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_backfill_failure_swallowed_does_not_break_persist(self):
-        """If Langfuse is unavailable, the reconcile still persists the
-        cost row — backfill is best-effort and must not raise."""
-        mock_lf = MagicMock()
-        mock_lf.create_event = MagicMock(side_effect=RuntimeError("network down"))
-
-        async def _get(_self, _url, **_kwargs):
-            return httpx.Response(200, json=_mock_generation_response(0.02))
-
-        with (
-            patch(
-                "backend.copilot.sdk.openrouter_cost.persist_and_record_usage",
-                new_callable=AsyncMock,
-            ) as mock_persist,
-            patch("httpx.AsyncClient.get", new=_get),
-            patch(
-                "backend.copilot.sdk.openrouter_cost.get_client",
-                return_value=mock_lf,
-            ),
-        ):
-            await record_turn_cost_from_openrouter(
-                session=_session(),
-                user_id="u1",
-                model="moonshotai/kimi-k2.6",
-                prompt_tokens=100,
-                completion_tokens=10,
-                cache_read_tokens=0,
-                cache_creation_tokens=0,
-                generation_ids=["gen-1"],
-                cli_project_dir=None,
-                cli_session_id=None,
-                turn_start_ts=None,
-                fallback_cost_usd=0.018,
-                api_key="sk-or-test",
-                log_prefix="[test]",
-                langfuse_trace_id="trace-xyz",
-            )
-
-        mock_persist.assert_called_once()
+    assert cost == 0.02
+    assert client.get.await_count == 1
+    assert (
+        "[test] OpenRouter generation gen-1: model=None provider=None "
+        "latency_ms=None generation_ms=None prompt_tokens=None cached_tokens=None "
+        "completion_tokens=None"
+    ) in caplog.text

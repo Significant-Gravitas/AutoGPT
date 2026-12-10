@@ -6,27 +6,21 @@ import {
   SidebarMenuItem,
 } from "@/components/molecules/Sidebar/Sidebar";
 import { BubbleChatIcon } from "@hugeicons/core-free-icons";
-import { useNavItemClassName } from "../../useNavItemClassName";
 
 interface Props {
   onClick: () => void;
 }
 
 export function ChatsRailItem({ onClick }: Props) {
-  const navItemClassName = useNavItemClassName();
-
   return (
-    <SidebarGroup className="py-1">
-      <SidebarMenu className="group-data-[collapsible=icon]:gap-1">
+    <SidebarGroup spacing="tight">
+      <SidebarMenu>
         <SidebarMenuItem>
-          <SidebarMenuButton
-            tooltip="Chats"
-            onClick={onClick}
-            className={navItemClassName}
-          >
+          <SidebarMenuButton tooltip="Chats" onClick={onClick} variant="nav">
             <Icon
               icon={BubbleChatIcon}
-              className="size-4 text-sidebar-foreground/90 group-data-[collapsible=icon]:size-4.5"
+              tone="emphasis-soft"
+              className="size-4 group-data-[collapsible=icon]:size-4.5"
             />
             <span className="truncate">Chats</span>
           </SidebarMenuButton>

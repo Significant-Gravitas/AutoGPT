@@ -29,6 +29,7 @@ import hashlib
 import hmac
 import logging
 import uuid
+from asyncio import sleep
 
 from e2b import AsyncTemplate, Template
 from e2b.api.client.api.templates import (
@@ -74,7 +75,7 @@ class TemplateSpec(BaseModel):
 
 
 DESKTOP_IMAGE = TemplateSpec(
-    alias="agpt-desktop-1x2-cfc276e0", source="desktop", cpu_count=1, memory_mb=2048
+    alias="agpt-desktop-1x2-a8372fd1", source="desktop", cpu_count=1, memory_mb=2048
 )
 MANAGED_TEMPLATES: dict[str, TemplateSpec] = {DESKTOP_IMAGE.alias: DESKTOP_IMAGE}
 # Images whose boxes are replaced on their next reconnect because they lack
@@ -105,8 +106,9 @@ _EXTEND_SCRIPT = (
 # Templates this process has already confirmed ready, keyed by alias and
 # team: one round of API calls per alias per team per process lifetime.
 _ready: set[str] = set()
-# Checks in flight in this process, so concurrent first turns share one.
-_inflight: dict[str, "asyncio.Future[None]"] = {}
+# Checks in flight, so concurrent first turns share one.  Shared within an event
+# loop only: the executor runs one per worker, and another loop can't await a task.
+_inflight: dict[tuple[asyncio.AbstractEventLoop, str], "asyncio.Future[None]"] = {}
 
 
 class TemplateState(enum.Enum):
@@ -127,15 +129,16 @@ async def ensure_template(template: str, api_key: str) -> None:
     cache_key = _scoped_key(spec, api_key)
     if cache_key in _ready:
         return
-    check = _inflight.get(cache_key)
+    inflight_key = (asyncio.get_running_loop(), cache_key)
+    check = _inflight.get(inflight_key)
     if check is None:
-        check = _inflight[cache_key] = asyncio.ensure_future(
+        check = _inflight[inflight_key] = asyncio.ensure_future(
             _check_or_provision(spec, api_key, cache_key)
         )
         try:
             await asyncio.shield(check)
         finally:
-            _inflight.pop(cache_key, None)
+            _inflight.pop(inflight_key, None)
     else:
         await asyncio.shield(check)
 
@@ -244,11 +247,18 @@ def desktop_image(source: str) -> TemplateBuilder:
             no_install_recommends=True,
         )
         .npm_install("yarn@1", g=True)
+        # Drives the desktop's Chrome for ``desktop_browser``; the same pin as
+        # the backend image's, so both browser tools run one agent-browser.
+        .npm_install(f"agent-browser@{AGENT_BROWSER_VERSION}", g=True)
         # apt-get update only warns about an unreachable repository, and gh and
         # nodejs then resolve from Ubuntu's archive: fail the build instead.
         .run_cmd(_VERIFY_IMAGE, user="user")
     )
 
+
+# Pinned, as in the backend Dockerfile: its daemon's lifecycle has changed
+# across releases.
+AGENT_BROWSER_VERSION = "0.37.1"
 
 # Ubuntu 22.04's own gh is 2.4 (2022) and it ships Node 12, so both come
 # from their vendors' apt repositories.
@@ -272,6 +282,7 @@ _VERIFY_IMAGE = [
     "file --version",
     "pkg-config --version",
     "convert --version",
+    f"agent-browser --version | grep -qF {AGENT_BROWSER_VERSION}",
 ]
 
 
@@ -355,7 +366,7 @@ async def _wait_until_ready(
             builder_lock is None or not await redis.exists(builder_lock)
         ):
             return state
-        await asyncio.sleep(_BUILD_POLL_SECONDS)
+        await sleep(_BUILD_POLL_SECONDS)
     raise TimeoutError(
         f"E2B template {spec.alias} was not ready within {_BUILD_WAIT_SECONDS}s"
     )

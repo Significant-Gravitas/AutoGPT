@@ -17,14 +17,14 @@ export function StatTile({ label, icon, value, detail, isLoading }: Props) {
     <div className="flex flex-col gap-1 rounded-2xl bg-surface p-4 smooth-shadow-ring-sm">
       <div className="flex items-center gap-1.5 text-foreground-tertiary">
         <Icon icon={icon} size={14} aria-hidden />
-        <Text variant="small-medium" tone="muted">
+        <Text variant="small" weight="medium" tone="muted">
           {label}
         </Text>
       </div>
       {isLoading ? (
         <Skeleton className="mt-1 h-8 w-16 rounded-md" />
       ) : (
-        <p className="font-sans text-heading font-semibold tabular-nums leading-9 tracking-title text-foreground-strong">
+        <p className="font-sans text-heading leading-9 font-semibold tracking-title text-foreground-strong tabular-nums">
           {value ?? "—"}
         </p>
       )}

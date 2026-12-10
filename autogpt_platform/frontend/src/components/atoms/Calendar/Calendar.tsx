@@ -2,11 +2,12 @@
 
 import * as React from "react";
 import {
-  ChevronDownIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  ChevronUpIcon,
-} from "@radix-ui/react-icons";
+  ArrowDown01Icon,
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
+  ArrowUp01Icon,
+} from "@hugeicons/core-free-icons";
+import { Icon } from "@/components/atoms/Icon/Icon";
 import {
   CaptionLabel,
   Day,
@@ -102,7 +103,7 @@ function Calendar({
           "text-foreground-tertiary rounded-md w-8 font-normal text-body-sm leading-inherit",
         week: "flex w-full mt-2",
         day: cn(
-          "relative p-0 text-center text-body leading-5 focus-within:relative focus-within:z-20 [&:has([aria-selected])]:bg-surface-hover [&:has([aria-selected].day-outside)]:bg-surface-hover/50 [&:has([aria-selected].day-range-end)]:rounded-r-md",
+          "relative p-0 text-center text-body leading-5 focus-within:relative focus-within:z-sticky [&:has([aria-selected])]:bg-surface-hover [&:has([aria-selected].day-outside)]:bg-surface-hover/50 [&:has([aria-selected].day-range-end)]:rounded-r-md",
           props.mode === "range"
             ? "[&:has(>.day-range-end)]:rounded-r-md [&:has(>.day-range-start)]:rounded-l-md first:[&:has([aria-selected])]:rounded-l-md last:[&:has([aria-selected])]:rounded-r-md"
             : "[&:has([aria-selected])]:rounded-md",
@@ -126,28 +127,39 @@ function Calendar({
         Chevron: (props) => {
           if (props.orientation === "left") {
             return (
-              <ChevronLeftIcon
+              <Icon
+                aria-hidden
+                icon={ArrowLeft01Icon}
                 data-slot="calendar-chevron"
                 className="h-4 w-4"
               />
             );
           } else if (props.orientation === "right") {
             return (
-              <ChevronRightIcon
+              <Icon
+                aria-hidden
+                icon={ArrowRight01Icon}
                 data-slot="calendar-chevron"
                 className="h-4 w-4"
               />
             );
           } else if (props.orientation === "down") {
             return (
-              <ChevronDownIcon
+              <Icon
+                aria-hidden
+                icon={ArrowDown01Icon}
                 data-slot="calendar-chevron"
                 className="h-4 w-4"
               />
             );
           } else {
             return (
-              <ChevronUpIcon data-slot="calendar-chevron" className="h-4 w-4" />
+              <Icon
+                aria-hidden
+                icon={ArrowUp01Icon}
+                data-slot="calendar-chevron"
+                className="h-4 w-4"
+              />
             );
           }
         },
