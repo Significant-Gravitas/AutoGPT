@@ -285,20 +285,6 @@ async def _resolve_and_audit_memory_scope(
     return target_id, memory_scope
 
 
-def _resolve_and_audit_target(
-    *, request: Request, user_id: str, caller_id: str, jwt_payload: dict
-) -> str:
-    """Resolve the target user of a route that reads no memory scope, auditing it."""
-    target_id = _resolve_user_id(user_id, caller_id)
-    _audit_cross_user_access(
-        request=request,
-        caller_id=caller_id,
-        target_id=target_id,
-        jwt_payload=jwt_payload,
-    )
-    return target_id
-
-
 async def _mark_schedule_failed(kind: JobKind, job_id: str, exc: Exception) -> None:
     """Best-effort: flip a just-queued JobStatus to errored when the
     scheduler hand-off failed, so a poller doesn't wait on a job that
@@ -1462,3 +1448,17 @@ async def get_community_rebuild_status(
     if status.user_id != target:
         raise HTTPException(status_code=403, detail="job belongs to a different user")
     return CommunityRebuildJobStatus.model_validate(status.model_dump())
+
+
+def _resolve_and_audit_target(
+    *, request: Request, user_id: str, caller_id: str, jwt_payload: dict
+) -> str:
+    """Resolve the target user of a route that reads no memory scope, auditing it."""
+    target_id = _resolve_user_id(user_id, caller_id)
+    _audit_cross_user_access(
+        request=request,
+        caller_id=caller_id,
+        target_id=target_id,
+        jwt_payload=jwt_payload,
+    )
+    return target_id
