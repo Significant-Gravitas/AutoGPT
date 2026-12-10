@@ -1,7 +1,7 @@
 "use client";
 
 import { useContext, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 
 import { postV1CreateCredentials } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
@@ -35,49 +35,73 @@ export function useSaveSecretDialog({
   const [isSaving, setIsSaving] = useState(false);
   const canSave = name.trim().length > 0 && !isSaving;
 
-  // The same request Settings › Integrations sends for an API key.
   async function save() {
     if (!canSave) return;
     setIsSaving(true);
-    try {
-      const created = await postV1CreateCredentials(secret.provider, {
-        provider: secret.provider,
-        type: "api_key",
-        title: name.trim(),
-        api_key: secret.value,
-      });
-      if (!("id" in created.data)) throw new Error("Unexpected response");
-      await invalidateConnectionQueries(queryClient);
-      credentialsActions?.reload();
-      // An expert only sees the accounts granted to it.
-      if (
-        expertId &&
-        !(await grantToExpert(queryClient, expertId, created.data.id))
-      ) {
-        toast({
-          title: `Saved, but could not give ${expertName ?? "this expert"} access`,
-          description: "Grant it from the Integrations tab.",
-          variant: "destructive",
-        });
-      } else {
-        toast({ title: "Saved as a connection", variant: "success" });
-      }
-      onSaved(created.data);
-    } catch (error) {
-      if (
-        toastIfPlanRequired(error, "Saving a connection needs an active plan")
-      )
-        return;
+    const credential = await saveConnection({
+      secret,
+      title: name.trim(),
+      expertId,
+      expertName,
+      queryClient,
+      reload: () => credentialsActions?.reload(),
+    });
+    setIsSaving(false);
+    if (credential) onSaved(credential);
+  }
+
+  return { name, setName, canSave, isSaving, save };
+}
+
+interface SaveArgs {
+  secret: SaveableSecret;
+  title: string;
+  expertId?: string | null;
+  expertName?: string | null;
+  queryClient: QueryClient;
+  reload: () => void;
+}
+
+/** The same request Settings › Integrations sends for an API key. Says what
+ *  happened in a toast, and returns the new connection, or null when it was
+ *  not saved. */
+async function saveConnection({
+  secret,
+  title,
+  expertId,
+  expertName,
+  queryClient,
+  reload,
+}: SaveArgs): Promise<CredentialsMetaResponse | null> {
+  let credential: CredentialsMetaResponse;
+  try {
+    const created = await postV1CreateCredentials(secret.provider, {
+      provider: secret.provider,
+      type: "api_key",
+      title,
+      api_key: secret.value,
+    });
+    if (!("id" in created.data)) throw new Error("Unexpected response");
+    credential = created.data;
+  } catch (error) {
+    if (!toastIfPlanRequired(error, "Saving a connection needs an active plan"))
       toast({
         title: "Couldn't save the connection",
         description:
           error instanceof Error ? error.message : "Unexpected error",
         variant: "destructive",
       });
-    } finally {
-      setIsSaving(false);
-    }
+    return null;
   }
-
-  return { name, setName, canSave, isSaving, save };
+  await invalidateConnectionQueries(queryClient);
+  reload();
+  // An expert only sees the accounts granted to it.
+  if (expertId && !(await grantToExpert(queryClient, expertId, credential.id)))
+    toast({
+      title: `Saved, but could not give ${expertName ?? "this expert"} access`,
+      description: "Grant it from the Integrations tab.",
+      variant: "destructive",
+    });
+  else toast({ title: "Saved as a connection", variant: "success" });
+  return credential;
 }
