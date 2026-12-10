@@ -793,10 +793,23 @@ class TestSmallCallNativeReasoning:
     @pytest.mark.parametrize(
         ("model", "max_tokens", "expected"),
         [
-            # Thinking off where the model takes it; the cap stays as asked.
-            ("claude-opus-5", 16, ({"thinking": {"type": "disabled"}}, 16)),
-            ("claude-sonnet-5", 16, ({"thinking": {"type": "disabled"}}, 16)),
-            ("claude-haiku-5-5", 16, ({"thinking": {"type": "disabled"}}, 16)),
+            # Opus 5, Sonnet 5 and Haiku 5.5 could turn thinking off, but then
+            # reason in the answer: low effort, with room to think first.
+            (
+                "claude-opus-5",
+                16,
+                ({"output_config": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
+            (
+                "claude-sonnet-5",
+                16,
+                ({"output_config": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
+            (
+                "claude-haiku-5-5",
+                16,
+                ({"output_config": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
             (
                 "claude-sonnet-5-5",
                 16,
@@ -832,7 +845,7 @@ class TestSmallCallNativeReasoning:
             (
                 "anthropic/claude-haiku-5.5",
                 16,
-                ({"thinking": {"type": "disabled"}}, 16),
+                ({"output_config": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
             ),
             # A bigger call keeps the model's default thinking and effort.
             (
@@ -920,7 +933,12 @@ class TestSmallCallNativeReasoning:
         ("model", "ceiling", "fields", "cap"),
         [
             ("claude-sonnet-5-5", None, {"thinking": {"type": "between_tools"}}, 16),
-            ("claude-haiku-5-5", None, {"thinking": {"type": "disabled"}}, 16),
+            (
+                "claude-haiku-5-5",
+                None,
+                {"output_config": {"effort": "low"}},
+                SMALL_CALL_REASONING_FLOOR,
+            ),
             (
                 "claude-opus-5-5",
                 None,
@@ -1008,9 +1026,6 @@ class TestSmallCallWireRequest:
                 },
             ),
             ("anthropic", "claude-sonnet-5-5", {"thinking": {"type": "between_tools"}}),
-            ("anthropic", "claude-opus-5", {"thinking": {"type": "disabled"}}),
-            ("anthropic", "claude-sonnet-5", {"thinking": {"type": "disabled"}}),
-            ("anthropic", "claude-haiku-5-5", {"thinking": {"type": "disabled"}}),
             *(
                 (
                     "anthropic",
@@ -1020,7 +1035,14 @@ class TestSmallCallWireRequest:
                         "output_config": {"effort": "low"},
                     },
                 )
-                for model in ("claude-opus-5-5", "claude-fable-5-1", "claude-fable-5-2")
+                for model in (
+                    "claude-opus-5",
+                    "claude-sonnet-5",
+                    "claude-haiku-5-5",
+                    "claude-opus-5-5",
+                    "claude-fable-5-1",
+                    "claude-fable-5-2",
+                )
             ),
         ],
     )

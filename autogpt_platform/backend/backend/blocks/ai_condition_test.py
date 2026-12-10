@@ -265,16 +265,19 @@ class TestReasoningReplacementsAnswer:
     @pytest.mark.parametrize(
         "model",
         [
+            LLMModel.CLAUDE_5_OPUS,
+            LLMModel.CLAUDE_5_SONNET,
+            LLMModel.CLAUDE_5_5_HAIKU,
             LLMModel.CLAUDE_5_5_OPUS,
             LLMModel.CLAUDE_5_1_FABLE,
             LLMModel.CLAUDE_5_2_FABLE,
         ],
     )
-    async def test_claude_that_always_thinks_gets_low_effort_and_room(
+    async def test_claude_that_thinks_by_default_gets_low_effort_and_room(
         self, model: LLMModel
     ):
-        # Thinking can't be turned off on these, and it counts against the cap,
-        # so 16 tokens could all go on thinking and leave no answer.
+        # Thinking counts against the cap, so 16 tokens could all go on it and
+        # leave no answer; with thinking off, these reason in the answer instead.
         request = await _run_to_the_provider(model)
         assert request["model"] == model.value
         assert request["output_config"] == {"effort": "low"}
@@ -290,20 +293,6 @@ class TestReasoningReplacementsAnswer:
             request = await _run_to_the_provider(LLMModel.CLAUDE_5_5_OPUS)
         assert request["output_config"] == {"effort": "low"}
         assert request["max_tokens"] == 288
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "model",
-        [LLMModel.CLAUDE_5_OPUS, LLMModel.CLAUDE_5_SONNET, LLMModel.CLAUDE_5_5_HAIKU],
-    )
-    async def test_claude_that_can_stop_thinking_answers_without_it(
-        self, model: LLMModel
-    ):
-        request = await _run_to_the_provider(model)
-        assert request["model"] == model.value
-        assert request["thinking"] == {"type": "disabled"}
-        assert "output_config" not in request
-        assert request["max_tokens"] == MIN_LLM_OUTPUT_TOKENS
 
     @pytest.mark.asyncio
     async def test_sonnet_5_5_answers_without_thinking_first(self):

@@ -253,17 +253,18 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
 # cap away and answer nothing. Claude Opus 4.x and Sonnet 4.x don't think unless
 # asked, so they are left out.
 _ANTHROPIC_LEAST_THINKING: dict[str, dict[str, Any]] = {
-    # Thinking off. Opus 5 and Haiku 5.5 take it only at ``high`` effort or
-    # below, which covers their defaults (``high`` and ``medium``).
-    "claude-opus-5": {"thinking": {"type": "disabled"}},
-    "claude-sonnet-5": {"thinking": {"type": "disabled"}},
-    "claude-haiku-5-5": {"thinking": {"type": "disabled"}},
     # ``disabled`` returns a 400; ``between_tools`` turns up-front thinking off.
     "claude-sonnet-5-5": {"thinking": {"type": "between_tools"}},
-    # Thinking can't be turned off (``disabled`` and ``between_tools`` both
-    # return a 400), so a small call asks for ``low``, the least effort. At
-    # ``low`` the model can still think, so the call is also capped at no less
-    # than ``SMALL_CALL_REASONING_FLOOR``.
+    # ``low``, the least effort, with thinking left on. At ``low`` the model can
+    # still think, so the call is also capped at no less than
+    # ``SMALL_CALL_REASONING_FLOOR``. Opus 5.5 and Fable can't turn thinking off
+    # (``disabled`` and ``between_tools`` return a 400). Opus 5, Sonnet 5 and
+    # Haiku 5.5 can, but then they reason in the answer itself: on a 16-token
+    # AI Condition call that needs a step of reasoning they wrote it out and
+    # were cut off, while at ``low`` they answered (live, 2026-12-10).
+    "claude-opus-5": {"output_config": {"effort": "low"}},
+    "claude-sonnet-5": {"output_config": {"effort": "low"}},
+    "claude-haiku-5-5": {"output_config": {"effort": "low"}},
     "claude-opus-5-5": {"output_config": {"effort": "low"}},
     "claude-fable-5-1": {"output_config": {"effort": "low"}},
     "claude-fable-5-2": {"output_config": {"effort": "low"}},
