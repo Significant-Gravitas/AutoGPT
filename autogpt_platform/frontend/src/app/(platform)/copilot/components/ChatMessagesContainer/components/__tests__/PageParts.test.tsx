@@ -7,11 +7,8 @@ import {
 } from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import output from "../../../../tools/DesignPage/__tests__/pageOutput.json";
-import {
-  APPLY_MESSAGE,
-  DISCARD_MESSAGE,
-} from "../../../../tools/DesignPage/helpers";
+import output from "../../../DesignPage/__tests__/pageOutput.json";
+import { APPLY_MESSAGE, DISCARD_MESSAGE } from "../../../DesignPage/helpers";
 import { CopilotChatActionsProvider } from "../../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import type { MessagePart } from "../../helpers";
 import { ChainMessageParts } from "../ChainMessageParts";
