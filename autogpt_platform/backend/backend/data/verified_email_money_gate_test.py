@@ -6,6 +6,7 @@ against the real database: the proof lives on the Better Auth identity, and
 an in-process double for it would absorb every mutation to the gate.
 """
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -22,6 +23,7 @@ from prisma.models import (
     UserOnboarding,
 )
 
+from backend.api.features.user import routes as user_routes
 from backend.api.features.user.routes import router as user_router
 from backend.data import onboarding as onboarding_module
 from backend.data import subscription_trial_checkout as checkout_module
@@ -35,6 +37,7 @@ from backend.data.user import (
     get_user_email_verification,
     require_verified_email,
 )
+from backend.util.background import spawn_background_task
 from backend.util.exceptions import EmailNotVerifiedError, NotFoundError
 from backend.util.test import SpinTestServer
 
@@ -180,8 +183,18 @@ async def test_a_held_reward_arrives_when_the_address_is_proven(
         "role": "user",
     }
     credit_model, no_notifications = _granting_credit_model()
+    sweeps: list[asyncio.Task] = []
+
+    def spawn(coro, *, name: str) -> asyncio.Task:
+        sweeps.append(spawn_background_task(coro, name=name))
+        return sweeps[-1]
+
     try:
-        with credit_model, no_notifications:
+        with (
+            credit_model,
+            no_notifications,
+            patch.object(user_routes, "spawn_background_task", side_effect=spawn),
+        ):
             await complete_onboarding_step(user_id, REWARDED_STEP)
             assert (
                 await CreditTransaction.prisma().count(where={"userId": user_id})
@@ -198,6 +211,9 @@ async def test_a_held_reward_arrives_when_the_address_is_proven(
                 assert (await client.post("/auth/user")).status_code == 200
                 # Paid once, however many sign-ins follow.
                 assert (await client.post("/auth/user")).status_code == 200
+            # Each sign-in starts the sweep after it answers.
+            assert len(sweeps) == 2
+            await asyncio.wait_for(asyncio.gather(*sweeps), timeout=30)
 
         granted = await CreditTransaction.prisma().find_many(where={"userId": user_id})
         assert [(t.transactionKey, t.amount) for t in granted] == [
