@@ -17,22 +17,15 @@ import {
   type CredentialsProvidersContextType,
 } from "@/providers/agent-credentials/credentials-provider";
 import { CopilotChatActionsProvider } from "../components/CopilotChatActionsProvider/CopilotChatActionsProvider";
-import { CreateAgentTool } from "../tools/CreateAgent/CreateAgent";
-import { EditAgentTool } from "../tools/EditAgent/EditAgent";
+import { StoneStackLoader } from "../components/StoneStackLoader/StoneStackLoader";
 import {
-  CreateFeatureRequestTool,
-  SearchFeatureRequestsTool,
-} from "../tools/FeatureRequests/FeatureRequests";
-import { FindAgentsTool } from "../tools/FindAgents/FindAgents";
-import { FindBlocksTool } from "../tools/FindBlocks/FindBlocks";
-import { RunAgentTool } from "../tools/RunAgent/RunAgent";
-import { RunBlockTool } from "../tools/RunBlock/RunBlock";
-import { SearchDocsTool } from "../tools/SearchDocs/SearchDocs";
-import { DrawnLineLoader } from "../components/DrawnLineLoader/DrawnLineLoader";
+  AUTOPILOT_HEX,
+  getCategoryHex,
+} from "@/components/molecules/ExpertAvatar/colors";
 import { ThinkingIndicator } from "../components/ChatMessagesContainer/components/ThinkingIndicator";
 import { ReasoningCollapse } from "../components/ChatMessagesContainer/components/ReasoningCollapse";
-import { GenericTool } from "../tools/GenericTool/GenericTool";
-import { ViewAgentOutputTool } from "../tools/ViewAgentOutput/ViewAgentOutput";
+import { RenderUISamples } from "./RenderUISamples";
+import { ChainDemo } from "./ChainDemo";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -57,6 +50,7 @@ const SECTIONS = [
   "Tool: Schedule Agent",
   "Tool: Create Agent",
   "Tool: Edit Agent",
+  "Tool: Visual answers",
   "Tool: View Agent Output",
   "Tool: Search Feature Requests",
   "Tool: Create Feature Request",
@@ -73,8 +67,7 @@ function Section({
 }) {
   return (
     <div id={slugify(title)} className="mb-10 scroll-mt-6">
-      {/* TODO(tokens): no exact role for neutral-200 / neutral-800 */}
-      <h2 className="mb-4 border-b border-neutral-200 pb-2 font-mono text-xl font-semibold text-neutral-800">
+      <h2 className="mb-4 border-b border-border-base pb-2 font-mono text-lead font-semibold text-foreground-emphasis">
         {title}
       </h2>
       <div className="space-y-4">{children}</div>
@@ -90,9 +83,8 @@ function SubSection({
   children: React.ReactNode;
 }) {
   return (
-    // TODO(tokens): no exact role for blue-200 / neutral-500
-    <div className="rounded-lg border border-dashed border-blue-200 p-3">
-      <p className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
+    <div className="rounded-lg border border-dashed border-info/30 p-3">
+      <p className="mb-2 text-caption font-medium tracking-wide text-foreground-tertiary uppercase">
         {label}
       </p>
       {children}
@@ -176,12 +168,10 @@ const MOCK_PROVIDERS_WITHOUT_CREDENTIALS: CredentialsProvidersContextType = {
 export default function StyleguidePage() {
   return (
     <CopilotChatActionsProvider onSend={(msg) => alert(`onSend: ${msg}`)}>
-      {/* TODO(tokens): no exact role for #F8F8F9 */}
-      <div className="flex h-[calc(100vh-72px)] bg-[#f8f8f9]">
+      <div className="flex h-[calc(100vh-72px)] bg-surface-muted">
         {/* Sidebar */}
-        {/* TODO(tokens): no exact role for neutral-100 / 200 / 400 / 600 / 900 */}
-        <nav className="sticky top-0 hidden h-full w-56 shrink-0 overflow-y-auto border-r border-neutral-200 bg-surface px-3 py-6 lg:block">
-          <p className="mb-3 px-2 text-caption-sm font-semibold uppercase leading-inherit tracking-wider text-neutral-400">
+        <nav className="sticky top-0 hidden h-full w-56 shrink-0 overflow-y-auto border-r border-border-base bg-surface px-3 py-6 lg:block">
+          <p className="mb-3 px-2 text-caption-sm leading-inherit font-semibold tracking-wider text-foreground-subtle uppercase">
             Sections
           </p>
           <ul className="space-y-0.5">
@@ -189,7 +179,7 @@ export default function StyleguidePage() {
               <li key={title}>
                 <a
                   href={`#${slugify(title)}`}
-                  className="block rounded-md px-2 py-1.5 text-body-sm leading-inherit text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900"
+                  className="block rounded-md px-2 py-1.5 text-body-sm leading-inherit text-foreground-secondary transition-colors hover:bg-surface-hover hover:text-foreground-strong"
                 >
                   {title.replace(/^Tool: /, "")}
                 </a>
@@ -202,8 +192,7 @@ export default function StyleguidePage() {
         <div className="flex-1 overflow-y-auto">
           <div className="mx-auto max-w-3xl px-4 py-10">
             <Text variant="h1">Copilot Styleguide</Text>
-            {/* TODO(tokens): no exact role for neutral-500 */}
-            <p className="mb-8 text-sm text-neutral-500">
+            <p className="mb-8 text-body text-foreground-tertiary">
               Static showcase of all chat message types, tool states &amp;
               variants.
             </p>
@@ -215,8 +204,10 @@ export default function StyleguidePage() {
             <Section title="Messages">
               <SubSection label="User message">
                 <Message from="user">
-                  {/* TODO(tokens): no exact role for purple-100 / slate-900 */}
-                  <MessageContent className="text-body-lg leading-relaxed group-[.is-user]:rounded-xl group-[.is-user]:bg-purple-100 group-[.is-user]:px-3 group-[.is-user]:py-2.5 group-[.is-user]:text-slate-900 group-[.is-user]:[border-bottom-right-radius:0]">
+                  <MessageContent
+                    size="large"
+                    className="group-[.is-user]:rounded-xl group-[.is-user]:rounded-br-none group-[.is-user]:bg-accent-surface group-[.is-user]:px-3 group-[.is-user]:py-2.5 group-[.is-user]:text-foreground-strong"
+                  >
                     <MessageResponse>
                       Find me an agent that can summarize YouTube videos
                     </MessageResponse>
@@ -226,8 +217,10 @@ export default function StyleguidePage() {
 
               <SubSection label="Assistant message (text)">
                 <Message from="assistant">
-                  {/* TODO(tokens): no exact role for slate-900 */}
-                  <MessageContent className="text-body-lg leading-relaxed group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-slate-900">
+                  <MessageContent
+                    size="large"
+                    className="group-[.is-assistant]:overflow-visible group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
+                  >
                     <MessageResponse>
                       I found a few agents that can help with YouTube video
                       summarization. Let me search for the best options for you.
@@ -238,8 +231,10 @@ export default function StyleguidePage() {
 
               <SubSection label="Assistant message (markdown)">
                 <Message from="assistant">
-                  {/* TODO(tokens): no exact role for slate-900 */}
-                  <MessageContent className="text-body-lg leading-relaxed group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-slate-900">
+                  <MessageContent
+                    size="large"
+                    className="group-[.is-assistant]:overflow-visible group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
+                  >
                     <MessageResponse>
                       {`Here's what I found:\n\n1. **YouTube Summarizer** — Extracts key points from any YouTube video\n2. **Video Digest** — Creates bullet-point summaries with timestamps\n\n> Both agents support videos up to 2 hours long.\n\n\`\`\`python\n# Example usage\nresult = agent.run(url="https://youtube.com/watch?v=...")\nprint(result.summary)\n\`\`\``}
                     </MessageResponse>
@@ -249,9 +244,11 @@ export default function StyleguidePage() {
 
               <SubSection label="Thinking state">
                 <Message from="assistant">
-                  <MessageContent className="text-body-lg leading-relaxed">
-                    {/* TODO(tokens): no exact role for neutral-400 / neutral-600 */}
-                    <span className="inline-block animate-shimmer bg-gradient-to-r from-neutral-400 via-neutral-600 to-neutral-400 bg-[length:200%_100%] bg-clip-text text-transparent">
+                  <MessageContent size="large">
+                    <span
+                      // oxlint-disable-next-line design-system/no-arbitrary-values -- the shimmer needs a 200% wide background
+                      className="inline-block animate-shimmer bg-gradient-to-r from-foreground-subtle via-foreground-secondary to-foreground-subtle bg-[length:200%_100%] bg-clip-text text-transparent"
+                    >
                       Thinking...
                     </span>
                   </MessageContent>
@@ -261,16 +258,24 @@ export default function StyleguidePage() {
               <SubSection label="Thinking indicator">
                 <div className="flex flex-col gap-6">
                   <ThinkingIndicator active />
-                  <DrawnLineLoader
-                    size={64}
-                    className="text-foreground-secondary"
-                  />
+                  <ThinkingIndicator active color={AUTOPILOT_HEX} />
+                  <div className="flex gap-6 text-foreground-secondary">
+                    <StoneStackLoader size={64} />
+                    <StoneStackLoader size={64} color={AUTOPILOT_HEX} />
+                    <StoneStackLoader
+                      size={64}
+                      color={getCategoryHex("marketing")}
+                    />
+                    <StoneStackLoader
+                      size={64}
+                      color={getCategoryHex("operations")}
+                    />
+                  </div>
                 </div>
               </SubSection>
 
               <SubSection label="Error state">
-                {/* TODO(tokens): no exact text role for red-600 (#D93636) */}
-                <div className="rounded-lg bg-error-surface p-3 text-red-600">
+                <div className="rounded-lg bg-error-surface p-3 text-error-foreground">
                   Error: Connection timed out. Please try again.
                 </div>
               </SubSection>
@@ -282,7 +287,7 @@ export default function StyleguidePage() {
 
             <Section title="Tool: Find Blocks">
               <SubSection label="Input streaming">
-                <FindBlocksTool
+                <ChainDemo
                   part={{
                     type: "tool-find_block",
                     toolCallId: uid(),
@@ -293,7 +298,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Input available">
-                <FindBlocksTool
+                <ChainDemo
                   part={{
                     type: "tool-find_block",
                     toolCallId: uid(),
@@ -304,7 +309,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (with results)">
-                <FindBlocksTool
+                <ChainDemo
                   part={{
                     type: "tool-find_block",
                     toolCallId: uid(),
@@ -342,7 +347,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output error">
-                <FindBlocksTool
+                <ChainDemo
                   part={{
                     type: "tool-find_block",
                     toolCallId: uid(),
@@ -359,7 +364,7 @@ export default function StyleguidePage() {
 
             <Section title="Tool: Find Agents (Marketplace)">
               <SubSection label="Input streaming">
-                <FindAgentsTool
+                <ChainDemo
                   part={{
                     type: "tool-find_agent",
                     toolCallId: uid(),
@@ -370,7 +375,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (agents found)">
-                <FindAgentsTool
+                <ChainDemo
                   part={{
                     type: "tool-find_agent",
                     toolCallId: uid(),
@@ -401,7 +406,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (no results)">
-                <FindAgentsTool
+                <ChainDemo
                   part={{
                     type: "tool-find_agent",
                     toolCallId: uid(),
@@ -420,7 +425,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output error">
-                <FindAgentsTool
+                <ChainDemo
                   part={{
                     type: "tool-find_agent",
                     toolCallId: uid(),
@@ -437,7 +442,7 @@ export default function StyleguidePage() {
 
             <Section title="Tool: Find Agents (Library)">
               <SubSection label="Input streaming">
-                <FindAgentsTool
+                <ChainDemo
                   part={{
                     type: "tool-find_library_agent",
                     toolCallId: uid(),
@@ -448,7 +453,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (agents found)">
-                <FindAgentsTool
+                <ChainDemo
                   part={{
                     type: "tool-find_library_agent",
                     toolCallId: uid(),
@@ -478,7 +483,7 @@ export default function StyleguidePage() {
 
             <Section title="Tool: Search Docs">
               <SubSection label="Input streaming">
-                <SearchDocsTool
+                <ChainDemo
                   part={{
                     type: "tool-search_docs",
                     toolCallId: uid(),
@@ -489,7 +494,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (search results)">
-                <SearchDocsTool
+                <ChainDemo
                   part={{
                     type: "tool-search_docs",
                     toolCallId: uid(),
@@ -525,7 +530,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (no results)">
-                <SearchDocsTool
+                <ChainDemo
                   part={{
                     type: "tool-search_docs",
                     toolCallId: uid(),
@@ -544,7 +549,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output error">
-                <SearchDocsTool
+                <ChainDemo
                   part={{
                     type: "tool-search_docs",
                     toolCallId: uid(),
@@ -561,7 +566,7 @@ export default function StyleguidePage() {
 
             <Section title="Tool: Get Doc Page">
               <SubSection label="Input streaming">
-                <SearchDocsTool
+                <ChainDemo
                   part={{
                     type: "tool-get_doc_page",
                     toolCallId: uid(),
@@ -572,7 +577,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (page loaded)">
-                <SearchDocsTool
+                <ChainDemo
                   part={{
                     type: "tool-get_doc_page",
                     toolCallId: uid(),
@@ -597,7 +602,7 @@ export default function StyleguidePage() {
 
             <Section title="Tool: Run Block">
               <SubSection label="Input streaming">
-                <RunBlockTool
+                <ChainDemo
                   part={{
                     type: "tool-run_block",
                     toolCallId: uid(),
@@ -608,7 +613,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Input available">
-                <RunBlockTool
+                <ChainDemo
                   part={{
                     type: "tool-run_block",
                     toolCallId: uid(),
@@ -622,7 +627,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (block output)">
-                <RunBlockTool
+                <ChainDemo
                   part={{
                     type: "tool-run_block",
                     toolCallId: uid(),
@@ -648,7 +653,7 @@ export default function StyleguidePage() {
                 <CredentialsProvidersContext.Provider
                   value={MOCK_PROVIDERS_WITHOUT_CREDENTIALS}
                 >
-                  <RunBlockTool
+                  <ChainDemo
                     part={{
                       type: "tool-run_block",
                       toolCallId: uid(),
@@ -691,7 +696,7 @@ export default function StyleguidePage() {
                 <CredentialsProvidersContext.Provider
                   value={MOCK_PROVIDERS_WITH_CREDENTIALS}
                 >
-                  <RunBlockTool
+                  <ChainDemo
                     part={{
                       type: "tool-run_block",
                       toolCallId: uid(),
@@ -721,7 +726,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (error)">
-                <RunBlockTool
+                <ChainDemo
                   part={{
                     type: "tool-run_block",
                     toolCallId: uid(),
@@ -741,7 +746,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (JSON object output — interactive viewer)">
-                <RunBlockTool
+                <ChainDemo
                   part={{
                     type: "tool-run_block",
                     toolCallId: uid(),
@@ -773,7 +778,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (image URL — ImageRenderer)">
-                <RunBlockTool
+                <ChainDemo
                   part={{
                     type: "tool-run_block",
                     toolCallId: uid(),
@@ -793,7 +798,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (markdown text — MarkdownRenderer)">
-                <RunBlockTool
+                <ChainDemo
                   part={{
                     type: "tool-run_block",
                     toolCallId: uid(),
@@ -815,7 +820,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (plain text — TextRenderer)">
-                <RunBlockTool
+                <ChainDemo
                   part={{
                     type: "tool-run_block",
                     toolCallId: uid(),
@@ -837,7 +842,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (multiple items with expand)">
-                <RunBlockTool
+                <ChainDemo
                   part={{
                     type: "tool-run_block",
                     toolCallId: uid(),
@@ -888,7 +893,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output error">
-                <RunBlockTool
+                <ChainDemo
                   part={{
                     type: "tool-run_block",
                     toolCallId: uid(),
@@ -905,7 +910,7 @@ export default function StyleguidePage() {
 
             <Section title="Tool: Run Agent">
               <SubSection label="Input streaming">
-                <RunAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-run_agent",
                     toolCallId: uid(),
@@ -916,7 +921,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (execution started)">
-                <RunAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-run_agent",
                     toolCallId: uid(),
@@ -936,7 +941,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (agent details / inputs needed)">
-                <RunAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-run_agent",
                     toolCallId: uid(),
@@ -979,7 +984,7 @@ export default function StyleguidePage() {
                 <CredentialsProvidersContext.Provider
                   value={MOCK_PROVIDERS_WITHOUT_CREDENTIALS}
                 >
-                  <RunAgentTool
+                  <ChainDemo
                     part={{
                       type: "tool-run_agent",
                       toolCallId: uid(),
@@ -1012,7 +1017,7 @@ export default function StyleguidePage() {
                 <CredentialsProvidersContext.Provider
                   value={MOCK_PROVIDERS_WITH_CREDENTIALS}
                 >
-                  <RunAgentTool
+                  <ChainDemo
                     part={{
                       type: "tool-run_agent",
                       toolCallId: uid(),
@@ -1043,7 +1048,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (need login)">
-                <RunAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-run_agent",
                     toolCallId: uid(),
@@ -1059,7 +1064,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (error)">
-                <RunAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-run_agent",
                     toolCallId: uid(),
@@ -1075,7 +1080,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output error">
-                <RunAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-run_agent",
                     toolCallId: uid(),
@@ -1092,7 +1097,7 @@ export default function StyleguidePage() {
 
             <Section title="Tool: Schedule Agent">
               <SubSection label="Input streaming (schedule)">
-                <RunAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-schedule_agent",
                     toolCallId: uid(),
@@ -1108,7 +1113,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (execution started — scheduled)">
-                <RunAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-schedule_agent",
                     toolCallId: uid(),
@@ -1138,7 +1143,7 @@ export default function StyleguidePage() {
 
             <Section title="Tool: Create Agent">
               <SubSection label="Input streaming">
-                <CreateAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-create_agent",
                     toolCallId: uid(),
@@ -1148,7 +1153,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (agent preview)">
-                <CreateAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-create_agent",
                     toolCallId: uid(),
@@ -1176,7 +1181,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (agent saved)">
-                <CreateAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-create_agent",
                     toolCallId: uid(),
@@ -1196,7 +1201,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (clarification needed)">
-                <CreateAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-create_agent",
                     toolCallId: uid(),
@@ -1225,7 +1230,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (error)">
-                <CreateAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-create_agent",
                     toolCallId: uid(),
@@ -1244,7 +1249,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output error">
-                <CreateAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-create_agent",
                     toolCallId: uid(),
@@ -1260,7 +1265,7 @@ export default function StyleguidePage() {
 
             <Section title="Tool: Edit Agent">
               <SubSection label="Input streaming">
-                <EditAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-edit_agent",
                     toolCallId: uid(),
@@ -1270,7 +1275,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (agent preview)">
-                <EditAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-edit_agent",
                     toolCallId: uid(),
@@ -1300,7 +1305,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (agent saved)">
-                <EditAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-edit_agent",
                     toolCallId: uid(),
@@ -1320,7 +1325,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (clarification needed)">
-                <EditAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-edit_agent",
                     toolCallId: uid(),
@@ -1343,7 +1348,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output error">
-                <EditAgentTool
+                <ChainDemo
                   part={{
                     type: "tool-edit_agent",
                     toolCallId: uid(),
@@ -1357,9 +1362,15 @@ export default function StyleguidePage() {
             {/* VIEW AGENT OUTPUT                                              */}
             {/* ============================================================= */}
 
+            <Section title="Tool: Visual answers">
+              <SubSection label="Every block type">
+                <RenderUISamples />
+              </SubSection>
+            </Section>
+
             <Section title="Tool: View Agent Output">
               <SubSection label="Input streaming">
-                <ViewAgentOutputTool
+                <ChainDemo
                   part={{
                     type: "tool-view_agent_output",
                     toolCallId: uid(),
@@ -1373,7 +1384,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (with execution data)">
-                <ViewAgentOutputTool
+                <ChainDemo
                   part={{
                     type: "tool-view_agent_output",
                     toolCallId: uid(),
@@ -1407,7 +1418,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (rich outputs — JSON + markdown + image)">
-                <ViewAgentOutputTool
+                <ChainDemo
                   part={{
                     type: "tool-view_agent_output",
                     toolCallId: uid(),
@@ -1456,7 +1467,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (no execution selected)">
-                <ViewAgentOutputTool
+                <ChainDemo
                   part={{
                     type: "tool-view_agent_output",
                     toolCallId: uid(),
@@ -1475,7 +1486,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (no results)">
-                <ViewAgentOutputTool
+                <ChainDemo
                   part={{
                     type: "tool-view_agent_output",
                     toolCallId: uid(),
@@ -1495,7 +1506,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (error)">
-                <ViewAgentOutputTool
+                <ChainDemo
                   part={{
                     type: "tool-view_agent_output",
                     toolCallId: uid(),
@@ -1511,7 +1522,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output error">
-                <ViewAgentOutputTool
+                <ChainDemo
                   part={{
                     type: "tool-view_agent_output",
                     toolCallId: uid(),
@@ -1528,7 +1539,7 @@ export default function StyleguidePage() {
 
             <Section title="Tool: Search Feature Requests">
               <SubSection label="Input streaming">
-                <SearchFeatureRequestsTool
+                <ChainDemo
                   part={{
                     type: "tool-search_feature_requests",
                     toolCallId: uid(),
@@ -1539,7 +1550,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Input available">
-                <SearchFeatureRequestsTool
+                <ChainDemo
                   part={{
                     type: "tool-search_feature_requests",
                     toolCallId: uid(),
@@ -1550,7 +1561,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (with results)">
-                <SearchFeatureRequestsTool
+                <ChainDemo
                   part={{
                     type: "tool-search_feature_requests",
                     toolCallId: uid(),
@@ -1584,7 +1595,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (no results)">
-                <SearchFeatureRequestsTool
+                <ChainDemo
                   part={{
                     type: "tool-search_feature_requests",
                     toolCallId: uid(),
@@ -1605,7 +1616,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (error)">
-                <SearchFeatureRequestsTool
+                <ChainDemo
                   part={{
                     type: "tool-search_feature_requests",
                     toolCallId: uid(),
@@ -1621,7 +1632,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output error">
-                <SearchFeatureRequestsTool
+                <ChainDemo
                   part={{
                     type: "tool-search_feature_requests",
                     toolCallId: uid(),
@@ -1638,7 +1649,7 @@ export default function StyleguidePage() {
 
             <Section title="Tool: Create Feature Request">
               <SubSection label="Input streaming">
-                <CreateFeatureRequestTool
+                <ChainDemo
                   part={{
                     type: "tool-create_feature_request",
                     toolCallId: uid(),
@@ -1652,7 +1663,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Input available">
-                <CreateFeatureRequestTool
+                <ChainDemo
                   part={{
                     type: "tool-create_feature_request",
                     toolCallId: uid(),
@@ -1666,7 +1677,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (new issue created)">
-                <CreateFeatureRequestTool
+                <ChainDemo
                   part={{
                     type: "tool-create_feature_request",
                     toolCallId: uid(),
@@ -1692,7 +1703,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (added to existing issue)">
-                <CreateFeatureRequestTool
+                <ChainDemo
                   part={{
                     type: "tool-create_feature_request",
                     toolCallId: uid(),
@@ -1720,7 +1731,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output available (error)">
-                <CreateFeatureRequestTool
+                <ChainDemo
                   part={{
                     type: "tool-create_feature_request",
                     toolCallId: uid(),
@@ -1740,7 +1751,7 @@ export default function StyleguidePage() {
               </SubSection>
 
               <SubSection label="Output error">
-                <CreateFeatureRequestTool
+                <ChainDemo
                   part={{
                     type: "tool-create_feature_request",
                     toolCallId: uid(),
@@ -1759,8 +1770,10 @@ export default function StyleguidePage() {
               <Conversation className="min-h-0 rounded-lg border bg-surface">
                 <ConversationContent className="gap-6 px-3 py-6">
                   <Message from="user">
-                    {/* TODO(tokens): no exact role for purple-100 / slate-900 */}
-                    <MessageContent className="text-body-lg leading-relaxed group-[.is-user]:rounded-xl group-[.is-user]:bg-purple-100 group-[.is-user]:px-3 group-[.is-user]:py-2.5 group-[.is-user]:text-slate-900 group-[.is-user]:[border-bottom-right-radius:0]">
+                    <MessageContent
+                      size="large"
+                      className="group-[.is-user]:rounded-xl group-[.is-user]:rounded-br-none group-[.is-user]:bg-accent-surface group-[.is-user]:px-3 group-[.is-user]:py-2.5 group-[.is-user]:text-foreground-strong"
+                    >
                       <MessageResponse>
                         Find me a block that can fetch weather data
                       </MessageResponse>
@@ -1768,13 +1781,15 @@ export default function StyleguidePage() {
                   </Message>
 
                   <Message from="assistant">
-                    {/* TODO(tokens): no exact role for slate-900 */}
-                    <MessageContent className="text-body-lg leading-relaxed group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-slate-900">
+                    <MessageContent
+                      size="large"
+                      className="group-[.is-assistant]:overflow-visible group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
+                    >
                       <MessageResponse>
                         Let me search for weather-related blocks for you.
                       </MessageResponse>
 
-                      <FindBlocksTool
+                      <ChainDemo
                         part={{
                           type: "tool-find_block",
                           toolCallId: uid(),
@@ -1813,8 +1828,10 @@ export default function StyleguidePage() {
                   </Message>
 
                   <Message from="user">
-                    {/* TODO(tokens): no exact role for purple-100 / slate-900 */}
-                    <MessageContent className="text-body-lg leading-relaxed group-[.is-user]:rounded-xl group-[.is-user]:bg-purple-100 group-[.is-user]:px-3 group-[.is-user]:py-2.5 group-[.is-user]:text-slate-900 group-[.is-user]:[border-bottom-right-radius:0]">
+                    <MessageContent
+                      size="large"
+                      className="group-[.is-user]:rounded-xl group-[.is-user]:rounded-br-none group-[.is-user]:bg-accent-surface group-[.is-user]:px-3 group-[.is-user]:py-2.5 group-[.is-user]:text-foreground-strong"
+                    >
                       <MessageResponse>
                         Yes, run the Get Weather block for San Francisco
                       </MessageResponse>
@@ -1822,9 +1839,11 @@ export default function StyleguidePage() {
                   </Message>
 
                   <Message from="assistant">
-                    {/* TODO(tokens): no exact role for slate-900 */}
-                    <MessageContent className="text-body-lg leading-relaxed group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-slate-900">
-                      <RunBlockTool
+                    <MessageContent
+                      size="large"
+                      className="group-[.is-assistant]:overflow-visible group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
+                    >
+                      <ChainDemo
                         part={{
                           type: "tool-run_block",
                           toolCallId: uid(),
@@ -1865,8 +1884,7 @@ export default function StyleguidePage() {
             {/* ============================================================= */}
 
             <Section title="Reasoning Collapse: Interactive Tool Pinning">
-              {/* TODO(tokens): no exact role for neutral-600 */}
-              <p className="mb-4 text-sm text-neutral-600">
+              <p className="mb-4 text-body text-foreground-secondary">
                 When the stream finishes, intermediate tool calls are collapsed
                 behind a &quot;Show reasoning&quot; button. However, tools whose
                 output requires user interaction (credentials, inputs,
@@ -1878,10 +1896,12 @@ export default function StyleguidePage() {
                 <Conversation className="min-h-0 rounded-lg border bg-surface">
                   <ConversationContent className="gap-6 px-3 py-6">
                     <Message from="assistant">
-                      {/* TODO(tokens): no exact role for slate-900 */}
-                      <MessageContent className="text-body-lg leading-relaxed group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-slate-900">
+                      <MessageContent
+                        size="large"
+                        className="group-[.is-assistant]:overflow-visible group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
+                      >
                         <ReasoningCollapse>
-                          <GenericTool
+                          <ChainDemo
                             part={{
                               type: "tool-bash_exec",
                               toolCallId: uid(),
@@ -1896,7 +1916,7 @@ export default function StyleguidePage() {
                               },
                             }}
                           />
-                          <FindBlocksTool
+                          <ChainDemo
                             part={{
                               type: "tool-find_block",
                               toolCallId: uid(),
@@ -1918,7 +1938,7 @@ export default function StyleguidePage() {
                           />
                         </ReasoningCollapse>
 
-                        <RunBlockTool
+                        <ChainDemo
                           part={{
                             type: "tool-run_block",
                             toolCallId: uid(),
@@ -1978,10 +1998,12 @@ export default function StyleguidePage() {
                 <Conversation className="min-h-0 rounded-lg border bg-surface">
                   <ConversationContent className="gap-6 px-3 py-6">
                     <Message from="assistant">
-                      {/* TODO(tokens): no exact role for slate-900 */}
-                      <MessageContent className="text-body-lg leading-relaxed group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-slate-900">
+                      <MessageContent
+                        size="large"
+                        className="group-[.is-assistant]:overflow-visible group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
+                      >
                         <ReasoningCollapse>
-                          <FindAgentsTool
+                          <ChainDemo
                             part={{
                               type: "tool-find_library_agent",
                               toolCallId: uid(),
@@ -2005,7 +2027,7 @@ export default function StyleguidePage() {
                           />
                         </ReasoningCollapse>
 
-                        <RunAgentTool
+                        <ChainDemo
                           part={{
                             type: "tool-run_agent",
                             toolCallId: uid(),
@@ -2058,10 +2080,12 @@ export default function StyleguidePage() {
                 <Conversation className="min-h-0 rounded-lg border bg-surface">
                   <ConversationContent className="gap-6 px-3 py-6">
                     <Message from="assistant">
-                      {/* TODO(tokens): no exact role for slate-900 */}
-                      <MessageContent className="text-body-lg leading-relaxed group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-slate-900">
+                      <MessageContent
+                        size="large"
+                        className="group-[.is-assistant]:overflow-visible group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
+                      >
                         <ReasoningCollapse>
-                          <FindBlocksTool
+                          <ChainDemo
                             part={{
                               type: "tool-find_block",
                               toolCallId: uid(),
@@ -2083,7 +2107,7 @@ export default function StyleguidePage() {
                           />
                         </ReasoningCollapse>
 
-                        <CreateAgentTool
+                        <ChainDemo
                           part={{
                             type: "tool-create_agent",
                             toolCallId: uid(),

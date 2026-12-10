@@ -16,7 +16,7 @@ import {
 } from "../types";
 import "highlight.js/styles/github-dark.css";
 import "katex/dist/katex.min.css";
-import { escapeCurrencyAmounts } from "@/lib/markdown-math";
+import { escapeLiteralDollars } from "@/lib/markdown-math";
 import { YouTubeEmbed } from "@/components/molecules/YouTubeEmbed/YouTubeEmbed";
 import {
   getYouTubeVideoId,
@@ -34,11 +34,12 @@ const markdownPatterns = [
   /\[([^\]\n]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/u, // Links with optional title (simple)
   /!\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/u, // Images with optional title (simple)
   /`[^`\n]+`/u, // Inline code
-  /^(?:\s*[-*+]\s+\S.*)(?:\n\s*[-*+]\s+\S.*)+$/gmu, // UL list (≥2 items)
-  /^(?:\s*\d+\.\s+\S.*)(?:\n\s*\d+\.\s+\S.*)+$/gmu, // OL list (≥2 items)
+  // [^\S\n\r\u2028\u2029] is whitespace other than a line break: an indent stays on its line.
+  /^(?:[^\S\n\r\u2028\u2029]*[-*+]\s+\S.*)(?:\n\s*[-*+]\s+\S.*)+$/gmu, // UL list (≥2 items)
+  /^(?:[^\S\n\r\u2028\u2029]*\d+\.\s+\S.*)(?:\n\s*\d+\.\s+\S.*)+$/gmu, // OL list (≥2 items)
   /^>\s+\S.*/gm, // Blockquotes
   /^\|[^|\n]+(\|[^|\n]+)+\|\s*$/gm, // Table row (at least two cells)
-  /^\s*\|(?:\s*:?[-=]{3,}\s*\|)+\s*$/gm, // Table separator row
+  /^[^\S\n\r\u2028\u2029]*\|(?:\s*:?[-=]{3,}\s*\|)+\s*$/gm, // Table separator row
   /\$\$[\s\S]+?\$\$/u, // Display math
   /(?<!\\)(?<!\w)\$[^$\n]+?\$(?!\w)/u, // Inline math: avoid prices/ids
 ];
@@ -119,7 +120,7 @@ function renderVideoEmbed(url: string): React.ReactNode {
         <div className="relative aspect-video">
           <YouTubeEmbed
             url={url}
-            className="absolute left-0 top-0 rounded-lg shadow-md"
+            className="absolute top-0 left-0 rounded-lg shadow-md"
           />
         </div>
       </div>
@@ -153,7 +154,7 @@ function renderVideoEmbed(url: string): React.ReactNode {
         <iframe
           src={embedUrl}
           title="Embedded video player"
-          className="absolute left-0 top-0 h-full w-full rounded-lg shadow-md"
+          className="absolute top-0 left-0 h-full w-full rounded-lg shadow-md"
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
           allowFullScreen
         />
@@ -200,8 +201,7 @@ const MARKDOWN_COMPONENTS: Components = {
   // Custom components for better rendering
   pre: ({ children, ...props }) => (
     <pre
-      // TODO(tokens): no exact role for bg-gray-900 #111827
-      className="my-4 overflow-x-auto rounded-md bg-gray-900 p-4"
+      className="my-4 overflow-x-auto rounded-md bg-surface-inverse-hover p-4"
       {...props}
     >
       {children}
@@ -213,8 +213,7 @@ const MARKDOWN_COMPONENTS: Components = {
     if (isInline) {
       return (
         <code
-          // TODO(tokens): no exact role for bg-gray-100 #f3f4f6, text-gray-800 #1f2937
-          className="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-sm text-gray-800"
+          className="rounded bg-surface-hover px-1.5 py-0.5 font-mono text-body text-foreground-emphasis"
           {...props}
         >
           {children}
@@ -223,11 +222,7 @@ const MARKDOWN_COMPONENTS: Components = {
     }
     // Block code is handled by rehype-highlight
     return (
-      <code
-        // TODO(tokens): no exact role for text-gray-100 #f3f4f6
-        className="font-mono text-sm text-gray-100"
-        {...props}
-      >
+      <code className="font-mono text-body text-foreground-inverse" {...props}>
         {children}
       </code>
     );
@@ -247,8 +242,7 @@ const MARKDOWN_COMPONENTS: Components = {
   ),
   blockquote: ({ children, ...props }) => (
     <blockquote
-      // TODO(tokens): no exact role for text-gray-700 #374151
-      className="my-4 border-l-4 border-info pl-4 italic text-gray-700"
+      className="my-4 border-l-4 border-info pl-4 text-foreground-body italic"
       {...props}
     >
       {children}
@@ -257,8 +251,7 @@ const MARKDOWN_COMPONENTS: Components = {
   table: ({ children, ...props }) => (
     <div className="my-4 overflow-x-auto">
       <table
-        // TODO(tokens): no exact role for divide-gray-200 #e5e7eb, border-gray-200 #e5e7eb; #e5e7eb is sidebar-border, the sidebar only
-        className="min-w-full divide-y divide-gray-200 border-y border-gray-200"
+        className="min-w-full divide-y divide-border-base border-y border-border-base"
         {...props}
       >
         {children}
@@ -267,8 +260,7 @@ const MARKDOWN_COMPONENTS: Components = {
   ),
   th: ({ children, ...props }) => (
     <th
-      // TODO(tokens): no exact role for bg-gray-50 #f9fafb, text-gray-700 #374151
-      className="bg-gray-50 px-4 py-3.5 text-left text-xs font-semibold uppercase tracking-wider text-gray-700"
+      className="bg-surface-muted px-4 py-3.5 text-left text-caption font-semibold tracking-wider text-foreground-body uppercase"
       {...props}
     >
       {children}
@@ -276,8 +268,7 @@ const MARKDOWN_COMPONENTS: Components = {
   ),
   td: ({ children, ...props }) => (
     <td
-      // TODO(tokens): no exact role for border-gray-200 #e5e7eb, text-gray-600 #4b5563; #e5e7eb is sidebar-border, the sidebar only
-      className="border-t border-gray-200 px-4 py-3.5 text-sm text-gray-600"
+      className="border-t border-border-base px-4 py-3.5 text-body text-foreground-secondary"
       {...props}
     >
       {children}
@@ -289,8 +280,7 @@ const MARKDOWN_COMPONENTS: Components = {
       return (
         <input
           type="checkbox"
-          // TODO(tokens): no exact role for border-gray-300 #d1d5db
-          className="mr-2 h-4 w-4 rounded border-gray-300 text-info-foreground focus:ring-info disabled:cursor-not-allowed disabled:opacity-70"
+          className="mr-2 h-4 w-4 rounded border-border-strong text-info-foreground focus:ring-info disabled:cursor-not-allowed disabled:opacity-70"
           disabled
           {...props}
         />
@@ -316,8 +306,7 @@ const MARKDOWN_COMPONENTS: Components = {
   ),
   li: ({ children, ...props }: any) => (
     <li
-      // TODO(tokens): no exact role for text-gray-700 #374151
-      className={`text-gray-700 ${
+      className={`text-foreground-body ${
         props.className?.includes("task-list-item") ? "flex items-start" : ""
       }`}
       {...props}
@@ -327,18 +316,13 @@ const MARKDOWN_COMPONENTS: Components = {
   ),
   // Better heading styles
   h1: ({ children, ...props }) => (
-    <h1
-      // TODO(tokens): no exact role for text-gray-900 #111827
-      className="my-6 text-3xl font-bold text-gray-900"
-      {...props}
-    >
+    <h1 className="my-6 text-heading font-bold text-foreground-base" {...props}>
       {children}
     </h1>
   ),
   h2: ({ children, ...props }) => (
     <h2
-      // TODO(tokens): no exact role for text-gray-800 #1f2937
-      className="my-5 text-2xl font-semibold text-gray-800"
+      className="my-5 text-heading-md font-semibold text-foreground-emphasis"
       {...props}
     >
       {children}
@@ -346,26 +330,20 @@ const MARKDOWN_COMPONENTS: Components = {
   ),
   h3: ({ children, ...props }) => (
     <h3
-      // TODO(tokens): no exact role for text-gray-800 #1f2937
-      className="my-4 text-xl font-semibold text-gray-800"
+      className="my-4 text-lead font-semibold text-foreground-emphasis"
       {...props}
     >
       {children}
     </h3>
   ),
   h4: ({ children, ...props }) => (
-    <h4
-      // TODO(tokens): no exact role for text-gray-700 #374151
-      className="my-3 text-lg font-medium text-gray-700"
-      {...props}
-    >
+    <h4 className="my-3 text-lead font-medium text-foreground-body" {...props}>
       {children}
     </h4>
   ),
   h5: ({ children, ...props }) => (
     <h5
-      // TODO(tokens): no exact role for text-gray-700 #374151
-      className="my-2 text-base font-medium text-gray-700"
+      className="my-2 text-body-lg font-medium text-foreground-body"
       {...props}
     >
       {children}
@@ -373,28 +351,17 @@ const MARKDOWN_COMPONENTS: Components = {
   ),
   h6: ({ children, ...props }) => (
     <h6
-      // TODO(tokens): no exact role for text-gray-600 #4b5563
-      className="my-2 text-sm font-medium text-gray-600"
+      className="my-2 text-body font-medium text-foreground-secondary"
       {...props}
     >
       {children}
     </h6>
   ),
   // Horizontal rule
-  hr: ({ ...props }) => (
-    <hr
-      // TODO(tokens): no exact role for border-gray-300 #d1d5db
-      className="my-6 border-gray-300"
-      {...props}
-    />
-  ),
+  hr: ({ ...props }) => <hr className="my-6 border-border-strong" {...props} />,
   // Strikethrough (GFM)
   del: ({ children, ...props }) => (
-    <del
-      // TODO(tokens): no exact role for text-gray-500 #6b7280
-      className="text-gray-500 line-through"
-      {...props}
-    >
+    <del className="text-foreground-tertiary line-through" {...props}>
       {children}
     </del>
   ),
@@ -409,7 +376,7 @@ const MARKDOWN_COMPONENTS: Components = {
     }
 
     return (
-      // eslint-disable-next-line @next/next/no-img-element
+      // eslint-disable-next-line @next/next/no-img-element -- remote URL from any host, which next/image would need configured
       <img
         src={src}
         alt={alt}
@@ -441,11 +408,7 @@ const MARKDOWN_COMPONENTS: Components = {
     }
 
     return (
-      <p
-        // TODO(tokens): no exact role for text-gray-700 #374151
-        className="my-3 leading-relaxed text-gray-700"
-        {...props}
-      >
+      <p className="my-3 leading-relaxed text-foreground-body" {...props}>
         {children}
       </p>
     );
@@ -456,12 +419,12 @@ function renderMarkdown(
   value: unknown,
   _metadata?: OutputMetadata,
 ): React.ReactNode {
-  const markdownContent = escapeCurrencyAmounts(String(value));
+  const markdownContent = escapeLiteralDollars(String(value));
 
   return (
     <div className="markdown-output">
       <ReactMarkdown
-        className="prose prose-sm max-w-none"
+        className="max-w-none"
         remarkPlugins={[
           remarkGfm, // GitHub Flavored Markdown (tables, task lists, strikethrough)
           [remarkMath, { singleDollarTextMath: true }], // Math support for LaTeX

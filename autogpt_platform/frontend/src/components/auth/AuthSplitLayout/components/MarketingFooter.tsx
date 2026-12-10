@@ -20,9 +20,11 @@ export function MarketingFooter({ footerText }: Props) {
   return (
     <div className="flex flex-col gap-3">
       <Text
-        variant="small-medium"
-        // TODO(tokens): no exact text token for tracking-[0.14em]
-        className="uppercase tracking-[0.14em] !text-foreground-tertiary"
+        variant="small"
+        weight="medium"
+        tone="muted"
+        transform="uppercase"
+        tracking="caps"
       >
         {footerText}
       </Text>

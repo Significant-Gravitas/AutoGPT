@@ -1,10 +1,15 @@
 import base64
 import time
-from collections import defaultdict
 from typing import Annotated
 
-from autogpt_libs.auth import get_request_context, get_user_id, requires_user
+from autogpt_libs.auth import (
+    get_request_context,
+    get_user_id,
+    requires_resource_permission,
+    requires_user,
+)
 from autogpt_libs.auth.models import RequestContext
+from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi import (
     APIRouter,
     Depends,
@@ -16,15 +21,29 @@ from fastapi import (
 )
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
-from starlette.status import HTTP_402_PAYMENT_REQUIRED
+from starlette.status import (
+    HTTP_402_PAYMENT_REQUIRED,
+    HTTP_429_TOO_MANY_REQUESTS,
+    HTTP_503_SERVICE_UNAVAILABLE,
+    HTTP_504_GATEWAY_TIMEOUT,
+)
 
 from backend.api.model import CloudStorageUploadResponse
+from backend.api.utils.json_body import json_body_response
 from backend.blocks import get_block, get_blocks
+from backend.blocks._base import AnyBlockSchema
 from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data.block import BlockInput, CompletedBlockOutput
 from backend.data.execution import ExecutionContext
 from backend.data.user import get_user_by_id
 from backend.executor import utils as execution_utils
+from backend.executor.direct_block_execution import (
+    DirectBlockExecutionBusyError,
+    DirectBlockExecutionLimitError,
+    DirectBlockExecutionTimeoutError,
+    claim_direct_block_execution_slot,
+    run_block_in_child,
+)
 from backend.monitoring.instrumentation import record_block_execution
 from backend.util.cache import cached
 from backend.util.cloud_storage import get_cloud_storage_handler
@@ -39,6 +58,17 @@ settings = Settings()
 # Tags stay per-route: two are "blocks" and the upload is "files".
 # execute_graph_block keeps its extra Depends(enforce_payment_paywall).
 router = APIRouter(dependencies=[Security(requires_user)])
+
+# Running one block is running something in the request's org and team, so it
+# takes the same role pair as a workflow run (graphs/routes.py GraphRunContext).
+BlockRunContext = Annotated[
+    RequestContext,
+    Security(
+        requires_resource_permission(
+            OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS
+        )
+    ),
+]
 
 
 def _compute_blocks_sync() -> str:
@@ -110,6 +140,7 @@ async def get_graph_blocks() -> Response:
     summary="Execute graph block",
     tags=["blocks"],
     dependencies=[Depends(enforce_payment_paywall)],
+    response_model=CompletedBlockOutput,
     responses={
         402: {"description": "Subscription required (NO_TIER user, paywall on)"},
     },
@@ -118,18 +149,41 @@ async def execute_graph_block(
     block_id: str,
     data: BlockInput,
     user_id: Annotated[str, Security(get_user_id)],
-    ctx: Annotated[RequestContext, Security(get_request_context)],
-) -> CompletedBlockOutput:
+    ctx: BlockRunContext,
+    response: Response,
+) -> Response:
     obj = get_block(block_id)
     if not obj:
         raise HTTPException(status_code=404, detail=f"Block #{block_id} not found.")
     if obj.disabled:
-        raise HTTPException(status_code=403, detail=f"Block #{block_id} is disabled.")
+        raise HTTPException(status_code=403, detail=obj.disabled_message())
 
     user = await get_user_by_id(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
 
+    try:
+        slot = claim_direct_block_execution_slot(user_id)
+    except DirectBlockExecutionBusyError as e:
+        raise HTTPException(
+            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)
+        ) from e
+    except DirectBlockExecutionLimitError as e:
+        raise HTTPException(
+            status_code=HTTP_429_TOO_MANY_REQUESTS, detail=str(e)
+        ) from e
+
+    with slot:
+        return await _run_direct_block(obj, data, user_id, user.timezone, response)
+
+
+async def _run_direct_block(
+    obj: AnyBlockSchema,
+    data: BlockInput,
+    user_id: str,
+    user_timezone: str,
+    response: Response,
+) -> Response:
     try:
         await execution_utils.charge_for_direct_block_execution(
             user_id=user_id, block=obj, input_data=data, source="internal"
@@ -142,18 +196,14 @@ async def execute_graph_block(
     # those (e.g. time blocks) get correct data.
     execution_context = ExecutionContext(
         user_id=user_id,
-        user_timezone=get_user_timezone_or_utc(user.timezone),
+        user_timezone=get_user_timezone_or_utc(user_timezone),
     )
 
     start_time = time.time()
     try:
-        output = defaultdict(list)
-        async for name, data in obj.execute(
-            data,
-            user_id=user_id,
-            execution_context=execution_context,
-        ):
-            output[name].append(data)
+        output = await run_block_in_child(
+            obj, data, user_id=user_id, execution_context=execution_context
+        )
 
         # Record successful block execution with duration
         duration = time.time() - start_time
@@ -162,7 +212,19 @@ async def execute_graph_block(
             block_type=block_type, status="success", duration=duration
         )
 
-        return output
+        return json_body_response(output, response)
+    except DirectBlockExecutionTimeoutError as e:
+        duration = time.time() - start_time
+        block_type = obj.__class__.__name__
+        record_block_execution(block_type=block_type, status="error", duration=duration)
+        raise HTTPException(status_code=HTTP_504_GATEWAY_TIMEOUT, detail=str(e)) from e
+    except DirectBlockExecutionBusyError as e:
+        duration = time.time() - start_time
+        block_type = obj.__class__.__name__
+        record_block_execution(block_type=block_type, status="error", duration=duration)
+        raise HTTPException(
+            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)
+        ) from e
     except Exception:
         # Record failed block execution
         duration = time.time() - start_time

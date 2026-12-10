@@ -1,0 +1,143 @@
+import { server } from "@/mocks/mock-server";
+import { act, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  INPUT_SCHEMA,
+  PRESET_PATH,
+  VIEWS,
+  preset,
+  readUpdatedAt,
+  renderView,
+  respondWithPresets,
+} from "./presetViewHarness";
+
+const { toastMock } = vi.hoisted(() => ({ toastMock: vi.fn() }));
+
+vi.mock("@/components/molecules/Toast/use-toast", () => ({
+  useToast: () => ({ toast: toastMock, toasts: [], dismiss: vi.fn() }),
+  toast: toastMock,
+  useToastOnFail: () => vi.fn(),
+}));
+
+beforeEach(() => toastMock.mockClear());
+
+// Each save stores the name it is sent, trimmed, as a backend could.
+function storeSavedNames() {
+  const sent: Record<string, any>[] = [];
+  let stored: Record<string, unknown> = {};
+  server.use(
+    http.patch(PRESET_PATH, async ({ request, params }) => {
+      const body = (await request.json()) as Record<string, any>;
+      sent.push(body);
+      if (typeof body.name === "string") stored = { name: body.name.trim() };
+      return HttpResponse.json(preset(String(params.presetId), stored));
+    }),
+  );
+  return { sent, stored: () => stored };
+}
+
+function saveFinished() {
+  return waitFor(() =>
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: expect.stringMatching(/updated$/) }),
+    ),
+  );
+}
+
+describe.each(VIEWS)("the $name view", ({ useView }) => {
+  test("takes what was stored after a save, then keeps later edits", async () => {
+    const { stored } = storeSavedNames();
+    const { reads } = respondWithPresets({ stored });
+    const { result, client } = renderView(useView, { presetId: "preset-1" });
+    await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
+
+    act(() => result.current.setName("  Saved  "));
+    act(() => result.current.handleSaveChanges());
+    await waitFor(() => expect(result.current.name).toBe("Saved"));
+    await waitFor(() => expect(reads()).toBe(2));
+
+    // Before, a finished save made every later read rewrite the form.
+    act(() => result.current.setName("Edited after saving"));
+    await act(() => client.refetchQueries());
+    await waitFor(() =>
+      expect(readUpdatedAt(result.current)).toBe("2026-12-01T00:00:03.000Z"),
+    );
+
+    expect(result.current.name).toBe("Edited after saving");
+  });
+
+  test("ignores a save that finishes after another preset was opened", async () => {
+    let finish = () => {};
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    server.use(
+      http.patch(PRESET_PATH, async ({ params }) => {
+        await held;
+        return HttpResponse.json(
+          preset(String(params.presetId), { name: "Saved" }),
+        );
+      }),
+    );
+    respondWithPresets();
+    // A failed step must not leave the save waiting through teardown.
+    try {
+      const { result, rerender } = renderView(useView, {
+        presetId: "preset-1",
+      });
+      await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
+
+      act(() => result.current.setName("Saved"));
+      act(() => result.current.handleSaveChanges());
+      rerender({ presetId: "preset-2" });
+      await waitFor(() => expect(result.current.name).toBe("Watcher preset-2"));
+
+      finish();
+      await saveFinished();
+
+      expect(result.current.name).toBe("Watcher preset-2");
+    } finally {
+      finish();
+    }
+  });
+
+  test("keeps the saved values when a schema arrives before the refetch", async () => {
+    storeSavedNames();
+    const { release } = respondWithPresets({ answered: 1 });
+    try {
+      const { result, rerender } = renderView(useView, {
+        presetId: "preset-1",
+      });
+      await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
+
+      act(() => result.current.setName("Saved"));
+      act(() => result.current.handleSaveChanges());
+      await saveFinished();
+      rerender({ presetId: "preset-1", inputSchema: INPUT_SCHEMA });
+
+      expect(result.current.name).toBe("Saved");
+    } finally {
+      release();
+    }
+  });
+
+  test("sends a name changed back before the refetch on the next save", async () => {
+    const { sent } = storeSavedNames();
+    const { release } = respondWithPresets({ answered: 1 });
+    try {
+      const { result } = renderView(useView, { presetId: "preset-1" });
+      await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
+
+      act(() => result.current.setName("Saved"));
+      act(() => result.current.handleSaveChanges());
+      await saveFinished();
+
+      act(() => result.current.setName("Watcher preset-1"));
+      act(() => result.current.handleSaveChanges());
+      await waitFor(() => expect(sent).toHaveLength(2));
+
+      expect(sent[1].name).toBe("Watcher preset-1");
+    } finally {
+      release();
+    }
+  });
+});

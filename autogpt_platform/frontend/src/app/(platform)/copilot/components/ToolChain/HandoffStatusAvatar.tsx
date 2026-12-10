@@ -64,16 +64,19 @@ export function StatusAvatar({
         <span
           aria-hidden
           data-testid="handoff-badge"
-          style={{ width: badgeSize, height: badgeSize }}
+          style={{ "--badge-size": `${badgeSize}px` } as React.CSSProperties}
           className={cn(
-            "absolute -bottom-0.5 -end-0.5 flex items-center justify-center rounded-full ring-2 ring-surface",
+            "absolute -end-0.5 -bottom-0.5 flex size-(--badge-size) items-center justify-center rounded-full ring-2 ring-surface",
             badge.className,
           )}
         >
           {badge.icon ? (
             <Icon icon={badge.icon} size={Math.round(badgeSize * 0.7)} />
           ) : (
-            <span className="size-[60%] animate-spin rounded-full border-[1.5px] border-current border-t-transparent motion-reduce:animate-none" />
+            <span
+              // oxlint-disable-next-line design-system/no-arbitrary-values -- a 1.5px spinner stroke inside a small avatar badge; border-2 would thicken it
+              className="size-[60%] animate-spin rounded-full border-[1.5px] border-current border-t-transparent motion-reduce:animate-none"
+            />
           )}
         </span>
       )}

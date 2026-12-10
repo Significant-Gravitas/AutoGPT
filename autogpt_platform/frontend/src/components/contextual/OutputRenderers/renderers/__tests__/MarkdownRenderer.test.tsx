@@ -114,3 +114,31 @@ describe("MarkdownRenderer images", () => {
     expect(container.querySelector("video, iframe")).toBeNull();
   });
 });
+
+describe("MarkdownRenderer elements", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders small headings, rules and strikethrough", () => {
+    const container = renderMarkdown(
+      "#### Fourth\n\n##### Fifth\n\n---\n\nThis is ~~gone~~ now.",
+    );
+
+    expect(container.querySelector("h4")?.textContent).toBe("Fourth");
+    expect(container.querySelector("h5")?.textContent).toBe("Fifth");
+    expect(container.querySelector("hr")).toBeTruthy();
+    expect(container.querySelector("del")?.textContent).toBe("gone");
+  });
+});
+
+describe("MarkdownRenderer detection", () => {
+  it("reads a long run of blank lines as plain text", () => {
+    const before = process.cpuUsage();
+    const detected = markdownRenderer.canRender(`${"\n".repeat(180_000)}x`);
+    const { user, system } = process.cpuUsage(before);
+
+    expect(detected).toBe(false);
+    expect((user + system) / 1000).toBeLessThan(1000);
+  });
+});
