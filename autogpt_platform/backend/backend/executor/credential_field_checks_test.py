@@ -28,30 +28,34 @@ from backend.executor.utils import (
     NodeExecutionProgress,
     _validate_node_input_credentials,
 )
+from backend.integrations.credentials_store import RETIRED_SYSTEM_CREDENTIALS
 from backend.integrations.providers import ProviderName
 
 GITHUB_INPUTS = {"issue_url": "https://github.com/o/r/issues/1", "comment": "hi"}
 
+RETIRED_KEY_ID = next(iter(RETIRED_SYSTEM_CREDENTIALS))
+
 # AirtableListBasesBlock's field is an untyped CredentialsMetaInput, which takes
-# any provider and type.
+# any provider and type. A retired platform key gets the field error, not its own.
 FIT_CASES = pytest.mark.parametrize(
-    "provider, cred_type, fits",
+    "cred_id, provider, cred_type, fits",
     [
-        ("airtable", "api_key", True),
-        ("github", "api_key", False),
-        ("airtable", "user_password", False),
+        ("cred-1", "airtable", "api_key", True),
+        ("cred-1", "github", "api_key", False),
+        ("cred-1", "airtable", "user_password", False),
+        (RETIRED_KEY_ID, "ideogram", "api_key", False),
     ],
-    ids=["its-own", "another-provider", "another-type"],
+    ids=["its-own", "another-provider", "another-type", "a-retired-platform-key"],
 )
 
 
 @FIT_CASES
 @pytest.mark.asyncio
 async def test_creating_a_run_refuses_an_sdk_step_whose_credentials_dont_fit(
-    provider: str, cred_type: str, fits: bool, mocker: MockerFixture
+    cred_id: str, provider: str, cred_type: str, fits: bool, mocker: MockerFixture
 ):
     store = MagicMock(
-        get_all_creds=AsyncMock(return_value=[_stored(provider, cred_type)])
+        get_all_creds=AsyncMock(return_value=[_stored(cred_id, provider, cred_type)])
     )
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
@@ -62,7 +66,7 @@ async def test_creating_a_run_refuses_an_sdk_step_whose_credentials_dont_fit(
     node.credentials_optional = False
     node.block = AirtableListBasesBlock()
     node.input_default = {
-        "credentials": {"id": "cred-1", "provider": provider, "type": cred_type}
+        "credentials": {"id": cred_id, "provider": provider, "type": cred_type}
     }
 
     errors, _ = await _validate_node_input_credentials(
@@ -78,10 +82,10 @@ async def test_creating_a_run_refuses_an_sdk_step_whose_credentials_dont_fit(
 @FIT_CASES
 @pytest.mark.asyncio
 async def test_an_sdk_step_whose_credentials_dont_fit_fails_when_it_runs(
-    provider: str, cred_type: str, fits: bool
+    cred_id: str, provider: str, cred_type: str, fits: bool
 ):
-    key = _stored(provider, cred_type)
-    inputs = {"credentials": {"id": "cred-1", "provider": provider, "type": cred_type}}
+    key = _stored(cred_id, provider, cred_type)
+    inputs = {"credentials": {"id": cred_id, "provider": provider, "type": cred_type}}
 
     run, stats, status = await _execute(AirtableListBasesBlock(), inputs, key)
 
@@ -134,13 +138,13 @@ class _DefaultedKeyInput(BlockSchemaInput):
     comment: str
 
 
-def _stored(provider: str, cred_type: str) -> Credentials:
+def _stored(cred_id: str, provider: str, cred_type: str) -> Credentials:
     if cred_type == "api_key":
         return APIKeyCredentials(
-            id="cred-1", provider=provider, api_key=SecretStr("k"), title="Key"
+            id=cred_id, provider=provider, api_key=SecretStr("k"), title="Key"
         )
     return UserPasswordCredentials(
-        id="cred-1",
+        id=cred_id,
         provider=provider,
         username=SecretStr("u"),
         password=SecretStr("p"),
