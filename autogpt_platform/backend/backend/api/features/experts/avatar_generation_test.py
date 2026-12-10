@@ -420,9 +420,14 @@ def test_avatar_default_is_not_a_retiring_image_model():
 def test_as_png_keeps_a_png_and_re_encodes_a_jpeg():
     from backend.api.features.experts.avatar_generation import as_png
 
+    # A cut-out PNG passes through unchanged, so validate_png still rejects it.
+    cut_out = studio_tile((165, 176, 154)).convert("RGBA")
+    cut_out.putpixel((0, 0), (250, 248, 245, 0))
     png = io.BytesIO()
-    studio_tile((165, 176, 154)).save(png, format="PNG")
+    cut_out.save(png, format="PNG")
     assert as_png(png.getvalue()) == png.getvalue()
+    with pytest.raises(ValueError, match="cut-out"):
+        validate_png(as_png(png.getvalue()))
     jpeg = io.BytesIO()
     studio_tile((165, 176, 154)).save(jpeg, format="JPEG")
     with Image.open(io.BytesIO(as_png(jpeg.getvalue()))) as image:
