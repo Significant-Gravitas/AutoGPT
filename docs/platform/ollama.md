@@ -1,5 +1,5 @@
 ---
-description: Run local models with Ollama, on self-hosted AutoGPT only, by exposing Ollama to your network and entering its address as the Ollama Host of an AI block.
+description: Run AutoGPT's AI blocks on local models with Ollama on a self-hosted AutoGPT. Pull a model, tell AutoGPT's server where Ollama runs, pick the model in a block, and run AutoPilot locally too.
 layout:
   description:
     visible: false
@@ -7,250 +7,129 @@ layout:
 
 # Running Ollama with AutoGPT
 
-> **Important**: Ollama integration is only available when self-hosting the AutoGPT platform. It cannot be used with the cloud-hosted version.
+With [Ollama](https://ollama.com), AutoGPT's AI blocks run on models on your own computer or server. No API key is needed, Ollama runs cost no credits, and your prompts stay on your network.
 
-Follow these steps to set up and run Ollama with the AutoGPT platform.
+This works with a self-hosted AutoGPT. The cloud version at platform.agpt.co can't reach Ollama on your computer or home network. To run AutoPilot, the chat assistant, on a local model as well, see [Run AutoPilot on Ollama](#run-autopilot-on-ollama) below.
 
-## Prerequisites
+## Before you start
 
-1. Make sure you have gone through and completed the [AutoGPT Setup](getting-started.md) steps, if not please do so before continuing with this guide.
-2. Before starting, ensure you have [Ollama installed](https://ollama.com/download) on your machine.
+- A self-hosted AutoGPT: [Setting Up AutoGPT (Self-Host)](getting-started.md), the [AutoGPT Platform Installer](installer.md), or [AutoGPT in one Docker container](single-container.md).
+- [Ollama](https://ollama.com/download), installed on the same computer or on another machine on your network.
 
-## Setup Steps
+## 1. Let AutoGPT reach Ollama
 
-### 1. Launch Ollama
+AutoGPT runs in Docker containers, so Ollama has to accept connections from the network, not only from the computer it runs on. Choose one way:
 
-To properly set up Ollama for network access, choose one of these methods:
+- **Ollama app:** open **Settings** and turn on **Expose Ollama to the network**.
+  ![Expose Ollama to Network](../content/imgs/ollama/Ollama-Expose-Network.png)
+- **Without the app:** set Ollama's environment variable `OLLAMA_HOST=0.0.0.0:11434` and restart Ollama. [Ollama's FAQ](https://docs.ollama.com/faq#how-do-i-configure-ollama-server) shows how on macOS, Linux and Windows.
+- **Docker:** the [Ollama image](https://hub.docker.com/r/ollama/ollama) listens on the network already.
 
-**Method A: Using Ollama Desktop App (Recommended)**
+  ```bash
+  # CPU only
+  docker run -d -v ollama:/root/.ollama -p 11434:11434 --name ollama ollama/ollama
+  # NVIDIA GPU (needs the NVIDIA Container Toolkit)
+  docker run -d --gpus=all -v ollama:/root/.ollama -p 11434:11434 --name ollama ollama/ollama
+  # AMD GPU
+  docker run -d --device /dev/kfd --device /dev/dri -v ollama:/root/.ollama -p 11434:11434 --name ollama ollama/ollama:rocm
+  ```
 
-1. Open the Ollama desktop application
-2. Go to **Settings** and toggle **"Expose Ollama to the network"**
-   ![Expose Ollama to Network](../content/imgs/ollama/Ollama-Expose-Network.png)
-3. Click on the model name field in the "New Chat" window
-4. Search for "llama3.2" (or your preferred model)
-   ![Select llama3.2 model](../content/imgs/ollama/Ollama-Select-llama3.2.png)
-5. Click on it to start the download and load the model to be used
+Anyone who can reach that port on your network can use your Ollama, so keep it off the public internet.
 
-??? note "Method B: Using Docker (Alternative)"
+## 2. Pull a model
 
-    If you prefer to run Ollama via Docker instead of the desktop app, you can use the official [Ollama Docker image](https://hub.docker.com/r/ollama/ollama):
-
-    1. **Start Ollama container** (choose based on your hardware):
-
-       **CPU only:**
-       ```bash
-       docker run -d -v ollama:/root/.ollama -p 11434:11434 --name ollama ollama/ollama
-       ```
-
-       **With NVIDIA GPU** (requires [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)):
-       ```bash
-       docker run -d --gpus=all -v ollama:/root/.ollama -p 11434:11434 --name ollama ollama/ollama
-       ```
-
-       **With AMD GPU:**
-       ```bash
-       docker run -d --device /dev/kfd --device /dev/dri -v ollama:/root/.ollama -p 11434:11434 --name ollama ollama/ollama:rocm
-       ```
-
-       **Download your desired model:**
-       ```bash
-       docker exec -it ollama ollama run llama3.2
-       ```
-
-    !!! note
-        The Docker method automatically exposes Ollama on `0.0.0.0:11434`, making it accessible to AutoGPT. More models can be found on the [Ollama library](https://ollama.com/library).
-
-??? warning "Method C: Using Ollama Via Command Line (Legacy)"
-
-    For users still using the traditional CLI approach or older Ollama installations:
-
-    1. **Set the host environment variable:**
-
-       **Windows (Command Prompt):**
-       ```cmd
-       set OLLAMA_HOST=0.0.0.0:11434
-       ```
-       
-       **Linux/macOS (Terminal):**
-       ```bash
-       export OLLAMA_HOST=0.0.0.0:11434
-       ```
-
-    2. **Start the Ollama server:**
-       ```bash
-       ollama serve
-       ```
-
-    3. **Open a new terminal/command window** and download your desired model:
-       ```bash
-       ollama pull llama3.2
-       ```
-
-    !!! note
-        This will download the [llama3.2](https://ollama.com/library/llama3.2) model. Keep the terminal with `ollama serve` running in the background throughout your session.
-
-### 2. Start the AutoGPT Platform
-
-Navigate to the autogpt_platform directory and start all services:
+AutoGPT's blocks offer five Ollama models: Llama 3.2, Llama 3.3, Llama 3, Llama 3.1 405B and Dolphin Mistral. Pull the one you want with its Ollama name. Llama 3.2 is small and runs on most computers:
 
 ```bash
-cd autogpt_platform
-docker compose up -d --build
+ollama pull llama3.2
 ```
 
-This command starts both the backend and frontend services. Once running, visit [http://localhost:3000](http://localhost:3000) to access the platform. After registering/logging in, navigate to the build page at [http://localhost:3000/build](http://localhost:3000/build).
+The other names are `llama3.3`, `llama3`, `llama3.1:405b` and `dolphin-mistral:latest`. To use a model that isn't on this list, see [Add another model](#add-another-model).
 
-### 3. Using Ollama with AutoGPT
+## 3. Tell AutoGPT where Ollama is
 
-Now that both Ollama and the AutoGPT platform are running, we can use Ollama with AutoGPT:
+AutoGPT only calls an Ollama address that its server trusts. Set `OLLAMA_HOST` in AutoGPT's backend environment to the address its containers use to reach Ollama. This is AutoGPT's own setting, separate from Ollama's variable of the same name in step 1.
 
-1. Add an AI Text Generator block to your workspace (it can work with any AI LLM block but for this example will be using the AI Text Generator block):
-   ![Add AI Text Generator Block](../content/imgs/ollama/Select-AI-block.png)
+| Where Ollama runs | `OLLAMA_HOST` |
+| --- | --- |
+| The same computer, with Docker Desktop (Windows or macOS) | `host.docker.internal:11434` |
+| The same computer, on Linux | Your computer's network address, such as `192.168.0.39:11434` |
+| Another machine on your network | That machine's address, such as `192.168.0.50:11434` |
 
-2. **Configure the API Key field**: Enter any value (e.g., "dummy" or "not-needed") since Ollama doesn't require authentication.
+Writing it with `http://` in front works too. Put it in `autogpt_platform/backend/.env` for a Docker Compose or installer setup, or in the environment file you pass to `docker run --env-file` for the [single container](single-container.md). Then restart AutoGPT so the backend picks it up.
 
-3. In the "LLM Model" dropdown, select "llama3.2" (This is the model we downloaded earlier)
-   ![Select Ollama Model](../content/imgs/ollama/Ollama-Select-Llama32.png)
+To find your computer's network address, run `ipconfig` on Windows or `ip addr` on Linux, and use the IPv4 address of your network connection. On macOS, run `ipconfig getifaddr en0`.
 
-   > **Compatible Models**: The following Ollama models are available in AutoGPT by default:
-   > - `llama3.2` (Recommended for most use cases)
-   > - `llama3.3`
-   > - `llama3` 
-   > - `llama3.1:405b`
-   > - `dolphin-mistral:latest`
-   > 
-   > **Note**: To use other models, follow [Add Custom Models (Advanced)](#add-custom-models-advanced) below.
+If you set up AutoGPT with the installer's [`--with-ollama` option](installer.md#running-fully-offline-with-a-local-llm-ollama), it has already set `OLLAMA_HOST`. The model it pulls is for AutoPilot and isn't one the blocks list, so pull one from step 2 as well.
 
-4. **Set your local IP address** in the "Ollama Host" field:
+## 4. Use the model in a block
 
-   **To find your local IP address:**
+1. In the builder, add an **AI Text Generator** block. The other AI blocks work the same way.
+2. In **LLM Model**, choose **Llama 3.2**. It's listed under **Meta**; Dolphin Mistral is under **Mistral AI**.
+3. Click **Advanced** on the block and set **Ollama Host** to the same address as `OLLAMA_HOST`, such as `host.docker.internal:11434`. Don't leave it at `localhost:11434`: inside AutoGPT's container, `localhost` is the container itself.
+4. Write a prompt, save, and run.
 
-   **Windows (Command Prompt):**
-   ```cmd
-   ipconfig
-   ```
+The block has no API key field for Ollama models.
 
-   **Linux/macOS (Terminal):**
-   ```bash
-   ip addr show
-   ```
-   or
-   ```bash
-   ifconfig
-   ```
+## What Ollama models can't do
 
-   Look for your IPv4 address (e.g., `192.168.0.39`), then enter it with port `11434` in the "Ollama Host" field:
-   ```
-   192.168.0.39:11434
-   ```
+- **Tools:** a block that gives the model tools, such as the Orchestrator, stops with "Ollama does not support tools."
+- **Files:** a block that sends files with the prompt stops with "Ollama models can't read files sent with the prompt."
+- **Long prompts:** Ollama gives a model 4,096 tokens of context unless you set `OLLAMA_CONTEXT_LENGTH`, while AutoGPT counts on 8,192 for the Llama models. Set `OLLAMA_CONTEXT_LENGTH=8192` or more for Ollama, the same way as its `OLLAMA_HOST` in step 1.
 
-   ![Ollama Remote Host](../content/imgs/ollama/Ollama-Remote-Host.png)
+## Run AutoPilot on Ollama
 
-   > **Important**: Since AutoGPT runs in Docker containers, you must use your host machine's IP address instead of `localhost` or `127.0.0.1`. Docker containers cannot reach `localhost` on the host machine.
+AutoPilot, the chat assistant, is set up separately from the blocks, through `CHAT_USE_LOCAL`, `CHAT_BASE_URL`, `CHAT_API_KEY` and the `CHAT_*_MODEL` settings. See [Running AutoPilot on a self-hosted LLM](copilot-local-llm.md). The installer's [`--with-ollama` option](installer.md#running-fully-offline-with-a-local-llm-ollama) sets this up for you, with a model chosen for chat.
 
-5. Add prompts to your AI block, save the graph, and run it:
-   ![Add Prompt](../content/imgs/ollama/Ollama-Add-Prompts.png)
+`CHAT_BASE_URL` also counts as a trusted Ollama address for the blocks.
 
-That's it! You've successfully setup the AutoGPT platform and made a LLM call to Ollama.
-![Ollama Output](../content/imgs/ollama/Ollama-Output.png)
+## Add another model
 
-### Using Ollama on a Remote Server with AutoGPT
+Blocks list only the models in AutoGPT's model catalog. To add another Ollama model, change the catalog and rebuild AutoGPT from source. See [Managing LLM Models](contributing/managing-llm-models.md) for every field.
 
-For running Ollama on a remote server, simply make sure the Ollama server is running and is accessible from other devices on your network/remotely through the port 11434. 
+1. Add an entry next to the other Ollama models in `autogpt_platform/backend/backend/data/llm_registry/catalog.py`:
 
-**To find your local IP address of the system running Ollama:**
-
-**Windows (Command Prompt):**
-```cmd
-ipconfig
-```
-
-**Linux/macOS (Terminal):**
-```bash
-ip addr show
-```
-or
-```bash
-ifconfig
-```
-
-Look for your IPv4 address (e.g., `192.168.0.39`).
-
-Then you can use the same steps above but you need to add the Ollama server's IP address to the "Ollama Host" field in the block settings like so:
-```
-192.168.0.39:11434
-```
-
-![Ollama Remote Host](../content/imgs/ollama/Ollama-Remote-Host.png)
-
-## Add Custom Models (Advanced)
-
-Model definitions are centralized in the LLM catalog — see [Managing LLM Models](contributing/managing-llm-models.md) for the full field reference and workflow. To add a custom Ollama model:
-
-1. **Add a catalog entry** in `autogpt_platform/backend/backend/data/llm_registry/catalog.py`, next to the other Ollama models:
    ```python
    CatalogModel(
-       slug="The-model-name-from-ollama",  # bare name, exactly as Ollama serves it
-       display_name="Your Model",
+       slug="qwen3:8b",  # the model's name, exactly as `ollama list` shows it
+       display_name="Qwen3 8B",
        provider="ollama",
-       context_window=8192,  # adjust for your model
+       creator="qwen",  # the maker, from the creators list at the top of the file
+       context_window=32768,
+       price_tier=1,
        cost=CatalogModelCost(run_credits=1),
    ),
    ```
-   Ollama models use bare model names (no `vendor/` prefix) — the name must match what `ollama list` shows. A run cost of `1` is fine for local usage; cost tracking is disabled for self-hosted instances.
 
-2. **Also add one `LLMModel` name line** in `autogpt_platform/backend/backend/data/llm_registry/llm_models.py` (Ollama section) — that identifier is what block schemas serialize; every model FACT (metadata, costs) lives in the catalog entry itself, and an import-time check refuses to boot if an enum name has no catalog entry. The catalog entry is what centralizes the model's metadata and makes it routable for AutoPilot.
+2. Add a matching name to the Ollama section of `LLMModel` in `autogpt_platform/backend/backend/data/llm_registry/llm_models.py`:
 
-3. **Rebuild the backend**:
+   ```python
+   OLLAMA_QWEN3_8B = "qwen3:8b"
+   ```
+
+   AutoGPT refuses to start if a name there has no catalog entry.
+
+3. Rebuild and restart AutoGPT:
+
    ```bash
    docker compose up -d --build
    ```
 
-   The prebuilt single-container image cannot pick up a new catalog entry; build it from source as described in [Run AutoGPT in One Docker Container](single-container.md#get-an-image).
+   The published single-container image can't pick up a catalog change. Build it from source as described in [Run AutoGPT in One Docker Container](single-container.md#get-an-image).
 
-4. **Pull the model in Ollama**:
-   ```bash
-   ollama pull your-model-name
-   ```
+4. Pull the model in Ollama: `ollama pull qwen3:8b`.
 
 ## Troubleshooting
 
-If you encounter any issues, verify that:
+**"Access to blocked or private IP address … is not allowed."**
+The block's **Ollama Host** doesn't match `OLLAMA_HOST` on AutoGPT's server: the host name and port must both match. That includes the block's default, `localhost:11434`, once `OLLAMA_HOST` names another address. Set `OLLAMA_HOST` (step 3), restart AutoGPT, and put the same address in the block.
 
-- Ollama is properly installed and running with `ollama serve`
-- Docker is running before starting the platform
-- If running Ollama outside Docker, ensure it's set to `0.0.0.0:11434` for network access
+**"Failed to connect to Ollama."**
+AutoGPT trusts the address but can't reach Ollama there. Check that Ollama is running and accepts connections from the network (step 1), and that the address answers from the machine running AutoGPT:
 
-### Common Issues
+```bash
+curl http://192.168.0.39:11434/api/tags
+```
 
-#### Connection Refused / Cannot Connect to Ollama
-- **Most common cause**: Using `localhost` or `127.0.0.1` in the Ollama Host field
-- **Solution**: Use your host machine's IP address (e.g., `192.168.0.39:11434`)
-- **Why**: AutoGPT runs in Docker containers and cannot reach `localhost` on the host
-- **Find your IP**: Use `ipconfig` (Windows) or `ifconfig` (Linux/macOS)
-- **Test Ollama is running**: `curl http://localhost:11434/api/tags` should work from your host machine
-
-#### Model Not Found
-- Pull the model manually:
-  ```bash
-  ollama pull llama3.2
-  ```
-- If using a custom model, ensure it's registered in the LLM catalog (`autogpt_platform/backend/backend/data/llm_registry/catalog.py`) and `autogpt_platform/backend/backend/data/llm_registry/llm_models.py` as described in [Add Custom Models (Advanced)](#add-custom-models-advanced) above
-
-#### Docker Issues
-- Ensure Docker daemon is running:
-  ```bash
-  docker ps
-  ```
-- Try rebuilding:
-  ```bash
-  docker compose up -d --build
-  ```
-
-#### API Key Errors
-- Remember that Ollama doesn't require authentication - any value works for the API key field
-
-#### Model Selection Issues
-- Look for models with "ollama" in their description in the dropdown
-- Only the models listed in the "Compatible Models" section are guaranteed to work
+**"model '…' not found (status code: 404)"**
+Ollama doesn't have that model. Pull it with the exact name from step 2, such as `ollama pull llama3.2`, and check that `ollama list` shows it.
