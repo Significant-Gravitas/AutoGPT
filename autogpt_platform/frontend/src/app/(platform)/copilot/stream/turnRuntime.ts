@@ -144,6 +144,8 @@ export interface RuntimeHandlers {
   /** `expired`: the stream went away before the turn's finish or error, so
    *  the stored view stood in for it. */
   onTurnEnd?: (turn: { expired: boolean }) => void;
+  /** With tasks on, a turn's checkpoint gives the rows before it back to history. */
+  tasksOn?: boolean;
 }
 
 export type SendInput =
@@ -1530,6 +1532,7 @@ export class TurnRuntime {
    * view draws, so the tail gives them back.
    */
   private fitTailToTurnStart(key: string, start: number | undefined) {
+    if (!this.handlers.tasksOn) return;
     if (start === undefined || this.ownedFrom === null) return;
     if (this.segments[0]?.key !== key || start <= this.ownedFrom) return;
     this.ownedFrom = start;

@@ -1370,7 +1370,8 @@ chat never shows tasks.
   runtime (`copilot/stream/turnRuntime.ts`, `fitTailToTurnStart`) gives the
   rows before it back to the history, so the note shows. Before, it showed
   neither as a note nor as a bubble until the page was opened again. The
-  runtime is shared, so this holds with tasks off too.
+  runtime is shared, so the chat binds `tasksOn` to it and the fix runs only
+  with tasks on; with tasks off the tail is claimed as on dev.
 
 ## The tasks API
 

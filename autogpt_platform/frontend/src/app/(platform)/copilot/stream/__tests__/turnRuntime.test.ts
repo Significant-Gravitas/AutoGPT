@@ -1115,6 +1115,7 @@ describe("resync", () => {
   // own sequence. The turn's checkpoint names where its rows begin: the
   // prompt before it is history, which the view draws.
   it("a turn attached before its prompt row was written leaves the prompt to history once a trimmed stream names its checkpoint", async () => {
+    runtime.bind({ tasksOn: true }, null);
     backend.beginRunning();
     runtime.observe(backend.view([]));
     expect(snapshot().ownedFrom).toBe(0);
@@ -1134,6 +1135,7 @@ describe("resync", () => {
   });
 
   it("a turn attached before its prompt row was written leaves the prompt to history once its stream names a checkpoint", async () => {
+    runtime.bind({ tasksOn: true }, null);
     backend.beginRunning();
     runtime.observe(backend.view([]));
     expect(snapshot().ownedFrom).toBe(0);
@@ -1143,6 +1145,16 @@ describe("resync", () => {
     expect(snapshot().phase).toBe("finished");
     expect(snapshot().ownedFrom).toBe(1);
     expect(textsOf(render())).toEqual([`${FIRST_TEXT}${SECOND_TEXT}`]);
+  });
+
+  it("with tasks off, a turn attached before its prompt row was written keeps the tail where it was claimed", async () => {
+    backend.beginRunning();
+    runtime.observe(backend.view([]));
+    backend.publish();
+    await advance(1_000);
+
+    expect(snapshot().phase).toBe("finished");
+    expect(snapshot().ownedFrom).toBe(0);
   });
 });
 

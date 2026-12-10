@@ -197,6 +197,7 @@ export function useCopilotRuntimeStream({
             countAnswerTowardStarToast({ messages: messagesRef.current });
           }
         },
+        tasksOn,
       },
       async () => {
         const read = await refetchSession();
