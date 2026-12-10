@@ -2,7 +2,9 @@ import { useListCollectionViews } from "@/app/api/__generated__/endpoints/collec
 import type { CollectionView } from "@/app/api/__generated__/models/collectionView";
 import type { ViewSpec } from "@/app/api/__generated__/models/viewSpec";
 import { okData } from "@/app/api/helpers";
+import { useSearchParams } from "next/navigation";
 import { useState } from "react";
+import { conditionsFromParam } from "../rowsHref";
 
 export const ALL_ROWS: ViewSpec = {
   name: "All rows",
@@ -18,9 +20,18 @@ export function useCollectionQuery(collectionID: string) {
     query: { retry: false, select: okData },
   });
   const views = listed.data ?? [];
-  const [spec, setSpec] = useState<ViewSpec>(ALL_ROWS);
+  const filter = useSearchParams().get("filter");
+  const [spec, setSpec] = useState<ViewSpec>(() => fromFilter(filter));
   const [viewID, setViewID] = useState<string | null>(null);
+  const [applied, setApplied] = useState(filter);
   const saved = views.find((view) => view.id === viewID) ?? null;
+
+  // A number on this page's own chart or board links back here with new chips.
+  if (filter !== applied) {
+    setApplied(filter);
+    setViewID(null);
+    setSpec(fromFilter(filter));
+  }
 
   function open(view: CollectionView | null) {
     setViewID(view?.id ?? null);
@@ -37,6 +48,11 @@ export function useCollectionQuery(collectionID: string) {
       setSpec((current) => ({ ...current, ...change })),
     open,
   };
+}
+
+function fromFilter(filter: string | null): ViewSpec {
+  const conditions = conditionsFromParam(filter);
+  return conditions.length ? { ...ALL_ROWS, conditions } : ALL_ROWS;
 }
 
 export function specOf(view: CollectionView): ViewSpec {

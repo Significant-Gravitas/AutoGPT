@@ -250,10 +250,16 @@ class PageCollectionTable(_CollectionSourced):
     buttons: list[PageButton] = Field(default_factory=list)
 
 
+# The conditions that list a number's rows on the collection page; None when one
+# row query can't say them.
+Drill = list[Condition] | None
+
+
 class BoardColumn(BaseModel):
     option: str | None = Field(description="None holds the rows with no value.")
     rows: list[CollectionRowRecord]
     total: int
+    drill: Drill = None
 
 
 class PageCollectionBoard(_CollectionSourced):
@@ -285,11 +291,13 @@ class PageCollectionChart(_CollectionSourced):
     kind: Literal["collection_chart"]
     title: str | None = None
     block: ChartBlock | None = Field(None, description="None while nothing matches.")
+    drills: list[Drill] = Field(default_factory=list, description="One per bar.")
 
 
 class PageCollectionNumbers(_CollectionSourced):
     kind: Literal["collection_numbers"]
     block: StatsBlock
+    drills: list[Drill] = Field(default_factory=list, description="One per number.")
 
 
 class PageCollectionActivity(_CollectionSourced):

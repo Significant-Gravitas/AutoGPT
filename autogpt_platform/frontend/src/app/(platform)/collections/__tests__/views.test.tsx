@@ -12,6 +12,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import CollectionViewPage from "../[id]/page";
 
 const mockToast = vi.hoisted(() => vi.fn());
+const params = vi.hoisted(() => ({ search: "" }));
 
 vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
   ...(await importOriginal<
@@ -25,7 +26,7 @@ vi.mock("next/navigation", async (importOriginal) => ({
   useParams: () => ({ id: "col-1" }),
   usePathname: () => "/collections/col-1",
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(params.search),
 }));
 
 vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
@@ -83,6 +84,7 @@ let sent: Sent[] = [];
 beforeEach(() => {
   sent = [];
   mockToast.mockReset();
+  params.search = "";
 });
 
 async function note(request: Request) {
@@ -196,6 +198,59 @@ test("a filter built with + Filter reads as a sentence and narrows the rows", as
       { field: "amount", op: "gt", value: 1000 },
     ]),
   );
+});
+
+function filterLink(conditions: unknown) {
+  return `filter=${encodeURIComponent(JSON.stringify(conditions))}`;
+}
+
+test("a number's link opens the collection with the chips that counted it", async () => {
+  params.search = filterLink([
+    { field: "status", op: "is", value: "Paid" },
+    { field: "amount", op: "gt", value: 1000 },
+  ]);
+  serve();
+  const { rerender } = render(<CollectionViewPage />);
+
+  expect(
+    await screen.findByRole("button", {
+      name: "Remove filter: status is Paid",
+    }),
+  ).toBeDefined();
+  expect(
+    screen.getByRole("button", {
+      name: "Remove filter: amount is more than 1,000",
+    }),
+  ).toBeDefined();
+  await waitFor(() =>
+    expect(lastRowsWhere()?.conditions).toEqual([
+      { field: "status", op: "is", value: "Paid" },
+      { field: "amount", op: "gt", value: 1000 },
+    ]),
+  );
+  expect(screen.getByRole("button", { name: "Save as view" })).toBeDefined();
+
+  // A bar on this page's own chart links back here with other chips.
+  params.search = filterLink([{ field: "status", op: "empty" }]);
+  rerender(<CollectionViewPage />);
+  expect(
+    await screen.findByRole("button", {
+      name: "Remove filter: status is empty",
+    }),
+  ).toBeDefined();
+  expect(
+    screen.queryByRole("button", { name: "Remove filter: status is Paid" }),
+  ).toBeNull();
+});
+
+test("a filter link that isn't one opens every row", async () => {
+  params.search = "filter=not-json";
+  serve();
+  render(<CollectionViewPage />);
+
+  await screen.findByText("INV-1");
+  expect(screen.queryByRole("button", { name: /^Remove filter/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Save as view" })).toBeNull();
 });
 
 test("written by is offered with who wrote the rows", async () => {

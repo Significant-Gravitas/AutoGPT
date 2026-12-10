@@ -4,6 +4,8 @@ import type { PageCollectionBoard } from "@/app/api/__generated__/models/pageCol
 import { Select } from "@/components/atoms/Select/Select";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
+import NextLink from "next/link";
+import { rowsHref } from "../../rowsHref";
 import { rowText } from "../CollectionTable/helpers";
 import { RowCard } from "../RowCard/RowCard";
 import { RowSheet } from "../RowSheet/RowSheet";
@@ -13,10 +15,17 @@ import { NO_VALUE, useCollectionBoard } from "./useCollectionBoard";
 interface Props {
   section: PageCollectionBoard;
   canEdit: boolean;
+  /** Whether a column's count links to its rows on the collection page. */
+  canOpen?: boolean;
   onRunStarted?(libraryAgentID: string, runID: string): void;
 }
 
-export function CollectionBoard({ section, canEdit, onRunStarted }: Props) {
+export function CollectionBoard({
+  section,
+  canEdit,
+  canOpen = false,
+  onRunStarted,
+}: Props) {
   const board = useCollectionBoard({ section, canEdit, onRunStarted });
   const sheet = useRowSheet();
   const options = section.columns
@@ -27,6 +36,10 @@ export function CollectionBoard({ section, canEdit, onRunStarted }: Props) {
     <div className="flex gap-3 overflow-x-auto pb-1">
       {section.columns.map((column) => {
         const name = column.option ?? NO_VALUE;
+        const href =
+          canOpen && column.drill
+            ? rowsHref(section.collection_id, column.drill)
+            : null;
         return (
           <section
             key={name}
@@ -43,9 +56,21 @@ export function CollectionBoard({ section, canEdit, onRunStarted }: Props) {
               <Text variant="small" weight="medium">
                 {name}
               </Text>
-              <Text variant="small" tone="secondary" tabular>
-                {column.total}
-              </Text>
+              {href ? (
+                <NextLink
+                  href={href}
+                  aria-label={`See the ${column.total} rows in ${name}`}
+                  className="rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
+                >
+                  <Text variant="small" tone="secondary" tabular>
+                    {column.total}
+                  </Text>
+                </NextLink>
+              ) : (
+                <Text variant="small" tone="secondary" tabular>
+                  {column.total}
+                </Text>
+              )}
             </div>
             {column.rows.map((row) => (
               <div
@@ -88,9 +113,20 @@ export function CollectionBoard({ section, canEdit, onRunStarted }: Props) {
             ))}
             {column.total > column.rows.length ? (
               <div className="px-1">
-                <Text variant="small" tone="secondary">
-                  {column.total - column.rows.length} more
-                </Text>
+                {href ? (
+                  <NextLink
+                    href={href}
+                    className="rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
+                  >
+                    <Text variant="small" tone="secondary">
+                      See all {column.total}
+                    </Text>
+                  </NextLink>
+                ) : (
+                  <Text variant="small" tone="secondary">
+                    {column.total - column.rows.length} more
+                  </Text>
+                )}
               </div>
             ) : null}
           </section>

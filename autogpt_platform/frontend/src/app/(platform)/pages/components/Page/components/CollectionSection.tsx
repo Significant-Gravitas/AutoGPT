@@ -15,6 +15,8 @@ import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
 import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
 import { RecomputingNote } from "@/app/(platform)/collections/components/RecomputingNote";
+import { rowsHref } from "@/app/(platform)/collections/rowsHref";
+import type { Condition } from "@/app/api/__generated__/models/condition";
 import type { PageLive } from "../Page";
 
 interface Props {
@@ -66,12 +68,21 @@ function PausedRuleNotice({
 
 function SectionBody({ section, live }: Props) {
   const onRunStarted = live?.onRunStarted;
+  // Only a live page links a number to its rows; a chat preview shows them.
+  function hrefs(drills: (Condition[] | null)[] | undefined) {
+    if (!live) return undefined;
+    return (drills ?? []).map((drill) =>
+      drill ? rowsHref(section.collection_id, drill) : null,
+    );
+  }
   switch (section.kind) {
     case "collection_numbers":
-      return <StatsBlockView block={section.block} />;
+      return (
+        <StatsBlockView block={section.block} hrefs={hrefs(section.drills)} />
+      );
     case "collection_chart":
       return section.block ? (
-        <ChartBlockView block={section.block} />
+        <ChartBlockView block={section.block} hrefs={hrefs(section.drills)} />
       ) : (
         <Text variant="body" tone="secondary">
           Nothing to chart yet.
@@ -84,6 +95,7 @@ function SectionBody({ section, live }: Props) {
         <CollectionBoard
           section={section}
           canEdit={Boolean(live)}
+          canOpen={Boolean(live)}
           onRunStarted={onRunStarted}
         />
       );
