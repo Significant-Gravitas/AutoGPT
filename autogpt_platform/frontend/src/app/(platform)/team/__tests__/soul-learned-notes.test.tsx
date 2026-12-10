@@ -174,7 +174,11 @@ describe("Soul drawer — what I've learned", () => {
 
     await screen.findByText("Q4 campaign brief is due Friday");
     const callsBeforeForget = listCalls;
-    await user.click(screen.getByRole("button", { name: "Forget" }));
+    await user.click(
+      screen.getByRole("button", {
+        name: 'Forget "Q4 campaign brief is due Friday"',
+      }),
+    );
 
     await waitFor(() => expect(forgotten).toEqual(["edge-1"]));
     await waitFor(() => expect(listCalls).toBeGreaterThan(callsBeforeForget));
