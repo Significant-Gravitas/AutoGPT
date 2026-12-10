@@ -154,6 +154,13 @@ def no_flag_overrides(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def inputs_read_without_a_deadline(monkeypatch: pytest.MonkeyPatch):
+    """A slow runner must not turn a read into ``inputs_timeout``; the cap's own
+    test sets a short one."""
+    monkeypatch.setattr(action_shadow, "INPUTS_TIMEOUT_SECONDS", 60.0)
+
+
+@pytest.fixture(autouse=True)
 def every_chat_sampled(monkeypatch: pytest.MonkeyPatch):
     """A local ``CHAT_GATE_SHADOW_SAMPLE_RATE`` would skip the judgements these
     tests read; the rate's own tests set it themselves."""
@@ -742,11 +749,19 @@ async def test_a_call_still_reading_its_inputs_holds_a_place_under_the_cap(
         patch.object(action_shadow, "MAX_IN_FLIGHT", 1),
     ):
         first = asyncio.create_task(_call(held_up))
-        await asyncio.wait_for(held_up.reading.wait(), timeout=5)
-        await _call(_Action())
-        held_up.release.set()
-        await first
-        await _settled()
+        try:
+            await asyncio.wait_for(held_up.reading.wait(), timeout=5)
+            await _call(_Action())
+            held_up.release.set()
+            await first
+            await _settled()
+        finally:
+            # A failure above must not leave the held read waiting into the
+            # next test.
+            held_up.release.set()
+            if not first.done():
+                first.cancel()
+            await asyncio.gather(first, return_exceptions=True)
 
     assert _skipped() == before + 1
     assert len(_recorded(events)) == 1

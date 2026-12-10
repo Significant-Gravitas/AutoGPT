@@ -245,7 +245,7 @@ async def check_action(
     # Reads, workspace work and the ungated tools run in every mode and can
     # never have been parked, so they skip the review and rule lookups; a paid
     # step can be parked over the ceiling, so it cannot.
-    if effect_for(tool_name) not in PARKABLE and not estimate_for(tool_name):
+    if _never_gated(tool_name):
         return ALLOW
 
     session_id = session.session_id
@@ -448,6 +448,13 @@ async def _supervisor_judgement(
     )
 
 
+def _never_gated(tool_name: str) -> bool:
+    """Reads, workspace work and the ungated tools run in every mode, and only
+    a paid one can be parked over the spend ceiling. The enforcing gate and
+    shadow both ask this one question, so they can't disagree on it."""
+    return effect_for(tool_name) not in PARKABLE and not estimate_for(tool_name)
+
+
 async def _shadow_inputs(
     tool_name: str,
     args: dict[str, Any],
@@ -461,9 +468,9 @@ async def _shadow_inputs(
     proposal card's approval, what the call acts on and the files it runs.
     Nothing is read for a call no mode gates, and nothing past the approval for
     an approved one. The approval is only looked at, never spent."""
-    effect = effect_for(tool_name)
-    if effect not in PARKABLE and not estimate_for(tool_name):
+    if _never_gated(tool_name):
         return action_shadow.Inputs(user_messages=[])
+    effect = effect_for(tool_name)
     # Taken before any await, so neither a later message nor a rolled-back
     # turn can change what the judge reads.
     user_messages = _typed_messages(session)
@@ -494,7 +501,7 @@ async def _shadow_finding(
     is only looked at, no review is read, as shadow never opens one, and the
     spend ceiling is not read, which would open the chat's ledger."""
     effect = effect_for(tool_name)
-    if effect not in PARKABLE and not estimate_for(tool_name):
+    if _never_gated(tool_name):
         return action_shadow.unjudged(effect, None)
     if inputs.approved:
         return action_shadow.unjudged(effect, None, approved=True)

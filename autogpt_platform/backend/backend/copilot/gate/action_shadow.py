@@ -66,6 +66,8 @@ RUBRIC_VERSION = hashlib.sha256(
 # asyncio holds a task only weakly, so one could be collected mid-judgement.
 _in_flight: set[asyncio.Task] = set()
 # Calls whose inputs are being read; each holds a place under MAX_IN_FLIGHT.
+# Both counts assume one event loop per process, as the executor runs; with
+# several, the cap is approximate and costs at most a sample either way.
 _reading = 0
 
 
