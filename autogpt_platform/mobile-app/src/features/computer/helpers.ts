@@ -18,7 +18,8 @@ export const STREAM_ENDED_MESSAGE = "stream-ended";
 // noVNC (updateVisualState in app/ui.js) marks <html> with one of these
 // classes while a connection is starting, live or closing. None of them,
 // after one was seen, means the connection is over: the box stopped or
-// paused. Runs before the page's own scripts so no change goes unseen.
+// paused. Meant to run before the page's scripts, but Android may inject it
+// later, so it also reads the state it finds on install.
 export const WATCH_STREAM_SCRIPT = `(function () {
   var root = document.documentElement;
   if (!root || !window.MutationObserver) return;
@@ -34,6 +35,7 @@ export const WATCH_STREAM_SCRIPT = `(function () {
     }
   }
   new MutationObserver(check).observe(root, { attributes: true, attributeFilter: ["class"] });
+  check();
 })();
 true;`;
 

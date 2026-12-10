@@ -90,8 +90,8 @@ describe("viewerNavigation", () => {
 describe("WATCH_STREAM_SCRIPT", () => {
   // Just enough of a page to run the script: <html>'s classes, an observer
   // that reports each change, and the app's message bridge.
-  function streamPage() {
-    const classes = new Set<string>();
+  function streamPage(initial: string | null = null) {
+    const classes = new Set<string>(initial ? [initial] : []);
     const posted: string[] = [];
     let notify = () => {};
     const root = { classList: { contains: (name: string) => classes.has(name) } };
@@ -130,6 +130,12 @@ describe("WATCH_STREAM_SCRIPT", () => {
   it("reports a stream that never connects", () => {
     const page = streamPage();
     page.show("noVNC_connecting");
+    page.show(null);
+    expect(page.posted).toEqual([STREAM_ENDED_MESSAGE]);
+  });
+
+  it("reports a stream that was already live when the script arrived", () => {
+    const page = streamPage("noVNC_connected");
     page.show(null);
     expect(page.posted).toEqual([STREAM_ENDED_MESSAGE]);
   });
