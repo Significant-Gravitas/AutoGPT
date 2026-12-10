@@ -384,7 +384,7 @@ def test_reference_set_follows_the_generation_standard():
 
 # Image models that are shut down, or have a shutdown date, with that date
 # (https://developers.openai.com/api/docs/deprecations and
-# https://aistudio.google.com/docs/deprecations). Add a model here when its
+# https://ai.google.dev/gemini-api/docs/deprecations). Add a model here when its
 # provider announces its shutdown.
 IMAGE_MODEL_SHUTDOWNS = {
     "dall-e-2": "2026-05-12",
@@ -415,3 +415,15 @@ def test_avatar_default_is_not_a_retiring_image_model():
     ), f"{default} shuts down on {IMAGE_MODEL_SHUTDOWNS[default]}"
     env_default = Path(__file__).parents[4] / ".env.default"
     assert f"EXPERT_AVATAR_MODEL={default}\n" in env_default.read_text()
+
+
+def test_as_png_keeps_a_png_and_re_encodes_a_jpeg():
+    from backend.api.features.experts.avatar_generation import as_png
+
+    png = io.BytesIO()
+    studio_tile((165, 176, 154)).save(png, format="PNG")
+    assert as_png(png.getvalue()) == png.getvalue()
+    jpeg = io.BytesIO()
+    studio_tile((165, 176, 154)).save(jpeg, format="JPEG")
+    with Image.open(io.BytesIO(as_png(jpeg.getvalue()))) as image:
+        assert (image.format, image.mode, image.size) == ("PNG", "RGB", (1024, 1024))

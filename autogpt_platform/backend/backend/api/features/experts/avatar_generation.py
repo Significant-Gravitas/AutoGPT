@@ -87,10 +87,22 @@ def reference_images(category: GenerationCategory) -> list[tuple[str, bytes, str
     return images
 
 
+def on_gemini(model: str) -> bool:
+    """A gemini-* model runs on the Gemini API; any other on OpenAI."""
+    return model.startswith("gemini")
+
+
+def avatar_generation_configured(settings: Settings) -> bool:
+    """Whether the key the configured avatar model needs is set."""
+    if on_gemini(settings.config.expert_avatar_model):
+        return bool(settings.secrets.gemini_api_key)
+    return bool(settings.secrets.openai_api_key)
+
+
 async def generate_avatar(request: ExpertAvatarRequest) -> io.BytesIO:
     settings = Settings()
     model = settings.config.expert_avatar_model
-    if model.startswith("gemini"):
+    if on_gemini(model):
         content = await _generate_with_gemini(settings, model, request)
     else:
         content = await _generate_with_openai(settings, model, request)
