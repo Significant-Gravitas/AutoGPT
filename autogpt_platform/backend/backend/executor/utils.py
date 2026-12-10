@@ -1669,7 +1669,11 @@ async def _enforce_expert_credential_scope(
         {
             meta.id
             for meta in graph_credentials_inputs.values()
-            if not is_system_credential(meta.id) and meta.id not in allowed
+            if not is_system_credential(meta.id)
+            # A retired platform key can't be granted; validation says what to
+            # use instead.
+            and not retired_system_credential_message(meta.id)
+            and meta.id not in allowed
         }
     )
     if denied:

@@ -581,6 +581,44 @@ async def test_a_granted_system_or_personal_credential_runs(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("expert_id", [None, "expert-1"], ids=["personal", "expert"])
+async def test_a_resumed_run_on_a_retired_platform_key_says_what_to_use(
+    expert_id: str | None,
+):
+    """A run created before the platform's Ideogram key was retired skipped
+    the validation that explains it. Resumed, it fails with the same message,
+    not "not found" or an ungrantable expert grant."""
+    manager = MagicMock()
+    manager.get = AsyncMock()
+    manager.acquire_lease = AsyncMock()
+    db = MagicMock()
+    db.expert_allowed_credential_ids = AsyncMock(return_value=[])
+    block = _block_with_credentials({"credentials": OpenAIKeyInput}, {})
+    metadata = {
+        "id": "760f84fc-b270-42de-91f6-08efe1b512d0",
+        "provider": "openai",
+        "type": "api_key",
+        "title": None,
+    }
+
+    with (
+        patch("backend.executor.manager.experts_db", return_value=db),
+        pytest.raises(ValueError, match="your own Ideogram API key"),
+    ):
+        await anext(
+            execute_node(
+                _node(block),
+                _entry({"credentials": metadata}, expert_id=expert_id),
+                SimpleNamespace(creds_manager=manager),
+            )
+        )
+
+    db.expert_allowed_credential_ids.assert_not_awaited()
+    manager.get.assert_not_awaited()
+    manager.acquire_lease.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_an_expert_run_refuses_an_mcp_run_credential_not_granted_to_it():
     manager = MagicMock()
     manager.acquire_lease = AsyncMock()

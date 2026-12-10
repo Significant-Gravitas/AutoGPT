@@ -28,7 +28,7 @@ from backend.data.execution import (
     GraphExecutionWithNodes,
 )
 from backend.data.graph import GraphSettings, Link, Node
-from backend.data.model import APIKeyCredentials, User
+from backend.data.model import APIKeyCredentials, CredentialsMetaInput, User
 from backend.executor.utils import (
     CRED_ERR_INVALID_PREFIX,
     CRED_ERR_INVALID_TYPE_MISMATCH,
@@ -4835,3 +4835,31 @@ def test_the_retired_ideogram_key_is_not_offered_or_billed():
     assert not is_system_credential(retired_id)
     assert not is_system_provider("ideogram")
     assert IdeogramModelBlock not in BLOCK_COSTS
+
+
+@pytest.mark.asyncio
+async def test_an_expert_run_on_the_retired_ideogram_key_reaches_validation(
+    mocker: MockerFixture,
+):
+    """The retired key can't be granted to an expert, so the grant check lets
+    it through to validation, which says what to use instead."""
+    from backend.executor.utils import _enforce_expert_credential_scope
+
+    mocker.patch(
+        "backend.executor.utils.get_experts_db",
+        return_value=mocker.MagicMock(
+            expert_allowed_credential_ids=mocker.AsyncMock(return_value=[])
+        ),
+    )
+
+    await _enforce_expert_credential_scope(
+        "user-1",
+        "expert-1",
+        {
+            "credentials": CredentialsMetaInput(
+                id="760f84fc-b270-42de-91f6-08efe1b512d0",
+                provider="ideogram",
+                type="api_key",
+            )
+        },
+    )
