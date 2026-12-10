@@ -45,7 +45,10 @@ function Trailer({ tasks }: Props) {
           view={view}
           chatRunning={tasks.chatRunning}
           isUnseen={isUnseenResult(view)}
-          onSeen={() => results.markSeen(view)}
+          onSeen={() => {
+            tasks.keepPointer(view.id);
+            results.markSeen(view);
+          }}
           onJump={() => tasks.jump(view, false)}
         />
       ))}

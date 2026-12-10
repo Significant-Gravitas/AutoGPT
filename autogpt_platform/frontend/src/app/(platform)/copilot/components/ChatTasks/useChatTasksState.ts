@@ -1,5 +1,5 @@
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
-import { useRef, type MutableRefObject } from "react";
+import { useRef, useState, type MutableRefObject } from "react";
 import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages";
 import type { JumpToMessage } from "../ChatMessagesContainer/components/VirtualTranscript/useVirtualTranscript";
 import { approvalsOnCards, asksAboveEnd, hiddenAsks } from "./asks";
@@ -41,6 +41,7 @@ export function useChatTasksState(args: ChatTasksArgs) {
   const query = useChatTasksQuery({ sessionId, enabled, chatRunning });
   const { roster, team } = useTaskTeam(enabled);
   const releaseScroll = useRef<(() => void) | null>(null);
+  const [pointed, setPointed] = useState<string[]>([]);
   const { tasks, pointers } = query;
 
   const placement = placeTasks({ ...args, tasks, pointers });
@@ -80,8 +81,11 @@ export function useChatTasksState(args: ChatTasksArgs) {
     onCards: approvalsOnCards(tasks, placement, chatRunning),
     asksAbove: uniqueById([
       ...asksAboveEnd(tasks, chatRunning, { rows, placement, quotes }),
-      ...hiddenAsks(tasks, placement, chatRunning),
+      ...hiddenAsks(tasks, placement, chatRunning, pointed),
     ]),
+    keepPointer(id: string) {
+      setPointed((ids) => (ids.includes(id) ? ids : [...ids, id]));
+    },
     tasks,
     emailReachable: query.emailReachable,
     isLoaded: query.isLoaded,

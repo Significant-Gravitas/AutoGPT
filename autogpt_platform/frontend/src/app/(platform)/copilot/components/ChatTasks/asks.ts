@@ -63,15 +63,19 @@ export function asksAboveEnd(
  *  them is on a page not loaded yet, and that still matter: a next step
  *  offered, a result not seen yet, or Stuck. One waiting for an approval
  *  is left out, as the chat's queue shows its approval, and so is one
- *  worked on now, which the chip above the message box names. */
+ *  worked on now, which the chip above the message box names. A finished
+ *  task whose pointer was shown (`kept`) stays for the rest of the visit,
+ *  though showing it marked it seen. */
 export function hiddenAsks(
   tasks: TaskView[],
   placement: TaskPlacement,
   chatRunning: boolean,
+  kept: string[] = [],
 ) {
   return tasks.filter((view) => {
     if (placement.shown.has(view.id) || hasWaitingApproval(view)) return false;
     if (offersNextStep(view) || isUnseenResult(view)) return true;
+    if (view.status === "DONE" && kept.includes(view.id)) return true;
     return cardStatus(view, chatRunning) === "stuck";
   });
 }

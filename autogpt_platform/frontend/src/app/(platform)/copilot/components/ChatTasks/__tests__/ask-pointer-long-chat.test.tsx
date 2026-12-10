@@ -155,6 +155,31 @@ describe("a task whose card is above the loaded messages", () => {
     await waitFor(() => expect(seen).toEqual(["task-1"]));
   });
 
+  test("a finished pointer stays for the visit once the server reads it as seen", async () => {
+    let seenOnServer = false;
+    vi.stubGlobal("IntersectionObserver", ShownAtOnce);
+    server.use(
+      getMarkTaskSeenMockHandler(() => {
+        seenOnServer = true;
+        return report({ status: "DONE", live_status: "DONE", seen: true });
+      }),
+    );
+    serveChat({
+      tasks: () =>
+        chatTasks([{ ...DONE, next_step: null, seen: seenOnServer }]),
+    });
+    renderChat(NEWER, { hasMoreMessages: true, onLoadMore: vi.fn() });
+
+    await findPointer();
+    await waitFor(() => expect(seenOnServer).toBe(true));
+    await waitFor(() => expect(tasksRequests.length).toBeGreaterThan(1));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const pointer = screen.getByTestId("task-ask-pointer");
+    expect(
+      within(pointer).getByRole("button", { name: "Go to the task" }),
+    ).toBeDefined();
+  });
+
   test("a finished task already seen gets no pointer and is not marked again", async () => {
     const seen = captureSeen();
     serveChat({

@@ -23,6 +23,9 @@ export interface ChatTasksValue {
   /** Tasks the end of the chat points up to: a card above it that asks
    *  for an answer, or one on a page not loaded yet that still matters. */
   asksAbove: TaskView[];
+  /** Keeps a finished task's end-of-chat pointer for the rest of the
+   *  visit once it has shown, though showing it marks the task seen. */
+  keepPointer: (id: string) => void;
   tasks: TaskView[];
   /** The server says Otto's task email can reach the person now. False
    *  until the list answers. */
