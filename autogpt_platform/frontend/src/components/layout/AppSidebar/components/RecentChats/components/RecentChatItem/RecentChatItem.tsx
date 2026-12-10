@@ -13,7 +13,16 @@ import {
   SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from "@/components/molecules/Sidebar/Sidebar";
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
+import { Text } from "@/components/atoms/Text/Text";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipPortal,
+  TooltipTrigger,
+} from "@/components/atoms/Tooltip/BaseTooltip";
 import Link, { useLinkStatus } from "next/link";
 import { memo, useRef } from "react";
 import {
@@ -40,7 +49,22 @@ interface Session {
   source_platform?: string | null;
   is_processing?: boolean | null;
   is_pinned?: boolean | null;
+  created_at?: string | null;
   updated_at: string;
+}
+
+// Hovering a chat this long shows its full title and date.
+const DETAILS_DELAY = 500;
+
+function formatChatDate(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: sameYear ? undefined : "numeric",
+  });
 }
 
 interface Props {
@@ -138,6 +162,7 @@ export const RecentChatItem = memo(function RecentChatItem({
   onDelete,
 }: Props) {
   const title = session.title || "Untitled chat";
+  const { isMobile } = useSidebar();
   const hasPlatformLogo = !!resolvePlatformLogo(session.source_platform);
 
   // Enter and Escape both blur the input, which would otherwise trigger a
@@ -179,49 +204,69 @@ export const RecentChatItem = memo(function RecentChatItem({
     );
   }
 
+  const chatLink = (
+    <SidebarMenuButton
+      asChild
+      isActive={isActive}
+      variant="chat"
+      className="max-md:h-11"
+    >
+      <Link href={`/home?sessionId=${session.id}`}>
+        {/* A running turn can be waiting on an approval, so needing the
+            user outranks the spinner. */}
+        {attention === "needs_you" ? (
+          <AttentionMarker attention={attention} />
+        ) : session.is_processing ? (
+          <LoadingSpinner
+            size="small"
+            tone="brand-strong"
+            className="size-4 shrink-0"
+          />
+        ) : attention ? (
+          <AttentionMarker attention={attention} />
+        ) : hasPlatformLogo ? (
+          // The logo is a little smaller than the slot; centred in it, so
+          // its title lines up with the rest.
+          <span className="flex size-4 shrink-0 items-center justify-center">
+            <ChatOriginIcon sourcePlatform={session.source_platform} />
+          </span>
+        ) : (
+          // Holds the marker's slot, so every title starts at the same place.
+          <span aria-hidden className="size-4 shrink-0" />
+        )}
+        <span
+          className={cn(
+            "flex min-w-0",
+            attention && "font-semibold text-foreground-emphasis",
+          )}
+        >
+          <OverflowText value={title} overflow="fade" tooltip={false} inherit />
+        </span>
+        <ChatLinkLoader />
+      </Link>
+    </SidebarMenuButton>
+  );
+
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton
-        asChild
-        isActive={isActive}
-        tooltip={title}
-        variant="chat"
-        className="max-md:h-11"
-      >
-        <Link href={`/home?sessionId=${session.id}`}>
-          {/* A running turn can be waiting on an approval, so needing the
-              user outranks the spinner. */}
-          {attention === "needs_you" ? (
-            <AttentionMarker attention={attention} />
-          ) : session.is_processing ? (
-            <LoadingSpinner
-              size="small"
-              tone="brand-strong"
-              className="size-4 shrink-0"
-            />
-          ) : attention ? (
-            <AttentionMarker attention={attention} />
-          ) : hasPlatformLogo ? (
-            // The logo is a little smaller than the slot; centred in it, so
-            // its title lines up with the rest.
-            <span className="flex size-4 shrink-0 items-center justify-center">
-              <ChatOriginIcon sourcePlatform={session.source_platform} />
-            </span>
-          ) : (
-            // Holds the marker's slot, so every title starts at the same place.
-            <span aria-hidden className="size-4 shrink-0" />
-          )}
-          <span
-            className={cn(
-              "truncate",
-              attention && "font-semibold text-foreground-emphasis",
-            )}
-          >
-            {title}
-          </span>
-          <ChatLinkLoader />
-        </Link>
-      </SidebarMenuButton>
+      {/* Tooltips never show on a phone, and one per chat slows the sheet. */}
+      {isMobile ? (
+        chatLink
+      ) : (
+        <Tooltip delayDuration={DETAILS_DELAY}>
+          <TooltipTrigger asChild>{chatLink}</TooltipTrigger>
+          <TooltipPortal>
+            <TooltipContent variant="card" side="right" sideOffset={12}>
+              <Text variant="body" as="p" tone="base" className="break-words">
+                {title}
+              </Text>
+              <Text variant="small" as="p" tone="muted">
+                {formatChatDate(session.created_at ?? session.updated_at)}
+              </Text>
+            </TooltipContent>
+          </TooltipPortal>
+        </Tooltip>
+      )}
 
       <DropdownMenu>
         <DropdownMenuTrigger asChild>

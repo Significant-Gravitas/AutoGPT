@@ -12,13 +12,16 @@ from backend.blocks._base import BlockSchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.anysearch.extract import AnySearchExtractBlock
 from backend.blocks.autopilot import AutoPilotBlock
+from backend.blocks.basic import StoreValueBlock
 from backend.blocks.github.issues import GithubCommentBlock
 from backend.blocks.google._drive import GoogleDriveFile
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
+from backend.blocks.ideogram import IdeogramModelBlock
 from backend.blocks.io import AgentNumberInputBlock
 from backend.blocks.llm import AITextGeneratorBlock
 from backend.blocks.mcp.block import MCPToolBlock
 from backend.blocks.rss import ReadRSSFeedBlock
+from backend.data.block_cost_config import BLOCK_COSTS
 from backend.data.dynamic_fields import merge_execution_input, parse_execution_output
 from backend.data.execution import (
     ExecutionContext,
@@ -26,8 +29,8 @@ from backend.data.execution import (
     ExecutionTrigger,
     GraphExecutionWithNodes,
 )
-from backend.data.graph import GraphSettings, Node
-from backend.data.model import APIKeyCredentials, User
+from backend.data.graph import GraphSettings, Link, Node
+from backend.data.model import APIKeyCredentials, CredentialsMetaInput, User
 from backend.executor.utils import (
     CRED_ERR_INVALID_PREFIX,
     CRED_ERR_INVALID_TYPE_MISMATCH,
@@ -35,12 +38,19 @@ from backend.executor.utils import (
     CRED_ERR_REQUIRED,
     CRED_ERR_UNKNOWN_PREFIX,
     ExecutionNotRequeuedError,
+    _enforce_expert_credential_scope,
     _is_optional_picker,
     _user_timezone,
     _validate_node_input_credentials,
     add_graph_execution,
     is_credential_validation_error_message,
     validate_exec,
+)
+from backend.integrations.credentials_store import (
+    DEFAULT_CREDENTIALS,
+    RETIRED_SYSTEM_CREDENTIALS,
+    is_system_credential,
+    is_system_provider,
 )
 from backend.util.mock import MockObject
 
@@ -356,6 +366,32 @@ def test_merge_execution_input():
     result = merge_execution_input(data)
     assert "mixed" in result
     assert result["mixed"].attr[0]["key"] == "value3"
+
+
+@pytest.mark.parametrize(
+    "linked_pin,conflicting_default,expected",
+    [
+        ("input_#_a", "input_#_a_$_0", {"a": 42}),
+        ("input_#_a_$_0", "input_#_a", {"a": [42]}),
+        ("input_#_a", "input_#_a_#_b", {"a": 42}),
+        ("input_#_a_#_b", "input_#_a", {"a": {"b": 42}}),
+    ],
+)
+def test_validate_exec_applies_linked_pin_after_all_defaults(
+    linked_pin, conflicting_default, expected
+):
+    link = Link(
+        source_id="source", source_name="output", sink_id="sink", sink_name=linked_pin
+    )
+    node = Node(
+        id=link.sink_id,
+        block_id=StoreValueBlock().id,
+        input_default={linked_pin: 0, conflicting_default: 2},
+        input_links=[link],
+    )
+    data, message = validate_exec(node, {link.sink_name: 42})
+    assert data is not None, message
+    assert data["input"] == expected
 
 
 @pytest.mark.asyncio
@@ -4723,11 +4759,11 @@ def test_only_reviewed_blocks_override_the_input_check():
     }
     assert overriders == {
         ("AgentExecutorBlock", "get_mismatch_error"),
-        # Read a saved gpt-5.1-codex as gpt-5.3-codex, on a copy (#17138).
+        # Read a saved retired Codex model as gpt-6.2-sol, on a copy (#17138).
         ("CodeGenerationBlock", "validate_data"),
         ("MCPToolBlock", "get_mismatch_error"),
         ("PerplexityBlock", "validate_data"),
-        # Read a saved Claude Sonnet 4.5 as Sonnet 4.6, on a copy (#17103).
+        # Read a saved retired model as its replacement, on a copy (#17103).
         ("StagehandActBlock", "validate_data"),
         ("StagehandExtractBlock", "validate_data"),
         ("StagehandObserveBlock", "validate_data"),
@@ -4747,3 +4783,79 @@ def test_validate_exec_keeps_an_mcp_tools_own_credentials_argument():
     data, msg = validate_exec(node, {})
 
     assert data == {"credentials": tool_credentials}, msg
+
+
+# ============ retired platform keys ============ #
+
+
+@pytest.mark.asyncio
+async def test_a_saved_node_on_the_retired_ideogram_key_says_what_to_do(
+    mocker: MockerFixture,
+):
+    """The platform no longer supplies an Ideogram key. A saved Ideogram node
+    still naming it is refused before the store is read, with what to do
+    instead, and the refusal still reads as a credential error."""
+    retired_id = "760f84fc-b270-42de-91f6-08efe1b512d0"
+    assert retired_id in RETIRED_SYSTEM_CREDENTIALS
+    node = Node(
+        block_id=IdeogramModelBlock().id,
+        input_default={
+            "credentials": {
+                "id": retired_id,
+                "provider": "ideogram",
+                "type": "api_key",
+                "title": "Use Credits for Ideogram",
+            },
+            "prompt": "a cat",
+        },
+    )
+    graph = mocker.MagicMock()
+    graph.nodes = [node]
+    snapshot = mocker.MagicMock()
+    snapshot.get = mocker.AsyncMock(side_effect=AssertionError("store read"))
+
+    errors, nodes_to_skip = await _validate_node_input_credentials(
+        graph=graph, user_id="user-1", user_credentials=snapshot
+    )
+
+    message = errors[node.id]["credentials"]
+    assert message.startswith(CRED_ERR_NOT_AVAILABLE_PREFIX)
+    assert "your own Ideogram API key" in message
+    assert "AI Image Generator block" in message
+    assert is_credential_validation_error_message(message)
+    assert node.id not in nodes_to_skip
+    snapshot.get.assert_not_called()
+
+
+def test_the_retired_ideogram_key_is_not_offered_or_billed():
+    retired_id = "760f84fc-b270-42de-91f6-08efe1b512d0"
+    assert all(cred.provider != "ideogram" for cred in DEFAULT_CREDENTIALS)
+    assert not is_system_credential(retired_id)
+    assert not is_system_provider("ideogram")
+    assert IdeogramModelBlock not in BLOCK_COSTS
+
+
+@pytest.mark.asyncio
+async def test_an_expert_run_on_the_retired_ideogram_key_reaches_validation(
+    mocker: MockerFixture,
+):
+    """The retired key can't be granted to an expert, so the grant check lets
+    it through to validation, which says what to use instead."""
+    mocker.patch(
+        "backend.executor.utils.get_experts_db",
+        return_value=mocker.MagicMock(
+            expert_allowed_credential_ids=mocker.AsyncMock(return_value=[])
+        ),
+    )
+
+    await _enforce_expert_credential_scope(
+        "user-1",
+        "expert-1",
+        {
+            "credentials": CredentialsMetaInput(
+                id="760f84fc-b270-42de-91f6-08efe1b512d0",
+                provider="ideogram",
+                type="api_key",
+            )
+        },
+    )

@@ -1,7 +1,16 @@
+---
+description: Run, find, check and cancel searches within an Exa Webset to find more items.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Websets Search
 <!-- MANUAL: file_description -->
 Blocks for running and managing searches within Exa websets.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Cancel Webset Search
 

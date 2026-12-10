@@ -1,7 +1,16 @@
+---
+description: Retrieve the list of users blocked by your Twitter/X account.
+layout:
+  description:
+    visible: false
+---
+
 # Twitter Blocks
 <!-- MANUAL: file_description -->
 Blocks for managing blocked users on Twitter/X.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Get Blocked Users
 
