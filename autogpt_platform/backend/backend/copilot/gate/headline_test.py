@@ -178,3 +178,23 @@ def test_a_part_of_the_task_continued_by_its_chat_is_named_by_its_title_first():
 def test_an_ask_reads_one_way_alone_and_another_before_a_name(tool, alone, named):
     assert headline_for(tool, {}).text == alone
     assert _named_headline(tool).text == f"{named} “{_NAME}”"
+
+
+@pytest.mark.parametrize(
+    "tool, alone",
+    [
+        ("create_folder", "Create a library folder"),
+        ("update_folder", "Update a library folder"),
+        ("move_folder", "Move a library folder"),
+        ("delete_folder", "Delete a library folder"),
+        ("move_agents_to_folder", "Move workflows into a library folder"),
+        ("update_preset", "Update a preset"),
+        ("delete_skill", "Delete a skill"),
+        ("delete_workspace_file", "Delete a file"),
+    ],
+)
+def test_an_ask_reads_as_a_sentence_like_its_neighbours(tool, alone):
+    """As "Delete a preset" does: Home asks "OK to delete a library folder?",
+    never "OK to delete library folder?"."""
+    assert headline_for(tool, {}).text == alone
+    assert _named_headline(tool).text == f"{alone} “{_NAME}”"

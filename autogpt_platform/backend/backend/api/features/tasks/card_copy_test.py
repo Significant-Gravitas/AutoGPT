@@ -110,7 +110,7 @@ def _parts(count: int, tool: str = "") -> list[ApprovalPart]:
     [
         (
             "create_folder",
-            "Create library folder",
+            "Create a library folder",
             10,
             "OK to create these 10 library folders?",
         ),
@@ -171,10 +171,10 @@ def test_a_group_ask_follows_the_tool_not_words_another_tool_shares():
     """A block's preview may ask in a tool's own words; it is not that tool."""
     parts = _parts(3, "run_capability")
     for n, part in enumerate(parts):
-        part.headline = f"Create library folder “Client {n}”"
+        part.headline = f"Create a library folder “Client {n}”"
 
-    assert approvals_ask("Create library folder", parts) == (
-        "OK to create library folder, all 3?"
+    assert approvals_ask("Create a library folder", parts) == (
+        "OK to create a library folder, all 3?"
     )
 
 
@@ -250,10 +250,10 @@ def test_every_gated_ask_reads_right_as_a_group(ask, line):
 
 def test_one_approval_asks_its_own_headline():
     [part] = _parts(1)
-    part.headline = "Create library folder “Client notes”"
+    part.headline = "Create a library folder “Client notes”"
 
-    assert approvals_ask("Create library folder", [part]) == (
-        "OK to create library folder “Client notes”?"
+    assert approvals_ask("Create a library folder", [part]) == (
+        "OK to create a library folder “Client notes”?"
     )
 
 

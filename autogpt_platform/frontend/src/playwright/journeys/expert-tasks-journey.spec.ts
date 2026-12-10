@@ -2019,7 +2019,7 @@ test.describe("tasks with approvals, flag on", () => {
       await expect(
         region,
         "Home should ask about the folder the task makes",
-      ).toContainText(`OK to create library folder “${folder}”?`);
+      ).toContainText(`OK to create a library folder “${folder}”?`);
       const button = approveButton(region);
       await expect(button, "the card should offer to approve it").toBeVisible();
       recordHomeReads(page, reads);
@@ -2540,7 +2540,7 @@ test.describe("tasks with approvals, flag on", () => {
       await read;
       await expect(
         homeSection(page, "Needs you").getByRole("article", {
-          name: `OK to create library folder “${folder}”?`,
+          name: `OK to create a library folder “${folder}”?`,
         }),
         "the new ask should be the card in front under Needs you",
       ).toBeVisible();

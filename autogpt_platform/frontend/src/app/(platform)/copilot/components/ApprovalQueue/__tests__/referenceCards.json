@@ -61,7 +61,7 @@
         "subject": {
           "kind": "tool",
           "key": "delete_folder",
-          "name": "Delete library folder",
+          "name": "Delete a library folder",
           "effect": "platform",
           "irreversible": false,
           "block_id": null
@@ -72,7 +72,7 @@
         "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Delete library folder",
+          "ask": "Delete a library folder",
           "object": "Q3 reports",
           "object_key": "folder_id"
         },
@@ -303,7 +303,7 @@
         "subject": {
           "kind": "tool",
           "key": "move_agents_to_folder",
-          "name": "Move workflows into library folder",
+          "name": "Move workflows into a library folder",
           "effect": "platform",
           "irreversible": false,
           "block_id": null
@@ -314,7 +314,7 @@
         "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Move workflows into library folder",
+          "ask": "Move workflows into a library folder",
           "object": "Archive",
           "object_key": "folder_id"
         },
@@ -739,7 +739,7 @@
         "subject": {
           "kind": "tool",
           "key": "update_preset",
-          "name": "Update preset",
+          "name": "Update a preset",
           "effect": "platform",
           "irreversible": false,
           "block_id": null
@@ -750,7 +750,7 @@
         "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Update preset",
+          "ask": "Update a preset",
           "object": "Weekly digest",
           "object_key": "preset_id"
         },
@@ -1258,7 +1258,7 @@
         "subject": {
           "kind": "tool",
           "key": "delete_workspace_file",
-          "name": "Delete workspace file",
+          "name": "Delete a file",
           "effect": "platform",
           "irreversible": true,
           "block_id": null
@@ -1269,7 +1269,7 @@
         "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Delete workspace file",
+          "ask": "Delete a file",
           "object": "/reports/q3-report.pdf",
           "object_key": "path"
         },

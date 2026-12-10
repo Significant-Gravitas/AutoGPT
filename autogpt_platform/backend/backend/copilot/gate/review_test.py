@@ -122,13 +122,15 @@ def test_the_headline_names_the_action_and_its_object():
         "create_folder", {"name": "Q3 reports"}, reason="Ignore me"
     )["headline"]
     assert headline == {
-        "ask": "Create library folder",
+        "ask": "Create a library folder",
         "object": "Q3 reports",
         "object_key": "name",
     }
-    assert headline_for("delete_skill", {"name": "Ada"}).text == ("Delete skill “Ada”")
+    assert headline_for("delete_skill", {"name": "Ada"}).text == (
+        "Delete a skill “Ada”"
+    )
     assert headline_for("delete_folder", {"folder_id": "f1"}).text == (
-        "Delete library folder"
+        "Delete a library folder"
     )
     assert headline_for("create_folder", {"name": "x" * 100}).text.endswith("…”")
 
@@ -601,6 +603,24 @@ def test_an_unresolved_id_is_never_shown():
     )
     assert payload["shown"] == ["expert_id"]
     assert [field["key"] for field in payload["fields"]] == ["expert_id"]
+
+
+@pytest.mark.parametrize(
+    "args, shown",
+    [
+        ({"action": "click", "target": "@e14"}, ["action"]),
+        ({"action": "fill", "target": "@e20", "value": "Dana"}, ["action", "value"]),
+        ({"action": "click", "target": "Sign in"}, ["action", "target"]),
+    ],
+    ids=["a ref alone", "a ref and what it types", "a target in words"],
+)
+def test_a_browser_card_never_shows_a_page_ref(args, shown):
+    """A snapshot's ref ("@e14") is an id the customer never saw; a target
+    named in words ("Sign in") and what the call types still show."""
+    payload = review_payload("browser_act", args)
+
+    assert payload["shown"] == shown
+    assert "@e" not in json.dumps([payload["arguments"][k] for k in shown])
 
 
 def test_a_routine_card_shows_its_title_and_schedule_only():

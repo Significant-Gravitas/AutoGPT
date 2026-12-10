@@ -20,10 +20,11 @@ _OWN_INPUT_SUBJECTS = frozenset({"block", "mcp"})
 # The frontend's isIdKey: "folder_id", "agent_ids".
 _ID_KEY = re.compile(r"(^|_)ids?$")
 # A value that is only an id: a UUID, a run of digits (a numeric channel id),
-# or a reference to a block, tool or workflow.
+# a reference to a block, tool or workflow, or a web page snapshot's element
+# ref ("@e14", which the browser tools act on).
 _ONLY_ID = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-    r"|\d{6,}|(?:block|tool|workflow):\S+",
+    r"|\d{6,}|(?:block|tool|workflow):\S+|@e\d+",
     re.IGNORECASE,
 )
 # Arguments a model writes for the customer, shown only when they read plain,

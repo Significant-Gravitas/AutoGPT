@@ -158,12 +158,13 @@ def test_the_headline_takes_the_resolved_name_as_its_object():
     )
     headline = headline_for("delete_folder", {"folder_id": "f-1"}, [folder])
 
-    assert headline.text == "Delete library folder “Q3 reports”"
+    assert headline.text == "Delete a library folder “Q3 reports”"
     # The card does not list the folder a second time.
     assert headline.object_key == "folder_id"
     unresolved = folder.model_copy(update={"name": None})
     assert (
-        headline_for("delete_folder", {}, [unresolved]).text == "Delete library folder"
+        headline_for("delete_folder", {}, [unresolved]).text
+        == "Delete a library folder"
     )
 
 
@@ -171,7 +172,7 @@ def test_a_name_the_call_carries_wins_over_the_resolved_one():
     """``update_folder.name`` is the NEW name, which is what the user approves."""
     old = Reference(key="folder_id", entity="library_folder", id="f-1", name="Old")
     headline = headline_for("update_folder", {"folder_id": "f-1", "name": "New"}, [old])
-    assert headline.text == "Update library folder “New”"
+    assert headline.text == "Update a library folder “New”"
 
 
 def test_the_payload_freezes_the_references_and_the_named_headline():
@@ -207,10 +208,10 @@ async def test_holding_a_call_resolves_its_ids_into_the_stored_card():
         )
 
     assert (
-        headline is not None and headline.text == "Delete library folder “Q3 reports”"
+        headline is not None and headline.text == "Delete a library folder “Q3 reports”"
     )
     stored = reviews.get_or_create_human_review.await_args.kwargs
-    assert stored["message"] == "Delete library folder “Q3 reports”"
+    assert stored["message"] == "Delete a library folder “Q3 reports”"
     assert stored["input_data"]["references"][0]["name"] == "Q3 reports"
 
 

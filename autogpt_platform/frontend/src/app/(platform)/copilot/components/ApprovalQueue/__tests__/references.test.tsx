@@ -30,7 +30,7 @@ test("a held delete names its folder in the headline, not as a raw id", async ()
 
   const view = await card();
   expect(
-    view.getByRole("heading", { name: /Delete library folder Q3 reports/ }),
+    view.getByRole("heading", { name: /Delete a library folder Q3 reports/ }),
   ).toBeDefined();
   expect(view.queryByText("f-q3")).toBeNull();
   const folder = view.getByRole("link", { name: "Q3 reports" });
@@ -282,7 +282,7 @@ test("agent IDs that resolved to nothing are left out beside a resolved folder h
   const view = await card();
   expect(
     view.getByRole("heading", {
-      name: /Move workflows into library folder Archive/,
+      name: /Move workflows into a library folder Archive/,
     }),
   ).toBeDefined();
   expect(view.queryByText(/lib-lost/)).toBeNull();
