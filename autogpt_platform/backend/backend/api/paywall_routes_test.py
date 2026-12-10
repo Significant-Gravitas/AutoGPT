@@ -34,6 +34,12 @@ CHECKED_IN_HANDLER = {
 
 OPEN_WHILE_PAYWALLED = {
     # Signing in and managing the account, its organisations and its links.
+    # The paywall offers Delete account, so its routes stay open, and so do
+    # the screen and the button that keep a closed account.
+    "GET /api/account/deletion",
+    "POST /api/account/deletion",
+    "POST /api/account/deletion/feedback",
+    "POST /api/account/deletion/restore",
     "POST /api/analytics/attribution",
     "GET /api/api-keys",
     "POST /api/api-keys",
@@ -50,6 +56,10 @@ OPEN_WHILE_PAYWALLED = {
     "PUT /api/chat/transports/default",
     "GET /api/experiments/assignments",
     "GET /api/experiments/assignments/{experiment}",
+    # Feedback stays open during onboarding and after a cancelled checkout.
+    "POST /api/feedback-prompts/claim",
+    "PATCH /api/feedback-prompts/{id}",
+    "GET /api/feedback-prompts/{id}",
     "GET /api/invitations/pending",
     "POST /api/invitations/{token}/accept",
     "POST /api/invitations/{token}/decline",
@@ -63,11 +73,12 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/memory/overview",
     "DELETE /api/memory/understanding",
     "GET /api/memory/understanding",
-    "GET /api/oauth/app/{client_id}",
+    "GET /api/oauth/app/{client_id:path}",
     "PATCH /api/oauth/apps/{app_id}/logo",
     "PATCH /api/oauth/apps/{app_id}/status",
     "GET /api/oauth/apps/mine",
     "POST /api/oauth/authorize",
+    "POST /api/oauth/authorize/deny",
     "GET /api/orgs",
     "POST /api/orgs",
     "DELETE /api/orgs/{org_id}",
@@ -102,6 +113,9 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/platform-linking/user-links",
     "DELETE /api/platform-linking/user-links/{link_id}",
     "POST /api/platform-linking/user-tokens/{token}/confirm",
+    # A phone registers and leaves like a browser's Web Push subscription.
+    "DELETE /api/push/devices",
+    "POST /api/push/devices",
     "POST /api/push/subscribe",
     "POST /api/push/unsubscribe",
     "GET /api/store/profile",
@@ -135,16 +149,23 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/credits/trial/confirm",
     "POST /api/credits/trial/resume",
     "POST /api/credits/{transaction_key}/refund",
-    # Onboarding, which reaches the plan picker only after hiring the team.
+    # Onboarding: the wizard, the brain dump and the plan shown beside the
+    # trial (settled when the step stops waiting), all before anything is
+    # paid for. The plan's hire checks the paywall. POST /api/experts is here from when onboarding hired the
+    # team before the plan picker.
     "POST /api/experts",
     "GET /api/onboarding",
     "PATCH /api/onboarding",
     "GET /api/onboarding/agents",
+    "GET /api/onboarding/brain-dump/detected-tools",
+    "POST /api/onboarding/brain-dump/detected-tools/{slug}/dismiss",
     "DELETE /api/onboarding/brain-dump",
     "POST /api/onboarding/brain-dump/finalize",
     "GET /api/onboarding/brain-dump/intro",
     "POST /api/onboarding/brain-dump/intro/complete",
     "POST /api/onboarding/brain-dump/parts",
+    "GET /api/onboarding/brain-dump/plan",
+    "POST /api/onboarding/brain-dump/plan/settle",
     "GET /api/onboarding/brain-dump/recommended-experts",
     "GET /api/onboarding/brain-dump/recommended-providers",
     "GET /api/onboarding/brain-dump/recording",
@@ -155,6 +176,33 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/onboarding/profile",
     "POST /api/onboarding/reset",
     "POST /api/onboarding/step",
+    # The onboarding interview: a chat with Otto that runs before the plan
+    # step, so before anything can be paid for. The person's own turn budget
+    # (onboarding_dump.rate_limit.enforce_interview_turn_budget), counted
+    # across all their interviews, one started over included, and each
+    # interview's reply cap bound it instead.
+    "POST /api/onboarding/brain-dump/interview",
+    "POST /api/onboarding/brain-dump/interview/finish",
+    # Reading the interview as it stands, for the step's talk-or-type choice:
+    # it starts, greets and charges nothing.
+    "GET /api/onboarding/brain-dump/interview",
+    # What the interview has heard, for its ending screen: the model is asked
+    # at most twice per turn of the person's, whatever reads arrive, and every
+    # result is kept, so the person's turn budget, across their interviews,
+    # bounds it.
+    "GET /api/onboarding/brain-dump/interview/details",
+    # The onboarding voice call starts before the plan step, so before anything
+    # is paid for. The account's own voice budget and the platform's daily
+    # voice budget bound it.
+    "POST /api/onboarding/brain-dump/interview/voice",
+    # The person's own call after it starts, still before the plan step:
+    # reading its state, ending it from another device, and confirming or
+    # retrying its hand-off, which the person's personalization budget and
+    # one take per call bound.
+    "GET /api/onboarding/brain-dump/interview/voice",
+    "GET /api/onboarding/brain-dump/interview/voice/{call_id}",
+    "POST /api/onboarding/brain-dump/interview/voice/{call_id}/end",
+    "POST /api/onboarding/brain-dump/interview/voice/{call_id}/finish",
     # Reading the account's own data, or the catalog.
     "GET /api/blocks",
     "GET /api/briefings/latest",
@@ -166,6 +214,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/builder/suggestions",
     "GET /api/chat/connections",
     "GET /api/chat/model-tiers",
+    "GET /api/chat/session-groups",
     "GET /api/chat/sessions",
     "GET /api/chat/sessions/{session_id}",
     "GET /api/chat/sessions/{session_id}/at-reset",
@@ -176,6 +225,8 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/chat/suggested-prompts",
     "GET /api/chat/transports",
     "GET /api/chat/usage",
+    "GET /api/copilot/executors",
+    "GET /api/copilot/sessions/{session_id}/executor",
     "GET /api/desktop-preview",
     "GET /api/executions",
     "GET /api/executions/cost-summary",
@@ -236,6 +287,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/store/my-unpublished-agents",
     "GET /api/store/skills/submissions",
     "GET /api/store/submissions",
+    "GET /api/store/submissions/live/{graph_id}",
     "GET /api/store/submissions/media/{owner_user_id}/{media_type}/{filename}",
     "GET /api/workspace/files",
     "GET /api/workspace/files/{file_id}/download",
@@ -247,8 +299,12 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/chat/sessions/{session_id}/cancel",
     "DELETE /api/chat/sessions/{session_id}/share",
     "DELETE /api/chat/sessions/{session_id}/stream",
+    "POST /api/copilot/sessions/{session_id}/executor/recording/stop",
+    "POST /api/copilot/sessions/{session_id}/executor/recording/{recording_id}/review",
     "DELETE /api/executions/{graph_exec_id}",
     "DELETE /api/experts/{expert_id}",
+    # Erases what an expert learned, like DELETE /api/memory; runs nothing.
+    "POST /api/experts/{expert_id}/reset",
     "DELETE /api/experts/{expert_id}/credentials/{credential_id}",
     "DELETE /api/experts/{expert_id}/workflows/{workflow_id}",
     "DELETE /api/graphs/{graph_id}",
@@ -273,6 +329,7 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/chat/sessions/{session_id}/pinned",
     "POST /api/chat/sessions/{session_id}/share",
     "PATCH /api/chat/sessions/{session_id}/title",
+    "POST /api/copilot/sessions/{session_id}/executor/consent",
     "POST /api/experts/pods",
     "PATCH /api/experts/{expert_id}/avatar",
     "PATCH /api/experts/{expert_id}/budget",
@@ -295,16 +352,27 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/workspace/folders/{folder_id}",
     # No signed-in user to check: public pages, provider webhooks and token
     # endpoints. A webhook's runs check their owner (add_graph_execution).
+    "GET /.well-known/oauth-authorization-server",
     "GET /.well-known/oauth-protected-resource/api/v2/mcp",
+    "POST /api/auth/email/ban-record",
     "POST /api/auth/email/send",
     "POST /api/auth/email/suppression",
+    # The OAuth clients a sign-in must use to connect, which the frontend's
+    # server asks for before anyone has signed in.
+    "GET /api/auth/sign-in-connection",
+    # The frontend's server keeps the connection a sign-in granted. A new
+    # account has no plan yet, and using the connection checks for one.
+    "POST /api/auth/sign-in-connection",
     "POST /api/auth/user/preferences/from-email",
     "GET /api/chat/config/ttl",
     "GET /api/chat/schema/tool-responses",
     "POST /api/credits/stripe_webhook",
     "POST /api/email/",
     "POST /api/email/mailerlite/webhook",
+    "GET /api/email/unsubscribe",
     "POST /api/email/unsubscribe",
+    # A read-only preview of marketplace skills. Creating the expert checks the paywall.
+    "GET /api/experts/starter-skills",
     "GET /api/experts/templates",
     "GET /api/feature-flags",
     "GET /api/integrations/providers",
@@ -313,8 +381,13 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/integrations/providers/names",
     "GET /api/integrations/providers/system",
     "POST /api/integrations/{provider}/webhooks/{webhook_id}/ingress",
+    # A Claude Code block run's model calls, on the user's own Anthropic key and
+    # authenticated by the run's relay token; the run was admitted when it started.
+    "POST /api/anthropic-relay/v1/messages",
+    "POST /api/anthropic-relay/v1/messages/count_tokens",
     "POST /api/oauth/introspect",
     "POST /api/oauth/revoke",
+    "POST /api/oauth/register",
     "POST /api/oauth/token",
     "GET /api/platform-config",
     "GET /api/public/shared/chats/{share_token}",
@@ -331,12 +404,12 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/store/listings/versions/{store_listing_version_id}",
     "GET /api/store/listings/versions/{store_listing_version_id}/graph/download",
     "GET /api/store/media/{user_id}/{media_type}/{filename}",
-    "GET /api/store/metrics/cache",
     "GET /api/store/search",
     "GET /api/store/skills",
     "GET /api/store/skills/{slug}",
     "GET /api/store/skills/{slug}/files/{path:path}",
     "GET /health",
+    "GET /health/ready",
 }
 
 # One closed route per router, as the client calls it.
@@ -344,6 +417,7 @@ CLOSED_SAMPLES = [
     "GET /api/builder/search",
     "POST /api/chat/sessions/s-1/at-reset",
     "POST /api/chat/sessions/s-1/desktop",
+    "POST /api/copilot/executors/m-1/directories",
     "POST /api/experts/avatars/generations",
     "POST /api/experts/raise",
     "POST /api/files/upload",

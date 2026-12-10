@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  answerText,
   asItems,
   asObject,
   dictToOutputItems,
@@ -141,6 +142,20 @@ describe("integrationIconSrc", () => {
   it("rejects providers without safe characters", () => {
     expect(integrationIconSrc("../../")).toBeNull();
   });
+
+  it("maps MCP catalog provider slugs to their service logos", () => {
+    expect(integrationIconSrc("mcp_amplitude")).toBe(
+      "/integrations/amplitude.png",
+    );
+    expect(integrationIconSrc("mcp_linear")).toBe("/integrations/linear.png");
+    expect(integrationIconSrc("mcp_agentmail")).toBe(
+      "/integrations/agent_mail.png",
+    );
+    expect(integrationIconSrc("constructor")).toBe(
+      "/integrations/constructor.png",
+    );
+    expect(integrationIconSrc("mcp_")).toBeNull();
+  });
 });
 
 describe("result formatting", () => {
@@ -201,5 +216,22 @@ describe("isWebhookIngressUrl", () => {
     expect(
       isWebhookIngressUrl("https://example.com/webhooks/wh-1/ingress-guide"),
     ).toBe(false);
+  });
+});
+
+describe("answerText", () => {
+  // A panel renders again on every update to its chat, and printing a long
+  // list each time is wasted work.
+  it("prints a list once however often its panel renders", () => {
+    const list = Array.from({ length: 3_000 }, (_, i) => i);
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      const first = answerText(list);
+
+      expect(answerText(list)).toBe(first);
+      expect(stringify).toHaveBeenCalledTimes(1);
+    } finally {
+      stringify.mockRestore();
+    }
   });
 });

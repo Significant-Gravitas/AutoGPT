@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from prisma.errors import UniqueViolationError
 
-from backend.data.workspace import WorkspaceFile
+from backend.data.workspace import FileAttributeTooLongError, WorkspaceFile
 from backend.util.workspace import WorkspaceManager
 
 _NOW = datetime(2024, 1, 1, tzinfo=timezone.utc)
@@ -139,7 +139,8 @@ async def test_write_file_overwrite_conflict_then_retry_succeeds(
             filename="test.txt", content=b"hello", overwrite=True
         )
 
-    assert result == created_file
+    assert result.id == created_file.id
+    assert result.replaced_file_id == "old-id"
     mock_delete.assert_not_called()
     assert [
         c.kwargs["replacing_file_id"]
@@ -183,6 +184,79 @@ async def test_write_file_overwrite_exhausted_retries_raises_and_cleans_up(
             )
 
     mock_storage.delete.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_write_file_rename_takes_the_next_name_when_a_racer_took_the_free_one(
+    manager, mock_storage, mock_db
+):
+    """A write that takes ``test (1).txt`` between our look and our insert
+    pushes us to ``test (2).txt``; nothing is deleted."""
+    mock_db.get_workspace_file_by_path.return_value = _make_workspace_file()
+    mock_db.list_workspace_files = AsyncMock(
+        side_effect=[[], [_make_workspace_file(path="/test (1).txt")]]
+    )
+    created = _make_workspace_file(id="new-id", name="test (2).txt")
+    mock_db.create_workspace_file.side_effect = [_unique_violation(), created]
+
+    with (
+        patch(
+            "backend.util.workspace.get_workspace_storage",
+            return_value=mock_storage,
+        ),
+        patch("backend.util.workspace.workspace_db", return_value=mock_db),
+        patch("backend.util.workspace.scan_content_safe", new_callable=AsyncMock),
+        patch(
+            "backend.util.workspace.get_workspace_storage_limit_bytes",
+            return_value=250 * 1024 * 1024,
+        ),
+        patch.object(manager, "delete_file", new_callable=AsyncMock) as mock_delete,
+    ):
+        result = await manager.write_file(
+            filename="test.txt", content=b"hello", rename_on_conflict=True
+        )
+
+    assert result == created
+    assert [
+        (c.kwargs["path"], c.kwargs["name"])
+        for c in mock_db.create_workspace_file.call_args_list
+    ] == [("/test (1).txt", "test (1).txt"), ("/test (2).txt", "test (2).txt")]
+    mock_delete.assert_not_called()
+    mock_storage.delete.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_write_file_rename_keeps_the_callers_name_when_the_path_is_free(
+    manager, mock_storage, mock_db
+):
+    mock_db.get_workspace_file_by_path.return_value = None
+    mock_db.create_workspace_file.return_value = _make_workspace_file()
+
+    with (
+        patch(
+            "backend.util.workspace.get_workspace_storage",
+            return_value=mock_storage,
+        ),
+        patch("backend.util.workspace.workspace_db", return_value=mock_db),
+        patch("backend.util.workspace.scan_content_safe", new_callable=AsyncMock),
+        patch(
+            "backend.util.workspace.get_workspace_storage_limit_bytes",
+            return_value=250 * 1024 * 1024,
+        ),
+    ):
+        await manager.write_file(
+            filename="report.txt",
+            content=b"hello",
+            path="/out.bin",
+            rename_on_conflict=True,
+        )
+
+    call = mock_db.create_workspace_file.call_args
+    assert (call.kwargs["path"], call.kwargs["name"], call.kwargs["mime_type"]) == (
+        "/out.bin",
+        "report.txt",
+        "text/plain",
+    )
 
 
 @pytest.mark.asyncio
@@ -243,6 +317,49 @@ async def test_write_file_rejects_upload_when_usage_already_exceeds_downgraded_l
 
     mock_scan.assert_not_called()
     mock_storage.store.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "existing_id, still_live, expected",
+    [
+        ("old-id", False, "old-id"),
+        ("old-id", True, None),
+        (None, False, None),
+    ],
+    ids=["retired", "renamed-away-before-the-insert", "nothing-at-the-path"],
+)
+async def test_write_file_names_only_a_file_it_retired(
+    manager, mock_storage, mock_db, existing_id, still_live, expected
+):
+    created_file = _make_workspace_file(id="new-id")
+    existing = _make_workspace_file(id=existing_id) if existing_id else None
+    mock_db.get_workspace_file_by_path.return_value = existing
+    mock_db.create_workspace_file.return_value = created_file
+    mock_db.get_workspace_file.return_value = existing if still_live else None
+
+    with (
+        patch(
+            "backend.util.workspace.get_workspace_storage",
+            return_value=mock_storage,
+        ),
+        patch("backend.util.workspace.workspace_db", return_value=mock_db),
+        patch("backend.util.workspace.scan_content_safe", new_callable=AsyncMock),
+        patch(
+            "backend.util.workspace.get_workspace_storage_limit_bytes",
+            return_value=250 * 1024 * 1024,
+        ),
+        patch(
+            "backend.api.features.workspace.embeddings.delete_workspace_file_embedding",
+            new_callable=AsyncMock,
+        ),
+    ):
+        result = await manager.write_file(
+            filename="test.txt", content=b"hello", overwrite=True
+        )
+
+    assert result.replaced_file_id == expected
+    assert "replaced_file_id" not in result.model_dump()
 
 
 @pytest.mark.asyncio
@@ -465,3 +582,119 @@ async def test_write_file_keeps_deliverables_visible(
     assert file.is_internal is False
     assert mock_db.create_workspace_file.await_args.kwargs["is_internal"] is False
     schedule_embedding.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_list_files_passes_the_written_window_to_the_query(manager, mock_db):
+    """A window on when files were written reaches the query itself, ahead of
+    the limit, rather than trimming the rows the query returned."""
+    mock_db.list_workspace_files = AsyncMock(return_value=[])
+    since, until = _NOW.replace(minute=0), _NOW.replace(minute=5)
+
+    with patch("backend.util.workspace.workspace_db", return_value=mock_db):
+        await manager.list_files(created_after=since, created_before=until)
+
+    kwargs = mock_db.list_workspace_files.await_args.kwargs
+    assert (kwargs["created_after"], kwargs["created_before"]) == (since, until)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "session_id, write",
+    [
+        pytest.param(None, {"filename": "a" * 256 + ".txt"}, id="name"),
+        pytest.param(
+            None, {"filename": "a.txt", "path": "/d" * 520 + "/a.txt"}, id="path"
+        ),
+        pytest.param("s" * 1_024, {"filename": "a.txt"}, id="session-path"),
+        pytest.param(
+            None, {"filename": "a.txt", "mime_type": "text/" + "x" * 251}, id="mime"
+        ),
+    ],
+)
+async def test_write_file_refuses_an_over_long_attribute_before_storing(
+    mock_storage, mock_db, session_id, write
+):
+    manager = WorkspaceManager(
+        user_id="user-123", workspace_id="ws-123", session_id=session_id
+    )
+    with (
+        patch(
+            "backend.util.workspace.get_workspace_storage",
+            return_value=mock_storage,
+        ),
+        patch("backend.util.workspace.workspace_db", return_value=mock_db),
+        patch("backend.util.workspace.scan_content_safe", new_callable=AsyncMock),
+        patch(
+            "backend.util.workspace.get_workspace_storage_limit_bytes",
+            return_value=250 * 1024 * 1024,
+        ),
+    ):
+        with pytest.raises(FileAttributeTooLongError):
+            await manager.write_file(content=b"x", **write)
+
+    mock_storage.store.assert_not_called()
+    mock_db.create_workspace_file.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_write_file_refuses_a_renamed_retry_over_the_name_limit(
+    manager, mock_storage, mock_db
+):
+    """A racer takes ``(9)``, so the retry's ``(10)`` is one character over."""
+    stem = "a" * 247
+    mock_db.get_workspace_file_by_path.return_value = _make_workspace_file()
+    mock_db.list_workspace_files = AsyncMock(
+        side_effect=[
+            [_make_workspace_file(path=f"/{stem} ({n}).txt") for n in range(1, last)]
+            for last in (9, 10)
+        ]
+    )
+    mock_db.create_workspace_file.side_effect = _unique_violation()
+
+    with (
+        patch(
+            "backend.util.workspace.get_workspace_storage",
+            return_value=mock_storage,
+        ),
+        patch("backend.util.workspace.workspace_db", return_value=mock_db),
+        patch("backend.util.workspace.scan_content_safe", new_callable=AsyncMock),
+        patch(
+            "backend.util.workspace.get_workspace_storage_limit_bytes",
+            return_value=250 * 1024 * 1024,
+        ),
+        pytest.raises(FileAttributeTooLongError),
+    ):
+        await manager.write_file(
+            filename=f"{stem}.txt", content=b"x", rename_on_conflict=True
+        )
+
+    assert [
+        len(c.kwargs["name"]) for c in mock_db.create_workspace_file.call_args_list
+    ] == [255]
+    mock_storage.delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_write_file_stores_attributes_at_their_limit(
+    manager, mock_storage, mock_db
+):
+    mock_db.get_workspace_file_by_path.return_value = None
+    mock_db.create_workspace_file.return_value = _make_workspace_file()
+    with (
+        patch(
+            "backend.util.workspace.get_workspace_storage",
+            return_value=mock_storage,
+        ),
+        patch("backend.util.workspace.workspace_db", return_value=mock_db),
+        patch("backend.util.workspace.scan_content_safe", new_callable=AsyncMock),
+        patch(
+            "backend.util.workspace.get_workspace_storage_limit_bytes",
+            return_value=250 * 1024 * 1024,
+        ),
+    ):
+        await manager.write_file(
+            content=b"x", filename="a" * 251 + ".txt", mime_type="text/" + "x" * 250
+        )
+
+    mock_db.create_workspace_file.assert_awaited_once()

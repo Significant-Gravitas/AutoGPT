@@ -5,13 +5,14 @@ import { PublishAgentModal } from "@/components/contextual/PublishAgentModal/Pub
 import { Breadcrumbs } from "@/components/molecules/Breadcrumbs/Breadcrumbs";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { cn } from "@/lib/utils";
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
 import { AgentVersionChangelog } from "./components/AgentVersionChangelog";
 import { AgentSettingsModal } from "./components/modals/AgentSettingsModal/AgentSettingsModal";
 import { RunAgentModal } from "./components/modals/RunAgentModal/RunAgentModal";
 import { AgentRunsLoading } from "./components/other/AgentRunsLoading";
 import { EmptySchedules } from "./components/other/EmptySchedules";
 import { EmptyTasks } from "./components/other/EmptyTasks";
+import { SchedulesUnavailableNotice } from "@/components/contextual/SchedulesUnavailableNotice/SchedulesUnavailableNotice";
 import { EmptyTemplates } from "./components/other/EmptyTemplates";
 import { EmptyTriggers } from "./components/other/EmptyTriggers";
 import { MarketplaceBanners } from "./components/other/MarketplaceBanners";
@@ -23,6 +24,7 @@ import { SelectedScheduleView } from "./components/selected-views/SelectedSchedu
 import { SelectedTemplateView } from "./components/selected-views/SelectedTemplateView/SelectedTemplateView";
 import { SelectedTriggerAgentView } from "./components/selected-views/SelectedTriggerAgentView/SelectedTriggerAgentView";
 import { SelectedTriggerView } from "./components/selected-views/SelectedTriggerView/SelectedTriggerView";
+import { splitPresetInputs } from "./components/selected-views/SelectedTriggerView/helpers";
 import { SelectedViewLayout } from "./components/selected-views/SelectedViewLayout";
 import { SidebarRunsList } from "./components/sidebar/SidebarRunsList/SidebarRunsList";
 import {
@@ -43,6 +45,7 @@ export function NewAgentLibraryView() {
     isTemplateLoading,
     error,
     hasAnyItems,
+    schedulesUnavailable,
     activeItemId,
     selectedTriggerKind,
     retryTriggerLists,
@@ -53,7 +56,7 @@ export function NewAgentLibraryView() {
     handleSelectRun,
     handleCountsChange,
     handleClearSelectedRun,
-    handleScheduleDeleted,
+    handleItemDeleted,
     onRunInitiated,
     onTriggerSetup,
     onScheduleCreated,
@@ -72,11 +75,13 @@ export function NewAgentLibraryView() {
 
   const [changelogOpen, setChangelogOpen] = useState(false);
 
-  useEffect(() => {
-    if (agent) {
-      document.title = `${agent.name} - Library - AutoGPT Platform`;
-    }
-  }, [agent]);
+  // A triggered preset whose webhook was detached is filed under Templates, so
+  // its stored inputs can still carry the trigger node's mask. Memoised because
+  // the run modal resets its form whenever these references change.
+  const activeTemplateInputs = useMemo(
+    () => splitPresetInputs(activeTemplate?.inputs),
+    [activeTemplate?.inputs],
+  );
 
   function renderMarketplaceUpdateBanner() {
     return (
@@ -101,7 +106,7 @@ export function NewAgentLibraryView() {
         targetState={{
           isOpen: true,
           step: "info",
-          submissionData: { isMarketplaceUpdate: true } as any,
+          submissionData: null,
         }}
         preSelectedAgentId={agent.graph_id}
         preSelectedAgentVersion={agent.graph_version}
@@ -145,7 +150,6 @@ export function NewAgentLibraryView() {
             agent={agent}
             triggerId={selectedItemId}
             onClearSelectedRun={handleClearSelectedRun}
-            onSwitchToRunsTab={() => setActiveTab("runs")}
             banner={renderMarketplaceUpdateBanner()}
           />
         );
@@ -197,11 +201,17 @@ export function NewAgentLibraryView() {
 
   // Keep the selected-content layout while an item is selected — even with
   // zero listable items — so a stale selection can show its not-found state.
-  if (!sidebarLoading && !hasAnyItems && !activeItemId) {
+  if (
+    !sidebarLoading &&
+    !hasAnyItems &&
+    !schedulesUnavailable &&
+    !activeItemId
+  ) {
     return (
       <>
         <div className="flex h-full flex-col">
-          <div className="mx-6 flex flex-col gap-4 pt-4">
+          <div className="mx-6 flex flex-col pt-4">
+            {renderMarketplaceUpdateBanner()}
             <div className="flex items-center justify-between">
               <Breadcrumbs
                 items={[
@@ -261,7 +271,8 @@ export function NewAgentLibraryView() {
               onRunCreated={onRunInitiated}
               onScheduleCreated={onScheduleCreated}
               onTriggerSetup={onTriggerSetup}
-              initialInputValues={activeTemplate?.inputs}
+              initialInputValues={activeTemplateInputs.inputs}
+              initialTriggerConfigValues={activeTemplateInputs.triggerConfig}
               initialInputCredentials={activeTemplate?.credentials}
             />
           </div>
@@ -271,7 +282,7 @@ export function NewAgentLibraryView() {
             selectedRunId={activeItemId ?? undefined}
             onSelectRun={handleSelectRun}
             onClearSelectedRun={handleClearSelectedRun}
-            onScheduleDeleted={handleScheduleDeleted}
+            onItemDeleted={handleItemDeleted}
             onTabChange={setActiveTab}
             onCountsChange={handleCountsChange}
           />
@@ -282,7 +293,7 @@ export function NewAgentLibraryView() {
             <SelectedScheduleView
               agent={agent}
               scheduleId={activeItemId}
-              onScheduleDeleted={handleScheduleDeleted}
+              onScheduleDeleted={handleItemDeleted}
               onSelectRun={(id) => handleSelectRun(id, "runs")}
               banner={renderMarketplaceUpdateBanner()}
             />
@@ -304,6 +315,7 @@ export function NewAgentLibraryView() {
               agent={agent}
               runId={activeItemId}
               onSelectRun={handleSelectRun}
+              onScheduleCreated={onScheduleCreated}
               onClearSelectedRun={handleClearSelectedRun}
               banner={renderMarketplaceUpdateBanner()}
             />
@@ -325,7 +337,11 @@ export function NewAgentLibraryView() {
             agent={agent}
             banner={renderMarketplaceUpdateBanner()}
           >
-            <EmptySchedules />
+            {schedulesUnavailable ? (
+              <SchedulesUnavailableNotice />
+            ) : (
+              <EmptySchedules />
+            )}
           </SelectedViewLayout>
         ) : activeTab === "templates" ? (
           <SelectedViewLayout

@@ -219,7 +219,6 @@ export type Credentials =
   | UserPasswordCredentials
   | HostScopedCredentials;
 
-// --8<-- [start:BlockIOCredentialsSubSchema]
 // Provider names are now dynamic and fetched from the API
 // This allows for SDK-registered providers without hardcoding
 export type CredentialsProviderName = string;
@@ -228,7 +227,6 @@ export type CredentialsProviderName = string;
 // populated dynamically from the API. This is a placeholder that will be
 // replaced with actual values from the /api/integrations/providers endpoint
 export const PROVIDER_NAMES = {} as Record<string, string>;
-// --8<-- [end:BlockIOCredentialsSubSchema]
 
 export type BlockIOCredentialsSubSchema = BlockIOObjectSubSchema & {
   /* Mirror of backend/data/model.py:CredentialsFieldSchemaExtra */
@@ -240,6 +238,8 @@ export type BlockIOCredentialsSubSchema = BlockIOObjectSubSchema & {
   discriminator_type_mapping?: Record<string, CredentialsType[]>;
   discriminator_values?: any[];
   credential_free_discriminator_values?: unknown[];
+  /* Set by the backend on blocks that can't run on the platform's shared keys */
+  refuses_platform_credentials?: boolean;
   secret?: boolean;
 };
 

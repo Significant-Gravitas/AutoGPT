@@ -49,7 +49,8 @@ export const COLOR_ROLE_GROUPS = [
   },
   {
     name: "Status",
-    description: "Error, warning, success and info.",
+    description:
+      "Error, warning, success and info, and the error and success text for the always-dark toast, terminal and tooltip.",
     roles: [
       "error",
       "error-hover",
@@ -65,6 +66,8 @@ export const COLOR_ROLE_GROUPS = [
       "info",
       "info-foreground",
       "info-surface",
+      "error-inverse",
+      "success-inverse",
     ],
   },
   {
@@ -94,6 +97,42 @@ export const COLOR_ROLE_GROUPS = [
       "node-selected",
       "edge",
       "handle",
+    ],
+  },
+  {
+    name: "Inverse",
+    description:
+      "A dark surface that shows content on the light theme (toast, tooltip, terminal, a dark chip), its hover and the text on it. Not the primary Button: that is action.",
+    roles: ["surface-inverse", "surface-inverse-hover", "foreground-inverse"],
+  },
+  {
+    name: "On colour",
+    description:
+      "Text and icons on a saturated fill: brand, a status or an accent.",
+    roles: ["foreground-on-color"],
+  },
+  {
+    name: "Fills",
+    description:
+      "Solid marks that are not text: dots, bars, tracks and icon tiles, lightest first.",
+    roles: [
+      "fill-subtle",
+      "fill-soft",
+      "fill-medium",
+      "fill-bold",
+      "fill-strong",
+    ],
+  },
+  {
+    name: "Shell",
+    description:
+      "The app frame around the page: the sidebar, its items and its border. Not used yet.",
+    roles: [
+      "shell",
+      "shell-foreground",
+      "shell-hover",
+      "shell-active",
+      "shell-border",
     ],
   },
 ] as const;

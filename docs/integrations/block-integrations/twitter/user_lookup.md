@@ -1,7 +1,16 @@
+---
+description: Look up one or more Twitter/X user profiles.
+layout:
+  description:
+    visible: false
+---
+
 # Twitter User Lookup
 <!-- MANUAL: file_description -->
 Blocks for looking up Twitter/X user profiles and information.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Get User
 

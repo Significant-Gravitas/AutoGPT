@@ -111,3 +111,25 @@ async def test_apply_without_a_reviewed_csv_refuses(
     with pytest.raises(SystemExit, match="run without --apply first"):
         await backfill.main(None, False, tmp_path / "missing.csv", apply=True)
     connect.assert_not_awaited()
+
+
+async def test_generation_asks_gpt_6_luna_for_its_least_reasoning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gpt-6-luna reasons inside its output allowance: a 40-token tagline
+    needs its least effort, and it answers 400 to ``max_tokens``."""
+    choice = MagicMock()
+    choice.message.content = "Find leads in seconds"
+    client = MagicMock()
+    client.chat.completions.create = AsyncMock(return_value=MagicMock(choices=[choice]))
+    monkeypatch.setattr("backend.util.clients.get_openai_client", lambda: client)
+    monkeypatch.setattr(backfill, "RATE_LIMIT_DELAY_SECONDS", 0)
+
+    proposals = await backfill.generate_sub_headings([("id-1", "Leads", "Finds")], 60)
+
+    assert proposals == [("id-1", "Leads", "Finds", "Find leads in seconds")]
+    kwargs = client.chat.completions.create.call_args.kwargs
+    assert kwargs["model"] == "gpt-6-luna"
+    assert kwargs["reasoning_effort"] == "none"
+    assert kwargs["max_completion_tokens"] == backfill.MAX_OUTPUT_TOKENS
+    assert "max_tokens" not in kwargs
