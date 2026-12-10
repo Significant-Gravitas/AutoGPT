@@ -21,7 +21,7 @@ type AgentUploadTabProps = {
 export default function AgentUploadTab({ upload }: AgentUploadTabProps) {
   return (
     <TabsLineContent value="agent">
-      <Text variant="body-tight" tone="muted" className="mb-4">
+      <Text variant="body" leading="5" tone="muted" className="mb-4">
         Upload a previously exported AutoGPT workflow file (.json).
       </Text>
       <Form
@@ -78,7 +78,7 @@ export default function AgentUploadTab({ upload }: AgentUploadTabProps) {
                   placeholder="Workflow file"
                   maxFileSize={10 * 1024 * 1024}
                   showStorageNote={false}
-                  className="mb-8 mt-4"
+                  className="mt-4 mb-8"
                 />
               </FormControl>
               <FormMessage />

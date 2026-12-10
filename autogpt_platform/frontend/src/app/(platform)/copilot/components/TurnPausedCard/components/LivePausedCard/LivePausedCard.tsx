@@ -29,17 +29,17 @@ export function LivePausedCard({ onStop, ...args }: Props) {
   return (
     <section
       aria-label={card.title}
-      className="my-2 overflow-hidden rounded-2xl border border-border-base bg-surface shadow-sm duration-500 animate-in fade-in slide-in-from-bottom-2 fill-mode-both"
+      className="my-2 overflow-hidden rounded-2xl border border-border-base bg-surface shadow-sm duration-500 animate-in fade-in fill-mode-both slide-in-from-bottom-2"
     >
       <div className="flex items-start gap-3 px-5 py-4">
         <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-brand/50 bg-accent-surface text-brand-hover">
           <Icon icon={PauseIcon} size={18} />
         </span>
         <div className="min-w-0 flex-1">
-          <Text tone="primary" variant="body-medium">
+          <Text tone="primary" variant="body" weight="medium">
             {card.title}
           </Text>
-          <Text tone="muted" variant="small" className="mt-1 !leading-5">
+          <Text tone="muted" variant="small" leading="5" className="mt-1">
             {card.body}
           </Text>
         </div>

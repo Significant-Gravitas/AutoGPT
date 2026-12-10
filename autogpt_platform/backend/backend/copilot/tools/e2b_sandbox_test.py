@@ -352,14 +352,14 @@ class TestGetOrCreateSandbox:
                     _SESSION_ID,
                     _API_KEY,
                     timeout=_TIMEOUT,
-                    template="agpt-desktop-1x2-cfc276e0",
+                    template="agpt-desktop-1x2-a8372fd1",
                 )
             )
 
         # The build can take longer than the creation slot's TTL, so it must
         # finish before the slot is claimed.
         assert order == [
-            f"ensure:agpt-desktop-1x2-cfc276e0:{_API_KEY}",
+            f"ensure:agpt-desktop-1x2-a8372fd1:{_API_KEY}",
             "claim",
             "create",
         ]
@@ -451,7 +451,7 @@ class TestGetOrCreateSandbox:
             _patch_sdk() as mock_cls,
             _patch_redis(redis),
             patch(
-                "backend.copilot.tools.e2b_sandbox.asyncio.sleep",
+                "backend.copilot.tools.e2b_sandbox.sleep",
                 new_callable=AsyncMock,
             ),
         ):
@@ -480,7 +480,7 @@ class TestGetOrCreateSandbox:
             _patch_sdk() as mock_cls,
             _patch_redis(redis),
             patch(
-                "backend.copilot.tools.e2b_sandbox.asyncio.sleep",
+                "backend.copilot.tools.e2b_sandbox.sleep",
                 new_callable=AsyncMock,
             ),
         ):
@@ -500,7 +500,7 @@ class TestGetOrCreateSandbox:
             _patch_sdk() as mock_cls,
             _patch_redis(redis),
             patch(
-                "backend.copilot.tools.e2b_sandbox.asyncio.sleep",
+                "backend.copilot.tools.e2b_sandbox.sleep",
                 new_callable=AsyncMock,
             ),
         ):
@@ -532,7 +532,7 @@ class TestGetOrCreateSandbox:
             _patch_sdk() as mock_cls,
             _patch_redis(redis),
             patch(
-                "backend.copilot.tools.e2b_sandbox.asyncio.sleep",
+                "backend.copilot.tools.e2b_sandbox.sleep",
                 new_callable=AsyncMock,
             ),
         ):
@@ -555,7 +555,7 @@ class TestGetOrCreateSandbox:
             _patch_sdk() as mock_cls,
             _patch_redis(redis),
             patch(
-                "backend.copilot.tools.e2b_sandbox.asyncio.sleep",
+                "backend.copilot.tools.e2b_sandbox.sleep",
                 new_callable=AsyncMock,
             ),
         ):
@@ -584,7 +584,7 @@ class TestGetOrCreateSandbox:
             ),
             _patch_redis(redis),
             patch(
-                "backend.copilot.tools.e2b_sandbox.asyncio.sleep",
+                "backend.copilot.tools.e2b_sandbox.sleep",
                 new_callable=AsyncMock,
             ),
         ):
@@ -1525,7 +1525,7 @@ class TestExpertShellBox:
         redis = _keyed_redis({})
         with (
             _patch_sdk() as mock_cls,
-            patch("backend.copilot.tools.e2b_sandbox.asyncio.sleep", AsyncMock()),
+            patch("backend.copilot.tools.e2b_sandbox.sleep", AsyncMock()),
             _patch_redis(redis),
         ):
             mock_cls.list = _mock_list([_info("sb-expert", SandboxState.PAUSED)])
@@ -1986,7 +1986,7 @@ class TestExpertBoxRecovery:
         redis = _keyed_redis({})
         with (
             _patch_sdk() as mock_cls,
-            patch("backend.copilot.tools.e2b_sandbox.asyncio.sleep", AsyncMock()),
+            patch("backend.copilot.tools.e2b_sandbox.sleep", AsyncMock()),
             _patch_redis(redis),
         ):
             mock_cls.list = _mock_list([_info("sb-dead", SandboxState.PAUSED)])
@@ -2010,7 +2010,7 @@ class TestExpertBoxRecovery:
         redis = _mock_redis(stored_sandbox_id=_SANDBOX_ID)
         with (
             _patch_sdk() as mock_cls,
-            patch("backend.copilot.tools.e2b_sandbox.asyncio.sleep", AsyncMock()),
+            patch("backend.copilot.tools.e2b_sandbox.sleep", AsyncMock()),
             _patch_redis(redis),
         ):
             mock_cls.connect = AsyncMock(side_effect=RuntimeError("502"))
@@ -2030,7 +2030,7 @@ class TestExpertBoxRecovery:
         redis = _mock_redis(stored_sandbox_id=_SANDBOX_ID)
         with (
             _patch_sdk() as mock_cls,
-            patch("backend.copilot.tools.e2b_sandbox.asyncio.sleep", AsyncMock()),
+            patch("backend.copilot.tools.e2b_sandbox.sleep", AsyncMock()),
             _patch_redis(redis),
         ):
             mock_cls.connect = AsyncMock(side_effect=[RuntimeError("502"), sb])
@@ -2055,7 +2055,7 @@ class TestExpertBoxRecovery:
                 "backend.copilot.tools.e2b_sandbox.resolve_volume",
                 new=AsyncMock(side_effect=lambda name, key: name),
             ),
-            patch("backend.copilot.tools.e2b_sandbox.asyncio.sleep", new=AsyncMock()),
+            patch("backend.copilot.tools.e2b_sandbox.sleep", new=AsyncMock()),
             _patch_redis(redis),
         ):
             mock_cls.list = _mock_list([])
@@ -2193,7 +2193,10 @@ class TestCreationEnvBehindTheSwapProxy:
         assert kwargs["envs"]["GITHUB_TOKEN"] == "hsurr:github:cred-default"
         # A chat's own box starts with the chat's pick, under the turn's ceiling.
         self.lookup.assert_awaited_once_with(
-            "user-a", providers=None, selected={"github": "cred-default"}
+            "user-a",
+            providers=None,
+            selected={"github": "cred-default"},
+            allowed_ids=None,
         )
         self.grant.assert_awaited_once_with("sb-new", {"github": "cred-default"})
 
@@ -2226,7 +2229,9 @@ class TestCreationEnvBehindTheSwapProxy:
             ) as lookup,
         ):
             asyncio.run(_placeholder_grants(owner, session_id))
-        lookup.assert_awaited_once_with("user-a", providers=None, selected=selected)
+        lookup.assert_awaited_once_with(
+            "user-a", providers=None, selected=selected, allowed_ids=None
+        )
 
     def test_without_the_proxy_the_create_call_is_unchanged(self):
         kwargs = self._create(proxy=None, user_id="user-a")
@@ -2238,6 +2243,56 @@ class TestCreationEnvBehindTheSwapProxy:
         kwargs = self._create(proxy="proxy:1080", user_id=None)
         assert "envs" not in kwargs
         self.lookup.assert_not_awaited()
+
+
+class TestAnExpertsBoxStartsWithItsGrantsOnly:
+    """The placeholders an expert's box is created with, and granted, are
+    chosen among the credentials granted to that expert."""
+
+    def _db(self, **kwargs) -> MagicMock:
+        db = MagicMock()
+        db.expert_allowed_credential_ids = AsyncMock(**kwargs)
+        return db
+
+    async def _grants(self, db: MagicMock) -> tuple[dict[str, str], AsyncMock]:
+        from backend.util.e2b_network import EgressOwner
+
+        from .e2b_sandbox import _placeholder_grants
+
+        owner = EgressOwner(kind="expert", id="expert-1", user_id="user-a")
+        with (
+            patch(
+                "backend.copilot.tools.e2b_sandbox.proxy_address",
+                return_value="proxy:1080",
+            ),
+            patch("backend.copilot.integration_creds.experts_db", return_value=db),
+            patch(
+                "backend.copilot.tools.e2b_sandbox.placeholder_grants",
+                AsyncMock(return_value={"github": "cred-granted"}),
+            ) as lookup,
+        ):
+            return await _placeholder_grants(owner), lookup
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_the_lookup_is_narrowed_to_the_experts_grants(self):
+        db = self._db(return_value=["cred-granted"])
+        grants, lookup = await self._grants(db)
+        assert grants == {"github": "cred-granted"}
+        lookup.assert_awaited_once_with(
+            "user-a",
+            providers=None,
+            selected=None,
+            allowed_ids=frozenset({"cred-granted"}),
+        )
+        db.expert_allowed_credential_ids.assert_awaited_once_with("user-a", "expert-1")
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_grants_that_cannot_be_read_start_the_box_with_none(self):
+        grants, lookup = await self._grants(
+            self._db(side_effect=RuntimeError("expert not found"))
+        )
+        assert grants == {}
+        lookup.assert_not_awaited()
 
 
 class TestGrantsAreRenewedOnReconnect:
@@ -2457,7 +2512,7 @@ class TestTurnsSharingABoxShareTheNarrowestCeiling:
         redis = _CeilingRedis()
         self._pin(redis, ("slack",), "s1")
         later = time.time() + 7 * 3600
-        with patch("backend.copilot.tools.e2b_sandbox.time.time", return_value=later):
+        with patch("backend.copilot.tools.e2b_sandbox.time", return_value=later):
             assert self._pin(redis, None, "s2") is None
 
     def test_without_the_record_the_boxs_ceiling_narrows_the_pin(self):

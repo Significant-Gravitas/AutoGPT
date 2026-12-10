@@ -75,7 +75,7 @@ function generationHandlers(requests: unknown[] = []) {
 }
 
 function seedAtAvatar(category: ExpertAvatarRequestCategory) {
-  saveDraft({
+  saveDraft("user-1", {
     ...EMPTY_DRAFT,
     step: "avatar",
     hasStarted: true,
@@ -126,7 +126,7 @@ afterEach(() => {
 test("the area beat answers the color first and asks for a job title", async () => {
   const requests: unknown[] = [];
   server.use(...generationHandlers(requests));
-  saveDraft({ ...EMPTY_DRAFT, hasStarted: true });
+  saveDraft("user-1", { ...EMPTY_DRAFT, hasStarted: true });
   await renderRaise();
 
   const categories = await screen.findByRole(
@@ -148,7 +148,7 @@ test("the area beat answers the color first and asks for a job title", async () 
   expect(
     within(titles).getByRole("button", { name: "Financial Analyst" }),
   ).toBeDefined();
-  expect(loadDraft()).toMatchObject({
+  expect(loadDraft("user-1")).toMatchObject({
     category: "finance",
     color: "green-300",
     step: "jobTitle",
@@ -192,7 +192,9 @@ test.each([
     await userEvent.click(confirm);
     await waitFor(() =>
       expect(
-        candidates.some((identity) => identity.url === loadDraft().avatarUrl),
+        candidates.some(
+          (identity) => identity.url === loadDraft("user-1").avatarUrl,
+        ),
       ).toBe(true),
     );
     expect(requests).toHaveLength(0);
@@ -225,15 +227,17 @@ test("the generated avatar is saved only after confirmation", async () => {
       screen.getByRole("img", { name: "Maria" }).getAttribute("src"),
     ).toContain("generated.png"),
   );
-  expect(loadDraft().avatarUrl).toBeNull();
+  expect(loadDraft("user-1").avatarUrl).toBeNull();
 
   await userEvent.click(
     screen.getByRole("button", { name: "Use this avatar" }),
   );
   await waitFor(() =>
-    expect(loadDraft().avatarUrl).toBe("https://cdn.test/generated.png"),
+    expect(loadDraft("user-1").avatarUrl).toBe(
+      "https://cdn.test/generated.png",
+    ),
   );
-  expect(loadDraft().color).toBe("green-300");
+  expect(loadDraft("user-1").color).toBe("green-300");
 });
 
 test("regenerating asks for another avatar in the same category", async () => {

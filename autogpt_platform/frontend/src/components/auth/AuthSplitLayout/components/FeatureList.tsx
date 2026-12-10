@@ -11,9 +11,11 @@ export function FeatureList({ itemsTitle, items }: Props) {
     <div className="flex flex-col gap-2">
       {itemsTitle ? (
         <Text
-          variant="small-medium"
+          variant="small"
+          weight="medium"
           tone="muted"
-          className="uppercase tracking-caps"
+          transform="uppercase"
+          tracking="caps"
         >
           {itemsTitle}
         </Text>

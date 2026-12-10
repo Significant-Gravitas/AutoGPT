@@ -10,7 +10,7 @@ export function BillingToggle({ billing, onBillingChange }: Props) {
       role="group"
       aria-label="Billing period"
       data-slot="billing-toggle"
-      className="mt-3 flex rounded-full border border-border-base bg-surface-hover p-1"
+      className="mt-3 flex rounded-pill border border-border-base bg-surface-hover p-1"
     >
       {(["monthly", "yearly"] as const).map((cycle) => (
         <Button
@@ -18,10 +18,11 @@ export function BillingToggle({ billing, onBillingChange }: Props) {
           type="button"
           variant="ghost"
           size="xs"
+          shape="pill"
           aria-pressed={billing === cycle}
           onClick={() => onBillingChange(cycle)}
           className={cn(
-            "rounded-full px-4 text-xs",
+            "px-4",
             billing === cycle
               ? "bg-surface text-foreground-strong shadow-sm hover:bg-surface"
               : "text-foreground-tertiary",
@@ -31,7 +32,7 @@ export function BillingToggle({ billing, onBillingChange }: Props) {
           {cycle === "yearly" && (
             <span
               data-slot="billing-toggle-savings"
-              className="text-xs text-success"
+              className="text-caption text-success"
             >
               Save 15%
             </span>

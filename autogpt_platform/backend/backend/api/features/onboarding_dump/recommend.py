@@ -16,14 +16,15 @@ from backend.api.features.onboarding_dump.providers import (
     provider_lines,
 )
 from backend.api.features.onboarding_dump.structured import request_json
-from backend.util.clients import get_openai_client
+from backend.util.clients import get_openai_client, helper_model
 
 logger = logging.getLogger(__name__)
 
 # Picking six ids off a list is a matching task, not a writing one, and
 # the onboarding loading screen holds the user until it answers — so this
 # runs on the fast model rather than the one that writes the greeting.
-_MODEL = os.environ.get("BRAIN_DUMP_RECOMMEND_MODEL", "anthropic/claude-haiku-5.5")
+_DEFAULT_MODEL = "anthropic/claude-haiku-5.5"
+_MODEL = os.environ.get("BRAIN_DUMP_RECOMMEND_MODEL", _DEFAULT_MODEL)
 _TIMEOUT_SECONDS = 30
 
 MAX_RECOMMENDATIONS = 6
@@ -77,7 +78,7 @@ async def generate_recommendations(transcript: str) -> list[RecommendedProvider]
     try:
         reply = await request_json(
             client,
-            model=_MODEL,
+            model=helper_model(_MODEL, _DEFAULT_MODEL),
             prompt=prompt,
             temperature=0.2,
             max_tokens=1000,

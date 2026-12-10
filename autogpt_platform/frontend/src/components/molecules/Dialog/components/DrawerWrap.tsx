@@ -22,6 +22,7 @@ export function DrawerWrap({
   variant,
   testId,
   handleClose,
+  handleCloseAutoFocus,
   isForceOpen,
   className,
 }: Props) {
@@ -41,7 +42,7 @@ export function DrawerWrap({
       aria-label="Close"
       onClick={handleClose}
       data-slot="drawer-close"
-      className="inline-flex h-9 items-center justify-center rounded-md text-foreground-strong transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus"
+      className="inline-flex h-9 items-center justify-center rounded-md text-foreground-strong transition-colors focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none"
     >
       <Icon
         data-slot="drawer-close-icon"
@@ -66,6 +67,7 @@ export function DrawerWrap({
         )}
         data-testid={testId}
         onEscapeKeyDown={handleEscapeKeyDown}
+        onCloseAutoFocus={handleCloseAutoFocus}
         // No onInteractOutside close: Radix dismisses outside taps itself and
         // vetoes the focus a closing DropdownMenu hands back to its trigger.
       >
@@ -116,7 +118,7 @@ export function DrawerWrap({
           <div
             data-slot="drawer-viewport"
             className={cn(
-              "flex-1 overflow-y-auto overflow-x-hidden",
+              "flex-1 overflow-x-hidden overflow-y-auto",
               scrollbarStyles,
             )}
           >

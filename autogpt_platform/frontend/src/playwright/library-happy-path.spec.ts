@@ -2,10 +2,13 @@ import path from "path";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./coverage-fixture";
 import { E2E_AUTH_STATES } from "./credentials/accounts";
-import { BuildPage, createUniqueAgentName } from "./pages/build.page";
+import {
+  BuildPage,
+  createUniqueAgentName,
+  SIMPLE_AGENT,
+} from "./pages/build.page";
 import {
   clickRunButton,
-  dismissFeedbackDialog,
   getActiveItemId,
   importAgentFromFile,
   LibraryPage,
@@ -228,7 +231,10 @@ async function createAndSaveDeterministicOutputAgent(
 
   await buildPage.addBlockByClick("Agent Output");
   await buildPage.waitForNodeOnCanvas(2);
-  await buildPage.connectNodes(0, 1);
+  await buildPage.connectNodes({
+    source: { node: "Store Value", output: "output" },
+    target: { node: "Agent Output", input: "value" },
+  });
   await buildPage.fillLastNodeTextInput("Agent Output", outputName);
 
   await buildPage.saveAgent(
@@ -289,7 +295,7 @@ test("library happy path: user can open the imported or saved agent from Library
 }) => {
   test.setTimeout(120000);
 
-  const { libraryPage, importedAgent } = await importAgentFromFile(
+  const { libraryPage, importedAgent, graphID } = await importAgentFromFile(
     page,
     TEST_AGENT_PATH,
     createUniqueAgentName("E2E Open Agent"),
@@ -305,7 +311,9 @@ test("library happy path: user can open the imported or saved agent from Library
   const builderPage = (await popupPromise) ?? page;
 
   await builderPage.waitForLoadState("domcontentloaded");
-  await expect(builderPage).toHaveURL(/\/build/);
+  await expect(builderPage).toHaveURL(
+    new RegExp(`/build\\?.*flowID=${graphID}`),
+  );
   const importedBuildPage = new BuildPage(builderPage);
   await importedBuildPage.waitForNodeOnCanvas();
   expect(await importedBuildPage.getNodeCount()).toBeGreaterThan(0);
@@ -378,7 +386,6 @@ test("library happy path: user can run a saved agent and verify expected output"
   await libraryPage.openSavedAgent(agentName);
   await clickRunButton(page);
   await libraryPage.waitForRunToComplete();
-  await dismissFeedbackDialog(page);
 
   await libraryPage.assertRunProducedOutput();
   await libraryPage.assertRunOutputValue(outputName, /^2(?:\.0+)?$/);
@@ -429,15 +436,14 @@ test("library happy path: user can edit a saved agent from Library and keep chan
     0,
   );
 
+  // The save control always opens this form, and the test needs the save.
   await builderPage.getByTestId("save-control-save-button").click();
   const saveAgentButton = builderPage.getByRole("button", {
     name: "Save Workflow",
   });
-  if (await saveAgentButton.isVisible({ timeout: 3000 }).catch(() => false)) {
-    await expect(saveAgentButton).toBeEnabled({ timeout: 10000 });
-    await saveAgentButton.click();
-    await expect(saveAgentButton).toBeHidden({ timeout: 15000 });
-  }
+  await expect(saveAgentButton).toBeEnabled({ timeout: 10000 });
+  await saveAgentButton.click();
+  await expect(saveAgentButton).toBeHidden({ timeout: 15000 });
 
   await builderPage.reload();
   await builderTabPage.waitForNodeOnCanvas();
@@ -465,7 +471,6 @@ test("library happy path: user can rerun a completed task from the Library agent
   await libraryPage.openSavedAgent(agentName);
   await clickRunButton(page);
   await libraryPage.waitForRunToComplete();
-  await dismissFeedbackDialog(page);
 
   const rerunTaskButton = page.getByRole("button", { name: /Rerun task/i });
   await expect(rerunTaskButton).toBeVisible({ timeout: 45000 });
@@ -489,9 +494,12 @@ test("library happy path: user can rerun a completed task from the Library agent
 
   await libraryPage.waitForRunToComplete();
 
-  // Simple agent has no AgentOutputBlock — verify run completion only.
   const runStatus = await libraryPage.getRunStatus();
   expect(runStatus).toBe("completed");
+  await libraryPage.assertRunOutputValue(
+    SIMPLE_AGENT.outputName,
+    SIMPLE_AGENT.value,
+  );
 });
 
 test("library happy path: user can delete a completed task from the run sidebar", async ({
@@ -508,7 +516,6 @@ test("library happy path: user can delete a completed task from the run sidebar"
   await libraryPage.openSavedAgent(agentName);
   await clickRunButton(page);
   await libraryPage.waitForRunToComplete();
-  await dismissFeedbackDialog(page);
 
   // Open the per-task actions dropdown ("More actions" three-dot button)
   // and use the menu's Delete task option to remove the run.
@@ -553,7 +560,6 @@ test("library happy path: user can open the agent in builder from the exact runn
   await libraryPage.openSavedAgent(agentName);
   await clickRunButton(page);
   await libraryPage.waitForRunToComplete();
-  await dismissFeedbackDialog(page);
 
   // The "View task details" eye-icon button on a completed run opens the
   // agent in the builder in a new tab. This exercises the runner → builder
