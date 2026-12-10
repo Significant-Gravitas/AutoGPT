@@ -3,7 +3,10 @@
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useEffect, useRef, useState } from "react";
 import { useCopilotUIStore } from "../../store";
-import { getCachedArtifactContent } from "./components/useArtifactContent";
+import {
+  getCachedArtifactContent,
+  readArtifactText,
+} from "./components/useArtifactContent";
 import { downloadArtifact } from "./downloadArtifact";
 import { classifyArtifactRef } from "./helpers";
 
@@ -64,7 +67,7 @@ export function useArtifactPanel() {
       ? Promise.resolve(cached)
       : fetch(activeArtifact.sourceUrl).then((res) => {
           if (!res.ok) throw new Error(`Copy failed: ${res.status}`);
-          return res.text();
+          return readArtifactText(res);
         });
     textPromise
       .then((text) => navigator.clipboard.writeText(text))

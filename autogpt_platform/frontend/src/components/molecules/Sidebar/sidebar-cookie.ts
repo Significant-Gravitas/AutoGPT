@@ -9,3 +9,13 @@ export function parseSidebarCookie(
   if (value === "false") return false;
   return undefined;
 }
+
+// The width the user dragged the sidebar to, in pixels.
+export const SIDEBAR_WIDTH_COOKIE_NAME = "sidebar_width";
+
+export function parseSidebarWidthCookie(
+  value: string | undefined,
+): number | undefined {
+  if (!value || !/^\d{2,4}$/.test(value)) return undefined;
+  return Number(value);
+}
