@@ -149,6 +149,26 @@ test("each rule says what runs it, how often it ran, and why it paused", async (
   ).toBe("false");
 });
 
+test("each rule says what its runs cost over the last 30 days", async () => {
+  serve(
+    [],
+    [
+      { ...WON, runs_last_30_days: 14, cost_last_30_days_cents: 4210 },
+      { ...ADDED, runs_last_30_days: 0, cost_last_30_days_cents: 0 },
+    ],
+  );
+  render(<CollectionViewPage />);
+
+  const region = await screen.findByRole("region", { name: "Rules" });
+  const rules = within(region);
+  expect(
+    await rules.findByText("$42.10 in the last 30 days, over 14 runs"),
+  ).toBeDefined();
+  expect(rules.getByText("No runs in the last 30 days")).toBeDefined();
+  // Home's notice for a paused rule links here.
+  expect(region.id).toBe("rules");
+});
+
 test("a date rule says how far from the date it runs", async () => {
   const dated = [-3, 0, 1].map((days) => ({
     ...WON,

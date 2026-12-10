@@ -24,8 +24,9 @@ from backend.data.db import query_raw_with_schema, transaction
 
 from . import files, history, links, rules
 from .fields import FieldSet, stored_fields
-from .model import IMPORTED, Condition, FieldType, RowQuery, RuleRan, rule_writer
+from .model import Condition, FieldType, RowQuery, RuleRan, rule_writer
 from .query import Params, where_clause
+from .rule_match import event_matches
 from .rule_model import (
     DATE_RULE_HOUR,
     MAX_FAILED_STARTS,
@@ -161,17 +162,11 @@ def matches(rule: CollectionRule, change: CollectionRowChange) -> bool:
     never flagged."""
     if change.rowId is None or change.causeRuleId == rule.id:
         return False
-    if change.writer == IMPORTED:
-        return False
-    if rule.event == "row_added":
-        return change.kind == "created"
-    if change.kind not in ("changed", "accepted") or rule.Collection is None:
-        return False
-    field = FieldSet(stored_fields(rule.Collection.fields)).find(rule.field or "")
-    changed = _as_dict(change.changes).get(field.name) if field else None
-    if not isinstance(changed, dict):
-        return False
-    return rule.event == "field_changed" or _now_has(changed, rule.value)
+    field = None
+    if rule.event != "row_added" and rule.Collection is not None:
+        found = FieldSet(stored_fields(rule.Collection.fields)).find(rule.field or "")
+        field = found.name if found else None
+    return event_matches(rule.event, field, rule.value, change)
 
 
 async def _claim_dated(
@@ -370,26 +365,6 @@ async def _workflow_name(tx: Any, rule: CollectionRule) -> str:
     )
     graph = agent.AgentGraph if agent else None
     return (graph.name if graph else None) or GONE_WORKFLOW
-
-
-def _now_has(changed: dict[str, Any], value: Any) -> bool:
-    new, old = changed.get("new"), changed.get("old")
-    if isinstance(new, list):
-        was = old if isinstance(old, list) else []
-        return any(_same(v, value) for v in new) and not any(
-            _same(v, value) for v in was
-        )
-    return _same(new, value)
-
-
-def _same(a: Any, b: Any) -> bool:
-    if isinstance(a, bool) or isinstance(b, bool):
-        return isinstance(a, bool) and isinstance(b, bool) and a == b
-    if isinstance(a, str) and isinstance(b, str):
-        return a.strip().casefold() == b.strip().casefold()
-    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        return float(a) == float(b)
-    return False
 
 
 def _as_dict(value: Any) -> dict[str, Any]:

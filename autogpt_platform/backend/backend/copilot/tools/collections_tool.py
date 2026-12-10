@@ -1,5 +1,6 @@
 """CollectionTool - Otto and experts read and write the user's collections."""
 
+import json
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
@@ -35,6 +36,7 @@ from backend.data.collections.model import (
     Sort,
     expert_writer,
 )
+from backend.data.collections.rule_cost import RuleEstimate
 from backend.data.collections.rule_model import (
     MAX_RULE_DEPTH,
     MAX_RULES_PER_COLLECTION,
@@ -48,14 +50,23 @@ from backend.data.db_accessors import collection_rules_db, collections_db
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
 
-from .base import BaseTool
+from .base import GATE_APPROVED, BaseTool
 from .collection_rule_prep import rule_workflow
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 COLLECTION_TOOL = "collection"
 MAX_ROWS_PER_CALL = 50
 _READS = frozenset(
-    {None, "list", "describe", "find", "summarize", "describe_row", "rules"}
+    {
+        None,
+        "list",
+        "describe",
+        "find",
+        "summarize",
+        "describe_row",
+        "rules",
+        "estimate_rule",
+    }
 )
 _ROW_WRITES = frozenset({"create", "add", "update", "add_note"})
 # The newest notes and changes describe_row returns with the row.
@@ -67,6 +78,10 @@ _OWNER_CHANGES = frozenset(
     {"delete_rows", "change_schema", "delete_collection", "set_rule", "delete_rule"}
 )
 ACTIONS = sorted(a for a in _READS | _ROW_WRITES | _OWNER_CHANGES if a is not None)
+# Set on a set_rule call before the gate, so its card shows what the rule would
+# cost and the approval binds that figure.
+COST_ARG = "cost"
+MAX_RUNS_PER_DAY = 10_000
 
 
 class CollectionsResponse(ToolResponseBase):
@@ -81,6 +96,7 @@ class CollectionsResponse(ToolResponseBase):
     row: RowDetail | None = None
     note: RowNote | None = None
     rules: list[CollectionRuleInfo] | None = None
+    estimate: RuleEstimate | None = None
     # summarize: one value over the matching rows, or one per group.
     value: float | None = None
     groups: list[GroupValue] | None = None
@@ -179,6 +195,10 @@ class CollectionTool(BaseTool):
                     "type": "object",
                     "description": "set_rule, delete_rule: see catalogue.",
                 },
+                "runs_per_day": {
+                    "type": "number",
+                    "description": "estimate_rule, set_rule: as the user expects.",
+                },
             },
         }
 
@@ -194,6 +214,22 @@ class CollectionTool(BaseTool):
         if action in _ROW_WRITES:
             return Subject(key=COLLECTION_TOOL, name=name, effect=Effect.WORKSPACE)
         return None
+
+    async def bind_args(
+        self, user_id: str | None, session: ChatSession, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        """A rule's cost, worked out here and never taken from the model."""
+        if args.get("action") != "set_rule" or not user_id:
+            return args
+        bound = {k: v for k, v in args.items() if k != COST_ARG}
+        if not await is_feature_enabled(Flag.COLLECTIONS, user_id):
+            return bound
+        try:
+            estimate = await _estimate(user_id, args)
+        except (CollectionError, NotFoundError, ValidationError):
+            # set_rule refuses with its own message.
+            return bound
+        return {**bound, COST_ARG: estimate.describe()}
 
     async def _execute(
         self, user_id: str | None, session: ChatSession, **kwargs: Any
@@ -211,6 +247,10 @@ class CollectionTool(BaseTool):
         run = _ACTIONS.get(action)
         if run is None:
             return _error(f"No action '{action}'.", "invalid_action", session_id)
+        if action == "set_rule" and not (
+            kwargs.get(GATE_APPROVED) or _cost_answered(session, kwargs)
+        ):
+            return _error(_QUOTE_FIRST, "cost_not_shown", session_id)
         writer = expert_writer(session.expert_id) if session.expert_id else OTTO
         try:
             return await run(user_id, kwargs, writer, session_id)
@@ -348,6 +388,23 @@ async def _rules(
     ).from_outside()
 
 
+async def _estimate_rule(
+    user_id: str, args: dict, _w: str, session_id: str
+) -> ToolResponseBase:
+    estimate = await _estimate(user_id, args)
+    ask = (
+        " Ask the user how many times a day they expect it to run, then estimate "
+        "again with runs_per_day."
+        if estimate.month_cents is None
+        else ""
+    )
+    return CollectionsResponse(
+        message=f"{estimate.describe()}{ask}",
+        session_id=session_id,
+        estimate=estimate,
+    ).from_outside()
+
+
 async def _set_rule(
     user_id: str, args: dict, _w: str, session_id: str
 ) -> ToolResponseBase:
@@ -356,11 +413,79 @@ async def _set_rule(
     rule = await collection_rules_db().set_rule(
         user_id, _required(args, "collection"), spec, workflow
     )
+    cost = args.get(COST_ARG)
     return CollectionsResponse(
-        message=f"Set the rule '{rule.name}' to run {rule.workflow_name}.",
+        message=f"Set the rule '{rule.name}' to run {rule.workflow_name}."
+        + (f" {cost}" if isinstance(cost, str) else ""),
         session_id=session_id,
         rules=[rule],
     ).from_outside()
+
+
+async def _estimate(user_id: str, args: dict) -> RuleEstimate:
+    spec = RuleSpec.model_validate(args.get("rule") or {})
+    workflow = await rule_workflow(user_id, spec.workflow)
+    return await collection_rules_db().estimate_rule(
+        user_id, _required(args, "collection"), spec, workflow, _runs_per_day(args)
+    )
+
+
+_QUOTE_FIRST = (
+    "Nothing was set. Tell the user what this rule would cost a month "
+    "(estimate_rule), and set it once they have answered."
+)
+
+
+def _cost_answered(session: ChatSession, args: dict) -> bool:
+    """Whether an earlier turn estimated this rule at this rate and the user
+    answered after it; an approved card showed them the cost instead."""
+    answered = False
+    for message in reversed(session.messages):
+        if message.role == "user":
+            answered = True
+        elif answered and message.role == "assistant":
+            if any(_estimated(call, args) for call in message.tool_calls or []):
+                return True
+    return False
+
+
+def _estimated(call: dict, args: dict) -> bool:
+    function = call.get("function")
+    function = function if isinstance(function, dict) else call
+    if function.get("name") != COLLECTION_TOOL:
+        return False
+    raw = function.get("arguments")
+    try:
+        called = json.loads(raw) if isinstance(raw, str) else raw
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(called, dict) or called.get("action") != "estimate_rule":
+        return False
+    rule, estimated = args.get("rule"), called.get("rule")
+    return (
+        str(called.get("collection") or "").strip().casefold()
+        == str(args.get("collection") or "").strip().casefold()
+        and isinstance(rule, dict)
+        and isinstance(estimated, dict)
+        and estimated.get("workflow") == rule.get("workflow")
+        and called.get("runs_per_day") == args.get("runs_per_day")
+    )
+
+
+def _runs_per_day(args: dict) -> float | None:
+    value = args.get("runs_per_day")
+    if value is None:
+        return None
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not 0 < value <= MAX_RUNS_PER_DAY
+    ):
+        raise CollectionError(
+            f"runs_per_day is a number of runs a day, above 0 and at most "
+            f"{MAX_RUNS_PER_DAY:,}"
+        )
+    return float(value)
 
 
 async def _delete_rule(
@@ -491,6 +616,7 @@ _ACTIONS = {
     "change_schema": _change_schema,
     "delete_collection": _delete_collection,
     "rules": _rules,
+    "estimate_rule": _estimate_rule,
     "set_rule": _set_rule,
     "delete_rule": _delete_rule,
 }
@@ -522,14 +648,20 @@ def catalogue() -> dict[str, Any]:
             "[{field, type}]?, change_formulas [{field, formula}]?, key_field?, "
             "clear_key?, title_field?}; asks the user first",
             "delete_collection": "collection; asks the user first",
-            "rules": "collection; its rules, and why any is paused",
+            "rules": "collection; its rules, why any is paused, and what each "
+            "one's runs cost over the last 30 days",
+            "estimate_rule": "collection, rule (as set_rule), runs_per_day?; what "
+            "the rule would cost a month, and at most under its caps, without "
+            "setting it",
             "set_rule": "collection, rule {name, event: row_added | field_changed "
             "| field_set_to | date_reached, field?, value?, days? (date_reached: "
             "days after the date, negative before), workflow (library agent id), "
             "inputs {workflow input: field or link_field.field}, hourly_cap?, "
             "daily_cap?}; runs the workflow when a row changes, or each morning for "
             "rows on the date; replaces the rule of the same name; asks the user "
-            "first",
+            "first. Before it, estimate_rule and tell the user what it would cost a "
+            "month, and set it only after they answer; pass runs_per_day when they "
+            "said how often, and when estimate_rule can't tell how often, ask them",
             "delete_rule": "collection, rule {name}; asks the user first",
         },
         "field_types": [t.value for t in FieldType],

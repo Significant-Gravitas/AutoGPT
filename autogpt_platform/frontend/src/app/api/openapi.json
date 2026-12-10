@@ -27762,6 +27762,16 @@
             "title": "Runs Last Hour",
             "default": 0
           },
+          "runs_last_30_days": {
+            "type": "integer",
+            "title": "Runs Last 30 Days",
+            "default": 0
+          },
+          "cost_last_30_days_cents": {
+            "type": "integer",
+            "title": "Cost Last 30 Days Cents",
+            "default": 0
+          },
           "updated_at": {
             "type": "string",
             "format": "date-time",

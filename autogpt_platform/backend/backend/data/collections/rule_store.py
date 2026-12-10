@@ -8,7 +8,7 @@ from prisma.models import Collection, CollectionRule, CollectionRuleFire, Librar
 from backend.data.db import query_raw_with_schema, transaction
 from backend.util.json import SafeJson
 
-from . import rules
+from . import rule_cost, rules
 from .fields import FieldSet, coerce, stored_fields
 from .model import (
     CollectionError,
@@ -21,6 +21,7 @@ from .rule_model import (
     MAX_RULES_PER_COLLECTION,
     CollectionRuleInfo,
     PausedRule,
+    PausedRuleNotice,
     RuleSpec,
     RuleUpdate,
     RuleValue,
@@ -28,6 +29,8 @@ from .rule_model import (
 )
 
 GONE_WORKFLOW = "A workflow no longer in your library"
+# The paused rules Home lists, newest first.
+PAUSED_NOTICES_SHOWN = 20
 
 
 async def list_rules(user_id: str, collection: str) -> list[CollectionRuleInfo]:
@@ -86,6 +89,25 @@ async def set_rule(
     return (await _infos(user_id, [rule]))[0]
 
 
+async def estimate_rule(
+    user_id: str,
+    collection: str,
+    spec: RuleSpec,
+    workflow: RuleWorkflow,
+    runs_per_day: float | None = None,
+) -> rule_cost.RuleEstimate:
+    """What the rule would cost a month, without setting it; *runs_per_day* is
+    how often the user said it would run."""
+    found = await _collection(user_id, collection)
+    fields = FieldSet(stored_fields(found.fields))
+    field = _event_field(spec, fields)
+    value = _event_value(spec, field)
+    _event_days(spec)
+    return await rule_cost.estimate(
+        user_id, found, spec, field, value, workflow, runs_per_day
+    )
+
+
 async def update_rule(
     user_id: str, collection: str, rule_id: str, update: RuleUpdate
 ) -> CollectionRuleInfo:
@@ -134,6 +156,27 @@ async def paused_rules(user_id: str, collection_id: str) -> list[PausedRule]:
         order={"name": "asc"},
     )
     return [PausedRule(name=r.name, reason=r.pausedReason or "") for r in paused]
+
+
+async def paused_rule_notices(user_id: str) -> list[PausedRuleNotice]:
+    """The user's rules that stopped themselves, newest first, for Home."""
+    paused = await CollectionRule.prisma().find_many(
+        where={"userId": user_id, "enabled": True, "pausedReason": {"not": None}},
+        include={"Collection": True},
+        order={"updatedAt": "desc"},
+        take=PAUSED_NOTICES_SHOWN,
+    )
+    return [
+        PausedRuleNotice(
+            rule_id=r.id,
+            rule_name=r.name,
+            collection_id=r.collectionId,
+            collection_name=r.Collection.name if r.Collection else "",
+            reason=r.pausedReason or "",
+            paused_at=r.updatedAt,
+        )
+        for r in paused
+    ]
 
 
 def _event_field(spec: RuleSpec, fields: FieldSet) -> CollectionField | None:
@@ -240,6 +283,7 @@ async def _infos(
     user_id: str, stored: list[CollectionRule]
 ) -> list[CollectionRuleInfo]:
     names = await _workflow_names(user_id, [r.libraryAgentId for r in stored])
+    costs = await rule_cost.month_costs(user_id, [r.id for r in stored])
     since = datetime.now(UTC) - timedelta(hours=1)
     return [
         CollectionRuleInfo.model_validate(
@@ -265,6 +309,8 @@ async def _infos(
                         "at": {"gte": since},
                     }
                 ),
+                "runs_last_30_days": costs.get(r.id, _NO_COST).runs,
+                "cost_last_30_days_cents": costs.get(r.id, _NO_COST).cents,
                 "updated_at": r.updatedAt,
             }
         )
@@ -321,6 +367,8 @@ async def _lock(tx: Any, user_id: str, ref: str) -> Collection:
     assert row is not None
     return row
 
+
+_NO_COST = rule_cost.RuleMonthCost()
 
 _EVENT_WORDS = {
     "field_changed": "a field changing",

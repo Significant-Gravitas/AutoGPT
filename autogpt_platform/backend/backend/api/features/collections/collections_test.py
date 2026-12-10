@@ -333,6 +333,7 @@ async def test_reads_ask_nothing_row_writes_are_workspace_and_the_rest_asks(ledg
             "change_schema",
             "delete_collection",
             "rules",
+            "estimate_rule",
             "set_rule",
             "delete_rule",
         ]
@@ -344,6 +345,8 @@ async def test_reads_ask_nothing_row_writes_are_workspace_and_the_rest_asks(ledg
         effects["update"] is not None and effects["update"].effect is Effect.WORKSPACE
     )
     assert effects["rules"] is not None and effects["rules"].effect is Effect.READ
+    estimate = effects["estimate_rule"]
+    assert estimate is not None and estimate.effect is Effect.READ
     owner_changes = [
         "delete_rows",
         "change_schema",
