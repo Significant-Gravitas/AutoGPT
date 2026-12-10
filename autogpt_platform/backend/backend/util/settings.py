@@ -1348,10 +1348,12 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     )
 
     expert_avatar_model: str = Field(
-        default="gpt-image-2-2026-04-21",
+        default="gemini-nano-banana-3",
         description=(
-            "OpenAI image-edit model for brand-constrained Expert avatar candidates; "
-            "the design system pins this dated snapshot"
+            "Image model for brand-constrained Expert avatar candidates. A "
+            "gemini-* model runs on the Gemini API (GEMINI_API_KEY); any other "
+            "name is an OpenAI image-edit model (OPENAI_API_KEY). Either must "
+            "take several reference images and return an opaque PNG"
         ),
     )
 
@@ -2089,8 +2091,9 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
 
     gemini_api_key: str = Field(
         default="",
-        description="Gemini Developer API key for the onboarding voice interview: "
-        "the live call and its scope classifier",
+        description="Gemini Developer API key for the onboarding voice interview "
+        "(the live call and its scope classifier) and for Expert avatar "
+        "generation (EXPERT_AVATAR_MODEL)",
     )
     livekit_api_key: str = Field(
         default="",
