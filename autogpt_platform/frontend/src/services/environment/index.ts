@@ -1,3 +1,5 @@
+import { getPwAnalytics } from "@/services/analytics/pw-analytics";
+
 export enum BehaveAs {
   CLOUD = "CLOUD",
   LOCAL = "LOCAL",
@@ -29,9 +31,14 @@ function getAGPTServerApiUrl() {
     return process.env.AGPT_SERVER_URL;
   }
 
-  const url =
-    process.env.NEXT_PUBLIC_AGPT_SERVER_URL || "http://localhost:8006/api";
-  return resolveBrowserURL(url);
+  return resolveBrowserURL(getPublicAGPTServerApiUrl());
+}
+
+// The backend's address as a browser is given it, on the server too, where
+// getAGPTServerApiUrl() may name one only the server can reach. It may be
+// relative to the page's origin.
+function getPublicAGPTServerApiUrl() {
+  return process.env.NEXT_PUBLIC_AGPT_SERVER_URL || "http://localhost:8006/api";
 }
 
 function getAGPTServerBaseUrl() {
@@ -77,10 +84,12 @@ function getRevision() {
 }
 
 function getPostHogCredentials() {
-  return {
-    key: process.env.NEXT_PUBLIC_POSTHOG_KEY,
-    host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
-  };
+  return (
+    getPwAnalytics() ?? {
+      key: process.env.NEXT_PUBLIC_POSTHOG_KEY,
+      host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
+    }
+  );
 }
 
 function getGAMeasurementID() {
@@ -180,6 +189,7 @@ function isSentryEnabled() {
 }
 
 function isPostHogEnabled() {
+  if (getPwAnalytics()) return true;
   const inCloud = isCloud();
   const key = process.env.NEXT_PUBLIC_POSTHOG_KEY;
   const host = process.env.NEXT_PUBLIC_POSTHOG_HOST;
@@ -193,6 +203,7 @@ export const environment = {
   getBehaveAs,
   getAppEnv,
   getAGPTServerApiUrl,
+  getPublicAGPTServerApiUrl,
   getAGPTServerBaseUrl,
   getAGPTWsServerUrl,
   getRevision,

@@ -1,18 +1,22 @@
-"""External v1 credential creation rejects blank secrets (#15727)."""
+"""External v1 credential creation rejects blank secrets (#15727) and past
+API key expiries (#16234)."""
 
+import time
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import fastapi
 import fastapi.testclient
 import pytest
 from prisma.enums import APIKeyPermission
+from pydantic import SecretStr
 
 import backend.api.external.v1.integrations as integrations_mod
 from backend.api.external.middleware import require_auth
 from backend.api.external.v1.integrations import integrations_router
 from backend.data.auth.base import APIAuthorizationInfo
-from backend.data.model import HostScopedCredentials
+from backend.data.model import HostScopedCredentials, OAuth2Credentials, OAuthState
+from backend.util.posthog_test_helpers import sent_properties
 
 app = fastapi.FastAPI()
 app.include_router(integrations_router)
@@ -80,3 +84,92 @@ def test_host_scoped_stripped(create: AsyncMock):
     assert isinstance(stored, HostScopedCredentials)
     assert stored.host == "api.example.com"
     assert stored.get_headers_dict() == {"Authorization": "Bearer x"}
+
+
+def test_past_api_key_expiry_rejected(create: AsyncMock):
+    resp = client.post(
+        "/integrations/openai/credentials",
+        json={
+            "type": "api_key",
+            "title": "K",
+            "api_key": "sk-x",
+            "expires_at": int(time.time()) - 60,
+        },
+    )
+
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == "Expiry must be in the future"
+    create.assert_not_called()
+
+
+@pytest.mark.parametrize("offset", [86400, None], ids=["future", "none"])
+def test_future_or_no_api_key_expiry_stored(create: AsyncMock, offset: int | None):
+    expires_at = None if offset is None else int(time.time()) + offset
+    resp = client.post(
+        "/integrations/openai/credentials",
+        json={
+            "type": "api_key",
+            "title": "K",
+            "api_key": "sk-x",
+            "expires_at": expires_at,
+        },
+    )
+
+    assert resp.status_code == 201
+    assert create.await_args.args[1].expires_at == expires_at
+
+
+def test_created_credential_is_reported(create: AsyncMock, posthog_capture: Mock):
+    resp = client.post(
+        "/integrations/openai/credentials",
+        json={"type": "api_key", "title": "K", "api_key": "sk-x"},
+    )
+
+    assert resp.status_code == 201
+    (connected,) = sent_properties(posthog_capture, "integration_connected")
+    assert connected["provider"] == "openai"
+    assert connected["credential_type"] == "api_key"
+    assert connected["method"] == "manual"
+    assert connected["surface"] == "api"
+
+
+def test_completed_oauth_is_reported(
+    create: AsyncMock, posthog_capture: Mock, monkeypatch: pytest.MonkeyPatch
+):
+    state = OAuthState(
+        token="state-1",
+        provider="github",
+        expires_at=9999999999,
+        scopes=["repo"],
+        callback_url="https://app.example/callback",
+    )
+    monkeypatch.setattr(
+        integrations_mod.creds_manager.store,
+        "verify_state_token",
+        AsyncMock(return_value=state),
+    )
+    handler = MagicMock()
+    handler.handle_default_scopes = lambda scopes: scopes
+    handler.exchange_code_for_tokens = AsyncMock(
+        return_value=OAuth2Credentials(
+            provider="github",
+            title=None,
+            access_token=SecretStr("gho-token"),
+            scopes=["repo"],
+        )
+    )
+    monkeypatch.setattr(
+        integrations_mod, "_get_oauth_handler_for_external", lambda *_: handler
+    )
+
+    resp = client.post(
+        "/integrations/github/oauth/complete",
+        json={"code": "code-1", "state_token": "state-1"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    (connected,) = sent_properties(posthog_capture, "integration_connected")
+    assert connected["provider"] == "github"
+    assert connected["credential_type"] == "oauth2"
+    assert connected["method"] == "oauth"
+    assert connected["surface"] == "api"

@@ -1,7 +1,16 @@
+---
+description: Get information about Twitter/X Spaces, including the tweets shared in a Space and the users who bought tickets.
+layout:
+  description:
+    visible: false
+---
+
 # Twitter Spaces Lookup
 <!-- MANUAL: file_description -->
 Blocks for retrieving information about Twitter/X Spaces.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Get Space Buyers
 

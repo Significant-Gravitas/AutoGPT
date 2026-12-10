@@ -4,9 +4,9 @@ import contextvars
 import hashlib
 import hmac
 import logging
-import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from time import time
 from typing import TYPE_CHECKING, Literal, Optional, cast
 from urllib.parse import quote_plus
 
@@ -351,6 +351,12 @@ async def is_auth_user_banned(user_id: str) -> bool:
     return is_ban_active(user.banned, user.banExpires, datetime.now(timezone.utc))
 
 
+async def get_account_created_at(user_ids: list[str]) -> dict[str, datetime]:
+    """When each account signed up, read from its auth identity."""
+    users = await AuthUser.prisma().find_many(where={"id": {"in": user_ids}})
+    return {user.id: user.createdAt for user in users}
+
+
 class OrphanedAuthIdentity(BaseModel):
     """An auth identity (Better Auth user) with no platform ``User`` row."""
 
@@ -566,7 +572,7 @@ async def get_near_expiry_oauth_credentials(
     rows = await prisma.integrationcredential.find_many(
         where={"ownerType": "USER", "status": "active", "credentialType": "oauth2"}
     )
-    now = int(time.time())
+    now = int(time())
     cryptor = JSONCryptor()
     candidates: list[tuple[str, OAuth2Credentials]] = []
 

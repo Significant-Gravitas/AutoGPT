@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import enum
 import logging
+import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from json import JSONDecodeError
@@ -20,6 +21,7 @@ from typing import (
     get_args,
 )
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from prisma.enums import BriefingFrequency, CreditTransactionType, SubscriptionTier
 from pydantic import (
@@ -45,7 +47,7 @@ from backend.data.credential_scope import ServerTarget, scope_rule
 from backend.data.onboarding_steps import OnboardingStep
 from backend.data.onboarding_wizard import OnboardingWizardProgress
 from backend.integrations.providers import ProviderName
-from backend.util.exceptions import ExecutionFailureReason
+from backend.util.exceptions import CredentialsExpiredError, ExecutionFailureReason
 from backend.util.json import loads as json_loads
 from backend.util.request import parse_url
 from backend.util.settings import Secrets
@@ -465,6 +467,26 @@ class APIKeyCredentials(_BaseCredentials):
     )
     """Unix timestamp (seconds) indicating when the API key expires (if at all)"""
 
+    def is_expired(self, now: int | None = None) -> bool:
+        """Whether ``expires_at`` is at or before *now* (default: the current time)."""
+        if self.expires_at is None:
+            return False
+        return self.expires_at <= (int(time.time()) if now is None else now)
+
+    def expired_error(self, user_timezone: str = "UTC") -> CredentialsExpiredError:
+        """Dated in *user_timezone* (an IANA name), so its owner reads the day
+        they picked; in UTC when that zone is unknown."""
+        try:
+            zone = ZoneInfo(user_timezone)
+        except (KeyError, ValueError):  # not a zone name, or not one we know
+            zone = ZoneInfo("UTC")
+        # Clamped: a key stored with a far-past expiry still gets this message.
+        expired_on = datetime.fromtimestamp(max(self.expires_at or 0, 0), zone)
+        name = f" '{self.title}'" if self.title else ""
+        return CredentialsExpiredError(
+            f"API key{name} expired on {expired_on:%Y-%m-%d %H:%M %Z}. Add a new key."
+        )
+
     def auth_header(self) -> str:
         # Linear API keys should not have Bearer prefix
         if self.provider == "linear":
@@ -807,12 +829,9 @@ class CredentialsFieldInfo(BaseModel, Generic[CP, CT]):
                 if field.required_scopes:
                     all_scopes.update(field.required_scopes)
 
-            # Combine discriminator_values from all fields in the group (removing duplicates)
-            all_discriminator_values = []
+            all_discriminator_values = set()
             for _, field in group:
-                for value in field.discriminator_values:
-                    if value not in all_discriminator_values:
-                        all_discriminator_values.append(value)
+                all_discriminator_values.update(field.discriminator_values)
 
             all_credential_free_values = set()
             for _, field in group:
@@ -840,7 +859,7 @@ class CredentialsFieldInfo(BaseModel, Generic[CP, CT]):
                     discriminator=combined.discriminator,
                     discriminator_mapping=combined.discriminator_mapping,
                     discriminator_type_mapping=combined.discriminator_type_mapping,
-                    discriminator_values=set(all_discriminator_values),
+                    discriminator_values=all_discriminator_values,
                     credential_free_discriminator_values=all_credential_free_values,
                     is_auto_credential=combined.is_auto_credential,
                     credential_reference_only=all(
@@ -1111,6 +1130,11 @@ class NodeExecutionStats(BaseModel):
     billing_mode: Optional[str] = None
     auth_provider: Optional[str] = None
     execution_path: Optional[str] = None
+    # The model the run ran. An LLM block records the model it resolved when
+    # the run started (Block._execute: a switched-off model's fallback from
+    # its shutdown date), and billing and the cost log price and name that
+    # model, whatever the date when they read it. Codex records the model its
+    # provider reports. A merge keeps the first one (__iadd__).
     resolved_model: Optional[str] = None
     # Moderation fields
     cleared_inputs: Optional[dict[str, list[str]]] = None
@@ -1134,6 +1158,10 @@ class NodeExecutionStats(BaseModel):
             if current is None:
                 # Field doesn't exist yet or is None, just set it
                 setattr(self, key, value)
+            elif key == "resolved_model":
+                # The run is billed for the model it started on: merging in
+                # stats that name another model can't change it.
+                continue
             elif isinstance(value, dict) and isinstance(current, dict):
                 current.update(value)
             elif isinstance(value, (int, float)) and isinstance(current, (int, float)):

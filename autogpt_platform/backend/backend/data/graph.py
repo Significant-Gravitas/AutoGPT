@@ -40,15 +40,19 @@ from prisma.types import (
 from pydantic import BaseModel, BeforeValidator, Field
 from pydantic.fields import computed_field
 
-from backend.blocks import get_block, get_blocks
+from backend.blocks import get_block, get_block_definition, get_blocks
 from backend.blocks._base import Block, BlockType, EmptySchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, LLMModel
+from backend.blocks.own_model_lists import own_model_replacement
+from backend.data.llm_registry.llm_models import is_llm_model_field
 from backend.data.tenancy import get_user_team_ids, visibility_filter
 from backend.integrations.providers import ProviderName
 from backend.util import type as type_utils
+from backend.util.cron import normalize_recommended_schedule
 from backend.util.exceptions import (
+    BlockDisabledError,
     GraphInUseError,
     GraphNotAccessibleError,
     GraphNotInLibraryError,
@@ -56,15 +60,11 @@ from backend.util.exceptions import (
     NotAuthorizedError,
     NotFoundError,
 )
-from backend.util.json import SafeJson
+from backend.util.json import SafeJson, dumps
 from backend.util.models import Pagination
 from backend.util.request import parse_url
 from backend.util.text import split_camelcase
-from backend.util.text_limits import (
-    MAX_CRON_LENGTH,
-    MAX_INSTRUCTIONS_LENGTH,
-    MAX_LONG_NAME_LENGTH,
-)
+from backend.util.text_limits import MAX_GRAPH_NAME_LENGTH, MAX_INSTRUCTIONS_LENGTH
 
 from .block import BlockInput
 from .db import BaseDbModel, execute_raw_with_schema, query_raw_with_schema, transaction
@@ -165,8 +165,17 @@ class Node(BaseDbModel):
 
     @property
     def block(self) -> "AnyBlockSchema | _UnknownBlockBase":
-        """Get the block for this node. Returns UnknownBlock if block is deleted/missing."""
-        block = get_block(self.block_id)
+        """The node's block, shared with every other node of it: read what it
+        declares, never run it (see `new_block`). UnknownBlock if deleted."""
+        return self._block_or_placeholder(get_block_definition(self.block_id))
+
+    def new_block(self) -> "AnyBlockSchema | _UnknownBlockBase":
+        """A block instance of the node's own, to run it with."""
+        return self._block_or_placeholder(get_block(self.block_id))
+
+    def _block_or_placeholder(
+        self, block: "AnyBlockSchema | None"
+    ) -> "AnyBlockSchema | _UnknownBlockBase":
         if not block:
             # Log warning but don't raise exception - return a placeholder block for deleted blocks
             logger.warning(
@@ -225,10 +234,19 @@ class NodeModel(Node):
 
     @staticmethod
     def from_db(node: AgentNode, for_export: bool = False) -> "NodeModel":
+        input_default = type_utils.convert(node.constantInput, BlockInput)
+        # A node saved on a model its block's own list no longer offers reads
+        # as the model it runs, so the builder shows, and saves, that one.
+        if (
+            moved := own_model_replacement(
+                node.agentBlockId, input_default.get("model")
+            )
+        ) is not None:
+            input_default = {**input_default, "model": moved}
         obj = NodeModel(
             id=node.id,
             block_id=node.agentBlockId,
-            input_default=type_utils.convert(node.constantInput, BlockInput),
+            input_default=input_default,
             metadata=type_utils.convert(node.metadata, dict[str, Any]),
             graph_id=node.agentGraphId,
             graph_version=node.agentGraphVersion,
@@ -258,7 +276,7 @@ def _auto_credentials_field_names(node: Node) -> list[str]:
     picker fields its schema declares, plus any input typed as a file carrying
     `_credentials_id`. The second covers the default of an agent's Google Drive
     file input, whose picker is only declared per node."""
-    if get_block(node.block_id) is None:
+    if get_block_definition(node.block_id) is None:
         # The block was removed, so no schema says which inputs are pickers.
         # Treat any value that embeds a `_credentials_id` as one, so a picked
         # file doesn't slip through exports and non-owner reads.
@@ -297,10 +315,9 @@ def _holds_picked_file(annotation: Any) -> bool:
 # Checked at the save rather than on the model, because `GraphMeta` and
 # `GraphModel` read stored rows through it.
 GRAPH_TEXT_MAX_LENGTHS = {
-    "name": MAX_LONG_NAME_LENGTH,
+    "name": MAX_GRAPH_NAME_LENGTH,
     "description": MAX_INSTRUCTIONS_LENGTH,
     "instructions": MAX_INSTRUCTIONS_LENGTH,
-    "recommended_schedule_cron": MAX_CRON_LENGTH,
 }
 
 
@@ -550,6 +567,20 @@ def _mappable_discriminator_default(
     return default if default in mapping else None
 
 
+def _refuses_platform_credentials(
+    nodes: Mapping[str, Node], node_field_pairs: Iterable[tuple[str, str]]
+) -> bool:
+    """Whether a step behind an aggregated credentials field refuses the
+    platform's shared keys, by the check graph validation makes on the step's
+    saved inputs. The run form and schedule dialog then keep the field off the
+    platform's key, as the builder does from the block's own schema."""
+    return any(
+        (node := nodes.get(node_id)) is not None
+        and node.block.refuses_platform_credentials_for(node.input_default)
+        for node_id, _ in node_field_pairs
+    )
+
+
 class GraphModel(Graph, GraphMeta):
     """
     Full graph model representing an existing graph from the database.
@@ -596,10 +627,13 @@ class GraphModel(Graph, GraphMeta):
         # Build JSON schema directly to avoid expensive create_model + validation overhead
         properties = {}
         required_fields = []
+        nodes_by_id = {
+            node.id: node for graph in (self, *self.sub_graphs) for node in graph.nodes
+        }
 
         for agg_field_key, (
             field_info,
-            _,
+            node_field_pairs,
             is_required,
         ) in graph_credentials_inputs.items():
             providers = list(field_info.provider)
@@ -658,6 +692,8 @@ class GraphModel(Graph, GraphMeta):
                     exclude={"provider", "supported_types"},  # already included above
                 )
             )
+            if _refuses_platform_credentials(nodes_by_id, node_field_pairs):
+                field_schema["refuses_platform_credentials"] = True
 
             # Ensure field schema is well-formed
             CredentialsMetaInput.validate_credentials_field_schema(
@@ -739,6 +775,13 @@ class GraphModel(Graph, GraphMeta):
                 # still requiring credentials for the currently selected route.
                 block_required = node.block.input_schema.get_required_fields()
                 node_required_map[node.id] = False
+                # An MCP Tool step's credential is its server's, which often
+                # needs none. The step runs without one and says when its
+                # server wants one, so a run never has to name one.
+                credentials_optional = (
+                    node.credentials_optional
+                    or node.block.block_type == BlockType.MCP_TOOL
+                )
 
                 for (
                     field_name,
@@ -746,10 +789,7 @@ class GraphModel(Graph, GraphMeta):
                 ) in node.block.input_schema.get_credentials_fields_info().items():
                     discriminator = field_info.discriminator
                     if not discriminator:
-                        if (
-                            not node.credentials_optional
-                            and field_name in block_required
-                        ):
+                        if not credentials_optional and field_name in block_required:
                             node_required_map[node.id] = True
                         node_credential_data.append((field_info, (node.id, field_name)))
                         continue
@@ -796,7 +836,7 @@ class GraphModel(Graph, GraphMeta):
                                 "default"
                             )
                         )
-                    if not node.credentials_optional and (
+                    if not credentials_optional and (
                         field_name in block_required
                         or (
                             discriminator_is_linked
@@ -1073,7 +1113,7 @@ class GraphModel(Graph, GraphMeta):
         nodes_block = {
             node.id: block
             for node in graph.nodes
-            if (block := get_block(node.block_id)) is not None
+            if (block := get_block_definition(node.block_id)) is not None
         }
 
         input_links: dict[str, list[Link]] = defaultdict(list)
@@ -1088,8 +1128,8 @@ class GraphModel(Graph, GraphMeta):
                 raise ValueError(f"Invalid block {node.block_id} for node #{node.id}")
 
             if block.disabled:
-                raise ValueError(
-                    f"Block {node.block_id} is disabled and cannot be used in workflows"
+                raise BlockDisabledError(
+                    block.disabled_message(), block_id=node.block_id
                 )
 
             node_input_mask = (
@@ -1353,7 +1393,7 @@ class GraphModel(Graph, GraphMeta):
                         f"{prefix}, {node_id} is invalid node id, available nodes: {node_map.keys()}"
                     )
 
-                block = get_block(node.block_id)
+                block = get_block_definition(node.block_id)
                 if not block:
                     blocks = {v().id: v().name for v in get_blocks().values()}
                     raise ValueError(
@@ -2533,7 +2573,9 @@ async def validate_graph_execution_permissions(
        SECRT-1125 and the INVARIANT comment in the body below.
 
     A sub-agent named by a graph someone else owns must also be one that
-    owner could use: see `_validate_sub_graph_of_other_owner()`.
+    owner could use: see `_validate_sub_graph_of_other_owner()`. A sub-agent of
+    the user's own must be in the organization its parent run belongs to, unless
+    it is published in the marketplace, which no organization scopes.
 
     Args:
         graph_id: The ID of the graph to check
@@ -2553,7 +2595,7 @@ async def validate_graph_execution_permissions(
         NotAuthorizedError: If the user lacks execution permissions for other reasons
     """
     is_sub_graph = is_sub_graph or parent_graph_exec_id is not None
-    graph, library_agent, any_live_library_entry, parent_graph_owner_id = (
+    graph, library_agent, any_live_library_entry, parent_run_scope = (
         await asyncio.gather(
             AgentGraph.prisma().find_unique(
                 where={"graphVersionId": {"id": graph_id, "version": graph_version}}
@@ -2573,32 +2615,48 @@ async def validate_graph_execution_permissions(
                     "isDeleted": False,
                 }
             ),
-            _graph_owner_of_run(user_id, parent_graph_exec_id),
+            _parent_run_scope(user_id, parent_graph_exec_id),
         )
     )
+    parent_graph_owner_id, parent_run_org_id = parent_run_scope
 
     # Step 1: Check if user owns this graph
-    user_owns_graph = graph and graph.userId == user_id
+    owned_graph = graph if graph is not None and graph.userId == user_id else None
+    user_owns_graph = owned_graph is not None
+    # A sub-graph runs and bills in its parent run's organization, so ownership
+    # grants access only there.
+    owner_grants_access = owned_graph is not None and (
+        parent_run_org_id is None
+        or owned_graph.organizationId in (parent_run_org_id, None)
+    )
 
     # Step 2: Check if the exact graph version is readable from the library.
     version_readable_from_library = library_agent is not None
     # Owners may execute a new version while some live entry for the graph
     # remains; non-owners stay version-specific.
     owner_has_live_library_entry = version_readable_from_library or (
-        bool(user_owns_graph) and any_live_library_entry is not None
+        user_owns_graph and any_live_library_entry is not None
     )
 
     # Step 3: Apply permission logic
     # INVARIANT: execution must never be more permissive than read access
     # (`get_graph()` / `graph_in_library_filter()`). The one sanctioned
-    # exception is SECRT-1125: a non-owner may EXECUTE a marketplace-listed
-    # graph they are denied read of, because the graph -- and its run's
-    # intermediate outputs -- would let them reconstruct a non-public graph.
+    # exception is SECRT-1125: a marketplace-listed graph may be EXECUTED by
+    # someone denied read of it -- a non-owner, or its owner from another
+    # organization -- because the graph and its run's intermediate outputs
+    # would let them reconstruct a non-public graph.
     if not (
-        user_owns_graph
-        or version_readable_from_library
+        owner_grants_access
+        # The owner's own library entry is scoped the same way, because the read
+        # path scopes it too (`get_graph()`); a non-owner's stands on its own.
+        or (version_readable_from_library and not user_owns_graph)
         or await is_graph_published_in_marketplace(graph_id, graph_version)
     ):
+        if user_owns_graph:
+            raise GraphNotAccessibleError(
+                f"Workflow #{graph_id} is in another of your organizations, so a "
+                "workflow running in this one can't run it"
+            )
         raise GraphNotAccessibleError(
             f"You do not have access to workflow #{graph_id} v{graph_version}: "
             "it is not owned by you, not in your library as a submitted "
@@ -2626,18 +2684,20 @@ async def validate_graph_execution_permissions(
     # When adding new checks, raise NotAuthorizedError for non-library issues.
 
 
-async def _graph_owner_of_run(user_id: str, graph_exec_id: str | None) -> str | None:
-    """The owner of the graph that the user's run *graph_exec_id* runs, or None
-    when there is no run."""
+async def _parent_run_scope(
+    user_id: str, graph_exec_id: str | None
+) -> tuple[str | None, str | None]:
+    """The owner of the graph that the user's run *graph_exec_id* runs, and the
+    organization the run belongs to; (None, None) when there is no run."""
     if graph_exec_id is None:
-        return None
+        return None, None
     graph_exec = await AgentGraphExecution.prisma().find_first(
         where={"id": graph_exec_id, "userId": user_id},
         include={"AgentGraph": True},
     )
     if graph_exec is None or graph_exec.AgentGraph is None:
         raise GraphNotAccessibleError(f"Workflow run #{graph_exec_id} not found")
-    return graph_exec.AgentGraph.userId
+    return graph_exec.AgentGraph.userId, graph_exec.organizationId
 
 
 async def _validate_sub_graph_of_other_owner(
@@ -2733,6 +2793,7 @@ async def fork_graph(
 
     record_copy_sources([graph, *graph.sub_graphs])
     graph.name = fork_name(graph.name)
+    _fit_names(graph.sub_graphs)
     graph.reassign_ids(user_id=user_id, reassign_graph_id=True)
     await clear_sub_graph_refs_owned_by(graph, user_id)
     graph.validate_graph(for_run=False)
@@ -2776,6 +2837,7 @@ async def copy_graph(
 
     record_copy_sources([graph, *graph.sub_graphs])
     # Preserve the original graph name (no "Copy of" prefix)
+    _fit_names([graph, *graph.sub_graphs])
     graph.reassign_ids(user_id=user_id, reassign_graph_id=True)
     await clear_sub_graph_refs_owned_by(graph, user_id)
     graph.validate_graph(for_run=False)
@@ -2792,6 +2854,14 @@ async def copy_graph(
         )
 
     return graph
+
+
+def _fit_names(graphs: Iterable[BaseGraph]) -> None:
+    """Cut a stored name over the saved-name bound to fit, ending it with "…"."""
+    limit = GRAPH_TEXT_MAX_LENGTHS["name"]
+    for graph in graphs:
+        if len(graph.name) > limit:
+            graph.name = graph.name[: limit - 1].rstrip() + "…"
 
 
 def record_copy_sources(graphs: Iterable[BaseGraph]) -> None:
@@ -2822,6 +2892,13 @@ async def __create_graph(
                     f"Graph {field_name} is too long: "
                     f"at most {max_length} characters are allowed"
                 )
+        # Whoever adds the workflow sees its recommended schedule, so keep it
+        # only when the scheduler itself would accept it. A bad one is dropped
+        # rather than refused, so workflows already stored with one can still
+        # be forked, copied and installed.
+        g.recommended_schedule_cron = normalize_recommended_schedule(
+            g.recommended_schedule_cron
+        )
 
     # Reject unsafe dynamic pin names before anything is written, so no save
     # path (route, fork, copy, copilot) can persist one. The use-site guards in
@@ -2831,7 +2908,7 @@ async def __create_graph(
             for pin_name in node.input_default:
                 assert_safe_pin_name(pin_name)
         for link in g.links:
-            assert_safe_pin_name(link.source_name)
+            assert_safe_pin_name(link.source_name, is_output=True)
             assert_safe_pin_name(link.sink_name)
 
     # A graph ID has one owner: refuse anyone else's, and number the version
@@ -2925,6 +3002,13 @@ def make_graph_model(creatable_graph: Graph, user_id: str) -> GraphModel:
     Returns:
         GraphModel: The converted Graph object.
     """
+    # Refused before the dump below: its computed fields read every node's block.
+    known_blocks = get_blocks()
+    for graph in (creatable_graph, *creatable_graph.sub_graphs):
+        for node in graph.nodes:
+            if node.block_id not in known_blocks:
+                raise ValueError(f"Invalid block {node.block_id} for node #{node.id}")
+
     # Create a new Graph object, inheriting properties from CreatableGraph
     return GraphModel(
         **creatable_graph.model_dump(exclude={"nodes"}),
@@ -2941,6 +3025,13 @@ def make_graph_model(creatable_graph: Graph, user_id: str) -> GraphModel:
     )
 
 
+# A preset stores its input overrides for one node under this prefix plus the
+# first segment of the node's id. ``node_input_mask_key`` in
+# backend/api/features/library/model.py builds the key; that module imports
+# this one, so the prefix lives here.
+NODE_INPUT_MASK_PREFIX = "_node_input_mask_"
+
+
 def _legacy_value_aliases(legacy_value: str, replacement: LLMModel) -> set[str]:
     """Stored-value forms that should map to ``replacement`` for one legacy slug.
 
@@ -2954,111 +3045,168 @@ def _legacy_value_aliases(legacy_value: str, replacement: LLMModel) -> set[str]:
     return {legacy_value, f"{replacement.metadata.provider}/{legacy_value}"}
 
 
+# What ``migrate_llm_models`` logs as the source of a catch-all move.
+_OUTSIDE_LLM_MODEL = "a value outside LLMModel"
+# Where a table's rows go in the boot log's [nodes, preset overrides] counts.
+_NODES, _PRESETS = 0, 1
+
+# The boot pass's statements. $1 is the field as a JSON path; $2 is the
+# ``{stored value: replacement}`` object of ``_legacy_rewrites`` (targeted
+# statements) or the fallback model (catch-alls); the next ones scope a
+# statement to the blocks with that field, and a catch-all's last one holds
+# every LLMModel value, the values it leaves alone. A targeted statement moves
+# every legacy spelling at once and returns the rows it moved per (stored
+# value, replacement), which the boot log reports.
+_NODE_MOVES = """
+    WITH moved AS (
+        UPDATE {schema_prefix}"AgentNode" AS n
+        SET "constantInput" = jsonb_set(
+            n."constantInput", $1, to_jsonb(m."replacement"), true
+        )
+        FROM jsonb_each_text(($2)::jsonb) AS m("stored", "replacement")
+        WHERE n."agentBlockId" = ANY(($3)::text[])
+        AND n."constantInput" ? ($4)::text
+        AND n."constantInput"->>($4)::text = m."stored"
+        RETURNING m."stored", m."replacement"
+    )
+    SELECT "stored", "replacement", COUNT(*)::int AS "rows"
+    FROM moved
+    GROUP BY "stored", "replacement"
+    """
+_NODE_CATCH_ALL = """
+    UPDATE {schema_prefix}"AgentNode"
+    SET "constantInput" = jsonb_set("constantInput", $1, to_jsonb($2), true)
+    WHERE "agentBlockId" = ANY(($3)::text[])
+    AND "constantInput" ? ($4)::text
+    AND "constantInput"->>($4)::text <> ALL(($5)::text[])
+    """
+# ``io."agentPresetId" IS NOT NULL`` bounds both preset statements to preset
+# rows. Without it the planner walks the whole execution-I/O table, every row
+# run outputs included, at every boot. Unlike the node statements, the preset
+# statements take the block ids as a JSON array: with ``= ANY($4::text[])``
+# the planner can compare every matching preset row with every LLM node,
+# where this form keeps the lookup through the preset's graph.
+_PRESET_MOVES = """
+    WITH moved AS (
+        UPDATE {schema_prefix}"AgentNodeExecutionInputOutput" AS io
+        SET "data" = jsonb_set(io."data"::jsonb, $1, to_jsonb(m."replacement"), true)
+        FROM {schema_prefix}"AgentPreset" AS p, {schema_prefix}"AgentNode" AS n,
+            jsonb_each_text(($2)::jsonb) AS m("stored", "replacement")
+        WHERE io."agentPresetId" IS NOT NULL
+        AND io."agentPresetId" = p."id"
+        AND n."agentGraphId" = p."agentGraphId"
+        AND n."agentGraphVersion" = p."agentGraphVersion"
+        AND io."name" = ($3)::text || split_part(n."id", '-', 1)
+        AND n."agentBlockId" IN (SELECT jsonb_array_elements_text(($4)::jsonb))
+        AND io."data"::jsonb ? ($5)::text
+        AND io."data"::jsonb->>($5)::text = m."stored"
+        RETURNING m."stored", m."replacement"
+    )
+    SELECT "stored", "replacement", COUNT(*)::int AS "rows"
+    FROM moved
+    GROUP BY "stored", "replacement"
+    """
+_PRESET_CATCH_ALL = """
+    UPDATE {schema_prefix}"AgentNodeExecutionInputOutput" AS io
+    SET "data" = jsonb_set(io."data"::jsonb, $1, to_jsonb($2), true)
+    FROM {schema_prefix}"AgentPreset" AS p, {schema_prefix}"AgentNode" AS n
+    WHERE io."agentPresetId" IS NOT NULL
+    AND io."agentPresetId" = p."id"
+    AND n."agentGraphId" = p."agentGraphId"
+    AND n."agentGraphVersion" = p."agentGraphVersion"
+    AND io."name" = ($3)::text || split_part(n."id", '-', 1)
+    AND n."agentBlockId" IN (SELECT jsonb_array_elements_text(($4)::jsonb))
+    AND io."data"::jsonb ? ($5)::text
+    AND io."data"::jsonb->>($5)::text <> ALL(($6)::text[])
+    """
+
+
 async def migrate_llm_models(fallback: LLMModel):
     """
     Rewrite legacy LLM model values to in-enum equivalents.
 
-    Runs in two passes per LLMModel field:
-      1. Family-aware: for each (legacy_value, replacement) in
-         LEGACY_MODEL_MAPPINGS, rewrite that exact legacy value to its mapped
-         replacement so e.g. Claude Opus lands on a newer Opus, not the global
-         GPT default.
+    Runs two statements per table and LLMModel field name, each over every
+    block with that field:
+      1. Family-aware: rewrite every stored spelling of a
+         LEGACY_MODEL_MAPPINGS key to its mapped replacement, all of them in
+         one statement, so e.g. Claude Opus lands on a newer Opus, not the
+         global GPT default.
       2. Catch-all: any value still out-of-enum gets ``fallback``.
 
-    Both passes run against two tables:
+    Both run against two tables:
       * ``AgentNode.constantInput`` — saved graph definitions (scoped by
         ``agentBlockId`` because we know the LLMModel field name per block).
       * ``AgentNodeExecutionInputOutput.data`` where ``agentPresetId`` is set —
-        preset input overrides; scoped only by the field-value match since
-        preset rows don't carry the block id.
+        a preset's input overrides for one node, the row named with that
+        node's ``NODE_INPUT_MASK_PREFIX`` key. A row is rewritten only when its
+        node is a block with that LLMModel field: other blocks' own ``model``
+        lists (Codex, Stagehand) share values with ``LLMModel``.
+
+    Every API pod awaits this before it serves, so the number of statements
+    depends only on the number of LLMModel field names, not on the map or the
+    blocks.
+
+    Logs, at INFO, how many nodes and preset overrides moved from each stored
+    value to its replacement, so an install's log shows what changed.
 
     Note: Only updates top level LLMModel SchemaFields of blocks (won't update nested fields).
     """
     logger.info("Migrating LLM models")
-    llm_model_fields = _find_llm_model_fields()
+    llm_model_fields = find_llm_model_fields()
     if not llm_model_fields:
         return
 
-    enum_values = [v.value for v in LLMModel]
-    escaped_enum_values = repr(tuple(enum_values))  # hack but works
-
-    node_targeted_query = """
-        UPDATE {schema_prefix}"AgentNode"
-        SET "constantInput" = jsonb_set("constantInput", $1, to_jsonb($2), true)
-        WHERE "agentBlockId" = $3
-        AND "constantInput" ? ($4)::text
-        AND "constantInput"->>($4)::text = $5
-        """
-    node_fallback_query = f"""
-        UPDATE {{schema_prefix}}"AgentNode"
-        SET "constantInput" = jsonb_set("constantInput", $1, to_jsonb($2), true)
-        WHERE "agentBlockId" = $3
-        AND "constantInput" ? ($4)::text
-        AND "constantInput"->>($4)::text NOT IN {escaped_enum_values}
-        """
-    preset_targeted_query = """
-        UPDATE {schema_prefix}"AgentNodeExecutionInputOutput"
-        SET "data" = jsonb_set("data"::jsonb, $1, to_jsonb($2), true)
-        WHERE "agentPresetId" IS NOT NULL
-        AND "data"::jsonb ? ($3)::text
-        AND "data"::jsonb->>($3)::text = $4
-        """
-    preset_fallback_query = f"""
-        UPDATE {{schema_prefix}}"AgentNodeExecutionInputOutput"
-        SET "data" = jsonb_set("data"::jsonb, $1, to_jsonb($2), true)
-        WHERE "agentPresetId" IS NOT NULL
-        AND "data"::jsonb ? ($3)::text
-        AND "data"::jsonb->>($3)::text NOT IN {escaped_enum_values}
-        """
-
-    # AgentNode pass — per (block_id, field_name).
-    for block_id, path in llm_model_fields.items():
-        for legacy_value, replacement in LEGACY_MODEL_MAPPINGS.items():
-            for stored_value in _legacy_value_aliases(legacy_value, replacement):
-                await execute_raw_with_schema(
-                    node_targeted_query,
-                    [path],
-                    replacement.value,
-                    block_id,
-                    path,
-                    stored_value,
-                )
-        await execute_raw_with_schema(
-            node_fallback_query,
-            [path],
-            fallback.value,
-            block_id,
-            path,
+    rewrites = dumps(_legacy_rewrites())
+    llm_model_values = [model.value for model in LLMModel]
+    # (stored value, replacement) -> rows moved, indexed by _NODES and _PRESETS
+    moved: defaultdict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
+    for path in sorted(set(llm_model_fields.values())):
+        block_ids = sorted(b for b, field in llm_model_fields.items() if field == path)
+        tables = (
+            (_NODES, _NODE_MOVES, _NODE_CATCH_ALL, (block_ids, path)),
+            (
+                _PRESETS,
+                _PRESET_MOVES,
+                _PRESET_CATCH_ALL,
+                (NODE_INPUT_MASK_PREFIX, dumps(block_ids), path),
+            ),
         )
+        for kind, moves, catch_all, scope in tables:
+            for row in await query_raw_with_schema(moves, [path], rewrites, *scope):
+                moved[repr(row["stored"]), row["replacement"]][kind] += row["rows"]
+            caught = await execute_raw_with_schema(
+                catch_all, [path], fallback.value, *scope, llm_model_values
+            )
+            moved[_OUTSIDE_LLM_MODEL, fallback.value][kind] += caught
 
-    # AgentPreset pass — per unique field name. Preset rows don't carry
-    # ``agentBlockId``, but the field-value match is tight enough on its own
-    # because no non-LLM block stores one of our retired slugs.
-    for path in set(llm_model_fields.values()):
-        for legacy_value, replacement in LEGACY_MODEL_MAPPINGS.items():
-            for stored_value in _legacy_value_aliases(legacy_value, replacement):
-                await execute_raw_with_schema(
-                    preset_targeted_query,
-                    [path],
-                    replacement.value,
-                    path,
-                    stored_value,
-                )
-        await execute_raw_with_schema(
-            preset_fallback_query,
-            [path],
-            fallback.value,
-            path,
-        )
+    for (source, target), (nodes, presets) in sorted(moved.items()):
+        if nodes or presets:
+            logger.info(
+                f"LLM model migration moved {nodes} node(s) and {presets} "
+                f"preset override(s) from {source} to '{target}'"
+            )
 
 
-def _find_llm_model_fields() -> dict[str, str]:
+def _legacy_rewrites() -> dict[str, str]:
+    """``{stored value: replacement}`` for every stored spelling of a
+    LEGACY_MODEL_MAPPINGS key. A spelling two keys share keeps the first key's
+    replacement. No replacement may itself be a stored spelling: a statement
+    matches each row's value as it was before the statement, so a chain would
+    move a row only one step per boot."""
+    rewrites: dict[str, str] = {}
+    for legacy_value, replacement in LEGACY_MODEL_MAPPINGS.items():
+        for stored_value in _legacy_value_aliases(legacy_value, replacement):
+            rewrites.setdefault(stored_value, replacement.value)
+    return rewrites
+
+
+def find_llm_model_fields() -> dict[str, str]:
     """Return ``{block_id: field_name}`` for every top-level LLMModel field."""
     llm_model_fields: dict[str, str] = {}
     for block_type in get_blocks().values():
         block = block_type()
         for field_name, field in block.input_schema.model_fields.items():
-            if field.annotation == LLMModel:
+            if is_llm_model_field(field):
                 llm_model_fields[block.id] = field_name
     return llm_model_fields
 

@@ -5,7 +5,7 @@ import { PublishAgentModal } from "@/components/contextual/PublishAgentModal/Pub
 import { Breadcrumbs } from "@/components/molecules/Breadcrumbs/Breadcrumbs";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { cn } from "@/lib/utils";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { AgentVersionChangelog } from "./components/AgentVersionChangelog";
 import { AgentSettingsModal } from "./components/modals/AgentSettingsModal/AgentSettingsModal";
 import { RunAgentModal } from "./components/modals/RunAgentModal/RunAgentModal";
@@ -56,7 +56,7 @@ export function NewAgentLibraryView() {
     handleSelectRun,
     handleCountsChange,
     handleClearSelectedRun,
-    handleScheduleDeleted,
+    handleItemDeleted,
     onRunInitiated,
     onTriggerSetup,
     onScheduleCreated,
@@ -83,12 +83,6 @@ export function NewAgentLibraryView() {
     [activeTemplate?.inputs],
   );
 
-  useEffect(() => {
-    if (agent) {
-      document.title = `${agent.name} - Library - AutoGPT Platform`;
-    }
-  }, [agent]);
-
   function renderMarketplaceUpdateBanner() {
     return (
       <MarketplaceBanners
@@ -112,7 +106,7 @@ export function NewAgentLibraryView() {
         targetState={{
           isOpen: true,
           step: "info",
-          submissionData: { isMarketplaceUpdate: true } as any,
+          submissionData: null,
         }}
         preSelectedAgentId={agent.graph_id}
         preSelectedAgentVersion={agent.graph_version}
@@ -156,7 +150,6 @@ export function NewAgentLibraryView() {
             agent={agent}
             triggerId={selectedItemId}
             onClearSelectedRun={handleClearSelectedRun}
-            onSwitchToRunsTab={() => setActiveTab("runs")}
             banner={renderMarketplaceUpdateBanner()}
           />
         );
@@ -217,7 +210,8 @@ export function NewAgentLibraryView() {
     return (
       <>
         <div className="flex h-full flex-col">
-          <div className="mx-6 flex flex-col gap-4 pt-4">
+          <div className="mx-6 flex flex-col pt-4">
+            {renderMarketplaceUpdateBanner()}
             <div className="flex items-center justify-between">
               <Breadcrumbs
                 items={[
@@ -288,7 +282,7 @@ export function NewAgentLibraryView() {
             selectedRunId={activeItemId ?? undefined}
             onSelectRun={handleSelectRun}
             onClearSelectedRun={handleClearSelectedRun}
-            onScheduleDeleted={handleScheduleDeleted}
+            onItemDeleted={handleItemDeleted}
             onTabChange={setActiveTab}
             onCountsChange={handleCountsChange}
           />
@@ -299,7 +293,7 @@ export function NewAgentLibraryView() {
             <SelectedScheduleView
               agent={agent}
               scheduleId={activeItemId}
-              onScheduleDeleted={handleScheduleDeleted}
+              onScheduleDeleted={handleItemDeleted}
               onSelectRun={(id) => handleSelectRun(id, "runs")}
               banner={renderMarketplaceUpdateBanner()}
             />
@@ -321,6 +315,7 @@ export function NewAgentLibraryView() {
               agent={agent}
               runId={activeItemId}
               onSelectRun={handleSelectRun}
+              onScheduleCreated={onScheduleCreated}
               onClearSelectedRun={handleClearSelectedRun}
               banner={renderMarketplaceUpdateBanner()}
             />
