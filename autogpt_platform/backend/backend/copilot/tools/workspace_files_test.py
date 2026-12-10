@@ -1271,7 +1271,7 @@ async def test_an_mcp_call_lists_what_the_files_page_shows(external_caller: bool
         )
 
     assert isinstance(resp, WorkspaceFileListResponse), resp.message
-    for call in (manager.list_files, manager.get_file_count):
+    for call in (manager.list_folders, manager.list_files, manager.get_file_count):
         assert call.await_args.kwargs["include_internal"] is not external_caller
     assert ("Only this chat's files" in resp.message) is not external_caller
 

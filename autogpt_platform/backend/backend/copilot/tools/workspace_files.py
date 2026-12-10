@@ -513,7 +513,7 @@ class ListWorkspaceFilesTool(BaseTool):
         external = session.external_caller
         try:
             manager = await get_workspace_manager(user_id, session_id)
-            folders = await manager.list_folders()
+            folders = await manager.list_folders(include_internal=not external)
             descend = folder_id if recursive else None
             subtree, unsearched = (
                 _folder_subtree(folders, descend) if descend else ([], 0)

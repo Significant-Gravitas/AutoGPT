@@ -48,7 +48,9 @@ async def _workspace() -> str:
     return workspace.id
 
 
-async def _file(workspace_id: str, folder_id: str | None = None) -> str:
+async def _file(
+    workspace_id: str, folder_id: str | None = None, *, is_internal: bool = False
+) -> str:
     stored = await create_workspace_file(
         workspace_id=workspace_id,
         file_id=str(uuid.uuid4()),
@@ -57,6 +59,7 @@ async def _file(workspace_id: str, folder_id: str | None = None) -> str:
         storage_path=f"{workspace_id}/doc.pdf",
         mime_type="application/pdf",
         size_bytes=3,
+        is_internal=is_internal,
     )
     if folder_id:
         await bulk_move_files_to_folder(workspace_id, [stored.id], folder_id)
@@ -80,6 +83,25 @@ async def test_a_child_folder_carries_its_parent(server: SpinTestServer):
     listed = {f.id: f for f in await list_workspace_folders(workspace)}
     assert listed[child.id].parent_id == parent.id
     assert listed[parent.id].parent_id is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_folders_count_can_leave_out_ottos_working_files(
+    server: SpinTestServer,
+):
+    """A list that hides Otto's working files counts folders without them too,
+    so a folder holding only a graph export doesn't read as one file and then
+    list none."""
+    workspace = await _workspace()
+    folder = await create_folder(workspace, "Exports")
+    await _file(workspace, folder.id)
+    await _file(workspace, folder.id, is_internal=True)
+
+    every = await list_workspace_folders(workspace)
+    users = await list_workspace_folders(workspace, include_internal=False)
+
+    assert [f.file_count for f in every] == [2]
+    assert [f.file_count for f in users] == [1]
 
 
 @pytest.mark.asyncio(loop_scope="session")

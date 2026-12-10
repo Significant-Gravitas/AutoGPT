@@ -15,6 +15,7 @@ import pydantic
 from prisma import Prisma
 from prisma.errors import UniqueViolationError
 from prisma.models import UserWorkspaceFile, UserWorkspaceFolder
+from prisma.types import UserWorkspaceFileWhereInput
 
 from backend.api.features.library.exceptions import (
     FolderAlreadyExistsError,
@@ -76,7 +77,9 @@ async def _file_count(workspace_id: str, folder_id: str) -> int:
     )
 
 
-async def _file_counts(workspace_id: str, folder_ids: list[str]) -> dict[str, int]:
+async def _file_counts(
+    workspace_id: str, folder_ids: list[str], include_internal: bool = True
+) -> dict[str, int]:
     """Live file counts per folder in a single batched query.
 
     Counts in SQL instead of hydrating every file row just to ``len()`` it, so
@@ -84,13 +87,16 @@ async def _file_counts(workspace_id: str, folder_ids: list[str]) -> dict[str, in
     """
     if not folder_ids:
         return {}
+    where: UserWorkspaceFileWhereInput = {
+        "workspaceId": workspace_id,
+        "folderId": {"in": folder_ids},
+        "isDeleted": False,
+    }
+    if not include_internal:
+        where["isInternal"] = False
     rows = await UserWorkspaceFile.prisma().group_by(
         by=["folderId"],
-        where={
-            "workspaceId": workspace_id,
-            "folderId": {"in": folder_ids},
-            "isDeleted": False,
-        },
+        where=where,
         count=True,
     )
     return {
@@ -121,19 +127,23 @@ async def _get_folder_record(
     return folder
 
 
-async def list_workspace_folders(workspace_id: str) -> list[WorkspaceFolder]:
+async def list_workspace_folders(
+    workspace_id: str, include_internal: bool = True
+) -> list[WorkspaceFolder]:
     """Every non-deleted folder in a workspace, flat.
 
     Named for the workspace because the RPC surface the copilot tools reach is
     one flat namespace that already carries the Library's ``list_folders``.
     The tree is not materialised here: a caller builds it from ``parent_id``,
-    which costs one query however deep the nesting goes.
+    which costs one query however deep the nesting goes. A caller whose file
+    list leaves out Otto's working files passes ``include_internal=False``,
+    so each ``file_count`` matches what that list shows.
     """
     folders = await UserWorkspaceFolder.prisma().find_many(
         where={"workspaceId": workspace_id, "isDeleted": False},
         order={"name": "asc"},
     )
-    counts = await _file_counts(workspace_id, [f.id for f in folders])
+    counts = await _file_counts(workspace_id, [f.id for f in folders], include_internal)
     return [WorkspaceFolder.from_db(f, file_count=counts.get(f.id, 0)) for f in folders]
 
 

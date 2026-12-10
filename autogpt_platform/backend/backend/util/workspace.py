@@ -783,12 +783,17 @@ class WorkspaceManager:
             # Embedding is purely a search-quality concern — never block writes.
             logger.warning(f"Failed to schedule file embedding for {file_id}: {e}")
 
-    async def list_folders(self) -> list["WorkspaceFolder"]:
+    async def list_folders(
+        self, include_internal: bool = True
+    ) -> list["WorkspaceFolder"]:
         """The folder tree; empty for a scope without the owner's files, whose
-        folders these are."""
+        folders these are. ``include_internal`` decides whether each folder's
+        ``file_count`` counts Otto's working files; see :meth:`list_files`."""
         if self.scope is not None and not self.scope.reads_user_files:
             return []
-        return await workspace_folder_db().list_workspace_folders(self.workspace_id)
+        return await workspace_folder_db().list_workspace_folders(
+            self.workspace_id, include_internal=include_internal
+        )
 
     async def list_files(
         self,
