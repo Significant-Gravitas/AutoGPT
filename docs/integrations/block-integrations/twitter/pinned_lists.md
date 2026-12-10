@@ -1,7 +1,16 @@
+---
+description: Pin and unpin Twitter/X lists, and get the lists you have pinned.
+layout:
+  description:
+    visible: false
+---
+
 # Twitter Pinned Lists
 <!-- MANUAL: file_description -->
 Blocks for managing pinned lists on Twitter/X.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Get Pinned Lists
 

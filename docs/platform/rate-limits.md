@@ -1,3 +1,10 @@
+---
+description: Every AutoGPT Platform rate limit, from chat allowances to workflow runs, sign-ins and API calls, with when each resets and any self-hosted setting for it.
+layout:
+  description:
+    visible: false
+---
+
 # Rate Limits
 
 ## Overview
@@ -183,6 +190,20 @@ When you tell the Platform about yourself during onboarding, by voice or typing,
 - **What you see:** `429`, with "You have made several personalization attempts. Your progress is saved; please try again later." and a `Retry-After` header.
 - Not configurable, and off on a self-hosted install.
 
+### Interview with Otto
+
+When onboarding offers an interview with Otto, typed or as a voice call, the interview has limits of its own, separate from your plan's chat allowance. On AutoGPT Cloud they apply to every account, whatever its plan, and they are off on a self-hosted install.
+
+- **Typed messages:** 20 an hour and 32 a day, counting Otto's greeting and each message that starts a reply. Over the limit you see `429`, with "You have sent a lot of messages in a short time. Your progress is saved; please try again later." and a `Retry-After` header.
+- **Calls:** a voice budget of $0.50 per account for the interview, configurable with `VOICE_INTERVIEW_USER_BUDGET_USD`. What each call costs counts against it, and so does turning the call into a transcript afterwards. It doesn't come back with time. A call starts while at least $0.10 of it is left, and a call in progress ends when the budget runs out.
+- **Starting calls:** 10 starts an hour and 30 a day, counted at each start, whether or not the call connects. Configurable with `VOICE_INTERVIEW_HOURLY_STARTS` and `VOICE_INTERVIEW_DAILY_STARTS`. A new start ends your earlier one if its call never began.
+- **What you see once the voice budget is spent:** `429`, with "You have used your voice time with Otto. Your progress is saved; you can type instead." and no `Retry-After` header, since waiting doesn't bring it back. The app offers typing instead.
+- **What you see over the start limit:** `429`, with "You have started several voice calls. Your progress is saved; you can type instead, or call again later." and a `Retry-After` header. The app says when you can call again.
+- **Counted per:** account. For typed messages and call starts, the hour starts on the clock hour, and the day at 00:00 UTC. The voice budget has no window: it counts everything the account has spent on calls, and resets only after a year with no calls.
+- **Correcting the interview from the profile card:** what you change on the profile card at the end can correct Otto's take on the interview up to 3 times per interview, typed or a call. Each correction runs your plan again and counts as one of the [personalization attempts](#personalizing-your-account). Editing stops after the third, and for a typed interview also once 24 hours have passed since it last changed: a later finish answers with the take as it stands and costs nothing. Not configurable.
+
+Across all accounts, the Platform also limits live calls at once (`VOICE_INTERVIEW_MAX_CONCURRENT`, 25 by default) and what calls may cost in a day (`VOICE_INTERVIEW_DAILY_BUDGET_USD`, $25 by default). Past either, a call is refused with `503` and a `Retry-After` header: "All voice lines are busy. Please try again shortly." or "Voice calls are paused until tomorrow. You can type instead." These apply on a self-hosted install too.
+
 ## Connecting integrations
 
 ### Sign-in with a code
@@ -193,6 +214,16 @@ Some integrations connect by showing a code to enter on the provider's site.
 - **Checking for approval:** at most as often as the provider asks, every 5 seconds unless it says otherwise. A sooner check isn't refused: the answer is `slow_down`, as the provider would give.
 
 Neither is configurable.
+
+## Notifications
+
+### Phones that get notifications
+
+Up to 10 phones can be signed up for push notifications on one account. Signing in again on a phone already signed up doesn't count again.
+
+- **Counted per:** account. Signing out of the app on a phone frees its place. A phone whose sign-in has ended, for example a lost phone whose session expired, stops counting the next time any of your phones signs up.
+- **What you see:** a new phone past the limit gets no notifications, and signing it up is refused with `400` and "Device limit of 10 per user reached".
+- Not configurable.
 
 ## Signing in and account emails
 
@@ -295,7 +326,34 @@ The deprecated v1 has no limit across all calls. Instead, its endpoints share tw
 
 ### Running a block on its own
 
-Running one block directly, through v1's `POST /blocks/{block_id}/execute` or the same path in the Platform's own API, allows 4 runs at once per account on each of the Platform's servers. A fifth is refused with `429` and "You already have 4 blocks running. Wait for one to finish, then try again." Not configurable.
+Running one block directly, through v1's `POST /blocks/{block_id}/execute` or the same path in the Platform's own API, allows 4 runs at once per account on each of the Platform's servers. A fifth is refused with `429` and "You already have 4 blocks running. Wait for one to finish, then try again." Each server runs at most 32 such runs at once, from all accounts; past that, a run is refused with `503` and "Block execution is temporarily unavailable; please try again later." A run may take 300 seconds, or longer for a block whose own work takes longer: 30 minutes for the AI text, music and video blocks, Claude Code, code execution, Replicate and crawls, and for blocks that wait on longer work, the time they allow themselves (up to 3 hours 5 minutes for Exa, 6 hours 5 minutes for AutoPilot). It gets `504` after that. A run may also use 1 GB of memory and return 32 MB of output (`400` past either). Not configurable.
+
+### MCP clients registering themselves
+
+MCP clients [register themselves to sign in](integrating/mcp-server.md#sign-in-with-oauth) at `POST /api/oauth/register`, unless an install sets `OAUTH_DYNAMIC_CLIENT_REGISTRATION=false`. Registrations there are limited:
+
+| Limit                     | Counted per       |
+| ------------------------- | ----------------- |
+| 10 registrations an hour  | IP address        |
+| 500 registrations an hour | everyone together |
+
+- Each hour starts on the clock hour. A request counts whether or not it registers a client, so one refused for its client metadata counts too.
+- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header.
+- A client registers by calling the backend directly, so its IP address is the one [the backend](client-ip.md#the-backend) reads. Neither limit is configurable.
+
+### MCP clients identified by a metadata document
+
+When a client identifies itself with a [Client ID Metadata Document](integrating/oauth-guide.md), unless an install sets `OAUTH_CLIENT_ID_METADATA_DOCUMENTS=false`, a client ID this server hasn't seen before is fetched from the client's site and stored, and those are limited:
+
+| Limit                   | Counted per                                  |
+| ----------------------- | -------------------------------------------- |
+| 10 new clients an hour  | signed-in user                               |
+| 500 new clients an hour | everyone together, except on a verified host |
+
+- A client ID on a verified host (`OAUTH_VERIFIED_CLIENT_HOSTS`, by default claude.ai and chatgpt.com) counts only against its user. Only that host can publish a document there, so accounts working together can't use up the shared limit to keep Claude or ChatGPT out.
+- Each hour starts on the clock hour. A new client ID counts whether or not its document can be used, so one that fails counts too. Fetching a stored client's document again, once its copy is stale, doesn't count. When a new client's host can't be reached, the same answer comes back for a minute without counting again.
+- The count happens when the consent page or the setup wizard opens, or when the user authorizes. When it can't be made, because Redis is unavailable, the new client is refused with `503`.
+- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header. Neither limit is configurable.
 
 ## Not on this page
 
