@@ -129,6 +129,29 @@ describe("the bar above the message box", () => {
     });
   });
 
+  it("with tasks on and the composer tab, the chip sits above the tab, which keeps its place on the message box", () => {
+    enabledFlags.add("expert-tasks");
+    render(<ChatContainer {...props} floatingControls="newLayout" />);
+    act(() =>
+      useTaskChipStore.getState().show(SESSION, {
+        taskId: "task-1",
+        label: "Plan my week: 1 of 3 done",
+        tone: "working",
+        live: false,
+      }),
+    );
+
+    const chip = screen.getByTestId("task-chip");
+    const tab = screen.getByRole("button", { name: "Open workspace files" });
+    const input = screen.getByTestId("chat-input");
+    expect(
+      chip.compareDocumentPosition(tab) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      tab.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   it("a chip for another chat does not show here", () => {
     enabledFlags.add("expert-tasks");
     render(<ChatContainer {...props} />);

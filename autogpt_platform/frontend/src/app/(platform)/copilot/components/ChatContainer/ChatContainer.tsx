@@ -597,18 +597,17 @@ export const ChatContainer = ({
                   }
                 >
                   <SharedChatNotice sessionId={sessionId} />
-                  {hasComposerTab && <ComposerPanelTab expert={chatExpert} />}
                   {tasksOn ? (
-                    <TaskChip sessionId={sessionId} />
-                  ) : (
-                    isTaskBarEnabled && (
-                      <div className="relative z-raised">
-                        <TaskProgressBar
-                          todos={getLatestTaskList(messages)}
-                          isStreaming={isStreaming}
-                        />
-                      </div>
-                    )
+                    <TaskChip sessionId={sessionId} withTab={hasComposerTab} />
+                  ) : null}
+                  {hasComposerTab && <ComposerPanelTab expert={chatExpert} />}
+                  {!tasksOn && isTaskBarEnabled && (
+                    <div className="relative z-raised">
+                      <TaskProgressBar
+                        todos={getLatestTaskList(messages)}
+                        isStreaming={isStreaming}
+                      />
+                    </div>
                   )}
                   {composer.scheduled.pending && (
                     <ScheduledSendChip

@@ -1,5 +1,9 @@
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
-import { stepsDone, type ExpertTaskStatus } from "../ExpertTaskCard/helpers";
+import {
+  stepsDone,
+  type ExpertTaskStatus,
+  type ExpertTaskStep,
+} from "../ExpertTaskCard/helpers";
 import type { TodoItem } from "../TaskProgressBar/helpers";
 import type { TaskStatusTone } from "./components/TaskStatusDot/TaskStatusDot";
 import { bareTitle } from "./components/TaskAskPointer/helpers";
@@ -27,7 +31,8 @@ interface Args {
 }
 
 /** The chip for the chat's newest open task, with the same steps and count
- *  its card shows; none when no task is open. */
+ *  its card shows; none when no task is open. A task that needs the person
+ *  says so in words beside its dot, which says nothing aloud. */
 export function chipFacts({
   tasks,
   live,
@@ -41,8 +46,17 @@ export function chipFacts({
   const title = bareTitle(view.title);
   return {
     taskId: view.id,
-    label: steps.length > 0 ? `${title}: ${stepsDone(steps)}` : title,
+    label: chipLabel(title, status, steps),
     tone: CHIP_TONES[status],
     live: status === "working" && (chatRunning || Boolean(view.chat_running)),
   };
+}
+
+function chipLabel(
+  title: string,
+  status: ExpertTaskStatus,
+  steps: ExpertTaskStep[],
+) {
+  if (status === "needs_you") return `${title}: needs you`;
+  return steps.length > 0 ? `${title}: ${stepsDone(steps)}` : title;
 }

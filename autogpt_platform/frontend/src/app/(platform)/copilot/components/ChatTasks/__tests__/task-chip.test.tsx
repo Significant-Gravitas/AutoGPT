@@ -153,6 +153,27 @@ describe("the chip above the message box", () => {
     ).toBe(true);
   });
 
+  test("a task that needs the person says so in words, not by its dot alone", async () => {
+    serveChat({
+      tasks: chatTasks([
+        taskView({
+          start_sequence: 2,
+          status: "NEEDS_YOU",
+          live_status: "NEEDS_YOU",
+          waiting_on: "Your OK on 1 action",
+        }),
+      ]),
+    });
+    renderChatWithChip(ROWS);
+
+    const chip = await screen.findByRole("button", {
+      name: new RegExp(`^${TITLE}: needs you\\b`),
+    });
+    expect(within(chip).getByTestId("task-status-dot").dataset.tone).toBe(
+      "needs_you",
+    );
+  });
+
   test("no open task, no chip", async () => {
     serveChat({
       tasks: chatTasks([

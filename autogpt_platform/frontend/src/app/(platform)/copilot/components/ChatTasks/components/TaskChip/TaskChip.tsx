@@ -1,21 +1,25 @@
 "use client";
 
 import { Text } from "@/components/atoms/Text/Text";
+import { cn } from "@/lib/utils";
 import { TaskStatusDot } from "../TaskStatusDot/TaskStatusDot";
 import { useTaskChip } from "./useTaskChip";
 
 interface Props {
   sessionId: string;
+  /** The files and integrations tab joins the message box below lg: the
+   *  chip leaves room under it for the tab, which is pulled up into it. */
+  withTab?: boolean;
 }
 
 /** Above the message box with tasks on: the chat's newest open task and its
  *  count, in its card's words. Picking it goes to the card, the chat's one
  *  place for the task's progress. No open task, no chip. */
-export function TaskChip({ sessionId }: Props) {
+export function TaskChip({ sessionId, withTab = false }: Props) {
   const { chip, handleJump } = useTaskChip(sessionId);
   if (!chip) return null;
   return (
-    <div className="flex justify-center pb-2">
+    <div className={cn("flex justify-center pb-2", withTab && "max-lg:pb-12")}>
       <button
         type="button"
         data-testid="task-chip"
