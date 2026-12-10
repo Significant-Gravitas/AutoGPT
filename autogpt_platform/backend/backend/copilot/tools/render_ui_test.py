@@ -294,6 +294,10 @@ def test_render_ui_availability(overrides: dict[str, Any], hidden: bool):
             CopilotPermissions(tools=["render_ui", "web_fetch"], tools_exclude=False),
             id="allow_list",
         ),
+        pytest.param(
+            CopilotPermissions(tools=["render_ui"], tools_exclude=False),
+            id="allow_list_of_render_ui_only",
+        ),
     ],
 )
 def test_text_only_turns_refuse_render_ui(permissions: CopilotPermissions | None):

@@ -6,7 +6,7 @@ import orjson
 from pydantic import ValidationError
 
 from backend.copilot.model import ChatSession
-from backend.copilot.permissions import CopilotPermissions
+from backend.copilot.permissions import CopilotPermissions, all_known_tool_names
 
 from .base import BaseTool
 from .models import ErrorResponse, ResponseType, ToolResponseBase
@@ -105,7 +105,8 @@ def without_render_ui(
 
     The session flag can't do this alone: a caller may resume a session made
     before the flag existed, or one a person reads. An allow-list naming only
-    ``render_ui`` is left alone, since emptying it would allow every tool.
+    ``render_ui`` becomes a deny-list of every tool, since emptying it would
+    allow them all.
     """
     base = permissions or CopilotPermissions()
     if not base.tools:
@@ -117,7 +118,11 @@ def without_render_ui(
             return base
         return base.model_copy(update={"tools": [*base.tools, RENDER_UI_TOOL]})
     kept = [tool for tool in base.tools if tool != RENDER_UI_TOOL]
-    return base.model_copy(update={"tools": kept}) if kept else base
+    if kept:
+        return base.model_copy(update={"tools": kept})
+    return base.model_copy(
+        update={"tools": sorted(all_known_tool_names()), "tools_exclude": True}
+    )
 
 
 def _describe(error: ValidationError) -> str:
