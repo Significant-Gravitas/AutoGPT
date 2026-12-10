@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { defaultConnectionName, maskSecret, replaceSecret } from "./helpers";
+import {
+  defaultConnectionName,
+  maskSecret,
+  replaceSecret,
+  whereSavedText,
+} from "./helpers";
 
 // Assembled at run time so no secret scanner mistakes it for a leaked key.
 const KEY = "sk-" + "proj-" + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1eF3hJ5";
@@ -29,5 +34,22 @@ describe("SaveSecretDialog helpers", () => {
 
   it("leaves text without the key alone", () => {
     expect(replaceSecret("no key here", KEY, "[x]")).toBeNull();
+  });
+
+  it("says the connection is saved to the account, and shared with the expert in theirs", () => {
+    expect(
+      whereSavedText({ noun: "key", assistantName: "Otto", sharedWith: null }),
+    ).toBe(
+      "It's saved to your account, under Integrations, where you can see or delete it. In your message, the key is replaced with the connection's name, which Otto can use.",
+    );
+    expect(
+      whereSavedText({
+        noun: "token",
+        assistantName: "Maria",
+        sharedWith: "Maria",
+      }),
+    ).toBe(
+      "It's saved to your account, under Integrations, where you can see or delete it, and shared with Maria. In your message, the token is replaced with the connection's name, which Maria can use.",
+    );
   });
 });

@@ -95,13 +95,23 @@ async function saveConnection({
   }
   await invalidateConnectionQueries(queryClient);
   reload();
-  // An expert only sees the accounts granted to it.
-  if (expertId && !(await grantToExpert(queryClient, expertId, credential.id)))
+  if (!expertId) {
+    toast({ title: "Saved to your account", variant: "success" });
+    return credential;
+  }
+  // The connection belongs to the account; an expert only sees the accounts
+  // granted to it.
+  const expert = expertName ?? "this expert";
+  if (await grantToExpert(queryClient, expertId, credential.id))
     toast({
-      title: `Saved, but could not give ${expertName ?? "this expert"} access`,
+      title: `Saved to your account and shared with ${expert}`,
+      variant: "success",
+    });
+  else
+    toast({
+      title: `Saved to your account, but not shared with ${expert}`,
       description: "Grant it from the Integrations tab.",
       variant: "destructive",
     });
-  else toast({ title: "Saved as a connection", variant: "success" });
   return credential;
 }

@@ -739,6 +739,7 @@ export const ChatInput = memo(function ChatInput({
       {secretToSave && (
         <SaveSecretDialog
           secret={secretToSave}
+          assistantName={assistantName ?? "Otto"}
           expertId={expertId}
           expertName={expertName}
           onCancel={() => setSecretToSave(null)}

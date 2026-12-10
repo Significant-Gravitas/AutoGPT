@@ -29,3 +29,18 @@ export function replaceSecret(
     caret: first + replacement.length,
   };
 }
+
+/** Where the connection goes: always the account, and in an expert's chat
+ *  also shared with that expert, who is the one named as using it. */
+export function whereSavedText({
+  noun,
+  assistantName,
+  sharedWith,
+}: {
+  noun: SaveableSecret["noun"];
+  assistantName: string;
+  sharedWith: string | null;
+}) {
+  const shared = sharedWith ? `, and shared with ${sharedWith}` : "";
+  return `It's saved to your account, under Integrations, where you can see or delete it${shared}. In your message, the ${noun} is replaced with the connection's name, which ${assistantName} can use.`;
+}

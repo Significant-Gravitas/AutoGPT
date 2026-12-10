@@ -9,11 +9,14 @@ import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/Integrat
 import type { SaveableSecret } from "@/lib/secret-detection";
 import type { FormEvent } from "react";
 
-import { maskSecret } from "./helpers";
+import { maskSecret, whereSavedText } from "./helpers";
 import { useSaveSecretDialog } from "./useSaveSecretDialog";
 
 interface Props {
   secret: SaveableSecret;
+  /** Who the message goes to: Otto, or the expert the chat is with. */
+  assistantName: string;
+  /** Set in an expert's chat: the connection is shared with that expert. */
   expertId?: string | null;
   expertName?: string | null;
   onCancel: () => void;
@@ -24,6 +27,7 @@ interface Props {
  *  Integrations would, so the message can name the connection instead. */
 export function SaveSecretDialog({
   secret,
+  assistantName,
   expertId,
   expertName,
   onCancel,
@@ -58,9 +62,11 @@ export function SaveSecretDialog({
       <Dialog.Content>
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <Text variant="body" tone="secondary">
-            It&apos;s kept under Integrations, where you can see or delete it.
-            In your message, the {secret.noun} is replaced with the
-            connection&apos;s name.
+            {whereSavedText({
+              noun: secret.noun,
+              assistantName,
+              sharedWith: expertId ? (expertName ?? assistantName) : null,
+            })}
           </Text>
           <dl className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-3">
