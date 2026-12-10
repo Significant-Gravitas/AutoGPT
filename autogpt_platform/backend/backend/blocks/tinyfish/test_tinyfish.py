@@ -300,3 +300,9 @@ async def test_network_failures_are_handled_errors(monkeypatch, error):
     monkeypatch.setattr(_api, "Requests", FailingRequests)
     with pytest.raises(ValueError, match="Could not reach TinyFish"):
         await _api.fetch(TEST_CREDENTIALS, {"urls": ["https://a.com"]})
+
+
+def test_web_agent_direct_run_outlasts_the_agent_request() -> None:
+    # Run outside a workflow, the block must not be cut off before the
+    # Agent request's own timeout.
+    assert TinyFishWebAgentBlock.direct_run_timeout_seconds > _api.AGENT_TIMEOUT_SECONDS

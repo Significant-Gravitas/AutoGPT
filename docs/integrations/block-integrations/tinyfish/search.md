@@ -7,7 +7,7 @@ layout:
 
 # TinyFish Search
 <!-- MANUAL: file_description -->
-Search the live web, news and research papers with [TinyFish](https://www.tinyfish.ai) Search and get ranked results with titles, URLs and snippets. Needs a TinyFish API key from agent.tinyfish.ai/api-keys (`TINYFISH_API_KEY`). Search is free within a daily allowance per key.
+Search the live web, news and research papers with [TinyFish](https://www.tinyfish.ai) Search and get ranked results with titles, URLs and snippets. Connect your own TinyFish API key (create one at agent.tinyfish.ai/api-keys) and select it on the block; the platform's shared key can't run it. Search is free within a daily allowance per key.
 <!-- END MANUAL -->
 
 ## TinyFish Search

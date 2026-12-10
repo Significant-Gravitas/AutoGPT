@@ -24,6 +24,9 @@ class BrowserProfile(str, Enum):
 
 
 class TinyFishWebAgentBlock(Block):
+    # A run can take up to the 600-second Agent request; leave a minute for cleanup.
+    direct_run_timeout_seconds = _api.AGENT_TIMEOUT_SECONDS + 60
+
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput = tinyfish.credentials_field(
             description="The TinyFish integration can be used with an API key."

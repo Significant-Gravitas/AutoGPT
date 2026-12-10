@@ -7,7 +7,7 @@ layout:
 
 # TinyFish Fetch
 <!-- MANUAL: file_description -->
-Read web pages as clean Markdown, HTML or JSON with [TinyFish](https://www.tinyfish.ai) Fetch, including pages that need JavaScript. Needs a TinyFish API key from agent.tinyfish.ai/api-keys (`TINYFISH_API_KEY`). Fetch is free within a daily allowance per key.
+Read web pages as clean Markdown, HTML or JSON with [TinyFish](https://www.tinyfish.ai) Fetch, including pages that need JavaScript. Connect your own TinyFish API key (create one at agent.tinyfish.ai/api-keys) and select it on the block; the platform's shared key can't run it. Fetch is free within a daily allowance per key.
 <!-- END MANUAL -->
 
 ## TinyFish Fetch

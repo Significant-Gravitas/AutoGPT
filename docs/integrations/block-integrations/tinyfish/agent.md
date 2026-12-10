@@ -7,7 +7,7 @@ layout:
 
 # TinyFish Agent
 <!-- MANUAL: file_description -->
-Run [TinyFish](https://www.tinyfish.ai) web agents: give a starting URL and a goal in plain language, and the agent works through the site in a cloud browser. Needs a TinyFish API key from agent.tinyfish.ai/api-keys (`TINYFISH_API_KEY`). Agent runs are billed to the TinyFish account per step.
+Run [TinyFish](https://www.tinyfish.ai) web agents: give a starting URL and a goal in plain language, and the agent works through the site in a cloud browser. Connect your own TinyFish API key (create one at agent.tinyfish.ai/api-keys) and select it on the block; the platform's shared key can't run it. Agent runs are billed to the TinyFish account per step.
 <!-- END MANUAL -->
 
 ## TinyFish Web Agent
