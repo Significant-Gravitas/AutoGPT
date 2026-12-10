@@ -196,13 +196,7 @@ def patient_shared_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 _HTTPX_CLIENTS = HttpxClientGuard()
-# A test fails for leaving the shared cache's client open. One made through
-# backend.data.redis_client is reported instead: closing a loop without
-# shutdown_asyncgens() still leaks those (#17087), and its fix makes the guard
-# enforce for them too.
-_REDIS_CLIENTS = RedisClientGuard(
-    enforced=lambda client: isinstance(client, cache_redis._AsyncRedisCluster)
-)
+_REDIS_CLIENTS = RedisClientGuard()
 _TOLERATED_REDIS_LEAKS: list[str] = []
 
 

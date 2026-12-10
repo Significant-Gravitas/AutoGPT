@@ -574,7 +574,15 @@ class BatchExecutor(AppService):
         try:
             loop.run_until_complete(_loop_forever(self._shutdown_event))
         finally:
-            loop.close()
+            try:
+                loop.run_until_complete(loop.shutdown_asyncgens())
+            except Exception:
+                logger.warning(
+                    "shutdown_asyncgens failed during batch_executor teardown",
+                    exc_info=True,
+                )
+            finally:
+                loop.close()
 
 
 async def _loop_forever(shutdown: threading.Event) -> None:

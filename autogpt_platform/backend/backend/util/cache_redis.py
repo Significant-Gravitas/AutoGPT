@@ -11,8 +11,7 @@ not dropped.
 
 import asyncio
 import logging
-from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import AsyncGenerator, Callable
 from functools import cache
 from typing import Any
 
@@ -65,6 +64,17 @@ def get_redis() -> RedisCluster:
 # alive, and closing the loop closes it first, whoever does that: asyncio.run,
 # pytest-asyncio, or a worker's own teardown that skips shutdown_asyncgens().
 _LOOP_ATTR = "_shared_cache_redis"
+_LOOP_FINALIZER_ATTR = "_shared_cache_redis_finalizer"
+
+
+async def _close_on_loop_shutdown(
+    client: AsyncRedisCluster,
+) -> AsyncGenerator[None, None]:
+    """Close ``client`` when the owning loop runs ``shutdown_asyncgens()``."""
+    try:
+        yield
+    finally:
+        await _close(client)
 
 
 async def get_async_redis() -> AsyncRedisCluster:
@@ -76,51 +86,11 @@ async def get_async_redis() -> AsyncRedisCluster:
     client: AsyncRedisCluster | None = getattr(loop, _LOOP_ATTR, None)
     if client is None:
         client = _new_async_redis()
+        finalizer = _close_on_loop_shutdown(client)
+        await anext(finalizer)
         setattr(loop, _LOOP_ATTR, client)
-        _close_with(loop, client)
+        setattr(loop, _LOOP_FINALIZER_ATTR, finalizer)
     return await client.initialize()
-
-
-def _close_with(loop: asyncio.AbstractEventLoop, client: AsyncRedisCluster) -> None:
-    """Make ``loop.close()`` close ``client`` first. ``loop.close()`` alone
-    leaves its connections open, and nothing can close them once the loop
-    is closed: collected, they report themselves to whatever loop runs."""
-    close_loop = loop.close
-
-    def close() -> None:
-        if loop.is_running():
-            close_loop()  # Raises: a running loop can't be closed.
-            return
-        if vars(loop).get("close") is close:
-            delattr(loop, "close")
-        try:
-            if getattr(loop, _LOOP_ATTR, None) is client:
-                delattr(loop, _LOOP_ATTR)
-                if not loop.is_closed():
-                    try:
-                        _run_to_completion(loop, _close(client))
-                    except Exception as e:
-                        logger.warning(
-                            f"Could not close the cache's Redis client: {e!r}"
-                        )
-        finally:
-            # Even through a KeyboardInterrupt while the client closed.
-            close_loop()
-
-    setattr(loop, "close", close)
-
-
-def _run_to_completion(loop: asyncio.AbstractEventLoop, coroutine: Any) -> None:
-    """``loop.run_until_complete``, from a thread of its own when this one
-    already runs a loop (a coroutine closing a worker's loop): a thread runs
-    one loop at a time."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        loop.run_until_complete(coroutine)
-        return
-    with ThreadPoolExecutor(max_workers=1) as worker:
-        worker.submit(loop.run_until_complete, coroutine).result()
 
 
 async def _close(client: AsyncRedisCluster) -> None:
