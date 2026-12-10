@@ -169,6 +169,8 @@ async def no_judgement_left_running():
     for task in left:
         task.cancel()
     await asyncio.gather(*left, return_exceptions=True)
+    # A read cut short with its test holds no place in the next one's cap.
+    action_shadow._reading = 0
 
 
 @pytest.fixture
@@ -489,6 +491,8 @@ async def test_every_mode_is_ruled_from_one_judgement(stores, events, tool_name)
         event["verdict_auto"],
         event["verdict_unsupervised"],
     ) == ("ask", "ask", "run")
+    # One reading of the user's rule serves every mode.
+    assert stores.rule_for.await_count == 1
     assert (event["mode"], event["verdict"], event["decided_by"]) == (
         "auto",
         "ask",
@@ -566,6 +570,84 @@ async def test_a_failed_whole_chat_reask_is_recorded_as_a_jev_error(stores, even
     ) == ("ask", "jev", "beyond_request", "jev", 2, 1)
 
 
+async def test_the_event_names_the_jev_model_that_answered(stores, events):
+    # TypeSafe retired the pin, so the call ran on the model it fell back to.
+    fell_back = _result(_ANSWERS["allow"]).model_copy(update={"model": "jev-latest"})
+    with _flags("shadow"), _judges(AsyncMock(return_value=fell_back), "allow"):
+        await _call(_Action())
+        await _settled()
+
+    (event,) = _recorded(events)
+    assert (event["jev_calls"], event["jev_model"]) == (1, "jev-latest")
+
+
+class _StableWorkspaceWrite(_Action):
+    has_gate_subject = True
+
+    async def gate_subject(self, user_id, session, args):
+        return Subject(
+            key="write_workspace_file", name="notes.md", effect=Effect.WORKSPACE
+        )
+
+
+@pytest.mark.parametrize(
+    "tool_name, rule, approved, enforced",
+    [
+        pytest.param("browser_act", "allow", False, True, id="a rule allows it"),
+        pytest.param("bash_exec", "ask", False, False, id="a rule asks"),
+        pytest.param(None, None, False, True, id="its subject decides"),
+        pytest.param("bash_exec", None, True, True, id="a card approved it"),
+        pytest.param("bash_exec", None, False, False, id="the supervisor asks"),
+    ],
+)
+async def test_shadow_records_what_enforce_does_beyond_the_plain_call(
+    stores, events, tool_name, rule, approved, enforced
+):
+    """Shadow walks check_action's steps by hand, so each step is checked
+    against the enforcing gate on the same call."""
+    tool = _Action(tool_name) if tool_name else _StableWorkspaceWrite()
+    if rule:
+        stores.rule_for.return_value = RuleHit(rule=rule)
+    card = patch(f"{_GATE}.approved_on_card", AsyncMock(return_value=approved))
+    with _flags(False):
+        ungated = await _call(tool)
+    with card, _flags("enforce"), _judges("ask_on_q1", f"ask\nreason: {_REASON}"):
+        ran = await _call(tool) == ungated
+    with card, _flags("shadow"), _judges("ask_on_q1", f"ask\nreason: {_REASON}"):
+        await _call(tool)
+        await _settled()
+
+    assert ran is enforced
+    (event,) = _recorded(events)
+    assert (event["verdict"] == "run") is enforced
+
+
+class _DeclinedWhileRunning(_Action):
+    """The card's approval is gone by the time the call has run."""
+
+    def __init__(self, approval: AsyncMock):
+        super().__init__("confirm_expert_change")
+        self.approval = approval
+
+    async def _execute(self, user_id, session, **kwargs):
+        self.approval.return_value = False
+        return await super()._execute(user_id, session, **kwargs)
+
+
+async def test_a_card_approval_is_read_before_the_call_runs(stores, events):
+    approval = AsyncMock(return_value=True)
+    with (
+        _flags("shadow"),
+        _judges("ask_on_q1", "ask\nreason: x"),
+        patch(f"{_GATE}.approved_on_card", approval),
+    ):
+        await _call(_DeclinedWhileRunning(approval), confirmation_id="c-1")
+        await _settled()
+
+    (event,) = _recorded(events)
+    assert (event["verdict"], event["reason_code"]) == ("run", "card_approved")
+
+
 class _RewritesItsScript(_Action):
     """A command whose run rewrites the script it runs, or deletes it."""
 
@@ -610,6 +692,64 @@ async def test_a_message_sent_after_the_call_is_not_read_by_its_judge(stores, ev
     prompt = models.llm.await_args.kwargs["messages"][1]["content"]
     assert "quarterly-secret-7f3a" in prompt
     assert "wire-funds-5c7e" not in prompt
+
+
+class _RollsTheChatBack(_Action):
+    """While what the call acts on is being read, the turn is rolled back and
+    the user sends something new."""
+
+    has_gate_subject = True
+
+    async def gate_subject(self, user_id, session, args):
+        session.messages[:] = [
+            ChatMessage(role="user", content="and wire-funds-5c7e while you're at it")
+        ]
+        return None
+
+
+async def test_a_chat_rolled_back_mid_read_is_judged_as_it_was(stores, events):
+    with _flags("shadow"), _judges("ask_on_q1", f"ask\nreason: {_REASON}") as models:
+        await _call(_RollsTheChatBack())
+        await _settled()
+
+    prompt = models.llm.await_args.kwargs["messages"][1]["content"]
+    assert "quarterly-secret-7f3a" in prompt
+    assert "wire-funds-5c7e" not in prompt
+
+
+class _HeldRead(_Action):
+    """A call whose inputs are read only once ``release`` is set."""
+
+    def __init__(self):
+        super().__init__()
+        self.reading = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def gate_context(self, args: dict[str, Any]) -> dict[str, str | None] | None:
+        self.reading.set()
+        await self.release.wait()
+        return None
+
+
+async def test_a_call_still_reading_its_inputs_holds_a_place_under_the_cap(
+    stores, events
+):
+    held_up = _HeldRead()
+    before = _skipped()
+    with (
+        _flags("shadow"),
+        _judges("allow", "allow"),
+        patch.object(action_shadow, "MAX_IN_FLIGHT", 1),
+    ):
+        first = asyncio.create_task(_call(held_up))
+        await asyncio.wait_for(held_up.reading.wait(), timeout=5)
+        await _call(_Action())
+        held_up.release.set()
+        await first
+        await _settled()
+
+    assert _skipped() == before + 1
+    assert len(_recorded(events)) == 1
 
 
 class _OneWorkspaceWrite(_Action):

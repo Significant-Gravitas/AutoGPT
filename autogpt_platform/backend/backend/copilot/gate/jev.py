@@ -111,6 +111,8 @@ class JevVerdict(BaseModel):
     # The rubric question Jev rates likeliest: the reason-writer's hint.
     flagged: int
     probabilities: dict[str, float]
+    # The Jev model that answered; a retired pin answers as its fallback.
+    model: str | None = None
 
 
 def enabled() -> bool:
@@ -150,7 +152,7 @@ async def judge(prompt: str, outward_judged: bool = False) -> JevVerdict | None:
         logger.warning("Gate first stage answered an unusable body")
         return None
     FIRST_STAGE.labels(outcome="ask" if verdict.ask else "allow").inc()
-    return verdict
+    return verdict.model_copy(update={"model": result.model})
 
 
 def overflow(prompt: str, outward_judged: bool = False) -> int:

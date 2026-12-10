@@ -61,6 +61,8 @@ class Judgement(BaseModel):
     # Which stage failed and was passed over or fell back to an ask.
     judge_error: DecidedBy | None = None
     jev_calls: int = 0
+    # The Jev model whose verdict counted; None when no Jev verdict did.
+    jev_model: str | None = None
     llm_calls: int = 0
 
 
@@ -129,6 +131,7 @@ async def supervise(
             code="allowed",
             judge_error=_failed_stages(jev_failed, False),
             jev_calls=jev_calls,
+            jev_model=first.model,
         )
     answer = await _judge(
         prompt + "\n\n" + jev.flag_line(first, outward_judged), tool_name, rubric
@@ -148,6 +151,7 @@ async def supervise(
         ],
         judge_error=_failed_stages(jev_failed, answer is None),
         jev_calls=jev_calls,
+        jev_model=first.model,
         llm_calls=1,
     )
 

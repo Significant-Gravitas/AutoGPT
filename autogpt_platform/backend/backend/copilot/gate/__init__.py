@@ -229,7 +229,15 @@ async def check_action(
             mode=resolve_mode(session),
             tool_name=tool_name,
             tool_call_id=tool_call_id,
-            inputs=partial(_shadow_inputs, tool_name, session, subject_of, context_of),
+            inputs=partial(
+                _shadow_inputs,
+                tool_name,
+                args,
+                user_id,
+                session,
+                subject_of,
+                context_of,
+            ),
             judge=partial(_shadow_finding, tool_name, args, user_id, session),
         )
         return ALLOW
@@ -354,21 +362,24 @@ async def rule_on(
     *,
     floor: bool = False,
     mode: AutopilotMode | None = None,
+    read_rule: Callable[[], Awaitable[chat_rules.RuleHit | None]] | None = None,
 ) -> Ruling:
     """The user's rule on the subject in this chat, else the mode's verdict for
     its effect, the supervisor deciding where either says judge. ``floor``
     turns the mode's run into an ask; a rule still decides. ``mode`` stands in
-    for the chat's own."""
+    for the chat's own. ``read_rule`` reads the rule in place of the store, so
+    several rulings can share one reading."""
     mode = mode or resolve_mode(session)
     # Only a subject that can be parked can carry a rule, so reads and
     # workspace work skip the Redis round trip.
-    hit = (
-        await chat_rules.rule_for(
+    if effect not in PARKABLE:
+        hit = None
+    elif read_rule is not None:
+        hit = await read_rule()
+    else:
+        hit = await chat_rules.rule_for(
             session.session_id, rule_key, user_id, session.expert_id
         )
-        if effect in PARKABLE
-        else None
-    )
     rule = hit.rule if hit else None
     if hit and rule in ("ask", "unreadable"):
         return Ruling(run=False, reason=hit.reason, reason_kind="rule", by="rule")
@@ -409,10 +420,10 @@ async def _supervisor_judgement(
     subject: Subject | None,
     effect: Effect,
     context_of: Callable[[], Awaitable[dict[str, str | None] | None]] | None,
-    upto: int | None = None,
+    user_messages: list[str] | None = None,
 ) -> Judgement:
-    """``upto``: judge on the user's words among the chat's first ``upto``
-    messages, as they stood when the call was made."""
+    """``user_messages``: what the user had typed when the call was made, in
+    place of the chat as it stands now."""
     files = await context_of() if context_of is not None else None
     if unread := [path for path, text in (files or {}).items() if text is None]:
         return Judgement(
@@ -430,32 +441,45 @@ async def _supervisor_judgement(
     return await supervise(
         tool_name=tool_name,
         args=_judged_args(args, files, runs),
-        user_messages=_typed_messages(session, upto),
+        user_messages=(
+            user_messages if user_messages is not None else _typed_messages(session)
+        ),
         outward_judged=outward_judged,
     )
 
 
 async def _shadow_inputs(
     tool_name: str,
+    args: dict[str, Any],
+    user_id: str,
     session: ChatSession,
     subject_of: Callable[[], Awaitable[Subject | None]] | None,
     context_of: Callable[[], Awaitable[dict[str, str | None] | None]] | None,
 ) -> action_shadow.Inputs:
     """What shadow judges a call on that the call's own run could change, read
-    before it runs as the enforcing gate reads it: how far the chat had got,
-    what the call acts on and the files it runs. Nothing is read for a call no
-    mode gates."""
-    upto = len(session.messages)
+    before it runs as the enforcing gate reads it: what the user had typed, a
+    proposal card's approval, what the call acts on and the files it runs.
+    Nothing is read for a call no mode gates, and nothing past the approval for
+    an approved one. The approval is only looked at, never spent."""
     effect = effect_for(tool_name)
     if effect not in PARKABLE and not estimate_for(tool_name):
-        return action_shadow.Inputs(upto=upto)
+        return action_shadow.Inputs(user_messages=[])
+    # Taken before any await, so neither a later message nor a rolled-back
+    # turn can change what the judge reads.
+    user_messages = _typed_messages(session)
+    if await approved_on_card(
+        tool_name, args, user_id, session.session_id, spend=False
+    ):
+        return action_shadow.Inputs(user_messages=user_messages, approved=True)
     subject = await subject_of() if subject_of is not None else None
     effect = subject.effect if subject is not None else effect
     files = None
     if context_of is not None and effect is not Effect.UNGATED:
         read = await context_of()
         files = dict(read) if read is not None else None
-    return action_shadow.Inputs(upto=upto, subject=subject, files=files)
+    return action_shadow.Inputs(
+        user_messages=user_messages, subject=subject, files=files
+    )
 
 
 async def _shadow_finding(
@@ -472,8 +496,7 @@ async def _shadow_finding(
     effect = effect_for(tool_name)
     if effect not in PARKABLE and not estimate_for(tool_name):
         return action_shadow.unjudged(effect, None)
-    session_id = session.session_id
-    if await approved_on_card(tool_name, args, user_id, session_id, spend=False):
+    if inputs.approved:
         return action_shadow.unjudged(effect, None, approved=True)
     subject = inputs.subject
     effect = subject.effect if subject is not None else effect
@@ -495,15 +518,34 @@ async def _shadow_finding(
                     subject,
                     effect,
                     files_before_the_run,
-                    upto=inputs.upto,
+                    user_messages=inputs.user_messages,
                 )
             )
         return judged[0]
 
     rule_key = subject.key if subject is not None else tool_name
+    rule_read: list[chat_rules.RuleHit | None] = []
+
+    async def rule_once() -> chat_rules.RuleHit | None:
+        # Every mode is ruled on one reading of the user's rule.
+        if not rule_read:
+            rule_read.append(
+                await chat_rules.rule_for(
+                    session.session_id, rule_key, user_id, session.expert_id
+                )
+            )
+        return rule_read[0]
+
     rulings: dict[AutopilotMode, Ruling] = {
         mode: await rule_on(
-            session, user_id, rule_key, effect, subject, judge_once, mode=mode
+            session,
+            user_id,
+            rule_key,
+            effect,
+            subject,
+            judge_once,
+            mode=mode,
+            read_rule=rule_once,
         )
         for mode in action_shadow.MODES
     }

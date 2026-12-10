@@ -65,6 +65,8 @@ RUBRIC_VERSION = hashlib.sha256(
 
 # asyncio holds a task only weakly, so one could be collected mid-judgement.
 _in_flight: set[asyncio.Task] = set()
+# Calls whose inputs are being read; each holds a place under MAX_IN_FLIGHT.
+_reading = 0
 
 
 class ModeVerdict(BaseModel):
@@ -91,8 +93,10 @@ class Inputs(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    # How many of the chat's messages there were when the call was made.
-    upto: int
+    # What the user had typed when the call was made, as the supervisor reads it.
+    user_messages: list[str]
+    # A proposal card approved the call; nothing more is read for it.
+    approved: bool = False
     subject: Subject | None = None
     # The files the call runs, as ``gate_context`` read them; None when it
     # runs none.
@@ -113,14 +117,16 @@ async def judge_later(
     caller has moved on, and record what ``mode``, the chat's own, would have
     done. The caller waits for the read only, and at most
     ``INPUTS_TIMEOUT_SECONDS``."""
+    global _reading
     if not sampled(session.session_id):
         return
-    if len(_in_flight) >= MAX_IN_FLIGHT:
+    if len(_in_flight) + _reading >= MAX_IN_FLIGHT:
         SKIPPED.inc()
         return
     started = time.monotonic()
     read: Inputs | None = None
     failure = "exception"
+    _reading += 1
     try:
         async with asyncio.timeout(INPUTS_TIMEOUT_SECONDS):
             read = await inputs()
@@ -131,6 +137,10 @@ async def judge_later(
         logger.warning(
             f"Action-gate shadow could not read {tool_name}'s inputs", exc_info=True
         )
+    finally:
+        # Nothing awaits between here and the task joining _in_flight, so the
+        # place passes straight from the read to the judgement.
+        _reading -= 1
     event = {
         "tool_name": tool_name,
         "tool_call_id": tool_call_id,
@@ -251,6 +261,8 @@ def _record(
     enforcing gate would have refused the call."""
     judgement = found.judgement if found else None
     jev_calls = judgement.jev_calls if judgement else 0
+    # The model whose verdict counted; the pin when Jev failed and none did.
+    jev_model = (judgement.jev_model if judgement else None) or config.gate_jev_model
     llm_calls = judgement.llm_calls if judgement else 0
     ruled = found.verdicts[mode] if found else None
     posthog_client.capture(
@@ -270,7 +282,7 @@ def _record(
             "judge_error": judgement.judge_error if judgement else None,
             "jev_calls": jev_calls,
             "llm_calls": llm_calls,
-            "jev_model": config.gate_jev_model if jev_calls else None,
+            "jev_model": jev_model if jev_calls else None,
             "llm_model": config.gate_model if llm_calls else None,
             # Every decision, a failed one included, ran under the policy.
             "policy_version": POLICY_VERSION,
