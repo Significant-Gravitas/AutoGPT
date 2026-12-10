@@ -176,8 +176,9 @@ async def no_judgement_left_running():
     for task in left:
         task.cancel()
     await asyncio.gather(*left, return_exceptions=True)
-    # A read cut short with its test holds no place in the next one's cap.
-    action_shadow._reading = 0
+    # Every read releases its place itself, a cancelled one included; one left
+    # holding a place is a bookkeeping bug, so it fails the test that left it.
+    assert action_shadow._reading == 0
 
 
 @pytest.fixture
