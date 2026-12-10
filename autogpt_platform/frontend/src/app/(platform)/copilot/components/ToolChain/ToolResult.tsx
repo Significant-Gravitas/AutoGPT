@@ -402,12 +402,17 @@ function toolCard(
       // and it always will: `expert` is written solely by the backend's
       // apply_delegated_expert, which run_sub_session never calls (its subs
       // are same-scope by construction, so the identity is None anyway).
-      const delegated =
-        row.tool === "delegate_to_expert" ||
-        row.tool === "handoff_to_expert" ||
-        !!(output && asObject(output.expert));
+      const teammate =
+        row.tool === "delegate_to_expert" || row.tool === "handoff_to_expert";
+      const delegated = teammate || !!(output && asObject(output.expert));
       if (output && str(output, "status"))
-        return <SubSessionCard output={output} minimal={delegated} />;
+        return (
+          <SubSessionCard
+            output={output}
+            minimal={delegated}
+            teammate={teammate}
+          />
+        );
       // A blocking delegate has no output while the teammate works — show
       // who's on it and what they were asked from the tool input instead.
       // Not for result polls: the delegation card above is already showing

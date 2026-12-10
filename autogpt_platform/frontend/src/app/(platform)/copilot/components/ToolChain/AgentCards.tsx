@@ -202,11 +202,15 @@ export function AgentPreviewCard({ output }: OutputCardProps) {
 
 interface SubSessionCardProps extends OutputCardProps {
   minimal?: boolean;
+  /** A teammate's run (delegated or handed off), not Otto's own part of
+   *  the task, so a missing name still reads "Expert". */
+  teammate?: boolean;
 }
 
 export function SubSessionCard({
   output,
   minimal = false,
+  teammate = false,
 }: SubSessionCardProps) {
   const { tasksOn } = useContext(ChatCopyContext);
   const frozenStatus = str(output, "status");
@@ -225,7 +229,8 @@ export function SubSessionCard({
   const avatarUrl = expert && str(expert, "avatar_url");
   const role = expert && str(expert, "role");
   const name =
-    (expert && str(expert, "name")) ?? subWorkCardName(background, tasksOn);
+    (expert && str(expert, "name")) ??
+    subWorkCardName(background, tasksOn, teammate);
   return (
     <div className={cn(CARD, "w-full rounded-2xl p-2.5")}>
       <div className="flex items-center gap-2.5">

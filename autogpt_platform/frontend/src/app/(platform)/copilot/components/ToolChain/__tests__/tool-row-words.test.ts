@@ -77,13 +77,13 @@ const TABLE: [string, Words, string, string][] = [
   [
     "find_block running",
     (on) => catalog("find_block", { query: "send an email" }, "running", on),
-    'Looking for what can do "send an email"…',
+    'Looking for what can help with "send an email"…',
     'Finding blocks for "send an email"…',
   ],
   [
     "find_block done",
     (on) => catalog("find_block", { query: "send an email" }, "done", on),
-    'Found what can do "send an email"',
+    'Looked for what can help with "send an email"',
     'Found blocks for "send an email"',
   ],
   [
@@ -472,6 +472,18 @@ const TABLE: [string, Words, string, string][] = [
     "A part of the task",
     "Background subtask",
   ],
+  [
+    "a part of the task's card while the chat waits on it",
+    (on) => subWorkCardName(false, on),
+    "A part of the task",
+    "Expert",
+  ],
+  [
+    "a teammate's card whose Expert is not known",
+    (on) => subWorkCardName(false, on, true),
+    "Expert",
+    "Expert",
+  ],
   ["an unnamed step's card", (on) => unnamedStepName(on), "A step", "Block"],
   [
     "a built-in step's chip",
@@ -503,7 +515,7 @@ const TABLE: [string, Words, string, string][] = [
     (on) =>
       modeOptions(on).find((option) => option.value === "ask_first")
         ?.description,
-    "Asks before every edit or outside action. Work that stays inside the platform runs.",
+    "Asks before every edit or outside action. Reading, research and notes in its own workspace run without asking.",
     "Asks before every edit or outside action. Work that stays in its sandbox runs.",
   ],
   [

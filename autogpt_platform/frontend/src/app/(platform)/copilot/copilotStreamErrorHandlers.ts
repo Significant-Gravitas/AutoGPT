@@ -110,10 +110,31 @@ const TASKS_ON_TOAST_BY_BACKEND_CODE: Record<
   },
 };
 
+/** With tasks on, the same code refused by the platform's own limit, or
+ *  because the count could not be read: the person's tasks are not why, so
+ *  waiting for one of them would not help. */
+const TASKS_ON_BUSY_TOAST = {
+  title: "Couldn't start this right now",
+  fallbackDescription: "Please try again in a few minutes.",
+  ownDescription: true,
+} as const;
+
+// The account's own cap, as `backend/util/sandbox_limits.py` words it. A
+// refusal worded otherwise gets the busy toast, which is true for every one.
+const ACCOUNT_CAP_WORDS = /on your account/i;
+
 export function backendToastCopy(
   code: string,
   tasksOn: boolean,
+  serverMessage?: string,
 ): { title: string; fallbackDescription: string; ownDescription?: true } {
+  if (
+    tasksOn &&
+    code === "sandbox_limit_reached" &&
+    serverMessage &&
+    !ACCOUNT_CAP_WORDS.test(serverMessage)
+  )
+    return TASKS_ON_BUSY_TOAST;
   return (
     (tasksOn ? TASKS_ON_TOAST_BY_BACKEND_CODE[code] : undefined) ??
     TOAST_BY_BACKEND_CODE[code] ??
@@ -278,7 +299,7 @@ export function handleStreamError({
   const { code: backendCode, message: backendMessage } =
     parseBackendErrorCode(errorDetail);
   if (backendCode) {
-    const userToast = backendToastCopy(backendCode, tasksOn);
+    const userToast = backendToastCopy(backendCode, tasksOn, backendMessage);
     toast({
       title: userToast.title,
       description:

@@ -36,9 +36,11 @@ const AUTOPILOT_MODE_OPTIONS: ModeOption[] = [
   },
 ];
 
-// With tasks on, Ask first says what runs without naming the sandbox.
+// With tasks on, Ask first says what runs without naming the sandbox: only
+// reading and work in its own workspace. Everything else asks, starting a
+// part of the task or scheduling included (gate/policy.py).
 const ASK_FIRST_TASKS_ON =
-  "Asks before every edit or outside action. Work that stays inside the platform runs.";
+  "Asks before every edit or outside action. Reading, research and notes in its own workspace run without asking.";
 
 export function modeOptions(tasksOn: boolean): ModeOption[] {
   if (!tasksOn) return AUTOPILOT_MODE_OPTIONS;

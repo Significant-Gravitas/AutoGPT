@@ -19,7 +19,7 @@ import {
 import { plainTitle } from "../../tools/GenericTool/subWorkWords";
 import { useExpertMap } from "../../useExpertMap";
 import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
-import { openSubWorkLabel } from "./cardWords";
+import { openSubWorkLabel, subWorkCardName } from "./cardWords";
 import { extractToolOutputsFromRaw } from "../../helpers/convertChatSessionToUiMessages";
 import type { ChainRow } from "./helpers";
 import { CARD, StatusPill } from "./ResultCards";
@@ -314,12 +314,15 @@ export function SubSessionPendingCard({
   } = useLiveSubSession(liveSessionId ?? "", !!liveSessionId);
   const expertId = inputExpertId ?? liveSession?.expert_id ?? null;
   const expert = expertId ? expertsById.get(expertId) : undefined;
+  // Otto's own run names no Expert: with tasks on it is a part of the task.
+  const name =
+    expert?.name ?? subWorkCardName(false, tasksOn, Boolean(inputExpertId));
 
   return (
     <div className={cn(CARD, "w-full rounded-2xl p-2.5")}>
       <div className="flex items-center gap-2.5">
         <ExpertAvatar
-          name={expert?.name ?? "Expert"}
+          name={name}
           avatarUrl={expert?.avatarUrl ?? null}
           color={expert?.color}
           size={28}
@@ -331,7 +334,7 @@ export function SubSessionPendingCard({
           tone="emphasis"
           className="min-w-0 flex-1 truncate"
         >
-          {expert?.name ?? "Expert"}
+          {name}
           {expert?.role && (
             <span className="ml-1.5 font-normal text-foreground-subtle">
               {expert.role}

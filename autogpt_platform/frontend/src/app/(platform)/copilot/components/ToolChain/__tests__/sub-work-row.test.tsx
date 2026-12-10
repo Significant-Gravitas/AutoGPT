@@ -54,6 +54,9 @@ describe("With tasks on, a part of the task's row is named by its title", () => 
       ).length,
     ).toBeGreaterThan(0);
     expect(await screen.findByText("Find the right person")).toBeDefined();
+    // The card under the row names the work, not an Expert it is not.
+    expect(screen.getByText("A part of the task")).toBeDefined();
+    expect(screen.queryByText("Expert")).toBeNull();
     expectNoPromptOrToolWords(container);
   });
 
@@ -74,9 +77,30 @@ describe("With tasks on, a part of the task's row is named by its title", () => 
     ).toBeGreaterThan(0);
     expectNoPromptOrToolWords(container);
   });
+
+  it("once done, its card is a part of the task, not an Expert", async () => {
+    renderChain(
+      subWork("output-available", {
+        status: "completed",
+        response: "Found the people to write to.",
+      }),
+      true,
+      false,
+    );
+
+    expect(await screen.findByText("A part of the task")).toBeDefined();
+    expect(screen.queryByText("Expert")).toBeNull();
+  });
 });
 
 describe("With tasks off, a part of the task's row is as it was", () => {
+  it("names its card Expert, as on dev", async () => {
+    renderChain(subWork("input-available"), false, true);
+
+    expect(await screen.findByText("Expert")).toBeDefined();
+    expect(screen.queryByText("A part of the task")).toBeNull();
+  });
+
   it("names it a subtask and quotes its prompt, as on dev", async () => {
     renderChain(subWork("input-available"), false, true);
 

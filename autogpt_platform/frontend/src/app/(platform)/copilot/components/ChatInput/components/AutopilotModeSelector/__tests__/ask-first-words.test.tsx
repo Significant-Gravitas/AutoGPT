@@ -29,13 +29,16 @@ describe("Ask first's description", () => {
     flags.tasks = false;
   });
 
-  it("with tasks on, says work inside the platform runs, never a sandbox", async () => {
+  it("with tasks on, says only reading, research and notes run, never a sandbox", async () => {
     flags.tasks = true;
     const askFirst = await openModes();
 
     expect(askFirst.textContent).toContain(
-      "Asks before every edit or outside action. Work that stays inside the platform runs.",
+      "Asks before every edit or outside action. Reading, research and notes in its own workspace run without asking.",
     );
+    // Ask first asks before work that stays inside the platform too:
+    // starting a part of the task, messaging a chat, scheduling.
+    expect(askFirst.textContent).not.toMatch(/inside the platform/i);
     expect(document.body.textContent).not.toMatch(/sandbox/i);
   });
 

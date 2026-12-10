@@ -25,8 +25,8 @@ const CONTINUE_A_STEP = {
 export const TASKS_ON_CATALOG: Record<string, ToolMeta> = {
   find_block: {
     category: "block",
-    running: "Looking for what can do",
-    done: "Found what can do",
+    running: "Looking for what can help with",
+    done: "Looked for what can help with",
     subject: (input) => quoted(input, "query"),
     alone: {
       running: "Looking for what can help",
