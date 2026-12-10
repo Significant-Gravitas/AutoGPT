@@ -1,0 +1,5 @@
+onlyBuiltDependencies:
+  - esbuild
+  - workerd
+
+trustPolicy: no-downgrade
