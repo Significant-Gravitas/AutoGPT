@@ -50,12 +50,11 @@ describe("The to-do list's row calls its items steps while tasks are on", () => 
         name: /^Updated the steps, searched the web$/,
       }),
     ).toBeDefined();
-    expect(screen.getAllByText("Updated the steps").length).toBeGreaterThan(0);
     expect(screen.queryByText(/tasks/i)).toBeNull();
   });
 
   it("a running list says it is updating the steps", () => {
-    renderChain([todoPart("input-available")], true, true);
+    renderChain([searchPart(), todoPart("input-available")], true, true);
 
     expect(screen.getAllByText(/^Updating the steps/).length).toBeGreaterThan(
       0,
@@ -74,7 +73,7 @@ describe("The to-do list's row calls its items steps while tasks are on", () => 
 });
 
 describe("The to-do list's row has no list of its own while tasks are on", () => {
-  it("with tasks on, the to-do row shows no list", async () => {
+  it("with tasks on, the to-do list is not a row: the heading names it and the list shows the rest", async () => {
     renderChain([todoPart("output-available"), searchPart()], true);
     await userEvent.click(
       screen.getByRole("button", {
@@ -82,15 +81,27 @@ describe("The to-do list's row has no list of its own while tasks are on", () =>
       }),
     );
 
-    expect(screen.getAllByText("Updated the steps").length).toBeGreaterThan(0);
-    // The row says what happened and opens nothing: the task card is the
-    // one place its steps show.
-    expect(
-      screen.queryByRole("button", { name: /^Updated the steps$/ }),
-    ).toBeNull();
+    // The task card is the one place its steps show, so the chain lists
+    // only the other work.
+    expect(screen.queryByText("Updated the steps")).toBeNull();
+    expect(screen.getAllByText(/^Searched/).length).toBeGreaterThan(0);
     expect(screen.queryByText("Find the studios")).toBeNull();
     expect(screen.queryByText("Todos updated")).toBeNull();
   });
+
+  it.each([
+    ["settled", "output-available", false],
+    ["streaming", "input-available", true],
+  ])(
+    "with tasks on, a %s chain of only the to-do list draws nothing",
+    (_, state, streaming) => {
+      const { container } = renderChain([todoPart(state)], true, streaming);
+
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(screen.queryByText(/the steps/)).toBeNull();
+      expect(container.textContent).toBe("");
+    },
+  );
 
   it("with tasks off the list shows, as it always has", async () => {
     renderChain([todoPart("output-available"), searchPart()], false);

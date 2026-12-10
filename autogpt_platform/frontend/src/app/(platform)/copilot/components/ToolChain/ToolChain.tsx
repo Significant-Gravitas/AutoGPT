@@ -44,7 +44,7 @@ import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
 import { ChainRowView } from "./ChainRowView";
 import { useNoteRunningSteps } from "./StepClock";
 import { applyHeldOutcome } from "./heldRow";
-import { inStepsWords } from "./stepsWords";
+import { hasNoStepsBody, inStepsWords } from "./stepsWords";
 import { useHeldAnswersStore } from "../ApprovalQueue/heldAnswersStore";
 import {
   type ChainRow,
@@ -299,9 +299,13 @@ export function ToolChain({
       },
     ];
   });
+  // With tasks on, the to-do list's row is left out: the task card is the
+  // chat's one place its steps show, and the heading still names it.
   const shownRows = rows.filter(
     (row) =>
-      !row.lifted && !askedRecords.some((record) => record.key === row.key),
+      !row.lifted &&
+      !askedRecords.some((record) => record.key === row.key) &&
+      !hasNoStepsBody(row, tasksOn),
   );
   const liftedRows = rows.filter((row) => row.lifted);
 
