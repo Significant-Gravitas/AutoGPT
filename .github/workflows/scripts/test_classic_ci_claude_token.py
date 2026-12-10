@@ -10,8 +10,10 @@ own spend limit. These tests keep the workflows inside that rule:
 - tokens only in classic-* workflows, in jobs that can't do anything else;
 - no token for a fork or Dependabot pull request or another branch;
 - the token only in the environment of the steps that call Claude;
-- paid runs skipped for docs-only changes, and the regression run kept to
-  weekly runs, pushes to master and manual runs.
+- unit tests still run when the exchange fails, while jobs that only call
+  Claude fail on it;
+- paid runs skipped for docs-only changes, scheduled at most weekly, and the
+  regression run kept to weekly runs, pushes to master and manual runs.
 """
 
 from __future__ import annotations
@@ -32,14 +34,29 @@ README_WORKFLOW = WORKFLOWS / "readme-translation-sync.yml"
 TOKEN_OUTPUT = "${{ steps.claude.outputs.token }}"
 REPOSITORY = "Significant-Gravitas/AutoGPT"
 
-CLAUDE_JOBS = {
-    ("classic-autogpt-ci.yml", "test"),
-    ("classic-autogpts-ci.yml", "serve-agent-protocol"),
-    ("classic-benchmark-ci.yml", "benchmark-tests"),
-    ("classic-benchmark-ci.yml", "regression-tests"),
-    ("classic-forge-ci.yml", "test"),
+# The runs (named in TOKEN_RUNS below) each job that calls Claude spends on.
+EVERY_TOKEN_RUN_BUT_WEEKLY = {
+    "pull request from this repository",
+    "push to dev",
+    "push to master",
+    "manual run on dev",
 }
-REGRESSION_JOB = ("classic-benchmark-ci.yml", "regression-tests")
+SPENDS_ON = {
+    ("classic-autogpt-ci.yml", "test"): EVERY_TOKEN_RUN_BUT_WEEKLY,
+    ("classic-autogpts-ci.yml", "serve-agent-protocol"): EVERY_TOKEN_RUN_BUT_WEEKLY,
+    ("classic-benchmark-ci.yml", "benchmark-tests"): EVERY_TOKEN_RUN_BUT_WEEKLY,
+    ("classic-benchmark-ci.yml", "regression-tests"): {
+        "push to master",
+        "weekly run",
+        "manual run on dev",
+    },
+    ("classic-forge-ci.yml", "test"): EVERY_TOKEN_RUN_BUT_WEEKLY,
+}
+CLAUDE_JOBS = set(SPENDS_ON)
+# Jobs that also run unit tests. A failed exchange mustn't stop those, so their
+# token step carries on and the live Claude tests skip. Jobs that only call
+# Claude fail instead, which is how a broken federation rule shows up.
+UNIT_TEST_JOBS = {("classic-autogpt-ci.yml", "test"), ("classic-forge-ci.yml", "test")}
 
 
 def load(path: pathlib.Path) -> dict:
@@ -141,15 +158,14 @@ NO_TOKEN = {
     "manual run on a feature branch": run("workflow_dispatch", "refs/heads/feature"),
 }
 
-# Runs the rule accepts, and which of them each kind of job should spend on.
+# Runs the rule accepts; SPENDS_ON says which of them each job spends on.
 # The schedule always runs on master, the default branch.
-OWN_PULL_REQUEST = pull_request(REPOSITORY, "a-maintainer")
-EXPECTED = {
-    "pull request from this repository": (OWN_PULL_REQUEST, True, False),
-    "push to dev": (run("push", "refs/heads/dev"), True, False),
-    "push to master": (run("push", "refs/heads/master"), True, True),
-    "weekly run": (run("schedule", "refs/heads/master"), True, True),
-    "manual run on dev": (run("workflow_dispatch", "refs/heads/dev"), True, True),
+TOKEN_RUNS = {
+    "pull request from this repository": pull_request(REPOSITORY, "a-maintainer"),
+    "push to dev": run("push", "refs/heads/dev"),
+    "push to master": run("push", "refs/heads/master"),
+    "weekly run": run("schedule", "refs/heads/master"),
+    "manual run on dev": run("workflow_dispatch", "refs/heads/dev"),
 }
 
 
@@ -200,11 +216,23 @@ class WhoGetsAToken(unittest.TestCase):
 
     def test_claude_jobs_get_a_token_where_they_should(self) -> None:
         for path, job_id, job, step in token_steps():
-            regression = (path.name, job_id) == REGRESSION_JOB
-            for scenario, (context, basic, weekly) in EXPECTED.items():
+            on = triggers(load(path))
+            for scenario, context in TOKEN_RUNS.items():
+                if context["event_name"] not in on:
+                    continue  # this workflow never starts on that event
                 with self.subTest(workflow=path.name, job=job_id, run=scenario):
-                    expected = weekly if regression else basic
-                    self.assertEqual(gate_allows(job, step, context), expected)
+                    self.assertEqual(
+                        gate_allows(job, step, context),
+                        scenario in SPENDS_ON[(path.name, job_id)],
+                    )
+
+    def test_only_unit_test_jobs_carry_on_after_a_failed_exchange(self) -> None:
+        for path, job_id, _, step in token_steps():
+            with self.subTest(workflow=path.name, job=job_id):
+                self.assertIs(
+                    step.get("continue-on-error", False),
+                    (path.name, job_id) in UNIT_TEST_JOBS,
+                )
 
 
 class TheTokenStaysInTheClaudeSteps(unittest.TestCase):
@@ -285,6 +313,17 @@ class PaidRuns(unittest.TestCase):
         on = triggers(load(WORKFLOWS / "classic-benchmark-ci.yml"))
         self.assertEqual(len(on["schedule"]), 1)
         self.assertIn("workflow_dispatch", on)
+
+    def test_claude_workflows_run_on_a_schedule_at_most_weekly(self) -> None:
+        for name in sorted({name for name, _ in CLAUDE_JOBS}):
+            for entry in triggers(load(WORKFLOWS / name)).get("schedule") or []:
+                with self.subTest(workflow=name, cron=entry["cron"]):
+                    minute, hour, day, month, weekday = entry["cron"].split()
+                    # One fixed minute, hour and weekday, on any date.
+                    self.assertTrue(
+                        all(field.isdigit() for field in (minute, hour, weekday))
+                    )
+                    self.assertEqual((day, month), ("*", "*"))
 
 
 if __name__ == "__main__":

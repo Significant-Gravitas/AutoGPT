@@ -48,12 +48,14 @@ jobs:
   benchmark-tests:
     # Calls Claude, so it runs only where the federation rule gives out a token:
     # pull requests from this repository's branches, and dev and master. Fork
-    # pull requests get no OIDC token, and Dependabot's shouldn't spend.
+    # pull requests get no OIDC token, and Dependabot's shouldn't spend. The
+    # weekly schedule is for the regression run only.
     if: >-
       (github.event_name == 'pull_request'
       && github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.login != 'dependabot[bot]')
       || (github.event_name != 'pull_request'
+      && github.event_name != 'schedule'
       && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master'))
     runs-on: ubuntu-latest
     timeout-minutes: 30

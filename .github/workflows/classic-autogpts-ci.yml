@@ -1,9 +1,9 @@
 name: Classic - Agent smoke tests
 
+# No schedule: each run makes paid Claude calls, and the benchmark's weekly
+# regression run already checks Classic against the live model.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '0 8 * * *'
   push:
     branches: [ master, dev, ci-test* ]
     paths:

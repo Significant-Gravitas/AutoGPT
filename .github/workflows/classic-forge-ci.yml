@@ -81,6 +81,9 @@ jobs:
           && github.event.pull_request.user.login != 'dependabot[bot]')
           || (github.event_name != 'pull_request'
           && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master'))
+        # A failed exchange mustn't stop the unit tests: the live tests skip
+        # without a token, and the benchmark job still fails on it.
+        continue-on-error: true
         uses: $/.github/actions/classic-ci-claude-token
 
       - name: Run pytest with coverage
