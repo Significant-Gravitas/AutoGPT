@@ -166,6 +166,7 @@ from backend.data.collections.rule_dispatch import (
 )
 from backend.data.collections.rule_store import (
     delete_rule,
+    estimate_rule,
     list_rules,
     paused_rules,
     set_rule,
@@ -692,6 +693,7 @@ class DatabaseManager(AppService):
     graph_created_by = _(graph_created_by)
     list_rules = _(list_rules)
     set_rule = _(set_rule)
+    estimate_rule = _(estimate_rule)
     update_rule = _(update_rule)
     delete_rule = _(delete_rule)
     paused_rules = _(paused_rules)
@@ -1377,6 +1379,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     graph_created_by = d.graph_created_by
     list_rules = d.list_rules
     set_rule = d.set_rule
+    estimate_rule = d.estimate_rule
     update_rule = d.update_rule
     delete_rule = d.delete_rule
     paused_rules = d.paused_rules

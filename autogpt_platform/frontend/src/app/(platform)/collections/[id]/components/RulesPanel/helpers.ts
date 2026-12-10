@@ -1,3 +1,4 @@
+import { formatCents } from "@/app/(platform)/copilot/components/usageHelpers";
 import type { CollectionRuleInfo } from "@/app/api/__generated__/models/collectionRuleInfo";
 
 export function ruleSentence(rule: CollectionRuleInfo) {
@@ -20,4 +21,11 @@ export function runsLine(rule: CollectionRuleInfo) {
   const ran = rule.runs_last_hour ?? 0;
   const times = ran === 1 ? "once" : `${ran} times`;
   return `Ran ${times} in the last hour · at most ${rule.hourly_cap} an hour and ${rule.daily_cap.toLocaleString("en-US")} a day`;
+}
+
+export function costLine(rule: CollectionRuleInfo) {
+  const runs = rule.runs_last_30_days ?? 0;
+  if (runs === 0) return "No runs in the last 30 days";
+  const counted = runs === 1 ? "1 run" : `${runs.toLocaleString("en-US")} runs`;
+  return `${formatCents(rule.cost_last_30_days_cents ?? 0)} in the last 30 days, over ${counted}`;
 }

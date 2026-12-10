@@ -12,6 +12,7 @@ from backend.copilot.constants import AUTOPILOT_NAME
 from backend.copilot.gate.review import GATE_NODE_PREFIX, GateReviewPayload
 from backend.copilot.model import ChatSessionInfo, PendingQuestion
 from backend.copilot.scheduled_chats.service import PausedScheduledChat
+from backend.data.collections.rule_model import PausedRuleNotice
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 
 from .helpers import setup_count, to_home_expert
@@ -30,6 +31,7 @@ def compose_attention_items(
     credits_balance: int | None,
     questions: list[ChatSessionInfo] | None = None,
     paused_chats: list[PausedScheduledChat] | None = None,
+    paused_rules: list[PausedRuleNotice] | None = None,
 ) -> list[HomeAttentionItem]:
     expert_by_id = {expert.id: expert for expert in experts}
     items = [_review_attention(review, now) for review in reviews]
@@ -37,6 +39,7 @@ def compose_attention_items(
         _expert_attention(expert) for expert in experts if _needs_attention(expert)
     )
     items.extend(_paused_chat_attention(chat) for chat in paused_chats or [])
+    items.extend(_paused_rule_attention(rule) for rule in paused_rules or [])
     items.extend(
         _question_attention(session, question, expert_by_id)
         for session, question in _open_questions(questions or [])
@@ -230,6 +233,23 @@ def _paused_chat_attention(chat: PausedScheduledChat) -> HomeAttentionItem:
         why_it_matters="It won't run again until it is fixed and resumed.",
         created_at=as_utc(chat.paused_at),
         primary_action=HomeAction(label="Fix it", href=href),
+    )
+
+
+def _paused_rule_attention(rule: PausedRuleNotice) -> HomeAttentionItem:
+    """A collection rule that stopped itself at one of its limits. Its switch
+    on the collection's page resumes it, so the item goes there."""
+    return HomeAttentionItem(
+        id=f"paused-rule-{rule.rule_id}",
+        kind="paused",
+        priority="high",
+        title=f"Rule “{rule.rule_name}” on {rule.collection_name}",
+        description=f"Paused: {rule.reason}.",
+        why_it_matters="It won't run again until you switch it back on.",
+        created_at=as_utc(rule.paused_at),
+        primary_action=HomeAction(
+            label="Resume", href=f"/collections/{quote(rule.collection_id)}#rules"
+        ),
     )
 
 
