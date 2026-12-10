@@ -14,7 +14,6 @@ from .design_page import (
 )
 
 _FLAG = "backend.copilot.tools.design_page.is_feature_enabled"
-_VISUAL_ANSWERS_FLAG = "backend.copilot.tools.render_ui.is_feature_enabled"
 
 
 def _session(**metadata: object) -> ChatSession:
@@ -62,18 +61,12 @@ async def test_with_the_flag_off_a_turn_declares_exactly_what_dev_declares() -> 
     """The page tool costs a flag-off turn nothing: its tool list is the one
     the registry gives without the tool."""
     session = _session()
-    with (
-        patch(_FLAG, AsyncMock(return_value=False)),
-        patch(_VISUAL_ANSWERS_FLAG, AsyncMock(return_value=False)),
-    ):
+    with patch(_FLAG, AsyncMock(return_value=False)):
         hidden = await flag_disabled_tools(session)
     without_the_tool = get_available_tools(disabled_tools=hidden | {DESIGN_PAGE_TOOL})
 
     assert get_available_tools(disabled_tools=hidden) == without_the_tool
-    with (
-        patch(_FLAG, AsyncMock(return_value=True)),
-        patch(_VISUAL_ANSWERS_FLAG, AsyncMock(return_value=False)),
-    ):
+    with patch(_FLAG, AsyncMock(return_value=True)):
         hidden_flag_on = await flag_disabled_tools(session)
     names = {
         t["function"]["name"]
