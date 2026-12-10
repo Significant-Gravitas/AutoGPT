@@ -76,7 +76,7 @@ def _flags(auto_mode: bool = True):
     async def read(flag, user_id, default=False):
         return values[flag]
 
-    return patch(f"{_GATE}.is_feature_enabled", AsyncMock(side_effect=read))
+    return patch(f"{_GATE}.get_flag_variant", AsyncMock(side_effect=read))
 
 
 @pytest.fixture

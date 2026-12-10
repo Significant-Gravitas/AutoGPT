@@ -322,8 +322,8 @@ from ._test_data import make_session
 # dev a8af1a85568 plus the interview:
 #     merged tree                                 78,393 (90 tools)
 #     + headroom                      +300        78,693
-# render_ui's block schema adds its whole size. Only sessions with
-# copilot-visual-answers on declare it:
+# render_ui's block schema adds its whole size. Only sessions a person
+# reads declare it:
 #     dev + render_ui                 +4,402      82,606
 # Raised for request_work_check and flag_mistake, the two tools this PR adds:
 # both open a chat card, so they must be eager. Measured on this branch,

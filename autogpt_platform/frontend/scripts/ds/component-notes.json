@@ -87,7 +87,6 @@
   "molecules/TypingText": "Use for revealing a string character by character with a blinking caret while active is true.",
   "molecules/WorkflowAvatar": "Use for a workflow's picture at 18 or 36px, falling back to a generated image from its name. Not for experts (use ExpertAvatar).",
   "molecules/YouTubeEmbed": "Use for embedding a YouTube link; the player loads only after marketing-cookie consent, otherwise it shows a notice and a link out.",
-  "molecules/file-tree": "Use for a collapsible, selectable folder and file tree. Not for a single expandable section (use Accordion or Collapsible).",
   "organisms/ApprovalFields": "Use for the read-only label/value list of a held tool call's arguments on an approval card. Not for editable review data (use PendingReviewCard).",
   "organisms/AttentionCard": "Use as the compound base for attention cards and notices. Not for review data (use PendingReviewCard).",
   "organisms/BriefingCard": "Use for the home Recap card that lists a briefing's workflow runs, one row per run, with show-all expansion. Not for pending approvals (use NeedsAttentionList).",

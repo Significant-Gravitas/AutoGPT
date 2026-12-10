@@ -17,7 +17,7 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 @pytest.fixture
 def gate_on(mocker):
-    mocker.patch("backend.copilot.gate.is_feature_enabled", return_value=True)
+    mocker.patch("backend.copilot.gate.get_flag_variant", return_value=True)
 
 
 @pytest.fixture

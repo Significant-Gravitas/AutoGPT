@@ -1,4 +1,4 @@
-import { SUB_WORK_NAME } from "../../tools/GenericTool/subWorkWords";
+import { SUB_WORK_NAME } from "../GenericTool/subWorkWords";
 
 /** The cards under the chain's rows, with tasks on, name the outcome: a step,
  *  a part of the task. With tasks off every line reads as on dev. */

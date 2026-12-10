@@ -2,11 +2,8 @@ import type { ToolUIPart } from "ai";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { backendToastCopy } from "../../../copilotStreamErrorHandlers";
-import {
-  getAnimationText,
-  getToolCategory,
-} from "../../../tools/GenericTool/helpers";
-import { subWorkHeading } from "../../../tools/GenericTool/subWorkWords";
+import { getAnimationText, getToolCategory } from "../../GenericTool/helpers";
+import { subWorkHeading } from "../../GenericTool/subWorkWords";
 import { desktopStartFailure } from "../../ArtifactPanel/components/desktopStartFailure";
 import { modeOptions } from "../../ChatInput/components/AutopilotModeSelector/helpers";
 import {

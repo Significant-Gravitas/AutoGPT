@@ -1,6 +1,14 @@
 import { DiscordError, getMember, removeRole, addRole, type Member } from "./discord";
 import { DAY, HOUR, MINUTE, log, type Deps, type Env } from "./env";
-import { markApplied, parseExtraState, recordGivenExtra, scheduleApply, type ExtraEntry, type LinkRow } from "./store";
+import {
+  dropExtraEntries,
+  markApplied,
+  parseExtraState,
+  recordGivenExtra,
+  scheduleApply,
+  type ExtraEntry,
+  type LinkRow,
+} from "./store";
 import { earnedExtras, pickTier, type ExtraRole, type Tier } from "./tier";
 
 export type ApplyOutcome = "applied" | "not_member" | "screening" | "failed";
@@ -45,6 +53,8 @@ function refused(error: unknown): boolean {
 // A refusal from Discord is logged and tried again on the member's next
 // recheck, not every five minutes. A role the bot gives is recorded the moment
 // Discord accepts it, so another change failing later on the run can't lose it.
+// `record.state` follows the stored record through those writes, for the
+// final save's compare-and-set.
 async function applyExtras(
   env: Env,
   deps: Deps,
@@ -54,6 +64,7 @@ async function applyExtras(
   extras: readonly ExtraRole[],
   now: number,
   added: string[],
+  record: { state: string },
 ): Promise<ExtraEntry[]> {
   const earned = earnedExtras(extras, link.opened_prs, link.merged_prs).map((extra) => extra.role_id);
   const entries = new Map(parseExtraState(link.extra_state).map((entry) => [entry.role_id, entry]));
@@ -69,7 +80,10 @@ async function applyExtras(
       return;
     }
     const entry: ExtraEntry = { role_id: roleId, by: "bot", at: now, off: false };
-    await recordGivenExtra(env, link.discord_id, entry);
+    const stored = await recordGivenExtra(env, link.discord_id, entry);
+    // The record is followed only if nothing else changed it since this apply
+    // last knew it. Otherwise the final save is refused and the link made due.
+    if (stored !== null && stored.before === record.state) record.state = stored.after;
     kept.push(entry);
     added.push(roleId);
   };
@@ -167,13 +181,20 @@ export async function applyTier(
       const removed = await change(() => removeRole(env, deps, link.discord_id, role));
       if (!removed && role === link.applied_role_id && !tiers.some((tier) => tier.role_id === role)) applied = role;
     }
-    const extraState = JSON.stringify(await applyExtras(env, deps, link, member, tiers, extras, now, added));
-    if (await markApplied(env, link.discord_id, link.github_id, applied, extraState)) {
+    const record = { state: link.extra_state };
+    const extraState = JSON.stringify(await applyExtras(env, deps, link, member, tiers, extras, now, added, record));
+    if (await markApplied(env, link.discord_id, link.github_id, applied, extraState, record.state)) {
       link.applied_role_id = applied;
       link.extra_state = extraState;
       link.apply_due_at = null;
     } else {
+      // A relink replaced the link, or another apply changed this member's
+      // record, since this one read it. Nothing is saved, and the link is made
+      // due, so the next run sets everything again from the stored record. A
+      // relink's own apply is already due, and this write then matches nothing.
       log("apply_superseded", {});
+      await scheduleApply(env, link.discord_id, link.github_id, now);
+      link.apply_due_at = now;
     }
     return "applied";
   } catch (error) {
@@ -184,11 +205,18 @@ export async function applyTier(
   }
 }
 
+export interface StripResult {
+  // False if one of the roles couldn't be taken off.
+  done: boolean;
+  // The roles taken off, which a move that stops partway gives back.
+  removed: string[];
+}
+
 // Takes the tier roles, and the extra roles the bot gave, off a member whose
-// link is going away, and on a move also the GitHub Linked badge. Returns
-// false if one of those roles couldn't be taken off. The badge is best effort:
-// Discord may refuse to remove a role that has link requirements. An extra
-// role the member already had, or that a person took off, is left alone.
+// link is going away, and on a move also the GitHub Linked badge. The badge is
+// best effort: Discord may refuse to remove a role that has link
+// requirements. An extra role the member already had, or that a person took
+// off, is left alone.
 export async function stripTierRoles(
   env: Env,
   deps: Deps,
@@ -196,22 +224,25 @@ export async function stripTierRoles(
   tiers: readonly Tier[],
   extras: readonly ExtraRole[],
   includeBadge: boolean,
-): Promise<boolean> {
+): Promise<StripResult> {
   let roles: string[];
+  const removed: string[] = [];
   try {
     const member = await getMember(env, deps, link.discord_id);
-    if (member === null) return true;
+    if (member === null) return { done: true, removed };
     roles = member.roles;
     const managed = tierRoleIds(tiers, link, extras);
     for (const entry of parseExtraState(link.extra_state)) {
       if (entry.by === "bot" && !entry.off) managed.add(entry.role_id);
     }
     for (const role of roles) {
-      if (managed.has(role)) await removeRole(env, deps, link.discord_id, role);
+      if (!managed.has(role)) continue;
+      await removeRole(env, deps, link.discord_id, role);
+      removed.push(role);
     }
   } catch (error) {
     log("strip_roles_failed", { error: String(error) });
-    return false;
+    return { done: false, removed };
   }
   if (includeBadge && env.BADGE_ROLE_ID && roles.includes(env.BADGE_ROLE_ID)) {
     try {
@@ -220,5 +251,36 @@ export async function stripTierRoles(
       log("badge_removal_refused", { error: String(error) });
     }
   }
-  return true;
+  return { done: true, removed };
+}
+
+// A move that stopped partway, with the link still on `link`, gives back what
+// it took off. The link is also made due, so the next cron run sets anything
+// it couldn't give back. An extra role the bot gave that couldn't be given
+// back loses its entry, so that run gives it again as the bot's instead of
+// reading it as a removal by a person.
+export async function restoreAfterAbortedMove(
+  env: Env,
+  deps: Deps,
+  link: LinkRow,
+  removed: readonly string[],
+  now: number,
+): Promise<void> {
+  try {
+    const lost: string[] = [];
+    for (const role of removed) {
+      try {
+        await addRole(env, deps, link.discord_id, role);
+      } catch (error) {
+        log("restore_role_failed", { error: String(error) });
+        lost.push(role);
+      }
+    }
+    const given = parseExtraState(link.extra_state).filter((entry) => entry.by === "bot" && !entry.off);
+    const lostExtras = lost.filter((role) => given.some((entry) => entry.role_id === role));
+    if (lostExtras.length > 0) await dropExtraEntries(env, link.discord_id, link.github_id, lostExtras);
+    await scheduleApply(env, link.discord_id, link.github_id, now);
+  } catch (error) {
+    log("restore_after_move_failed", { error: String(error) });
+  }
 }

@@ -103,9 +103,7 @@ def the_engine_and_the_gate(mocker, tasks_on):
     """Approvals on (the gate asks in ask_first), tasks on for the keeper,
     the chat's alert and the API, and a chat platform this deployment can
     post to, so the dispatcher finds the tool by its id."""
-    mocker.patch(
-        "backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)
-    )
+    mocker.patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True))
     mocker.patch.object(keeper, "tasks_enabled", return_value=True)
     mocker.patch.object(review_alerts, "tasks_enabled", return_value=True)
     mocker.patch.object(

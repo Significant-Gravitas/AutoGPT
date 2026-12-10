@@ -57,9 +57,7 @@ async def user_id() -> AsyncIterator[str]:
 def the_gate(mocker):
     """Approvals on (the gate asks in ask_first), and a chat platform this
     deployment can post to, so the dispatcher finds the tool by its id."""
-    mocker.patch(
-        "backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)
-    )
+    mocker.patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True))
     mocker.patch.object(
         PostToChatPlatformTool,
         "is_available",

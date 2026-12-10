@@ -12,11 +12,8 @@ import { LinkSquare01Icon } from "@hugeicons/core-free-icons";
 import type { ToolUIPart } from "ai";
 import Link from "next/link";
 import { useContext, useEffect, useRef, useState } from "react";
-import {
-  getAnimationText,
-  getToolCategory,
-} from "../../tools/GenericTool/helpers";
-import { plainTitle } from "../../tools/GenericTool/subWorkWords";
+import { getAnimationText, getToolCategory } from "../GenericTool/helpers";
+import { plainTitle } from "../GenericTool/subWorkWords";
 import { useExpertMap } from "../../useExpertMap";
 import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
 import { openSubWorkLabel, subWorkCardName } from "./cardWords";

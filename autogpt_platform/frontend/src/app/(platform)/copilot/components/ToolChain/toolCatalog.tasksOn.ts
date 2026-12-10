@@ -1,5 +1,5 @@
 import { getBlockDisplayName } from "../../helpers/toolDisplay";
-import { plainTitle } from "../../tools/GenericTool/subWorkWords";
+import { plainTitle } from "../GenericTool/subWorkWords";
 import {
   quoted,
   quotedName,
