@@ -106,6 +106,18 @@ export function useApprovalQueue({
     seen.current = new Map(items.map((item) => [item.reviewId, item]));
   }, [items]);
 
+  // null closes the note; an empty string opens it.
+  function setNote(ids: string[], text: string | null) {
+    setNotes((prev) => {
+      const next = { ...prev };
+      ids.forEach((id) => {
+        if (text === null) delete next[id];
+        else next[id] = text;
+      });
+      return next;
+    });
+  }
+
   async function answer(
     batch: ApprovalItem[],
     approved: boolean,
@@ -164,18 +176,6 @@ export function useApprovalQueue({
       return next;
     });
     return ok;
-  }
-
-  // null closes the note; an empty string opens it.
-  function setNote(ids: string[], text: string | null) {
-    setNotes((prev) => {
-      const next = { ...prev };
-      ids.forEach((id) => {
-        if (text === null) delete next[id];
-        else next[id] = text;
-      });
-      return next;
-    });
   }
 
   // Starts the turn with what is answered; the rest stay here, still answerable.
