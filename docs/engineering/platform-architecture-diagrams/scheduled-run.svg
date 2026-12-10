@@ -1,0 +1,327 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg width="1529pt" height="835.6pt" viewBox="0.00 0.00 1529 835.6" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<defs>
+<g id="i0" transform="scale(1.125)"><rect width="24" height="24" rx="4" fill="#C35A17"/><g transform="translate(4.2 4.2) scale(0.65)" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M2.5 8h19"/><path d="M10 11.5l-2.5 2.5 2.5 2.5M14 11.5l2.5 2.5-2.5 2.5"/></g></g>
+<g id="i1" transform="scale(1.125)"><rect width="24" height="24" rx="4" fill="#A8306F"/><g transform="translate(4.2 4.2) scale(0.65)" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="8" width="4.5" height="8" rx="1"/><rect x="9.75" y="8" width="4.5" height="8" rx="1"/><path d="M17 12h4.5M19.5 9.5l2 2.5-2 2.5"/></g></g>
+<g id="i2" transform="scale(1.125)"><rect width="24" height="24" rx="4" fill="#3D5A80"/><g fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6.5" width="10" height="11" rx="1.5"/><path d="M11 12h9M17.5 9.5l2.5 2.5-2.5 2.5"/></g></g>
+<g id="i3" transform="scale(1.125)"><rect width="24" height="24" rx="4" fill="#0E7F78"/><g transform="translate(4.2 4.2) scale(0.65)" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M13 6.5l-4.5 6.5h4l-1.5 4.5 4.5-6.5h-4z"/></g></g>
+<g id="i4" transform="scale(1.125)"><rect width="24" height="24" rx="4" fill="#9A6A12"/><g transform="translate(4.2 4.2) scale(0.65)" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8l8.5 4.6v9.2L12 21.2l-8.5-4.6V7.4z"/><path d="M3.5 7.4L12 12l8.5-4.6M12 12v9.2"/></g></g>
+<g id="i5" transform="scale(1.125)"><rect width="24" height="24" rx="4" fill="#5E7A23"/><g transform="translate(4.2 4.2) scale(0.65)" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M2.5 13.5h19"/><circle cx="17.5" cy="16" r=".6" fill="#FFFFFF"/></g></g>
+<g id="i6" transform="scale(1.125)"><rect width="24" height="24" rx="4" fill="#2B5FA8"/><g transform="translate(4.2 4.2) scale(0.65)" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v13c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-13"/><path d="M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8"/></g></g>
+</defs>
+<rect x="0" y="0" width="1529" height="835.6" fill="#ffffff"/>
+
+<g id="graph0" class="graph" transform="scale(1 1) rotate(0) translate(4 782.6)">
+<title>G</title>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/scheduler_server" class="cluster">
+<title>cluster_docker&#45;compose.platform.yml#/resources/scheduler_server</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/scheduler_server"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="614,-692 614,-770.6 786,-770.6 786,-692 614,-692"/>
+<text text-anchor="middle" x="700" y="-725.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">scheduler_server</text>
+<text text-anchor="middle" x="700" y="-712.5" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;autogpt_platform&#45;backend &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/rabbitmq" class="cluster">
+<title>cluster_docker&#45;compose.platform.yml#/resources/rabbitmq</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/rabbitmq"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="625,-521 625,-599.6 776,-599.6 776,-521 625,-521"/>
+<text text-anchor="middle" x="700.5" y="-554.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">graph_execution_queue_v2</text>
+<text text-anchor="middle" x="700.5" y="-541.5" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;RabbitMQ 4.1.4 &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/executor" class="cluster">
+<title>cluster_docker&#45;compose.platform.yml#/resources/executor</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/executor"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="614,-350 614,-428.6 786,-428.6 786,-350 614,-350"/>
+<text text-anchor="middle" x="700" y="-383.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">executor</text>
+<text text-anchor="middle" x="700" y="-370.5" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;autogpt_platform&#45;backend &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/database_manager" class="cluster">
+<title>cluster_docker&#45;compose.platform.yml#/resources/database_manager</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/database_manager"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="8,-165.8 8,-257.6 180,-257.6 180,-165.8 8,-165.8"/>
+<text text-anchor="middle" x="94" y="-212.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">database_manager (RPC)</text>
+<text text-anchor="middle" x="94" y="-199.5" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;[database_manager] &#160;</text>
+<text text-anchor="middle" x="94" y="-186.3" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;autogpt_platform&#45;backend &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.yml#/resources/db" class="cluster">
+<title>cluster_docker&#45;compose.yml#/resources/db</title>
+<g id="a_NDID_docker&#45;compose.yml#/resources/db"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="8,-8 8,-86.6 180,-86.6 180,-8 8,-8"/>
+<text text-anchor="middle" x="94" y="-41.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">PostgreSQL (platform schema)</text>
+<text text-anchor="middle" x="94" y="-28.5" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;[db] pgvector pg15 &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_#/actors/llmProviders" class="cluster">
+<title>cluster_#/actors/llmProviders</title>
+<g id="a_NDID_#/actors/llmProviders"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="243,-205.4 243,-257.6 306,-257.6 306,-205.4 243,-205.4"/>
+<text text-anchor="middle" x="274.5" y="-212.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">LLM APIs</text>
+</a>
+</g>
+</g>
+<g id="NDID_#/actors/thirdPartyApis" class="cluster">
+<title>cluster_#/actors/thirdPartyApis</title>
+<g id="a_NDID_#/actors/thirdPartyApis"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="368,-205.4 368,-257.6 450,-257.6 450,-205.4 368,-205.4"/>
+<text text-anchor="middle" x="409" y="-212.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">External APIs</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/redis&#45;0" class="cluster">
+<title>cluster_docker&#45;compose.platform.yml#/resources/redis&#45;0</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/redis&#45;0"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="518,-179 518,-257.6 666,-257.6 666,-179 518,-179"/>
+<text text-anchor="middle" x="592" y="-212.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">Redis (execution events)</text>
+<text text-anchor="middle" x="592" y="-199.5" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;[redis&#45;0] Redis 7 &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/redis&#45;1" class="cluster">
+<title>cluster_docker&#45;compose.platform.yml#/resources/redis&#45;1</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/redis&#45;1"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="734,-179 734,-257.6 882,-257.6 882,-179 734,-179"/>
+<text text-anchor="middle" x="808" y="-212.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">Redis (execution events)</text>
+<text text-anchor="middle" x="808" y="-199.5" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;[redis&#45;1] Redis 7 &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/redis&#45;2" class="cluster">
+<title>cluster_docker&#45;compose.platform.yml#/resources/redis&#45;2</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/redis&#45;2"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="950,-179 950,-257.6 1098,-257.6 1098,-179 950,-179"/>
+<text text-anchor="middle" x="1024" y="-212.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">Redis (execution events)</text>
+<text text-anchor="middle" x="1024" y="-199.5" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;[redis&#45;2] Redis 7 &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.yml#/resources/clamav" class="cluster">
+<title>cluster_docker&#45;compose.yml#/resources/clamav</title>
+<g id="a_NDID_docker&#45;compose.yml#/resources/clamav"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="1166,-179 1166,-257.6 1314,-257.6 1314,-179 1166,-179"/>
+<text text-anchor="middle" x="1240" y="-212.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">ClamAV (clamd)</text>
+<text text-anchor="middle" x="1240" y="-199.5" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;clamav/clamav&#45;debian &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/workspace&#45;data" class="cluster">
+<title>cluster_docker&#45;compose.platform.yml#/resources/workspace&#45;data</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/workspace&#45;data"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="1381,-179 1381,-257.6 1513,-257.6 1513,-179 1381,-179"/>
+<text text-anchor="middle" x="1447" y="-212.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">workspace&#45;data volume</text>
+<text text-anchor="middle" x="1447" y="-199.5" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;[workspace&#45;data] &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/scheduler_server" class="node">
+<title>docker&#45;compose.platform.yml#/resources/scheduler_server</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/scheduler_server"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="784,-768.6 616,-768.6 616,-741.6 784,-741.6 784,-768.6"/>
+<use xlink:href="#i0" x="686.5" y="-768.6"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/rabbitmq" class="node">
+<title>docker&#45;compose.platform.yml#/resources/rabbitmq</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/rabbitmq"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="772,-597.6 628,-597.6 628,-570.6 772,-570.6 772,-597.6"/>
+<use xlink:href="#i1" x="686.5" y="-597.6"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/scheduler_server&#45;docker&#45;compose.platform.yml#/resources/rabbitmq" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/scheduler_server&#45;&gt;docker&#45;compose.platform.yml#/resources/rabbitmq</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/scheduler_server&#45;docker&#45;compose.platform.yml#/resources/rabbitmq"><a xlink:title=" ">
+<path fill="none" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" d="M700,-692.0006C700,-663.6145 700,-631.6844 700,-609.972"/>
+<polygon fill="#212121" fill-opacity="0.549020" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" points="704.2001,-609.8698 700,-597.8699 695.8001,-609.8699 704.2001,-609.8698"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/executor" class="node">
+<title>docker&#45;compose.platform.yml#/resources/executor</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/executor"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="784,-426.6 616,-426.6 616,-399.6 784,-399.6 784,-426.6"/>
+<use xlink:href="#i0" x="686.5" y="-426.6"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/rabbitmq&#45;docker&#45;compose.platform.yml#/resources/executor" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/rabbitmq&#45;&gt;docker&#45;compose.platform.yml#/resources/executor</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/rabbitmq&#45;docker&#45;compose.platform.yml#/resources/executor"><a xlink:title=" ">
+<path fill="none" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" d="M700,-521.0006C700,-492.6145 700,-460.6844 700,-438.972"/>
+<polygon fill="#212121" fill-opacity="0.549020" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" points="704.2001,-438.8698 700,-426.8699 695.8001,-438.8699 704.2001,-438.8698"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/database_manager" class="node">
+<title>docker&#45;compose.platform.yml#/resources/database_manager</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/database_manager"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="178,-255.6 10,-255.6 10,-228.6 178,-228.6 178,-255.6"/>
+<use xlink:href="#i0" x="80.5" y="-255.6"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/executor&#45;docker&#45;compose.platform.yml#/resources/database_manager" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/executor&#45;&gt;docker&#45;compose.platform.yml#/resources/database_manager</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/executor&#45;docker&#45;compose.platform.yml#/resources/database_manager"><a xlink:title=" ">
+<path fill="none" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" d="M614.0001,-388.8327C489.4182,-353.6784 261.8694,-289.4691 153.9062,-259.0042"/>
+<polygon fill="#212121" fill-opacity="0.549020" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" points="154.7529,-254.8792 142.0633,-255.6624 152.4717,-262.9635 154.7529,-254.8792"/>
+</a>
+</g>
+</g>
+<g id="NDID_#/actors/llmProviders" class="node">
+<title>#/actors/llmProviders</title>
+<g id="a_NDID_#/actors/llmProviders"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="298,-255.6 250,-255.6 250,-228.6 298,-228.6 298,-255.6"/>
+<use xlink:href="#i2" x="260.5" y="-255.6"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/executor&#45;#/actors/llmProviders" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/executor&#45;&gt;#/actors/llmProviders</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/executor&#45;#/actors/llmProviders"><a xlink:title=" ">
+<path fill="none" stroke="#d81b60" stroke-width="1.5" stroke-dasharray="5,2" stroke-opacity="0.549020" d="M614.0048,-378.5808C520.6848,-341.1214 376.1294,-283.0956 309.6562,-256.4127"/>
+<polygon fill="#d81b60" fill-opacity="0.549020" stroke="#d81b60" stroke-width="1.5" stroke-opacity="0.549020" points="310.8435,-252.3636 298.1426,-251.791 307.7143,-260.159 310.8435,-252.3636"/>
+</a>
+</g>
+</g>
+<g id="NDID_#/actors/thirdPartyApis" class="node">
+<title>#/actors/thirdPartyApis</title>
+<g id="a_NDID_#/actors/thirdPartyApis"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="448,-255.6 370,-255.6 370,-228.6 448,-228.6 448,-255.6"/>
+<use xlink:href="#i2" x="395.5" y="-255.6"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/executor&#45;#/actors/thirdPartyApis" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/executor&#45;&gt;#/actors/thirdPartyApis</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/executor&#45;#/actors/thirdPartyApis"><a xlink:title=" ">
+<path fill="none" stroke="#d81b60" stroke-width="1.5" stroke-dasharray="5,2" stroke-opacity="0.549020" d="M614.0046,-362.5666C556.4732,-328.7595 483.9464,-286.1407 442.3847,-261.7178"/>
+<polygon fill="#d81b60" fill-opacity="0.549020" stroke="#d81b60" stroke-width="1.5" stroke-opacity="0.549020" points="444.5028,-258.091 432.029,-255.6325 440.2471,-265.3332 444.5028,-258.091"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/redis&#45;0" class="node">
+<title>docker&#45;compose.platform.yml#/resources/redis&#45;0</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/redis&#45;0"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="664,-255.6 520,-255.6 520,-228.6 664,-228.6 664,-255.6"/>
+<use xlink:href="#i3" x="578.5" y="-255.6"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/executor&#45;docker&#45;compose.platform.yml#/resources/redis&#45;0" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/executor&#45;&gt;docker&#45;compose.platform.yml#/resources/redis&#45;0</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/executor&#45;docker&#45;compose.platform.yml#/resources/redis&#45;0"><a xlink:title=" ">
+<path fill="none" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" d="M660.1491,-350.0027C641.6878,-320.7723 620.8528,-287.7835 607.1347,-266.0633"/>
+<polygon fill="#212121" fill-opacity="0.549020" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" points="610.6558,-263.773 600.6968,-255.8699 603.5537,-268.2585 610.6558,-263.773"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/redis&#45;1" class="node">
+<title>docker&#45;compose.platform.yml#/resources/redis&#45;1</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/redis&#45;1"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="880,-255.6 736,-255.6 736,-228.6 880,-228.6 880,-255.6"/>
+<use xlink:href="#i3" x="794.5" y="-255.6"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/executor&#45;docker&#45;compose.platform.yml#/resources/redis&#45;1" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/executor&#45;&gt;docker&#45;compose.platform.yml#/resources/redis&#45;1</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/executor&#45;docker&#45;compose.platform.yml#/resources/redis&#45;1"><a xlink:title=" ">
+<path fill="none" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" d="M739.8509,-350.0027C758.3122,-320.7723 779.1472,-287.7835 792.8653,-266.0633"/>
+<polygon fill="#212121" fill-opacity="0.549020" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" points="796.4463,-268.2585 799.3032,-255.8699 789.3442,-263.773 796.4463,-268.2585"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/redis&#45;2" class="node">
+<title>docker&#45;compose.platform.yml#/resources/redis&#45;2</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/redis&#45;2"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="1096,-255.6 952,-255.6 952,-228.6 1096,-228.6 1096,-255.6"/>
+<use xlink:href="#i3" x="1010.5" y="-255.6"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/executor&#45;docker&#45;compose.platform.yml#/resources/redis&#45;2" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/executor&#45;&gt;docker&#45;compose.platform.yml#/resources/redis&#45;2</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/executor&#45;docker&#45;compose.platform.yml#/resources/redis&#45;2"><a xlink:title=" ">
+<path fill="none" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" d="M785.9988,-367.7117C851.7357,-333.0173 939.0612,-286.9288 987.5727,-261.3255"/>
+<polygon fill="#212121" fill-opacity="0.549020" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" points="989.6506,-264.978 998.3028,-255.6624 985.7298,-257.5492 989.6506,-264.978"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.yml#/resources/clamav" class="node">
+<title>docker&#45;compose.yml#/resources/clamav</title>
+<g id="a_NDID_docker&#45;compose.yml#/resources/clamav"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="1312,-255.6 1168,-255.6 1168,-228.6 1312,-228.6 1312,-255.6"/>
+<use xlink:href="#i4" x="1226.5" y="-255.6"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/executor&#45;docker&#45;compose.yml#/resources/clamav" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/executor&#45;&gt;docker&#45;compose.yml#/resources/clamav</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/executor&#45;docker&#45;compose.yml#/resources/clamav"><a xlink:title=" ">
+<path fill="none" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" d="M785.999,-385.867C898.331,-350.2952 1091.7129,-289.0576 1185.6412,-259.3136"/>
+<polygon fill="#212121" fill-opacity="0.549020" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" points="1186.9992,-263.2892 1197.1713,-255.6624 1184.4632,-255.2811 1186.9992,-263.2892"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/workspace&#45;data" class="node">
+<title>docker&#45;compose.platform.yml#/resources/workspace&#45;data</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/workspace&#45;data"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="1510,-255.6 1384,-255.6 1384,-228.6 1510,-228.6 1510,-255.6"/>
+<use xlink:href="#i5" x="1433.5" y="-255.6"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/executor&#45;docker&#45;compose.platform.yml#/resources/workspace&#45;data" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/executor&#45;&gt;docker&#45;compose.platform.yml#/resources/workspace&#45;data</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/executor&#45;docker&#45;compose.platform.yml#/resources/workspace&#45;data"><a xlink:title=" ">
+<path fill="none" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" d="M785.9975,-393.4138C934.9847,-359.3083 1238.3374,-289.8661 1376.0995,-258.3302"/>
+<polygon fill="#212121" fill-opacity="0.549020" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" points="1377.252,-262.3751 1388.0122,-255.6032 1375.3776,-254.1869 1377.252,-262.3751"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.yml#/resources/db" class="node">
+<title>docker&#45;compose.yml#/resources/db</title>
+<g id="a_NDID_docker&#45;compose.yml#/resources/db"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="178,-84.6 10,-84.6 10,-57.6 178,-57.6 178,-84.6"/>
+<use xlink:href="#i6" x="80.5" y="-84.6"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/database_manager&#45;docker&#45;compose.yml#/resources/db" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/database_manager&#45;&gt;docker&#45;compose.yml#/resources/db</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/database_manager&#45;docker&#45;compose.yml#/resources/db"><a xlink:title=" ">
+<path fill="none" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" d="M94,-165.8035C94,-141.1051 94,-115.3703 94,-96.972"/>
+<polygon fill="#212121" fill-opacity="0.549020" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" points="98.2001,-96.8698 94,-84.8699 89.8001,-96.8699 98.2001,-96.8698"/>
+</a>
+</g>
+</g>
+<g class="step"><rect x="692.0" y="-656.5" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="700.0" y="-644.7" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">T</text></g>
+<g class="step"><rect x="692.0" y="-485.5" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="700.0" y="-473.7" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">1</text></g>
+<g class="step"><rect x="369.7" y="-330.2" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="377.7" y="-318.4" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">2</text></g>
+<g class="step"><rect x="443.8" y="-321.5" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="451.8" y="-309.7" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">4</text></g>
+<g class="step"><rect x="514.2" y="-316.6" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="522.2" y="-304.8" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">5</text></g>
+<g class="step"><rect x="623.9" y="-313.2" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="631.9" y="-301.4" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">6</text></g>
+<g class="step"><rect x="760.1" y="-313.2" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="768.1" y="-301.4" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">6</text></g>
+<g class="step"><rect x="885.2" y="-319.1" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="893.2" y="-307.3" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">6</text></g>
+<g class="step"><rect x="984.7" y="-328.4" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="992.7" y="-316.6" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">7</text></g>
+<g class="step"><rect x="1077.3" y="-332.9" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="1085.3" y="-321.1" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">8</text></g>
+<g class="step"><rect x="86.0" y="-137.0" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="94.0" y="-125.2" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">3</text></g>
+</g>
+<g class="band">
+<line x1="11.00" y1="793.80" x2="1518.00" y2="793.80" stroke="#0B2545" stroke-width="0.79"/>
+<text x="11.00" y="812.50" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="7.92" fill="#4a5068">Diagram</text>
+<text x="61.60" y="812.50" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="11.00" fill="#1a1a2e">AutoGPT Platform services and use cases (Docker Compose)</text>
+<text x="11.00" y="829.00" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="7.92" fill="#4a5068">Use case</text>
+<text x="61.60" y="829.00" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="11.00" fill="#1a1a2e">“Scheduled workflow runs”</text>
+<text x="1518.00" y="829.00" text-anchor="end" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="9.46" fill="#4a5068">835eab3</text>
+</g>
+</svg>

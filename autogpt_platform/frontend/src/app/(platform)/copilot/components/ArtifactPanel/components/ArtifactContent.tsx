@@ -3,6 +3,7 @@
 import { Text } from "@/components/atoms/Text/Text";
 import { globalRegistry } from "@/components/contextual/OutputRenderers";
 import { codeRenderer } from "@/components/contextual/OutputRenderers/renderers/CodeRenderer";
+import { SandboxedHtmlFrame } from "@/components/contextual/SandboxedHtmlFrame/SandboxedHtmlFrame";
 import { Suspense, useState } from "react";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import type { ArtifactRef } from "../../../store";
@@ -277,9 +278,8 @@ function ArtifactRenderer({
       tailwindScript + FRAGMENT_LINK_INTERCEPTOR_SCRIPT,
     );
     return (
-      <iframe
-        sandbox="allow-scripts"
-        srcDoc={wrapped}
+      <SandboxedHtmlFrame
+        html={wrapped}
         className="h-full w-full border-0"
         title={artifact.title}
       />

@@ -1,0 +1,193 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+import type { UIMessage } from "ai";
+
+import { hasAskedForPush, isPushOff } from "@/features/push/pushState";
+import { pushStatus } from "@/features/push/registerForPush";
+import type { SessionDetail } from "@/lib/api/chat";
+
+import { ChatThread } from "../components/ChatThread";
+import { setPendingFirstMessage } from "../pendingFirstMessage";
+
+const SESSION = "0b6f3c1e-5d2a-4c8b-9f1e-2a3b4c5d6e7f";
+const PRIMER = "Know when your team needs you";
+
+// The SDK's chat, cut down to what the thread reads: a send lands the
+// message at once, and the stream never starts.
+jest.mock("@ai-sdk/react", () => {
+  class Chat {
+    messages: UIMessage[];
+    status = "ready";
+    error = undefined;
+    constructor({ messages }: { messages: UIMessage[] }) {
+      this.messages = messages;
+    }
+    async sendMessage({ text }: { text: string }) {
+      this.messages = [
+        ...this.messages,
+        { id: `sent-${this.messages.length}`, role: "user", parts: [{ type: "text", text }] },
+      ];
+    }
+    async stop() {}
+    async resumeStream() {}
+    clearError() {}
+  }
+  return {
+    Chat,
+    useChat: ({ chat }: { chat: Chat }) => ({
+      messages: chat.messages,
+      status: chat.status,
+      error: chat.error,
+      setMessages: jest.fn(),
+    }),
+  };
+});
+jest.mock("../transport", () => ({ createChatTransport: jest.fn(() => ({})) }));
+jest.mock("../useAttachments", () => ({
+  useAttachments: () => ({
+    message: null,
+    attachments: [],
+    readyFiles: [],
+    attach: jest.fn(),
+    clear: jest.fn(),
+    remove: jest.fn(),
+    retry: jest.fn(),
+  }),
+}));
+jest.mock("../useMessageList", () => ({
+  useMessageList: () => ({
+    isAtEnd: true,
+    anchorNextTurn: jest.fn(),
+    handleComposerLayout: jest.fn(),
+  }),
+}));
+jest.mock("../components/MessageList", () => ({ MessageList: () => null }));
+// Both animate with Reanimated, which has no native side here; neither shows in these tests.
+jest.mock("../components/ScrollToEndButton", () => ({ ScrollToEndButton: () => null }));
+jest.mock("@/components/Toast", () => ({ Toast: () => null }));
+jest.mock("../components/Composer", () => {
+  const { Pressable: Button, Text: Label } = jest.requireActual("react-native");
+  return {
+    Composer: ({ onSend }: { onSend: (text: string) => boolean }) => (
+      <Button accessibilityRole="button" onPress={() => onSend("Plan my week")}>
+        <Label>Send</Label>
+      </Button>
+    ),
+  };
+});
+jest.mock("@/lib/session", () => ({
+  queryClient: { invalidateQueries: jest.fn(), setQueryData: jest.fn() },
+  sessionGeneration: () => 1,
+  isSessionGone: () => false,
+  signOut: jest.fn(),
+}));
+jest.mock("@/lib/api/chat", () => ({
+  chatKeys: {
+    sessions: ["chat", "sessions"],
+    session: (id: string) => ["chat", "session", id],
+  },
+  getSession: jest.fn(),
+  cancelSession: jest.fn(),
+}));
+jest.mock("@/lib/api/home", () => ({ homeKeys: { dashboard: ["home", "dashboard"] } }));
+jest.mock("@/lib/haptics", () => ({
+  tapSend: jest.fn(),
+  tapStop: jest.fn(),
+  tapReply: jest.fn(),
+}));
+jest.mock("react-native-safe-area-context", () =>
+  jest.requireActual("react-native-safe-area-context/jest/mock").default,
+);
+jest.mock("react-native-keyboard-controller", () =>
+  jest.requireActual("react-native-keyboard-controller/jest"),
+);
+jest.mock("@/features/push/registerForPush", () => ({
+  pushStatus: jest.fn(),
+  registerForPush: jest.fn(async () => "on"),
+  turnPushOff: jest.fn(async () => undefined),
+}));
+jest.mock("@/features/push/pushState", () => ({
+  hasAskedForPush: jest.fn(),
+  markAskedForPush: jest.fn(),
+  showPreviews: jest.fn(() => true),
+  saveShowPreviews: jest.fn(),
+  isPushOff: jest.fn(),
+  savePushOff: jest.fn(),
+}));
+
+function detailWith(messages: unknown[]): SessionDetail {
+  return {
+    id: SESSION,
+    messages,
+    active_stream: null,
+    expert_id: null,
+    has_more_messages: false,
+    oldest_sequence: messages.length ? 1 : null,
+  };
+}
+
+async function renderThread(detail: SessionDetail) {
+  await render(<ChatThread sessionID={SESSION} detail={detail} isCached={false} recipientName={null} />);
+}
+
+async function send() {
+  await fireEvent.press(screen.getByRole("button", { name: "Send" }));
+}
+
+beforeEach(() => {
+  jest.mocked(hasAskedForPush).mockReturnValue(false);
+  jest.mocked(isPushOff).mockReturnValue(false);
+  jest.mocked(pushStatus).mockResolvedValue("off");
+});
+
+afterEach(async () => {
+  await cleanup();
+  jest.clearAllMocks();
+});
+
+it("offers push after the first message of a new chat, and only then", async () => {
+  await renderThread(detailWith([]));
+  expect(pushStatus).not.toHaveBeenCalled();
+  expect(screen.queryByText(PRIMER)).toBeNull();
+
+  await send();
+
+  expect(await screen.findByText(PRIMER)).toBeTruthy();
+  await send();
+  expect(pushStatus).toHaveBeenCalledTimes(1);
+});
+
+it("offers push once the first message typed on Home goes out", async () => {
+  setPendingFirstMessage(SESSION, { text: "Plan my week", files: [] });
+  await renderThread(detailWith([]));
+
+  expect(await screen.findByText(PRIMER)).toBeTruthy();
+  await send();
+  expect(pushStatus).toHaveBeenCalledTimes(1);
+});
+
+it("does not offer push in a chat that already has a message from you", async () => {
+  await renderThread(
+    detailWith([
+      { role: "user", content: "Hi", sequence: 1 },
+      { role: "assistant", content: "Hello", sequence: 2 },
+    ]),
+  );
+
+  await send();
+
+  await waitFor(() => expect(screen.queryByText(PRIMER)).toBeNull());
+  expect(pushStatus).not.toHaveBeenCalled();
+});
+
+it("does not offer push in a chat whose earlier messages are not loaded yet", async () => {
+  await renderThread({
+    ...detailWith([{ role: "assistant", content: "Here is the plan", sequence: 40 }]),
+    has_more_messages: true,
+    oldest_sequence: 40,
+  });
+
+  await send();
+
+  await waitFor(() => expect(screen.queryByText(PRIMER)).toBeNull());
+  expect(pushStatus).not.toHaveBeenCalled();
+});

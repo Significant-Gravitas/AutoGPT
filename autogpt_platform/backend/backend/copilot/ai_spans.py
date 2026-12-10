@@ -247,6 +247,7 @@ def capture_turn(
     origin: str,
     tool_call_count: int,
     load_test: str | None = None,
+    surface: str | None = None,
 ) -> None:
     """Send the end of a turn: the ``$ai_trace`` of a reply, or the
     ``$ai_span`` of a subtask in the trace of the reply it works for.
@@ -258,6 +259,9 @@ def capture_turn(
     ``$ai_prompt_name`` and ``$ai_prompt_version`` name the system prompt the
     turn ran on, so PostHog can compare its versions; ``prompt_source`` is
     ``code`` when the copy in code served it, which has no version.
+    *surface* names a chat that is not ordinary chat, such as the onboarding
+    interview (``onboarding_interview.analytics_surface``); unset, the event
+    carries no ``surface``.
 
     A redelivered turn ends twice; the turn id is the event's dedup key, so
     PostHog keeps one root (or one subtask span) per turn."""
@@ -284,6 +288,8 @@ def capture_turn(
         prompt = turn_prompt()
         if prompt is not None:
             properties.update(prompt.event_properties())
+        if surface is not None:
+            properties["surface"] = surface
         if trace_id == entry.turn_id:
             properties["$ai_span_name"] = TRACE_NAME
             event = PostHogEvent.AI_TRACE
