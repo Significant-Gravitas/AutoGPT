@@ -385,6 +385,8 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Tavily Extract](block-integrations/tavily/extract.md#tavily-extract) | Extracts page content from one or more URLs using Tavily, optimized for LLM consumption |
 | [Tavily Map](block-integrations/tavily/map.md#tavily-map) | Maps a website's structure with Tavily, discovering its URLs without extracting content |
 | [Tavily Search](block-integrations/tavily/search.md#tavily-search) | Searches the web using Tavily's AI-native search API |
+| [TinyFish Fetch](block-integrations/tinyfish/fetch.md#tinyfish-fetch) | Read up to 10 URLs with TinyFish, rendering JavaScript-heavy pages in a real browser, and get clean Markdown, HTML or JSON |
+| [TinyFish Search](block-integrations/tinyfish/search.md#tinyfish-search) | Search the live web, news or research papers with TinyFish and get ranked results with titles, URLs and snippets |
 | [Treg Extract Web Page](block-integrations/treg/pages.md#treg-extract-web-page) | Read a web page's main content as clean text, through Treg's cheapest working page extractor |
 | [Treg Get LinkedIn Company](block-integrations/treg/linkedin.md#treg-get-linkedin-company) | Read a LinkedIn company page through Treg, without a LinkedIn account or scraper |
 | [Treg Get LinkedIn Profile](block-integrations/treg/linkedin.md#treg-get-linkedin-profile) | Read a LinkedIn member's public profile through Treg, without a LinkedIn account or scraper |
@@ -759,6 +761,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 |------------|-------------|
 | [Agent Executor](block-integrations/misc.md#agent-executor) | Executes an existing agent inside your agent |
 | [AutoPilot](block-integrations/misc.md#autopilot) | Execute tasks using AutoGPT AutoPilot with full access to platform tools (agent management, workspace files, web fetch, block execution, and more) |
+| [TinyFish Web Agent](block-integrations/tinyfish/agent.md#tinyfish-web-agent) | Give a TinyFish web agent a starting URL and a goal; it works through the site in a cloud browser and returns the result |
 
 ## CRM Services
 
