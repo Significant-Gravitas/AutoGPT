@@ -91,7 +91,7 @@ function canRenderCode(value: unknown, metadata?: OutputMetadata): boolean {
 
 function EditorLineNumber({ index }: { index: number }) {
   return (
-    <span className="pr-2 text-right font-mono text-xs text-foreground-secondary select-none">
+    <span className="pr-2 text-right font-mono text-caption text-foreground-secondary select-none">
       {index + 1}
     </span>
   );
@@ -101,7 +101,7 @@ function PlainCodeLines({ code }: { code: string }) {
   return code.split("\n").map((line, index) => (
     <div key={`${index}-${line}`} className="grid grid-cols-[3rem_1fr] gap-4">
       <EditorLineNumber index={index} />
-      <span className="font-mono text-sm whitespace-pre text-separator">
+      <span className="font-mono text-body whitespace-pre text-separator">
         {line || " "}
       </span>
     </div>
@@ -170,12 +170,12 @@ function HighlightedCodeBlock({
   }, [code, supportedLanguage]);
 
   return (
-    <div className="overflow-hidden rounded-lg border border-action-hover bg-foreground-base shadow-sm">
-      <div className="flex items-center justify-between border-b border-action bg-action-hover px-3 py-2">
-        <span className="truncate font-mono text-xs text-foreground-subtle">
+    <div className="overflow-hidden rounded-lg border border-surface-inverse-hover bg-fill-strong shadow-sm">
+      <div className="flex items-center justify-between border-b border-surface-inverse bg-surface-inverse-hover px-3 py-2">
+        <span className="truncate font-mono text-caption text-foreground-subtle">
           {filename || "code"}
         </span>
-        <span className="rounded bg-action px-2 py-0.5 font-mono text-caption-sm leading-inherit tracking-wide text-foreground-disabled uppercase">
+        <span className="rounded bg-surface-inverse px-2 py-0.5 font-mono text-caption-sm leading-inherit tracking-wide text-foreground-disabled uppercase">
           {supportedLanguage}
         </span>
       </div>
@@ -194,7 +194,7 @@ function HighlightedCodeBlock({
                 className="grid grid-cols-[3rem_1fr] gap-4"
               >
                 <EditorLineNumber index={index} />
-                <span className="font-mono text-sm leading-6 whitespace-pre">
+                <span className="font-mono text-body leading-6 whitespace-pre">
                   {line.length > 0
                     ? line.map((token, tokenIndex) => (
                         <span

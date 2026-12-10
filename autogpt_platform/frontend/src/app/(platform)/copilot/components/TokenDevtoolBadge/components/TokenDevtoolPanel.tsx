@@ -15,10 +15,16 @@ export function TokenDevtoolPanel({ turns, breakdown, context }: Props) {
   return (
     <>
       <div className="flex items-baseline justify-between pb-2">
-        <Text variant="body-medium-tight" as="span" tone="emphasis">
+        <Text
+          variant="body"
+          weight="medium"
+          leading="5"
+          as="span"
+          tone="emphasis"
+        >
           Context window
         </Text>
-        <Text variant="small-mono-tight" as="span" tone="muted">
+        <Text variant="small" mono leading="4" as="span" tone="muted">
           {context === null ? "—" : `~${formatTokenCount(context)}`} /{" "}
           {formatTokenCount(MODEL_CONTEXT_WINDOW)}
         </Text>
@@ -28,14 +34,14 @@ export function TokenDevtoolPanel({ turns, breakdown, context }: Props) {
         assumes a {formatTokenCount(MODEL_CONTEXT_WINDOW)} window; the backend
         threshold is configurable
       </p>
-      <p className="pt-0.5 pb-2.5 text-right font-mono text-xs text-warning">
+      <p className="pt-0.5 pb-2.5 text-right font-mono text-caption text-warning">
         summarizes ~{formatTokenCount(AUTOCOMPACT_TOKENS)}
       </p>
 
       {breakdown && <BreakdownSection breakdown={breakdown} />}
 
       {!turns?.length ? (
-        <p className="text-sm text-foreground-tertiary">
+        <p className="text-body text-foreground-tertiary">
           Live per-turn data starts with your next message.
         </p>
       ) : (

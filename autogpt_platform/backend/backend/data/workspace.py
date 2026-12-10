@@ -7,14 +7,17 @@ This module provides functions for managing user workspaces and workspace files.
 import logging
 import posixpath
 import re
+from collections.abc import Collection
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
 import pydantic
+from prisma import Prisma
 from prisma.errors import UniqueViolationError
 from prisma.models import UserWorkspace, UserWorkspaceFile
 from prisma.types import UserWorkspaceFileWhereInput
 
+from backend.data.db import transaction
 from backend.data.skill_capacity import skill_owner_folder
 from backend.data.workspace_scope import (
     SHARED_ROOTS,
@@ -22,6 +25,13 @@ from backend.data.workspace_scope import (
     resolve_expert_workspace_scope,
 )
 from backend.util.json import SafeJson
+from backend.util.platform_payment import is_platform_payment_enabled
+from backend.util.sql import escape_like
+from backend.util.text_limits import (
+    MAX_FILE_NAME_LENGTH,
+    MAX_FILE_PATH_LENGTH,
+    MAX_MIME_TYPE_LENGTH,
+)
 
 if TYPE_CHECKING:
     # Imported for typing only: workspace_folder imports this module.
@@ -70,6 +80,9 @@ class WorkspaceFile(pydantic.BaseModel):
     folder_id: Optional[str] = None
     metadata: dict = pydantic.Field(default_factory=dict)
     is_internal: bool = False
+    # Not a column: on what WorkspaceManager.write_file returns, the live file
+    # this write replaced. Kept off every serialized form of the file.
+    replaced_file_id: Optional[str] = pydantic.Field(default=None, exclude=True)
 
     @staticmethod
     def from_db(file: "UserWorkspaceFile") -> "WorkspaceFile":
@@ -146,6 +159,8 @@ async def create_workspace_file(
     checksum: Optional[str] = None,
     metadata: Optional[dict] = None,
     is_internal: bool = False,
+    storage_limit_bytes: int = 0,
+    replacing_file_id: Optional[str] = None,
 ) -> WorkspaceFile:
     """
     Create a new workspace file record.
@@ -168,6 +183,11 @@ async def create_workspace_file(
         checksum: Optional SHA256 checksum
         metadata: Optional additional metadata
         is_internal: Otto's own working file, left out of the user's lists
+        storage_limit_bytes: The owner's storage quota (0 for none); a row
+            that would not fit is refused with ``storage_limit_exceeded``
+        replacing_file_id: The live file at ``path`` this one replaces; it is
+            soft-deleted in the same transaction, so a refused write keeps it,
+            and only while it is still at ``path``
 
     Returns:
         Created WorkspaceFile instance
@@ -176,26 +196,142 @@ async def create_workspace_file(
     if not path.startswith("/"):
         path = f"/{path}"
 
-    file = await UserWorkspaceFile.prisma().create(
-        data={
-            "id": file_id,
-            "workspaceId": workspace_id,
-            "name": name,
-            "path": path,
-            "storagePath": storage_path,
-            "mimeType": mime_type,
-            "sizeBytes": size_bytes,
-            "checksum": checksum,
-            "metadata": SafeJson(metadata or {}),
-            "isInternal": is_internal,
-        }
-    )
+    async with transaction() as tx:
+        await tx.execute_raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        await require_storage_room(
+            tx, workspace_id, size_bytes, storage_limit_bytes, replacing=[path]
+        )
+        if replacing_file_id is not None:
+            retired = await tx.userworkspacefile.update_many(
+                where={
+                    "id": replacing_file_id,
+                    "workspaceId": workspace_id,
+                    "path": path,
+                    "isDeleted": False,
+                },
+                data={"isDeleted": True, "deletedAt": datetime.now(timezone.utc)},
+            )
+            if not retired:
+                # It left the path after the count: count again as the path is now.
+                await require_storage_room(
+                    tx, workspace_id, size_bytes, storage_limit_bytes, replacing=[path]
+                )
+        file = await tx.userworkspacefile.create(
+            data={
+                "id": file_id,
+                "workspaceId": workspace_id,
+                "name": name,
+                "path": path,
+                "storagePath": storage_path,
+                "mimeType": mime_type,
+                "sizeBytes": size_bytes,
+                "checksum": checksum,
+                "metadata": SafeJson(metadata or {}),
+                "isInternal": is_internal,
+            }
+        )
 
     logger.info(
         f"Created workspace file {file.id} at path {path} "
         f"in workspace {workspace_id}"
     )
     return WorkspaceFile.from_db(file)
+
+
+async def require_storage_room(
+    tx: Prisma,
+    workspace_id: str,
+    added_bytes: int,
+    limit_bytes: int,
+    replacing: Collection[str] = (),
+) -> None:
+    """Refuse a write of ``added_bytes`` that would take the workspace past
+    ``limit_bytes`` (0 for none), counting the live files at ``replacing`` as
+    gone. Holds the workspace's storage lock until ``tx`` ends, so writes
+    racing for the last free space are decided one at a time.
+
+    ``tx`` must be READ COMMITTED, so the count sees what the previous lock
+    holder committed, and must take no other advisory lock after this one.
+    """
+    if limit_bytes <= 0:
+        return
+    await tx.execute_raw(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        f"workspace-storage:{workspace_id}",
+    )
+    used = await _live_size(tx, workspace_id, replacing)
+    if used + added_bytes > limit_bytes:
+        raise storage_limit_exceeded(used, limit_bytes)
+
+
+async def _live_size(tx: Prisma, workspace_id: str, replacing: Collection[str]) -> int:
+    rows = await tx.query_raw(
+        'SELECT COALESCE(SUM("sizeBytes"), 0)::bigint AS used '
+        'FROM "UserWorkspaceFile" WHERE "workspaceId" = $1 AND NOT "isDeleted"',
+        workspace_id,
+    )
+    replaced = (
+        await tx.userworkspacefile.find_many(
+            where={
+                "workspaceId": workspace_id,
+                "isDeleted": False,
+                "path": {"in": list(replacing)},
+            }
+        )
+        if replacing
+        else []
+    )
+    return max(0, int(rows[0]["used"]) - sum(f.sizeBytes for f in replaced))
+
+
+class FileAttributeTooLongError(ValueError):
+    """A workspace file's name, path or MIME type is longer than a row keeps."""
+
+
+def require_storable_file_attributes(
+    name: str, path: str, mime_type: str | None
+) -> None:
+    """Refuse a file whose name, virtual path or MIME type is over its limit,
+    before anything is stored."""
+    for label, value, limit in (
+        ("File name", name, MAX_FILE_NAME_LENGTH),
+        ("File path", path, MAX_FILE_PATH_LENGTH),
+        ("MIME type", mime_type or "", MAX_MIME_TYPE_LENGTH),
+    ):
+        if len(value) > limit:
+            raise FileAttributeTooLongError(
+                f"{label} is too long: {len(value)} characters, "
+                f"the limit is {limit}"
+            )
+
+
+def storage_limit_exceeded(used_bytes: int, limit_bytes: int) -> ValueError:
+    """The refusal every quota check raises; callers map its prefix. The
+    upload toast shows it, so it offers a plan only where there are plans."""
+    advice = (
+        "Delete some files or upgrade your plan for more storage."
+        if is_platform_payment_enabled()
+        else "Delete some files to free up space."
+    )
+    return ValueError(
+        "Storage limit exceeded. "
+        f"You've used {format_bytes(used_bytes)} of your "
+        f"{format_bytes(limit_bytes)} quota. {advice}"
+    )
+
+
+def format_bytes(n: int) -> str:
+    """Format bytes as a human-readable string (e.g. 250 MB, 1.0 GB)."""
+    KB, MB, GB = 1024, 1024**2, 1024**3
+    if n < KB:
+        return f"{n} B"
+    if n < MB:
+        kb = round(n / KB)
+        return f"{n / MB:.1f} MB" if kb >= 1024 else f"{kb} KB"
+    if n < GB:
+        mb = round(n / MB)
+        return f"{n / GB:.1f} GB" if mb >= 1024 else f"{mb} MB"
+    return f"{n / GB:.1f} GB"
 
 
 async def get_workspace_file(
@@ -297,6 +433,8 @@ async def list_workspace_files(
     allowed_path_prefixes: Optional[list[str]] = None,
     include_user_files: bool = False,
     include_internal: bool = True,
+    created_after: Optional[datetime] = None,
+    created_before: Optional[datetime] = None,
 ) -> list[WorkspaceFile]:
     """
     List files in a workspace.
@@ -336,6 +474,10 @@ async def list_workspace_files(
         include_internal: Whether to return Otto's own working files
             (``isInternal``). Otto's tools read them, so it defaults to
             ``True``; every list a person sees must pass ``False``.
+        created_after: Only files written at or after this instant.
+        created_before: Only files written before this instant. Both apply
+            in the query, ahead of ``limit``, so newer files cannot crowd
+            out the ones a window asks for.
 
     Returns:
         List of WorkspaceFile instances
@@ -364,13 +506,13 @@ async def list_workspace_files(
         # Normalize prefix
         if not path_prefix.startswith("/"):
             path_prefix = f"/{path_prefix}"
-        where_clause["path"] = {"startswith": path_prefix}
+        where_clause["path"] = {"startswith": escape_like(path_prefix)}
 
     not_clause: list[UserWorkspaceFileWhereInput] = []
     if path_not_starts_with:
         if not path_not_starts_with.startswith("/"):
             path_not_starts_with = f"/{path_not_starts_with}"
-        not_clause.append({"path": {"startswith": path_not_starts_with}})
+        not_clause.append({"path": {"startswith": escape_like(path_not_starts_with)}})
 
     if metadata_equals is not None:
         where_clause["metadata"] = {"equals": SafeJson(metadata_equals)}
@@ -382,7 +524,17 @@ async def list_workspace_files(
         where_clause["NOT"] = not_clause
 
     if name_contains:
-        where_clause["name"] = {"contains": name_contains, "mode": "insensitive"}
+        where_clause["name"] = {
+            "contains": escape_like(name_contains),
+            "mode": "insensitive",
+        }
+
+    if created_after is not None and created_before is not None:
+        where_clause["createdAt"] = {"gte": created_after, "lt": created_before}
+    elif created_after is not None:
+        where_clause["createdAt"] = {"gte": created_after}
+    elif created_before is not None:
+        where_clause["createdAt"] = {"lt": created_before}
 
     if scope_branches:
         where_clause["AND"] = [{"OR": scope_branches}]
@@ -410,13 +562,18 @@ def _scope_branches(
     if allowed_path_prefixes is None:
         return None
     branches: list[UserWorkspaceFileWhereInput] = [
-        {"path": {"startswith": prefix}} for prefix in allowed_path_prefixes
+        {"path": {"startswith": escape_like(prefix)}}
+        for prefix in allowed_path_prefixes
     ]
     if include_user_files:
         # The owner's own uploads: every path outside the managed roots, which
         # is the SQL form of ``workspace_scope.is_user_file_path``.
         branches.append(
-            {"NOT": [{"path": {"startswith": root}} for root in SHARED_ROOTS]}
+            {
+                "NOT": [
+                    {"path": {"startswith": escape_like(root)}} for root in SHARED_ROOTS
+                ]
+            }
         )
     return branches
 
@@ -471,7 +628,7 @@ async def count_workspace_files(
         # Normalize prefix
         if not path_prefix.startswith("/"):
             path_prefix = f"/{path_prefix}"
-        where_clause["path"] = {"startswith": path_prefix}
+        where_clause["path"] = {"startswith": escape_like(path_prefix)}
 
     if scope_branches:
         where_clause["AND"] = [{"OR": scope_branches}]
@@ -495,6 +652,9 @@ async def rename_workspace_file(
     file = await get_workspace_file(file_id, workspace_id)
     if file is None:
         return None
+    require_storable_file_attributes(
+        name, posixpath.join(posixpath.dirname(file.path), name), None
+    )
     folder = skill_owner_folder(
         posixpath.join(posixpath.dirname(file.path), "SKILL.md")
     )
@@ -639,31 +799,23 @@ def build_files_block(
 
 
 async def get_workspace_total_size(workspace_id: str) -> int:
-    """
-    Get the total size of all files in a workspace.
-
-    Queries Prisma directly (skipping Pydantic model conversion) and only
-    fetches the ``sizeBytes`` column to minimise data transfer.
-
-    Args:
-        workspace_id: The workspace ID
-
-    Returns:
-        Total size in bytes
-    """
-    files = await UserWorkspaceFile.prisma().find_many(
-        where={"workspaceId": workspace_id, "isDeleted": False},
-    )
-    return sum(f.sizeBytes for f in files)
+    """Total size in bytes of the workspace's live files."""
+    total, _ = await get_workspace_size_breakdown(workspace_id)
+    return total
 
 
 async def get_workspace_size_breakdown(workspace_id: str) -> tuple[int, int]:
     """The workspace's total size and the part of it held by files the user's
     lists leave out (``isInternal``: skill packages and Otto's working
-    files), from one scan. Internal files use the quota like any other."""
-    files = await UserWorkspaceFile.prisma().find_many(
+    files), summed by the database. Internal files use the quota like any other."""
+    rows = await UserWorkspaceFile.prisma().group_by(
+        by=["isInternal"],
         where={"workspaceId": workspace_id, "isDeleted": False},
+        sum={"sizeBytes": True},
     )
-    total = sum(f.sizeBytes for f in files)
-    internal = sum(f.sizeBytes for f in files if f.isInternal)
-    return total, internal
+    sizes = {
+        bool(row["isInternal"]): int((row.get("_sum") or {}).get("sizeBytes") or 0)
+        for row in rows
+    }
+    internal = sizes.get(True, 0)
+    return sizes.get(False, 0) + internal, internal

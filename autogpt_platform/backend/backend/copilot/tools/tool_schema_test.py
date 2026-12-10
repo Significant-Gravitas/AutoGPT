@@ -279,6 +279,19 @@ from ._test_data import make_session
 # re-measured on that merged tree (89 tools), with the stack's margin:
 #     merged tree                                 77,301 (89 tools)
 #     + headroom                       +300       77,601
+# Raised 77_176 -> 77_653 for #11220's `constant_inputs`
+# (setup_agent_webhook_trigger) and `trigger_config` (update_preset), which an
+# agent carrying both a trigger node and input nodes needs to configure the two
+# separately. Measured on that branch merged with dev b92c8bdf24 (2026-10-13):
+#     dev b92c8bdf24                              77,175 (89 tools)
+#     + #11220's two arguments        +178        77,353 (89 tools)
+#     + headroom                      +300        77,653
+# Re-measured on #11220 merged with dev 6ab436bf0e, where the two meet:
+#     merged tree                                 77,464 (89 tools)
+# Re-measured on #11220 merged with dev 36d5f2e8af, where dev's growth no
+# longer fits under it:
+#     merged tree                                 77,679 (89 tools)
+#     + headroom                       +300       77,979
 # Bumped 77_601 -> 77_720 for hire_expert's `handoff_title` and `handoff_task`
 # (SECRT-3138): a hire proposed for a task already in the chat carries it, so
 # the card's Approve hires and hands it off in one click. The rule itself
@@ -295,7 +308,49 @@ from ._test_data import make_session
 # Both met merging dev into #16101 (SECRT-3138); re-measured on that merged
 # tree, which is under dev's ceiling, so the higher value stands:
 #     merged tree                                 77,728 (89 tools)
-_CHAR_BUDGET = 77_810
+# Re-measured on #11220 merged with dev b7b75494f4, where the two meet:
+#     merged tree                                 77,688 (89 tools)
+#     + headroom                       +300       77,988
+# Re-measured on #11220 merged with dev 7ca3671f6a, where dev's growth left
+# 84 of the 300 headroom:
+#     dev 7ca3671f6a                              77,726 (89 tools)
+#     + #11220's two arguments        +178        77,904 (89 tools)
+#     + headroom                      +300        78,204
+# Raised 78_204 -> 78_693 for end_interview, the onboarding interview's end
+# signal. Every other kind of session hides it (``interview_disabled_tools``),
+# so the wire budget below does not move. Measured on this branch, which is
+# dev a8af1a85568 plus the interview:
+#     merged tree                                 78,393 (90 tools)
+#     + headroom                      +300        78,693
+# render_ui's block schema adds its whole size. Only sessions a person
+# reads declare it:
+#     dev + render_ui                 +4,402      82,606
+# Raised for request_work_check and flag_mistake, the two tools this PR adds:
+# both open a chat card, so they must be eager. Measured on this branch,
+# 2285c61736 plus this PR (91 tools):
+#     merged tree                                 78,567
+#     + headroom                       +300       78,867
+#     + flag_mistake's reason argument +150       79,017
+# Raised again after merging with dev ac4e888 (2026-11-11): other PRs
+# merged to dev added tool schema content, pushing the total higher.
+# Measured on PR #16677 merged with latest dev:
+#     merged tree                                 83,410
+#     + headroom                       +300       83,710
+# Re-measured on the onboarding interview merged with dev 93d5ab1abb, which
+# carries every line above: end_interview beside render_ui.
+#     merged tree                                 83,904
+#     + headroom                       +300       84,204
+# Raised for desktop_browser (SECRT-2652): Otto drives the desktop's Chrome
+# through a fixed action set. It must be eager, since the computer note names
+# it next to start_desktop. Measured on this branch, dev 40072102bf plus the tool:
+#     dev 40072102bf                              83,394 (92 tools)
+#     + desktop_browser                +1,653     85,047 (93 tools)
+#     + headroom                         +300     85,347
+# Re-measured with both on one tree: end_interview beside desktop_browser.
+#     merged tree                                 85,774
+#     + headroom                       +300       86,074
+# On conflict keep the higher value: this line must cover every in-flight PR.
+_CHAR_BUDGET = 86_074
 
 
 @pytest.fixture(scope="module")
@@ -498,7 +553,57 @@ def test_total_schema_char_budget() -> None:
 # over it. Same headroom, for the same reason.
 #     merged tree                                 69,808
 #     + headroom                       +300       70,108
-_SESSION_WIRE_BUDGET = 70_108
+#
+# #11220's `constant_inputs` and `trigger_config`, the same two arguments as
+# ``_CHAR_BUDGET`` above, ride the largest session. Dev grew 199 past the
+# fab04d6ac9 measurement, so they no longer fit under that headroom.
+# Measured on #11220 merged with dev b92c8bdf24 (2026-10-13):
+#     dev b92c8bdf24                              69,687
+#     + #11220's two arguments        +164        69,851
+#     + headroom                      +300        70,151
+# Re-measured on #11220 merged with dev 6ab436bf0e, where the two meet:
+#     merged tree                                 69,962
+# The higher value still covers it.
+# Re-measured on #11220 merged with dev 7ca3671f6a, where dev's growth no
+# longer fits under it:
+#     dev 7ca3671f6a                              70,062
+#     + #11220's two arguments        +164        70,226
+#     + headroom                      +300        70,526
+# render_ui, in compact separators:
+#     dev + render_ui                 +4,028      74,554
+#
+# Raised for raise_expert's `handoff_title` and `handoff_task` (SECRT-3401),
+# the same two fields hire_expert carries, so a new expert created for a task
+# already in the chat is created and handed it in one click. raise_expert is
+# in the largest session. Measured on that branch merged with dev e6a3d35514
+# (2026-11-09); the registry total (77,971) still fits under _CHAR_BUDGET:
+#     dev e6a3d35514                              70,416
+#     + raise_expert's two fields     +240        70,656
+#     + headroom                      +300        70,956
+#
+# request_work_check and flag_mistake, the same two tools as ``_CHAR_BUDGET``
+# above, ride the largest session. Measured on this branch, 2285c61736 plus
+# this PR:
+#     merged tree                                 70,773
+#     + headroom                       +300       71,073
+#     + flag_mistake's reason argument +150       71,223
+#
+# Re-measured on the SECRT-3401 branch merged with dev 83f6ce57 (2026-11-10),
+# where raise_expert's two fields no longer fit under the line above:
+#     merged tree                                 71,391
+#     + headroom                       +300       71,691
+# Raised again after merging with dev ac4e888 (2026-11-11): other PRs
+# merged to dev added tool schema content, pushing the largest session higher.
+# Measured on PR #16677 merged with latest dev:
+#     merged tree                                 75,382
+#     + headroom                       +300       75,682
+# desktop_browser, the same tool as ``_CHAR_BUDGET`` above, is in the largest
+# session (an Otto chat on E2B). Measured on this branch, dev 40072102bf:
+#     dev 40072102bf                              75,370
+#     + desktop_browser                +1,509     76,879
+#     + headroom                         +300     77,179
+# On conflict keep the higher value: this line must cover every in-flight PR.
+_SESSION_WIRE_BUDGET = 77_179
 
 
 def test_largest_declared_session_wire_budget() -> None:
@@ -529,6 +634,7 @@ def _largest_session_wire_chars() -> int:
     )
     from backend.copilot.tools import (
         expert_tool_disabled_groups,
+        interview_disabled_tools,
         origin_disabled_tools,
         tool_names_in_groups,
     )
@@ -548,6 +654,7 @@ def _largest_session_wire_chars() -> int:
     )
     hidden |= set(BASELINE_ONLY_MCP_TOOLS) | {"get_agent_building_guide"}
     hidden |= origin_disabled_tools("interactive")
+    hidden |= interview_disabled_tools("normal")
 
     total = sum(
         wire(name, tool.description, _build_input_schema(tool))

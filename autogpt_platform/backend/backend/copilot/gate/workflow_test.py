@@ -18,7 +18,7 @@ from backend.blocks.email_block import SendEmailBlock
 from backend.copilot.constants import COPILOT_STEP_CARD_PREFIX, step_card_id
 from backend.copilot.gate import RUNS_KEY, chat_rules
 from backend.copilot.gate import review as review_store
-from backend.copilot.gate import unified_approvals, workflow
+from backend.copilot.gate import workflow
 from backend.copilot.gate.chat_rules import DECLINED
 from backend.copilot.gate.chat_rules_test import _Redis
 from backend.copilot.gate.classifier import Judgement
@@ -70,16 +70,13 @@ def _ctx(**update) -> ExecutionContext:
     ).model_copy(update=update)
 
 
-def _flags(unified: bool = True, auto_mode: bool = True):
-    values = {
-        Flag.COPILOT_UNIFIED_APPROVALS: unified,
-        Flag.COPILOT_AUTO_MODE: auto_mode,
-    }
+def _flags(auto_mode: bool = True):
+    values = {Flag.COPILOT_AUTO_MODE: auto_mode}
 
     async def read(flag, user_id, default=False):
         return values[flag]
 
-    return patch(f"{_GATE}.is_feature_enabled", AsyncMock(side_effect=read))
+    return patch(f"{_GATE}.get_flag_variant", AsyncMock(side_effect=read))
 
 
 @pytest.fixture
@@ -100,15 +97,13 @@ def paywalled():
 # ---- which pauses go to the gate -----------------------------------------
 
 
-@pytest.mark.parametrize(
-    "missing", ["nothing", "stamp", "flag", "chat", "gate", "plan"]
-)
+@pytest.mark.parametrize("missing", ["nothing", "stamp", "chat", "gate", "plan"])
 async def test_a_pause_goes_to_the_gate_only_with_every_piece(missing, paywalled):
     paywalled.return_value = missing == "plan"
     session = _session()
     ctx = _ctx(approval_chat_id=None) if missing == "stamp" else _ctx()
     with (
-        _flags(unified=missing != "flag", auto_mode=missing != "gate"),
+        _flags(auto_mode=missing != "gate"),
         patch(
             f"{_WORKFLOW}.get_chat_session",
             AsyncMock(return_value=None if missing == "chat" else session),
@@ -126,21 +121,6 @@ async def test_a_lookup_that_fails_leaves_a_human_review(failing, paywalled):
     load.return_value = _session()
     with _flags(), patch(f"{_WORKFLOW}.get_chat_session", load):
         assert await workflow.review_route(_ctx(), "user-1") is None
-
-
-async def test_a_flag_nobody_created_is_on():
-    """PostHog answers an unknown flag with the default, so the default decides."""
-
-    async def unknown(flag, user_id, default=False):
-        return default
-
-    with patch(f"{_GATE}.is_feature_enabled", AsyncMock(side_effect=unknown)):
-        assert await unified_approvals("user-1")
-
-
-async def test_a_flag_read_that_fails_is_on():
-    with patch(f"{_GATE}.is_feature_enabled", AsyncMock(side_effect=OSError)):
-        assert await unified_approvals("user-1")
 
 
 # ---- what the gate says about a step -------------------------------------

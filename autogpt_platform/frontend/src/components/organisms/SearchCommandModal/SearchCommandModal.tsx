@@ -118,10 +118,10 @@ export function SearchCommandModal({
       }}
     >
       <RXDialog.Portal>
-        <RXDialog.Overlay className="fixed inset-0 z-[80] bg-black/20 backdrop-blur-sm" />
+        <RXDialog.Overlay className="fixed inset-0 z-command bg-scrim/20 backdrop-blur-sm" />
         <RXDialog.Content
           onOpenAutoFocus={handleOpenAutoFocus}
-          className="fixed top-[18vh] left-1/2 z-[80] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 overflow-hidden rounded-3xl bg-surface shadow-2xl ring-1 ring-border-base focus:outline-none"
+          className="fixed top-[18vh] left-1/2 z-command w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 overflow-hidden rounded-3xl bg-surface shadow-2xl ring-1 ring-border-base focus:outline-none"
           onKeyDown={handleKeyDown}
         >
           <RXDialog.Title className="sr-only">Search</RXDialog.Title>
@@ -134,7 +134,8 @@ export function SearchCommandModal({
           >
             <Icon
               icon={Search01Icon}
-              className="h-5 w-5 shrink-0 text-foreground-emphasis"
+              tone="emphasis"
+              className="h-5 w-5 shrink-0"
             />
             <Input
               bare
@@ -150,7 +151,7 @@ export function SearchCommandModal({
                   : undefined
               }
               autoComplete="off"
-              className="h-9 border-0 bg-transparent px-0 text-foreground shadow-none placeholder:text-foreground-body focus-visible:ring-0"
+              className="h-9 border-0 bg-transparent px-0 text-foreground-base shadow-none placeholder:text-foreground-body focus-visible:ring-0"
             />
             {isLoading && isSearching ? (
               <LoadingSpinner
@@ -183,15 +184,18 @@ export function SearchCommandModal({
               )}
             >
               {isError ? (
-                <Text
-                  variant="body-tight"
-                  as="div"
-                  tone="error"
-                  data-slot="search-command-modal-error"
-                  className="px-3 py-8 text-center"
-                >
-                  {errorLabel}
-                </Text>
+                <div className="px-3 py-8">
+                  <Text
+                    variant="body"
+                    leading="5"
+                    as="div"
+                    tone="error"
+                    align="center"
+                    data-slot="search-command-modal-error"
+                  >
+                    {errorLabel}
+                  </Text>
+                </div>
               ) : showResults ? (
                 <SearchCommandResults
                   buckets={buckets}
@@ -211,15 +215,18 @@ export function SearchCommandModal({
                 // Kowalski's strategy-feedback-immediate rule.
                 <SearchCommandSkeleton />
               ) : showEmptyState ? (
-                <Text
-                  variant="body-tight"
-                  as="div"
-                  tone="muted"
-                  data-slot="search-command-modal-empty"
-                  className="px-3 py-8 text-center"
-                >
-                  {isSearching ? searchingEmptyLabel : idleEmptyLabel}
-                </Text>
+                <div className="px-3 py-8">
+                  <Text
+                    variant="body"
+                    leading="5"
+                    as="div"
+                    tone="muted"
+                    align="center"
+                    data-slot="search-command-modal-empty"
+                  >
+                    {isSearching ? searchingEmptyLabel : idleEmptyLabel}
+                  </Text>
+                </div>
               ) : null}
             </div>
           </div>
@@ -236,28 +243,31 @@ export function SearchCommandModal({
                 data-slot="search-command-modal-hint"
                 className="flex items-center gap-1.5"
               >
+                <span className="inline-flex h-5 w-5 items-center justify-center rounded-md border border-border-base bg-surface shadow-keycap">
+                  <Text
+                    variant="caption-sm"
+                    as="kbd"
+                    tone="emphasis"
+                    data-slot="search-command-modal-key"
+                    className="block"
+                  >
+                    ↑
+                  </Text>
+                </span>
+                <span className="inline-flex h-5 w-5 items-center justify-center rounded-md border border-border-base bg-surface shadow-keycap">
+                  <Text
+                    variant="caption-sm"
+                    as="kbd"
+                    tone="emphasis"
+                    data-slot="search-command-modal-key"
+                    className="block"
+                  >
+                    ↓
+                  </Text>
+                </span>
                 <Text
-                  variant="caption-sm"
-                  as="kbd"
-                  tone="emphasis"
-                  data-slot="search-command-modal-key"
-                  // oxlint-disable-next-line design-system/no-arbitrary-values -- key-cap shadow, no shadow token holds it
-                  className="inline-flex h-5 w-5 items-center justify-center rounded-md border border-border-base bg-surface shadow-[inset_0_-1px_0_rgba(15,15,20,0.04),0_1px_1px_rgba(15,15,20,0.04)]"
-                >
-                  ↑
-                </Text>
-                <Text
-                  variant="caption-sm"
-                  as="kbd"
-                  tone="emphasis"
-                  data-slot="search-command-modal-key"
-                  // oxlint-disable-next-line design-system/no-arbitrary-values -- key-cap shadow, no shadow token holds it
-                  className="inline-flex h-5 w-5 items-center justify-center rounded-md border border-border-base bg-surface shadow-[inset_0_-1px_0_rgba(15,15,20,0.04),0_1px_1px_rgba(15,15,20,0.04)]"
-                >
-                  ↓
-                </Text>
-                <Text
-                  variant="small-tight"
+                  variant="small"
+                  leading="4"
                   as="span"
                   tone="body"
                   data-slot="search-command-modal-hint-label"
@@ -269,18 +279,20 @@ export function SearchCommandModal({
                 data-slot="search-command-modal-hint"
                 className="flex items-center gap-1.5"
               >
+                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-md border border-border-base bg-surface px-1 shadow-keycap">
+                  <Text
+                    variant="caption-sm"
+                    as="kbd"
+                    tone="emphasis"
+                    data-slot="search-command-modal-key"
+                    className="block"
+                  >
+                    ↵
+                  </Text>
+                </span>
                 <Text
-                  variant="caption-sm"
-                  as="kbd"
-                  tone="emphasis"
-                  data-slot="search-command-modal-key"
-                  // oxlint-disable-next-line design-system/no-arbitrary-values -- key-cap shadow, no shadow token holds it
-                  className="inline-flex h-5 min-w-5 items-center justify-center rounded-md border border-border-base bg-surface px-1 shadow-[inset_0_-1px_0_rgba(15,15,20,0.04),0_1px_1px_rgba(15,15,20,0.04)]"
-                >
-                  ↵
-                </Text>
-                <Text
-                  variant="small-tight"
+                  variant="small"
+                  leading="4"
                   as="span"
                   tone="body"
                   data-slot="search-command-modal-hint-label"
@@ -293,18 +305,20 @@ export function SearchCommandModal({
               data-slot="search-command-modal-hint"
               className="flex items-center gap-1.5"
             >
+              <span className="inline-flex h-5 items-center justify-center rounded-md border border-border-base bg-surface px-1.5 shadow-keycap">
+                <Text
+                  variant="caption-sm"
+                  as="kbd"
+                  tone="emphasis"
+                  data-slot="search-command-modal-key"
+                  className="block"
+                >
+                  esc
+                </Text>
+              </span>
               <Text
-                variant="caption-sm"
-                as="kbd"
-                tone="emphasis"
-                data-slot="search-command-modal-key"
-                // oxlint-disable-next-line design-system/no-arbitrary-values -- key-cap shadow, no shadow token holds it
-                className="inline-flex h-5 items-center justify-center rounded-md border border-border-base bg-surface px-1.5 shadow-[inset_0_-1px_0_rgba(15,15,20,0.04),0_1px_1px_rgba(15,15,20,0.04)]"
-              >
-                esc
-              </Text>
-              <Text
-                variant="small-tight"
+                variant="small"
+                leading="4"
                 as="span"
                 tone="body"
                 data-slot="search-command-modal-hint-label"

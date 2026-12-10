@@ -57,10 +57,12 @@ export function AgentTeam({ dashboard, className }: Props) {
           className="group flex items-center justify-between border-t border-separator px-4 py-2 transition-colors outline-none hover:bg-surface-muted focus-visible:bg-surface-muted"
         >
           <Text
-            variant="small-medium"
+            variant="small"
+            weight="medium"
             as="span"
             tone="muted"
-            className="transition-colors group-hover:text-foreground-strong"
+            motion="colors"
+            className="group-hover:text-foreground-strong"
           >
             {team.total > LISTED_EXPERTS
               ? `View all ${team.total} experts`
