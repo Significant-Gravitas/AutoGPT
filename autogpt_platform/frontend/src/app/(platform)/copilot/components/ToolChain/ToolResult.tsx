@@ -65,6 +65,13 @@ import {
 } from "./resultHelpers";
 import { SubSessionPendingCard } from "./SubSessionLive";
 import { builtInCategory } from "./cardWords";
+import {
+  subWorkKind,
+  TOOL_AGENT,
+  TOOL_TASK,
+  TOOL_TASK_OUTPUT,
+} from "../GenericTool/helpers";
+import { subWorkBody } from "../GenericTool/subWorkWords";
 import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
 import { hasNoStepsBody } from "./stepsWords";
 import {
@@ -177,6 +184,8 @@ function desktopCard(output: Record<string, unknown>, readOnly: boolean) {
   if (!stream || !desktopStreamRenderer.canRender(stream)) return null;
   return <DesktopStreamCard stream={stream} readOnly={readOnly} />;
 }
+
+const SDK_HELPER_TOOLS = new Set([TOOL_AGENT, TOOL_TASK, TOOL_TASK_OUTPUT]);
 
 const CAPABILITY_RUN_TOOLS = new Set([
   "run_capability",
@@ -624,6 +633,12 @@ export function ToolResult({ row, readOnly = false }: Props) {
 function ToolOutput({ row, readOnly }: Required<Props>) {
   const { tasksOn } = useContext(ChatCopyContext);
   if (hasNoStepsBody(row, tasksOn)) return null;
+  const helperRun =
+    tasksOn && row.tool && SDK_HELPER_TOOLS.has(row.tool)
+      ? subWorkKind(row.tool)
+      : null;
+  if (helperRun)
+    return <KeyValueList value={subWorkBody(helperRun, row.output)} />;
   const output = asObject(row.output);
   const target = capabilityTargetRow(row);
   const card =

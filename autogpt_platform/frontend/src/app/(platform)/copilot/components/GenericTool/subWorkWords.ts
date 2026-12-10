@@ -1,3 +1,5 @@
+import { asObject, NOTHING_FOUND } from "../ToolChain/resultHelpers";
+
 /** With tasks on, a part of the task (Otto's helper run, or the SDK's own)
  *  is named by what happened to it and by its title, never by its prompt,
  *  an id, or a word for how the platform runs it. */
@@ -14,6 +16,8 @@ export type SubWorkPhase =
 export const SUB_WORK_NAME = "A part of the task";
 export const SUB_WORK_WAITING =
   "This part of the task hasn't finished yet. Its result will appear here when it's done.";
+export const SUB_WORK_BACKGROUND =
+  "This part of the task is running in the background.";
 
 const TITLE_WORDS = 8;
 const TITLE_CHARS = 60;
@@ -54,10 +58,7 @@ export function subWorkPhase(
 ): SubWorkPhase {
   if (state === "output-error") return "error";
   if (state !== "output-available") return "running";
-  const out =
-    output && typeof output === "object"
-      ? (output as Record<string, unknown>)
-      : {};
+  const out = asObject(output) ?? {};
   const status = typeof out.status === "string" ? out.status : "";
   if (out.type === "error" || status === "error") return "error";
   if (status === "cancelled") return "stopped";
@@ -68,10 +69,67 @@ export function subWorkPhase(
       typeof out.background_task_id === "string"
     )
       return "background";
-  } else if (out.retrieval_status === "timeout") {
+  } else if (
+    out.retrieval_status === "timeout" ||
+    out.retrieval_status === "not_ready"
+  ) {
     return "still-running";
   }
   return status === "running" || status === "queued" ? "still-running" : "done";
+}
+
+// The text the CLI gives the model when the backend has no result of the
+// tool's own: the helper's report, then its id and usage; or a check's
+// fields, each in its own tag, its output being the helper's transcript.
+const REPORT_TRAILER = /agentId: \S+ \(for resuming/;
+const CHECK_OUTPUT = /<output>([\s\S]*?)<\/output>/;
+
+function reportText(value: unknown): string | null {
+  if (typeof value === "string") return value.trim() || null;
+  if (!Array.isArray(value)) return null;
+  const texts = value.flatMap((block) => {
+    const text = asObject(block)?.text;
+    return typeof text === "string" && text.trim() ? [text.trim()] : [];
+  });
+  return texts.length > 0 ? texts.join("\n\n") : null;
+}
+
+function lastReport(transcript: unknown): string | null {
+  if (typeof transcript !== "string") return null;
+  for (const line of transcript.split("\n").reverse()) {
+    const entry = asObject(line);
+    if (entry?.type !== "assistant") continue;
+    const text = reportText(asObject(entry.message)?.content);
+    if (text) return text;
+  }
+  return null;
+}
+
+function reportFromModelText(text: string): string | null {
+  const checked = CHECK_OUTPUT.exec(text);
+  if (checked) return lastReport(checked[1]);
+  const trailer = REPORT_TRAILER.exec(text);
+  return trailer ? reportText(text.slice(0, trailer.index)) : null;
+}
+
+/** What the SDK's own helper run came back with: its report, never its id,
+ *  prompt, usage or the rest of its transcript. */
+export function subWorkReport(output: unknown): string | null {
+  const out = asObject(output);
+  if (!out)
+    return typeof output === "string" ? reportFromModelText(output) : null;
+  const task = asObject(out.task);
+  return task
+    ? lastReport(task.result ?? task.output)
+    : reportText(out.content);
+}
+
+/** What an opened row of the SDK's own helper run shows. */
+export function subWorkBody(kind: SubWorkKind, output: unknown): string {
+  const phase = subWorkPhase(kind, "output-available", output);
+  if (phase === "background") return SUB_WORK_BACKGROUND;
+  if (phase === "still-running") return SUB_WORK_WAITING;
+  return subWorkReport(output) ?? NOTHING_FOUND;
 }
 
 /** The row's line for a part of the task. */
