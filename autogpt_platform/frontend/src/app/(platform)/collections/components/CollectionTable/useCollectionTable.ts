@@ -93,6 +93,8 @@ export function useCollectionTable({
     total: narrowed ? (narrowedRows.data?.total ?? 0) : total,
     waiting: narrowed ? (narrowedRows.data?.waiting ?? 0) : waiting,
     isNarrowing: narrowed && narrowedRows.isFetching,
+    narrowFailed: narrowed && narrowedRows.isError,
+    retryNarrow: () => narrowedRows.refetch(),
     acceptPending(row: TableRow, column: TableColumn) {
       return choose(row, column, true);
     },

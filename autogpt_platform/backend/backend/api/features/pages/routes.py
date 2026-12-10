@@ -36,6 +36,9 @@ class PageEdit(BaseModel):
         None, max_length=64, description="A library workflow id."
     )
     unpin: bool = False
+    based_on: int | None = Field(
+        None, description="The revision the order was read from, refused once stale."
+    )
 
 
 @router.get("", operation_id="list_pages")
@@ -77,7 +80,11 @@ async def edit_page(
         await db.set_page_pin(user_id, page_id, None if edit.unpin else edit.pin_to)
     if edit.title is not None or edit.order is not None:
         return await service.edit_page(
-            user_id, page_id, title=edit.title, order=edit.order
+            user_id,
+            page_id,
+            title=edit.title,
+            order=edit.order,
+            based_on=edit.based_on,
         )
     return await service.read_page(user_id, page_id)
 
@@ -86,10 +93,13 @@ async def edit_page(
 async def remove_page_section(
     page_id: PageID,
     index: int = Path(ge=0, le=20),
+    based_on: int | None = Query(
+        None, description="The revision the index was read from, refused once stale."
+    ),
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> ResolvedPage:
     await _require_flag(user_id)
-    return await service.remove_section(user_id, page_id, index)
+    return await service.remove_section(user_id, page_id, index, based_on=based_on)
 
 
 @router.post("/{page_id}/restore", operation_id="restore_page")

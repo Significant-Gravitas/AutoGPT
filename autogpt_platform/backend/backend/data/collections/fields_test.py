@@ -100,6 +100,15 @@ def test_a_select_learns_options_and_keeps_their_first_spelling() -> None:
     assert fields.require("status").options == ["New", "drafted"]
 
 
+def test_a_declared_name_with_spaces_around_it_is_found_by_its_words() -> None:
+    fields = FieldSet([])
+
+    fields.add(CollectionField(name=" amount ", type=FieldType.NUMBER))
+
+    assert fields.require("amount").name == "amount"
+    assert fields.coerce_row({" Amount ": "12"}, grow=True) == {"amount": 12}
+
+
 def test_an_old_name_writes_to_the_renamed_field() -> None:
     fields = FieldSet(
         [CollectionField(name="amount", type=FieldType.NUMBER, aliases=["total"])]
@@ -114,3 +123,15 @@ def test_an_old_name_writes_to_the_renamed_field() -> None:
 )
 def test_key_text_matches_equal_values(value: Any, text: str | None) -> None:
     assert key_text(value) == text
+
+
+def test_a_long_numeric_id_keeps_every_digit_and_its_own_key() -> None:
+    fields = FieldSet([CollectionField(name="order_id", type=FieldType.NUMBER)])
+
+    stored = fields.coerce_row({"order_id": "9007199254740993"}, grow=False)
+    neighbour = fields.coerce_row({"order_id": "9007199254740992"}, grow=False)
+
+    assert stored == {"order_id": 9007199254740993}
+    assert key_text(stored["order_id"]) != key_text(neighbour["order_id"])
+    with pytest.raises(CollectionError, match="not a finite number"):
+        fields.coerce_row({"order_id": "1e400"}, grow=False)

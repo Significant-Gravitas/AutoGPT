@@ -9,16 +9,19 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from backend.copilot.tools.render_ui_models import Medium, Short
+from backend.data.collections.fields import FieldSet
 from backend.data.collections.model import (
     MAX_CONDITIONS,
     MAX_FIELD_NAME_CHARS,
     AggregateOp,
     Bucket,
+    CollectionError,
     CollectionInfo,
     Condition,
     FieldType,
     Sort,
 )
+from backend.data.collections.query import Params, where_conditions
 
 from .design_base import Ref, Strict
 
@@ -140,11 +143,16 @@ def collection_problems(section: Any, collection: CollectionInfo) -> list[str]:
         named = [c.field for c in section.filter]
         if section.sort:
             named.append(section.sort.field)
-        return _missing(named, names) + _button_fields(section.buttons, names)
+        return (
+            _missing(named, names)
+            + _runnable(section.filter, names, collection)
+            + _button_fields(section.buttons, names)
+        )
     if isinstance(section, CollectionNumbersSection):
         problems = []
         for number in section.numbers:
             problems += _missing([c.field for c in number.filter], names)
+            problems += _runnable(number.filter, names, collection)
             if number.op != "count":
                 problems += _number_field(number.label, number.field, names)
         return problems
@@ -161,6 +169,7 @@ def collection_problems(section: Any, collection: CollectionInfo) -> list[str]:
             problems.append(
                 f"a board groups by a select field; '{section.group_by}' is not one"
             )
+        problems += _runnable(section.filter, names, collection)
         return problems + _button_fields(section.buttons, names)
     if isinstance(section, CollectionCardsSection):
         named = [
@@ -170,9 +179,14 @@ def collection_problems(section: Any, collection: CollectionInfo) -> list[str]:
         ]
         if section.sort:
             named.append(section.sort.field)
-        return _missing(named, names) + _button_fields(section.buttons, names)
+        return (
+            _missing(named, names)
+            + _runnable(section.filter, names, collection)
+            + _button_fields(section.buttons, names)
+        )
     if isinstance(section, CollectionChartSection):
         problems = _missing([c.field for c in section.filter], names)
+        problems += _runnable(section.filter, names, collection)
         if names.get(section.group_by.casefold()) not in (
             FieldType.SELECT,
             FieldType.DATE,
@@ -199,6 +213,27 @@ def _number_field(
 
 def _button_fields(buttons: list[RowButton], names: dict[str, FieldType]) -> list[str]:
     return _missing([f for b in buttons for f in b.inputs.values()], names)
+
+
+def _runnable(
+    conditions: list[Condition], names: dict[str, FieldType], collection: CollectionInfo
+) -> list[str]:
+    # A filter naming a missing field is already reported, and can't be built.
+    if _missing([c.field for c in conditions], names):
+        return []
+    return _filter_problems(conditions, collection)
+
+
+def _filter_problems(
+    conditions: list[Condition], collection: CollectionInfo
+) -> list[str]:
+    # Built as a read would, so an operator or value the query refuses fails the
+    # design now, not every page read after it is saved.
+    try:
+        where_conditions(FieldSet(collection.fields), conditions, Params())
+    except CollectionError as e:
+        return [f"a filter can't run: {e}"]
+    return []
 
 
 def _names(collection: CollectionInfo) -> dict[str, FieldType]:

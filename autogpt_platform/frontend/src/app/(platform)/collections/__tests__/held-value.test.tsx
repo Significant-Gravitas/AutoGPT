@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, test } from "vitest";
 import { HeldValue } from "../components/CollectionTable/components/HeldValue/HeldValue";
+import { heldOf } from "../components/CollectionTable/components/HeldValue/helpers";
 
 const HELD = {
   from: null,
@@ -60,3 +61,23 @@ test.each(["Use 2026-12-04", "Keep 2026-12-03"])(
     );
   },
 );
+
+test("a field named like an object built-in holds nothing until a value is held", () => {
+  const column = { field: "constructor", type: "text" as const };
+  const row = {
+    id: "r1",
+    values: { constructor: "Brightline" },
+    pending: {},
+    pending_from: {},
+    manual_fields: [],
+    written_by: "user",
+    revision: 1,
+    created_at: new Date(),
+    updated_at: new Date(),
+  };
+
+  expect(heldOf(column, row)).toBeNull();
+  expect(heldOf(column, { ...row, pending: { constructor: "Oko" } })?.who).toBe(
+    "Someone",
+  );
+});

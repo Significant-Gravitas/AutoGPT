@@ -112,13 +112,25 @@ function sortedRows(rows: HistoryRow[], sort: Sort) {
   const sign = sort.descending ? -1 : 1;
   return [...rows].sort((a, b) => {
     const [x, y] = [value(a), value(b)];
-    const [nx, ny] = [
-      Number(x.replace(/[$,%]/g, "")),
-      Number(y.replace(/[$,%]/g, "")),
-    ];
-    if (sort.column !== -1 && x && y && !isNaN(nx) && !isNaN(ny)) {
-      return sign * (nx - ny);
-    }
-    return sign * x.localeCompare(y);
+    if (sort.column === -1) return sign * x.localeCompare(y);
+    return sign * compareCells(x, y);
   });
+}
+
+// Blanks, then numbers, then text: one order, even for a column that mixes them.
+function compareCells(x: string, y: string) {
+  const [nx, ny] = [asNumber(x), asNumber(y)];
+  if (nx !== null && ny !== null) return nx - ny;
+  const [rx, ry] = [cellRank(x, nx), cellRank(y, ny)];
+  return rx !== ry ? rx - ry : x.localeCompare(y);
+}
+
+function asNumber(text: string) {
+  const value = Number(text.replace(/[$,%]/g, ""));
+  return text && !isNaN(value) ? value : null;
+}
+
+function cellRank(text: string, value: number | null) {
+  if (!text) return 0;
+  return value === null ? 2 : 1;
 }

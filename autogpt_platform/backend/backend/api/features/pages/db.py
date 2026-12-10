@@ -11,6 +11,7 @@ from backend.util.exceptions import NotFoundError
 from backend.util.json import SafeJson
 
 MAX_PAGES_PER_USER = 50
+MAX_SUGGESTED_WORKFLOWS = 5
 
 
 class StaleRevisionError(ValueError):
@@ -55,11 +56,12 @@ async def repeated_workflows(
         _REPEATED_WORKFLOWS, user_id, since.isoformat(), at_least
     )
     shown = {ref for page in await list_pages(user_id) for ref in _page_workflows(page)}
+    # Capped after the filter: five shown workflows must not hide a sixth that isn't.
     return [
         RepeatedWorkflow.model_validate(row)
         for row in rows
         if row["library_agent_id"] not in shown
-    ]
+    ][:MAX_SUGGESTED_WORKFLOWS]
 
 
 # Reads come from view_agent_output's READ events; runs are the ones a person or
@@ -90,7 +92,6 @@ JOIN {schema_prefix}"AgentGraph" g
 GROUP BY uses.library_agent_id, library."name", g."name"
 HAVING SUM(uses.reads) + SUM(uses.runs) >= $3
 ORDER BY SUM(uses.reads) + SUM(uses.runs) DESC
-LIMIT 5
 """
 
 

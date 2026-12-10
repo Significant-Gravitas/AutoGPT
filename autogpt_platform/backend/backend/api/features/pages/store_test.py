@@ -265,6 +265,31 @@ async def test_the_edit_routes_reorder_remove_rename_restore_and_delete(
     assert (await http.get(f"/api/pages/{page.id}")).status_code == 404
 
 
+async def test_a_move_or_removal_read_from_an_older_revision_is_refused(
+    owned: tuple[str, str], client: tuple[AsyncClient, dict]
+) -> None:
+    user_id, workflow = owned
+    http, _ = client
+    page = await pages_db.create_page(user_id, "Page", _design("Page", workflow))
+    # Another tab, or Otto, reorders the page after this one read revision 1.
+    design = _design("Page", workflow)
+    design["sections"].reverse()
+    await pages_db.save_page_design(user_id, page.id, "Page", design, based_on=1)
+
+    stale_remove = await http.delete(
+        f"/api/pages/{page.id}/sections/0", params={"based_on": 1}
+    )
+    stale_move = await http.patch(
+        f"/api/pages/{page.id}", json={"order": [1, 0, 2], "based_on": 1}
+    )
+    removed = await http.delete(
+        f"/api/pages/{page.id}/sections/0", params={"based_on": 2}
+    )
+
+    assert (stale_remove.status_code, stale_move.status_code) == (400, 400)
+    assert [s["kind"] for s in removed.json()["sections"]] == ["run_form", "text"]
+
+
 async def test_the_tool_previews_saves_updates_reads_and_refuses_a_stale_save(
     owned: tuple[str, str],
 ) -> None:
@@ -373,3 +398,29 @@ async def test_reads_and_started_runs_count_until_a_page_names_the_workflow(
     )
     await pages_db.create_page(user_id, "Numbers", _design("Numbers", workflow))
     assert await pages_db.repeated_workflows(user_id, since, 2) == []
+
+
+async def test_five_workflows_pages_show_leave_room_for_one_they_do_not(
+    server: SpinTestServer, owned: tuple[str, str]
+) -> None:
+    user_id, unshown = owned
+    shown = [await _workflow(server, user_id) for _ in range(5)]
+    # The shown five are read more, so they rank above it.
+    for workflow, reads in [*((w, 3) for w in shown), (unshown, 2)]:
+        for _ in range(reads):
+            await create_activity_event(
+                user_id,
+                ActivityEventDraft(
+                    category="READ",
+                    event_type="workflow.results_read",
+                    title="Read",
+                    object_id=workflow,
+                ),
+            )
+    sections = [{"kind": "recent_runs", "workflow": w} for w in shown]
+    await pages_db.create_page(user_id, "All", {"title": "All", "sections": sections})
+    since = datetime.now(timezone.utc) - timedelta(days=14)
+
+    found = await pages_db.repeated_workflows(user_id, since, 2)
+
+    assert [w.library_agent_id for w in found] == [unshown]

@@ -68,12 +68,17 @@ export function useRowWrites(collectionID: string) {
       remove.isPending ||
       accept.isPending ||
       keep.isPending,
-    saveCell(row: TableRow, field: string, value: unknown) {
+    saveCell(
+      row: TableRow,
+      field: string,
+      value: unknown,
+      basedOn = row.revision,
+    ) {
       return settled(
         edit.mutateAsync({
           collectionId: collectionID,
           rowId: row.id,
-          data: { values: { [field]: value }, based_on: row.revision },
+          data: { values: { [field]: value }, based_on: basedOn },
         }),
       );
     },

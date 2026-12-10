@@ -83,7 +83,8 @@ def accept_pending(row: RowState, names: list[str]) -> Merged:
     """The held automated values for *names* applied, as if no one had edited them."""
     state = row.model_copy(deep=True)
     manual = set(state.manual)
-    accepted = [name for name in names if name in state.pending]
+    # A name given twice would read its held value after the first pass dropped it.
+    accepted = [name for name in dict.fromkeys(names) if name in state.pending]
     for name in accepted:
         state.data[name] = state.pending[name]
         state.drop_held(name)
