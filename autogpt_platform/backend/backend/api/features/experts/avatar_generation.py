@@ -118,7 +118,10 @@ async def _generate_with_gemini(
     ]
     async with Client(
         api_key=settings.secrets.gemini_api_key,
-        http_options=types.HttpOptions(timeout=180_000),
+        # One attempt, as on OpenAI: a retry would be a second paid call.
+        http_options=types.HttpOptions(
+            timeout=180_000, retry_options=types.HttpRetryOptions(attempts=1)
+        ),
     ).aio as client:
         response = await client.models.generate_content(
             model=model,
@@ -150,7 +153,9 @@ def as_png(content: bytes) -> bytes:
         if image.format == "PNG":
             return content
         png = io.BytesIO()
-        image.convert("RGB").save(png, format="PNG")
+        # Keep any alpha, so validate_png still rejects a cut-out.
+        mode = "RGBA" if "A" in image.getbands() else "RGB"
+        image.convert(mode).save(png, format="PNG")
         return png.getvalue()
 
 

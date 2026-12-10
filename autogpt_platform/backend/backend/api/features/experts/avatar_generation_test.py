@@ -292,6 +292,7 @@ async def test_gemini_round_trip_sends_prompt_and_references_and_returns_validat
         assert returned.format == "PNG"
         assert returned.size == (1024, 1024)
     assert calls[0]["client"]["api_key"] == "test-key"
+    assert calls[0]["client"]["http_options"].retry_options.attempts == 1
     sent = calls[1]
     assert sent["model"] == "gemini-nano-banana-3"
     prompt, *references = sent["contents"]
@@ -432,3 +433,7 @@ def test_as_png_keeps_a_png_and_re_encodes_a_jpeg():
     studio_tile((165, 176, 154)).save(jpeg, format="JPEG")
     with Image.open(io.BytesIO(as_png(jpeg.getvalue()))) as image:
         assert (image.format, image.mode, image.size) == ("PNG", "RGB", (1024, 1024))
+    webp = io.BytesIO()
+    cut_out.save(webp, format="WEBP", lossless=True)
+    with pytest.raises(ValueError, match="cut-out"):
+        validate_png(as_png(webp.getvalue()))
