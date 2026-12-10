@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BaseInput } from "@/components/atoms/Input/BaseInput";
 import { Text } from "@/components/atoms/Text/Text";
 import { Button } from "@/components/atoms/Button/Button";
 import { useToast } from "@/components/molecules/Toast/use-toast";
@@ -9,25 +10,46 @@ import { useUserTimezone } from "@/lib/hooks/useUserTimezone";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
+// Base type for cron expression only
+type CronOnlyCallback = (cronExpression: string) => void;
+// Type for cron expression with schedule name
+type CronWithNameCallback = (
+  cronExpression: string,
+  scheduleName: string,
+) => void;
+
 type CronSchedulerDialogProps = {
   open: boolean;
   setOpen: (open: boolean) => void;
-  onSubmit: (cronExpression: string) => void;
   defaultCronExpression?: string;
   title?: string;
-};
+} & (
+  | {
+      // For cases where only cron expression is needed (builder, submission)
+      mode: "cron-only";
+      onSubmit: CronOnlyCallback;
+    }
+  | {
+      // For cases where schedule name is required (agent run)
+      mode: "with-name";
+      onSubmit: CronWithNameCallback;
+      defaultScheduleName?: string;
+    }
+);
 
 export function CronSchedulerDialog(props: CronSchedulerDialogProps) {
   const {
     open,
     setOpen,
-    onSubmit,
     defaultCronExpression = "",
     title = "Schedule Task",
   } = props;
 
   const { toast } = useToast();
   const [cronExpression, setCronExpression] = useState<string>("");
+  const [scheduleName, setScheduleName] = useState<string>(
+    props.mode === "with-name" ? props.defaultScheduleName || "" : "",
+  );
 
   // Get user's timezone
   const userTimezone = useUserTimezone();
@@ -36,11 +58,22 @@ export function CronSchedulerDialog(props: CronSchedulerDialogProps) {
   // Reset state when dialog opens
   useEffect(() => {
     if (open) {
+      const defaultName =
+        props.mode === "with-name" ? props.defaultScheduleName || "" : "";
+      setScheduleName(defaultName);
       setCronExpression(defaultCronExpression);
     }
   }, [open, props, defaultCronExpression]);
 
   const handleDone = () => {
+    if (props.mode === "with-name" && !scheduleName.trim()) {
+      toast({
+        title: "Please enter a schedule name",
+        variant: "destructive",
+      });
+      return;
+    }
+
     // Validate cron expression before proceeding
     if (!cronExpression || cronExpression.trim() === "") {
       toast({
@@ -51,7 +84,11 @@ export function CronSchedulerDialog(props: CronSchedulerDialogProps) {
       return;
     }
 
-    onSubmit(cronExpression);
+    if (props.mode === "with-name") {
+      props.onSubmit(cronExpression, scheduleName);
+    } else {
+      props.onSubmit(cronExpression);
+    }
     setOpen(false);
   };
 
@@ -63,6 +100,25 @@ export function CronSchedulerDialog(props: CronSchedulerDialogProps) {
     >
       <Dialog.Content>
         <div className="flex flex-col gap-4">
+          {props.mode === "with-name" && (
+            <div className="flex max-w-[448px] flex-col space-y-2">
+              <Text
+                variant="body"
+                weight="medium"
+                leading="5"
+                as="label"
+                tone="inherit"
+              >
+                Schedule Name
+              </Text>
+              <BaseInput
+                value={scheduleName}
+                onChange={(e) => setScheduleName(e.target.value)}
+                placeholder="Enter a name for this schedule"
+              />
+            </div>
+          )}
+
           <CronScheduler
             onCronExpressionChange={setCronExpression}
             initialCronExpression={defaultCronExpression}
@@ -137,6 +193,7 @@ export function CronExpressionDialog({
     <CronSchedulerDialog
       open={open}
       setOpen={setOpen}
+      mode="cron-only"
       onSubmit={onSubmit}
       defaultCronExpression={defaultCronExpression}
       title={title}
