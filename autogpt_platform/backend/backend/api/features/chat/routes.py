@@ -1,6 +1,7 @@
 """Chat API routes for chat session management and streaming via SSE."""
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
@@ -18,10 +19,29 @@ from fastapi import (
     Security,
 )
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
+from backend.api.features.chat.local_create_lock import client_named_local_create
+from backend.api.features.chat.removed_chat import (
+    CHAT_REMOVED_RESPONSE,
+    chat_removed_error,
+)
 from backend.api.features.experts import experts_db
 from backend.api.features.experts.models import Expert
+from backend.api.features.local_executor.gating import is_local_executor_enabled
+from backend.api.features.onboarding_dump.interview import (
+    admit_onboarding_interview_turn,
+    enforce_onboarding_interview_allowance,
+    record_onboarding_interview_turn_started,
+    typed_message_accepted,
+)
 from backend.blocks.desktop._api import DesktopStream
 from backend.copilot import active_turns
 from backend.copilot import service as chat_service
@@ -39,10 +59,11 @@ from backend.copilot.background_delivery import (
 from backend.copilot.background_task import BackgroundSessionState
 from backend.copilot.computer import (
     ComputerInfo,
+    DesktopRefused,
     computer_owner,
     describe_computer,
     mounts_for,
-    open_desktop,
+    open_desktop_from_ui,
 )
 from backend.copilot.config import ChatConfig, CopilotLlmAuthProvider, CopilotLLMModel
 from backend.copilot.credential_selection import (
@@ -66,15 +87,19 @@ from backend.copilot.model import (
     CHAT_STATUS_IDLE,
     CHAT_STATUS_RUNNING,
     AutopilotMode,
+    ChatSession,
     ChatSessionInfo,
-    ChatSessionMetadata,
+    LocalExecutionTargetMetadata,
+    PublicChatSessionMetadata,
     SessionIdConflictError,
     create_chat_session,
     delete_chat_session,
+    get_adoptable_local_client_chat_session,
     get_chat_session_metadata,
     get_or_create_builder_session,
     get_or_create_client_chat_session,
     get_or_create_expert_kickoff_session,
+    get_user_session_groups,
     get_user_sessions,
     update_session_autopilot_mode,
     update_session_llm_route,
@@ -87,6 +112,12 @@ from backend.copilot.offers import (
     advanced_tier_entitled,
     get_connection_offers,
 )
+from backend.copilot.onboarding_interview import (
+    INTERVIEW_NO_CONNECTION_CHANGE,
+    InterviewTurnPlan,
+    analytics_surface,
+    is_onboarding_interview,
+)
 from backend.copilot.pending_message_helpers import (
     QueuePendingMessageResponse,
     StreamRegistryUnavailable,
@@ -95,6 +126,9 @@ from backend.copilot.pending_message_helpers import (
     is_turn_in_flight,
     queue_pending_for_http,
     resolve_attachments_for_http,
+    stop_follow_ups,
+    wait_for_next_turn,
+    wait_for_stopped_turn,
 )
 from backend.copilot.pending_message_receipts import (
     PendingMessageReceiptUnavailable,
@@ -124,9 +158,11 @@ from backend.copilot.rate_limit import (
     get_global_rate_limits,
     get_usage_status,
     increment_daily_reset_count,
+    is_user_paywalled,
     release_reset_lock,
     reset_daily_usage,
 )
+from backend.copilot.reply_timing import is_answer_text, is_model_output
 from backend.copilot.response_model import (
     StreamError,
     StreamFinish,
@@ -145,6 +181,18 @@ from backend.copilot.service import (
 )
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.tools.e2b_sandbox import kill_sandbox
+from backend.copilot.tools.local_pc_machine import (
+    MachineConnectionStaleError,
+    MachineControlError,
+    MachineNotConnectedError,
+    MachineSessionBinding,
+    activate_machine_session,
+    attach_machine_session,
+    detach_machine_session,
+    get_machine_presence,
+)
+from backend.copilot.tools.local_pc_relay_protocol import RelayPresence
+from backend.copilot.tools.local_pc_shim import get_shim_manager
 from backend.copilot.tools.manage_presets import (
     PresetDeletedResponse,
     PresetListResponse,
@@ -197,7 +245,6 @@ from backend.copilot.transports import (
     save_default_chat_route,
 )
 from backend.copilot.trial_reads import sharing_trial_reads
-from backend.copilot.turn_tracing import MODEL_OUTPUT_CHUNKS
 from backend.data.credit import UsageTransactionMetadata, get_user_credit_model
 from backend.data.db_accessors import background_task_db
 from backend.data.redis_client import get_redis_async
@@ -288,6 +335,16 @@ async def enforce_platform_allowance(user_id: str) -> None:
         ) from e
 
 
+async def _record_interview_turn_started(
+    user_id: str, session_id: str, plan: InterviewTurnPlan
+) -> None:
+    # The person's message is in the interview now, so it outranks a voice
+    # call of theirs that ended before it; a message refused before this
+    # point, at the budget or the queue, outranks nothing.
+    await typed_message_accepted(user_id)
+    await record_onboarding_interview_turn_started(user_id, session_id, plan)
+
+
 async def _chat_message_reply_status_for_http(
     message_id: str, session_id: str
 ) -> bool | None:
@@ -318,6 +375,12 @@ async def _validate_and_get_session(
     return session
 
 
+def _refuse_archived_session(session: ChatSessionInfo) -> None:
+    """A reset expert's archived chat cannot be continued."""
+    if session.archived_at is not None:
+        raise NotFoundError(f"Session {session.session_id} not found.")
+
+
 async def _validate_session_expert_writable_by_user(
     session: ChatSessionInfo,
     user_id: str,
@@ -340,6 +403,7 @@ async def _validate_and_get_writable_session(
     user_id: str,
 ) -> ChatSessionInfo:
     session = await _validate_and_get_session(session_id, user_id)
+    _refuse_archived_session(session)
     await _validate_session_expert_writable_by_user(session, user_id)
     return session
 
@@ -508,6 +572,28 @@ class PeekPendingMessagesResponse(BaseModel):
     count: int
 
 
+class CloudExecutionTargetRequest(BaseModel):
+    kind: Literal["cloud"] = "cloud"
+
+
+class LocalExecutionTargetRequest(BaseModel):
+    kind: Literal["local"] = "local"
+    machine_id: str = Field(
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+    )
+    expected_connection_id: str = Field(min_length=1, max_length=128)
+    browse_id: str = Field(min_length=1, max_length=256)
+    directory_ref: str = Field(min_length=1, max_length=256)
+
+
+ExecutionTargetRequest = Annotated[
+    CloudExecutionTargetRequest | LocalExecutionTargetRequest,
+    Field(discriminator="kind"),
+]
+
+
 class CreateSessionRequest(BaseModel):
     """Request model for creating (or get-or-creating) a chat session.
 
@@ -558,6 +644,19 @@ class CreateSessionRequest(BaseModel):
     # The approval mode the chat starts on. Leave unset to start on the
     # expert's default (or the platform default); send only a deliberate pick.
     autopilot_mode: AutopilotMode | None = None
+    execution_target: ExecutionTargetRequest = Field(
+        default_factory=CloudExecutionTargetRequest
+    )
+
+    @model_validator(mode="after")
+    def builder_sessions_use_cloud_execution(self) -> "CreateSessionRequest":
+        if self.builder_graph_id and self.execution_target.kind == "local":
+            raise ValueError("Builder-bound sessions do not support Local PC execution")
+        if self.expert_kickoff and self.execution_target.kind == "local":
+            raise ValueError(
+                "Expert kickoff sessions do not support Local PC execution"
+            )
+        return self
 
 
 class CreateSessionResponse(BaseModel):
@@ -566,7 +665,7 @@ class CreateSessionResponse(BaseModel):
     id: str
     created_at: str
     user_id: str | None
-    metadata: ChatSessionMetadata = ChatSessionMetadata()
+    metadata: PublicChatSessionMetadata = PublicChatSessionMetadata()
     expert_id: str | None = None
 
 
@@ -598,7 +697,7 @@ class SessionDetailResponse(BaseModel):
     oldest_sequence: int | None = None
     total_prompt_tokens: int = 0
     total_completion_tokens: int = 0
-    metadata: ChatSessionMetadata = ChatSessionMetadata()
+    metadata: PublicChatSessionMetadata = PublicChatSessionMetadata()
     expert_id: str | None = None
     # From the background-task record, not the transcript page: a child's
     # outcome, and whether a parent still has a continuation to come.
@@ -627,11 +726,36 @@ class ListSessionsResponse(BaseModel):
     total: int
 
 
+class SessionGroupResponse(BaseModel):
+    """One expert's chats in the sidebar; Otto's own when ``expert_id`` is null."""
+
+    expert_id: str | None = None
+    total: int = Field(description="Every chat in the group, not just those listed.")
+    sessions: list[SessionSummaryResponse] = Field(
+        description="The group's newest chats, newest first."
+    )
+
+
+class ListSessionGroupsResponse(BaseModel):
+    """The sidebar's chats, grouped by expert, most recently active first."""
+
+    groups: list[SessionGroupResponse]
+    pinned: list[SessionSummaryResponse] = Field(
+        default_factory=list,
+        description="Pinned chats, newest first, when asked for separately.",
+    )
+
+
 class CancelSessionResponse(BaseModel):
     """Response model for the cancel session endpoint."""
 
     cancelled: bool
     reason: str | None = None
+    discarded_messages: list[str] | None = Field(
+        default=None,
+        description="The user's follow-ups the Stop discarded unread, oldest "
+        "first; null when the server could not tell.",
+    )
 
 
 class UpdateSessionTitleRequest(BaseModel):
@@ -654,6 +778,224 @@ class UpdateSessionPinnedRequest(BaseModel):
     is_pinned: bool
 
 
+async def _best_effort_detach_local_session(
+    presence: RelayPresence,
+    session_id: str,
+) -> None:
+    try:
+        await detach_machine_session(presence, session_id)
+    except Exception:
+        logger.warning(
+            "[LocalPC] Failed to detach machine attachment for session %s",
+            session_id[:12],
+            exc_info=True,
+        )
+
+
+async def _compensate_local_session_creation(
+    presence: RelayPresence,
+    session_id: str,
+    *,
+    user_id: str,
+    organization_id: str | None,
+    attach_to_undo: bool,
+    inserted_target: LocalExecutionTargetMetadata | None,
+) -> None:
+    """Undo only what this request may have done: detach an attach it made
+    or may have made, and delete the row only if it is the one this request
+    inserted, bound to exactly ``inserted_target``."""
+    if attach_to_undo:
+        await _best_effort_detach_local_session(presence, session_id)
+    if inserted_target is None:
+        return
+    try:
+        # A Cloud create for the same id takes no Local PC lock, so it can
+        # win the insert; that row is not this request's to delete. Once a
+        # row exists nothing else can take its id, so checking it first is
+        # safe.
+        saved = await get_chat_session_metadata(session_id, user_id)
+        if saved is None or saved.metadata.execution_target != inserted_target:
+            return
+        await delete_chat_session(
+            session_id,
+            user_id,
+            organization_id=organization_id,
+        )
+    except Exception:
+        logger.exception(
+            "[LocalPC] Failed to delete compensated session %s",
+            session_id[:12],
+        )
+
+
+async def _create_local_chat_session(
+    *,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    dry_run: bool,
+    target: LocalExecutionTargetRequest,
+    session_id: str | None = None,
+    llm_auth_provider: CopilotLlmAuthProvider = "platform",
+    llm_credential_id: str | None = None,
+    expert_id: str | None = None,
+    autopilot_mode: AutopilotMode | None = None,
+) -> ChatSession:
+    if not await is_local_executor_enabled(user_id):
+        raise HTTPException(status_code=404, detail="Local PC executor is not enabled")
+
+    config = ChatConfig()
+    if expert_id is not None:
+        organization_id, team_id = await experts_db.resolve_private_expert_tenancy(
+            user_id, expert_id
+        )
+
+    if session_id is not None:
+        existing = await get_adoptable_local_client_chat_session(
+            user_id,
+            session_id,
+            organization_id=organization_id,
+            team_id=team_id,
+            expert_id=expert_id,
+            machine_id=target.machine_id,
+            directory_ref=target.directory_ref,
+        )
+        if existing is not None:
+            return existing
+    else:
+        session_id = str(uuid4())
+
+    # Checked after adoption: a resend adopts the session its first attempt
+    # committed even if the machine has gone offline since.
+    try:
+        presence = await get_machine_presence(
+            user_id,
+            config.local_pc_executor_oauth_client_id,
+            target.machine_id,
+            expected_connection_id=target.expected_connection_id,
+        )
+    except (MachineNotConnectedError, MachineConnectionStaleError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    # The machine refuses a second attach of a live session id, so a request
+    # whose attach succeeded owns that id, including a row its create may have
+    # committed before a cancellation. One the machine refused owns nothing.
+    # One it never answered (a timeout, a lost connection, a cancellation)
+    # may still have attached, so it is undone too: the create lock leaves no
+    # other attempt that could hold the id.
+    attached: MachineSessionBinding | None = None
+    attach_unconfirmed = False
+    # create_chat_session resolves a private expert's tenancy again, so undo
+    # under the tenancy the row was saved with once it exists.
+    saved_organization_id = organization_id
+    inserted_target: LocalExecutionTargetMetadata | None = None
+    try:
+        try:
+            attached = await attach_machine_session(
+                presence,
+                session_id=session_id,
+                browse_id=target.browse_id,
+                directory_ref=target.directory_ref,
+            )
+        except MachineControlError as exc:
+            attach_unconfirmed = not exc.refused
+            raise
+        except BaseException:
+            attach_unconfirmed = True
+            raise
+        if attached.session_id != session_id or attached.revision != 1:
+            raise MachineControlError(
+                "INVALID_SESSION_BINDING",
+                "The Local PC executor returned an invalid session binding",
+            )
+
+        execution_target = LocalExecutionTargetMetadata(
+            machine_id=target.machine_id,
+            directory_ref=target.directory_ref,
+            allowed_root=attached.allowed_root,
+            root_fingerprint=attached.fingerprint,
+            root_grant=attached.root_grant,
+            revision=attached.revision,
+        )
+        inserted_target = execution_target
+        session = await create_chat_session(
+            user_id,
+            dry_run=dry_run,
+            organization_id=organization_id,
+            team_id=team_id,
+            session_id=session_id,
+            execution_target=execution_target,
+            llm_auth_provider=llm_auth_provider,
+            llm_credential_id=llm_credential_id,
+            expert_id=expert_id,
+            autopilot_mode=autopilot_mode,
+        )
+        saved_organization_id = session.organization_id
+        activated = await activate_machine_session(presence, attached)
+        if attached != activated:
+            raise MachineControlError(
+                "INVALID_SESSION_BINDING",
+                "The Local PC executor activated a different session binding",
+            )
+
+        try:
+            await get_shim_manager().wait_for(session_id, timeout=8.0)
+            hello = await get_shim_manager().get_hello_async(session_id)
+        except Exception as exc:
+            raise MachineControlError(
+                "SESSION_DATA_CHANNEL_UNAVAILABLE",
+                "The Local PC executor did not open the session data channel",
+            ) from exc
+        if (
+            hello is None
+            or hello.machine_id != target.machine_id
+            or hello.allowed_root != attached.allowed_root
+        ):
+            raise MachineControlError(
+                "SESSION_DATA_CHANNEL_MISMATCH",
+                "The Local PC executor opened a mismatched session data channel",
+            )
+    except BaseException as exc:
+        cleanup_task = asyncio.create_task(
+            _compensate_local_session_creation(
+                presence,
+                session_id,
+                user_id=user_id,
+                organization_id=saved_organization_id,
+                attach_to_undo=attached is not None or attach_unconfirmed,
+                inserted_target=inserted_target,
+            )
+        )
+        try:
+            await asyncio.shield(cleanup_task)
+        except asyncio.CancelledError:
+            await cleanup_task
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        if isinstance(
+            exc,
+            (MachineNotConnectedError, MachineConnectionStaleError),
+        ):
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if isinstance(exc, MachineControlError):
+            status_code = (
+                409
+                if exc.code
+                in {
+                    "DIRECTORY_REFERENCE_INVALID",
+                    "DIRECTORY_UNAVAILABLE",
+                    "SESSION_ALREADY_ACTIVE",
+                    "SESSION_REVISION_MISMATCH",
+                }
+                else 503
+            )
+            raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+        raise
+
+    await _best_effort_detach_local_session(presence, session_id)
+    return session
+
+
 # ========== Routes ==========
 
 
@@ -674,6 +1016,16 @@ async def list_sessions(
             "strict recency when adopting the latest expert thread."
         ),
     ),
+    autopilot_only: bool = Query(
+        default=False,
+        description="Only Otto's own chats, those with no expert.",
+    ),
+    pinned: bool | None = Query(
+        default=None,
+        description=(
+            "Only pinned (true) or only unpinned (false) chats; both when " "left out."
+        ),
+    ),
 ) -> ListSessionsResponse:
     """
     List chat sessions for the authenticated user.
@@ -687,10 +1039,17 @@ async def list_sessions(
         offset: Number of sessions to skip for pagination.
         expert_id: Restrict the listing to sessions scoped to this expert.
         pinned_first: Whether pinned sessions precede strict recency ordering.
+        autopilot_only: Restrict the listing to sessions with no expert.
+        pinned: Restrict the listing to pinned or to unpinned sessions.
 
     Returns:
         ListSessionsResponse: List of session summaries and total count.
     """
+    if expert_id is not None and autopilot_only:
+        raise HTTPException(
+            status_code=400,
+            detail="Pass expert_id or autopilot_only, not both.",
+        )
     sessions, total_count = await get_user_sessions(
         user_id,
         limit,
@@ -698,49 +1057,121 @@ async def list_sessions(
         organization_id=ctx.org_id,
         expert_id=expert_id,
         pinned_first=pinned_first,
+        autopilot_only=autopilot_only,
+        pinned=pinned,
+    )
+    running = await _running_session_ids(sessions)
+    return ListSessionsResponse(
+        sessions=[_session_summary(session, running) for session in sessions],
+        total=total_count,
     )
 
-    # Batch-check Redis for active stream status on each session
-    processing_set: set[str] = set()
-    if sessions:
-        try:
-            redis = await get_redis_async()
-            pipe = redis.pipeline(transaction=False)
-            for session in sessions:
-                # Use the canonical helper so the hash-tag braces match every
-                # other writer; building the key inline drops the braces and
-                # silently misses every running session on cluster mode.
-                pipe.hget(
-                    stream_registry.get_session_meta_key(session.session_id),
-                    "status",
-                )
-            statuses = await pipe.execute()
-            processing_set = {
-                session.session_id
-                for session, st in zip(sessions, statuses)
-                if st == "running"
-            }
-        except Exception:
-            logger.warning(
-                "Failed to fetch processing status from Redis; defaulting to empty"
-            )
 
-    return ListSessionsResponse(
-        sessions=[
-            SessionSummaryResponse(
-                id=session.session_id,
-                created_at=session.started_at.isoformat(),
-                updated_at=session.updated_at.isoformat(),
-                title=session.title,
-                chat_status=session.chat_status,
-                is_processing=session.session_id in processing_set,
-                source_platform=session.metadata.source_platform,
-                is_pinned=session.is_pinned,
-                expert_id=session.expert_id,
+@router.get(
+    "/session-groups",
+    dependencies=[Security(auth.requires_user)],
+)
+async def list_session_groups(
+    user_id: Annotated[str, Security(auth.get_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(auth.get_request_context)],
+    min_per_group: int = Query(
+        default=3,
+        ge=1,
+        le=20,
+        description="The newest chats every group lists, however old.",
+    ),
+    limit: int = Query(
+        default=30,
+        ge=1,
+        le=100,
+        description=(
+            "Chats to list in all: the newest beyond each group's minimum "
+            "fill up to this. The minimums alone can pass it."
+        ),
+    ),
+    pinned_separately: bool = Query(
+        default=False,
+        description=(
+            "Return pinned chats in `pinned` and leave them out of the groups "
+            "and their totals."
+        ),
+    ),
+) -> ListSessionGroupsResponse:
+    """
+    List the user's chats grouped by expert, for the sidebar.
+
+    Every group, Otto's own (``expert_id`` null) included, carries its real
+    chat count and at least its ``min_per_group`` newest chats; the newest of
+    the rest fill the list up to ``limit``, so the groups in use show more.
+    The most recently active group comes first. Page further into a group
+    with ``GET /sessions`` and ``expert_id``, or ``autopilot_only`` for
+    Otto's.
+    """
+    groups, pinned = await get_user_session_groups(
+        user_id,
+        min_per_group,
+        limit,
+        organization_id=ctx.org_id,
+        pinned_separately=pinned_separately,
+    )
+    running = await _running_session_ids(
+        [*pinned, *(session for group in groups for session in group.sessions)]
+    )
+    return ListSessionGroupsResponse(
+        groups=[
+            SessionGroupResponse(
+                expert_id=group.expert_id,
+                total=group.total,
+                sessions=[_session_summary(s, running) for s in group.sessions],
             )
-            for session in sessions
+            for group in groups
         ],
-        total=total_count,
+        pinned=[_session_summary(session, running) for session in pinned],
+    )
+
+
+async def _running_session_ids(sessions: list[ChatSessionInfo]) -> set[str]:
+    """Which of these sessions have a turn streaming right now, read from
+    Redis in one batch. A Redis failure counts every session as idle."""
+    if not sessions:
+        return set()
+    try:
+        redis = await get_redis_async()
+        pipe = redis.pipeline(transaction=False)
+        for session in sessions:
+            # Use the canonical helper so the hash-tag braces match every
+            # other writer; building the key inline drops the braces and
+            # silently misses every running session on cluster mode.
+            pipe.hget(
+                stream_registry.get_session_meta_key(session.session_id),
+                "status",
+            )
+        statuses = await pipe.execute()
+    except Exception:
+        logger.warning(
+            "Failed to fetch processing status from Redis; defaulting to empty"
+        )
+        return set()
+    return {
+        session.session_id
+        for session, status in zip(sessions, statuses)
+        if status == "running"
+    }
+
+
+def _session_summary(
+    session: ChatSessionInfo, running: set[str]
+) -> SessionSummaryResponse:
+    return SessionSummaryResponse(
+        id=session.session_id,
+        created_at=session.started_at.isoformat(),
+        updated_at=session.updated_at.isoformat(),
+        title=session.title,
+        chat_status=session.chat_status,
+        is_processing=session.session_id in running,
+        source_platform=session.metadata.source_platform,
+        is_pinned=session.is_pinned,
+        expert_id=session.expert_id,
     )
 
 
@@ -966,6 +1397,7 @@ async def create_session(
     Returns:
         CreateSessionResponse: Details of the resulting session.
     """
+    request = request or CreateSessionRequest()
     dry_run = request.dry_run if request else False
     builder_graph_id = request.builder_graph_id if request else None
     expert_id = request.expert_id if request else None
@@ -1024,7 +1456,33 @@ async def create_session(
         f"{', expert_kickoff=True' if expert_kickoff else ''}"
     )
 
-    if builder_graph_id:
+    if request.execution_target.kind == "local":
+        try:
+            async with client_named_local_create(user_id, client_session_id):
+                session = await _create_local_chat_session(
+                    user_id=user_id,
+                    organization_id=ctx.org_id,
+                    team_id=ctx.team_id,
+                    dry_run=dry_run,
+                    target=request.execution_target,
+                    session_id=client_session_id,
+                    llm_auth_provider=llm_auth_provider,
+                    llm_credential_id=llm_credential_id,
+                    expert_id=expert_id,
+                    autopilot_mode=autopilot_mode,
+                )
+        except SessionIdConflictError as e:
+            raise HTTPException(
+                status_code=409, detail="Session id already in use"
+            ) from e
+        except experts_db.ExpertNotFoundError as e:
+            raise HTTPException(status_code=404, detail="Expert not found") from e
+        except experts_db.ExpertPrivateTenancyNotFoundError as e:
+            raise HTTPException(
+                status_code=503,
+                detail="Your expert workspace is still being set up. Try again shortly.",
+            ) from e
+    elif builder_graph_id:
         if llm_auth_provider != "platform":
             raise HTTPException(
                 status_code=422,
@@ -1089,7 +1547,7 @@ async def create_session(
         id=session.session_id,
         created_at=session.started_at.isoformat(),
         user_id=session.user_id,
-        metadata=session.metadata,
+        metadata=PublicChatSessionMetadata.from_internal(session.metadata),
         expert_id=session.expert_id,
     )
 
@@ -1121,7 +1579,8 @@ async def get_session_computer(
     dependencies=[Security(auth.requires_user), Depends(enforce_payment_paywall)],
     responses={
         404: {"description": "Session not found or access denied"},
-        429: {"description": "Too many sandboxes are running"},
+        409: {"description": "The chat runs on a Local PC, not in a cloud box"},
+        429: {"description": "Usage allowance spent, or too many sandboxes running"},
         502: {"description": "The desktop could not be started"},
         503: {"description": "E2B is not configured"},
     },
@@ -1139,20 +1598,27 @@ async def start_session_desktop(
     # expert's box (the archive already killed it, and nothing would kill
     # the new one).
     session = await _validate_and_get_writable_session(session_id, user_id)
+    # A Local PC chat's commands run on the user's computer; a cloud box here
+    # would be a second machine the panel calls the chat's own.
+    if session.metadata.execution_target.kind == "local":
+        raise HTTPException(
+            status_code=409,
+            detail="This chat runs on your Local PC, so it has no cloud desktop.",
+        )
     api_key = ChatConfig().active_e2b_api_key
     if not api_key:
         raise HTTPException(
             status_code=503, detail="E2B is not configured on this deployment."
         )
     try:
-        stream, _created, _shared = await open_desktop(
+        stream, _created, _shared = await open_desktop_from_ui(
             computer_owner(session_id, session.expert_id),
             mounts_for(user_id, session.expert_id),
             api_key,
             user_id=user_id,
             session_id=session_id,
         )
-    except SandboxLimitError as refusal:
+    except (DesktopRefused, SandboxLimitError) as refusal:
         raise HTTPException(status_code=429, detail=str(refusal))
     except Exception as exc:
         logger.error(
@@ -1194,6 +1660,13 @@ async def delete_session(
     Raises:
         HTTPException: 404 if session not found or not owned by user.
     """
+    session_metadata = await get_chat_session_metadata(session_id, user_id)
+    if session_metadata is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Session {session_id} not found or access denied",
+        )
+
     deleted = await delete_chat_session(session_id, user_id, organization_id=ctx.org_id)
 
     if not deleted:
@@ -1201,6 +1674,31 @@ async def delete_session(
             status_code=404,
             detail=f"Session {session_id} not found or access denied",
         )
+
+    execution_target = session_metadata.metadata.execution_target
+    if execution_target.kind == "local":
+        try:
+            config = ChatConfig()
+            presence = await get_machine_presence(
+                user_id,
+                config.local_pc_executor_oauth_client_id,
+                execution_target.machine_id,
+            )
+            await detach_machine_session(presence, session_id)
+        except Exception:
+            logger.warning(
+                "[LocalPC] Failed to detach deleted session %s",
+                session_id[:12],
+                exc_info=True,
+            )
+        try:
+            await get_shim_manager().close_existing_session(session_id)
+        except Exception:
+            logger.warning(
+                "[LocalPC] Failed to close deleted session data channel %s",
+                session_id[:12],
+                exc_info=True,
+            )
 
     # Best-effort cleanup of the E2B sandbox (if any), after the response.
     # sandbox_id is in Redis; kill_sandbox() fetches it from there.
@@ -1322,6 +1820,9 @@ async def change_session_connection_route(
     History is not rewritten. Turns already stamped keep the connection they
     ran on, so a chat that hit a limit and carried on elsewhere reads as
     exactly that.
+
+    An onboarding interview is refused with 409: it owns its route, and on
+    any other one its turns would not end at Otto's end signal.
     """
     auth_provider = request.llm_auth_provider
     credential_id = request.llm_credential_id
@@ -1333,6 +1834,10 @@ async def change_session_connection_route(
             status_code=422,
             detail=f"{auth_provider}_credential_required",
         )
+
+    session = await get_chat_session_metadata(session_id, user_id)
+    if session is not None and is_onboarding_interview(session):
+        raise HTTPException(status_code=409, detail=INTERVIEW_NO_CONNECTION_CHANGE)
 
     transports = await get_chat_transports(user_id)
     target = next(
@@ -1443,6 +1948,7 @@ async def update_session_pinned_route(
 
 @router.get(
     "/sessions/{session_id}",
+    responses=CHAT_REMOVED_RESPONSE,
 )
 async def get_session(
     session_id: str,
@@ -1466,6 +1972,10 @@ async def get_session(
     )
     if page is None:
         raise NotFoundError(f"Session {session_id} not found.")
+    # A reset expert's chats are archived: kept, but no longer opened. Old
+    # links still reach them, so the page says why rather than "not found".
+    if page.session.archived_at is not None:
+        raise await chat_removed_error(page.session)
 
     messages = [
         _strip_injected_context(message.model_dump()) for message in page.messages
@@ -1526,7 +2036,7 @@ async def get_session(
         oldest_sequence=page.oldest_sequence,
         total_prompt_tokens=total_prompt,
         total_completion_tokens=total_completion,
-        metadata=page.session.metadata,
+        metadata=PublicChatSessionMetadata.from_internal(page.session.metadata),
         expert_id=page.session.expert_id,
         background_outcome=background.outcome,
         background_pending=background.pending,
@@ -1753,6 +2263,25 @@ _CANCEL_CONFIRM_TIMEOUT_SECONDS = 5.0
 _CANCEL_CONFIRM_POLL_INTERVAL_SECONDS = 0.5
 
 
+async def _stop_follow_ups_best_effort(session_id: str) -> list[str] | None:
+    """Discard the follow-ups queued before the Stop and hold the turn's queue
+    closed, in one step.
+
+    Returns the user's own discarded follow-ups for the client to give back
+    (an internal sender's entry carries metadata and is left out), or ``None``
+    when the step failed and what the queue held is unknown.
+    """
+    try:
+        dropped = await stop_follow_ups(session_id)
+    except Exception:
+        logger.warning(
+            f"[CANCEL] Failed to stop follow-ups for session ...{session_id[-8:]}",
+            exc_info=True,
+        )
+        return None
+    return [message.content for message in dropped if not message.metadata]
+
+
 async def _clear_pending_best_effort(session_id: str) -> None:
     """Drop the session's pending buffer, swallowing Redis errors.
 
@@ -1790,22 +2319,10 @@ async def cancel_session_task(
     """
     await _validate_and_get_session(session_id, user_id)
 
-    # Cancelling discards any follow-ups the user queued for this turn:
-    # Stop means stop.  The pending buffer only exists to feed the
-    # *running* turn (drained at tool boundaries); once that turn is
-    # cancelled there is nothing left to feed it, so leaving entries
-    # behind would silently inject them into the next unrelated turn
-    # (up to the 1h buffer TTL).
-    #
-    # This first clear shrinks the window but doesn't close it: the HTTP
-    # pending-write path CAS-gates on stream meta ``status == "running"``
-    # (``push_pending_message_if_session_running``), so a follow-up queued
-    # after this clear but before the turn actually stops would still land.
-    # The running path below clears again once the turn is confirmed
-    # stopped — at which point the CAS gate rejects every new write, so the
-    # buffer stays empty.  Best-effort throughout: a Redis hiccup must not
-    # block the cancel itself, so we swallow and log.
-    await _clear_pending_best_effort(session_id)
+    # Stop discards the follow-ups queued before it, which would otherwise feed
+    # the next unrelated turn, and holds the queue closed in the same step, so a
+    # send after it starts the next turn (``stream_chat_post``).
+    discarded = await _stop_follow_ups_best_effort(session_id)
 
     await cancel_background_subtasks(user_id, session_id)
 
@@ -1814,9 +2331,13 @@ async def cancel_session_task(
     if await background_task_db().cancel_queued_background_followup(
         user_id, session_id
     ):
-        return CancelSessionResponse(cancelled=True, reason="dequeued")
+        return CancelSessionResponse(
+            cancelled=True, reason="dequeued", discarded_messages=discarded
+        )
     if await turn_queue.cancel_queued_turn(user_id=user_id, session_id=session_id):
-        return CancelSessionResponse(cancelled=True, reason="dequeued")
+        return CancelSessionResponse(
+            cancelled=True, reason="dequeued", discarded_messages=discarded
+        )
 
     active_session, _ = await stream_registry.get_active_session(session_id, user_id)
     if not active_session:
@@ -1834,8 +2355,16 @@ async def cancel_session_task(
         if await _try_release_orphan_running(
             session_id, user_id, cancel_background=True
         ):
-            return CancelSessionResponse(cancelled=True, reason="orphan_released")
-        return CancelSessionResponse(cancelled=True, reason="no_active_session")
+            return CancelSessionResponse(
+                cancelled=True,
+                reason="orphan_released",
+                discarded_messages=discarded,
+            )
+        return CancelSessionResponse(
+            cancelled=True,
+            reason="no_active_session",
+            discarded_messages=discarded,
+        )
 
     await cancel_background_subtasks(user_id, session_id, active_session.turn_id)
     await enqueue_cancel_task(session_id)
@@ -1850,17 +2379,16 @@ async def cancel_session_task(
         # A turn the cancelled one's end woke is not the one the user stopped,
         # and its queued follow-ups are its own.
         if session_state and session_state.turn_id != active_session.turn_id:
-            return CancelSessionResponse(cancelled=True)
+            return CancelSessionResponse(cancelled=True, discarded_messages=discarded)
         if session_state is None or session_state.status != "running":
             logger.info(
                 f"[CANCEL] Session ...{session_id[-8:]} confirmed stopped "
                 f"(status={session_state.status if session_state else 'gone'}) after {waited:.1f}s"
             )
-            # Re-clear now the turn is no longer running: the CAS gate rejects
-            # any further pending writes, so this drops anything queued during
-            # the cancel window and closes the cross-turn leak for good.
+            # Re-clear now the turn is no longer running, for what an internal
+            # sender queued past the gate during the cancel window.
             await _clear_pending_best_effort(session_id)
-            return CancelSessionResponse(cancelled=True)
+            return CancelSessionResponse(cancelled=True, discarded_messages=discarded)
 
     logger.warning(
         f"[CANCEL] Session ...{session_id[-8:]} not confirmed after "
@@ -1874,11 +2402,13 @@ async def cancel_session_task(
         skip_error_publish=True,
         turn_id=active_session.turn_id,
     )
-    # Status is now force-flipped out of "running"; re-clear to drop any
-    # follow-up that landed during the poll window.
+    # Status is now force-flipped out of "running"; re-clear to drop what an
+    # internal sender queued during the poll window.
     await _clear_pending_best_effort(session_id)
     return CancelSessionResponse(
-        cancelled=True, reason="cancel_published_not_confirmed"
+        cancelled=True,
+        reason="cancel_published_not_confirmed",
+        discarded_messages=discarded,
     )
 
 
@@ -1892,6 +2422,12 @@ async def _apply_autopilot_mode(
         return
     await update_session_autopilot_mode(session.session_id, user_id, mode)
     session.metadata.autopilot_mode = mode
+
+
+async def _read_paywall_state(user_id: str) -> None:
+    """Warm the request's shared reads; enforcement keeps its usual position."""
+    with contextlib.suppress(Exception):
+        await is_user_paywalled(user_id)
 
 
 def _ui_message_stream_headers() -> dict[str, str]:
@@ -1995,102 +2531,155 @@ async def stream_chat_post(
         f"user={user_id}, message_len={len(request.message)}",
         extra={"json_fields": log_meta},
     )
-    session = await _validate_and_get_writable_session(session_id, user_id)
-    message = request.message
-    if request.is_user_message:
-        # The same input normalisation as the engines' own, applied before
-        # the message is stored or queued: the stored row is replayed as
-        # history on later turns, past the engines' entry sanitising. It runs
-        # before anything is written, so a refused message changes nothing.
-        try:
-            message = normalise_user_message(message)
-        except EmptyUserMessage as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-    await _apply_autopilot_mode(session, user_id, request.autopilot_mode)
-
-    await enforce_model_entitlement(request.model, session, user_id)
-
-    # Fire-and-forget; per-user Redis dedup inside the helper provides
-    # cross-process / cross-restart idempotency. Same pattern as
-    # graphiti/ingest.py's ensure_scope_scheduled registration.
-    from backend.copilot.briefing.scheduling import ensure_morning_briefing_scheduled
-
-    # Spawned through the shared helper: the loop only holds a weak
-    # reference, so an unretained task can be GC'd mid-flight — leaving the
-    # Redis marker unwritten and making every subsequent turn redo the whole
-    # registration.
-    spawn_background_task(
-        ensure_morning_briefing_scheduled(user_id),
-        name=f"morning-briefing-register-{user_id[:12]}",
+    paywall_reads = asyncio.create_task(
+        _read_paywall_state(user_id), name=f"chat-paywall-reads-{session_id[:12]}"
     )
-
-    is_platform_route = session.metadata.llm_auth_provider == "platform"
-    if is_platform_route:
-        await enforce_payment_paywall(user_id)
-    elif session.metadata.llm_auth_provider == "codex":
-        await enforce_codex_access_http(user_id)
-
-    if request.is_user_message:
-        # The only writer of card approvals: a model can add chat rows, not requests.
-        await record_card_decisions(user_id, session_id, message)
-    message_id = (
-        scoped_client_message_id(user_id, session_id, request.message_id)
-        if request.message_id
+    turn_in_flight_read = (
+        asyncio.create_task(
+            is_turn_in_flight(session_id), name=f"chat-in-flight-{session_id[:12]}"
+        )
+        if request.is_user_message and request.message
         else None
     )
-    message_metadata: dict[str, Any] | None = None
-    persisted_kickoff_has_reply: bool | None = None
-    resume_persisted_kickoff = False
-    if request.expert_kickoff:
-        if not request.is_user_message or not message.strip():
-            raise HTTPException(
-                status_code=422,
-                detail="expert_kickoff requires a non-empty user message",
-            )
-        if session.expert_id is None:
-            raise HTTPException(
-                status_code=422,
-                detail="expert_kickoff requires an expert-scoped session",
-            )
-        message_id = expert_kickoff_message_id(
-            user_id,
-            session_id,
-            session.expert_id,
-        )
-        message_metadata = expert_kickoff_metadata(session.expert_id)
-        persisted_kickoff_has_reply = await _chat_message_reply_status_for_http(
-            message_id,
-            session_id,
-        )
-
-    # The kickoff owns a server-derived id and its own replay handling.
-    client_message_id = None if request.expert_kickoff else message_id
-
-    # Session-anchored tenancy: the ChatSession row is the authoritative
-    # org/team for every turn in it — a user whose active header org
-    # differs still charges/attributes turns to the session's org.
-    # Untagged legacy sessions fall back to the request context.
-    turn_org_id = session.organization_id or ctx.org_id
-    turn_team_id = session.team_id if session.organization_id else ctx.team_id
-
+    early_reads = (
+        (paywall_reads, turn_in_flight_read)
+        if turn_in_flight_read is not None
+        else (paywall_reads,)
+    )
     try:
-        if request.is_user_message and await pending_message_was_received(
-            session_id, message_id
-        ):
-            return _empty_ui_message_stream_response(follow_up_queued=True)
-        turn_in_flight = (
-            request.is_user_message and message and await is_turn_in_flight(session_id)
+        session = await _validate_and_get_writable_session(session_id, user_id)
+        message = request.message
+        if request.is_user_message:
+            # The same input normalisation as the engines' own, applied before
+            # the message is stored or queued: the stored row is replayed as
+            # history on later turns, past the engines' entry sanitising. It runs
+            # before anything is written, so a refused message changes nothing.
+            try:
+                message = normalise_user_message(message)
+            except EmptyUserMessage as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        # An onboarding interview admits its own turns, in place of the paywall
+        # and allowance checks below, and charges its own budget when the turn
+        # is dispatched.
+        interview_plan = None
+        if is_onboarding_interview(session):
+            interview_plan = await admit_onboarding_interview_turn(
+                session,
+                user_id,
+                is_user_message=request.is_user_message,
+                expert_kickoff=request.expert_kickoff,
+                has_attachments=bool(request.file_ids or request.folder_ids),
+            )
+            # The interview runs on its own fast route and in its own typed
+            # style, before anyone has a plan: the request's model tier, voice
+            # mode and approval mode are not the interview's to change, and
+            # its turns carry no page context.
+            request = request.model_copy(
+                update={
+                    "model": None,
+                    "voice": False,
+                    "autopilot_mode": None,
+                    "context": None,
+                }
+            )
+        await _apply_autopilot_mode(session, user_id, request.autopilot_mode)
+
+        await enforce_model_entitlement(request.model, session, user_id)
+
+        # Fire-and-forget; per-user Redis dedup inside the helper provides
+        # cross-process / cross-restart idempotency. Same pattern as
+        # graphiti/ingest.py's ensure_scope_scheduled registration.
+        from backend.copilot.briefing.scheduling import (
+            ensure_morning_briefing_scheduled,
         )
-    except (StreamRegistryUnavailable, PendingMessageReceiptUnavailable) as exc:
-        # Same fail-closed mapping as the RateLimitUnavailable branch below:
-        # the pre-flight chain runs is_turn_in_flight BEFORE check_rate_limit,
-        # so a Redis brown-out at this step would otherwise surface as a raw
-        # 500 instead of the polished 503 + Retry-After.
-        raise HTTPException(
-            status_code=503,
-            detail="Chat service degraded, retry shortly",
-            headers={"Retry-After": "30"},
-        ) from exc
+
+        # Spawned through the shared helper: the loop only holds a weak
+        # reference, so an unretained task can be GC'd mid-flight — leaving the
+        # Redis marker unwritten and making every subsequent turn redo the whole
+        # registration.
+        spawn_background_task(
+            ensure_morning_briefing_scheduled(user_id),
+            name=f"morning-briefing-register-{user_id[:12]}",
+        )
+
+        is_platform_route = session.metadata.llm_auth_provider == "platform"
+        if is_platform_route and interview_plan is None:
+            await enforce_payment_paywall(user_id)
+        elif session.metadata.llm_auth_provider == "codex":
+            await enforce_codex_access_http(user_id)
+
+        if request.is_user_message:
+            # The only writer of card approvals: a model can add chat rows, not requests.
+            await record_card_decisions(user_id, session_id, message)
+        message_id = (
+            scoped_client_message_id(user_id, session_id, request.message_id)
+            if request.message_id
+            else None
+        )
+        message_metadata: dict[str, Any] | None = None
+        persisted_kickoff_has_reply: bool | None = None
+        resume_persisted_kickoff = False
+        if request.expert_kickoff:
+            if not request.is_user_message or not message.strip():
+                raise HTTPException(
+                    status_code=422,
+                    detail="expert_kickoff requires a non-empty user message",
+                )
+            if session.expert_id is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="expert_kickoff requires an expert-scoped session",
+                )
+            message_id = expert_kickoff_message_id(
+                user_id,
+                session_id,
+                session.expert_id,
+            )
+            message_metadata = expert_kickoff_metadata(session.expert_id)
+            persisted_kickoff_has_reply = await _chat_message_reply_status_for_http(
+                message_id,
+                session_id,
+            )
+
+        # The kickoff owns a server-derived id and its own replay handling.
+        client_message_id = None if request.expert_kickoff else message_id
+
+        # Session-anchored tenancy: the ChatSession row is the authoritative
+        # org/team for every turn in it — a user whose active header org
+        # differs still charges/attributes turns to the session's org.
+        # Untagged legacy sessions fall back to the request context.
+        turn_org_id = session.organization_id or ctx.org_id
+        turn_team_id = session.team_id if session.organization_id else ctx.team_id
+
+        try:
+            if request.is_user_message and await pending_message_was_received(
+                session_id, message_id
+            ):
+                return _empty_ui_message_stream_response(follow_up_queued=True)
+            turn_in_flight = (
+                turn_in_flight_read is not None and await turn_in_flight_read
+            )
+        except (StreamRegistryUnavailable, PendingMessageReceiptUnavailable) as exc:
+            # Same fail-closed mapping as the RateLimitUnavailable branch below:
+            # the pre-flight chain runs is_turn_in_flight BEFORE check_rate_limit,
+            # so a Redis brown-out at this step would otherwise surface as a raw
+            # 500 instead of the polished 503 + Retry-After.
+            raise HTTPException(
+                status_code=503,
+                detail="Chat service degraded, retry shortly",
+                headers={"Retry-After": "30"},
+            ) from exc
+
+    finally:
+        for read in early_reads:
+            if not read.done():
+                read.cancel()
+        if turn_in_flight_read is None:
+            await asyncio.gather(paywall_reads, return_exceptions=True)
+        else:
+            await asyncio.gather(
+                paywall_reads, turn_in_flight_read, return_exceptions=True
+            )
 
     if (
         turn_in_flight
@@ -2101,29 +2690,56 @@ async def stream_chat_post(
     ):
         turn_in_flight = False
 
-    if turn_in_flight:
-        if request.expert_kickoff:
-            if persisted_kickoff_has_reply is not None:
-                return _empty_ui_message_stream_response()
-            raise HTTPException(
-                status_code=409,
-                detail="expert kickoff requires an idle session",
-            )
+    # The text before the files block below: the queue adds its own.
+    follow_up_text = message
+
+    async def queue_as_follow_up() -> bool:
         try:
             await queue_pending_for_http(
                 session_id=session_id,
                 user_id=user_id,
-                message=message,
+                message=follow_up_text,
                 context=request.context,
                 file_ids=request.file_ids,
                 folder_ids=request.folder_ids,
                 expert_id=session.expert_id,
                 client_message_id=client_message_id,
+                # Queued, the message is in the interview all the same.
+                on_queued=(
+                    (lambda: typed_message_accepted(user_id))
+                    if interview_plan is not None
+                    else None
+                ),
             )
-            return _empty_ui_message_stream_response(follow_up_queued=True)
         except HTTPException as exc:
             if exc.status_code != 409:
                 raise
+            return False
+        return True
+
+    stopped_turn_held = False
+    try:
+        if turn_in_flight:
+            if request.expert_kickoff:
+                if persisted_kickoff_has_reply is not None:
+                    return _empty_ui_message_stream_response()
+                raise HTTPException(
+                    status_code=409,
+                    detail="expert kickoff requires an idle session",
+                )
+            # A turn the user stopped takes no follow-ups: this message is the next
+            # turn, or a follow-up again if the Stop's hold lapses with the turn alive.
+            for _ in range(2):
+                if await queue_as_follow_up():
+                    return _empty_ui_message_stream_response(follow_up_queued=True)
+                if not await wait_for_stopped_turn(session_id):
+                    break
+                stopped_turn_held = True
+        else:
+            # A Stop's cancel can end the turn before its executor lets go of it.
+            stopped_turn_held = await wait_for_stopped_turn(session_id)
+    except StreamRegistryUnavailable as exc:
+        raise _chat_service_degraded() from exc
 
     if request.expert_kickoff and persisted_kickoff_has_reply is not None:
         if persisted_kickoff_has_reply:
@@ -2149,7 +2765,7 @@ async def stream_chat_post(
     # neither the platform paywall nor its USD usage windows apply. Admission,
     # pending-message frequency, and concurrent-turn caps remain enforced by
     # the shared scheduling path below.
-    if user_id and is_platform_route:
+    if user_id and is_platform_route and interview_plan is None:
         await enforce_platform_allowance(user_id)
 
     # Enrich message with file metadata if file_ids are provided.
@@ -2208,10 +2824,15 @@ async def stream_chat_post(
         if claim == "claimed" and client_message_id is not None:
             await accept_client_message(session_id, client_message_id, claim_owner)
 
+    turn_id: str | None = None
+    queued_behind_cap = False
     try:
-        if claim == "accepted":
-            turn_id = None
-        else:
+        if claim != "accepted":
+            if interview_plan is not None:
+                # Charged once the key is this request's, so a retransmit the
+                # claim turned away costs nothing, and a refusal here releases
+                # the key below.
+                await enforce_onboarding_interview_allowance(user_id)
             turn_id = await schedule_chat_turn(
                 session_id=session_id,
                 user_id=user_id,
@@ -2226,6 +2847,7 @@ async def stream_chat_post(
                 expert_id=session.expert_id,
                 session_origin=session.metadata.origin,
                 session_source_platform=session.metadata.source_platform,
+                session_surface=analytics_surface(session),
                 context=request.context,
                 voice=request.voice,
                 file_ids=sanitized_file_ids,
@@ -2240,6 +2862,17 @@ async def stream_chat_post(
             )
     except turn_queue.SessionNotIdle as exc:
         await release_client_message_claim()
+        # The turn a Stop held this message for gave way to another send's: follow it.
+        try:
+            follows = (
+                stopped_turn_held
+                and await wait_for_next_turn(session_id)
+                and await queue_as_follow_up()
+            )
+        except StreamRegistryUnavailable as degraded:
+            raise _chat_service_degraded() from degraded
+        if follows:
+            return _empty_ui_message_stream_response(follow_up_queued=True)
         raise HTTPException(
             status_code=409,
             detail="Another reply started while this message was being sent. "
@@ -2295,10 +2928,14 @@ async def stream_chat_post(
             f"[STREAM] Queued turn for session={session_id} "
             f"(running cap reached; inflight cap={inflight_cap})"
         )
-        return _empty_ui_message_stream_response()
+        queued_behind_cap = True
     except BaseException:
         await release_client_message_claim()
         raise
+    if queued_behind_cap:
+        if interview_plan is not None:
+            await _record_interview_turn_started(user_id, session_id, interview_plan)
+        return _empty_ui_message_stream_response()
     await accept_client_message_claim()
 
     if turn_id is None:
@@ -2325,6 +2962,8 @@ async def stream_chat_post(
             # The user carried the chat on, so a pending "Resume at reset"
             # would repeat their turn.
             cancel_resume_at_reset_in_background(session_id, user_id)
+        if interview_plan is not None:
+            await _record_interview_turn_started(user_id, session_id, interview_plan)
 
     setup_time = (time.perf_counter() - stream_start_time) * 1000
     logger.info(
@@ -2350,6 +2989,7 @@ async def stream_chat_post(
         subscriber_queue = None
         first_chunk_yielded = False
         first_token_yielded = False
+        first_text_yielded = False
         chunks_yielded = 0
         try:
             # Subscribe from the position we captured before enqueuing
@@ -2394,12 +3034,19 @@ async def stream_chat_post(
                             (time_module.perf_counter() - stream_start_time) * 1000,
                             span=stream_transaction,
                         )
-                    if not first_token_yielded and isinstance(
-                        chunk, MODEL_OUTPUT_CHUNKS
-                    ):
+                    if not first_token_yielded and is_model_output(chunk):
                         first_token_yielded = True
                         tracing.set_timing(
                             "copilot.stream.ttft_ms",
+                            (time_module.perf_counter() - stream_start_time) * 1000,
+                            span=stream_transaction,
+                        )
+                    # Reasoning and tool calls count as the first token; the
+                    # answer starts with the first text the model wrote.
+                    if not first_text_yielded and is_answer_text(chunk):
+                        first_text_yielded = True
+                        tracing.set_timing(
+                            "copilot.stream.first_text_ms",
                             (time_module.perf_counter() - stream_start_time) * 1000,
                             span=stream_transaction,
                         )
@@ -2486,6 +3133,14 @@ async def stream_chat_post(
     )
 
 
+def _chat_service_degraded() -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail="Chat service degraded, retry shortly",
+        headers={"Retry-After": "30"},
+    )
+
+
 @router.post(
     "/sessions/{session_id}/messages/pending",
     response_model=QueuePendingMessageResponse,
@@ -2510,7 +3165,15 @@ async def queue_pending_message(
 ):
     """Queue a follow-up message while the session has an active turn."""
     session = await _validate_and_get_writable_session(session_id, user_id)
-    if session.metadata.llm_auth_provider == "platform":
+    if is_onboarding_interview(session):
+        await admit_onboarding_interview_turn(
+            session,
+            user_id,
+            has_attachments=bool(request.file_ids or request.folder_ids),
+        )
+        # An interview's turns carry no page context.
+        request = request.model_copy(update={"context": None})
+    elif session.metadata.llm_auth_provider == "platform":
         await enforce_payment_paywall(user_id)
     elif session.metadata.llm_auth_provider == "codex":
         await enforce_codex_access_http(user_id)
@@ -2547,7 +3210,7 @@ async def queue_pending_message(
             status_code=409,
             detail="Session has no active turn. Start a new turn with POST /stream.",
         )
-    return await queue_pending_for_http(
+    queued = await queue_pending_for_http(
         session_id=session_id,
         user_id=user_id,
         message=request.message,
@@ -2556,7 +3219,13 @@ async def queue_pending_message(
         folder_ids=request.folder_ids,
         expert_id=session.expert_id,
         client_message_id=client_message_id,
+        on_queued=(
+            (lambda: typed_message_accepted(user_id))
+            if is_onboarding_interview(session)
+            else None
+        ),
     )
+    return queued
 
 
 @router.get(
@@ -2624,6 +3293,12 @@ async def resume_session_stream(
     when nothing is running: the AI SDK's parser cannot continue a block it
     did not see start.
     """
+    # The stream of a chat a reset removed is still in Redis until it
+    # expires; it must not replay what the chat page no longer shows.
+    session = await get_chat_session_metadata(session_id, user_id)
+    if session is not None and session.archived_at is not None:
+        raise await chat_removed_error(session)
+
     if turn is not None:
         try:
             subscriber_queue = await stream_registry.subscribe_to_turn(

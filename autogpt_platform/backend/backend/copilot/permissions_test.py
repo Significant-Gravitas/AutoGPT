@@ -7,6 +7,7 @@ import pytest
 from backend.copilot.permissions import (
     ALL_TOOL_NAMES,
     CAPABILITY_GATE_NAMES,
+    CAPABILITY_TOOL_NAMES,
     DREAM_PERMISSIONS,
     PLATFORM_TOOL_NAMES,
     SDK_BUILTIN_TOOL_NAMES,
@@ -177,28 +178,27 @@ class TestIsBlockAllowed:
 
     def test_parent_blocks_when_child_allows(self):
         parent = CopilotPermissions(blocks=["HTTP Request"], blocks_exclude=True)
-        child = CopilotPermissions(blocks=[], blocks_exclude=True)
-        child._parent = parent
+        child = CopilotPermissions().merged_with_parent(parent, ALL_TOOL_NAMES)
         assert not child.is_block_allowed(BLOCK_ID, BLOCK_NAME)
 
     def test_parent_allows_when_child_blocks(self):
         parent = CopilotPermissions(blocks=[], blocks_exclude=True)
-        child = CopilotPermissions(blocks=["HTTP Request"], blocks_exclude=True)
-        child._parent = parent
+        child = CopilotPermissions(
+            blocks=["HTTP Request"], blocks_exclude=True
+        ).merged_with_parent(parent, ALL_TOOL_NAMES)
         assert not child.is_block_allowed(BLOCK_ID, BLOCK_NAME)
 
     def test_both_must_allow(self):
         parent = CopilotPermissions(blocks=["HTTP Request"], blocks_exclude=False)
-        child = CopilotPermissions(blocks=["HTTP Request"], blocks_exclude=False)
-        child._parent = parent
+        child = CopilotPermissions(
+            blocks=["HTTP Request"], blocks_exclude=False
+        ).merged_with_parent(parent, ALL_TOOL_NAMES)
         assert child.is_block_allowed(BLOCK_ID, BLOCK_NAME)
 
     def test_grandparent_blocks_propagate(self):
         grandparent = CopilotPermissions(blocks=["HTTP Request"], blocks_exclude=True)
-        parent = CopilotPermissions(blocks=[], blocks_exclude=True)
-        parent._parent = grandparent
-        child = CopilotPermissions(blocks=[], blocks_exclude=True)
-        child._parent = parent
+        parent = CopilotPermissions().merged_with_parent(grandparent, ALL_TOOL_NAMES)
+        child = CopilotPermissions().merged_with_parent(parent, ALL_TOOL_NAMES)
         assert not child.is_block_allowed(BLOCK_ID, BLOCK_NAME)
 
 
@@ -245,6 +245,13 @@ class TestMergedWithParent:
         merged = child.merged_with_parent(parent, all_t)
         assert not merged.tools_exclude  # stored as whitelist
         assert set(merged.tools) == {"run_block", "web_fetch"}
+
+    def test_a_parents_denial_holds_against_what_a_merged_entry_implies(self):
+        parent = CopilotPermissions(tools=["run_capability"], tools_exclude=True)
+        merged = CopilotPermissions().merged_with_parent(parent, ALL_TOOL_NAMES)
+        effective = merged.effective_allowed_tools(ALL_TOOL_NAMES)
+        assert "run_capability" not in effective
+        assert "web_fetch" in effective
 
     def test_block_parent_stored(self):
         all_t = frozenset(["run_block"])
@@ -683,6 +690,39 @@ class TestApplyToolPermissions:
         # mcp__copilot__read_tool_result is always preserved for SDK internals
         assert "mcp__copilot__read_tool_result" in allowed
 
+    def test_local_pc_tools_honor_permission_whitelist(self):
+        perms = CopilotPermissions(
+            tools=["local_pc_computer_tools"], tools_exclude=False
+        )
+
+        allowed, _ = apply_tool_permissions(
+            perms,
+            use_local_pc_computer=True,
+            use_recording=True,
+        )
+
+        assert "mcp__copilot__local_pc_computer_tools" in allowed
+        assert "mcp__copilot__local_pc_computer" not in allowed
+        assert "mcp__copilot__list_recordings" not in allowed
+
+    def test_recording_tools_honor_permission_blacklist(self):
+        perms = CopilotPermissions(tools=["list_recordings"], tools_exclude=True)
+
+        allowed, _ = apply_tool_permissions(perms, use_recording=True)
+
+        assert "mcp__copilot__list_recordings" not in allowed
+        assert "mcp__copilot__generate_skill_from_recording" in allowed
+
+    def test_hidden_local_tools_are_removed_from_empty_permissions(self):
+        allowed, _ = apply_tool_permissions(
+            CopilotPermissions(),
+            use_e2b=True,
+            hidden_tool_names={"bash_exec", "grep"},
+        )
+
+        assert "mcp__copilot__bash_exec" not in allowed
+        assert "mcp__copilot__grep" not in allowed
+
 
 # ---------------------------------------------------------------------------
 # SDK_BUILTIN_TOOL_NAMES sanity check
@@ -719,10 +759,12 @@ class TestSdkBuiltinToolNames:
         )
 
     def test_all_tool_names_is_union(self):
-        """ALL_TOOL_NAMES must equal PLATFORM_TOOL_NAMES | SDK_BUILTIN_TOOL_NAMES."""
-        assert (
-            ALL_TOOL_NAMES
-            == PLATFORM_TOOL_NAMES | SDK_BUILTIN_TOOL_NAMES | CAPABILITY_GATE_NAMES
+        """ALL_TOOL_NAMES includes registry, SDK, capability-gated tools and gates."""
+        assert ALL_TOOL_NAMES == (
+            PLATFORM_TOOL_NAMES
+            | SDK_BUILTIN_TOOL_NAMES
+            | CAPABILITY_TOOL_NAMES
+            | CAPABILITY_GATE_NAMES
         )
 
     def test_no_overlap_between_platform_and_sdk(self):
