@@ -75,4 +75,22 @@ describe("marketplace agent page, server-rendered", () => {
     expect(serverText).toContain("Last updated Sep 8, 2026");
     expect(screen.getByText("Last updated 2d ago")).toBeDefined();
   });
+
+  test("serves JSON-LD describing the listing as a free web application by its creator", async () => {
+    const { container } = await loadPage();
+
+    const script = container.querySelector(
+      'script[type="application/ld+json"]',
+    );
+    expect(JSON.parse(script?.textContent ?? "null")).toMatchObject({
+      "@type": "SoftwareApplication",
+      name: "Business Owner/CEO Finder",
+      url: expect.stringMatching(
+        /\/marketplace\/agent\/autogpt\/business-ownerceo-finder$/,
+      ),
+      operatingSystem: "Web",
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+      author: { "@type": "Person", name: "AutoGPT" },
+    });
+  });
 });

@@ -18,6 +18,7 @@ import stat
 import sys
 import time
 import uuid
+from asyncio import sleep
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -56,7 +57,7 @@ from backend.copilot.model_router import (
     resolve_model_route,
 )
 from backend.copilot.ai_spans import stamp_turn_trace_id
-from backend.copilot.budget_gate import gate_auto_continue
+from backend.copilot.budget_gate import AutoContinueGate, gate_auto_continue
 from backend.copilot.budget_signal import build_turn_budget_block
 from backend.copilot.sandbox_status import build_sandbox_replaced_notice
 from backend.copilot.continuation import as_model_prompt
@@ -76,7 +77,7 @@ from backend.copilot.pending_message_recovery import (
     restore_pending_messages,
 )
 from backend.copilot.pending_message_reconciliation import partition_pending_by_history
-from backend.copilot.provider_failure import ProviderFailure
+from backend.copilot.provider_failure import STOP_KINDS, ProviderFailure
 from backend.copilot.segments import Segment, stamp_segment
 from backend.copilot.tools.skill_matching import build_matched_skills_notice
 from backend.copilot.graphiti.ingest import enqueue_conversation_turn
@@ -155,6 +156,14 @@ from ..model import (
     maybe_append_user_message,
     upsert_chat_session,
 )
+from ..onboarding_interview import (
+    build_interview_state_block,
+    get_interview_detected_tools,
+    get_onboarding_interview_supplement,
+    interview_is_over,
+    analytics_surface,
+    is_onboarding_interview,
+)
 from ..pending_message_helpers import (
     combine_pending_with_current,
     drain_pending_safe,
@@ -215,7 +224,7 @@ from ..builder_context import (
     build_builder_system_prompt_suffix,
 )
 from ..expert_context import build_expert_identity_suffix
-from ..expert_kickoff import is_expert_kickoff_turn
+from ..expert_kickoff import is_expert_kickoff_turn, is_hidden_chat_message
 from ..service import (
     _build_system_prompt,
     _update_title_async,
@@ -233,12 +242,14 @@ from ..token_tracking import persist_and_record_usage
 from ..tools import (
     ToolGroup,
     expert_tool_disabled_groups,
+    interview_disabled_tools,
     kickoff_turn_disabled_tools,
     origin_disabled_tools,
     tool_names_in_groups,
 )
 from ..tools.render_ui import render_ui_disabled_tools
 from ..tools.e2b_sandbox import (
+    SandboxUnavailableError,
     forget_turn_ceiling,
     get_or_create_sandbox,
     pause_sandbox_direct,
@@ -254,7 +265,7 @@ from ..tools.local_pc_shim import LocalPCShim, get_shim_manager
 from ..tools.sandbox import WORKSPACE_PREFIX, make_session_path
 from ..tools.seen_capabilities import build_seen_capabilities_notice
 from ..tools.session_context import build_session_context
-from ..tools.skills import build_skills_context, build_skills_update_notice
+from ..tools.skills import build_skills_update_notice, skills_context_block
 from ..tracking import track_user_message
 from ..transcript import (
     _run_compression,
@@ -285,7 +296,7 @@ from .compaction import (
 from .cli_io import send_user_blocks, send_user_text
 from .env import DISABLE_SLASH_COMMANDS_FLAG, cli_prompt_text
 from .env import build_sdk_env  # noqa: F401 — re-export for backward compat
-from .first_turn_context import FirstTurnContext
+from .first_turn_context import FirstTurnContext, context_after_compaction
 from .governor import TurnGovernor
 from .launch_env import launch_options
 from .openrouter_cost import TurnGenerations, record_turn_cost_from_openrouter
@@ -350,6 +361,8 @@ _CIRCUIT_BREAKER_ERROR_MSG = (
 # 2 h hard cap (lets long sub-AutoPilots run, still backstops a hung tool).
 _IDLE_TIMEOUT_SECONDS = 30 * 60
 _HUNG_TOOL_CAP_SECONDS = HUNG_TOOL_CAP_SECONDS
+# How long a stopped turn's CLI gets to answer the interrupt before its close.
+_CLI_INTERRUPT_SECONDS = 2.0
 
 
 @dataclass
@@ -373,6 +386,8 @@ class _SDKLoopState:
     # error context would be silently dropped.
     stream_error_msg: str | None = None
     stream_error_code: str | None = None
+    # False for a failure no retry can clear: the card offers no Try Again.
+    stream_error_retryable: bool = True
     # A billing refusal was seen; the loop reads on only to the
     # ``ResultMessage``, which carries the usage of the rounds already served.
     provider_refused: bool = False
@@ -411,7 +426,7 @@ async def _measure_sdk_compaction(
     """
     # Let a PreCompact hook that raced this message land before we look —
     # ``emit_end_if_ready`` yields for the same reason.
-    await asyncio.sleep(0)
+    await sleep(0)
     path = ctx.compaction.pending_transcript_path
     if path is None:
         return False, None, None
@@ -550,14 +565,27 @@ async def _consume_sdk_until_done(
         # output count arrives. Metering must never fail the turn it meters;
         # the CLI's own budget and turn limits still back it up.
         if state.governor is not None:
+            stop = False
             try:
                 state.governor.observe(sdk_msg)
+                await state.governor.keep_up()
+                stop = state.governor.stop()
             except Exception:
                 logger.warning(
                     "%s Turn governor could not meter a message",
                     ctx.log_prefix,
                     exc_info=True,
                 )
+            if stop:
+                # Spent past what a credit-billed turn holds: its CLI backstop
+                # sits on the most it may hold, so the turn ends here.
+                logger.info(f"{ctx.log_prefix} Turn spent what it holds; interrupting")
+                try:
+                    await client.interrupt()
+                except Exception as exc:
+                    logger.warning(
+                        f"{ctx.log_prefix} Interrupt at the turn's hold failed: {exc}"
+                    )
 
         if loop_state.provider_refused:
             if isinstance(sdk_msg, ResultMessage):
@@ -594,7 +622,13 @@ async def _consume_sdk_until_done(
         if isinstance(sdk_msg, AssistantMessage) and sdk_error:
             error_text = str(sdk_error)
             error_preview = str(sdk_msg.content)[:500]
-            logger.error(
+            named = _named_stop(ctx)
+            logger.log(
+                (
+                    logging.WARNING
+                    if named is not None and named.expected
+                    else logging.ERROR
+                ),
                 "[SDK] [%s] AssistantMessage has error=%s, "
                 "content_blocks=%d, content_preview=%s",
                 ctx.session_id[:12],
@@ -624,6 +658,17 @@ async def _consume_sdk_until_done(
                 )
                 raise RuntimeError("Prompt is too long")
 
+            # A failure the gateway named and no retry can clear (a spent
+            # quota, an expired login) ends the turn under its own name.
+            # Judged before the transient check, which reads its 429 as a
+            # passing glitch and relaunches the turn to ask again.
+            if named is not None:
+                loop_state.stream_error_msg = named.message
+                loop_state.stream_error_code = named.kind.value
+                loop_state.stream_error_retryable = False
+                loop_state.ended_with_stream_error = True
+                break
+
             # Intercept transient API errors (5xx, overloaded, 429,
             # socket closed, ECONNRESET) — replace the raw message with
             # a user-friendly error text and use the retryable error
@@ -649,8 +694,8 @@ async def _consume_sdk_until_done(
             # Our own gateway refusing a request is a defect on our side, so
             # its sentence is not an answer: forwarded, the turn reads as a
             # successful reply of "API Error: 409 …" and nothing retries it.
-            # Judged after the transient check, which owns a provider failure
-            # the gateway relayed.
+            # Judged after the checks above, which own a provider failure the
+            # gateway relayed.
             refusal = (
                 ctx.codex_gateway.last_refusal
                 if ctx.codex_gateway is not None
@@ -703,7 +748,7 @@ async def _consume_sdk_until_done(
             and not is_tool_only
         ):
             if await wait_for_stash():
-                await asyncio.sleep(0)
+                await sleep(0)
             else:
                 logger.warning(
                     "%s Timed out waiting for PostToolUse "
@@ -1101,8 +1146,9 @@ def _hidden_short_names_for_permissions(
 
 def _hidden_short_names_for_local_pc(shim: LocalPCShim) -> frozenset[str]:
     # start_desktop would start a cloud box, which is not the user's computer
-    # that every other tool in a Local PC chat works on.
-    hidden: set[str] = {"start_desktop"}
+    # that every other tool in a Local PC chat works on; desktop_browser
+    # drives that box's browser.
+    hidden: set[str] = {"start_desktop", "desktop_browser"}
     if "shell" not in shim.capability_set:
         hidden.update({"bash_exec", "grep"})
     elif shim.platform.lower() == "windows":
@@ -1341,6 +1387,7 @@ _EXPECTED_STOP_CODES: frozenset[str] = frozenset(
 # after it has persisted the history marker, rather than the attempt.
 _OUTER_LOOP_YIELDS_ERROR_CODES: frozenset[str] = frozenset(
     {"transient_api_error", PROVIDER_UNAVAILABLE_CODE, GATEWAY_REFUSED_CODE}
+    | {kind.value for kind in STOP_KINDS}
 )
 
 
@@ -1807,6 +1854,18 @@ def _provider_failure_for(ctx: "_StreamContext") -> ProviderFailure | None:
     return gateway.last_failure if gateway is not None else None
 
 
+def _named_stop(ctx: "_StreamContext") -> ProviderFailure | None:
+    """The gateway's named failure, when no retry can clear it.
+
+    Read before anything that retries an attempt. By the time a spent quota
+    or an expired login reaches the CLI's error text it reads like a passing
+    glitch, a 429 or "rate limit", and a retry only asks again for something
+    that won't change for hours or days.
+    """
+    failure = _provider_failure_for(ctx)
+    return None if failure is None or failure.retryable else failure
+
+
 def _is_error_marker(msg: ChatMessage) -> bool:
     """True if *msg* is an error marker emitted by ``_append_error_marker``."""
     if msg.role != "assistant" or not msg.content:
@@ -2002,6 +2061,7 @@ async def _apply_building_mode_restart(
         + oversight_supplement
         + team_building_supplement
         + get_chat_platform_supplement(session.metadata.source_platform)
+        + get_onboarding_interview_supplement(session.metadata.kind)
         + graphiti_supplement
         + auto_mode_supplement
         + building_suffix
@@ -2655,7 +2715,7 @@ async def _do_transient_backoff(
     if ctx.sdk_cwd and fresh_session and state.options.resume is None:
         delete_stale_cli_session_file(ctx.sdk_cwd, fresh_session, ctx.log_prefix)
     yield StreamStatus(message=f"Connection interrupted, retrying in {backoff}s…")
-    await asyncio.sleep(backoff)
+    await sleep(backoff)
     _fresh_adapter(state, ctx.message_id, ctx.session_id)
 
 
@@ -4360,7 +4420,7 @@ def _check_empty_tool_breaker(
 async def _run_stream_attempt(
     ctx: _StreamContext,
     state: "_RetryState",
-) -> AsyncIterator[StreamBaseResponse]:
+) -> AsyncGenerator[StreamBaseResponse, None]:
     """Run one SDK streaming attempt.
 
     Opens a `ClaudeSDKClient`, sends the query, iterates SDK messages with
@@ -4520,6 +4580,17 @@ async def _run_stream_attempt(
                 client, ctx, state, acc, loop_state
             ):
                 yield ev
+    except (asyncio.CancelledError, GeneratorExit):
+        # The CLI replies on through a closed stdin, so the close would wait out
+        # its grace and then SIGTERM it; interrupted, it drops the reply at once.
+        try:
+            async with asyncio.timeout(_CLI_INTERRUPT_SECONDS):
+                await client.interrupt()
+        except Exception:
+            logger.debug(
+                "%s CLI interrupt failed or timed out", ctx.log_prefix, exc_info=True
+            )
+        raise
     finally:
         await _safe_close_sdk_client(sdk_client, ctx.log_prefix)
 
@@ -4624,6 +4695,7 @@ async def _run_stream_attempt(
             "Stream error handled",
             error_msg=loop_state.stream_error_msg,
             code=loop_state.stream_error_code,
+            retryable=loop_state.stream_error_retryable,
             already_yielded=(
                 loop_state.stream_error_code not in _OUTER_LOOP_YIELDS_ERROR_CODES
             ),
@@ -4843,6 +4915,25 @@ async def _maybe_prepend_builder_context(
         return query_message
     block = await build_builder_context_turn_prefix(session, user_id)
     return block + query_message if block else query_message
+
+
+async def _maybe_prepend_interview_state(
+    session: ChatSession, user_id: str | None, query_message: str
+) -> str:
+    """Prepend an onboarding interview's per-turn ``<interview_state>`` block.
+
+    Same query-only contract as ``<builder_context>``: re-derived on every
+    send from the session's rows and never written into them. On every turn
+    an interview runs, user turn or not, so none reaches the model without
+    its place in the interview; a no-op for every other kind of session.
+    """
+    if not is_onboarding_interview(session):
+        return query_message
+    detected_tools = await get_interview_detected_tools(user_id)
+    return (
+        build_interview_state_block(session, detected_tools=detected_tools)
+        + query_message
+    )
 
 
 # What a Local PC chat says when its computer refuses the chat's folder grant.
@@ -5368,6 +5459,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             expert_id=session.expert_id,
             origin=session.metadata.origin,
             source_platform=session.metadata.source_platform,
+            surface=analytics_surface(session),
         )
 
     # Structured log prefix: [SDK][<session>][T<turn>]
@@ -5483,6 +5575,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     learning_turn_start = len(session.messages)
     learning_initiating_user = find_initiating_user_row(session, message)
     learning_initiating_text = message
+    # A hidden row (a kickoff the server wrote) is not the user's words, so
+    # this turn is not remembered or learned from as if it were.
+    from_hidden_row = is_hidden_chat_message(message_metadata) or (
+        learning_initiating_user is not None
+        and is_hidden_chat_message(learning_initiating_user.metadata)
+    )
     # State of the latest failed attempt: rolled-back messages + any
     # _HandledStreamError info to emit on final-failure exit. The retry loop
     # mutates this via capture()/clear(); the post-loop block calls
@@ -5561,7 +5659,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # here, but that narrowing does not carry into nested functions.
         owner_expert_id = session.expert_id
         execution_target = session.metadata.execution_target
-        e2b_refusal: SandboxLimitError | None = None
+        e2b_refusal: SandboxLimitError | SandboxUnavailableError | None = None
         local_pc_folder_refused = False
 
         async def _setup_e2b():
@@ -5614,6 +5712,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     e2b_err,
                     exc_info=True,
                 )
+                e2b_refusal = SandboxUnavailableError()
                 await forget_turn_ceiling(session_id, owner_expert_id)
                 return None
 
@@ -5633,7 +5732,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     if user_id
                     else None
                 ),
-                build_skills_context(user_id, expert_id=session.expert_id),
+                skills_context_block(user_id, expert_id=session.expert_id),
                 first_message_expert_context(
                     user_id, session.expert_id, session.messages
                 ),
@@ -5673,34 +5772,42 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             with contextlib.suppress(BaseException):
                 e2b_sandbox = await e2b_task
             raise
-        graphiti_enabled = _graphiti_enabled(user_id)
+        graphiti_enabled = _graphiti_enabled(user_id, session)
         e2b_sandbox = await e2b_task
+        setup_failure: StreamError | None = None
         if e2b_refusal is not None:
-            # Refused under a running-box limit: the turn ends here rather
-            # than running its commands on the local fallback.  The finally
-            # below saves the marker, so a reloaded chat still shows why.
+            # E2B is configured but the box did not start: the turn ends here
+            # rather than running its commands on the local fallback.  The
+            # finally below saves the marker, so a reloaded chat shows why.
             _append_error_marker(session, str(e2b_refusal), retryable=True)
-            yield StreamError(errorText=str(e2b_refusal), code=e2b_refusal.code)
-            return
-
-        if local_pc_folder_refused:
+            setup_failure = StreamError(
+                errorText=str(e2b_refusal), code=e2b_refusal.code
+            )
+        elif local_pc_folder_refused:
             # The computer is connected, and a folder attaches only when a
             # chat is created: nothing in this chat can put it right. The
             # finally below saves the marker, so a reloaded chat still says why.
             _append_error_marker(session, _LOCAL_PC_FOLDER_CHANGED)
-            yield StreamError(
+            setup_failure = StreamError(
                 errorText=_LOCAL_PC_FOLDER_CHANGED, code="local_pc_folder_changed"
             )
-            return
-
-        if execution_target.kind == "local" and e2b_sandbox is None:
-            yield StreamError(
+        elif execution_target.kind == "local" and e2b_sandbox is None:
+            setup_failure = StreamError(
                 errorText=(
                     "Your Local PC executor is not connected. Start it for this "
                     "chat session and try again."
                 ),
                 code="local_pc_executor_unavailable",
             )
+        if setup_failure is not None:
+            if continued_pending and any(pm.model_image for pm in continued_pending):
+                # Its rows were saved as text only; requeued, the next turn's
+                # drain finds them saved and attaches just their images.
+                try:
+                    await restore_pending_messages(session_id, continued_pending)
+                except Exception:
+                    logger.exception(f"{log_prefix} Could not requeue image batch")
+            yield setup_failure
             return
 
         is_local_pc = isinstance(e2b_sandbox, LocalPCShim)
@@ -5749,6 +5856,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             + oversight_supplement
             + team_building_supplement
             + chat_platform_supplement
+            # Empty unless the session is an onboarding interview.
+            + get_onboarding_interview_supplement(session.metadata.kind)
             + graphiti_supplement
             + auto_mode_supplement
             + builder_session_suffix
@@ -5858,19 +5967,22 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             else frozenset()
         )
         # A machine-authored session cannot staff the team, so it is not
-        # offered the proposal tools its own guard would refuse.
+        # offered the proposal tools its own guard would refuse. The
+        # onboarding interview's own tools are hidden from every other kind of
+        # session.
         hidden_tools = (
             _hidden_short_names_for_permissions(permissions)
             | tool_names_in_groups(disabled_tool_groups)
             | {"get_agent_building_guide"}
             | kickoff_hidden
             | origin_disabled_tools(session.metadata.origin)
+            | interview_disabled_tools(session.metadata.kind)
             | (
                 _hidden_short_names_for_local_pc(e2b_sandbox)
                 if isinstance(e2b_sandbox, LocalPCShim)
                 else frozenset()
             )
-            | await render_ui_disabled_tools(session)
+            | render_ui_disabled_tools(session)
         )
         # run_capability reaches deferred tools by id; the same hidden set
         # must bound it, so it travels with the turn's execution context.
@@ -5945,8 +6057,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
         # Lands the turn with a checkpoint near its budget or step check-in.
         # A ChatGPT subscription pays for its own turns, so it gets the
-        # check-in only. A turn billed to credits gets what its balance covers.
+        # check-in only. A turn billed to credits gets what it holds of its
+        # balance.
         credit_turn = credit_billed_turn(user_id)
+        growing = None if is_codex_transport else credit_turn
         governor = TurnGovernor(
             budget=(
                 None
@@ -5958,6 +6072,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 )
             ),
             step_checkin=config.sdk_step_checkin,
+            # It holds the balance a step at a time, so its budget grows.
+            grow=growing.grow if growing is not None else None,
+            room=growing.model_room_usd if growing is not None else None,
         )
 
         if permissions is not None:
@@ -5985,6 +6102,19 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             kickoff_hidden_mcp = {f"{MCP_TOOL_PREFIX}{n}" for n in kickoff_hidden}
             allowed = [n for n in allowed if n not in kickoff_hidden_mcp]
 
+        # The ``<env_context>`` body of the first user message: the Local PC
+        # machine, or the working directory a non-E2B turn's file tools
+        # resolve against. The re-send after a compaction names it again.
+        env_ctx_content = ""
+        if is_local_pc:
+            env_ctx_content = build_local_pc_env_context(
+                platform=e2b_sandbox.platform,
+                arch=e2b_sandbox.arch,
+                allowed_root=e2b_sandbox.allowed_root,
+            )
+        elif not use_e2b and sdk_cwd:
+            env_ctx_content = f"working_dir: {sdk_cwd}"
+
         security_hooks = create_security_hooks(
             user_id,
             sdk_cwd=sdk_cwd,
@@ -5994,6 +6124,16 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             governor=governor,
             builtin_tool_spans=config.posthog_builtin_tool_spans,
             allowed_tools=allowed,
+            # Compaction replaces the first user message with a summary;
+            # the SessionStart hook hands its blocks back, rebuilt.
+            context_after_compaction=functools.partial(
+                context_after_compaction,
+                session,
+                user_id,
+                env_ctx=env_ctx_content,
+                hidden_tools=hidden_tools,
+                log_prefix=log_prefix,
+            ),
         )
 
         # Bound before ``CLIPrelaunch`` spawns the CLI: the SDK reads its stderr
@@ -6248,27 +6388,14 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             # (``_append_warm_context`` below).
             # Only a first turn (no history) started its context reads.
             if first_turn_context is not None:
-                # Build env_ctx for the working directory and pass it into
-                # inject_user_context so it is prepended AFTER
-                # sanitize_user_supplied_context runs — preventing the trusted
-                # <env_context> block from being stripped by the sanitizer.
-                env_ctx_content = ""
-                if is_local_pc:
-                    env_ctx_content = build_local_pc_env_context(
-                        platform=e2b_sandbox.platform,
-                        arch=e2b_sandbox.arch,
-                        allowed_root=e2b_sandbox.allowed_root,
-                    )
-                elif not use_e2b and sdk_cwd:
-                    env_ctx_content = f"working_dir: {sdk_cwd}"
                 # The session block lands in the per-turn user message (after
                 # the last cache breakpoint) so it does NOT bust the
                 # cross-session prefix cache. A failed skills read leaves the
                 # index empty rather than blocking the turn.
                 (
                     session_ctx_content,
-                    skills_ctx_content,
-                    expert_ctx_content,
+                    skills_block,
+                    expert_blocks,
                 ) = await first_turn_context.results()
                 # Pass env_ctx and its siblings to inject_user_context so they are
                 # prepended AFTER sanitize_user_supplied_context runs — preventing
@@ -6285,10 +6412,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     session.messages,
                     env_ctx=env_ctx_content,
                     session_ctx=session_ctx_content,
-                    skills_ctx=skills_ctx_content,
+                    skills_ctx=skills_block.body if skills_block else "",
                     user_id=user_id,
                     expert_id=session.expert_id,
-                    expert_ctx=expert_ctx_content,
+                    expert_blocks=expert_blocks,
                 )
                 if prefixed_message is not None:
                     current_message = prefixed_message
@@ -6465,6 +6592,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # transcript: the snapshot is stale-by-definition after the turn ends.
         query_message = await _maybe_prepend_builder_context(
             session, user_id, is_user_message, query_message
+        )
+        # An onboarding interview's reply count, wrap-up and goodbye — same
+        # contract.
+        query_message = await _maybe_prepend_interview_state(
+            session, user_id, query_message
         )
         # Skill-drift notice — same query-only contract as builder
         # context: never persisted, re-diffed every turn.
@@ -6701,6 +6833,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 state.query_message = await _maybe_prepend_builder_context(
                     session, user_id, is_user_message, state.query_message
                 )
+                state.query_message = await _maybe_prepend_interview_state(
+                    session, user_id, state.query_message
+                )
                 state.query_message = await _maybe_prepend_skills_update(
                     session, user_id, is_user_message, state.query_message
                 )
@@ -6731,8 +6866,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             transcript_snap = state.transcript_builder.snapshot()
             events_yielded = 0
 
+            attempt_events = _run_stream_attempt(stream_ctx, state)
             try:
-                async for event in _run_stream_attempt(stream_ctx, state):
+                async for event in attempt_events:
                     if not isinstance(event, _EPHEMERAL_EVENT_TYPES):
                         events_yielded += 1
                     # Emit a one-time StreamStatus when the SDK switches
@@ -6869,6 +7005,19 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     transcript_snap,
                     pre_attempt_msg_count,
                 )
+                # However the attempt surfaced it, a failure the gateway named
+                # and no retry or compaction can clear ends the turn as itself.
+                named = _named_stop(stream_ctx)
+                if named is not None:
+                    interrupted.handled_error = _HandledErrorInfo(
+                        error_msg=named.message,
+                        code=named.kind.value,
+                        retryable=False,
+                        already_yielded=False,
+                    )
+                    skip_transcript_upload = True
+                    ended_with_stream_error = True
+                    break
                 if events_yielded > 0:
                     # Events were already sent to the frontend and cannot be
                     # unsent.  Retrying would produce duplicate/inconsistent
@@ -6920,6 +7069,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     break
                 attempt += 1  # advance to next context-level attempt
                 continue
+            finally:
+                # A Stop that lands outside the attempt still interrupts and
+                # closes its CLI here, before the stream's lock is released.
+                await attempt_events.aclose()
         else:
             # while condition became False — all attempts exhausted without
             # break.  skip_transcript_upload is already set by _reduce_context
@@ -6983,6 +7136,14 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     and interrupted.handled_error.already_yielded
                 )
                 if not already_yielded:
+                    # A turn that stopped on the gateway's named failure sends
+                    # the envelope just ahead of the error it explains, as an
+                    # attempt's own error does.
+                    if (
+                        provider_failure is not None
+                        and failure.code == provider_failure.kind.value
+                    ):
+                        yield StreamProviderFailure(failure=provider_failure.as_part())
                     yield StreamError(errorText=failure.display_msg, code=failure.code)
 
         # Copy token usage from retry state to outer-scope accumulators
@@ -7324,31 +7485,19 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             await _detach_turn_local_executor(e2b_sandbox, session, user_id, config)
 
         # --- Graphiti: ingest conversation turn for temporal memory ---
-        if _graphiti_ingest_allowed(
+        if not from_hidden_row and _graphiti_ingest_allowed(
             expert_identity_validated=expert_identity_validated,
             graphiti_enabled=graphiti_enabled,
             user_id=user_id,
             message=message,
             is_user_message=is_user_message,
         ):
-            # Extract last assistant message from THIS TURN only (not all
-            # session history) to avoid distilling stale content from prior
-            # turns when the current turn errors before producing output.
-            _this_turn_msgs = (
-                session.messages[pre_attempt_msg_count:] if session else []
-            )
-            _assistant_msgs = [
-                m.content or "" for m in _this_turn_msgs if m.role == "assistant"
-            ]
-            _last_assistant = _assistant_msgs[-1] if _assistant_msgs else ""
-
             _ingest_task = asyncio.create_task(
                 _enqueue_graphiti_turn(
                     user_id,
                     session,
                     session_id,
                     message,
-                    _last_assistant,
                 )
             )
             _background_tasks.add(_ingest_task)
@@ -7358,7 +7507,13 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # Independent of Graphiti: a memory-service failure must not change
         # what the nightly learner can consider. Fire-and-forget; the
         # helper honors the user's learning preferences and never raises.
-        if expert_identity_validated and user_id and message and is_user_message:
+        if (
+            expert_identity_validated
+            and user_id
+            and message
+            and is_user_message
+            and not from_hidden_row
+        ):
             _capture_task = asyncio.create_task(
                 capture_chat_turn(
                     user_id,
@@ -7530,9 +7685,14 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     # accepted into a queue no turn will drain again (#17247).
     # -------------------------------------------------------------------------
     if not ended_with_stream_error and not (governor is not None and governor.landed):
-        auto_continue = await gate_auto_continue(
-            session, user_id, platform_billed=not is_codex_transport
-        )
+        if is_onboarding_interview(session) and interview_is_over(session):
+            # An interview that has said goodbye takes no more turns, from
+            # any route; what was queued during the goodbye stays queued.
+            auto_continue = AutoContinueGate(proceed=False)
+        else:
+            auto_continue = await gate_auto_continue(
+                session, user_id, platform_billed=not is_codex_transport
+            )
         if auto_continue.pause is not None:
             yield StreamTurnPaused.of(auto_continue.pause)
         _auto_pending_messages = (
@@ -7630,10 +7790,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 return
 
 
-def _graphiti_enabled(user_id: str | None) -> bool:
-    """Memory is on for every signed-in user. The setup reads it without
-    waiting for a first turn's recall (``_fetch_graphiti_context``)."""
-    return bool(user_id)
+def _graphiti_enabled(user_id: str | None, session: ChatSession) -> bool:
+    """Memory is on for every signed-in user, except in an onboarding
+    interview, whose words reach the memory graph once, when the take is
+    handed off. The setup reads it without waiting for a first turn's recall
+    (``_fetch_graphiti_context``)."""
+    return bool(user_id) and not is_onboarding_interview(session)
 
 
 async def _fetch_graphiti_context(
@@ -7651,7 +7813,7 @@ async def _fetch_graphiti_context(
     never stored in the user's message. Skips the fetch on follow-up turns
     (history > 1 message) and when the user is anonymous.
     """
-    if not _graphiti_enabled(user_id):
+    if not _graphiti_enabled(user_id, session):
         return False, ""
     if not (user_id and len(session.messages) <= 1):
         return True, ""
@@ -7685,13 +7847,11 @@ async def _enqueue_graphiti_turn(
     session: ChatSession,
     session_id: str,
     message: str,
-    assistant_msg: str,
 ) -> None:
     await enqueue_conversation_turn(
         user_id,
         session_id,
         message,
-        assistant_msg=assistant_msg,
         expert_id=session.expert_id,
         bridge_origin=session.metadata.source_platform is not None,
     )

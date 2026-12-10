@@ -90,6 +90,8 @@ class TurnTrace:
         self.engine: str | None = None
         self.load_test: str | None = None
         self.origin: str | None = None
+        # A chat that is not ordinary chat, for PostHog (``set_surface``).
+        self.surface: str | None = None
         self.outcome = "completed"
         self.error_code: str | None = None
 
@@ -110,6 +112,11 @@ class TurnTrace:
         """What started the turn, once its chat session is known."""
         self.origin = origin
         self.span.set_tag("copilot.turn.origin", origin)
+
+    def set_surface(self, surface: str | None) -> None:
+        """The ``surface`` the turn's PostHog trace carries, once its chat
+        session is known; None for ordinary chat, which carries none."""
+        self.surface = surface
 
     def observe(self, chunk: StreamBaseResponse) -> None:
         """Account for one chunk the turn streamed."""
@@ -209,6 +216,7 @@ class TurnTrace:
             origin=self.origin or turn_origin(entry),
             tool_call_count=self._tool_calls,
             load_test=self.load_test,
+            surface=self.surface,
         )
 
     def report_to_prometheus(self, entry: "CoPilotExecutionEntry") -> None:

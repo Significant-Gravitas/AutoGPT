@@ -15,14 +15,22 @@ import { useEffect } from "react";
  *
  * The backend buckets the user by id and stores the arm, so it is the same on
  * every page load whether or not analytics consent lets the browser identify
- * them. `variant` is the arm key, or `null` when the user is not enrolled or
- * not signed in. `isResolved` is false while the arm loads: render the control
- * experience and hold one-shot side effects until it flips.
+ * them. `variant` is the arm key, or `null` when the user is not enrolled, not
+ * signed in, or the read failed. `isResolved` is false while the arm loads, or
+ * while `enabled` holds the read: render the control experience and hold
+ * one-shot side effects until it flips. `isError` tells a read that failed
+ * from one that found the user not enrolled.
+ *
+ * Reading the arm enrols the user, so pass `enabled: false` until the arm is
+ * wanted.
  */
-export function useExperiment(experiment: Experiment) {
+export function useExperiment(
+  experiment: Experiment,
+  { enabled = true }: { enabled?: boolean } = {},
+) {
   const userID = useAuthStore((state) => state.user?.id ?? null);
   const isUserLoading = useAuthStore((state) => state.isUserLoading);
-  const { data, isPending } = useGetExperimentsGetExperimentAssignment(
+  const { data, isPending, isError } = useGetExperimentsGetExperimentAssignment(
     experiment,
     {
       query: {
@@ -31,19 +39,23 @@ export function useExperiment(experiment: Experiment) {
           ...getGetExperimentsGetExperimentAssignmentQueryKey(experiment),
           userID,
         ],
-        enabled: userID !== null,
+        enabled: enabled && userID !== null,
         staleTime: Infinity,
-        select: (response) => (response.status === 200 ? response.data : null),
+        select: (response) => ({
+          isRead: response.status === 200,
+          assignment: response.status === 200 ? response.data : null,
+        }),
       },
     },
   );
-  const variant = data?.variant ?? null;
+  const variant = data?.assignment?.variant ?? null;
 
   useReportExposure({ experiment, variant, userID });
 
   return {
     variant,
-    isResolved: !isUserLoading && (userID === null || !isPending),
+    isResolved: !isUserLoading && (userID === null || (enabled && !isPending)),
+    isError: userID !== null && (isError || data?.isRead === false),
   };
 }
 
