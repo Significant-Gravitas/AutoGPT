@@ -216,14 +216,6 @@ interface CopilotUIState {
   initialPrompt: string | null;
   setInitialPrompt: (prompt: string | null) => void;
 
-  /** A message the app sends for the user (a workflow import, "Keep it with
-   *  Otto", a reply to Otto's onboarding intro): its new chat opens with Otto
-   *  as asked, since automatic routing judges only what the user typed. Bound
-   *  to that text, so a leftover never affects another message; cleared once
-   *  a new chat is created. */
-  skipAutoRouteFor: string | null;
-  setSkipAutoRouteFor: (text: string | null) => void;
-
   /** The message "Keep it with Otto" moves, for the next new chat with Otto
    *  to send. Read only by a host with no session, never the routed one. */
   keepWithOttoMessage: string | null;
@@ -369,8 +361,6 @@ let _computerOverClosedPanel = false;
 export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
   initialPrompt: null,
   setInitialPrompt: (prompt) => set({ initialPrompt: prompt }),
-  skipAutoRouteFor: null,
-  setSkipAutoRouteFor: (text) => set({ skipAutoRouteFor: text }),
   keepWithOttoMessage: null,
   setKeepWithOttoMessage: (text) => set({ keepWithOttoMessage: text }),
 

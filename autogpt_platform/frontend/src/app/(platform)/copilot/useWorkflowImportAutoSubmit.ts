@@ -2,6 +2,7 @@ import { COPILOT_PROMPT_KEYS } from "@/services/copilot/prompt-handoff";
 import type { FileUIPart } from "ai";
 import { useEffect, useRef } from "react";
 import { useCopilotUIStore } from "./store";
+import type { SendOptions } from "./useSendMessage";
 
 /**
  * Take the prompt the app stashed for this page, or the one in the URL hash
@@ -94,12 +95,17 @@ export function useWorkflowImportAutoSubmit({
   setPendingFileParts,
   isSendLocked = false,
 }: {
-  onSend: (message: string) => Promise<unknown>;
+  onSend: (
+    message: string,
+    files: undefined,
+    workspaceFiles: undefined,
+    metadata: undefined,
+    options: SendOptions,
+  ) => Promise<unknown>;
   setPendingFileParts: (parts: FileUIPart[]) => void;
   isSendLocked?: boolean;
 }) {
   const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
-  const setSkipAutoRouteFor = useCopilotUIStore((s) => s.setSkipAutoRouteFor);
   const hasProcessedUrlPrompt = useRef(false);
 
   // After every commit, not just on mount: a workflow import can stash its
@@ -117,8 +123,9 @@ export function useWorkflowImportAutoSubmit({
         setPendingFileParts([urlPrompt.filePart]);
       }
       // The app wrote this prompt, so it goes to the chat it was sent to.
-      setSkipAutoRouteFor(urlPrompt.prompt);
-      void onSend(urlPrompt.prompt).catch(() => {
+      void onSend(urlPrompt.prompt, undefined, undefined, undefined, {
+        autoRoute: false,
+      }).catch(() => {
         setInitialPrompt(urlPrompt.prompt);
       });
     } else {

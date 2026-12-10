@@ -18,6 +18,15 @@ import {
 import { useCopilotUIStore } from "./store";
 import type { SendInput } from "./stream/turnRuntime";
 
+/** How one send is handled beyond its content. */
+export interface SendOptions {
+  /** False for a message the app sends for the user (a workflow import,
+   *  "Keep it with Otto", a reply to Otto's onboarding intro): its new chat
+   *  opens with Otto as asked, since automatic routing judges only what the
+   *  user typed. Defaults to true. */
+  autoRoute?: boolean;
+}
+
 type SendMessageFn = (
   message: SendInput,
   timing?: ReplyTimingStart,
@@ -100,6 +109,7 @@ export function useSendMessage({
     workspaceFiles?: WorkspaceAttachment[],
     metadata?: ExpertKickoffMetadata,
     timing?: ReplyTimingStart,
+    options?: SendOptions,
   ) {
     const trimmed = message.trim();
     const workspaceParts = buildStoredAttachmentParts(workspaceFiles ?? []);
@@ -141,9 +151,10 @@ export function useSendMessage({
       const store = useCopilotStreamStore.getState();
       store.setPendingFileParts([...store.pendingFileParts, ...workspaceParts]);
     }
-    // Only a text-only message may be routed to an expert: files attached
-    // here belong to the chat they were picked in.
-    const isTextOnly =
+    // Only a text-only message the user typed may be routed to an expert:
+    // files attached here belong to the chat they were picked in.
+    const mayRoute =
+      options?.autoRoute !== false &&
       !hasAttachments(outgoing) &&
       useCopilotStreamStore.getState().pendingFileParts.length === 0;
     useCopilotStreamStore.getState().setPendingFirstSend({
@@ -154,7 +165,7 @@ export function useSendMessage({
     });
     return await createFirstSendSession(
       metadata?.kind === "expert_kickoff",
-      isTextOnly ? trimmed : undefined,
+      mayRoute ? trimmed : undefined,
     ).finally(() => {
       isCreatingSessionRef.current = false;
     });

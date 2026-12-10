@@ -118,6 +118,14 @@ async def test_confidence_stands_in_for_missing_probabilities(team, jev):
         {"choice": "otto", "confidence": 0.99},  # Otto's
         {"choice": "teammate_1", "probabilities": {"teammate_1": 0.6}},  # unsure
         {"choice": "teammate_1"},  # no probability at all
+        # A distribution that doesn't back the choice beats its confidence.
+        {
+            "choice": "teammate_1",
+            "confidence": 0.9,
+            "probabilities": {"otto": 1.0},
+        },
+        {"choice": "teammate_1", "probabilities": {"teammate_1": 1.1}},  # > 1
+        {"choice": "teammate_1", "confidence": float("nan")},  # not a number
         {"choice": "teammate_9", "confidence": 0.99},  # not on the list
         {"choice": "Max", "confidence": 0.99},  # a name, not a key
         {"choice": 1, "confidence": 0.99},  # not text

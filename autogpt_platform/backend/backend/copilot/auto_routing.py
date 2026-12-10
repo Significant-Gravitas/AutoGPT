@@ -165,7 +165,12 @@ def _read(answer: Any, by_key: dict[str, Expert]) -> Expert | None:
     expert = by_key.get(parsed.choice)
     if expert is None:
         return None
-    probability = parsed.probabilities.get(parsed.choice, parsed.confidence)
-    if probability is None or probability < MIN_PROBABILITY:
+    # The distribution, when Jev gives one, must back the choice itself;
+    # confidence stands in only when there is no distribution at all.
+    if parsed.probabilities:
+        probability = parsed.probabilities.get(parsed.choice)
+    else:
+        probability = parsed.confidence
+    if probability is None or not MIN_PROBABILITY <= probability <= 1.0:
         return None
     return expert

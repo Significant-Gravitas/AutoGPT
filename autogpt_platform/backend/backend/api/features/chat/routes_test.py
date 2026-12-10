@@ -8276,3 +8276,112 @@ def test_a_routed_create_that_lost_a_race_to_otto_adopts_the_otto_chat(
     assert response.json()["expert_id"] is None
     assert response.json()["metadata"]["auto_routed"] is False
     create.assert_not_awaited()
+
+
+def test_a_routed_create_whose_otto_fallback_meets_the_winning_chat_adopts_it(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    """This attempt picked an expert who can't take the chat, and its Otto
+    fallback then met the chat a racing attempt opened with another expert.
+    It takes that chat, on the conflict path of either create."""
+    store, create = _in_memory_session_store(mocker)
+
+    async def _metadata(session_id: str, user_id: str | None = None):
+        session = store.get(session_id)
+        return session if session and session.user_id == user_id else None
+
+    mocker.patch.object(chat_routes, "get_chat_session_metadata", side_effect=_metadata)
+    session_id = "0b8f3c1e-2d4a-4f6b-9c1d-3e5f7a9b1c96"
+    unavailable = chat_routes.experts_db.ExpertNotFoundError("expert-1")
+    real_create = create.side_effect
+
+    async def _create(user_id: str, **kwargs):
+        if kwargs.get("expert_id") == "expert-1":
+            # The racing attempt lands its chat with expert 2 meanwhile.
+            store[session_id] = ChatSession.new(
+                user_id,
+                dry_run=False,
+                session_id=session_id,
+                expert_id="expert-2",
+                auto_routed=True,
+            )
+            raise unavailable
+        return await real_create(user_id, **kwargs)
+
+    create.side_effect = _create
+    _auto_routing(mocker, picks=_make_expert("expert-1"))
+
+    response = client.post(
+        "/sessions",
+        json={"session_id": session_id, "route_message": "Draft the newsletter"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == session_id
+    assert response.json()["expert_id"] == "expert-2"
+    assert response.json()["metadata"]["auto_routed"] is True
+
+
+def test_the_otto_fallback_starts_on_otto_mode_not_the_expert_one(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    create = _mock_create_chat_session(mocker)
+    fake_create = create.side_effect
+
+    async def _expert_unavailable(*args, **kwargs):
+        if kwargs.get("expert_id") is not None:
+            raise chat_routes.experts_db.ExpertNotFoundError("expert-1")
+        return await fake_create(*args, **kwargs)
+
+    create.side_effect = _expert_unavailable
+    expert = _make_expert("expert-1")
+    expert.autopilot_mode = "ask_first"  # type: ignore[assignment]
+    _auto_routing(mocker, picks=expert)
+
+    response = client.post(
+        "/sessions", json={"route_message": "Draft this week's newsletter"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["expert_id"] is None
+    assert create.call_args.kwargs["autopilot_mode"] is None
+
+
+def test_a_failed_retry_lookup_makes_no_fresh_pick(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    """A lookup that fails is not proof the id is free; picking again could
+    disagree with the chat already made."""
+    _mock_create_chat_session(mocker)
+    mocker.patch.object(
+        chat_routes,
+        "get_or_create_client_chat_session",
+        new=AsyncMock(
+            return_value=ChatSession.new(
+                test_user_id,
+                dry_run=False,
+                session_id="0b8f3c1e-2d4a-4f6b-9c1d-3e5f7a9b1c95",
+            )
+        ),
+    )
+    mocker.patch.object(
+        chat_routes,
+        "get_chat_session_metadata",
+        new=AsyncMock(side_effect=ConnectionError("db down")),
+    )
+    pick = _auto_routing(mocker, picks=_make_expert("expert-1"))
+
+    response = client.post(
+        "/sessions",
+        json={
+            "session_id": "0b8f3c1e-2d4a-4f6b-9c1d-3e5f7a9b1c95",
+            "route_message": "Draft the newsletter",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["expert_id"] is None
+    pick.assert_not_awaited()

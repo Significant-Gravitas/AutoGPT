@@ -220,7 +220,6 @@ afterEach(() => {
   server.resetHandlers();
   sessionStorage.clear();
   useCopilotUIStore.setState({
-    skipAutoRouteFor: null,
     keepWithOttoMessage: null,
   });
 });
@@ -263,8 +262,8 @@ describe("automatic routing from a new chat with Otto", () => {
       timeout: 5000,
     });
     expect(screen.queryByTestId("auto-routed-chip")).toBeNull();
-    // The skip that kept it unrouted is spent, so the next new chat is judged.
-    expect(useCopilotUIStore.getState().skipAutoRouteFor).toBeNull();
+    // Nothing waits to be moved any more.
+    expect(useCopilotUIStore.getState().keepWithOttoMessage).toBeNull();
   });
 
   it("stops the expert's reply when the user keeps it with Otto mid-turn", async () => {

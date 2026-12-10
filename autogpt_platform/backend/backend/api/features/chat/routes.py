@@ -1307,7 +1307,13 @@ async def _auto_routed_expert_id(
     if client_session_id is not None:
         # A retry after a lost response adopts what the first attempt made;
         # a second pick could disagree and conflict with it.
-        existing = await get_chat_session_metadata(client_session_id, user_id)
+        try:
+            existing = await get_chat_session_metadata(client_session_id, user_id)
+        except Exception as e:
+            # Not proof the id is free: make no fresh pick, and let the
+            # normal create adopt whatever this id already names.
+            logger.warning(f"Auto routing: retry lookup failed ({type(e).__name__})")
+            return None
         if existing is not None:
             if existing.expert_id is None or not existing.metadata.auto_routed:
                 return None
@@ -1328,7 +1334,11 @@ async def _adoptable_routed_session(
     """
     if client_session_id is None:
         return None
-    existing = await get_chat_session_metadata(client_session_id, user_id)
+    try:
+        existing = await get_chat_session_metadata(client_session_id, user_id)
+    except Exception as e:
+        logger.warning(f"Auto routing: race lookup failed ({type(e).__name__})")
+        return None
     if existing is None:
         return None
     if existing.expert_id is not None and not existing.metadata.auto_routed:
@@ -1587,7 +1597,9 @@ async def create_session(
     else:
 
         async def create_cloud_session(
-            scoped_expert_id: str | None, routed: bool
+            scoped_expert_id: str | None,
+            routed: bool,
+            mode: AutopilotMode | None,
         ) -> ChatSession:
             if client_session_id:
                 return await get_or_create_client_chat_session(
@@ -1599,7 +1611,7 @@ async def create_session(
                     llm_auth_provider=llm_auth_provider,
                     llm_credential_id=llm_credential_id,
                     expert_id=scoped_expert_id,
-                    autopilot_mode=autopilot_mode,
+                    autopilot_mode=mode,
                     auto_routed=routed,
                 )
             return await create_chat_session(
@@ -1610,13 +1622,15 @@ async def create_session(
                 llm_auth_provider=llm_auth_provider,
                 llm_credential_id=llm_credential_id,
                 expert_id=scoped_expert_id,
-                autopilot_mode=autopilot_mode,
+                autopilot_mode=mode,
                 auto_routed=routed,
             )
 
-        try:
+        async def create_routed_or_with_otto() -> ChatSession:
             try:
-                session = await create_cloud_session(expert_id, auto_routed)
+                return await create_cloud_session(
+                    expert_id, auto_routed, autopilot_mode
+                )
             except (
                 experts_db.ExpertNotFoundError,
                 experts_db.ExpertPrivateTenancyNotFoundError,
@@ -1624,10 +1638,17 @@ async def create_session(
                 if not auto_routed:
                     raise
                 # The user wrote to Otto: an expert who can't take the chat
-                # right now leaves it with him instead of failing the send.
+                # right now leaves it with him, on the mode Otto's chat would
+                # have started on, instead of failing the send.
                 logger.warning("Auto routing: picked expert unavailable; kept")
-                session = await create_cloud_session(None, False)
+                return await create_cloud_session(None, False, request.autopilot_mode)
+
+        try:
+            try:
+                session = await create_routed_or_with_otto()
             except SessionIdConflictError:
+                # Either attempt above (the pick or the Otto fallback) can meet
+                # the chat a racing attempt of this same create already made.
                 adopted = (
                     await _adoptable_routed_session(user_id, client_session_id)
                     if may_auto_route
@@ -1635,7 +1656,7 @@ async def create_session(
                 )
                 if adopted is None:
                     raise
-                session = await create_cloud_session(*adopted)
+                session = await create_cloud_session(*adopted, request.autopilot_mode)
         except SessionIdConflictError as e:
             raise HTTPException(
                 status_code=409, detail="Session id already in use"

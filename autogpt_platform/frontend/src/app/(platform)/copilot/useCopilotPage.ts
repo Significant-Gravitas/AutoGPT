@@ -53,7 +53,11 @@ import { useExpertKickoff } from "./useExpertKickoff";
 import { resolveExpertIdentity, useExpertMap } from "./useExpertMap";
 import { useLoadMoreMessages } from "./useLoadMoreMessages";
 import { useReplyTiming } from "./useReplyTiming";
-import { recoverFailedDeferredSend, useSendMessage } from "./useSendMessage";
+import {
+  recoverFailedDeferredSend,
+  type SendOptions,
+  useSendMessage,
+} from "./useSendMessage";
 import { useSessionTitlePoll } from "./useSessionTitlePoll";
 import { useSettleGate } from "./useSettleGate";
 import { useWorkflowImportAutoSubmit } from "./useWorkflowImportAutoSubmit";
@@ -511,6 +515,7 @@ function useCopilotPageChat(
     files?: File[],
     workspaceFiles?: WorkspaceAttachment[],
     metadata?: ExpertKickoffMetadata,
+    options?: SendOptions,
   ) {
     const trimmed = message.trim();
     const hasAttachments =
@@ -534,12 +539,16 @@ function useCopilotPageChat(
         onError: () => undefined,
       });
     }
-    if (takeIntroAwaitingFollowup()) {
+    // A reply to Otto's onboarding intro is meant for Otto.
+    const isIntroReply = takeIntroAwaitingFollowup();
+    if (isIntroReply) {
       trackBrainDump("intro_followup_sent", { chars: trimmed.length });
-      // A reply to Otto's onboarding intro is meant for Otto; the new chat's
-      // create takes the flag, so it is set only when there will be one.
-      if (!sessionId) useCopilotUIStore.getState().setSkipAutoRouteFor(trimmed);
     }
+    // Only a send that opts out of routing carries options.
+    const sendOptions: SendOptions | undefined =
+      options?.autoRoute === false || isIntroReply
+        ? { autoRoute: false }
+        : undefined;
 
     let heldForLocalSettle = false;
     // A loop, not an `if`: a held follow-up re-checks the in-flight ref once
@@ -602,6 +611,7 @@ function useCopilotPageChat(
         workspaceFiles,
         metadata,
         timing,
+        sendOptions,
       ).catch((err: unknown) => recoverFailedDeferredSend(trimmed, [], err));
       return;
     }
@@ -611,6 +621,7 @@ function useCopilotPageChat(
       workspaceFiles,
       metadata,
       timing,
+      sendOptions,
     );
   }
   // One function for the host's lifetime that runs the latest `sendOrQueue`,
