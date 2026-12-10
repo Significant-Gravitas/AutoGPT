@@ -1276,6 +1276,43 @@ async def test_an_mcp_call_lists_what_the_files_page_shows(external_caller: bool
     assert ("Only this chat's files" in resp.message) is not external_caller
 
 
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "external_caller, overwrite, expected",
+    [
+        (False, False, (False, False)),
+        (True, False, (True, True)),
+        (True, True, (True, False)),
+    ],
+    ids=["a chat", "an MCP call", "an MCP call that overwrites"],
+)
+async def test_an_mcp_write_may_take_a_name_only_a_hidden_working_file_holds(
+    external_caller: bool, overwrite: bool, expected: tuple[bool, bool]
+):
+    """An MCP client can't see Otto's working files, so without overwrite its
+    write replaces one of those at the path, but never one of the user's."""
+    manager = AsyncMock()
+    manager.write_file = AsyncMock(return_value=_text_file(2))
+    session = make_session("user-1")
+    session.external_caller = external_caller
+
+    with patch(
+        "backend.copilot.tools.workspace_files.get_workspace_manager",
+        AsyncMock(return_value=manager),
+    ):
+        resp = await WriteWorkspaceFileTool()._execute(
+            user_id="user-1",
+            session=session,
+            filename="a.txt",
+            content="hi",
+            overwrite=overwrite,
+        )
+
+    assert isinstance(resp, WorkspaceWriteResponse), resp.message
+    write = manager.write_file.await_args.kwargs
+    assert (write["overwrite"], write["replace_internal_only"]) == expected
+
+
 def test_the_file_tools_tell_mcp_clients_paths_start_at_the_root():
     """Otto's descriptions scope paths to the chat; an MCP client has none."""
     tools = [

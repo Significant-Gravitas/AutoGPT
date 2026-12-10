@@ -740,6 +740,7 @@ async def test_a_file_one_mcp_call_saves_is_found_by_name_in_the_next(
     read = await _call("read_workspace_file", {"path": path})
     listed = await _call("list_workspace_files", {})
     removed = await _call("delete_workspace_file", {"path": path})
+    gone = await _call("read_workspace_file", {"path": path})
 
     assert not saved.isError, saved.content[0].text
     written = json.loads(saved.content[0].text)
@@ -749,6 +750,7 @@ async def test_a_file_one_mcp_call_saves_is_found_by_name_in_the_next(
     files = json.loads(listed.content[0].text)["files"]
     assert written["file_id"] in [f["file_id"] for f in files]
     assert not removed.isError, removed.content[0].text
+    assert gone.isError, gone.content[0].text
 
 
 async def test_a_tool_called_over_mcp_runs_without_waiting_for_an_approval(

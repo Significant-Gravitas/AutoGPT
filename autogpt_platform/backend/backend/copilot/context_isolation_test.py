@@ -103,6 +103,18 @@ async def test_only_an_mcp_call_works_from_the_workspace_root(
     assert manager.scope is None
 
 
+async def test_an_mcp_call_naming_another_session_keeps_its_folder(db):
+    """A tool that names a session other than the call's own, as a sub-session
+    or a browser profile does, means that session's folder."""
+    session = ChatSession.new("user-1", dry_run=False)
+    session.external_caller = True
+    set_execution_context("user-1", session)
+
+    manager = await get_workspace_manager("user-1", "another-session")
+
+    assert manager.session_id == "another-session"
+
+
 async def test_outside_a_turn_fails_closed_to_the_requested_session(db):
     set_execution_context(None, None)
     manager = await get_workspace_manager("user-1", "session-1")

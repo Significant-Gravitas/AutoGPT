@@ -598,10 +598,15 @@ def _folder_session(session_id: str) -> str | None:
 
     An MCP call runs in a session made for that call alone, so in its folder
     a file saved by one call is gone by the next. It works from the root
-    instead, as the v2 files API does, where its files keep their names.
+    instead, as the v2 files API does, where its files keep their names. A
+    caller that names another session on purpose keeps that session's folder.
     """
     _, session = get_execution_context()
-    if session is not None and session.external_caller:
+    if (
+        session is not None
+        and session.external_caller
+        and session_id == session.session_id
+    ):
         return None
     return session_id
 

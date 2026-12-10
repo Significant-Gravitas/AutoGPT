@@ -1250,6 +1250,10 @@ class WriteWorkspaceFileTool(BaseTool):
                 session_id=session_id,
             )
 
+        # An MCP client can't see Otto's working files, so a name only one of
+        # them holds is free to it: without overwrite, its write may replace
+        # such a file, never one of the user's own.
+        replace_hidden = session.external_caller and not overwrite
         try:
             manager = await get_workspace_manager(user_id, session_id)
             rec = await manager.write_file(
@@ -1257,7 +1261,8 @@ class WriteWorkspaceFileTool(BaseTool):
                 filename=filename,
                 path=path,
                 mime_type=mime_type,
-                overwrite=overwrite,
+                overwrite=overwrite or replace_hidden,
+                replace_internal_only=replace_hidden,
                 metadata=(
                     CLIENT_SAVED_METADATA
                     if session.external_caller
