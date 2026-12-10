@@ -151,10 +151,9 @@ describe("findSaveableSecret", () => {
     expect(findSaveableSecret(text)).toBeNull();
   });
 
-  it("leaves a separator written right after the key out of it", () => {
-    const openai = sample("sk-proj-", ALNUM_40);
-    expect(findSaveableSecret(`${openai}-`)?.value).toBe(openai);
-    expect(findSaveableSecret(`${openai}_`)?.value).toBe(openai);
+  it("keeps a final - or _, which a key's alphabet includes", () => {
+    const openai = sample("sk-proj-", ALNUM_40 + "_");
+    expect(findSaveableSecret(`${openai} thanks`)?.value).toBe(openai);
   });
 
   it("picks the key that comes first in the message", () => {

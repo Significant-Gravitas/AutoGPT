@@ -119,9 +119,9 @@ export function findSaveableSecret(text: string): SaveableSecret | null {
     for (const match of text.matchAll(pattern)) {
       if (isPlaceholder(match[0])) continue;
       if (match.index < firstIndex) {
-        // A key never ends in a separator: one right after it ("…-" or
-        // "…_") belongs to the text around it.
-        first = { ...service, value: match[0].replace(/[-_]+$/, "") };
+        // The whole match: "-" and "_" belong to these keys' alphabets, so a
+        // key may well end in one.
+        first = { ...service, value: match[0] };
         firstIndex = match.index;
       }
       break;
