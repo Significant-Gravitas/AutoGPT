@@ -1,0 +1,172 @@
+"""Validating a run loads the user's credential store once, however many nodes
+and credential ids the graph carries, and a load that fails is a failed
+lookup, not a key the run can't use."""
+
+import time
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from pydantic import SecretStr
+from pytest_mock import MockerFixture
+
+from backend.blocks._base import Block
+from backend.blocks.exa.websets import ExaCreateWebsetBlock
+from backend.blocks.github.issues import GithubCommentBlock
+from backend.blocks.tavily.search import TavilySearchBlock
+from backend.data.graph import GraphModel, Node
+from backend.data.model import APIKeyCredentials
+from backend.executor.schedule_skip_diagnosis import diagnose_invalid_run
+from backend.executor.utils import (
+    CRED_ERR_NOT_AVAILABLE_PREFIX,
+    CRED_ERR_UNKNOWN_PREFIX,
+    _construct_starting_node_execution_input,
+    _validate_node_input_credentials,
+)
+from backend.integrations.credentials_store import exa_credentials
+from backend.util.exceptions import GraphValidationError
+from backend.util.service import HTTPServerError
+
+STORED = APIKeyCredentials(
+    id="user-tavily-key",
+    provider="tavily",
+    api_key=SecretStr("key"),
+    title="Tavily",
+)
+
+
+@pytest.mark.asyncio
+async def test_one_store_load_covers_every_node(mocker: MockerFixture):
+    store = _patch_store(mocker, AsyncMock(return_value=[STORED]))
+    ids = [STORED.id if i % 2 else f"unknown-{i}" for i in range(200)]
+
+    errors, _ = await _validate_node_input_credentials(_graph(ids), "user-a")
+
+    store.get_all_creds.assert_awaited_once_with("user-a")
+    assert sorted(errors) == sorted(f"node-{i}" for i in range(0, 200, 2))
+    assert errors["node-0"]["credentials"] == f"{CRED_ERR_UNKNOWN_PREFIX}unknown-0"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_load_is_not_retried_per_node(mocker: MockerFixture):
+    store = _patch_store(mocker, AsyncMock(side_effect=RuntimeError("store down")))
+
+    errors, _ = await _validate_node_input_credentials(
+        _graph([STORED.id] * 50), "user-a"
+    )
+
+    store.get_all_creds.assert_awaited_once()
+    assert len(errors) == 50
+    assert all(
+        e["credentials"] == f"{CRED_ERR_NOT_AVAILABLE_PREFIX} store down"
+        for e in errors.values()
+    )
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ConnectionError("the database manager is unreachable"),
+        HTTPServerError(503, "the database manager is rolling out"),
+    ],
+    ids=["connection", "rpc"],
+)
+@pytest.mark.asyncio
+async def test_a_store_that_cannot_be_read_is_a_failed_lookup(
+    mocker: MockerFixture, failure: Exception
+):
+    """The store, or the call to it, fails: no key is known to be unusable,
+    and the error says so in a field rather than in its text. Its message
+    and node errors are what a manual run has always got."""
+    _patch_store(mocker, AsyncMock(side_effect=failure))
+
+    raised = await _validation_error(mocker, _graph([STORED.id]))
+
+    assert raised.credentials_lookup_failed
+    assert raised.message == "Workflow validation failed: 1 issues on 1 nodes"
+    assert raised.node_errors == {
+        "node-0": {"credentials": f"{CRED_ERR_NOT_AVAILABLE_PREFIX} {failure}"}
+    }
+
+
+@pytest.mark.parametrize("key", ["expired", "a platform key refused"])
+@pytest.mark.asyncio
+async def test_a_key_from_a_store_that_answered_is_no_failed_lookup(
+    mocker: MockerFixture, key: str
+):
+    """An expired key, and the platform's key on a block that refuses it, are
+    keys the run can't use, from a store that answered: their schedule is
+    still skipped and its owner told (``key_unusable``)."""
+    if key == "expired":
+        expired = APIKeyCredentials(
+            id="cred-1",
+            provider="github",
+            api_key=SecretStr("k"),
+            title="GitHub key",
+            expires_at=int(time.time()) - 60,
+        )
+        _patch_store(mocker, AsyncMock(return_value=[expired]))
+        mocker.patch(
+            "backend.executor.utils._user_timezone",
+            new=AsyncMock(return_value="UTC"),
+        )
+        node = Node(
+            block_id=GithubCommentBlock().id,
+            input_default={
+                "credentials": {"id": "cred-1", "provider": "github", "type": "api_key"}
+            },
+        )
+        graph = MagicMock(nodes=[node], links=[])
+    else:
+        _patch_store(mocker, AsyncMock(return_value=[exa_credentials]))
+        graph = _graph(
+            [exa_credentials.id], block=ExaCreateWebsetBlock(), provider="exa"
+        )
+
+    raised = await _validation_error(mocker, graph)
+
+    assert not raised.credentials_lookup_failed
+    [errors] = raised.node_errors.values()
+    assert errors["credentials"].startswith(CRED_ERR_NOT_AVAILABLE_PREFIX)
+    assert diagnose_invalid_run(raised).problem == "key_unusable"
+
+
+async def _validation_error(
+    mocker: MockerFixture, graph: MagicMock
+) -> GraphValidationError:
+    """What validating a run of *graph* raises, its structural checks passing."""
+    mocker.patch.object(GraphModel, "validate_graph_get_errors", return_value={})
+    with pytest.raises(GraphValidationError) as raised:
+        await _construct_starting_node_execution_input(graph, "user-a", {})
+    return raised.value
+
+
+def _patch_store(mocker: MockerFixture, get_all_creds: AsyncMock) -> MagicMock:
+    store = MagicMock()
+    store.get_all_creds = get_all_creds
+    mocker.patch(
+        "backend.executor.utils.get_integration_credentials_store",
+        return_value=store,
+    )
+    return store
+
+
+def _graph(
+    credential_ids: list[str], block: Block | None = None, provider: str = "tavily"
+) -> MagicMock:
+    block = block or TavilySearchBlock()
+    nodes = []
+    for i, credentials_id in enumerate(credential_ids):
+        node = MagicMock()
+        node.id = f"node-{i}"
+        node.credentials_optional = False
+        node.block = block
+        node.input_default = {
+            "credentials": {
+                "id": credentials_id,
+                "provider": provider,
+                "type": "api_key",
+                "title": provider.title(),
+            }
+        }
+        nodes.append(node)
+    return MagicMock(nodes=nodes)

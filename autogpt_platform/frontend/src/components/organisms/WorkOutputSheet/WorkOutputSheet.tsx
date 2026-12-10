@@ -70,7 +70,8 @@ export function WorkOutputSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
-        className="flex w-full flex-col gap-4 overflow-y-auto sm:max-w-xl"
+        // ph-no-capture keeps the run's output out of session replays.
+        className="ph-no-capture flex w-full flex-col gap-4 overflow-y-auto sm:max-w-xl"
       >
         <SheetHeader className="text-left">
           <SheetTitle className="truncate">{title}</SheetTitle>
@@ -141,10 +142,7 @@ function WorkOutputBody({
 
   if (outputType === "doc" && typeof primary === "string") {
     return (
-      <div
-        data-slot="work-output-sheet-doc"
-        className="prose prose-sm max-w-none"
-      >
+      <div data-slot="work-output-sheet-doc" className="max-w-none">
         <MessageResponse>{primary}</MessageResponse>
       </div>
     );
@@ -167,8 +165,7 @@ function OutputImage({
     return <RunLinkFallback runLink={runLink} />;
   }
   return (
-    // Run outputs are arbitrary external URLs — next/image can't optimize them.
-    // eslint-disable-next-line @next/next/no-img-element
+    // eslint-disable-next-line @next/next/no-img-element -- run outputs are arbitrary external URLs that next/image can't optimise
     <img
       src={source}
       alt={title}
@@ -234,7 +231,7 @@ function OutputTablePreview({ rows, columns }: OutputTablePreviewProps) {
   return (
     <div
       data-slot="work-output-sheet-table-preview"
-      className="overflow-x-auto rounded-xl ring-1 ring-inset ring-border-base"
+      className="overflow-x-auto rounded-xl ring-1 ring-border-base ring-inset"
     >
       <table
         data-slot="work-output-sheet-table-grid"
@@ -251,7 +248,13 @@ function OutputTablePreview({ rows, columns }: OutputTablePreviewProps) {
                 data-slot="work-output-sheet-table-header-cell"
                 className="px-3 py-2 text-foreground-secondary"
               >
-                <Text as="div" variant="body-medium-tight" tone="secondary">
+                <Text
+                  as="div"
+                  variant="body"
+                  weight="medium"
+                  leading="5"
+                  tone="secondary"
+                >
                   {column}
                 </Text>
               </th>
@@ -271,7 +274,7 @@ function OutputTablePreview({ rows, columns }: OutputTablePreviewProps) {
                   data-slot="work-output-sheet-table-cell"
                   className="px-3 py-2"
                 >
-                  <Text as="div" variant="body-tight" tone="body">
+                  <Text as="div" variant="body" leading="5" tone="body">
                     {cellText(row[column])}
                   </Text>
                 </td>

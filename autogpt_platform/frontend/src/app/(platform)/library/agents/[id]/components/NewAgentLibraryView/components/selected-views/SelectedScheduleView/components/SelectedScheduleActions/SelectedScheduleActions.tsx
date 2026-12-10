@@ -17,7 +17,7 @@ type Props = {
   agent: LibraryAgent;
   scheduleId: string;
   schedule?: GraphExecutionJobInfo;
-  onDeleted?: () => void;
+  onDeleted?: (deletedScheduleID: string) => void;
   onSelectRun?: (id: string) => void;
 };
 
@@ -57,7 +57,7 @@ export function SelectedScheduleActions({
           {isRunning ? (
             <LoadingSpinner size="small" />
           ) : (
-            <Icon icon={PlayIcon} size={18} className="text-foreground-body" />
+            <Icon icon={PlayIcon} size={18} />
           )}
         </Button>
         {openInBuilderHref && (
@@ -69,13 +69,14 @@ export function SelectedScheduleActions({
             target="_blank"
             aria-label="View scheduled task details"
           >
-            <Icon icon={EyeIcon} size={18} className="text-foreground-body" />
+            <Icon icon={EyeIcon} size={18} />
           </Button>
         )}
         {schedule && (
           <EditScheduleModal
             graphId={agent.graph_id}
             schedule={schedule}
+            agent={agent}
             iconOnly
           />
         )}

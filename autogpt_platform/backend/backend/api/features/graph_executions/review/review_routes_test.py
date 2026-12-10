@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 import pytest_mock
 from fastapi import HTTPException
+from prisma.actions import AgentNodeExecutionActions
 from prisma.enums import ReviewStatus
 from pytest_snapshot.plugin import Snapshot
 
@@ -28,7 +29,6 @@ from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,
     GraphExecutionEntry,
-    NodeExecutionResult,
     create_graph_execution,
     update_graph_execution_stats,
 )
@@ -39,6 +39,7 @@ from backend.data.graph import (
     create_graph,
     make_graph_model,
 )
+from backend.data.human_review import check_approval, get_pending_reviews_for_execution
 from backend.util.exceptions import BlockExecutionError
 
 from .model import PendingHumanReviewModel, ReviewItem
@@ -826,14 +827,11 @@ async def test_process_review_action_auto_approve_creates_auto_approval_records(
     )
     mock_process_all_reviews.return_value = {"test_node_123": approved_review}
 
-    # Mock get_node_executions to return node_id mapping
-    mock_get_node_executions = mocker.patch(
-        "backend.api.features.graph_executions.review.service.get_node_executions"
+    # Mock the node_exec_id -> node_id lookup
+    mocker.patch(
+        "backend.api.features.graph_executions.review.service.get_node_ids_by_node_exec_id",
+        return_value={"test_node_123": "test_node_def_456"},
     )
-    mock_node_exec = mocker.Mock(spec=NodeExecutionResult)
-    mock_node_exec.node_exec_id = "test_node_123"
-    mock_node_exec.node_id = "test_node_def_456"
-    mock_get_node_executions.return_value = [mock_node_exec]
 
     # Mock create_auto_approval_record
     mock_create_auto_approval = mocker.patch(
@@ -1125,14 +1123,11 @@ async def test_process_review_action_auto_approve_only_applies_to_approved_revie
         "node_exec_rejected": rejected_review,
     }
 
-    # Mock get_node_executions to return node_id mapping
-    mock_get_node_executions = mocker.patch(
-        "backend.api.features.graph_executions.review.service.get_node_executions"
+    # Mock the node_exec_id -> node_id lookup
+    mock_get_node_ids = mocker.patch(
+        "backend.api.features.graph_executions.review.service.get_node_ids_by_node_exec_id",
+        return_value={"node_exec_approved": "test_node_def_approved"},
     )
-    mock_node_exec = mocker.Mock(spec=NodeExecutionResult)
-    mock_node_exec.node_exec_id = "node_exec_approved"
-    mock_node_exec.node_id = "test_node_def_approved"
-    mock_get_node_executions.return_value = [mock_node_exec]
 
     # Mock create_auto_approval_record
     mock_create_auto_approval = mocker.patch(
@@ -1206,8 +1201,10 @@ async def test_process_review_action_auto_approve_only_applies_to_approved_revie
         payload={"data": "approved"},
     )
 
-    # Verify get_node_executions was called to batch-fetch node data
-    mock_get_node_executions.assert_called_once()
+    # Verify only the auto-approved review's node execution was looked up
+    mock_get_node_ids.assert_called_once_with(
+        "test_graph_exec_456", ["node_exec_approved"]
+    )
 
     # Verify ExecutionContext was created (auto-approval is now DB-based)
     call_kwargs = mock_add_execution.call_args.kwargs
@@ -1338,18 +1335,14 @@ async def test_process_review_action_per_review_auto_approve_granularity(
         ),
     }
 
-    # Mock get_node_executions to return batch node data
-    mock_get_node_executions = mocker.patch(
-        "backend.api.features.graph_executions.review.service.get_node_executions"
+    # Mock the node_exec_id -> node_id lookup for the auto-approved reviews
+    mocker.patch(
+        "backend.api.features.graph_executions.review.service.get_node_ids_by_node_exec_id",
+        return_value={
+            node_exec_id: f"node_def_{node_exec_id}"
+            for node_exec_id in ["node_1_auto", "node_3_auto"]
+        },
     )
-    # Create mock node executions for each review
-    mock_node_execs = []
-    for node_exec_id in ["node_1_auto", "node_2_manual", "node_3_auto"]:
-        mock_node = mocker.Mock(spec=NodeExecutionResult)
-        mock_node.node_exec_id = node_exec_id
-        mock_node.node_id = f"node_def_{node_exec_id}"
-        mock_node_execs.append(mock_node)
-    mock_get_node_executions.return_value = mock_node_execs
 
     # Mock create_auto_approval_record
     mock_create_auto_approval = mocker.patch(
@@ -1702,6 +1695,198 @@ async def test_a_rejected_irreversible_action_never_runs_when_the_run_resumes(
     create_issue.assert_not_awaited()
 
 
+async def _paused_issue_run(mocker, test_user_id: str, nodes: int):
+    """A run of ``nodes`` irreversible GitHub steps whose first step is parked
+    for review, as in the test above; returns what the tests below drive."""
+    block = GithubMakeIssueBlock()
+    create_issue = mocker.patch.object(
+        GithubMakeIssueBlock,
+        "create_issue",
+        new=mocker.AsyncMock(
+            return_value=(1, "https://github.com/owner/repo/issues/1")
+        ),
+    )
+    queue = mocker.AsyncMock()
+    mocker.patch(
+        "backend.executor.utils.get_async_execution_queue",
+        new=mocker.AsyncMock(return_value=queue),
+    )
+    graph = make_graph_model(
+        Graph(
+            name="Reviewed irreversible actions",
+            description="",
+            nodes=[Node(block_id=block.id) for _ in range(nodes)],
+            links=[],
+        ),
+        test_user_id,
+    )
+    graph.reassign_ids(user_id=test_user_id, reassign_graph_id=True)
+    await create_graph(graph, user_id=test_user_id)
+    mocker.patch(
+        "backend.api.features.graph_executions.review.service.get_graph_settings",
+        new=mocker.AsyncMock(
+            return_value=GraphSettings(sensitive_action_safe_mode=True)
+        ),
+    )
+    input_data = dict(block.test_input)
+    graph_exec = await create_graph_execution(
+        graph_id=graph.id,
+        graph_version=graph.version,
+        starting_nodes_input=[(node.id, input_data) for node in graph.nodes],
+        inputs={},
+        user_id=test_user_id,
+    )
+    steps = [(ne.node_id, ne.node_exec_id) for ne in graph_exec.node_executions]
+
+    async def run_step(context: ExecutionContext, step: tuple[str, str]) -> list:
+        node_id, node_exec_id = step
+        return [
+            output
+            async for output in block.execute(
+                input_data,
+                execution_context=context.model_copy(
+                    update={"node_id": node_id, "node_exec_id": node_exec_id}
+                ),
+                credentials=TEST_CREDENTIALS,
+                user_id=test_user_id,
+                node_id=node_id,
+                node_exec_id=node_exec_id,
+                graph_exec_id=graph_exec.id,
+                graph_id=graph.id,
+                graph_version=graph.version,
+            )
+        ]
+
+    first_pass = ExecutionContext(
+        user_id=test_user_id,
+        graph_id=graph.id,
+        graph_exec_id=graph_exec.id,
+        graph_version=graph.version,
+        root_execution_id=graph_exec.id,
+        sensitive_action_safe_mode=True,
+    )
+    assert await run_step(first_pass, steps[0]) == []
+    create_issue.assert_not_awaited()
+    assert await update_graph_execution_stats(
+        graph_exec_id=graph_exec.id, status=ExecutionStatus.REVIEW
+    )
+    return input_data, steps, run_step, create_issue, queue, graph_exec
+
+
+def _resumed_context(queue) -> ExecutionContext:
+    queue.publish_message.assert_awaited_once()
+    return GraphExecutionEntry.model_validate_json(
+        queue.publish_message.call_args.kwargs["message"]
+    ).execution_context
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_edited_card_runs_only_the_edited_input_when_the_run_resumes(
+    client: httpx.AsyncClient,
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    input_data, steps, run_step, create_issue, queue, _ = await _paused_issue_run(
+        mocker, test_user_id, nodes=1
+    )
+    edited = {**input_data, "title": "Title the reviewer wrote"}
+
+    response = await client.post(
+        "/api/review/action",
+        json={
+            "reviews": [
+                {
+                    "node_exec_id": steps[0][1],
+                    "approved": True,
+                    "reviewed_data": edited,
+                }
+            ]
+        },
+    )
+    assert response.status_code == 200
+
+    await run_step(_resumed_context(queue), steps[0])
+    create_issue.assert_awaited_once()
+    sent = create_issue.await_args
+    assert "Title the reviewer wrote" in [*sent.args, *sent.kwargs.values()]
+    assert input_data["title"] not in [*sent.args, *sent.kwargs.values()]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_later_irreversible_step_still_asks_after_the_run_resumes(
+    client: httpx.AsyncClient,
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    _, steps, run_step, create_issue, queue, graph_exec = await _paused_issue_run(
+        mocker, test_user_id, nodes=2
+    )
+
+    response = await client.post(
+        "/api/review/action",
+        json={"reviews": [{"node_exec_id": steps[0][1], "approved": True}]},
+    )
+    assert response.status_code == 200
+    resumed = _resumed_context(queue)
+    assert resumed.graph_exec_id == graph_exec.id
+
+    await run_step(resumed, steps[0])
+    create_issue.assert_awaited_once()
+    # The step after it has no answer yet: it parks on its own card.
+    assert await run_step(resumed, steps[1]) == []
+    create_issue.assert_awaited_once()
+    pending = await get_pending_reviews_for_execution(graph_exec.id, test_user_id)
+    assert [review.node_exec_id for review in pending] == [steps[1][1]]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("auto_approve_future", [True, False])
+async def test_approving_a_card_reads_only_its_own_node_execution(
+    client: httpx.AsyncClient,
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+    auto_approve_future: bool,
+) -> None:
+    """The card's node id is read from the card's own row, with nothing joined."""
+    _, steps, _, _, _, graph_exec = await _paused_issue_run(
+        mocker, test_user_id, nodes=3
+    )
+    node_id, node_exec_id = steps[0]
+    find_many = mocker.spy(AgentNodeExecutionActions, "find_many")
+    find_first = mocker.spy(AgentNodeExecutionActions, "find_first")
+
+    response = await client.post(
+        "/api/review/action",
+        json={
+            "reviews": [
+                {
+                    "node_exec_id": node_exec_id,
+                    "approved": True,
+                    "auto_approve_future": auto_approve_future,
+                }
+            ]
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["failed_count"] == 0
+
+    if auto_approve_future:
+        # The record is kept under the card's node: its next execution is approved.
+        approval = await check_approval(
+            node_exec_id="a-later-execution-of-the-node",
+            node_id=node_id,
+            user_id=test_user_id,
+            graph_exec_id=graph_exec.id,
+        )
+        assert approval is not None and approval.status == ReviewStatus.APPROVED
+
+    assert find_many.await_count > 0
+    for read in find_many.await_args_list:
+        assert read.kwargs["where"].get("id") == {"in": [node_exec_id]}
+    for read in find_many.await_args_list + find_first.await_args_list:
+        assert "GraphExecution" not in (read.kwargs.get("include") or {})
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_burst_answered_through_the_route_starts_one_turn_past_a_step_card(
     client: httpx.AsyncClient, setup_test_user: str, test_user_id: str
@@ -1711,7 +1896,7 @@ async def test_a_burst_answered_through_the_route_starts_one_turn_past_a_step_ca
     session = await _new_session(test_user_id)
     post = _Post()
     with (
-        patch("backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)),
+        patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True)),
         patch("backend.copilot.tools.get_tool", return_value=post),
     ):
         cards = [await _hold(session, test_user_id, text) for text in "abc"]
@@ -1749,7 +1934,7 @@ async def test_an_answer_from_outside_the_chat_starts_its_turn_at_once(
     """/home and the Expert page cannot continue a chat, so an answer there
     never waits for the chat's other cards."""
     session = await _new_session(test_user_id)
-    with patch("backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)):
+    with patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True)):
         answered, waiting = [await _hold(session, test_user_id, t) for t in "ab"]
         dispatch = AsyncMock()
         with patch("backend.copilot.executor.utils.dispatch_turn", dispatch):
@@ -1772,7 +1957,7 @@ async def test_a_chat_lists_its_answered_cards_until_their_calls_run(
     """What lets the chat's box show an answer it waits on after a reload."""
     session = await _new_session(test_user_id)
     with (
-        patch("backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)),
+        patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True)),
         patch("backend.copilot.tools.get_tool", return_value=_Post()),
     ):
         answered, waiting = [await _hold(session, test_user_id, t) for t in "ab"]

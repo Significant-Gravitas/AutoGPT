@@ -3,17 +3,98 @@ manifest names hashes to what it says, and a package is accepted only when
 an install would accept it."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 
+from backend.api.features.store import skill_catalog_release
+from backend.api.features.store.skill_catalog_checkout import (
+    catalog_checkout,
+    catalog_overridden,
+)
 from backend.api.features.store.skill_catalog_fixture import (
     expert_yaml,
     skill_md,
     write_catalog,
 )
-from backend.api.features.store.skill_catalog_release import CatalogError, load_release
+from backend.api.features.store.skill_catalog_release import (
+    BUNDLED_CATALOG,
+    BUNDLED_REPOSITORY,
+    CatalogError,
+    bundled_catalog,
+    load_release,
+    resolve_catalog,
+)
 from backend.data.skill_package import package_tree_sha256
+
+_OVERRIDES = ("SKILLS_CATALOG_PATH", "SKILLS_CATALOG_REPO", "SKILLS_CATALOG_REF")
+
+
+@pytest.fixture
+def nothing_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _OVERRIDES:
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_with_nothing_configured_the_bundled_catalog_is_published(
+    nothing_configured: None, tmp_path: Path
+):
+    source = resolve_catalog(tmp_path)
+
+    assert source.root == BUNDLED_CATALOG
+    assert source.repository == BUNDLED_REPOSITORY
+    # The commit checked out or built from (SENTRY_RELEASE may abbreviate
+    # it), or the marker where nothing can name one.
+    assert re.fullmatch(r"[0-9a-f]{7,40}|bundled", source.revision)
+    release = load_release(source.root)
+    assert release.packages and release.experts
+
+
+def test_readers_outside_a_deploy_get_the_bundled_catalog_without_a_download(
+    nothing_configured: None,
+):
+    assert catalog_checkout() == bundled_catalog()
+    assert not catalog_overridden()
+
+
+@pytest.mark.parametrize("name", _OVERRIDES)
+def test_any_catalog_setting_counts_as_another_catalog(
+    nothing_configured: None, monkeypatch: pytest.MonkeyPatch, name: str
+):
+    monkeypatch.setenv(name, "x")
+
+    assert catalog_overridden()
+
+
+def test_a_ref_without_a_repo_is_refused(
+    nothing_configured: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("SKILLS_CATALOG_REF", "v1")
+
+    with pytest.raises(CatalogError, match="names no repo"):
+        resolve_catalog(tmp_path)
+    with pytest.raises(CatalogError, match="names no repo"):
+        catalog_checkout()
+
+
+@pytest.mark.parametrize(
+    ("built_from", "revision"),
+    [
+        pytest.param("0e920426f561e1835ec29065a341bdd3e47b423d", None, id="full-sha"),
+        pytest.param("0e920426f5", None, id="short-sha"),
+        pytest.param("", "bundled", id="unnamed"),
+        pytest.param("v0.12.2", "bundled", id="not-a-commit"),
+    ],
+)
+def test_an_image_names_the_commit_it_was_built_from(
+    monkeypatch: pytest.MonkeyPatch, built_from: str, revision: str | None
+):
+    """An image has no git checkout to ask; its build sets SENTRY_RELEASE."""
+    monkeypatch.setattr(skill_catalog_release, "_git_head", lambda path: None)
+    monkeypatch.setenv("SENTRY_RELEASE", built_from)
+
+    assert bundled_catalog().revision == (revision or built_from)
 
 
 def test_a_release_loads_its_packages_experts_and_retirements(tmp_path: Path):
