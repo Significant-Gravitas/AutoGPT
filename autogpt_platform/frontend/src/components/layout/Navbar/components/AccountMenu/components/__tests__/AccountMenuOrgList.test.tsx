@@ -1,7 +1,10 @@
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
+import { server } from "@/mocks/mock-server";
+import { Flag } from "@/services/feature-flags/use-get-flag";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { AccountMenuOrgList } from "../AccountMenuOrgList";
@@ -45,6 +48,23 @@ const PRIVATE_TEAM = {
   orgId: COMPANY_ORG.id,
 };
 
+// The flags /api/feature-flags serves: organizations on, off, or no flag
+// service at all (every flag its default). Returns whether they were read.
+function serveOrgCreation(enabled: boolean | null) {
+  const served = { read: false };
+  const body =
+    enabled === null
+      ? { flags: {}, configured: false }
+      : { flags: { [Flag.SHOW_ORG_SETTINGS]: enabled }, configured: true };
+  server.use(
+    http.get("*/api/feature-flags", () => {
+      served.read = true;
+      return HttpResponse.json(body);
+    }),
+  );
+  return served;
+}
+
 function seedStore(overrides = {}) {
   useOrgTeamStore.setState({
     activeOrgID: COMPANY_ORG.id,
@@ -61,14 +81,49 @@ describe("AccountMenuOrgList", () => {
     window.localStorage.clear();
   });
 
-  it("shows an empty state with a create button when there are no orgs", () => {
+  it("shows an empty state with a create button when there are no orgs", async () => {
+    serveOrgCreation(true);
     seedStore({ orgs: [], teams: [] });
 
     render(<AccountMenuOrgList />);
 
     expect(screen.getByText("No organizations yet")).toBeDefined();
-    expect(screen.getByTestId("create-organization-button")).toBeDefined();
+    expect(
+      await screen.findByTestId("create-organization-button"),
+    ).toBeDefined();
   });
+
+  it("offers Create organization once organizations are turned on", async () => {
+    serveOrgCreation(true);
+    seedStore();
+
+    render(<AccountMenuOrgList />);
+
+    expect(
+      await screen.findByRole("button", { name: "Create organization" }),
+    ).toBeDefined();
+  });
+
+  it.each([
+    ["switched off", false],
+    ["not served by a flag service", null],
+  ])(
+    "hides Create organization while the flag is %s, and keeps the rest of the menu",
+    async (_state, enabled) => {
+      const flags = serveOrgCreation(enabled);
+      seedStore();
+
+      render(<AccountMenuOrgList />);
+
+      await waitFor(() => expect(flags.read).toBe(true));
+      expect(screen.getByText(COMPANY_ORG.name)).toBeDefined();
+      expect(screen.getByText(PRIVATE_TEAM.name)).toBeDefined();
+      expect(screen.getByText("Manage teams")).toBeDefined();
+      expect(
+        screen.queryByRole("button", { name: "Create organization" }),
+      ).toBeNull();
+    },
+  );
 
   it("lists every org with a Personal badge and marks the active org", () => {
     seedStore();

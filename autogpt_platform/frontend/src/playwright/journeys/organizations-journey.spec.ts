@@ -38,10 +38,12 @@ import {
 } from "./organization-menu";
 import {
   addMember,
+  askToCreateOrg,
   createTeamOrg,
   createWorkflowIn,
   deleteTeamOrg,
   inOrg,
+  listOrgs,
   personalOrg,
   removeMember,
   type Org,
@@ -406,7 +408,31 @@ test.describe("organizations journey: links", () => {
   );
 });
 
+test.describe("organizations journey: making one while organizations are off", () => {
+  test("the account menu offers no Create organization, and the API refuses to make one", async ({
+    page,
+    journeyUser: _user,
+  }) => {
+    const before = await listOrgs(page);
+    const personal = await personalOrg(page);
+    await openLibrary(page);
+    const menu = await openOrgMenu(page);
+    await expect(orgRow(menu, personal)).toBeVisible();
+    await expect(
+      menu.getByRole("button", { name: "Create organization" }),
+    ).toHaveCount(0);
+    await closeMenus(page);
+
+    const refused = await askToCreateOrg(page, uniqueStamp());
+    expect(refused.status(), await refused.text()).toBe(403);
+    expect(await listOrgs(page)).toEqual(before);
+  });
+});
+
 test.describe("organizations journey: making one", () => {
+  // The menu's button, as it shows once organizations are on.
+  test.use({ flagOverrides: { SHOW_ORG_SETTINGS: true } });
+
   test(
     "Create organization in the account menu opens a dialog to make one",
     {
