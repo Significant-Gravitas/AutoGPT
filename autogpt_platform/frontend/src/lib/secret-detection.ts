@@ -54,3 +54,76 @@ export function containsLikelySecret(text: string): boolean {
   }
   return false;
 }
+
+/** A key whose format names exactly one service we can save it for. */
+export interface SaveableSecret {
+  /** The provider the connection is saved under, as Integrations names it. */
+  provider: string;
+  /** The service as people know it, e.g. "OpenAI". */
+  service: string;
+  /** What the service calls it: "key" or "token". */
+  noun: "key" | "token";
+  /** The key itself, exactly as it appears in the text. */
+  value: string;
+}
+
+// Only formats that name one service and work as an API key there. AWS key
+// IDs need their secret too, Google keys serve several services, OpenAI admin
+// keys only reach the admin API, and Anthropic's other sk-ant- keys are not
+// API keys, so those keep the warning without the offer to save.
+const SAVEABLE_PATTERNS: {
+  pattern: RegExp;
+  provider: string;
+  service: string;
+  noun: SaveableSecret["noun"];
+}[] = [
+  {
+    pattern: /\bsk-(?:proj|svcacct)-[A-Za-z0-9_-]{20,}/g,
+    provider: "openai",
+    service: "OpenAI",
+    noun: "key",
+  },
+  {
+    pattern: /\bsk-ant-api\d+-[A-Za-z0-9_-]{20,}/g,
+    provider: "anthropic",
+    service: "Anthropic",
+    noun: "key",
+  },
+  {
+    pattern: /\b(?:ghp_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})/g,
+    provider: "github",
+    service: "GitHub",
+    noun: "token",
+  },
+  // Bot and user tokens; not the rotating "xoxe.xoxb-" form, which expires
+  // within hours.
+  {
+    pattern: /(?<![.\w])xox[bp]-\d+-[A-Za-z0-9-]{10,}/g,
+    provider: "slack",
+    service: "Slack",
+    noun: "token",
+  },
+  {
+    pattern: /\b[sr]k_live_[A-Za-z0-9]{20,}/g,
+    provider: "stripe",
+    service: "Stripe",
+    noun: "key",
+  },
+];
+
+/** The first key in the text that can be saved as a connection, or null. */
+export function findSaveableSecret(text: string): SaveableSecret | null {
+  let first: SaveableSecret | null = null;
+  let firstIndex = Infinity;
+  for (const { pattern, ...service } of SAVEABLE_PATTERNS) {
+    for (const match of text.matchAll(pattern)) {
+      if (isPlaceholder(match[0])) continue;
+      if (match.index < firstIndex) {
+        first = { ...service, value: match[0] };
+        firstIndex = match.index;
+      }
+      break;
+    }
+  }
+  return first;
+}

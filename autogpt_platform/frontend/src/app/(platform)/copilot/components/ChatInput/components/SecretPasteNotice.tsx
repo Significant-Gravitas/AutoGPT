@@ -3,27 +3,35 @@
 import Link from "next/link";
 import { Alert02Icon } from "@hugeicons/core-free-icons";
 
+import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { AttentionCard } from "@/components/organisms/AttentionCard/AttentionCard";
+import type { SaveableSecret } from "@/lib/secret-detection";
 import { cn } from "@/lib/utils";
 
 interface Props {
   visible: boolean;
   /** Who the message goes to: Otto, or the expert the chat is with. */
   assistantName: string;
+  /** A key in the draft whose service we know, offered to save instead. */
+  saveable?: SaveableSecret | null;
+  onSave?: () => void;
   className?: string;
 }
 
-/** Shown while the draft holds something shaped like a key. It only warns:
- *  sending stays possible and the text is never changed. The status region
- *  stays mounted, hidden and empty, so screen readers announce the warning
- *  when it appears inside it; a region mounted with its text is often not
- *  announced. */
+/** Shown while the draft holds something shaped like a key. Sending stays
+ *  possible, and the text changes only when the person saves the key as a
+ *  connection. The status region stays mounted, hidden and empty, so screen
+ *  readers announce the warning when it appears inside it; a region mounted
+ *  with its text is often not announced. */
 export function SecretPasteNotice({
   visible,
   assistantName,
+  saveable,
+  onSave,
   className,
 }: Props) {
+  const offer = visible && onSave ? saveable : null;
   return (
     <div
       role="status"
@@ -32,29 +40,53 @@ export function SecretPasteNotice({
     >
       {visible && (
         <AttentionCard.Root variant="warning" density="compact">
-          <AttentionCard.Row>
+          <AttentionCard.Row align="center">
             <AttentionCard.Icon>
               <Icon icon={Alert02Icon} className="h-4 w-4" aria-hidden />
             </AttentionCard.Icon>
             <AttentionCard.Content asChild>
-              <span>
-                This looks like an API key or other secret. Anything you send
-                here is saved in the chat. To let {assistantName} use a key, add
-                it under{" "}
-                <Link
-                  href="/settings/integrations"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="font-medium underline underline-offset-2"
-                >
-                  Integrations
-                </Link>{" "}
-                instead.
-              </span>
+              {offer ? (
+                <span>
+                  This looks like {article(offer.service)} {offer.service}{" "}
+                  {offer.noun}. Anything you send here is saved in the chat. To
+                  let {assistantName} use it, save it as a connection instead.
+                </span>
+              ) : (
+                <span>
+                  This looks like an API key or other secret. Anything you send
+                  here is saved in the chat. To let {assistantName} use a key,
+                  add it under{" "}
+                  <Link
+                    href="/settings/integrations"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-medium underline underline-offset-2"
+                  >
+                    Integrations
+                  </Link>{" "}
+                  instead.
+                </span>
+              )}
             </AttentionCard.Content>
+            {offer && (
+              <AttentionCard.Actions placement="inline">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="small"
+                  onClick={onSave}
+                >
+                  Save as a connection
+                </Button>
+              </AttentionCard.Actions>
+            )}
           </AttentionCard.Row>
         </AttentionCard.Root>
       )}
     </div>
   );
+}
+
+function article(word: string) {
+  return /^[AEIOU]/i.test(word) ? "an" : "a";
 }
