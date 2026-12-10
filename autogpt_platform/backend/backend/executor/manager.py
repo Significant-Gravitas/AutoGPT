@@ -741,9 +741,13 @@ async def execute_node(
                 continue  # Block runs without credentials
 
             credentials_meta = input_type(**field_value)
-            # A run created before a platform key was retired, then resumed,
-            # skipped the validation that explains it.
             if retired := retired_system_credential_message(credentials_meta.id):
+                if simulate:
+                    # A simulated block never uses its key.
+                    input_data[field_name] = None
+                    continue
+                # A run created before a platform key was retired, then
+                # resumed, skipped the validation that explains it.
                 raise ValueError(retired)
             # An expert run uses only the credentials granted to it.
             if execution_context.expert_id is not None and not is_system_credential(

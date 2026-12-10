@@ -619,6 +619,49 @@ async def test_a_resumed_run_on_a_retired_platform_key_says_what_to_use(
 
 
 @pytest.mark.asyncio
+async def test_a_dry_run_still_simulates_a_node_on_a_retired_platform_key():
+    async def simulate(block, input_data, user_id):
+        assert input_data["credentials"] is None
+        yield "response", "simulated"
+
+    manager = MagicMock()
+    manager.get = AsyncMock()
+    manager.acquire_lease = AsyncMock()
+    captured: dict[str, object] = {}
+    block = _block_with_credentials({"credentials": OpenAIKeyInput}, captured)
+    entry = _entry(
+        {
+            "credentials": {
+                "id": "760f84fc-b270-42de-91f6-08efe1b512d0",
+                "provider": "openai",
+                "type": "api_key",
+                "title": None,
+            }
+        }
+    )
+    entry.execution_context.dry_run = True
+
+    with (
+        patch("backend.executor.manager.simulate_block", new=simulate),
+        patch(
+            "backend.executor.manager._sentry_get_current_scope",
+            return_value=MagicMock(_user=None, _tags={}),
+        ),
+    ):
+        outputs = [
+            item
+            async for item in execute_node(
+                _node(block), entry, SimpleNamespace(creds_manager=manager)
+            )
+        ]
+
+    assert outputs == [("response", "simulated")]
+    assert "input_data" not in captured
+    manager.get.assert_not_awaited()
+    manager.acquire_lease.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_an_expert_run_refuses_an_mcp_run_credential_not_granted_to_it():
     manager = MagicMock()
     manager.acquire_lease = AsyncMock()

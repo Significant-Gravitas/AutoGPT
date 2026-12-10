@@ -16,10 +16,12 @@ from backend.blocks.basic import StoreValueBlock
 from backend.blocks.github.issues import GithubCommentBlock
 from backend.blocks.google._drive import GoogleDriveFile
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
+from backend.blocks.ideogram import IdeogramModelBlock
 from backend.blocks.io import AgentNumberInputBlock
 from backend.blocks.llm import AITextGeneratorBlock
 from backend.blocks.mcp.block import MCPToolBlock
 from backend.blocks.rss import ReadRSSFeedBlock
+from backend.data.block_cost_config import BLOCK_COSTS
 from backend.data.dynamic_fields import merge_execution_input, parse_execution_output
 from backend.data.execution import (
     ExecutionContext,
@@ -36,12 +38,19 @@ from backend.executor.utils import (
     CRED_ERR_REQUIRED,
     CRED_ERR_UNKNOWN_PREFIX,
     ExecutionNotRequeuedError,
+    _enforce_expert_credential_scope,
     _is_optional_picker,
     _user_timezone,
     _validate_node_input_credentials,
     add_graph_execution,
     is_credential_validation_error_message,
     validate_exec,
+)
+from backend.integrations.credentials_store import (
+    DEFAULT_CREDENTIALS,
+    RETIRED_SYSTEM_CREDENTIALS,
+    is_system_credential,
+    is_system_provider,
 )
 from backend.util.mock import MockObject
 
@@ -4786,9 +4795,6 @@ async def test_a_saved_node_on_the_retired_ideogram_key_says_what_to_do(
     """The platform no longer supplies an Ideogram key. A saved Ideogram node
     still naming it is refused before the store is read, with what to do
     instead, and the refusal still reads as a credential error."""
-    from backend.blocks.ideogram import IdeogramModelBlock
-    from backend.integrations.credentials_store import RETIRED_SYSTEM_CREDENTIALS
-
     retired_id = "760f84fc-b270-42de-91f6-08efe1b512d0"
     assert retired_id in RETIRED_SYSTEM_CREDENTIALS
     node = Node(
@@ -4822,14 +4828,6 @@ async def test_a_saved_node_on_the_retired_ideogram_key_says_what_to_do(
 
 
 def test_the_retired_ideogram_key_is_not_offered_or_billed():
-    from backend.blocks.ideogram import IdeogramModelBlock
-    from backend.data.block_cost_config import BLOCK_COSTS
-    from backend.integrations.credentials_store import (
-        DEFAULT_CREDENTIALS,
-        is_system_credential,
-        is_system_provider,
-    )
-
     retired_id = "760f84fc-b270-42de-91f6-08efe1b512d0"
     assert all(cred.provider != "ideogram" for cred in DEFAULT_CREDENTIALS)
     assert not is_system_credential(retired_id)
@@ -4843,8 +4841,6 @@ async def test_an_expert_run_on_the_retired_ideogram_key_reaches_validation(
 ):
     """The retired key can't be granted to an expert, so the grant check lets
     it through to validation, which says what to use instead."""
-    from backend.executor.utils import _enforce_expert_credential_scope
-
     mocker.patch(
         "backend.executor.utils.get_experts_db",
         return_value=mocker.MagicMock(
