@@ -64,15 +64,21 @@ class RuleEstimate(BaseModel):
         if self.month_cents is None or self.runs_per_day is None:
             return f"How often it would run isn't known. {run}. {cap}"
         rate = f"{_count(self.runs_per_day)} runs a day{_SOURCES[self.volume_basis]}"
-        over = (
-            " At that rate it would reach its cap and pause."
-            if self.runs_per_day > self.cap_runs_per_day
-            else ""
-        )
-        limit = self.monthly_cap_cents
-        if not over and limit is not None and self.month_cents >= limit:
-            over = " At that rate it would reach its limit and pause."
+        over_cap = self.runs_per_day > self.cap_runs_per_day
         month = f"{'At least' if least else 'About'} {dollars(self.month_cents)}"
+        limit = self.monthly_cap_cents
+        if limit is not None and self.month_cents >= limit:
+            # Leading with the uncapped figure reads as what the rule may spend.
+            stop = (
+                f"its cap of {self.cap_runs_per_day:,} runs a day"
+                if over_cap
+                else "the limit"
+            )
+            return (
+                f"{cap} Without the limit, {rate} at {run} would cost "
+                f"{month.lower()} a month, so it would reach {stop} and pause."
+            )
+        over = " At that rate it would reach its cap and pause." if over_cap else ""
         return f"{month} a month: {rate} at {run}. {cap}{over}"
 
     def _dollar_limit(self) -> str:
@@ -190,11 +196,14 @@ async def spent(tx: Any, rule: CollectionRule, now: datetime) -> float:
     agent = await LibraryAgent.prisma(tx).find_first(
         where={"id": rule.libraryAgentId, "userId": rule.userId}
     )
-    _, average = await _recent_runs(rule.userId, agent.agentGraphId if agent else "")
+    graph_id = agent.agentGraphId if agent else ""
+    _, average = await _recent_runs(rule.userId, graph_id, client=tx)
     return cents + going * average
 
 
-async def _recent_runs(user_id: str, graph_id: str) -> tuple[int, float]:
+async def _recent_runs(
+    user_id: str, graph_id: str, client: Any = None
+) -> tuple[int, float]:
     """How many of the workflow's last runs finished, and their average cost."""
     if not graph_id:
         return 0, 0.0
@@ -209,6 +218,7 @@ async def _recent_runs(user_id: str, graph_id: str) -> tuple[int, float]:
         user_id,
         graph_id,
         RUNS_AVERAGED,
+        client=client,
     )
     found = rows[0] if rows else {}
     return int(found.get("runs") or 0), float(found.get("average") or 0)

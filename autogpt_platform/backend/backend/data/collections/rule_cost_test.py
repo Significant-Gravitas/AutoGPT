@@ -65,10 +65,23 @@ KNOWN = RuleEstimate(
         ),
         (
             KNOWN.model_copy(update={"monthly_cap_cents": 1000}),
-            "About $15.00 a month: 10 runs a day at $0.05 a run (the average of its "
-            "last 12 runs). Never more than $10.00 a month, give or take one run: it "
-            "pauses when its runs over the last 30 days reach $10.00. At that rate "
-            "it would reach its limit and pause.",
+            "Never more than $10.00 a month, give or take one run: it pauses when its "
+            "runs over the last 30 days reach $10.00. Without the limit, 10 runs a "
+            "day at $0.05 a run (the average of its last 12 runs) would cost about "
+            "$15.00 a month, so it would reach the limit and pause.",
+        ),
+        (
+            KNOWN.model_copy(
+                update={
+                    "runs_per_day": 800,
+                    "month_cents": 75_000,
+                    "monthly_cap_cents": 1000,
+                }
+            ),
+            "Never more than $10.00 a month, give or take one run: it pauses when its "
+            "runs over the last 30 days reach $10.00. Without the limit, 800 runs a "
+            "day at $0.05 a run (the average of its last 12 runs) would cost about "
+            "$750.00 a month, so it would reach its cap of 500 runs a day and pause.",
         ),
         (
             KNOWN.model_copy(
