@@ -121,7 +121,6 @@ class TestRunBlockToolSessionDryRun:
                 "backend.copilot.tools.run_block.prepare_block_for_execution"
             ) as mock_prep,
             patch("backend.copilot.tools.run_block.execute_block") as mock_exec,
-            patch("backend.copilot.tools.run_block.check_hitl_review") as mock_hitl,
         ):
             mock_prep_result = MagicMock()
             mock_prep_result.block = mock_block
@@ -131,8 +130,6 @@ class TestRunBlockToolSessionDryRun:
             mock_prep_result.required_non_credential_keys = {"query"}
             mock_prep_result.provided_input_keys = {"query"}
             mock_prep.return_value = mock_prep_result
-
-            mock_hitl.return_value = ("node-exec-1", {"query": "test"})
 
             mock_exec.return_value = MagicMock(
                 message="Block executed",

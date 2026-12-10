@@ -81,6 +81,5 @@ function getAgentAtVersion(
     input_schema: graph.input_schema,
     credentials_input_schema: graph.credentials_input_schema,
     has_human_in_the_loop: graph.has_human_in_the_loop,
-    has_sensitive_action: graph.has_sensitive_action,
   };
 }

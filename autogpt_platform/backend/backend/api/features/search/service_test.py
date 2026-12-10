@@ -48,7 +48,6 @@ def _fake_library_agent(agent_id: str, name: str = "A"):
         credentials_input_schema=None,
         has_external_trigger=False,
         has_human_in_the_loop=False,
-        has_sensitive_action=False,
         status=library_model.LibraryAgentStatus.COMPLETED,
         new_output=False,
         can_access_graph=True,

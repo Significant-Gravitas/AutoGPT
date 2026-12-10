@@ -250,7 +250,7 @@ def set_turn_unattended(session: ChatSession, *, scheduled: bool) -> None:
     Nobody is when the scheduler fired the turn, even into the user's own
     chat, or when an automation opened the chat: a scheduled run's own chat, a
     sub-session, a graph's AutoPilot block. A legacy chat without an origin
-    counts as watched, the way ``pauses_irreversible_actions`` reads it.
+    counts as watched.
     """
     _current_turn_unattended.set(scheduled or session.metadata.origin == "automation")
 

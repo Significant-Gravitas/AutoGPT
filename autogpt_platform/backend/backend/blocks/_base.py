@@ -651,7 +651,6 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         static_output: bool = False,
         block_type: BlockType = BlockType.STANDARD,
         webhook_config: Optional[BlockWebhookConfig | BlockManualWebhookConfig] = None,
-        is_irreversible_action: bool = False,
         capability_kind: CapabilityKind | None = None,
         effect: BlockEffect | None = None,
         display_name: str | None = None,
@@ -672,16 +671,11 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
             test_mock: function names on the block implementation to mock on test run.
             disabled: If the block is disabled, it will not be available for execution.
             static_output: Whether the output links of the block are static by default.
-            is_irreversible_action: The effect has reached someone outside the platform
-                by the time the block returns (a send, public post, payment or order,
-                external permanent delete, access grant, on-call page); an external
-                write the user can edit back is not one.
             capability_kind: How the copilot ranks this block as a capability.
                 Defaults to ``service`` when the block's credentials name exactly
                 one provider and ``primitive`` otherwise; set it explicitly on
                 provider-backed generic blocks (code sandboxes, SQL, HTTP).
-            effect: What running the block does; see BlockEffect. Irreversible
-                implies EXTERNAL or EXTERNAL_JUDGED.
+            effect: What running the block does; see BlockEffect.
             display_name: The block's name as people read it, e.g. "Create
                 Airtable table". Undeclared, it is read off the class name.
         """
@@ -699,7 +693,6 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         self.static_output = static_output
         self.block_type = block_type
         self.webhook_config = webhook_config
-        self.is_irreversible_action = is_irreversible_action
         self._capability_kind: CapabilityKind | None = capability_kind
         self.effect = effect
         self._display_name = display_name
@@ -959,24 +952,25 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         graph_id: str | None,
         graph_version: int | None,
         execution_context: "ExecutionContext",
-        is_graph_execution: bool = True,
+        resumed_from_review: bool = False,
         **kwargs,
     ) -> tuple[bool, BlockInput]:
-        """
-        Check if this block execution needs human review and handle the review process.
+        """Hold a step to the review it was already given.
+
+        No step asks for a review here any more: the Human In The Loop block
+        asks in its own run. A step that paused for one before that keeps its
+        answer, read when its run resumes from the pause: a review still
+        waiting holds it, a rejection stops it, and an approval runs it with
+        the input the reviewer approved.
 
         Returns:
             Tuple of (should_pause, input_data_to_use)
-            - should_pause: True if execution should be paused for review
-            - input_data_to_use: The input data to use (may be modified by reviewer)
         """
-        if not self.is_irreversible_action:
+        if not resumed_from_review or self.block_type == BlockType.HUMAN_IN_THE_LOOP:
             return False, input_data
 
         from backend.blocks.helpers.review import HITLReviewHelper
 
-        # A reviewer's answer on this step decides it even with the safe mode
-        # off; the safe mode only decides whether a step with none asks.
         decision = await HITLReviewHelper.handle_review_decision(
             input_data=input_data,
             user_id=user_id,
@@ -987,15 +981,9 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
             graph_version=graph_version,
             block_name=self.name,
             editable=True,
-            is_graph_execution=is_graph_execution,
             organization_id=execution_context.organization_id,
             team_id=execution_context.team_id,
-            chat_session_id=(
-                None if is_graph_execution else execution_context.session_id
-            ),
-            block=self,
-            execution_context=execution_context,
-            ask=execution_context.sensitive_action_safe_mode,
+            ask=False,
         )
 
         if decision is None:
@@ -1020,8 +1008,8 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
                 block_id=self.id,
             )
         if reviewed_data == input_data:
-            # Safe mode off, an "approve future", or an approval with nothing
-            # changed: the run's own input, already coerced, runs as it is.
+            # No stored review, or an approval with nothing changed: the
+            # run's own input, already coerced, runs as it is.
             return False, input_data
         return False, self._approved_input(input_data, reviewed_data)
 
@@ -1125,12 +1113,16 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         execution_context: "ExecutionContext",
         **kwargs,
     ) -> BlockOutput:
-        # Review is only meaningful inside a graph execution. Direct block
-        # execution (e.g. from the /blocks/{id}/execute API) has no graph
-        # context and skips the review path.
-        if execution_context.graph_exec_id is not None:
+        # Only a workflow step resumed from a review pause has one to honour.
+        # Direct block execution (e.g. from the /blocks/{id}/execute API) has
+        # no graph context and never paused.
+        resumed_from_review = kwargs.pop("resumed_from_review", False)
+        if resumed_from_review and execution_context.graph_exec_id is not None:
             should_pause, input_data = await self.is_block_exec_need_review(
-                input_data, execution_context=execution_context, **kwargs
+                input_data,
+                execution_context=execution_context,
+                resumed_from_review=True,
+                **kwargs,
             )
             if should_pause:
                 return

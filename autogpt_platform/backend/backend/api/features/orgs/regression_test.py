@@ -1048,7 +1048,6 @@ class TestRegressionLibraryAgents:
         mock_original.graph_version = GRAPH_VERSION
         mock_original.settings = MagicMock()
         mock_original.settings.human_in_the_loop_safe_mode = True
-        mock_original.settings.sensitive_action_safe_mode = False
 
         mock_new_graph = MagicMock()
         mock_new_graph.id = "graph-forked"

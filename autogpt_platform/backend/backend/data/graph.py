@@ -98,9 +98,6 @@ class GraphSettings(BaseModel):
     human_in_the_loop_safe_mode: Annotated[
         bool, BeforeValidator(lambda v: v if v is not None else True)
     ] = True
-    sensitive_action_safe_mode: Annotated[
-        bool, BeforeValidator(lambda v: v if v is not None else False)
-    ] = False
     builder_chat_session_id: str | None = None
 
 
@@ -384,13 +381,6 @@ class BaseGraph(GraphBaseMeta):
             node.block_id
             for node in self.nodes
             if node.block.block_type == BlockType.HUMAN_IN_THE_LOOP
-        )
-
-    @computed_field
-    @property
-    def has_sensitive_action(self) -> bool:
-        return any(
-            node.block_id for node in self.nodes if node.block.is_irreversible_action
         )
 
     @property
@@ -2518,7 +2508,7 @@ async def get_graph_settings(
     """
     # Archived entries stay eligible -- an archived agent still runs -- but the
     # running version's own entry wins, so a hidden version can never turn the
-    # user's sensitive_action_safe_mode back off.
+    # user's human_in_the_loop_safe_mode back off.
     lib = None
     if graph_version is not None:
         lib = await LibraryAgent.prisma().find_first(

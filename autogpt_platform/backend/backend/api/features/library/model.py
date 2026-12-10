@@ -324,9 +324,6 @@ class LibraryAgent(pydantic.BaseModel):
     has_human_in_the_loop: bool = pydantic.Field(
         description="Whether the agent has human-in-the-loop blocks"
     )
-    has_sensitive_action: bool = pydantic.Field(
-        description="Whether the agent has sensitive action blocks"
-    )
     trigger_setup_info: Optional[GraphTriggerInfo] = None
 
     new_output: bool
@@ -520,7 +517,6 @@ class LibraryAgent(pydantic.BaseModel):
             ),
             has_external_trigger=graph.has_external_trigger,
             has_human_in_the_loop=graph.has_human_in_the_loop,
-            has_sensitive_action=graph.has_sensitive_action,
             trigger_setup_info=graph.trigger_setup_info,
             new_output=new_output,
             execution_count=execution_count,

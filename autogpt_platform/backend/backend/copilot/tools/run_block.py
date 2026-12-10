@@ -13,7 +13,6 @@ from backend.data.activity_event import ActivityEventDraft
 from .base import BaseTool
 from .helpers import (
     BlockPreparation,
-    check_hitl_review,
     check_spend_approval,
     execute_block,
     prepare_block_for_execution,
@@ -115,8 +114,6 @@ class RunBlockTool(BaseTool):
         block_id: str = "",
         input_data: dict | None = None,
         validate_only: bool = False,
-        gate_approved: bool = False,
-        gate_decided: bool = False,
         refs_resolved: bool = False,
         **kwargs,  # dry_run is intentionally not accepted; read from session.dry_run
     ) -> ToolResponseBase:
@@ -127,10 +124,6 @@ class RunBlockTool(BaseTool):
             session: Chat session
             block_id: Block UUID to execute
             input_data: Input values for the block
-            gate_approved: The user approved this exact call on a card, so the
-                irreversible-action pause would ask the same question twice.
-            gate_decided: The chat's approval gate reached a verdict on this
-                call; its yes is the block's review.
             refs_resolved: The input's file references were resolved before
                 the gate reviewed the call, so it runs as reviewed.
 
@@ -276,31 +269,15 @@ class RunBlockTool(BaseTool):
         if spend_gate is not None:
             return spend_gate
 
-        # Named args from run_capability._run_block, never gate markers in kwargs.
-        if gate_approved or gate_decided:
-            synthetic_node_exec_id = (
-                f"{prep.synthetic_node_id}"
-                f"{COPILOT_NODE_EXEC_ID_SEPARATOR}"
-                f"{uuid.uuid4().hex[:8]}"
-            )
-            input_data = prep.input_data
-        else:
-            hitl_or_err = await check_hitl_review(
-                prep,
-                user_id,
-                session_id,
-                organization_id=session.organization_id,
-                team_id=session.team_id,
-                metadata=session.metadata,
-            )
-            if isinstance(hitl_or_err, ToolResponseBase):
-                return hitl_or_err
-            synthetic_node_exec_id, input_data = hitl_or_err
-
+        synthetic_node_exec_id = (
+            f"{prep.synthetic_node_id}"
+            f"{COPILOT_NODE_EXEC_ID_SEPARATOR}"
+            f"{uuid.uuid4().hex[:8]}"
+        )
         return await execute_block(
             block=prep.block,
             block_id=block_id,
-            input_data=input_data,
+            input_data=prep.input_data,
             user_id=user_id,
             session_id=session_id,
             node_exec_id=synthetic_node_exec_id,

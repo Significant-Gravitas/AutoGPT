@@ -361,15 +361,6 @@ async def chat_of_origin(
     return None
 
 
-async def pauses_irreversible_actions(metadata: ChatSessionMetadata) -> bool:
-    """Whether a workflow started from this session pauses before irreversible
-    blocks, decided by the chat the work started in. One that cannot be found
-    cannot prove nobody is watching, so the workflow pauses."""
-    origin = await chat_of_origin(metadata)
-    # A legacy row cannot prove nobody is watching, so it pauses too.
-    return origin is None or origin.origin != "automation"
-
-
 class ChatMessage(BaseModel):
     id: str | None = None
     """Stable per-send id.  When supplied by the caller (e.g. AI SDK's

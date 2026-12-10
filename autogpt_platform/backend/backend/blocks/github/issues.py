@@ -80,7 +80,6 @@ class GithubCommentBlock(Block):
                     "https://github.com/owner/repo/issues/1#issuecomment-1337",
                 )
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -401,7 +400,6 @@ class GithubMakeIssueBlock(Block):
                     "https://github.com/owner/repo/issues/1",
                 )
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 

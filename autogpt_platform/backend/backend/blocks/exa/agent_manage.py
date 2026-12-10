@@ -230,7 +230,6 @@ class ExaDeleteAgentRunBlock(Block):
             categories={BlockCategory.SEARCH},
             input_schema=ExaDeleteAgentRunBlock.Input,
             output_schema=ExaDeleteAgentRunBlock.Output,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
             display_name="Delete Exa Agent Run",
             test_input={"credentials": TEST_CREDENTIALS_INPUT, "run_id": SAMPLE_RUN_ID},

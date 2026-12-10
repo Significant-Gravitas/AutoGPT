@@ -100,9 +100,6 @@ export function FloatingSafeModeToggle({
     currentHITLSafeMode,
     showHITLToggle,
     handleHITLToggle,
-    currentSensitiveActionSafeMode,
-    showSensitiveActionToggle,
-    handleSensitiveActionToggle,
     isPending,
     shouldShowToggle,
   } = useAgentSafeMode(graph);
@@ -120,17 +117,6 @@ export function FloatingSafeModeToggle({
           tooltipEnabled="The workflow will pause at human-in-the-loop blocks and wait for your approval"
           tooltipDisabled="Human in the loop blocks will proceed automatically"
           onToggle={handleHITLToggle}
-          isPending={isPending}
-          fullWidth={fullWidth}
-        />
-      )}
-      {showSensitiveActionToggle && (
-        <SafeModeButton
-          isEnabled={currentSensitiveActionSafeMode}
-          label="Sensitive actions blocks approval"
-          tooltipEnabled="The workflow will pause at sensitive action blocks and wait for your approval"
-          tooltipDisabled="Sensitive action blocks will proceed automatically"
-          onToggle={handleSensitiveActionToggle}
           isPending={isPending}
           fullWidth={fullWidth}
         />

@@ -3406,7 +3406,7 @@ async def test_get_graph_settings_resolves_against_the_running_version(
                     "isCreatedByUser": True,
                     "settings": SafeJson(
                         {
-                            "sensitive_action_safe_mode": safe_mode,
+                            "human_in_the_loop_safe_mode": safe_mode,
                             "builder_chat_session_id": f"settings-v{version}",
                         }
                     ),
@@ -3418,7 +3418,7 @@ async def test_get_graph_settings_resolves_against_the_running_version(
         )
 
         assert settings.builder_chat_session_id == expected_session_id
-        assert settings.sensitive_action_safe_mode is expected_safe_mode
+        assert settings.human_in_the_loop_safe_mode is expected_safe_mode
     finally:
         await LibraryAgent.prisma().delete_many(where={"userId": user_id})
         await AgentGraph.prisma().delete_many(where={"id": graph_id})

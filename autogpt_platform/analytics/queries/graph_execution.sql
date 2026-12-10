@@ -31,7 +31,10 @@
 --   nodes_walltime    DECIMAL      Wall time across all nodes
 --   execution_cost    DECIMAL      Credit cost of this execution
 --   correctness_score FLOAT        AI correctness score (if available)
---   possibly_ai       BOOLEAN      True if agent has sensitive_action_safe_mode enabled
+--   possibly_ai       BOOLEAN      True if the library entry still has the retired
+--                                  sensitive_action_safe_mode setting on: Otto's builder
+--                                  turned it on for every workflow it saved until the
+--                                  setting was removed, so newer workflows read FALSE
 --   groupedErrorMessage TEXT       Scrubbed error string (IDs/URLs replaced with wildcards)
 --   expertId          TEXT         Hired expert the run is attributed to (nullable)
 --   triggerSource     TEXT         How the run started: manual | api | schedule | webhook |

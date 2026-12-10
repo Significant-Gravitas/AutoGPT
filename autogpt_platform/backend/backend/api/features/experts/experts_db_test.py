@@ -3259,7 +3259,6 @@ async def test_install_workflow_reuses_library_agent_without_resetting_settings(
     )
     expected_settings = GraphSettings(
         human_in_the_loop_safe_mode=False,
-        sensitive_action_safe_mode=True,
         builder_chat_session_id="builder-session",
     )
     await prisma.models.LibraryAgent.prisma().update(
@@ -3298,7 +3297,6 @@ async def test_install_workflow_restores_archived_deleted_library_agent(
     )
     expected_settings = GraphSettings(
         human_in_the_loop_safe_mode=False,
-        sensitive_action_safe_mode=False,
         builder_chat_session_id="restored-builder-session",
     )
     await prisma.models.LibraryAgent.prisma().update(

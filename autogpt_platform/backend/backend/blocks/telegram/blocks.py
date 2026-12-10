@@ -102,7 +102,6 @@ class SendTelegramMessageBlock(Block):
                     message_id=123,
                 )
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -198,7 +197,6 @@ class SendTelegramPhotoBlock(Block):
                     message_id=123
                 )
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -360,7 +358,6 @@ class SendTelegramVoiceBlock(Block):
                     message_id=123
                 )
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -508,7 +505,6 @@ class ReplyToTelegramMessageBlock(Block):
                     message_id=123
                 )
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -655,7 +651,6 @@ class DeleteTelegramMessageBlock(Block):
                 ("status", "Message deleted"),
             ],
             test_mock={"_delete_message": lambda *args, **kwargs: True},
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -835,7 +830,6 @@ class SendTelegramAudioBlock(Block):
                     message_id=123
                 )
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -1013,7 +1007,6 @@ class SendTelegramDocumentBlock(Block):
                     message_id=123
                 )
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -1176,7 +1169,6 @@ class SendTelegramVideoBlock(Block):
                     message_id=123
                 )
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 

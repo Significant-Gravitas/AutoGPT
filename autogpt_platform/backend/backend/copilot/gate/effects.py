@@ -19,7 +19,7 @@ class Resolved(NamedTuple):
     effect: BlockEffect | None
     # The block that decided it: the worst node, or the one nobody can read.
     decided_by: Block | None = None
-    # A node nobody can read, kept even where an irreversible one decided.
+    # A node nobody can read.
     unreadable: Block | None = None
 
 
@@ -39,9 +39,7 @@ def graph_effect(graph: "GraphModel") -> Resolved:
     """The worst effect of any node across a graph and its sub-graphs.
 
     A write iterated N times is still a write, so the loop structure is
-    irrelevant; one node nobody can read makes the whole run unreadable. The
-    walk never stops early: an irreversible node anywhere names the run, since
-    approving the card lifts the pause that would otherwise have caught it.
+    irrelevant; one node nobody can read makes the whole run unreadable.
     """
     graphs: list["BaseGraph"] = [graph, *graph.sub_graphs]
     present = {g.id for g in graphs}
@@ -61,31 +59,14 @@ def graph_effect(graph: "GraphModel") -> Resolved:
             )
             if effect is None:
                 unreadable = unreadable or block
-            elif _worse(effect, block, worst):
+            elif RANK[effect] > RANK[worst.effect or BlockEffect.NONE]:
                 worst = Resolved(effect, block)
     if unreadable is None:
         return worst
-    if _irreversible(worst):
-        # The unknown step still asks as EXTERNAL does, whatever tier names the run.
-        return Resolved(BlockEffect.EXTERNAL, worst.decided_by, unreadable)
     return Resolved(None, unreadable, unreadable)
 
 
 RANK = {effect: rank for rank, effect in enumerate(BlockEffect)}
-
-
-def _worse(effect: BlockEffect, block: Block, than: Resolved) -> bool:
-    """Among equals an irreversible node names the run: it is what the card warns of."""
-    current = than.effect or BlockEffect.NONE
-    if RANK[effect] != RANK[current]:
-        return RANK[effect] > RANK[current]
-    return block.is_irreversible_action and not _irreversible(than)
-
-
-def _irreversible(resolved: Resolved) -> bool:
-    return (
-        resolved.decided_by is not None and resolved.decided_by.is_irreversible_action
-    )
 
 
 # Input, output, note and human-in-the-loop nodes do nothing; a trigger receives.

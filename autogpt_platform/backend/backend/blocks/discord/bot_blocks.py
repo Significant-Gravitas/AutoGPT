@@ -247,7 +247,6 @@ class SendDiscordMessageBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -412,7 +411,6 @@ class SendDiscordDMBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -533,7 +531,6 @@ class SendDiscordEmbedBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -706,7 +703,6 @@ class SendDiscordFileBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -914,7 +910,6 @@ class ReplyToDiscordMessageBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -1311,7 +1306,6 @@ class CreateDiscordThreadBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 

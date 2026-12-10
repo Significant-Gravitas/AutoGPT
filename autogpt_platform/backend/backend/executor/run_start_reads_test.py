@@ -95,9 +95,7 @@ async def test_a_new_run_reads_its_user_and_settings_side_by_side_then_its_works
     async def read_settings(*_args: object, **_kwargs: object) -> GraphSettings:
         await meeting.arrive()
         answered.append("settings")
-        return GraphSettings(
-            human_in_the_loop_safe_mode=False, sensitive_action_safe_mode=True
-        )
+        return GraphSettings(human_in_the_loop_safe_mode=False)
 
     async def get_or_create_workspace(*_args: object) -> MagicMock:
         answered_before_the_workspace.extend(answered)
@@ -116,7 +114,6 @@ async def test_a_new_run_reads_its_user_and_settings_side_by_side_then_its_works
     assert context.user_timezone == "Europe/Paris"
     assert context.workspace_id == "workspace-1"
     assert context.human_in_the_loop_safe_mode is False
-    assert context.sensitive_action_safe_mode is True
 
 
 @pytest.mark.asyncio

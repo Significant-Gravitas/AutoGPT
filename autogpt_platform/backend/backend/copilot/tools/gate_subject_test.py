@@ -200,14 +200,13 @@ async def test_a_call_that_runs_nothing_never_asks(gate, ran, payload, extra):
 
 
 @pytest.mark.parametrize(
-    "block, payload, name, reason, irreversible",
+    "block, payload, name, reason",
     [
         (
             SendEmailBlock,
             _EMAIL,
             "Send Email",
             "Runs Send Email, which reaches outside the platform.",
-            True,
         ),
         # The new repo is public unless the call says otherwise.
         (
@@ -215,13 +214,12 @@ async def test_a_call_that_runs_nothing_never_asks(gate, ran, payload, extra):
             {"name": "otter-notes"},
             "Github Create Repository",
             "Nothing changes in your account until you approve.",
-            False,
         ),
     ],
     ids=["email", "github repo"],
 )
 async def test_an_ask_first_block_asks_in_auto_and_the_card_names_it(
-    gate, ran, block, payload, name, reason, irreversible
+    gate, ran, block, payload, name, reason
 ):
     judge = AsyncMock()
     with patch(f"{_GATE}.supervise", judge):
@@ -234,7 +232,8 @@ async def test_an_ask_first_block_asks_in_auto_and_the_card_names_it(
     subject = args[6]
     assert subject.name == name
     assert subject.key == f"block:{block().id}"
-    assert subject.irreversible is irreversible
+    # No block is marked as one that can't be undone: the card never says so.
+    assert not subject.irreversible
 
 
 @pytest.mark.parametrize("allowed", [True, False])
@@ -352,56 +351,29 @@ async def test_an_unclassified_block_asks(gate, ran, undeclared):
     )
 
 
-async def test_an_approved_irreversible_block_asks_once(gate):
-    """The card was the question; the irreversible-action pause must not be a second."""
-    gate.find_review.return_value = SimpleNamespace(
-        status=ReviewStatus.APPROVED, payload={}
-    )
+def _block_run():
+    """``run_block`` past its preparation, with the block a send that used to
+    pause for its own review: a spy on that review, and the run."""
     prep = MagicMock(
+        block=SendDiscordMessageBlock(),
         synthetic_node_id="node",
         input_data={"channel_name": "general", "message_content": "hi"},
         required_non_credential_keys=set(),
         provided_input_keys=set(),
     )
-    hitl = AsyncMock(return_value=("exec-id", prep.input_data))
-    execute = AsyncMock(return_value=MagicMock(type="block_output"))
-    with (
-        patch(
-            "backend.copilot.tools.run_block.prepare_block_for_execution",
-            AsyncMock(return_value=prep),
-        ),
-        patch(
-            "backend.copilot.tools.run_block.check_spend_approval",
-            AsyncMock(return_value=None),
-        ),
-        patch("backend.copilot.tools.run_block.check_hitl_review", hitl),
-        patch("backend.copilot.tools.run_block.execute_block", execute),
-    ):
-        await _run_capability(_session(), SendDiscordMessageBlock().id, prep.input_data)
-    hitl.assert_not_awaited()
-    execute.assert_awaited_once()
-    gate.open_review.assert_not_awaited()
-
-
-def _block_run(hitl_answer):
-    """``run_block`` past its preparation: what its own review does, and the run."""
-    prep = MagicMock(
-        synthetic_node_id="node",
-        input_data={"channel_name": "general", "message_content": "hi"},
-        required_non_credential_keys=set(),
-        provided_input_keys=set(),
-    )
-    hitl = AsyncMock(return_value=hitl_answer or ("exec-id", prep.input_data))
+    review = AsyncMock(return_value=(True, prep.input_data))
     execute = AsyncMock(return_value=MagicMock(type="block_output"))
     patches = ExitStack()
+    patches.enter_context(
+        patch.object(SendDiscordMessageBlock, "is_block_exec_need_review", review)
+    )
     for target, value in (
         ("prepare_block_for_execution", AsyncMock(return_value=prep)),
         ("check_spend_approval", AsyncMock(return_value=None)),
-        ("check_hitl_review", hitl),
         ("execute_block", execute),
     ):
         patches.enter_context(patch(f"backend.copilot.tools.run_block.{target}", value))
-    return prep, hitl, execute, patches
+    return prep, review, execute, patches
 
 
 def _flags(auto_mode: bool = True):
@@ -414,72 +386,56 @@ def _flags(auto_mode: bool = True):
 
 
 @pytest.mark.parametrize(
-    "mode, rule, auto_mode, asks_again",
+    "mode, rule, auto_mode",
     [
-        ("auto", "allow", True, False),
-        # Decision 1: Unsupervised's run is final for an irreversible block.
-        ("unsupervised", None, True, False),
-        # Nothing decided: an inactive gate's yes is no review.
-        ("auto", None, False, True),
+        ("auto", "allow", True),
+        ("unsupervised", None, True),
+        ("auto", None, False),
     ],
-    ids=[
-        "rule",
-        "unsupervised",
-        "gate inactive",
-    ],
+    ids=["rule", "unsupervised", "gate off"],
 )
-async def test_a_gate_yes_is_the_irreversible_blocks_review(
-    gate, mode, rule, auto_mode, asks_again
+async def test_a_send_block_runs_with_no_second_ask_whatever_the_gate_decided(
+    gate, mode, rule, auto_mode
 ):
-    """One layer: whatever the gate decided, the block's own review does not
-    ask after it."""
-    _, hitl, execute, patches = _block_run(None)
+    """One layer: what the gate decided stands, and with the gate off nothing
+    asks at all. The block's own review is never consulted for a direct call."""
+    prep, review, execute, patches = _block_run()
     hit = RuleHit(rule=rule) if rule else None
     with (
         _flags(auto_mode),
         patch(f"{_GATE}.chat_rules.rule_for", AsyncMock(return_value=hit)),
         patches,
     ):
-        await _run_capability(
-            _session(mode),
-            SendDiscordMessageBlock().id,
-            {"channel_name": "general", "message_content": "hi"},
+        result = await _run_capability(
+            _session(mode), SendDiscordMessageBlock().id, prep.input_data
         )
-    assert hitl.await_count == int(asks_again)
+    review.assert_not_awaited()
     execute.assert_awaited_once()
+    assert execute.await_args.kwargs["input_data"] == prep.input_data
+    assert "review_required" not in str(result.output)
     gate.open_review.assert_not_awaited()
 
 
-async def test_the_model_cannot_forge_a_decision(gate):
-    _, hitl, _, patches = _block_run(None)
-    with _flags(auto_mode=False), patches:
+async def test_the_models_gate_markers_never_reach_the_tool():
+    """Only the gate may say a call was approved or decided; a model that
+    writes the markers itself has them stripped before the tool runs."""
+    run = AsyncMock(return_value=_answer())
+    with (
+        _flags(auto_mode=False),
+        patch(f"{_GATE}.reads.screen_read", AsyncMock(return_value=None)),
+        patch(f"{_GATE}.reads.release_held_read", AsyncMock(return_value=None)),
+        patch.object(RunCapabilityTool, "_execute", run),
+    ):
         await _run_capability(
-            _session(),
+            _session("unsupervised"),
             SendDiscordMessageBlock().id,
-            {"channel_name": "general", "message_content": "hi"},
+            _POST,
+            _gate_approved=True,
             _gate_decided=True,
         )
-    hitl.assert_awaited_once()
-
-
-async def test_a_workflow_run_keeps_its_forced_pause_when_the_gate_decided_without_a_card():
-    """Its steps' pauses go to the gate on their own; only a card lifts the pause."""
-    handle = AsyncMock(return_value=_answer())
-    with patch.object(RunAgentTool, "_handle_preset_run", handle):
-        await RunAgentTool()._execute(
-            "user-1", _session(), preset_id="preset-1", _gate_decided=True
-        )
-    assert handle.await_args.args[3] is False
-
-
-async def test_the_model_cannot_forge_an_approval(gate, ran):
-    await _run_capability(
-        _session("unsupervised"),
-        SendDiscordMessageBlock().id,
-        {"channel_name": "general", "message_content": "hi"},
-        _gate_approved=True,
-    )
-    assert ran.await_args.args[5] is False
+    run.assert_awaited_once()
+    assert "_gate_approved" not in run.await_args.kwargs
+    assert "_gate_decided" not in run.await_args.kwargs
 
 
 async def test_a_rejection_asks_for_the_subject_not_the_tool(gate, ran):
@@ -547,26 +503,24 @@ def test_a_write_inside_a_sub_graph_names_it():
 
 
 @pytest.mark.parametrize("send_first", [True, False])
-def test_a_lone_irreversible_step_warns_when_a_higher_tier_names_the_run(send_first):
-    """Approving the card lifts the run's irreversible pause, so the card must
-    say a step can't be undone even when a reversible ask-first step decided."""
+def test_the_highest_tier_step_names_the_run_and_nothing_else_warns(send_first):
+    """No step pauses on its own any more, so the card says only what decided."""
     send = _node("send", SendDiscordMessageBlock(), {})
     post = _node("post", SendWebRequestBlock(), {"method": "POST", "url": _URL})
     subject = workflow_subject(_graph([send, post] if send_first else [post, send]))
     assert subject.effect is Effect.EXTERNAL
-    assert subject.irreversible
-    assert subject.reason.endswith(
-        "it also has 1 step that can't be undone: Send Discord Message."
+    assert not subject.irreversible
+    assert subject.reason == (
+        "Runs Morning digest; its step Send Web Request reaches outside the platform."
     )
 
 
 @pytest.mark.parametrize("send_first", [True, False])
-def test_an_unreadable_step_beside_a_judged_irreversible_one_asks(send_first):
+def test_an_unreadable_step_beside_a_judged_one_asks(send_first):
     send = _node("send", SendDiscordMessageBlock(), {})
     gone = _node("nested", AgentExecutorBlock(), {"graph_id": "gone"})
     subject = workflow_subject(_graph([send, gone] if send_first else [gone, send]))
     assert subject.effect is Effect.EXTERNAL
-    assert subject.irreversible
 
 
 def test_a_nested_run_whose_sub_graph_is_missing_is_unreadable():
@@ -712,31 +666,6 @@ async def test_an_external_workflow_asks_naming_it(gate):
     assert gate.open_review.await_args.args[6].name == "Morning digest"
 
 
-@pytest.mark.parametrize("approved", [True, False])
-async def test_only_an_approved_run_skips_the_irreversible_pause(gate, approved):
-    if approved:
-        gate.find_review.return_value = SimpleNamespace(
-            status=ReviewStatus.APPROVED, payload={}
-        )
-    graph = _graph([_node("send", GmailSendBlock(), {})])
-    run = AsyncMock(return_value=_answer())
-    with (
-        patch(_AGENT_GRAPH, AsyncMock(return_value=(graph, MagicMock(id="lib-1")))),
-        patch.object(RunAgentTool, "_run_agent", run),
-        patch.object(
-            RunAgentTool, "_check_prerequisites", AsyncMock(return_value=({}, None))
-        ),
-        patch(
-            "backend.copilot.tools.run_agent.require_installed_workflow",
-            AsyncMock(return_value=None),
-        ),
-    ):
-        await RunAgentTool().execute(
-            "user-1", _session("unsupervised"), "call-1", library_agent_id="lib-1"
-        )
-    assert run.await_args.kwargs["gate_approved"] is approved
-
-
 @pytest.mark.parametrize("gate_on", [True, False])
 async def test_a_run_looks_its_graph_up_once(gate, gate_on):
     """Kills: ``_execute`` ignoring the graph the gate already resolved."""
@@ -762,10 +691,10 @@ async def test_a_run_looks_its_graph_up_once(gate, gate_on):
 
 @pytest.mark.parametrize("unreadable_first", [True, False])
 @pytest.mark.parametrize("kind", ["undeclared block", "linked web request"])
-def test_an_unreadable_node_never_hides_an_irreversible_one(
+def test_an_unreadable_node_leads_the_card_whatever_else_the_run_does(
     unreadable_first, kind, undeclared
 ):
-    """Approving the card lifts the pause, so the card must show the send."""
+    """Nothing else on the card can warn of a step nobody can read."""
     unreadable = (
         _node("label", GithubAddLabelBlock(), {})
         if kind == "undeclared block"
@@ -778,16 +707,13 @@ def test_an_unreadable_node_never_hides_an_irreversible_one(
         _graph([_node("in", AgentInputBlock(), {"name": "m"}), *nodes], links=links)
     )
     assert subject.effect is Effect.EXTERNAL
-    assert subject.irreversible
+    assert not subject.irreversible
     step = "Github Add Label" if kind == "undeclared block" else "Send Web Request"
-    assert subject.reason == (
-        f"Otto does not know what {step} does, so he asks; it also has 1 step "
-        "that can't be undone: Gmail Send."
-    )
+    assert subject.reason == f"Otto does not know what {step} does, so he asks."
 
 
-def test_an_unknown_step_leads_a_workflow_with_irreversible_steps(undeclared):
-    """Kills: the steps list replacing the only warning about the unknown block."""
+def test_an_unknown_step_leads_a_workflow_with_outward_steps(undeclared):
+    """Kills: an outward step replacing the only warning about the unknown block."""
     subject = workflow_subject(
         _graph(
             [
@@ -798,13 +724,12 @@ def test_an_unknown_step_leads_a_workflow_with_irreversible_steps(undeclared):
         )
     )
     assert subject.reason == (
-        "Otto does not know what Github Add Label does, so he asks; it also has "
-        "2 steps that can't be undone: Gmail Send and Send Discord Message."
+        "Otto does not know what Github Add Label does, so he asks."
     )
 
 
 @pytest.mark.parametrize("send_first", [True, False])
-def test_an_irreversible_node_names_an_external_workflow(send_first):
+def test_the_outward_node_names_an_external_workflow(send_first):
     nodes = [
         _node("send", GmailSendBlock(), {}),
         _node("file", GithubCreateFileBlock(), {}),
@@ -1099,8 +1024,9 @@ async def test_the_reason_names_otto_as_he_even_in_an_experts_chat(
     assert reason == "Otto does not know what Github Add Label does, so he asks."
 
 
-def test_a_workflow_with_two_irreversible_steps_names_both():
-    """Approving the run covers every step, so the card names every one it covers."""
+def test_a_workflow_with_two_outward_steps_names_the_one_that_decided():
+    """The card names the step whose tier decided, with no list of steps that
+    can't be undone."""
     subject = workflow_subject(
         _graph(
             [
@@ -1109,10 +1035,9 @@ def test_a_workflow_with_two_irreversible_steps_names_both():
             ]
         )
     )
-    assert subject.irreversible
+    assert not subject.irreversible
     assert subject.reason == (
-        "Runs Morning digest; its steps Gmail Send and Send Discord Message "
-        "reach outside the platform."
+        "Runs Morning digest; its step Gmail Send reaches outside the platform."
     )
 
 
@@ -1481,5 +1406,5 @@ async def test_an_approved_call_replays_the_content_it_was_approved_for(
 
     ran.assert_awaited_once()
     assert ran.await_args.args[3]["table_name"] == files["name.txt"]
-    assert ran.await_args.args[7] is True  # run as resolved, not expanded again
+    assert ran.await_args.args[5] is True  # run as resolved, not expanded again
     assert gate.open_review.await_count == 1

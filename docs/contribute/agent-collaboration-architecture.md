@@ -325,8 +325,8 @@ gets steered mid-turn, before anyone sees anything.
 **The guarantee belongs to the explicit read-only tool set, never to the
 default.** A child that merely inherited the default narrowing still holds
 `run_agent`, and `run_block`/`run_agent` reach outward-effecting blocks —
-including arbitrary HTTP through `SendWebRequestBlock` — most of which carry
-no sensitive-action flag. A descent-denied child is not an outward-safe
+including arbitrary HTTP through `SendWebRequestBlock` — and no block pauses
+for review on its own. A descent-denied child is not an outward-safe
 child, and nothing here should be read as saying it is.
 
 Today nothing in the merged code *sets* the taint bit except chat-platform
