@@ -124,22 +124,14 @@ class FrontendBuildConfigurationTest(unittest.TestCase):
         self.assertIn(f'variable "{name}" {{\n  default = ""\n}}', bake)
         self.assertIn(f"{name} = {name}", bake)
 
-    def test_frontend_launchdarkly_can_be_configured_without_image_source_edits(
-        self,
-    ) -> None:
-        for path in (DOCKERFILE_PATH, ARTIFACT_DELTA_PATH):
+    def test_launchdarkly_is_gone_from_both_image_paths(self) -> None:
+        # Flags are read from PostHog since #15853; a leftover LaunchDarkly
+        # build argument would configure nothing.
+        for path in (DOCKERFILE_PATH, ARTIFACT_DELTA_PATH, BAKE_PATH):
             with self.subTest(path=path.name):
-                dockerfile = path.read_text(encoding="utf-8")
-                self.assertIn("ARG NEXT_PUBLIC_LAUNCHDARKLY_ENABLED=false", dockerfile)
-                self.assertIn('ARG NEXT_PUBLIC_LAUNCHDARKLY_CLIENT_ID=""', dockerfile)
-                for name in (
-                    "NEXT_PUBLIC_LAUNCHDARKLY_ENABLED",
-                    "NEXT_PUBLIC_LAUNCHDARKLY_CLIENT_ID",
-                ):
-                    self.assertIn(f"{name}=${{{name}}}", dockerfile)
-                    self.assertIn(
-                        f"{name} = {name}", BAKE_PATH.read_text(encoding="utf-8")
-                    )
+                self.assertNotIn(
+                    "LAUNCHDARKLY", path.read_text(encoding="utf-8").upper()
+                )
 
 
 class AccountRegistrationTest(unittest.TestCase):
