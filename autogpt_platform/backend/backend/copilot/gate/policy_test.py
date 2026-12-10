@@ -1,18 +1,30 @@
 """The effect table and the per-mode decision — the part no model decides."""
 
+import hashlib
+import json
+from typing import get_args
+
 import pytest
 
+from backend.copilot.autopilot_mode import AutopilotMode
 from backend.copilot.gate.policy import (
+    MCP_COMPUTER_READ_TOOLS,
     MCP_FILE_READ_TOOLS,
     MCP_FILE_WRITE_TOOLS,
+    POLICY_VERSION,
     Effect,
     Verdict,
     classified_tools,
     effect_for,
     strictest_mode,
     verdict_for,
+    verdict_for_effect,
 )
 from backend.copilot.tools import TOOL_REGISTRY
+
+# The mode table each policy version decided with. Shadow decisions are counted
+# by version, so a new table is a new policy: raise POLICY_VERSION and add it.
+_TABLE_OF_POLICY_VERSION = {1: "4aebe009aea2"}
 
 
 def test_every_registry_tool_has_an_effect():
@@ -21,7 +33,13 @@ def test_every_registry_tool_has_an_effect():
 
 def test_the_table_names_no_tool_that_does_not_exist():
     stale = classified_tools() - set(TOOL_REGISTRY)
-    assert stale == MCP_FILE_READ_TOOLS | MCP_FILE_WRITE_TOOLS
+    assert stale == MCP_FILE_READ_TOOLS | MCP_FILE_WRITE_TOOLS | MCP_COMPUTER_READ_TOOLS
+
+
+def test_reading_the_local_pc_tool_list_is_a_read():
+    from backend.copilot.sdk.computer_use_policy import LOCAL_PC_COMPUTER_TOOLS_TOOL
+
+    assert effect_for(LOCAL_PC_COMPUTER_TOOLS_TOOL) is Effect.READ
 
 
 # One tool per effect, each mode's column. Swapping any cell must go red.
@@ -43,6 +61,23 @@ def test_each_modes_column(tool, ask_first, auto, unsupervised):
     assert verdict_for("ask_first", tool) is ask_first
     assert verdict_for("auto", tool) is auto
     assert verdict_for("unsupervised", tool) is unsupervised
+
+
+def test_a_change_to_the_mode_table_comes_with_a_new_policy_version():
+    table = {
+        mode: {
+            effect.value: verdict_for_effect(mode, effect).value for effect in Effect
+        }
+        for mode in get_args(AutopilotMode)
+    }
+    fingerprint = hashlib.sha256(
+        json.dumps(table, sort_keys=True).encode()
+    ).hexdigest()[:12]
+
+    assert _TABLE_OF_POLICY_VERSION.get(POLICY_VERSION) == fingerprint, (
+        f"The mode table is now {fingerprint}: raise POLICY_VERSION and map the "
+        "new version to it, so shadow verdicts from each table stay apart."
+    )
 
 
 def test_an_unclassified_tool_is_a_platform_edit():

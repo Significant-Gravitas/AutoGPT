@@ -1,7 +1,16 @@
+---
+description: Get detailed data on a person from Apollo, including contact details and their email address.
+layout:
+  description:
+    visible: false
+---
+
 # Apollo Person
 <!-- MANUAL: file_description -->
 Blocks for enriching individual person data including contact details and email discovery.
 <!-- END MANUAL -->
+
+[Apollo.io on AutoGPT](https://agpt.co/integrations/apollo/)
 
 ## Get Person Detail
 

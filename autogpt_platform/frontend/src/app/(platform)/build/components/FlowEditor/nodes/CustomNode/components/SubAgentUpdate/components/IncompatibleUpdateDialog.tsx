@@ -45,7 +45,7 @@ export function IncompatibleUpdateDialog({
     <Dialog
       title={
         <div className="flex items-center gap-2">
-          <Icon icon={Alert01Icon} className="h-5 w-5 text-warning" />
+          <Icon icon={Alert01Icon} tone="warning-bright" className="h-5 w-5" />
           Incompatible Update
         </div>
       }
@@ -60,7 +60,7 @@ export function IncompatibleUpdateDialog({
     >
       <Dialog.Content>
         <div className="space-y-4">
-          <Text variant="body-tight" tone="secondary">
+          <Text variant="body" leading="5" tone="secondary">
             Updating <strong>{beautifyString(agentName)}</strong> from v
             {currentVersion} to v{latestVersion} will break some connections.
           </Text>
@@ -70,14 +70,19 @@ export function IncompatibleUpdateDialog({
             <TwoColumnSection
               title="Input Changes"
               leftIcon={
-                <Icon icon={CancelCircleIcon} className="h-4 w-4 text-error" />
+                <Icon
+                  icon={CancelCircleIcon}
+                  tone="error"
+                  className="h-4 w-4"
+                />
               }
               leftTitle="Removed"
               leftItems={incompatibilities.missingInputs}
               rightIcon={
                 <Icon
                   icon={PlusSignCircleIcon}
-                  className="h-4 w-4 text-success"
+                  tone="success"
+                  className="h-4 w-4"
                 />
               }
               rightTitle="Added"
@@ -90,14 +95,19 @@ export function IncompatibleUpdateDialog({
             <TwoColumnSection
               title="Output Changes"
               leftIcon={
-                <Icon icon={CancelCircleIcon} className="h-4 w-4 text-error" />
+                <Icon
+                  icon={CancelCircleIcon}
+                  tone="error"
+                  className="h-4 w-4"
+                />
               }
               leftTitle="Removed"
               leftItems={incompatibilities.missingOutputs}
               rightIcon={
                 <Icon
                   icon={PlusSignCircleIcon}
-                  className="h-4 w-4 text-success"
+                  tone="success"
+                  className="h-4 w-4"
                 />
               }
               rightTitle="Added"
@@ -108,7 +118,11 @@ export function IncompatibleUpdateDialog({
           {hasTypeMismatches && (
             <SingleColumnSection
               icon={
-                <Icon icon={CancelCircleIcon} className="h-4 w-4 text-error" />
+                <Icon
+                  icon={CancelCircleIcon}
+                  tone="error"
+                  className="h-4 w-4"
+                />
               }
               title="Type Changed"
               description="These connected inputs have a different type:"
@@ -123,7 +137,8 @@ export function IncompatibleUpdateDialog({
               icon={
                 <Icon
                   icon={PlusSignCircleIcon}
-                  className="h-4 w-4 text-warning"
+                  tone="warning-bright"
+                  className="h-4 w-4"
                 />
               }
               title="New Required Inputs"
@@ -143,12 +158,7 @@ export function IncompatibleUpdateDialog({
             <Button variant="ghost" size="small" onClick={onClose}>
               Cancel
             </Button>
-            <Button
-              variant="primary"
-              size="small"
-              onClick={onConfirm}
-              className="border-warning-foreground bg-warning-foreground hover:bg-warning-foreground/90"
-            >
+            <Button variant="warning" size="small" onClick={onConfirm}>
               Update Anyway
             </Button>
           </Dialog.Footer>
@@ -179,14 +189,21 @@ function TwoColumnSection({
 }: TwoColumnSectionProps) {
   return (
     <div className="rounded-md border border-border-base p-3">
-      <Text variant="large-medium-tight" as="span" tone="inherit">
+      <Text
+        variant="large"
+        weight="medium"
+        leading="6"
+        as="span"
+        tone="inherit"
+      >
         {title}
       </Text>
       <div className="mt-2 grid grid-cols-2 items-start gap-4">
         {/* Left column - Breaking changes */}
         <div className="min-w-0">
           <Text
-            variant="body-tight"
+            variant="body"
+            leading="5"
             tone="muted"
             as="div"
             className="flex items-center gap-1.5"
@@ -197,18 +214,21 @@ function TwoColumnSection({
           <ul className="mt-1.5 space-y-1">
             {leftItems.length > 0 ? (
               leftItems.map((item) => (
-                <Text variant="body-tight" tone="body" as="li" key={item}>
+                <Text variant="body" leading="5" tone="body" as="li" key={item}>
                   <Text
-                    variant="small-mono-tight"
+                    variant="small"
+                    mono
+                    leading="4"
                     as="code"
-                    className="rounded bg-error-surface px-1 py-0.5 text-error-foreground"
+                    tone="error-strong"
+                    className="rounded bg-error-surface px-1 py-0.5"
                   >
                     {item}
                   </Text>
                 </Text>
               ))
             ) : (
-              <Text variant="body-tight-italic" tone="subtle" as="li">
+              <Text variant="body" italic leading="5" tone="subtle" as="li">
                 None
               </Text>
             )}
@@ -218,7 +238,8 @@ function TwoColumnSection({
         {/* Right column - Possible solutions */}
         <div className="min-w-0">
           <Text
-            variant="body-tight"
+            variant="body"
+            leading="5"
             tone="muted"
             as="div"
             className="flex items-center gap-1.5"
@@ -229,18 +250,21 @@ function TwoColumnSection({
           <ul className="mt-1.5 space-y-1">
             {rightItems.length > 0 ? (
               rightItems.map((item) => (
-                <Text variant="body-tight" tone="body" as="li" key={item}>
+                <Text variant="body" leading="5" tone="body" as="li" key={item}>
                   <Text
-                    variant="small-mono-tight"
+                    variant="small"
+                    mono
+                    leading="4"
                     as="code"
-                    className="rounded bg-success-surface px-1 py-0.5 text-success-foreground"
+                    tone="success-strong"
+                    className="rounded bg-success-surface px-1 py-0.5"
                   >
                     {item}
                   </Text>
                 </Text>
               ))
             ) : (
-              <Text variant="body-tight-italic" tone="subtle" as="li">
+              <Text variant="body" italic leading="5" tone="subtle" as="li">
                 None
               </Text>
             )}
@@ -268,24 +292,33 @@ function SingleColumnSection({
     <div className="rounded-md border border-border-base p-3">
       <div className="flex items-center gap-2">
         {icon}
-        <Text variant="large-medium-tight" as="span" tone="inherit">
+        <Text
+          variant="large"
+          weight="medium"
+          leading="6"
+          as="span"
+          tone="inherit"
+        >
           {title}
         </Text>
       </div>
-      <Text variant="body-tight" tone="muted" className="mt-1">
+      <Text variant="body" leading="5" tone="muted" className="mt-1">
         {description}
       </Text>
-      <ul className="mt-2 space-y-1">
+      <ul className="mt-2 list-disc space-y-1">
         {items.map((item) => (
           <Text
-            variant="body-tight"
+            variant="body"
+            leading="5"
             tone="body"
             as="li"
             key={item}
-            className="ml-4 list-disc"
+            className="ml-4"
           >
             <Text
-              variant="small-mono-tight"
+              variant="small"
+              mono
+              leading="4"
               tone="inherit"
               as="code"
               className="rounded bg-surface-hover px-1 py-0.5"

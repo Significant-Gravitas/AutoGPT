@@ -67,7 +67,7 @@ export const AgentTableRow = ({
       data-testid="agent-table-row"
       data-agent-id={graph_id}
       data-submission-id={listing_version_id}
-      className="hidden items-center border-b border-border-strong px-4 py-4 hover:bg-background md:flex"
+      className="hidden items-center border-b border-border-strong px-4 py-4 hover:bg-canvas md:flex"
     >
       <div className="grid w-full grid-cols-[minmax(400px,1fr)_180px_140px_100px_100px_40px] items-center gap-4">
         {/* Agent info column */}
@@ -92,7 +92,8 @@ export const AgentTableRow = ({
             <div className="flex items-center gap-2">
               <Text
                 variant="h3"
-                size="large-medium"
+                size="large"
+                weight="medium"
                 tone="emphasis"
                 className="line-clamp-1"
               >
@@ -109,7 +110,7 @@ export const AgentTableRow = ({
         </div>
 
         {/* Date column */}
-        <div className="text-sm text-foreground-secondary">
+        <div className="text-body text-foreground-secondary">
           {submitted_at && submitted_at.toLocaleDateString()}
         </div>
 
@@ -119,7 +120,7 @@ export const AgentTableRow = ({
         </div>
 
         {/* Runs column */}
-        <div className="text-right text-sm text-foreground-secondary">
+        <div className="text-right text-body text-foreground-secondary">
           {run_count?.toLocaleString() ?? "0"}
         </div>
 
@@ -127,13 +128,13 @@ export const AgentTableRow = ({
         <div className="text-right">
           {review_avg_rating ? (
             <div className="flex items-center justify-end gap-1">
-              <span className="text-sm font-medium">
+              <span className="text-body font-medium">
                 {review_avg_rating.toFixed(1)}
               </span>
               <Icon icon={StarIcon} className="h-2 w-2" />
             </div>
           ) : (
-            <span className="text-sm text-foreground-secondary">
+            <span className="text-body text-foreground-secondary">
               No reviews
             </span>
           )}
@@ -148,7 +149,7 @@ export const AgentTableRow = ({
             >
               <Icon icon={MoreVerticalIcon} className="h-5 w-5" />
             </DropdownMenu.Trigger>
-            <DropdownMenu.Content className="z-10 rounded-xl border bg-surface p-1 shadow-md">
+            <DropdownMenu.Content className="z-raised rounded-xl border bg-surface p-1 shadow-md">
               {canModify ? (
                 <DropdownMenu.Item
                   onSelect={handleEdit}
