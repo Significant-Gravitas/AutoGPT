@@ -56,11 +56,13 @@ export function AIConnectionsSection() {
   return (
     <section aria-labelledby="ai-connections-heading" className="pb-8 pl-4">
       <Text
-        variant="small-medium"
+        variant="small"
+        weight="medium"
         as="h2"
         id="ai-connections-heading"
         tone="body"
-        className="uppercase tracking-eyebrow"
+        transform="uppercase"
+        tracking="eyebrow"
       >
         AI subscriptions
       </Text>
@@ -187,24 +189,24 @@ function ConnectionRow({
       )}
       <span className="flex min-w-0 flex-col gap-1">
         <span className="flex flex-wrap items-center gap-2">
-          <Text variant="body-medium" as="span">
+          <Text variant="body" weight="medium" as="span">
             {connection.display_name}
           </Text>
           {connection.auth_method !== "deployment" &&
             connection.credential_id &&
             isSelectable(connection) && (
-              <span className="inline-flex items-center gap-1 rounded-lg bg-success-surface px-2 py-0.5 text-body-sm font-medium leading-5 text-success-foreground">
+              <span className="inline-flex items-center gap-1 rounded-lg bg-success-surface px-2 py-0.5 text-body-sm leading-5 font-medium text-success-foreground">
                 <Icon icon={CheckmarkCircle02Icon} size={13} />
                 Connected
               </span>
             )}
           {account && (
-            <span className="max-w-full truncate rounded-lg bg-surface-hover px-2 py-0.5 text-body-sm font-medium leading-5 text-foreground-body">
+            <span className="max-w-full truncate rounded-lg bg-surface-hover px-2 py-0.5 text-body-sm leading-5 font-medium text-foreground-body">
               {account}
             </span>
           )}
           {isSelected && (
-            <span className="inline-flex items-center gap-1 rounded-lg bg-accent-surface px-2 py-0.5 text-body-sm font-medium leading-5 text-accent-strong">
+            <span className="inline-flex items-center gap-1 rounded-lg bg-accent-surface px-2 py-0.5 text-body-sm leading-5 font-medium text-accent-strong">
               <Icon icon={SparklesIcon} size={13} />
               Used for new chats
             </span>
@@ -264,7 +266,7 @@ function ConnectionRow({
         onClick={onSelect}
         className={cn(
           "flex min-w-0 flex-1 items-start gap-3 rounded-2xl p-4 text-left",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
+          "focus-visible:ring-2 focus-visible:ring-brand focus-visible:outline-none",
           isSaving && "cursor-progress opacity-70",
         )}
       >

@@ -138,7 +138,7 @@ function ChatGPTConnectionDialog({
               <Text variant="small" tone="muted">
                 Connected account
               </Text>
-              <Text variant="body-medium">
+              <Text variant="body" weight="medium">
                 {snapshot?.email ?? account ?? "Your ChatGPT account"}
               </Text>
               {accountQuery.isLoading ? (
@@ -156,7 +156,7 @@ function ChatGPTConnectionDialog({
               ) : (
                 snapshot?.plan_type && (
                   <span className="mt-1 flex flex-wrap gap-2">
-                    <span className="rounded-lg bg-accent-surface px-2 py-0.5 text-body-sm font-medium leading-5 text-accent-strong">
+                    <span className="rounded-lg bg-accent-surface px-2 py-0.5 text-body-sm leading-5 font-medium text-accent-strong">
                       {snapshot.plan_type} plan
                     </span>
                   </span>
@@ -294,7 +294,7 @@ function Microsoft365CopilotConnectionDialog({
               <Text variant="small" tone="muted">
                 Connected work account
               </Text>
-              <Text variant="body-medium">
+              <Text variant="body" weight="medium">
                 {displayName ??
                   credential?.username ??
                   "Microsoft 365 Copilot account"}
@@ -312,7 +312,7 @@ function Microsoft365CopilotConnectionDialog({
             </div>
 
             <div className="flex flex-col gap-2">
-              <Text variant="small-medium" tone="body">
+              <Text variant="small" weight="medium" tone="body">
                 Access granted
               </Text>
               {accessLabels.length > 0 ? (
@@ -320,7 +320,7 @@ function Microsoft365CopilotConnectionDialog({
                   {accessLabels.map((label) => (
                     <span
                       key={label}
-                      className="rounded-lg bg-surface-hover px-2 py-0.5 text-body-sm font-medium leading-5 text-foreground-body"
+                      className="rounded-lg bg-surface-hover px-2 py-0.5 text-body-sm leading-5 font-medium text-foreground-body"
                     >
                       {label}
                     </span>

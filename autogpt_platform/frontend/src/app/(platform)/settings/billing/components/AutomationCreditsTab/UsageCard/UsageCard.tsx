@@ -11,8 +11,9 @@ import {
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
 
-import { EASE_OUT, getSectionMotionProps } from "../../../helpers";
+import { getSectionMotionProps } from "../../../helpers";
 import { useUsageCard, type DailyUsageRow } from "./useUsageCard";
+import { duration, ease } from "@/components/styles/motion";
 
 interface Props {
   index?: number;
@@ -50,7 +51,7 @@ export function UsageCard({ index = 0 }: Props) {
   return (
     <motion.section {...sectionMotion} className="flex w-full flex-col gap-2">
       <div className="px-4">
-        <Text variant="body-medium" as="span">
+        <Text variant="body" weight="medium" as="span">
           Usage
         </Text>
       </div>
@@ -58,8 +59,7 @@ export function UsageCard({ index = 0 }: Props) {
       <div className="flex flex-col gap-5 rounded-large border border-border-base bg-surface p-5 shadow-message-table">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div className="flex items-baseline gap-2">
-            {/* oxlint-disable-next-line design-system/no-restyle -- the spend total uses tabular figures */}
-            <Text variant="large-medium" as="span" className="tabular-nums">
+            <Text variant="large" weight="medium" as="span" tabular>
               ${totalSpent.toFixed(2)}
             </Text>
             <Text variant="body" as="span" tone="muted">
@@ -142,7 +142,7 @@ function UsageBar({
               ? `${day.date}: $0.00, 0 runs`
               : `${day.date}: $${day.amount.toFixed(2)}, ${day.runs} runs`
           }
-          className="group flex h-full flex-1 flex-col justify-end focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground-subtle"
+          className="group flex h-full flex-1 flex-col justify-end focus-visible:ring-2 focus-visible:ring-foreground-subtle focus-visible:outline-none"
         >
           {isEmpty ? (
             <div className="h-px w-full bg-transparent" />
@@ -156,8 +156,8 @@ function UsageBar({
                 reduceMotion
                   ? undefined
                   : {
-                      duration: 0.5,
-                      ease: EASE_OUT,
+                      duration: duration.slowest,
+                      ease: ease.emphasized,
                       delay: 0.15 + index * 0.015,
                     }
               }
@@ -168,13 +168,13 @@ function UsageBar({
       </TooltipTrigger>
       <TooltipContent side="top">
         <div className="flex flex-col gap-0.5">
-          <span className="text-caption-sm font-medium uppercase leading-inherit tracking-eyebrow text-foreground-subtle">
+          <span className="text-caption-sm leading-inherit font-medium tracking-eyebrow text-foreground-subtle uppercase">
             {day.date}
           </span>
-          <span className="text-sm font-medium tabular-nums text-action-foreground">
+          <span className="text-body font-medium text-foreground-inverse tabular-nums">
             ${day.amount.toFixed(2)}
           </span>
-          <span className="text-xs tabular-nums text-foreground-subtle">
+          <span className="text-caption text-foreground-subtle tabular-nums">
             {day.runs} runs
           </span>
         </div>

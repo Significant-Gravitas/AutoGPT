@@ -12,6 +12,7 @@ import { classifyArtifact, type ArtifactClassification } from "../../helpers";
 import { globalRegistry } from "@/components/contextual/OutputRenderers";
 import { codeRenderer } from "@/components/contextual/OutputRenderers/renderers/CodeRenderer";
 import { ArtifactReactPreview } from "../ArtifactReactPreview";
+import { captureFrameDocuments } from "@/tests/integrations/sandboxed-frame";
 
 // Mock the renderers so we don't pull in the full renderer dependency tree
 vi.mock("@/components/contextual/OutputRenderers", () => ({
@@ -79,7 +80,8 @@ describe("ArtifactContent", () => {
       vi.fn().mockResolvedValue({
         ok: true,
         text: () => Promise.resolve("file content here"),
-        blob: () => Promise.resolve(new Blob(["content"])),
+        blob: () =>
+          Promise.resolve(new Blob(["%PDF-1.7"], { type: "application/pdf" })),
       }),
     );
   });
@@ -87,6 +89,7 @@ describe("ArtifactContent", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   // ── Image ─────────────────────────────────────────────────────────
@@ -425,7 +428,136 @@ describe("ArtifactContent", () => {
     });
   });
 
+  it.each([
+    { caseName: "application/octet-stream", type: "application/octet-stream" },
+    { caseName: "an empty content type", type: "" },
+  ])(
+    "previews a PDF served as $caseName once its signature checks out",
+    async ({ type }) => {
+      const createObjectURL = vi
+        .fn()
+        .mockReturnValue("blob:http://localhost/octet-pdf");
+      vi.stubGlobal(
+        "URL",
+        Object.assign(URL, {
+          createObjectURL,
+          revokeObjectURL: vi.fn(),
+        }),
+      );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({
+          ok: true,
+          blob: () => Promise.resolve(new Blob(["%PDF-1.7"], { type })),
+        }),
+      );
+
+      const artifact = makeArtifact({
+        id: "octet-stream-pdf",
+        title: "report.pdf",
+        mimeType: "application/pdf",
+      });
+
+      const { container } = render(
+        <ArtifactContent
+          artifact={artifact}
+          isSourceView={false}
+          classification={makeClassification({ type: "pdf" })}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(container.querySelector("iframe")?.getAttribute("src")).toBe(
+          "blob:http://localhost/octet-pdf",
+        );
+      });
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(createObjectURL.mock.calls[0][0].type).toBe("application/pdf");
+    },
+  );
+
   // ── Fetch error ───────────────────────────────────────────────────
+
+  it.each([
+    {
+      caseName: "HTML response",
+      blob: new Blob(
+        ["<script>window.parent.document.body.remove()</script>"],
+        {
+          type: "text/html",
+        },
+      ),
+    },
+    {
+      caseName: "invalid PDF signature",
+      blob: new Blob(
+        ["<script>window.parent.document.body.remove()</script>"],
+        {
+          type: "application/pdf",
+        },
+      ),
+    },
+    {
+      caseName: "octet-stream response without a PDF signature",
+      blob: new Blob(
+        ["<script>window.parent.document.body.remove()</script>"],
+        {
+          type: "application/octet-stream",
+        },
+      ),
+    },
+    {
+      caseName: "HTML response that starts with a PDF signature",
+      blob: new Blob(["%PDF-<script>alert(1)</script>"], {
+        type: "text/html",
+      }),
+    },
+  ])(
+    "rejects $caseName before creating a PDF preview URL",
+    async ({ blob }) => {
+      const createObjectURL = vi
+        .fn()
+        .mockReturnValue("blob:http://localhost/html");
+      vi.stubGlobal(
+        "URL",
+        Object.assign(URL, {
+          createObjectURL,
+          revokeObjectURL: vi.fn(),
+        }),
+      );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({
+          ok: true,
+          blob: () => Promise.resolve(blob),
+        }),
+      );
+
+      const artifact = makeArtifact({
+        id: "html-selected-as-pdf",
+        title: "report.pdf",
+        mimeType: "text/html",
+      });
+      const classification = classifyArtifact(
+        artifact.mimeType,
+        artifact.title,
+      );
+      expect(classification.type).toBe("pdf");
+
+      const { container } = render(
+        <ArtifactContent
+          artifact={artifact}
+          isSourceView={false}
+          classification={classification}
+        />,
+      );
+
+      await screen.findByText("Failed to load content");
+      expect(screen.getByText(/not a valid PDF/)).toBeTruthy();
+      expect(createObjectURL).not.toHaveBeenCalled();
+      expect(container.querySelector("iframe")).toBeNull();
+    },
+  );
 
   it("shows error state with retry button on fetch failure", async () => {
     vi.stubGlobal(
@@ -477,6 +609,7 @@ describe("ArtifactContent", () => {
   });
 
   it("retries transient HTML 5xx failures and renders content once a later attempt succeeds", async () => {
+    const frames = captureFrameDocuments();
     let callCount = 0;
     vi.stubGlobal(
       "fetch",
@@ -515,7 +648,7 @@ describe("ArtifactContent", () => {
     await screen.findByTitle("flaky.html", {}, { timeout: 2500 });
     expect(callCount).toBe(3);
     const iframe = container.querySelector("iframe");
-    expect(iframe?.getAttribute("srcdoc")).toContain("ok now");
+    expect(await frames.readFrame(iframe)).toContain("ok now");
     expect(screen.queryByText("Failed to load content")).toBeNull();
   });
 
@@ -694,6 +827,7 @@ describe("ArtifactContent", () => {
   // SECRT-2224 end-to-end: Try Again actually recovers when the next fetch
   // succeeds. Covers the full click → re-fetch → iframe-render loop.
   it("clicking Try Again re-fetches and renders recovered HTML content (SECRT-2224)", async () => {
+    const frames = captureFrameDocuments();
     let callCount = 0;
     vi.stubGlobal(
       "fetch",
@@ -735,10 +869,11 @@ describe("ArtifactContent", () => {
     fireEvent.click(screen.getByRole("button", { name: /try again/i }));
 
     await waitFor(() => {
-      const iframe = container.querySelector("iframe");
-      expect(iframe).toBeTruthy();
-      expect(iframe?.getAttribute("srcdoc")).toContain("recovered");
+      expect(container.querySelector("iframe")).toBeTruthy();
     });
+    expect(await frames.readFrame(container.querySelector("iframe"))).toContain(
+      "recovered",
+    );
     expect(screen.queryByText("Failed to load content")).toBeNull();
     expect(callCount).toBeGreaterThanOrEqual(2);
   });
@@ -776,7 +911,51 @@ describe("ArtifactContent", () => {
     expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
   });
 
+  it("loads HTML artifacts from a blob URL that carries no share token", async () => {
+    const frames = captureFrameDocuments();
+    const initialPath = window.location.pathname;
+    window.history.pushState({}, "", "/share/chat/share-token-abc123");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        text: () =>
+          Promise.resolve(
+            "<html><head></head><body><script>fetch(document.baseURI)</script></body></html>",
+          ),
+      }),
+    );
+
+    try {
+      render(
+        <ArtifactContent
+          artifact={makeArtifact({
+            id: "html-share",
+            title: "page.html",
+            mimeType: "text/html",
+          })}
+          isSourceView={false}
+          classification={makeClassification({ type: "html" })}
+        />,
+      );
+
+      const iframe = await screen.findByTitle("page.html");
+      expect(iframe.hasAttribute("srcdoc")).toBe(false);
+      expect(iframe.getAttribute("src")).toMatch(/^blob:/);
+      expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
+      expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
+      const document = await frames.readFrame(iframe);
+      expect(document).toContain(
+        '<meta name="referrer" content="no-referrer">',
+      );
+      expect(document).not.toContain("share-token-abc123");
+    } finally {
+      window.history.pushState({}, "", initialPath);
+    }
+  });
+
   it("injects the fragment-link interceptor into HTML artifact iframes (regression)", async () => {
+    const frames = captureFrameDocuments();
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
@@ -788,7 +967,7 @@ describe("ArtifactContent", () => {
       }),
     );
 
-    const { container } = render(
+    render(
       <ArtifactContent
         artifact={makeArtifact({
           id: "html-frag",
@@ -800,9 +979,9 @@ describe("ArtifactContent", () => {
       />,
     );
 
-    await screen.findByTitle("page.html");
-    const srcdoc = container.querySelector("iframe")?.getAttribute("srcdoc");
-    expect(srcdoc).toBeTruthy();
+    const srcdoc = await frames.readFrame(
+      await screen.findByTitle("page.html"),
+    );
     // Markers unique to FRAGMENT_LINK_INTERCEPTOR_SCRIPT — if any of these
     // disappear, the interceptor is no longer being injected and fragment
     // links will navigate the parent URL again.

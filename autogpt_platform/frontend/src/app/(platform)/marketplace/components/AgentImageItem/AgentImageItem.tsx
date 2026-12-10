@@ -37,7 +37,7 @@ export function AgentImageItem({
 
   return (
     <div className="relative">
-      <div className="h-[15rem] overflow-hidden rounded-xl border border-separator bg-foreground-subtle sm:h-[20rem] sm:w-full md:h-[25rem] lg:h-[30rem]">
+      <div className="h-[15rem] overflow-hidden rounded-xl border border-separator bg-fill-subtle sm:h-[20rem] sm:w-full md:h-[25rem] lg:h-[30rem]">
         {isValidVideoUrl(image) ? (
           isYouTubeUrl(image) ? (
             <YouTubeEmbed url={image} />
@@ -99,8 +99,8 @@ export function AgentImageItem({
               <Icon
                 icon={PlayIcon}
                 size={20}
-                // oxlint-disable-next-line design-system/no-restyle -- the play glyph is darker than the button label; Icon has no tone
-                className="text-foreground-base sm:h-6 sm:w-6 md:h-7 md:w-7"
+                tone="base"
+                className="sm:h-6 sm:w-6 md:h-7 md:w-7"
               />
             }
           >
