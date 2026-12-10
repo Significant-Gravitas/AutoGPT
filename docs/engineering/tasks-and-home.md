@@ -136,9 +136,10 @@ it runs, and the chat's saved rows after it.
 saved rows, and the SDK engine saves rows only every 10 messages or 30
 seconds, so a task it starts would show only once the first reply ends. The
 processor builds an `EarlyTaskStart` for each turn right before the engine
-starts (none for a turn with no user, in an archived chat, or while
-`tasks_may_be_on()` is false, so nothing runs for a stack where tasks cannot
-be on), and hands it every chunk beside `turn.observe(chunk)`:
+starts (none for a turn with no user, in an archived chat, in the onboarding
+interview, or while `tasks_may_be_on()` is false, so nothing runs for a stack
+where tasks cannot be on), and hands it every chunk beside
+`turn.observe(chunk)`:
 
 - At build it starts the flag read in the background and keeps what the chat
   held: the highest saved sequence (the turn's own rows come after it) and
@@ -330,7 +331,8 @@ on the cheap aux tier (`copilot/inference`, kind `idea_asks`), 20 seconds for
 the call and 30 for the whole write; it comes before any plan, so the platform
 pays for it as for the greeting (its cost row is on the platform cost log and
 charges the person nothing). An ask is kept only when it is one card line
-(`words.card_line`: no links, no markup, never "agent" or "job"), one
+(`words.card_line`: no links, no markup, never "agent", "job", "subtask" or
+"sandbox"), one
 sentence ending in "?", at most 120 characters; a line on what they get only
 with a label of at most 30 characters and a detail of at most 60, and no
 digit, amount or share in either, since nothing is known yet that a number
@@ -367,6 +369,17 @@ signals come only from rows past the chat's reading point
 (`chat_task_watermark`, the highest point any task has read to), so nothing
 is started or tied twice. Levels 2 and 3 run between level 1 and the write
 (`levels.py`); with both off, or unavailable, the keeper is level 1 alone.
+
+The onboarding interview is never a task. It is an ordinary chat whose
+Otto asks with `ask_question`, which is a signal, so both writers stop for a
+chat whose `metadata.kind` is `onboarding_interview`
+(`onboarding_interview.is_onboarding_interview`): `EarlyTaskStart.for_turn`
+builds no watch and the keeper returns right after it reads the chat. The
+chat's frontend reads no tasks there either: `ChatMessagesContainer` turns
+tasks off inside `InterviewSurfaceContext`, so the interview polls no task
+list and draws no task card, chip, pointer or note (policy E: onboarding
+does not change). Otherwise a closed interview task would count as finished
+this week and hide the first visit's starter card on Home.
 
 In a chat with more than one open task, each counts only what is its own
 (`facts.gather_facts`). A task counts the answers to the cards linked to it,
@@ -793,6 +806,14 @@ turn). A card parked in a later turn never joins an older group.
   | `install_expert_workflow`, `remove_expert_workflow` | Give an Expert a workflow, Take a workflow from an Expert | |
   | `grant_expert_credential`, `revoke_expert_credential` | Give an Expert an account, Take an account from an Expert | |
   | `confirm_expert_soul_update` | Confirm the Expert change | |
+  | `create_folder`, `update_folder`, `move_folder`, `delete_folder` | Create a library folder, Update a library folder, Move a library folder, Delete a library folder | Create a library folder “Client notes” |
+  | `move_agents_to_folder` | Move workflows into a library folder | |
+  | `update_preset`, `delete_preset` | Update a preset, Delete a preset | |
+  | `delete_skill`, `delete_workspace_file` | Delete a skill, Delete a file | |
+
+  Every ask reads as a sentence with its article, as its neighbours do
+  ("Delete a preset"), so Home asks "OK to delete a library folder?", never
+  "OK to delete library folder?".
 
   Several held calls of one tool on one Home card ask together when the
   table has a group ask for that tool ("OK to run these 3 commands?",
@@ -834,8 +855,13 @@ turn). A card parked in a later turn never joins an older group.
   and its `fields` label only those. An argument the headline already names
   is left out. An id shows only as the name it resolved to; an id that
   resolved to none, and any value that is only an id (a UUID, a run of six
-  or more digits such as a numeric channel, a `block:` reference), are left
-  out, and a list counts the ids it could not name in its "+N more". A
+  or more digits such as a numeric channel, a `block:` reference, a web
+  page snapshot's element ref such as "@e14" that the browser tools act on),
+  are left out, so a click's card reads "Action: click" and a target named
+  in words ("Sign in") still shows (a known gap: `desktop_browser`'s card
+  still lists its actions, refs and all, behind "View as JSON", since they
+  carry the text it will type and a card always shows what a call sends;
+  the fix is a worded summary of the actions), and a list counts the ids it could not name in its "+N more". A
   part of the task's `title` (when the headline had to cut it) and its
   `summary` show only when they hold no id, tool name, markup or address
   (`plain_words.plain_line`). A block's or a connected server's card keeps
@@ -895,11 +921,15 @@ turn). A card parked in a later turn never joins an older group.
   attention rows and a linked channel's card, `supervisorLine` in the
   frontend for the chat's card and Home's approval cards): scope shows the
   question alone, with "Want me to go ahead?" added if the line is not a
-  question; risk shows "Not sure this is safe." and the sentence; a card
-  with no doubt shows "Not sure this is safe: {reason}" as before. No doubt
+  question; risk shows "Not sure this is safe." and the sentence. No doubt
   means the LLM decided alone (Jev off, timed out or failed, on the
   measured rubric, `action_rubric.txt`, which is untouched), the call was
-  too long to judge, or the row was written before the doubt.
+  too long to judge, or the row was written before the doubt. When the LLM
+  decided alone (`decided_by` "llm"), its reason is written for engineers
+  and names no kind of doubt, so the card says "I want to check this with
+  you before I go ahead." in its place and never "safe"; the reason stays
+  in the stored payload for analysis. A card no model judged (too long)
+  or written before shows "Not sure this is safe: {reason}" as before.
   `supervisor_words_test.py` writes its cases to the frontend's
   `supervisorLines.json`, which the frontend's test reads, so the two
   wordings cannot drift. When the check asks does not change: only the
@@ -976,8 +1006,10 @@ turn). A card parked in a later turn never joins an older group.
   text. Step names are read by the customer (on
   the chat's card, on Home and in the email), so each names the step's
   outcome in plain words, with no tool names, no states such as "(waiting
-  on your approval)" and no internal steps such as loading a procedure; the
-  platform shows when a step waits. The server does not rewrite step names:
+  on your approval)", no internal steps such as loading a procedure, and
+  never the words subtask, block or sandbox; the platform shows when a step
+  waits. The `found`, `points` and next step are written for the customer
+  under the same three words. The server does not rewrite step names:
   steps merge by name between to-do lists, so a rewritten name would split
   one step in two. Otto's chats also get: hand ongoing work to
   an expert with `handoff_to_expert`, answer "what is the team doing" with
@@ -995,13 +1027,17 @@ turn). A card parked in a later turn never joins an older group.
   card offers it; version-checked, with a `next_step_offered` event; a step
   the person already answered is not replaced. The step is checked by
   `tasks/offered_step.py` (each field given and within its length, a
-  repeat's cron valid and its button the server's words for it), which
+  repeat's cron valid and its button the server's words for it, and the ask,
+  title and any button not the server's each one line a card may show,
+  `words.card_line`, else the model is told which to write again), which
   level 3's step goes through too. In the same write, what the Expert found
   goes on the task's result (`ExpertTaskResult.found`, one sentence of at
   most 140 characters, and `points`, up to three of at most 100 each, in the
   result's JSON, no migration), its counts, files and result line kept. Each
   is kept only as one plain line a card may show (`words.card_line`: no link,
-  markup or second line, within its length); one that is not is left out,
+  markup or second line, none of the words a card never shows, "agent",
+  "job", "subtask", "sub-session" or "sandbox" among them, within its
+  length); one that is not is left out,
   the step is stored all the same, and the tool's answer names what was left
   out. A call that gives neither leaves an earlier `found` and `points` as
   they are. The keeper's later writes carry them through
@@ -1062,7 +1098,7 @@ chat never shows tasks.
   no answer) counts as no. The card reads nothing else for it. The email is
   Otto's, so the line is not the Expert's promise.
 - **Approvals.** A task waiting on approvals shows them in its card. One
-  waiting approval asks its own question, as Home asks it ("OK to create
+  waiting approval asks its own question, as Home asks it ("OK to create a
   library folder “Client notes”?"); several are said in the keeper's words
   (`waiting_on`, "Your OK on 10 actions"), else by the first card's
   headline. Then comes the chat's own approval queue (same request, same
@@ -1080,7 +1116,10 @@ chat never shows tasks.
   loaded yet gets the same line at the end when it still matters: Stuck,
   finished with a next step offered, or finished with a result not seen
   yet ("Max finished “…”. report.md is ready."). "Go to the task" pages
-  the older messages in until the card is there. One waiting for an
+  the older messages in until the card is there. Showing that last line
+  marks the result seen, so the chat keeps it for the rest of the visit
+  (`keepPointer`), and it does not vanish under the person when the
+  re-read says seen. One waiting for an
   approval gets no line, as the chat's queue shows that approval, and one
   worked on in the running turn gets none either: the chip above the
   message box names it (see "One progress surface"). The line
@@ -1213,8 +1252,8 @@ chat never shows tasks.
   roster no longer has, they name no one ("Result sent.", "Declined; nothing
   was sent."). With tasks off, and in a shared chat, they say Otto, as on
   dev.
-- **A to-do list's items are steps.** With tasks on, the tool chain's row for
-  a to-do list reads "Updating the steps…" and "Updated the steps" (and
+- **A to-do list's items are steps.** With tasks on, a chain's heading names
+  a to-do list as "Updating the steps…" and "Updated the steps" (and
   "Failed while updating the steps"), and a settled chain's heading says
   "updated the steps" (`ToolChain/stepsWords.ts`, reading `tasksOn` from
   `ChatCopyContext`). With tasks off they say "tasks" as on dev. A settled
@@ -1228,16 +1267,23 @@ chat never shows tasks.
   chat's newest open task with the count its card shows ("Follow up on 10
   open quotes: 1 of 3 done", from the same steps: the record with the
   running turn's ticks over it), beside the same status dot as the card's
-  mark. With no open task there is no chip. Picking it goes to the card,
+  mark. A task that needs the person says so in words instead of its count
+  ("Follow up on 10 open quotes: needs you"), as the dot says nothing
+  aloud. With no open task there is no chip. Below lg, where the files and
+  integrations tab sits on the message box's top edge, the chip goes above
+  the tab and leaves room under itself for it (`withTab`), so the tab
+  still lands on the message box. Picking it goes to the card,
   paging older messages in when the card is not loaded yet, as "Go to the
   task" does. The chip and the transcript are siblings in `ChatContainer`,
   so the transcript's tasks hand the chip to the composer through a small
   store (`ChatTasks/taskChipStore.ts`, by chat), and a pick goes back the
   same way rather than through the `#task-` hash, which fires nothing when
   the same chip is picked twice; a side panel's chat never writes one. The
-  reply's own to-do row stays ("Updated the steps") but opens nothing: its
-  list is the card's steps. With tasks off the bar and the row are as on
-  dev.
+  reply's own to-do call is not a row of its chain (`hasNoStepsBody`, read
+  by `ToolChain`'s shown rows): its list is the card's steps. A chain of
+  that call alone draws nothing, and a mixed chain's heading still names it
+  ("Updated the steps, searched the web"). With tasks off the bar and the
+  row are as on dev.
 - **Tool rows name the outcome.** With tasks on, no row of the tool chain,
   no card under it, and no line around the composer says "subtask",
   "sub-session", "block" or "sandbox", quotes a prompt, or shows an id.
@@ -1253,7 +1299,9 @@ chat never shows tasks.
   place:
   - The chain's rows (`ToolChain/toolCatalog.tasksOn.ts`, read by
     `getCatalogLabel` with `tasksOn`): `find_block` "Looking for what can
-    do" / "Found what can do"; `run_sub_session` "Starting a part of the
+    help with" / "Looked for what can help with" and its query (with no
+    query, "Looking for what can help" / "Found what can help");
+    `run_sub_session` "Starting a part of the
     task:" / "Finished a part of the task:" and its title;
     `get_sub_session_result` "Checking on a part of the task" / "Caught up
     on a part of the task"; `run_block` and `run_capability` "Running" /
@@ -1273,19 +1321,27 @@ chat never shows tasks.
     part by its title, never by its `agentId`
     (`GenericTool/subWorkAccordion.tsx`).
   - The cards (`ToolChain/cardWords.ts`): a workflow preview counts "4
-    steps"; a part of the task in the background is "A part of the task",
-    its Stop button is "Stop this part of the task" ("Could not stop this
+    steps"; a part of the task, waited on or in the background, is "A part
+    of the task" (a delegated or handed-off teammate's card whose Expert is
+    not known yet stays "Expert"), its Stop button is "Stop this part of
+    the task" ("Could not stop this
     part of the task" when it fails), and its link is "Open its chat"; an
     unnamed step is "A step"; a built-in step's chip is "built-in". Block
     names stay as they are: root AGENTS.md keeps block names, categories
     and descriptions for a product decision.
   - Outside the thread, from the flag itself: Ask first reads "Asks before
-    every edit or outside action. Work that stays inside the platform
-    runs." in the composer and on the Team page; the limit on running
-    work's toast reads "Too many tasks are running" with "Wait for one of
-    your tasks to finish, then try again.", and not the server's message,
-    which names sandboxes and how many may run; a desktop that did not start
-    reads "The computer did not start. Try again in a moment."
+    every edit or outside action. Reading, research and notes in its own
+    workspace run without asking." in the composer and on the Team page,
+    as the gate runs only reads and workspace work in Ask first
+    (`gate/policy.py`; starting a part of the task, messaging a chat or
+    scheduling asks); the limit on running work's toast reads "Too many
+    tasks are running" with "Wait for one of your tasks to finish, then
+    try again." when the account's own cap refused it, and "Couldn't start
+    this right now" with "Please try again in a few minutes." when the
+    platform's own limit did or the count could not be read (told apart by
+    the server's words, "on your account"), never the server's message,
+    which names sandboxes and how many may run; a desktop that did not
+    start reads "The computer did not start. Try again in a moment."
   With tasks off, and in a shared chat, every one of these reads as on
   dev. Known gaps: a row's expanded detail is the tool's raw result, shared
   by every tool, and can hold ids; `delegate_to_expert`,
@@ -1403,7 +1459,12 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   `words.fallback_standing`, and a DONE task with no result line shows
   `words.fallback_result` ("Finished" and the files it saved), its counts
   kept. Nothing is written back. A closed task has no standing line, and only
-  a DONE task gets a result line. `plain_result` says when a DONE task's
+  a DONE task gets a result line. A task that reads as working only because
+  its chat runs a turn (its record waits on a sign-in, a pause or
+  approvals, or is stuck) shows the step in progress as its `standing`
+  (`views.live_standing`), never the stored "Waiting on ..." line, which no
+  card asks while the chat runs; one carrying answers in flight shows the
+  answered line. `plain_result` says when a DONE task's
   result line is the plain one, which says nothing the file rows and counts
   do not, so the chat's card leaves it out (Otto's email makes the same
   check). A finished task's `result_lead` is the words its result leads
@@ -1441,7 +1502,7 @@ existing `/api/home` dashboard is a separate route and is unchanged.
 - **Cards.** One card per ask: grouped approvals (same task, same subject,
   same park turn; never across tasks), a question, a sign-in (`setup`), a
   stuck task, a new result. One approval asks its own headline ("OK to
-  create library folder “Client notes”?"); a group names what it holds when
+  create a library folder “Client notes”?"); a group names what it holds when
   the gate's table has a grouped wording for the tool
   (`gate/headline.group_ask`, looked up by the tool's name: "OK to create
   these 10 library folders?"), else asks for the one thing its cards share
@@ -1559,11 +1620,10 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   that chat, and the response's `from_session_id` names it, which the
   handing chat reads as tracked already.
 - **The team row's line.** A working member's `line` says what their most
-  recently updated working task is doing: its standing line ("Found 9 of
-  15") when the task is stored as working. A task waiting on the person, or
-  stuck, also reads as working while its chat runs (right after an answer),
-  but its standing line still says what it waited on, so the step in
-  progress stands in for it. For the teammate's sheet, `working_tasks`
+  recently updated working task is doing: its view's `standing` ("Found 9
+  of 15"), which for a task waiting on the person, or stuck, that reads as
+  working while its chat runs is the step in progress (above), so the team
+  row and In motion say the same. For the teammate's sheet, `working_tasks`
   lists every task they work on now, most recently updated first, each with
   its title, chat and that same line.
 - **Not yet.** The card for a next step shows its ask and button; the prompt behind a repeat
@@ -1678,8 +1738,9 @@ and asks for no tasks.
     (`InMotionList`, from the feed's `in_motion`): the Expert's face, the
     title, one plain line and, when the task has steps, a meter
     (`ProgressMeter`: a 4px track in the separator grey with the action fill,
-    "Step 2 of 5" under it in muted tabular numbers, from `steps_done` and
-    `steps_total`; no steps, no meter). The line is the answer the task
+    "1 of 5 done" under it in muted tabular numbers, from `steps_done` and
+    `steps_total`, the same count the chat's card and chip give the task; no steps, no meter; the fill does not slide under reduced
+    motion, through the `Progress` atom's opt-in `motion="still"`). The line is the answer the task
     carries ("3 approved. Max is on it."), else the step it is on, quoted by
     the quote rule ("Max is on “Read last month's signups”."), else "Max is
     working on it.". A task whose decision is still on the page is left out
@@ -1774,7 +1835,9 @@ and asks for no tasks.
   the card's width and the question on its own line below that. The two
   buttons sit in a group of their own, so when a long button (the server's
   "Yes, every Monday at 8:00 AM") does not fit beside the question they
-  wrap under it together, never "Not now" alone on a line. The row is
+  wrap under it together, never "Not now" alone on a line. The two stay on
+  one line even on a phone: a long button's words wrap inside it and "Not
+  now" keeps its width. The row is
   a group named by its question, so each result's "Not now" says which
   offer it turns down. There is no tinted box. Answering it removes the card
   with its confirmation, as before. In an Expert's sheet a result is still
@@ -2137,10 +2200,10 @@ not sent later, and its tasks stay on Home.
   you:", "Waiting on:"), so it names the thing, "A connected account". It
   names every item the email records: words counting approval cards count
   only the cards that still wait (none, no words), and one card that still waits is
-  named by its headline, as Home and the chat ask it ("Your OK to create
+  named by its headline, as Home and the chat ask it ("Your OK to create a
   library folder “Client notes”"); the words of a question or another ask
   are followed by the cards waiting behind it ("Your answer and your OK to
-  create library folder “Client notes”", "Your answer and your OK on 2
+  create a library folder “Client notes”", "Your answer and your OK on 2
   actions"); and once an earlier email told the task, the cards no email
   told are named as new ("Your OK on 3 actions (1 new)", "Your OK on 2 new
   actions", or "(new)" after one card's headline), so an email about
