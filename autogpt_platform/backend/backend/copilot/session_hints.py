@@ -67,15 +67,9 @@ async def without_stale_send_hints(
         raise SessionHintsError("a rewritten session entry is not UTF-8") from exc
 
 
-def without_send_hints(text: str) -> str:
-    """*text*, a query, without the memory block and skill hint it was sent
-    with."""
-    return _MATCHED_SKILLS_RE.sub("", strip_injected_memory_text(text))
-
-
 def without_send_hints_in_line(line: str) -> str:
-    """*line*, one CLI session entry, with ``without_send_hints`` applied to
-    its query; any other line comes back as it is."""
+    """*line*, one CLI session entry, with the memory block and skill hint
+    removed from its query; any other line comes back as it is."""
     return _without_stale_hints_in_line(line, None)
 
 
@@ -106,8 +100,12 @@ def _without_stale_hints_in_line(line: str, keep_after: datetime | None) -> str:
         entry = json.loads(line)
     except ValueError:
         return line
-    rewritten = rewrite_user_entry(entry, without_send_hints)
+    rewritten = rewrite_user_entry(entry, _without_send_hints)
     return line if rewritten is None else json.dumps(rewritten, ensure_ascii=False)
+
+
+def _without_send_hints(text: str) -> str:
+    return _MATCHED_SKILLS_RE.sub("", strip_injected_memory_text(text))
 
 
 def _entry_time(line: str) -> datetime | None:

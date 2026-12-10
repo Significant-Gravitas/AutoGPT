@@ -7,7 +7,9 @@ from . import forget_marker
 
 
 @pytest.mark.asyncio
-async def test_a_forget_keeps_only_blocks_sent_ten_minutes_after_it_started() -> None:
+async def test_a_forget_keeps_only_blocks_sent_ten_minutes_after_it_started(
+    lock_redis,
+) -> None:
     before = datetime.now(UTC)
     await forget_marker.note_forget("user-a")
 
@@ -16,6 +18,9 @@ async def test_a_forget_keeps_only_blocks_sent_ten_minutes_after_it_started() ->
     assert after is not None
     assert before + timedelta(minutes=10) <= after
     assert after <= datetime.now(UTC) + timedelta(minutes=10)
+    # Outlives every block it guards, or a long turn resumes a forgotten fact.
+    lifetime = forget_marker.NOTE_LIFETIME.total_seconds()
+    assert lock_redis.ttls["copilot:memory-forgot:user-a"] >= lifetime
 
 
 @pytest.mark.asyncio

@@ -113,7 +113,7 @@ async def reset_expert(user_id: str, expert_id: str) -> ExpertResetResult:
     # whose ingestion landed while the steps above ran. One queued before the
     # reset can still land later; closing that needs a reset generation the
     # ingestion worker checks (follow-up on SECRT-2692).
-    memory_nodes += await erase_scope(scope)
+    memory_nodes += await erase_scope(scope, chats_archived=True)
     logger.info(
         f"Reset expert #{expert_id}: {memory_nodes} memory nodes, computer "
         f"{'erased' if computer_erased else 'untouched'}, {routines} routines, "

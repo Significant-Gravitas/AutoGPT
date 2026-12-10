@@ -10,8 +10,8 @@ from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from redis.exceptions import ResponseError
 
 from backend.api.features.experts.models import PROTECTED_SOUL_RULES, Expert
+from backend.api.rest_api import app as rest_app
 from backend.copilot.graphiti.client import derive_memory_group_id
-from backend.copilot.graphiti.forget_marker import ForgetNoteError
 from backend.copilot.graphiti.memory_model import (
     FORGET_BUSY_REASON,
     ForgetResult,
@@ -27,6 +27,10 @@ app = fastapi.FastAPI()
 app.include_router(memory_router)
 
 client = fastapi.testclient.TestClient(app)
+
+# The app's own error handlers, for what a client sees when a route raises.
+handled_app = fastapi.FastAPI(exception_handlers=rest_app.exception_handlers)
+handled_app.include_router(memory_router)
 
 # The erase runs in the shared graphiti helper, which opens its own driver.
 _ERASE_OPEN_DRIVER = "backend.copilot.graphiti.erase.open_driver"
@@ -375,13 +379,21 @@ class TestEraseScope:
         noted = note_redis.values[f"copilot:memory-forgot:{test_user_id}"]
         assert datetime.now(UTC) - datetime.fromisoformat(noted) < timedelta(minutes=1)
 
-    def test_an_erase_whose_forget_cannot_be_noted_erases_nothing(self) -> None:
+    def test_an_erase_whose_forget_cannot_be_noted_answers_503_and_erases_nothing(
+        self, mock_jwt_user
+    ) -> None:
         driver = _driver_returning([{"c": 2}], [])
         down = AsyncMock(side_effect=ConnectionError("redis down"))
-        with (
-            patch(_ERASE_OPEN_DRIVER, return_value=driver),
-            patch(_NOTE_REDIS, new=down),
-            pytest.raises(ForgetNoteError),
-        ):
-            client.delete("/memory")
+        handled_app.dependency_overrides[get_jwt_payload] = mock_jwt_user[
+            "get_jwt_payload"
+        ]
+        try:
+            with (
+                patch(_ERASE_OPEN_DRIVER, return_value=driver),
+                patch(_NOTE_REDIS, new=down),
+            ):
+                resp = fastapi.testclient.TestClient(handled_app).delete("/memory")
+        finally:
+            handled_app.dependency_overrides.clear()
+        assert resp.status_code == 503
         driver.execute_query.assert_not_awaited()

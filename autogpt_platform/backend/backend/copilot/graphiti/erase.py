@@ -18,7 +18,7 @@ def is_missing_graph_error(exc: BaseException) -> bool:
     return any(marker in msg for marker in _MISSING_GRAPH_MARKERS)
 
 
-async def erase_scope(scope: MemoryScope) -> int:
+async def erase_scope(scope: MemoryScope, *, chats_archived: bool = False) -> int:
     """Delete every node in *scope*'s graph; returns how many there were.
 
     A scope that never had a graph has nothing to erase. A missing-graph error
@@ -27,9 +27,11 @@ async def erase_scope(scope: MemoryScope) -> int:
 
     Notes the erase first (``forget_marker.py``), so no chat resumes a block
     recalled from the graph; raises ``ForgetNoteError``, erasing nothing, when
-    it cannot.
+    it cannot. A caller whose chats are archived (``chats_archived``), so none
+    can resume, needs no note.
     """
-    await note_forget(scope.owner_user_id)
+    if not chats_archived:
+        await note_forget(scope.owner_user_id)
     driver = open_driver(scope)
     deleted = 0
     try:
