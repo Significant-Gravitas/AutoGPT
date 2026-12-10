@@ -342,10 +342,11 @@ class CodeGenerationBlock(Block):
         if reasoning_effort == CodexReasoningEffort.NONE:
             # "none" leaves the reasoning config out, which runs the model at
             # its default effort (medium on GPT-6). A model that refuses
-            # ``none`` is sent its least effort instead.
-            reasoning_effort = CodexReasoningEffort(
-                openai_least_reasoning_effort(model.value) or reasoning_effort.value
-            )
+            # ``none`` is sent its least effort instead, when this block offers
+            # that effort (it has no ``minimal``).
+            least = openai_least_reasoning_effort(model.value)
+            if least in CodexReasoningEffort._value2member_map_:
+                reasoning_effort = CodexReasoningEffort(least)
         if reasoning_effort != CodexReasoningEffort.NONE:
             request_payload["reasoning"] = {"effort": reasoning_effort.value}
 
