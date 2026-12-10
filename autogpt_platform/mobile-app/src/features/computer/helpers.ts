@@ -30,13 +30,23 @@ export function desktopStreamLink(output: unknown) {
   return WEB_PREVIEW_LINK.test(stream.url) ? stream.url : null;
 }
 
-/** The viewer opens the preview route and the stream page it redirects to; nothing else. */
-export function isViewerNavigation(url: string, startURL: string) {
+/**
+ * The viewer opens the preview route and the stream page it redirects to;
+ * nothing else. That first stream page is the server's redirect, so its
+ * origin is the one the token was issued for: once seen, `streamOrigin`
+ * holds it and a stream page anywhere else is refused.
+ */
+export function viewerNavigation(url: string, startURL: string, streamOrigin: string | null) {
   const target = parseURL(url);
   const start = parseURL(startURL);
-  if (!target || !start) return false;
-  if (target.origin === start.origin && target.pathname === PREVIEW_PATH) return true;
-  return target.protocol === "https:" && target.pathname === STREAM_PAGE_PATH;
+  const refused = { isAllowed: false, streamOrigin };
+  if (!target || !start) return refused;
+  if (target.origin === start.origin && target.pathname === PREVIEW_PATH) {
+    return { isAllowed: true, streamOrigin };
+  }
+  if (target.protocol !== "https:" || target.pathname !== STREAM_PAGE_PATH) return refused;
+  if (streamOrigin !== null && target.origin !== streamOrigin) return refused;
+  return { isAllowed: true, streamOrigin: target.origin };
 }
 
 export function computerTitle(name: string | null) {

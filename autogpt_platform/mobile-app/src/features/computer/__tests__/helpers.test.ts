@@ -1,9 +1,4 @@
-import {
-  computerTitle,
-  desktopStreamLink,
-  isViewerNavigation,
-  previewURL,
-} from "../helpers";
+import { computerTitle, desktopStreamLink, previewURL, viewerNavigation } from "../helpers";
 
 const API = "https://backend.example.com";
 const LINK = "/api/proxy/api/desktop-preview?token=gAAAAAB_abc-123%3D%3D";
@@ -18,7 +13,10 @@ describe("previewURL", () => {
     ["another route", "/api/proxy/api/other?token=abc"],
     ["another origin", "https://evil.example.com/api/proxy/api/desktop-preview?token=abc"],
     ["a protocol-relative link", "//evil.example.com/api/proxy/api/desktop-preview?token=abc"],
-    ["a second parameter", "/api/proxy/api/desktop-preview?token=abc&next=https://evil.example.com"],
+    [
+      "a second parameter",
+      "/api/proxy/api/desktop-preview?token=abc&next=https://evil.example.com",
+    ],
     ["an empty token", "/api/proxy/api/desktop-preview?token="],
     ["a raw stream URL", "https://6080-box.e2b.app/vnc.html?password=secret"],
   ])("refuses %s", (_case, link) => {
@@ -48,20 +46,37 @@ describe("desktopStreamLink", () => {
   });
 });
 
-describe("isViewerNavigation", () => {
+describe("viewerNavigation", () => {
+  const STREAM = "https://6080-box.e2b.app/vnc.html?autoconnect=true";
+  const STREAM_ORIGIN = "https://6080-box.e2b.app";
+
   it("allows the preview route and the stream page it redirects to", () => {
-    expect(isViewerNavigation(START, START)).toBe(true);
-    expect(isViewerNavigation("https://6080-box.e2b.app/vnc.html?autoconnect=true", START)).toBe(
-      true,
-    );
+    expect(viewerNavigation(START, START, null)).toEqual({ isAllowed: true, streamOrigin: null });
+    expect(viewerNavigation(STREAM, START, null)).toEqual({
+      isAllowed: true,
+      streamOrigin: STREAM_ORIGIN,
+    });
+  });
+
+  it("keeps to the stream's origin once it has redirected there", () => {
+    expect(viewerNavigation(STREAM, START, STREAM_ORIGIN).isAllowed).toBe(true);
+    expect(viewerNavigation(START, START, STREAM_ORIGIN).isAllowed).toBe(true);
+    expect(viewerNavigation("https://evil.example.com/vnc.html", START, STREAM_ORIGIN)).toEqual({
+      isAllowed: false,
+      streamOrigin: STREAM_ORIGIN,
+    });
   });
 
   it("refuses anything else", () => {
-    expect(isViewerNavigation("https://evil.example.com/", START)).toBe(false);
-    expect(isViewerNavigation("http://6080-box.e2b.app/vnc.html", START)).toBe(false);
-    expect(isViewerNavigation(`${API}/api/experts`, START)).toBe(false);
-    expect(isViewerNavigation("javascript:alert(1)", START)).toBe(false);
-    expect(isViewerNavigation("not a url", START)).toBe(false);
+    expect(viewerNavigation("https://evil.example.com/", START, null).isAllowed).toBe(false);
+    expect(viewerNavigation("http://6080-box.e2b.app/vnc.html", START, null).isAllowed).toBe(false);
+    expect(viewerNavigation(`${API}/api/experts`, START, null).isAllowed).toBe(false);
+    expect(viewerNavigation("javascript:alert(1)", START, null).isAllowed).toBe(false);
+    expect(viewerNavigation("not a url", START, null).isAllowed).toBe(false);
+  });
+
+  it("never lets a refused page set the stream's origin", () => {
+    expect(viewerNavigation("https://evil.example.com/", START, null).streamOrigin).toBeNull();
   });
 });
 

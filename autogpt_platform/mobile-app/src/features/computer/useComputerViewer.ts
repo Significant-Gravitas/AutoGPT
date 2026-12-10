@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ShouldStartLoadRequest } from "react-native-webview/lib/WebViewTypes";
 
 import { authHeaders } from "@/lib/api/client";
@@ -7,9 +7,9 @@ import { API_URL } from "@/lib/env";
 
 import {
   HIDE_KEYBOARD_SCRIPT,
-  isViewerNavigation,
   previewURL,
   SHOW_KEYBOARD_SCRIPT,
+  viewerNavigation,
 } from "./helpers";
 
 // The part of the web view the viewer drives.
@@ -24,6 +24,8 @@ export function useComputerViewer(link: string) {
   const [isControlling, setIsControlling] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [hasLoadFailed, setHasLoadFailed] = useState(false);
+  // Read and written while the web view decides, never rendered.
+  const streamOrigin = useRef<string | null>(null);
   const uri = previewURL(link, API_URL);
   // Read fresh for each opening and dropped on close. Never refetched while
   // open: a new token would change the source and reload the screen.
@@ -40,7 +42,10 @@ export function useComputerViewer(link: string) {
   const hasFailed = uri === null || headers.isError || hasLoadFailed;
 
   function handleShouldStartLoad(request: ShouldStartLoadRequest) {
-    return uri !== null && isViewerNavigation(request.url, uri);
+    if (uri === null) return false;
+    const navigation = viewerNavigation(request.url, uri, streamOrigin.current);
+    streamOrigin.current = navigation.streamOrigin;
+    return navigation.isAllowed;
   }
 
   function handleLoadEnd() {
