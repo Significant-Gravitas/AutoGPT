@@ -1053,7 +1053,7 @@ class TestGateEnforcement:
         reviews = MagicMock()
         with (
             patch(
-                "backend.copilot.gate.is_feature_enabled",
+                "backend.copilot.gate.get_flag_variant",
                 new=AsyncMock(return_value=False),
             ),
             patch("backend.copilot.gate.chat_rules.get_redis_async", new=redis),
