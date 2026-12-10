@@ -291,6 +291,30 @@ describe("Ready for you: a result card", () => {
     expect(pair.className).toMatch(/(^|\s)flex(\s|$)/);
   });
 
+  // On a phone a long yes button and Not now are wider than the card
+  // together. The pair stays on one line: the yes button's words wrap
+  // inside it, and Not now keeps its width beside it.
+  test("a long next step keeps Not now beside its button, whose words wrap instead", async () => {
+    const task = finished("t-tools", { found: FOUND, files: [] }, FOUND);
+    serveFeeds(homeFeed({ cards: [resultCardFor(task)] }));
+    capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
+    renderTasksFeed();
+
+    const card = await readyCard(FOUND);
+    const offer = within(card).getByRole("group", {
+      name: "Re-check these prices?",
+    });
+    const yes = within(offer).getByRole("button", {
+      name: "Yes, every quarter",
+    });
+    const notNow = within(offer).getByRole("button", { name: "Not now" });
+    const pair = yes.parentElement!;
+    expect(pair.className).toMatch(/(^|\s)flex-nowrap(\s|$)/);
+    expect(pair.className).not.toMatch(/(^|\s)flex-wrap(\s|$)/);
+    expect(yes.className).toMatch(/(^|\s)whitespace-normal(\s|$)/);
+    expect(notNow.className).toMatch(/(^|\s)shrink-0(\s|$)/);
+  });
+
   test("What I did opens the steps in place", async () => {
     const task = finished("t-tools", { found: FOUND, files: [] }, FOUND);
     serveFeeds(homeFeed({ cards: [resultCardFor(task)] }));

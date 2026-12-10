@@ -26,6 +26,7 @@ export function ProgressMeter({ done, total, labelledBy }: Props) {
         value={step}
         max={total}
         track="separator"
+        motion="still"
         className="h-1"
       />
       <Text as="span" variant="small" tone="muted" tabular aria-hidden>

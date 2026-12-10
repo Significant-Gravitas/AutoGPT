@@ -222,6 +222,22 @@ describe("In motion", () => {
     );
   });
 
+  test("the meter's fill does not slide for someone who asked for reduced motion", async () => {
+    serveFeeds(
+      homeFeed({
+        in_motion: [funnel],
+        team: [member(max, "working", { working: 1 })],
+      }),
+    );
+    renderTasksFeed();
+
+    const motion = await screen.findByRole("region", { name: "In motion" });
+    const meter = within(motion).getByRole("progressbar", {
+      name: "Trial-to-paid funnel",
+    });
+    expect(meter.className).toContain("[&>div]:motion-reduce:transition-none");
+  });
+
   test("a task with no steps shows no progress", async () => {
     serveFeeds(
       homeFeed({
