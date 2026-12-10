@@ -1,5 +1,5 @@
-import { ChartBlockView } from "@/app/(platform)/copilot/tools/RenderUI/components/ChartBlockView";
-import { StatsBlockView } from "@/app/(platform)/copilot/tools/RenderUI/components/StatsBlockView";
+import { ChartBlockView } from "@/app/(platform)/copilot/components/RenderUI/components/ChartBlockView";
+import { StatsBlockView } from "@/app/(platform)/copilot/components/RenderUI/components/StatsBlockView";
 import type { PageRunNumbers } from "@/app/api/__generated__/models/pageRunNumbers";
 import type { PageRunTrend } from "@/app/api/__generated__/models/pageRunTrend";
 import { Text } from "@/components/atoms/Text/Text";
