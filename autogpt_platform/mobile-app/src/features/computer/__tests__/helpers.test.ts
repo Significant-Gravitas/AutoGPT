@@ -1,4 +1,11 @@
-import { computerTitle, desktopStreamLink, previewURL, viewerNavigation } from "../helpers";
+import {
+  computerTitle,
+  desktopStreamLink,
+  previewURL,
+  STREAM_ENDED_MESSAGE,
+  viewerNavigation,
+  WATCH_STREAM_SCRIPT,
+} from "../helpers";
 
 const API = "https://backend.example.com";
 const LINK = "/api/proxy/api/desktop-preview?token=gAAAAAB_abc-123%3D%3D";
@@ -77,6 +84,63 @@ describe("viewerNavigation", () => {
 
   it("never lets a refused page set the stream's origin", () => {
     expect(viewerNavigation("https://evil.example.com/", START, null).streamOrigin).toBeNull();
+  });
+});
+
+describe("WATCH_STREAM_SCRIPT", () => {
+  // Just enough of a page to run the script: <html>'s classes, an observer
+  // that reports each change, and the app's message bridge.
+  function streamPage() {
+    const classes = new Set<string>();
+    const posted: string[] = [];
+    let notify = () => {};
+    const root = { classList: { contains: (name: string) => classes.has(name) } };
+    const window = {
+      MutationObserver: class {
+        constructor(callback: () => void) {
+          notify = callback;
+        }
+        observe() {}
+      },
+      ReactNativeWebView: { postMessage: (data: string) => posted.push(data) },
+    };
+    new Function("document", "window", "MutationObserver", WATCH_STREAM_SCRIPT)(
+      { documentElement: root },
+      window,
+      window.MutationObserver,
+    );
+    function show(name: string | null) {
+      classes.clear();
+      if (name) classes.add(name);
+      notify();
+    }
+    return { posted, show };
+  }
+
+  it("reports a stream that ends after it started", () => {
+    const page = streamPage();
+    page.show("noVNC_connecting");
+    page.show("noVNC_connected");
+    expect(page.posted).toEqual([]);
+    page.show("noVNC_disconnecting");
+    page.show(null);
+    expect(page.posted).toEqual([STREAM_ENDED_MESSAGE]);
+  });
+
+  it("reports a stream that never connects", () => {
+    const page = streamPage();
+    page.show("noVNC_connecting");
+    page.show(null);
+    expect(page.posted).toEqual([STREAM_ENDED_MESSAGE]);
+  });
+
+  it("stays quiet before noVNC starts, and while it reconnects", () => {
+    const page = streamPage();
+    page.show(null);
+    page.show("noVNC_connected");
+    page.show("noVNC_reconnecting");
+    page.show("noVNC_connected");
+    expect(page.posted).toEqual([]);
   });
 });
 

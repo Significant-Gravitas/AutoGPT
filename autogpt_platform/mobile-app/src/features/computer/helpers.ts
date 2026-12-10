@@ -12,6 +12,31 @@ export const SHOW_KEYBOARD_SCRIPT =
 export const HIDE_KEYBOARD_SCRIPT =
   "if (document.activeElement) document.activeElement.blur(); true;";
 
+// What the stream page posts when its connection ends.
+export const STREAM_ENDED_MESSAGE = "stream-ended";
+
+// noVNC (updateVisualState in app/ui.js) marks <html> with one of these
+// classes while a connection is starting, live or closing. None of them,
+// after one was seen, means the connection is over: the box stopped or
+// paused. Runs before the page's own scripts so no change goes unseen.
+export const WATCH_STREAM_SCRIPT = `(function () {
+  var root = document.documentElement;
+  if (!root || !window.MutationObserver) return;
+  var states = ["noVNC_connecting", "noVNC_connected", "noVNC_disconnecting", "noVNC_reconnecting"];
+  var started = false;
+  function check() {
+    var isActive = states.some(function (name) { return root.classList.contains(name); });
+    if (isActive) {
+      started = true;
+    } else if (started && window.ReactNativeWebView) {
+      started = false;
+      window.ReactNativeWebView.postMessage("${STREAM_ENDED_MESSAGE}");
+    }
+  }
+  new MutationObserver(check).observe(root, { attributes: true, attributeFilter: ["class"] });
+})();
+true;`;
+
 /**
  * The owner-bound link, opened on the backend itself: the app sends its own
  * bearer rather than going through the web's proxy. Any other link is refused.

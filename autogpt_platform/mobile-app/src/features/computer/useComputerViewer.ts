@@ -1,6 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import type { ShouldStartLoadRequest } from "react-native-webview/lib/WebViewTypes";
+import type {
+  ShouldStartLoadRequest,
+  WebViewMessageEvent,
+} from "react-native-webview/lib/WebViewTypes";
 
 import { authHeaders } from "@/lib/api/client";
 import { API_URL } from "@/lib/env";
@@ -9,6 +12,7 @@ import {
   HIDE_KEYBOARD_SCRIPT,
   previewURL,
   SHOW_KEYBOARD_SCRIPT,
+  STREAM_ENDED_MESSAGE,
   viewerNavigation,
 } from "./helpers";
 
@@ -23,7 +27,8 @@ export function useComputerViewer(link: string) {
   const [screen, setScreen] = useState<ScreenHandle | null>(null);
   const [isControlling, setIsControlling] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
-  const [hasLoadFailed, setHasLoadFailed] = useState(false);
+  // The page failed to load, or its stream ended after it did.
+  const [hasEnded, setHasEnded] = useState(false);
   // Read and written while the web view decides, never rendered.
   const streamOrigin = useRef<string | null>(null);
   const uri = previewURL(link, API_URL);
@@ -39,7 +44,7 @@ export function useComputerViewer(link: string) {
   });
 
   const source = uri && headers.data ? { uri, headers: headers.data } : null;
-  const hasFailed = uri === null || headers.isError || hasLoadFailed;
+  const hasFailed = uri === null || headers.isError || hasEnded;
 
   function handleShouldStartLoad(request: ShouldStartLoadRequest) {
     if (uri === null) return false;
@@ -53,7 +58,11 @@ export function useComputerViewer(link: string) {
   }
 
   function handleLoadFailed() {
-    setHasLoadFailed(true);
+    setHasEnded(true);
+  }
+
+  function handleMessage(event: WebViewMessageEvent) {
+    if (event.nativeEvent.data === STREAM_ENDED_MESSAGE) setHasEnded(true);
   }
 
   function takeControl() {
@@ -78,6 +87,7 @@ export function useComputerViewer(link: string) {
     handleShouldStartLoad,
     handleLoadEnd,
     handleLoadFailed,
+    handleMessage,
     takeControl,
     handBack,
     showKeyboard,

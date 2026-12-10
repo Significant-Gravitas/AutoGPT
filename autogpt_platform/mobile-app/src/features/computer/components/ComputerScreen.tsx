@@ -8,6 +8,7 @@ import { Button } from "@/components/Button";
 import { IconButton } from "@/components/IconButton";
 import { createStyles, spacing, type, useColors } from "@/lib/theme";
 
+import { WATCH_STREAM_SCRIPT } from "../helpers";
 import { useComputerViewer } from "../useComputerViewer";
 
 interface Props {
@@ -51,6 +52,8 @@ export function ComputerScreen({ link, title, onClose }: Props) {
               onHttpError={viewer.handleLoadFailed}
               onContentProcessDidTerminate={viewer.handleLoadFailed}
               onRenderProcessGone={viewer.handleLoadFailed}
+              injectedJavaScriptBeforeContentLoaded={WATCH_STREAM_SCRIPT}
+              onMessage={viewer.handleMessage}
               incognito
               cacheEnabled={false}
               cacheMode="LOAD_NO_CACHE"
