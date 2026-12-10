@@ -543,6 +543,10 @@ def test_a_tool_cannot_carry_two_effects():
         ("https://mcp.ramp.com/mcp", "ramp_issue_one_off_funds", "irreversible"),
         ("https://mcp.ramp.com/mcp", "ramp_approve_or_reject_bill", "irreversible"),
         ("https://mcp.ramp.com/mcp", "ramp_redeem_statement_credit", "irreversible"),
+        ("https://mcp.mercury.com/mcp", "listTransactions", "read"),
+        ("https://mcp.mercury.com/mcp", "updateTransaction", "external"),
+        ("https://mcp.mercury.com/mcp", "requestSendMoney", "irreversible"),
+        ("https://mcp.mercury.com/mcp", "approveReimbursement", "irreversible"),
         ("https://mcp.example.com/mcp", "get_things", None),
     ],
 )

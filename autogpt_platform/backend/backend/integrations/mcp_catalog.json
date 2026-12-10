@@ -893,6 +893,21 @@
     }
   },
   {
+    "name": "mcp_mercury",
+    "display_name": "Mercury",
+    "description": "Review Mercury accounts, transactions, recipients, cards, budgets, reimbursements and Books reports, and request payments and transfers that you approve in Mercury.",
+    "mcp_server": {
+      "server_url": "https://mcp.mercury.com/mcp",
+      "documentation_url": "https://docs.mercury.com/docs/what-is-mercury-mcp",
+      "setup_instructions": "Sign in with your Mercury account and review the permissions on the consent screen. Payments and transfers still need approval in Mercury. Books tools need an active Books subscription and a role that can manage Books.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "mercury"
+    }
+  },
+  {
     "name": "mcp_miro",
     "display_name": "Miro",
     "description": "Read board content and turn plans into diagrams, documents, and board items.",
