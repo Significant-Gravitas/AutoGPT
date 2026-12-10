@@ -392,7 +392,7 @@ SKILLS_DIR=~/.claude/orchestrator/scripts
 bash $SKILLS_DIR/verify-complete.sh SESSION:WIN
 ```
 
-If it passes → the orchestrator can recycle the window with `recycle-agent.sh`, or leave the window open until recycling is requested.
+If it passes → continue to the final evaluation below; recycle with `recycle-agent.sh` only after that, when the user asks.
 If it fails → re-brief the agent with the failure reason. Never manually mark state `done` to bypass this.
 
 ### Re-brief a stalled agent
