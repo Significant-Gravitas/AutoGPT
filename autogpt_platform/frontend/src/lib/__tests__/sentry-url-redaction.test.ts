@@ -1,10 +1,8 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { getLoginRedirect } from "@/app/(no-navbar)/link/[token]/helpers";
-import { join } from "node:path";
+import type { Event } from "@sentry/nextjs";
 import { describe, expect, it } from "vitest";
+import { REDACTED } from "../credential-paths";
 import {
-  holdsCredential,
-  REDACTED,
+  redactEventURLs,
   redactURL,
   redactURLsInText,
 } from "../sentry-url-redaction";
@@ -95,6 +93,11 @@ describe("redactURL", () => {
       "/auth/callback#access_token=a&type=recovery",
       `/auth/callback#access_token=${REDACTED}&type=${REDACTED}`,
     ],
+    // The link a reset email carries, which this server redeems.
+    [
+      "https://platform.agpt.co/api/auth/reset-password/r-1?callbackURL=https%3A%2F%2Fplatform.agpt.co%2Freset-password",
+      `https://platform.agpt.co/api/auth/reset-password/${REDACTED}?callbackURL=${REDACTED}`,
+    ],
   ])("masks the browser's %s", (url, expected) => {
     expect(redactURL(url)).toBe(expected);
   });
@@ -109,6 +112,8 @@ describe("redactURL", () => {
     "/api/chat/sessions/s-1/share/state",
     "/link/slack",
     "/link/slack/installed",
+    // The reset form's own request, whose token is in its body.
+    "/api/auth/reset-password",
     // Route names, which is how Next names a page's transactions.
     "/link/[token]",
     "/share/[token]",
@@ -118,8 +123,88 @@ describe("redactURL", () => {
   });
 });
 
+describe("redactEventURLs", () => {
+  it("masks a browser error's page, the page before it, and where its breadcrumbs went", () => {
+    const event: Event = {
+      event_id: "e-1",
+      level: "error",
+      transaction: "/reset-password",
+      request: {
+        url: "https://platform.agpt.co/reset-password?token=r-1",
+        headers: {
+          Referer: "https://platform.agpt.co/reset-password?email=a%40b.co",
+          "User-Agent": "Mozilla/5.0",
+        },
+      },
+      breadcrumbs: [
+        {
+          category: "navigation",
+          data: {
+            from: "/reset-password?password=typed-1&confirmPassword=typed-1",
+            to: "/login",
+          },
+        },
+        {
+          category: "fetch",
+          type: "http",
+          data: { method: "POST", url: "/reset-password?token=r-1" },
+        },
+      ],
+    };
+
+    redactEventURLs(event);
+
+    expect(event.request).toEqual({
+      url: `https://platform.agpt.co/reset-password?token=${REDACTED}`,
+      headers: {
+        Referer: `https://platform.agpt.co/reset-password?email=${REDACTED}`,
+        "User-Agent": "Mozilla/5.0",
+      },
+    });
+    expect(event.breadcrumbs?.map((breadcrumb) => breadcrumb.data)).toEqual([
+      {
+        from: `/reset-password?password=${REDACTED}&confirmPassword=${REDACTED}`,
+        to: "/login",
+      },
+      { method: "POST", url: `/reset-password?token=${REDACTED}` },
+    ]);
+  });
+
+  it("masks the request path a server error names, as Next reports it", () => {
+    const event: Event = {
+      event_id: "e-2",
+      level: "error",
+      contexts: {
+        nextjs: {
+          request_path: "/auth/integrations/setup-wizard?code=c-1&state=s-1",
+          router_kind: "App Router",
+          router_path: "/auth/integrations/setup-wizard",
+          route_type: "render",
+        },
+      },
+    };
+
+    redactEventURLs(event);
+
+    expect(event.contexts?.nextjs).toEqual({
+      request_path: `/auth/integrations/setup-wizard?code=${REDACTED}&state=${REDACTED}`,
+      router_kind: "App Router",
+      router_path: "/auth/integrations/setup-wizard",
+      route_type: "render",
+    });
+  });
+});
+
 describe("redactURLsInText", () => {
   it.each([
+    [
+      "opened /reset-password?next=/docs/(intro)&token=secret",
+      `opened /reset-password?next=${REDACTED}&token=${REDACTED}`,
+    ],
+    [
+      "opened (/reset-password?next=/docs/(intro)&token=secret)",
+      `opened (/reset-password?next=${REDACTED}&token=${REDACTED})`,
+    ],
     [
       '1.2.3.4:5 - "GET /api/invitations/i-1/decline?x=1 HTTP/1.1" 401',
       `1.2.3.4:5 - "GET /api/invitations/${REDACTED}/decline?x=${REDACTED} HTTP/1.1" 401`,
@@ -152,87 +237,3 @@ describe("redactURLsInText", () => {
     },
   );
 });
-
-describe("holdsCredential", () => {
-  const APP = join(__dirname, "../../app");
-
-  // The app's pages that receive a credential in their query. A page or key
-  // renamed without updating the credential keys fails here.
-  it.each([
-    ["(platform)/reset-password/page.tsx", "token"],
-    ["(platform)/auth/authorize/page.tsx", "state"],
-    ["(platform)/auth/integrations/setup-wizard/page.tsx", "state"],
-  ])("holds for %s's ?%s=", (page, key) => {
-    expect(readFileSync(join(APP, page), "utf8")).toContain(
-      `searchParams.get("${key}")`,
-    );
-    expect(holdsCredential(`${routeOf(page)}?${key}=c-1`)).toBe(true);
-  });
-
-  it("holds for every page whose path is a token", () => {
-    const pages = readdirSync(APP, { recursive: true, encoding: "utf8" })
-      .map((path) => path.split("\\").join("/"))
-      .filter((path) => /\[token\]\/page\.tsx$/.test(path));
-
-    expect(pages).toHaveLength(3);
-    for (const page of pages) {
-      const url = routeOf(page).replace("[token]", "t-1");
-      expect(holdsCredential(url), url).toBe(true);
-    }
-  });
-
-  // The sign-in and sign-up links a token page sends a visitor out on, which
-  // carry it back in their redirect target.
-  it("holds for the sign-in and sign-up links that lead back to a token page", () => {
-    const signUpLink = "/signup?next=/link/${token}";
-    expect(
-      readFileSync(
-        join(
-          APP,
-          "(no-navbar)/link/[token]/components/NotAuthenticatedView.tsx",
-        ),
-        "utf8",
-      ),
-    ).toContain(signUpLink);
-
-    for (const url of [
-      getLoginRedirect("t-1"),
-      signUpLink.replace("${token}", "t-1"),
-      // The sign-in page passes its target on to sign-up, encoded.
-      `/signup?next=${encodeURIComponent("/link/t-1")}`,
-    ]) {
-      expect(holdsCredential(url), url).toBe(true);
-      expect(redactURL(url), url).not.toContain("t-1");
-    }
-  });
-
-  it.each([
-    "https://platform.agpt.co/link/t-1?platform=discord",
-    "/auth/callback#access_token=a&type=recovery",
-    "/login?next=%2Freset-password%3Ftoken%3Dr-1",
-    "/auth/callback?callbackURL=%2Fshare%2Fchat%2Fs-1",
-    "/x?CODE=1",
-  ])("holds for %s", (url) => {
-    expect(holdsCredential(url)).toBe(true);
-  });
-
-  it.each([
-    "/copilot?sessionId=s-1",
-    "/team?expertId=e-1&turn=2",
-    "/library?tab=runs&page=2",
-    "/marketplace#featured",
-    "/link/slack",
-    "/link/[token]",
-    "/",
-    "/login?next=%2Flibrary",
-    "/signup?next=/marketplace/skills/s-1",
-  ])("does not hold for %s", (url) => {
-    expect(holdsCredential(url)).toBe(false);
-  });
-});
-
-// A page file's route: route groups and the file name are not in the URL.
-function routeOf(page: string) {
-  const segments = page.split("/").slice(0, -1);
-  return "/" + segments.filter((segment) => !segment.startsWith("(")).join("/");
-}

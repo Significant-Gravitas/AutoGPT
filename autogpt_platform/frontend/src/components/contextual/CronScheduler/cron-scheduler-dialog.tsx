@@ -7,7 +7,8 @@ import { CronScheduler } from "@/components/contextual/CronScheduler/cron-schedu
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { getTimezoneDisplayName } from "@/lib/timezone-utils";
 import { useUserTimezone } from "@/lib/hooks/useUserTimezone";
-import { InfoIcon } from "lucide-react";
+import { InformationCircleIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@/components/atoms/Icon/Icon";
 
 // Base type for cron expression only
 type CronOnlyCallback = (cronExpression: string) => void;
@@ -101,7 +102,13 @@ export function CronSchedulerDialog(props: CronSchedulerDialogProps) {
         <div className="flex flex-col gap-4">
           {props.mode === "with-name" && (
             <div className="flex max-w-[448px] flex-col space-y-2">
-              <Text variant="body-medium-tight" as="label" tone="inherit">
+              <Text
+                variant="body"
+                weight="medium"
+                leading="5"
+                as="label"
+                tone="inherit"
+              >
                 Schedule Name
               </Text>
               <BaseInput
@@ -121,11 +128,14 @@ export function CronSchedulerDialog(props: CronSchedulerDialogProps) {
           {/* Timezone info */}
           {userTimezone === "not-set" ? (
             <div className="flex items-center gap-2 rounded-md border border-warning-border bg-warning-surface p-3">
-              <InfoIcon
-                // TODO(tokens): no exact role for text-amber-600 #d97706
-                className="h-4 w-4 text-amber-600"
-              />
-              <Text variant="body-tight" tone="warning-strong">
+              <span className="flex text-warning-foreground">
+                <Icon
+                  aria-hidden
+                  icon={InformationCircleIcon}
+                  className="h-4 w-4"
+                />
+              </span>
+              <Text variant="body" leading="5" tone="warning-strong">
                 No timezone set. Schedule will run in UTC.
                 <a href="/settings/account" className="ml-1 underline">
                   Set your timezone
@@ -133,9 +143,15 @@ export function CronSchedulerDialog(props: CronSchedulerDialogProps) {
               </Text>
             </div>
           ) : (
-            <div className="flex items-center gap-2 rounded-md bg-muted/50 p-3">
-              <InfoIcon className="h-4 w-4 text-muted-foreground" />
-              <Text variant="body-tight" className="text-muted-foreground">
+            <div className="flex items-center gap-2 rounded-md bg-surface-hover/50 p-3">
+              <span className="flex text-foreground-tertiary">
+                <Icon
+                  aria-hidden
+                  icon={InformationCircleIcon}
+                  className="h-4 w-4"
+                />
+              </span>
+              <Text variant="body" leading="5" tone="muted">
                 Schedule will run in your timezone:{" "}
                 <span className="font-medium">{timezoneDisplay}</span>
               </Text>
@@ -143,10 +159,14 @@ export function CronSchedulerDialog(props: CronSchedulerDialogProps) {
           )}
         </div>
         <div className="mt-8 flex justify-end space-x-2">
-          <Button variant="legacy-outline" onClick={() => setOpen(false)}>
+          <Button
+            variant="compact-outline"
+            size="compact"
+            onClick={() => setOpen(false)}
+          >
             Cancel
           </Button>
-          <Button variant="legacy-default" onClick={handleDone}>
+          <Button variant="compact-primary" size="compact" onClick={handleDone}>
             Done
           </Button>
         </div>

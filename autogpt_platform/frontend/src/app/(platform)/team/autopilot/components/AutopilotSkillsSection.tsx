@@ -25,10 +25,11 @@ export function AutopilotSkillsSection({ skills }: Props) {
   return (
     <section>
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-3">
-        <Text variant="large-medium" tone="primary">
+        <Text variant="large" weight="medium" tone="primary">
           Otto&apos;s Skills
         </Text>
         <ToolbarSearch
+          textSize="body-md"
           id="otto-skills-search"
           label="Search skills"
           value={query}
@@ -36,12 +37,12 @@ export function AutopilotSkillsSection({ skills }: Props) {
         />
       </div>
       {skills.length === 0 ? (
-        <Text variant="body" tone="muted" className="pt-4">
+        <Text variant="body-md" tone="muted" className="mt-4">
           No skills yet. Skills in your library that no expert has claimed show
           up here.
         </Text>
       ) : visible.length === 0 ? (
-        <Text variant="body" tone="muted" className="pt-4">
+        <Text variant="body-md" tone="muted" className="mt-4">
           No skills match.
         </Text>
       ) : (

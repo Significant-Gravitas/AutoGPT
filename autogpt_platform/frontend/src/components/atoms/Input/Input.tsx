@@ -2,11 +2,17 @@ import { isComposingEvent } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
 import { forwardRef, ReactNode, useState } from "react";
 import CurrencyInput from "react-currency-input-field";
-import { Text } from "../Text/Text";
+import { Text, type TextProps } from "../Text/Text";
 import type { Variant } from "../Text/helpers";
 import { InformationTooltip } from "@/components/molecules/InformationTooltip/InformationTooltip";
 import { BaseInput, type BaseInputProps } from "./BaseInput";
 import { useInput } from "./useInput";
+import {
+  BareInput,
+  BareTextarea,
+  type BareInputProps,
+  type BareTextareaProps,
+} from "./BareInput";
 import { EyeIcon, EyeOffIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
@@ -22,6 +28,7 @@ export interface TextFieldProps
   hint?: ReactNode;
   size?: "small" | "medium";
   labelVariant?: Variant;
+  labelWeight?: TextProps["weight"];
   labelClassName?: string;
   labelTooltip?: string;
   wrapperClassName?: string;
@@ -43,9 +50,40 @@ export interface TextFieldProps
   rows?: number;
   amountPrefix?: string;
   amountSuffix?: string;
+  /** `body-md` sets the value at the text-body-md role (15px/1.5rem) for
+   *  sizes whose text is text-body, e.g. inside a profile tab. `body-lg`
+   *  sets it at 16px, the size below which iPhones zoom in on a focused
+   *  field. */
+  textSize?: "body" | "body-md" | "body-lg";
 }
 
-export const Input = forwardRef<InputElement, TextFieldProps>(function Input(
+// `<Input bare>` renders only the element, as the deleted components/ui/input
+// and textarea did; anything else is the labelled field. The field's
+// signature comes last, so ComponentProps<typeof Input> stays the field's.
+export const Input = forwardRef<
+  InputElement,
+  TextFieldProps | BareInputProps | BareTextareaProps
+>(function Input(props, ref) {
+  if ("bare" in props && props.bare) {
+    if (props.type === "textarea") {
+      return (
+        <BareTextarea
+          {...(props as BareTextareaProps)}
+          ref={ref as React.Ref<HTMLTextAreaElement>}
+        />
+      );
+    }
+    return (
+      <BareInput
+        {...(props as BareInputProps)}
+        ref={ref as React.Ref<HTMLInputElement>}
+      />
+    );
+  }
+  return <TextField {...(props as TextFieldProps)} ref={ref} />;
+}) as unknown as typeof BareTextarea & typeof BareInput & typeof TextField;
+
+const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
   {
     className,
     label,
@@ -55,13 +93,15 @@ export const Input = forwardRef<InputElement, TextFieldProps>(function Input(
     hint,
     error,
     size = "medium",
-    labelVariant = "large-medium",
+    labelVariant = "large",
+    labelWeight = "medium",
     labelClassName,
     labelTooltip,
     wrapperClassName,
     amountPrefix,
     amountSuffix,
     onKeyDown,
+    textSize = "body",
     ...props
   },
   ref,
@@ -103,10 +143,16 @@ export const Input = forwardRef<InputElement, TextFieldProps>(function Input(
     "font-normal text-foreground-base",
     "placeholder:font-normal placeholder:text-placeholder",
     // Focus and hover states
-    // TODO(tokens): no role is purple-400 #925CF7, the focus border and ring.
-    "focus:border-purple-400 focus:shadow-none focus:outline-none focus:ring-1 focus:ring-purple-400 focus:ring-offset-0",
+    "focus:border-brand focus:shadow-none focus:outline-none focus:ring-1 focus:ring-brand focus:ring-offset-0",
     className,
   );
+
+  const bodyTextClass =
+    textSize === "body-md"
+      ? "text-body-md"
+      : textSize === "body-lg"
+        ? "text-body-lg"
+        : "text-body";
 
   const errorStyles =
     error && "!border !border-error focus:border-error focus:ring-error";
@@ -125,11 +171,12 @@ export const Input = forwardRef<InputElement, TextFieldProps>(function Input(
             size === "small" && [
               "min-h-9", // 36px minimum
               "py-2",
-              "text-body",
+              bodyTextClass,
               "placeholder:text-body",
             ],
             size === "medium" && [
-              "min-h-[2.875rem] text-body", // 46px minimum (current default)
+              "min-h-[2.875rem]", // 46px minimum (current default)
+              bodyTextClass,
               "py-2.5",
             ],
           )}
@@ -163,10 +210,15 @@ export const Input = forwardRef<InputElement, TextFieldProps>(function Input(
             size === "small" && [
               "h-9",
               "py-2",
-              "text-body",
+              bodyTextClass,
               "placeholder:text-body",
             ],
-            size === "medium" && ["h-[2.875rem]", "py-2.5"],
+            size === "medium" && [
+              "h-[2.875rem]",
+              "py-2.5",
+              textSize === "body-md" && "text-body-md",
+              textSize === "body-lg" && "text-body-lg",
+            ],
           )}
           placeholder={placeholder || label}
           // CurrencyInput gives unformatted numeric string in value param
@@ -209,12 +261,15 @@ export const Input = forwardRef<InputElement, TextFieldProps>(function Input(
           size === "small" && [
             "h-9", // 36px
             "py-2",
-            "text-body", // 14px font, 22px line height
+            bodyTextClass, // 14px font, 22px line height
             "placeholder:text-body",
           ],
           size === "medium" && [
             "h-[2.875rem]", // 46px (current default)
             "py-2.5",
+            // Medium sets no size by default; body-md is opt-in.
+            textSize === "body-md" && "text-body-md",
+            textSize === "body-lg" && "text-body-lg",
           ],
         )}
         placeholder={placeholder || label}
@@ -241,7 +296,7 @@ export const Input = forwardRef<InputElement, TextFieldProps>(function Input(
           type="button"
           onClick={handleTogglePassword}
           disabled={props.disabled}
-          className="absolute right-4 top-1/2 -translate-y-1/2 text-foreground-subtle transition-colors hover:text-foreground-secondary disabled:cursor-not-allowed disabled:opacity-50"
+          className="absolute top-1/2 right-4 -translate-y-1/2 text-foreground-subtle transition-colors hover:text-foreground-secondary disabled:cursor-not-allowed disabled:opacity-50"
           aria-label={showPassword ? "Hide password" : "Show password"}
           aria-pressed={showPassword}
           aria-controls={inputId}
@@ -270,19 +325,24 @@ export const Input = forwardRef<InputElement, TextFieldProps>(function Input(
       className={cn("relative mb-6 w-full", wrapperClassName)}
     >
       {input}
-      <Text
-        data-slot="input-error"
-        variant="small-medium"
-        as="span"
-        tone="error"
+      <span
         className={cn(
-          "absolute left-0 top-full mt-1 transition-opacity duration-200",
+          "absolute top-full left-0 mt-1 transition-opacity duration-200",
           error ? "opacity-100" : "opacity-0",
         )}
       >
-        {error || " "}{" "}
-        {/* Always render with space to maintain consistent height calculation */}
-      </Text>
+        <Text
+          data-slot="input-error"
+          variant="small"
+          weight="medium"
+          as="span"
+          tone="error"
+          className="block"
+        >
+          {error || " "}{" "}
+          {/* Always render with space to maintain consistent height calculation */}
+        </Text>
+      </span>
     </div>
   );
 
@@ -299,8 +359,11 @@ export const Input = forwardRef<InputElement, TextFieldProps>(function Input(
             <Text
               data-slot="input-label-text"
               variant={labelVariant}
+              weight={labelWeight}
               as="span"
-              className={cn("text-foreground-base", labelClassName)}
+              tone="base"
+              // oxlint-disable-next-line design-system/require-static-classes -- labelClassName is a caller override that existing call sites outside the design system still use
+              className={labelClassName}
             >
               {label}
             </Text>

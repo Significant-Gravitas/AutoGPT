@@ -44,7 +44,6 @@ function savedOutput() {
 function expectHiddenFromReplay(text: string) {
   const element = screen.getByText(text, { exact: false });
   expect(element.closest(".ph-no-capture")).not.toBeNull();
-  expect(element.closest(".sentry-block")).not.toBeNull();
 }
 
 describe("ChainRowView - session replay privacy", () => {
@@ -125,6 +124,78 @@ describe("ChainRowView - session replay privacy", () => {
     expectHiddenFromReplay(EMAIL);
   });
 
+  it.each([
+    [
+      "a saved tool result",
+      "read_tool_result",
+      {
+        file_path:
+          "/home/user/.claude/projects/session-1/tool-results/call-1.txt",
+      },
+      `     1\t${EMAIL}`,
+    ],
+    [
+      "a workspace URI",
+      "read_tool_result",
+      { file_path: "workspace://file-1" },
+      `     1\t${EMAIL}`,
+    ],
+    [
+      "a truncated saved tool result",
+      "read_tool_result",
+      { file_path: "workspace://file-1" },
+      `<tool-output-truncated total_chars=90000>\n${EMAIL}`,
+    ],
+    [
+      "a saved tool result through read_file",
+      "read_file",
+      {
+        file_path:
+          "/home/user/.claude/projects/session-1/tool-results/call-1.txt",
+      },
+      `     1\t${EMAIL}`,
+    ],
+  ])("keeps %s out of session replays", (_label, tool, input, output) => {
+    render(
+      <ChainRowView
+        row={row({ tool, text: "Read the full result", input, output })}
+        isLast
+      />,
+    );
+
+    expectHiddenFromReplay(EMAIL);
+  });
+
+  it.each([
+    ["view_agent_output", { agent_name: "Inbox digest" }],
+    ["run_agent", { username_agent_slug: "me/inbox-digest" }],
+  ])(
+    "keeps a workflow run's outputs from %s out of session replays",
+    (tool, input) => {
+      render(
+        <ChainRowView
+          row={row({
+            tool,
+            text: "Inbox digest",
+            input,
+            output: {
+              type: "agent_output",
+              message: "Found execution outputs",
+              execution: {
+                execution_id: "exec-1",
+                status: "COMPLETED",
+                outputs: { email: [EMAIL] },
+              },
+            },
+          })}
+          isLast
+        />,
+      );
+
+      expectHiddenFromReplay(EMAIL);
+    },
+  );
+
   it("leaves other tools' output in session replays", () => {
     render(
       <ChainRowView
@@ -140,6 +211,5 @@ describe("ChainRowView - session replay privacy", () => {
 
     const element = screen.getByText("How to build an agent", { exact: false });
     expect(element.closest(".ph-no-capture")).toBeNull();
-    expect(element.closest(".sentry-block")).toBeNull();
   });
 });

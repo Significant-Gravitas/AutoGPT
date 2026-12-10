@@ -4,6 +4,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import {
   Sheet,
   SheetContent,
+  SheetDescription,
   SheetHeader,
   SheetTitle,
 } from "@/components/molecules/Sheet/Sheet";
@@ -20,6 +21,7 @@ import { WorkspaceFileCards } from "../WorkspaceFileCards/WorkspaceFileCards";
 import { ArtifactsTab } from "./components/ArtifactsTab/ArtifactsTab";
 import { IntegrationsTab } from "./components/IntegrationsTab/IntegrationsTab";
 import { useContextPanel } from "./useContextPanel";
+import { duration, ease } from "@/components/styles/motion";
 
 interface Props {
   sessionId: string | null;
@@ -28,13 +30,18 @@ interface Props {
 
 // iOS sheet curve — decelerates hard at the end so the chat column settles
 // instead of snapping when the panel pushes it aside.
-const PANEL_EASE: [number, number, number, number] = [0.32, 0.72, 0, 1];
-const PANEL_DURATION = 0.3;
+const PANEL_DURATION = duration.slow;
 
 const TAB_TITLES: Record<ContextPanelTab, string> = {
   files: "Files",
   artifacts: "Artifacts",
   integrations: "Integrations",
+};
+
+const TAB_DESCRIPTIONS: Record<ContextPanelTab, string> = {
+  files: "Files from this chat.",
+  artifacts: "Artifacts from this chat to preview.",
+  integrations: "The tools this chat's expert can use.",
 };
 
 export function ContextPanel({ sessionId, mobile }: Props) {
@@ -57,10 +64,12 @@ export function ContextPanel({ sessionId, mobile }: Props) {
     <div className="flex min-h-0 flex-1 flex-col">
       {showTitle && (
         <Text
-          variant="large-semibold-tight"
+          variant="large"
+          weight="semibold"
+          leading="6"
           as="h2"
           tone="primary"
-          className="mx-6 mb-1 mt-6 shrink-0"
+          className="mx-6 mt-6 mb-1 shrink-0"
         >
           {TAB_TITLES[activeTab]}
         </Text>
@@ -89,18 +98,15 @@ export function ContextPanel({ sessionId, mobile }: Props) {
           side="right"
           className="flex w-full flex-col p-0 sm:max-w-full"
         >
-          <SheetHeader className="mt-12 px-6 pb-1 pt-2 text-left">
+          <SheetHeader className="mt-12 px-6 pt-2 pb-1 text-left">
             <SheetTitle>
-              <Text
-                as="span"
-                variant="lg-semibold"
-                tone="primary"
-                // TODO(tokens): no exact role for dark:text-neutral-50 (#FAFAFA); SheetTitle's dark colour, kept on the copy that renders it
-                className="dark:text-neutral-50"
-              >
+              <Text as="span" variant="lead" weight="semibold" tone="primary">
                 {TAB_TITLES[activeTab]}
               </Text>
             </SheetTitle>
+            <SheetDescription className="sr-only">
+              {TAB_DESCRIPTIONS[activeTab]}
+            </SheetDescription>
           </SheetHeader>
           {content}
         </SheetContent>
@@ -114,7 +120,7 @@ export function ContextPanel({ sessionId, mobile }: Props) {
   const transition =
     shouldReduceMotion || isResizing
       ? { duration: 0 }
-      : { duration: PANEL_DURATION, ease: PANEL_EASE };
+      : { duration: PANEL_DURATION, ease: ease.drawer };
 
   return (
     <AnimatePresence initial={false}>
@@ -125,8 +131,7 @@ export function ContextPanel({ sessionId, mobile }: Props) {
           animate={{ width: contextPanelWidth, opacity: 1 }}
           exit={{ width: 0, opacity: 0 }}
           transition={transition}
-          // TODO(tokens): no exact role for border-l-[#80808017]
-          className="relative h-full shrink-0 border-l border-l-[#80808017] bg-sidebar"
+          className="relative h-full shrink-0 border-l border-l-separator bg-surface-muted"
         >
           {/* Sibling of the clip, not a child of it: the handle is
               -translate-x-1/2 and deliberately straddles the border, so
@@ -144,8 +149,12 @@ export function ContextPanel({ sessionId, mobile }: Props) {
                 means the inner is wider than the shell for the whole tween,
                 so the clip above is what stops it spilling over the chat. */}
             <div
-              style={{ width: contextPanelWidth }}
-              className="flex h-full min-h-0 flex-col overflow-hidden"
+              style={
+                {
+                  "--panel-width": `${contextPanelWidth}px`,
+                } as React.CSSProperties
+              }
+              className="flex h-full min-h-0 w-(--panel-width) flex-col overflow-hidden"
             >
               {content}
             </div>

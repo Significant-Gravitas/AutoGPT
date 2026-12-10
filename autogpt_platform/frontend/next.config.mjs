@@ -1,5 +1,5 @@
 import { withPostHogConfig } from "@posthog/nextjs-config";
-import { withSentryConfig } from "@sentry/nextjs";
+import { withSentryConfig } from "@sentry/nextjs/config";
 
 // Allow Docker builds to skip source-map generation (halves memory usage).
 // Defaults to true so Vercel/local builds are unaffected.
@@ -8,6 +8,19 @@ const enableSourceMaps = process.env.NEXT_PUBLIC_SOURCEMAPS !== "false";
 // CI's e2e image build skips lint and type checks; CI runs `pnpm lint` and
 // `pnpm types` as their own jobs.
 const skipBuildChecks = process.env.NEXT_SKIP_BUILD_CHECKS === "true";
+
+// Only production may be indexed: every other deployment sends noindex here.
+// robots.txt must keep allowing crawls there, or search engines never see it.
+// This mirrors environment.isProd() and isVercelPreview(), since branch
+// previews build with production's app env.
+const vercelTargetEnv = process.env.VERCEL_TARGET_ENV;
+const isVercelBranchPreview =
+  process.env.VERCEL_ENV === "preview" &&
+  (!vercelTargetEnv || vercelTargetEnv === "preview");
+const isProductionDeployment =
+  process.env.NEXT_PUBLIC_BEHAVE_AS === "CLOUD" &&
+  ["prod", "production"].includes(process.env.NEXT_PUBLIC_APP_ENV) &&
+  !isVercelBranchPreview;
 
 // Read by the React Compiler coverage test too, so both cover the same files.
 export const reactCompilerSources = [
@@ -77,6 +90,8 @@ const nextConfig = {
     "require-in-the-middle",
   ],
   experimental: {
+    // Bounds each optimizer decode; a larger image is served unoptimized.
+    imgOptMaxInputPixels: 25_000_000,
     serverActions: {
       bodySizeLimit: "256mb",
     },
@@ -121,6 +136,17 @@ const nextConfig = {
     return config;
   },
   images: {
+    // Only public/ images go through the optimizer (Next adds static imports).
+    // Root files by image extension, the rest by directory, so a new route or
+    // rewrite stays out by default.
+    localPatterns: [
+      { pathname: "/*.{avif,gif,ico,jpeg,jpg,png,svg,webp}" },
+      { pathname: "/autogpt-characters/**" },
+      { pathname: "/experts/**" },
+      { pathname: "/images/**" },
+      { pathname: "/integrations/**" },
+      { pathname: "/storybook/**" },
+    ],
     domains: [
       // We dont need to maintain alphabetical order here
       // as we are doing logical grouping of domains
@@ -175,6 +201,9 @@ const nextConfig = {
           },
           // Enables Sentry browser JS self-profiling.
           { key: "Document-Policy", value: "js-profiling" },
+          ...(isProductionDeployment
+            ? []
+            : [{ key: "X-Robots-Tag", value: "noindex" }]),
         ],
       },
       // Self-hosted Next.js fonts are served from `/_next/static/media/`.
@@ -240,7 +269,7 @@ const configWithSentry = skipSentryPlugin
       // Upload a larger set of source maps for prettier stack traces (increases build time)
       widenClientFileUpload: true,
 
-      // Automatically annotate React components to show their full name in breadcrumbs and session replay
+      // Automatically annotate React components to show their full name in breadcrumbs
       reactComponentAnnotation: {
         enabled: true,
       },
@@ -259,14 +288,16 @@ const configWithSentry = skipSentryPlugin
         deleteSourcemapsAfterUpload: false, // Source is public anyway :)
       },
 
-      // Automatically tree-shake Sentry logger statements to reduce bundle size
-      disableLogger: true,
+      webpack: {
+        // Automatically tree-shake Sentry logger statements to reduce bundle size
+        treeshake: { removeDebugLogging: true },
 
-      // Enables automatic instrumentation of Vercel Cron Monitors. (Does not yet work with App Router route handlers.)
-      // See the following for more information:
-      // https://docs.sentry.io/product/crons/
-      // https://vercel.com/docs/cron-jobs
-      automaticVercelMonitors: true,
+        // Enables automatic instrumentation of Vercel Cron Monitors. (Does not yet work with App Router route handlers.)
+        // See the following for more information:
+        // https://docs.sentry.io/product/crons/
+        // https://vercel.com/docs/cron-jobs
+        automaticVercelMonitors: true,
+      },
     });
 
 // Build-only credentials, never NEXT_PUBLIC_ and never in `env` above, so they

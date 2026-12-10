@@ -1,18 +1,19 @@
 # This file contains a lot of prompt block strings that would trigger "line too long"
 # flake8: noqa: E501
 import asyncio
+import hashlib
 import logging
 import math
 import re
-import secrets
 import time
 from abc import ABC
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from enum import Enum
 from json import JSONDecodeError
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast, get_args
 
 import anthropic
+import groq
 import openai
 from anthropic.types import ToolParam
 from openai.types.chat import ChatCompletion as OpenAIChatCompletion
@@ -21,6 +22,7 @@ from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticUndefined
 
 from backend.blocks._base import (
+    DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
     Block,
     BlockCategory,
     BlockEffect,
@@ -28,6 +30,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks.llm_errors import format_llm_error_message, is_invalid_model_error
 from backend.data.llm_registry.llm_models import DEFAULT_LLM_MODEL as DEFAULT_LLM_MODEL
 from backend.data.llm_registry.llm_models import (
     LEGACY_MODEL_MAPPINGS as LEGACY_MODEL_MAPPINGS,
@@ -46,13 +49,26 @@ from backend.data.model import (
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.providers import ProviderName, provider_key
 from backend.util import json
+from backend.util.file import MediaFileType
+from backend.util.llm.attachments import (
+    LLMAttachment,
+    check_model_accepts,
+    load_attachments,
+    user_message,
+    without_file_data,
+)
 
 # ``ToolCall`` and ``ToolContentBlock`` live in the shared
 # ``util.llm.conversions`` module so every LLM caller (block layer,
 # dream pass, copilot chat) references one canonical type. Re-export
 # them here so existing ``from backend.blocks.llm import
 # ToolContentBlock`` imports keep working.
-from backend.util.llm.conversions import ToolCall, ToolContentBlock
+from backend.util.llm.conversions import (
+    ToolCall,
+    ToolContentBlock,
+    sanitize_messages_for_utf8,
+)
+from backend.util.llm.http_attempts import HttpAttemptLog, current_http_attempts
 from backend.util.llm.prompt_refusal import PromptRefusedError, is_prompt_refused
 from backend.util.llm.provider_billing import (
     ProviderUnavailableError,
@@ -60,9 +76,21 @@ from backend.util.llm.provider_billing import (
     report_provider_out_of_credits,
 )
 from backend.util.llm.providers import timeout_error
+from backend.util.llm.request_too_large import (
+    PromptOverWindowError,
+    RequestTooLargeError,
+    ToolSchemasOverWindowError,
+    is_request_too_large,
+)
 from backend.util.llm.saturation import track_llm_call
 from backend.util.logging import TruncatedLogger
-from backend.util.prompt import compress_context, estimate_token_count
+from backend.util.prompt import (
+    compress_context,
+    estimate_file_tokens,
+    estimate_token_count,
+    estimate_token_count_str,
+    without_estimate_keys,
+)
 from backend.util.settings import Settings
 from backend.util.text import TextFormatter
 
@@ -74,6 +102,32 @@ settings = Settings()
 logger = TruncatedLogger(logging.getLogger(__name__), "[LLM-Block]")
 fmt = TextFormatter(autoescape=False)
 
+
+def strip_prompt_value_keys(values: dict[str, str]) -> dict[str, str]:
+    """Strip whitespace around prompt-value keys so `{{name}}` finds `name `.
+
+    A key that is already clean wins over one that only matches once stripped;
+    among padded keys that strip to the same name, the first one wins. A key
+    that is only whitespace is dropped.
+    """
+    stripped: dict[str, str] = {}
+    for key, value in values.items():
+        clean = _strip_key_padding(key)
+        if clean and (clean == key or clean not in values):
+            stripped.setdefault(clean, value)
+    return stripped
+
+
+def _strip_key_padding(key: str) -> str:
+    # str.strip() keeps U+FEFF, which the builder's JavaScript trim() removes.
+    start, end = 0, len(key)
+    while start < end and (key[start].isspace() or key[start] == "\ufeff"):
+        start += 1
+    while end > start and (key[end - 1].isspace() or key[end - 1] == "\ufeff"):
+        end -= 1
+    return key[start:end]
+
+
 # HTTP status codes for user-caused errors that should not be reported to Sentry.
 USER_ERROR_STATUS_CODES = (401, 403, 429)
 
@@ -84,6 +138,29 @@ LLM_REQUEST_TIMEOUT_SECONDS: int = settings.config.llm_request_timeout_seconds
 # Only a cutoff that ate most of the budget was mid-inference; a fast fail burns
 # nothing, and paging on those during an outage would bury the ones that cost.
 _SPEND_BURNED_ELAPSED_FRACTION = 0.9
+
+# A request still open after this long was generating, whatever the slice was.
+# Matches the lowest llm_request_timeout_seconds the settings allow.
+_SPEND_BURNED_MIN_IN_FLIGHT_SECONDS = 30
+
+# A retry gets only what is left of the shared deadline. Below this it would
+# almost surely be cut off mid-inference, billed and wasted, so stop instead.
+# Capped at half the budget: at the shortest budget the settings allow (30s),
+# a 30s floor would rule out every retry.
+LLM_MIN_ATTEMPT_SECONDS = 30
+
+# A prompt stays this far below a model's max_input_tokens (OpenAI's 272K
+# long-context price step). Our estimate (a stand-in tokenizer, our own
+# message framing, tool schemas as JSON) can fall a few percent short of
+# what the provider counts and bills.
+INPUT_LIMIT_MARGIN = 0.03
+
+# The fewest reply tokens a call is sent with; OpenAI's Responses API
+# refuses a max_output_tokens below 16.
+MIN_OUTPUT_TOKENS = 16
+
+# One clock for the retry deadline and timeout classification; tests patch it.
+_now = time.monotonic
 
 # Stable, greppable Sentry title — never interpolate into it (see #14292).
 SPEND_BURNED_ALERT = "LLM call cut off mid-inference — provider billed, user refunded"
@@ -138,6 +215,20 @@ def AICredentialsField(*, allow_credential_free: bool = True) -> AICredentials:
             if allow_credential_free and model.metadata.provider == ProviderName.OLLAMA
         },
         default=None if allow_credential_free else PydanticUndefined,
+    )
+
+
+def FilesField() -> list[MediaFileType]:
+    """The Files input of the LLM blocks that send files with the prompt."""
+    return SchemaField(
+        title="Files",
+        default_factory=list,
+        description=(
+            "Images (PNG, JPEG, GIF, WebP) or PDF files the model reads "
+            "with the prompt. Only some models can read files, and some "
+            "read images but not PDF files."
+        ),
+        advanced=False,
     )
 
 
@@ -260,6 +351,12 @@ def get_parallel_tool_calls_param(
     return parallel_tool_calls
 
 
+def remaining_attempt_timeout(
+    deadline: float, per_attempt_timeout: float, now: float
+) -> float:
+    return min(deadline - now, per_attempt_timeout)
+
+
 async def llm_call(
     credentials: APIKeyCredentials | None,
     llm_model: LLMModel,
@@ -271,6 +368,9 @@ async def llm_call(
     parallel_tool_calls=None,
     compress_prompt_to_fit: bool = True,
     execution_context: "ExecutionContext | None" = None,
+    *,
+    on_abandoned: Callable[[NodeExecutionStats], object] | None,
+    timeout_seconds: float | None = None,
 ) -> LLMResponse:
     """Block-side LLM entry point. Wraps the provider dispatch in a hard timeout
     so that no single request can park an executor thread indefinitely.
@@ -279,13 +379,29 @@ async def llm_call(
     classified for spend alerting (#14292), including callers that never reach
     the block retry loop. Copilot and dream call the provider layer directly and
     raise no spend alert; they carry no execution context to attribute one to.
+
+    ``on_abandoned`` receives the estimated usage of a request that reached
+    the provider and was then cancelled, which never gets a reply to read
+    usage from: see ``abandoned_call_stats``. Blocks pass their
+    ``merge_stats``; ``None`` is for callers with no node to bill.
+
+    ``timeout_seconds`` can only shorten the request: the provider layer
+    still stops at ``LLM_REQUEST_TIMEOUT_SECONDS``.
     """
-    started = time.monotonic()
+    timeout = (
+        LLM_REQUEST_TIMEOUT_SECONDS
+        if timeout_seconds is None
+        else min(timeout_seconds, LLM_REQUEST_TIMEOUT_SECONDS)
+    )
+    sent_input_tokens: list[int] = []
+    started = _now()
+    attempts = HttpAttemptLog(clock=_now)
     with track_llm_call(
         graph_exec_id=execution_context.graph_exec_id if execution_context else None,
         provider=llm_model.metadata.provider,
         now=started,
     ):
+        attempts_token = current_http_attempts.set(attempts)
         try:
             return await asyncio.wait_for(
                 _llm_call(
@@ -298,27 +414,40 @@ async def llm_call(
                     ollama_host=ollama_host,
                     parallel_tool_calls=parallel_tool_calls,
                     compress_prompt_to_fit=compress_prompt_to_fit,
+                    on_request_sent=sent_input_tokens.append,
                 ),
                 # Same budget as the provider layer, but this one starts before
                 # prompt compression, so it always fires first for block callers;
                 # the provider deadline is there for callers that skip this seam.
-                timeout=LLM_REQUEST_TIMEOUT_SECONDS,
+                # Retry loops may pass a leftover shared-deadline slice.
+                timeout=timeout,
             )
-        # SDK-native timeouts never reach the wait_for, so both are caught here
+        except asyncio.CancelledError:
+            if on_abandoned is not None and sent_input_tokens:
+                on_abandoned(abandoned_call_stats(sent_input_tokens[-1]))
+            raise
+        # SDK-native timeouts never reach the wait_for, so they are caught here
         # to keep this the single place that reports burned spend.
         except (
             asyncio.TimeoutError,
             openai.APITimeoutError,
             anthropic.APITimeoutError,
+            groq.APITimeoutError,
         ) as e:
             _log_timeout_outcome(
-                elapsed=time.monotonic() - started,
+                started=started,
+                # The deadline, not when wait_for raises: it waits for the
+                # cancelled call to unwind and close its HTTP client first, and
+                # that cleanup was not time in flight.
+                cut_off=min(_now(), started + timeout),
+                attempts=attempts,
+                timeout_seconds=timeout,
                 llm_model=llm_model,
                 execution_context=execution_context,
                 error=e,
             )
             if isinstance(e, asyncio.TimeoutError):
-                raise _block_timeout_error(llm_model, max_tokens) from e
+                raise _block_timeout_error(llm_model, max_tokens, timeout) from e
             raise
         except Exception as e:
             if is_provider_out_of_credits(e) and _is_platform_credential(credentials):
@@ -335,7 +464,21 @@ async def llm_call(
                 raise ProviderUnavailableError() from e
             if is_prompt_refused(e):
                 raise PromptRefusedError() from e
+            if is_request_too_large(e):
+                raise RequestTooLargeError(
+                    llm_model.metadata.provider_name, str(e)
+                ) from e
             raise
+        finally:
+            current_http_attempts.reset(attempts_token)
+
+
+def abandoned_call_stats(estimated_input_tokens: int) -> NodeExecutionStats:
+    """The usage of a request that reached the provider and was cancelled
+    before its reply: the estimated input tokens, as no reply reports the real
+    count, with the output unknown. They are kept apart from the reported
+    usage, since only a run its user ended is billed for them."""
+    return NodeExecutionStats(abandoned_input_token_count=estimated_input_tokens)
 
 
 def _is_platform_credential(credentials: APIKeyCredentials | None) -> bool:
@@ -345,6 +488,15 @@ def _is_platform_credential(credentials: APIKeyCredentials | None) -> bool:
     wording is exactly what they need and is left alone.
     """
     return credentials is not None and is_system_credential(credentials.id)
+
+
+def _largest_tool_names(tools: list[dict], model: str, limit: int = 5) -> list[str]:
+    """The names of the tools with the longest schemas, longest first."""
+    sized = sorted(
+        tools, key=lambda t: estimate_token_count_str(t, model=model), reverse=True
+    )
+    names = [(t.get("function") or {}).get("name") or t.get("name") for t in sized]
+    return [str(name) for name in names[:limit] if name]
 
 
 async def _llm_call(
@@ -357,6 +509,7 @@ async def _llm_call(
     ollama_host: str = "localhost:11434",
     parallel_tool_calls=None,
     compress_prompt_to_fit: bool = True,
+    on_request_sent: Callable[[int], None] | None = None,
 ) -> LLMResponse:
     """
     Make a call to a language model.
@@ -369,6 +522,8 @@ async def _llm_call(
         max_tokens: The maximum number of tokens to generate in the chat completion.
         tools: The tools to use in the chat completion.
         ollama_host: The host for ollama to use.
+        on_request_sent: Called with the estimated input tokens just before
+            the request goes to the provider.
 
     Returns:
         LLMResponse object containing:
@@ -386,16 +541,48 @@ async def _llm_call(
         )
     api_key = credentials.api_key.get_secret_value() if credentials else ""
 
+    # The largest prompt this call may send: under the model's input price
+    # step, with a margin, and leaving room for a reply in the window.
+    input_limit = context_window - MIN_OUTPUT_TOKENS
+    if llm_model.max_input_tokens is not None:
+        input_limit = min(
+            input_limit, int(llm_model.max_input_tokens * (1 - INPUT_LIMIT_MARGIN))
+        )
+    # Tool schemas are billed as input too.
+    tool_tokens = estimate_token_count_str(tools, model=llm_model.value) if tools else 0
+    if tools and tool_tokens >= input_limit:
+        # Compression can't shorten tool schemas, so no prompt would fit.
+        raise ToolSchemasOverWindowError(
+            llm_model.metadata.display_name,
+            _largest_tool_names(tools, llm_model.value),
+            tool_tokens,
+            input_limit,
+        )
+
     if compress_prompt_to_fit:
+        # Images and PDFs can't be compacted, so the target covers them on
+        # top of the text's share.
+        file_tokens = estimate_file_tokens(prompt, model=llm_model.value)
+        target = max(
+            min(context_window // 2 + file_tokens, input_limit - tool_tokens), 1
+        )
         # Pass the model so compaction measures in the same corrected token
         # space as the max_tokens sizing below — or Claude-5 prompts pass
         # compaction on raw counts and overflow at serve time.
         result = await compress_context(
             messages=prompt,
-            target_tokens=llm_model.context_window // 2,
+            target_tokens=target,
             model=llm_model.value,
             client=None,  # Truncation-only, no LLM summarization
             reserve=0,  # Caller handles response token budget separately
+            # Replayed reasoning items fall outside the target, so the whole
+            # prompt must also come in under the guard below.
+            hard_limit_tokens=input_limit - tool_tokens,
+            # Keep as much of a long prompt as fits: cut messages from the
+            # target down, and the last-resort trim only by what is over.
+            start_cap=target,
+            trim_to_fit=True,
+            keep_file_messages=True,
         )
         if result.error:
             logger.warning(
@@ -406,19 +593,22 @@ async def _llm_call(
 
     # Sanitize unpaired surrogates in message content to prevent
     # UnicodeEncodeError when httpx encodes the JSON request body.
-    for msg in prompt:
-        content = msg.get("content")
-        if isinstance(content, str):
-            try:
-                content.encode("utf-8")
-            except UnicodeEncodeError:
-                logger.warning("Sanitized unpaired surrogates in LLM prompt content")
-                msg["content"] = content.encode("utf-8", errors="surrogatepass").decode(
-                    "utf-8", errors="replace"
-                )
+    sanitize_messages_for_utf8(prompt)
 
     # Calculate available tokens based on context window and input length
-    estimated_input_tokens = estimate_token_count(prompt, model=llm_model.value)
+    estimated_input_tokens = (
+        estimate_token_count(prompt, model=llm_model.value) + tool_tokens
+    )
+    if estimated_input_tokens > input_limit:
+        # Past the price step the provider bills more than the model's
+        # credits, and past the window there is no room for a reply, so the
+        # prompt is never sent.
+        raise PromptOverWindowError(
+            llm_model.metadata.display_name,
+            estimated_input_tokens,
+            input_limit,
+            compressed=compress_prompt_to_fit,
+        )
     model_max_output = llm_model.max_output_tokens or int(2**15)
     user_max = max_tokens or model_max_output
     available_tokens = max(context_window - estimated_input_tokens, 0)
@@ -434,6 +624,8 @@ async def _llm_call(
     # shape (caller), ``NodeExecutionStats`` (caller).
     from backend.util.llm.providers import ProviderResponse, call_provider
 
+    if on_request_sent is not None:
+        on_request_sent(estimated_input_tokens)
     provider_response = await call_provider(
         provider=cast(Any, provider),
         model=llm_model.value,
@@ -447,6 +639,8 @@ async def _llm_call(
         ),
         ollama_host=ollama_host,
         timeout_seconds=LLM_REQUEST_TIMEOUT_SECONDS,
+        # A small call's reasoning floor must still fit beside the prompt.
+        max_tokens_ceiling=max(min(available_tokens, model_max_output), 1),
     )
     # Block layer never opts into batch mode (that lives on the
     # orchestrator side for the dream pass and any future async
@@ -474,6 +668,9 @@ async def _llm_call(
 
 
 class AIBlockBase(Block, ABC):
+    # Each provider request may take llm_request_timeout_seconds, up to 1500 s.
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.prompt = []
@@ -482,6 +679,17 @@ class AIBlockBase(Block, ABC):
         self.merge_stats(block.execution_stats)
         self.prompt = block.prompt
 
+    async def run_inner_block(
+        self, block: "AIBlockBase", input_data: Any, output: str, **kwargs
+    ) -> Any:
+        """``block.run_once`` on this block's behalf, keeping the inner
+        block's usage as this block's whether it returns, fails or is
+        stopped."""
+        try:
+            return await block.run_once(input_data, output, **kwargs)
+        finally:
+            self.merge_llm_stats(block)
+
 
 class AIStructuredResponseGeneratorBlock(AIBlockBase):
     class Input(BlockSchemaInput):
@@ -489,6 +697,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             description="The prompt to send to the language model.",
             placeholder="Enter your prompt here...",
         )
+        files: list[MediaFileType] = FilesField()
         expected_format: dict[str, str] = SchemaField(
             description="Expected format of the response. If provided, the response will be validated against this format. "
             "The keys should be the expected fields in the response, and the values should be the description of the field.",
@@ -609,12 +818,14 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         tools: list[dict] | None = None,
         ollama_host: str = "localhost:11434",
         execution_context: "ExecutionContext | None" = None,
+        timeout_seconds: float | None = None,
     ) -> LLMResponse:
         """
         Test mocks work only on class functions, this wraps the llm_call function
         so that it can be mocked withing the block testing framework.
         """
-        self.prompt = prompt
+        # The prompt output leaves the files' bytes out.
+        self.prompt = without_file_data(prompt)
         return await llm_call(
             credentials=credentials,
             llm_model=llm_model,
@@ -625,7 +836,20 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             ollama_host=ollama_host,
             compress_prompt_to_fit=compress_prompt_to_fit,
             execution_context=execution_context,
+            on_abandoned=self.merge_stats,
+            timeout_seconds=timeout_seconds,
         )
+
+    async def load_files(
+        self,
+        files: list[MediaFileType],
+        execution_context: "ExecutionContext | None",
+    ) -> list[LLMAttachment]:
+        """Read the files sent with the prompt (a method, so a test mock can
+        stand in for it)."""
+        if execution_context is None:
+            raise ValueError("Files can only be read while the block runs.")
+        return await load_attachments(files, execution_context)
 
     async def run(
         self,
@@ -634,11 +858,24 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         credentials: APIKeyCredentials | None = None,
         **kwargs,
     ) -> BlockOutput:
-        logger.debug(f"Calling LLM with input data: {input_data}")
-        prompt = [json.to_dict(p) for p in input_data.conversation_history or [] if p]
+        if logger.logger.isEnabledFor(logging.DEBUG):
+            # The files' data stays out of the log.
+            shown = input_data.model_copy(
+                update={
+                    "files": [],
+                    "conversation_history": without_file_data(
+                        [p for p in input_data.conversation_history or [] if p]
+                    ),
+                }
+            )
+            logger.debug(f"Calling LLM with input data: {shown}")
+        # A page count a history part carries was not counted here: drop it.
+        prompt = without_estimate_keys(
+            [json.to_dict(p) for p in input_data.conversation_history or [] if p]
+        )
 
-        values = input_data.prompt_values
-        if values:
+        if input_data.prompt_values:
+            values = strip_prompt_value_keys(input_data.prompt_values)
             input_data.prompt = await fmt.format_string(input_data.prompt, values)
             input_data.sys_prompt = await fmt.format_string(
                 input_data.sys_prompt, values
@@ -647,8 +884,11 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         if input_data.sys_prompt:
             prompt.append({"role": "system", "content": input_data.sys_prompt})
 
-        # Use a one-time unique tag to prevent collisions with user/LLM content
-        output_tag_id = self.get_collision_proof_output_tag_id()
+        # Deterministic collision-proof tag from the output spec keeps the Anthropic
+        # ephemeral system-prefix cache stable across calls with the same format.
+        output_tag_id = self.get_collision_proof_output_tag_id(
+            input_data.expected_format
+        )
         output_tag_start = f'<json_output id="{output_tag_id}">'
         if input_data.expected_format:
             sys_prompt = self.response_format_instructions(
@@ -659,27 +899,65 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             )
             prompt.append({"role": "system", "content": sys_prompt})
 
-        if input_data.prompt:
+        # A list input left with an empty entry in the builder sends "".
+        files = [file for file in input_data.files if file]
+        if files:
+            # Before reading the files: a model that reads none fails at once.
+            check_model_accepts(input_data.model)
+            attachments = await self.load_files(files, kwargs.get("execution_context"))
+            check_model_accepts(input_data.model, {a.kind for a in attachments})
+            prompt.append(
+                user_message(
+                    input_data.model.metadata.provider,
+                    input_data.prompt,
+                    attachments,
+                )
+            )
+        elif input_data.prompt:
             prompt.append({"role": "user", "content": input_data.prompt})
 
-        def validate_response(parsed: object) -> str | None:
-            try:
-                if not isinstance(parsed, dict):
-                    return f"Expected a dictionary, but got {type(parsed)}"
-                miss_keys = set(input_data.expected_format.keys()) - set(parsed.keys())
-                if miss_keys:
-                    return f"Missing keys: {miss_keys}"
-                return None
-            except JSONDecodeError as e:
-                return f"JSON decode error: {e}"
+        def validate_response(items: list[Any]) -> str | None:
+            # One line per distinct failure, however many items share it.
+            failures = [
+                f"Expected an object, but got {item_type}"
+                for item_type in dict.fromkeys(
+                    type(item) for item in items if not isinstance(item, dict)
+                )
+            ]
+            missing_keys = {
+                key
+                for item in items
+                if isinstance(item, dict)
+                for key in input_data.expected_format.keys() - item.keys()
+            }
+            if missing_keys:
+                failures.append(f"Missing keys: {missing_keys}")
+            return "\n".join(failures) or None
 
         error_feedback_message = ""
-        refusal: PromptRefusedError | None = None
+        refusal: PromptRefusedError | RequestTooLargeError | None = None
         llm_model = input_data.model
         total_provider_cost: float | None = None
+        per_attempt_timeout = LLM_REQUEST_TIMEOUT_SECONDS
+        min_attempt_timeout = min(LLM_MIN_ATTEMPT_SECONDS, per_attempt_timeout / 2)
+        deadline = _now() + per_attempt_timeout
 
+        attempt_timeout = per_attempt_timeout
         for retry_count in range(input_data.retry):
-            logger.debug(f"LLM request: {prompt}")
+            if retry_count:
+                attempt_timeout = remaining_attempt_timeout(
+                    deadline, per_attempt_timeout, _now()
+                )
+                if attempt_timeout < min_attempt_timeout:
+                    # Keep the last attempt's error: it says why none succeeded.
+                    error_feedback_message = (
+                        f"LLM retry budget of {per_attempt_timeout}s ran out after "
+                        f"{retry_count} attempt(s) without a valid response. "
+                        f"Last error: {error_feedback_message}"
+                    )
+                    break
+            if logger.logger.isEnabledFor(logging.DEBUG):
+                logger.debug(f"LLM request: {without_file_data(prompt)}")
             try:
                 llm_response = await self.llm_call(
                     credentials=credentials,
@@ -693,6 +971,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                     ollama_host=input_data.ollama_host,
                     max_tokens=input_data.max_tokens,
                     execution_context=kwargs.get("execution_context"),
+                    timeout_seconds=attempt_timeout,
                 )
                 response_text = llm_response.response
                 # Accumulate token counts and provider_cost for every attempt
@@ -759,19 +1038,13 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                             )
                             continue
 
-                    validation_errors = "\n".join(
-                        [
-                            validation_error
-                            for response_item in (
-                                response_obj
-                                if isinstance(response_obj, list)
-                                else [response_obj]
-                            )
-                            if (validation_error := validate_response(response_item))
-                        ]
+                    validation_error = validate_response(
+                        response_obj
+                        if isinstance(response_obj, list)
+                        else [response_obj]
                     )
 
-                    if not validation_errors:
+                    if not validation_error:
                         self.merge_stats(
                             NodeExecutionStats(
                                 llm_call_count=retry_count + 1,
@@ -790,7 +1063,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
 
                     prompt.append({"role": "assistant", "content": response_text})
                     error_feedback_message = self.invalid_response_feedback(
-                        validation_errors,
+                        validation_error,
                         was_parseable=True,
                         list_mode=input_data.list_result,
                         pure_json_mode=input_data.force_json_output,
@@ -817,24 +1090,35 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                     # account stays empty however many times we ask.
                     error_feedback_message = str(e)
                     break
-                if isinstance(e, PromptRefusedError):
-                    # A judgement on the prompt itself, like the user errors below.
+                if isinstance(e, (PromptRefusedError, RequestTooLargeError)):
+                    # A judgement on the prompt itself, like the user errors below;
+                    # the same request is refused the same way every time.
                     refusal = e
                     break
-                is_user_error = (
+                # Invalid models cannot recover on retry; other 400s can still
+                # use the context-length recovery below.
+                invalid_model_error = is_invalid_model_error(e)
+                is_user_error = invalid_model_error or (
                     isinstance(e, (anthropic.APIStatusError, openai.APIStatusError))
                     and e.status_code in USER_ERROR_STATUS_CODES
                 )
                 if is_user_error:
-                    logger.warning(f"Error calling LLM: {e}")
-                    error_feedback_message = f"Error calling LLM: {e}"
+                    error_feedback_message = format_llm_error_message(
+                        e, llm_model, is_invalid_model=invalid_model_error
+                    )
+                    logger.warning(error_feedback_message)
                     break
                 # The SDKs' own timeout types do NOT subclass builtin
                 # TimeoutError, so they must be named explicitly or a
                 # connect/read timeout burns the full retry budget.
                 if isinstance(
                     e,
-                    (TimeoutError, openai.APITimeoutError, anthropic.APITimeoutError),
+                    (
+                        TimeoutError,
+                        openai.APITimeoutError,
+                        anthropic.APITimeoutError,
+                        groq.APITimeoutError,
+                    ),
                 ):
                     # Already classified and logged at the llm_call seam.
                     # A request that hung once will most likely hang again on
@@ -850,7 +1134,8 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                 ):
                     if input_data.max_tokens is None:
                         input_data.max_tokens = llm_model.max_output_tokens or 4096
-                    input_data.max_tokens = int(input_data.max_tokens * 0.85)
+                    # Zero means "use the model cap" downstream, undoing the reduction.
+                    input_data.max_tokens = max(1, int(input_data.max_tokens * 0.85))
                     logger.debug(
                         f"Reducing max_tokens to {input_data.max_tokens} for next attempt"
                     )
@@ -984,8 +1269,14 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         )
         return json.loads(json_output)
 
-    def get_collision_proof_output_tag_id(self) -> str:
-        return secrets.token_hex(8)
+    def get_collision_proof_output_tag_id(
+        self, expected_format: dict[str, str] | None = None
+    ) -> str:
+        # Hash the output spec so the tag is identical across calls with the same
+        # format (stable Anthropic cache_control prefix) while remaining
+        # collision-resistant against user/LLM content.
+        spec = repr(sorted((expected_format or {}).items()))
+        return hashlib.sha256(spec.encode("utf-8")).hexdigest()[:16]
 
 
 def trim_prompt(s: str) -> str:
@@ -996,7 +1287,10 @@ def trim_prompt(s: str) -> str:
 
 def _log_timeout_outcome(
     *,
-    elapsed: float,
+    started: float,
+    cut_off: float,
+    attempts: HttpAttemptLog,
+    timeout_seconds: float,
     llm_model: LLMModel,
     execution_context: "ExecutionContext | None",
     error: BaseException,
@@ -1008,11 +1302,19 @@ def _log_timeout_outcome(
     a provider incident aggregates into one issue instead of thousands. Sentry
     is the only surface — see #14292 for the paging decision.
     """
-    budget = LLM_REQUEST_TIMEOUT_SECONDS
-    if elapsed < budget * _SPEND_BURNED_ELAPSED_FRACTION:
+    budget = timeout_seconds
+    elapsed = cut_off - started
+    in_flight, in_flight_source = _in_flight_at_cut_off(started, cut_off, attempts)
+    threshold = budget * _SPEND_BURNED_ELAPSED_FRACTION
+    if attempts.starts:
+        threshold = min(threshold, _SPEND_BURNED_MIN_IN_FLIGHT_SECONDS)
+    if in_flight < threshold:
         logger.warning(
-            f"LLM call timed out after {elapsed:.1f}s, below the "
-            f"mid-inference alert threshold, not retrying: {error}"
+            f"LLM call timed out after {elapsed:.1f}s and "
+            f"{len(attempts.starts)} HTTP attempt(s) (statuses "
+            f"{attempts.statuses}); final request open {in_flight:.1f}s "
+            f"({in_flight_source}), below the mid-inference alert threshold, "
+            f"not retrying: {error}"
         )
         return
 
@@ -1025,6 +1327,10 @@ def _log_timeout_outcome(
             "json_fields": {
                 "elapsed_seconds": round(elapsed, 1),
                 "configured_timeout_seconds": budget,
+                "last_request_in_flight_seconds": round(in_flight, 1),
+                "http_attempts": len(attempts.starts),
+                "response_statuses": attempts.statuses,
+                "in_flight_source": in_flight_source,
                 "provider": llm_model.metadata.provider,
                 "model": llm_model.value,
                 # A bare asyncio.TimeoutError stringifies to "", which would
@@ -1040,12 +1346,39 @@ def _log_timeout_outcome(
     )
 
 
-def _block_timeout_error(llm_model: LLMModel, max_tokens: int | None) -> TimeoutError:
-    """Provider-agnostic timeout text plus the one remedy only blocks expose."""
+def _in_flight_at_cut_off(
+    started: float, cut_off: float, attempts: HttpAttemptLog
+) -> tuple[float, str]:
+    """How long the request the timeout cut off had been open at ``cut_off``,
+    and how that was measured.
+
+    Only the last request can have been cut off: every earlier one had already
+    ended. An error response bills nothing, so if the last request has one, the
+    SDK was only waiting out its retry backoff and nothing was cut off (#16173).
+    """
+    if not attempts.starts:
+        # A provider path without the hooks: the whole call is all there is.
+        return cut_off - started, "elapsed_fallback"
+    status = attempts.statuses[-1]
+    if status is not None and status >= 400:
+        return 0.0, "retry_backoff"
+    # No response yet, or a 2xx whose body was still arriving.
+    return cut_off - attempts.starts[-1], "last_request"
+
+
+def _block_timeout_error(
+    llm_model: LLMModel, max_tokens: int | None, timeout_seconds: float
+) -> TimeoutError:
+    """Provider-agnostic timeout text plus the one remedy only blocks expose.
+
+    A retry's timeout is what was left of the shared deadline on the real
+    clock, so the message rounds it to a tenth of a second.
+    """
     budget = max_tokens or llm_model.max_output_tokens
     hint = f" (currently {budget})" if budget else ""
+    target = f"{llm_model.metadata.provider}/{llm_model.value}"
     return TimeoutError(
-        f"{timeout_error(f'{llm_model.metadata.provider}/{llm_model.value}', LLM_REQUEST_TIMEOUT_SECONDS)}"
+        f"{timeout_error(target, round(timeout_seconds, 1))}"
         f" You can also lower the advanced Max Tokens setting{hint}."
     )
 
@@ -1062,6 +1395,7 @@ class AITextGeneratorBlock(AIBlockBase):
             description="The language model to use for answering the prompt.",
             advanced=False,
         )
+        files: list[MediaFileType] = FilesField()
         credentials: AICredentials = AICredentialsField()
         sys_prompt: str = SchemaField(
             title="System Prompt",
@@ -1122,13 +1456,13 @@ class AITextGeneratorBlock(AIBlockBase):
         execution_context: "ExecutionContext | None" = None,
     ) -> dict:
         block = AIStructuredResponseGeneratorBlock()
-        response = await block.run_once(
+        response = await self.run_inner_block(
+            block,
             input_data,
             "response",
             credentials=credentials,
             execution_context=execution_context,
         )
-        self.merge_llm_stats(block)
         return response["response"]
 
     async def run(
@@ -1300,13 +1634,13 @@ class AITextSummarizerBlock(AIBlockBase):
         execution_context: "ExecutionContext | None" = None,
     ) -> dict:
         block = AIStructuredResponseGeneratorBlock()
-        response = await block.run_once(
+        response = await self.run_inner_block(
+            block,
             input_data,
             "response",
             credentials=credentials,
             execution_context=execution_context,
         )
-        self.merge_llm_stats(block)
         return response
 
     async def _summarize_chunk(
@@ -1386,7 +1720,8 @@ class AITextSummarizerBlock(AIBlockBase):
         else:
             # If combined summaries are still too long, recursively summarize
             block = AITextSummarizerBlock()
-            return await block.run_once(
+            return await self.run_inner_block(
+                block,
                 AITextSummarizerBlock.Input(
                     text=combined_text,
                     credentials=input_data.credentials,
@@ -1477,13 +1812,13 @@ class AIConversationBlock(AIBlockBase):
         execution_context: "ExecutionContext | None" = None,
     ) -> dict:
         block = AIStructuredResponseGeneratorBlock()
-        response = await block.run_once(
+        response = await self.run_inner_block(
+            block,
             input_data,
             "response",
             credentials=credentials,
             execution_context=execution_context,
         )
-        self.merge_llm_stats(block)
         return response
 
     async def run(
@@ -1635,13 +1970,13 @@ class AIListGeneratorBlock(AIBlockBase):
         execution_context: "ExecutionContext | None" = None,
     ) -> dict[str, Any]:
         llm_block = AIStructuredResponseGeneratorBlock()
-        response = await llm_block.run_once(
+        response = await self.run_inner_block(
+            llm_block,
             input_data,
             "response",
             credentials=credentials,
             execution_context=execution_context,
         )
-        self.merge_llm_stats(llm_block)
         return response
 
     async def run(
