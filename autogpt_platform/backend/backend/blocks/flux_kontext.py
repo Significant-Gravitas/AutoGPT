@@ -44,6 +44,7 @@ class ImageEditorModel(str, Enum):
     FLUX_KONTEXT_MAX = "Flux Kontext Max"
     NANO_BANANA_PRO = "Nano Banana Pro"
     NANO_BANANA_2 = "Nano Banana 2"
+    NANO_BANANA_3 = "Nano Banana 3"
 
     @property
     def api_name(self) -> str:
@@ -52,6 +53,7 @@ class ImageEditorModel(str, Enum):
             "FLUX_KONTEXT_MAX": "black-forest-labs/flux-kontext-max",
             "NANO_BANANA_PRO": "google/nano-banana-pro",
             "NANO_BANANA_2": "google/nano-banana-2",
+            "NANO_BANANA_3": "google/nano-banana-3",
         }
         return _map[self.name]
 
@@ -107,7 +109,7 @@ class AIImageEditorBlock(Block):
         )
         model: ImageEditorModel = SchemaField(
             description="Model variant to use",
-            default=ImageEditorModel.NANO_BANANA_2,
+            default=ImageEditorModel.NANO_BANANA_3,
             title="Model",
         )
 
@@ -131,7 +133,7 @@ class AIImageEditorBlock(Block):
                 "input_image": "data:image/png;base64,MQ==",
                 "aspect_ratio": AspectRatio.MATCH_INPUT_IMAGE,
                 "seed": None,
-                "model": ImageEditorModel.NANO_BANANA_2,
+                "model": ImageEditorModel.NANO_BANANA_3,
                 "credentials": TEST_CREDENTIALS_INPUT,
             },
             test_output=[
@@ -199,6 +201,7 @@ class AIImageEditorBlock(Block):
         is_nano_banana = model in (
             ImageEditorModel.NANO_BANANA_PRO,
             ImageEditorModel.NANO_BANANA_2,
+            ImageEditorModel.NANO_BANANA_3,
         )
         if is_nano_banana:
             input_params: dict = {
@@ -210,6 +213,10 @@ class AIImageEditorBlock(Block):
             # NB API expects "image_input" as a list, unlike Flux's single "input_image"
             if input_image_b64:
                 input_params["image_input"] = [input_image_b64]
+            if model == ImageEditorModel.NANO_BANANA_3:
+                # Replicate bills Nano Banana 3 by output resolution; pin the
+                # tier that block_cost_config.py prices.
+                input_params["resolution"] = "1K"
         else:
             input_params = {
                 "prompt": prompt,
