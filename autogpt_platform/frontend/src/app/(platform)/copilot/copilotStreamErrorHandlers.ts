@@ -77,6 +77,11 @@ const TOAST_BY_BACKEND_CODE: Record<
     fallbackDescription:
       "Wait for one of your tasks to finish, then try again.",
   },
+  local_pc_folder_changed: {
+    title: "This chat's folder has changed",
+    fallbackDescription:
+      "The folder this chat uses on your computer was moved or replaced, or can't be reached. Start a new chat and pick the folder again.",
+  },
   max_budget_exhausted: {
     title: "Turn budget reached",
     fallbackDescription:
@@ -263,12 +268,15 @@ export function handleStreamError({
     return;
   }
 
-  // 3. Authentication failures (from getCopilotAuthHeaders or 401 responses)
+  // 3. Authentication failures (from getCopilotAuthHeaders or 401 responses).
+  // It is the error's text that is read, not a response's status: "401"
+  // counts only as a whole word in it, never inside a longer one such as an
+  // id.
   const isAuthError =
     errorDetail.includes("Authentication failed") ||
     errorDetail.includes("Unauthorized") ||
     errorDetail.includes("Not authenticated") ||
-    errorDetail.toLowerCase().includes("401");
+    /\b401\b/.test(errorDetail);
   if (isAuthError) {
     toast({
       title: "Authentication error",

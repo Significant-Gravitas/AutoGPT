@@ -162,6 +162,18 @@ describe("auth config", () => {
     expect(jwtPlugin?.opts?.jwt.expirationTime).toBe("1h");
   });
 
+  it("signs user tokens with the rotating RSA-3072 key that service tokens use", async () => {
+    const options = await loadAuthOptions();
+    const jwtPlugin = options.plugins.find((plugin) => plugin.id === "jwt");
+    const { SIGNING_KEY_OPTIONS } = await import("../signing-keys");
+
+    expect(SIGNING_KEY_OPTIONS.jwks.keyPairConfig).toEqual({
+      alg: "RS256",
+      modulusLength: 3072,
+    });
+    expect(jwtPlugin?.opts).toMatchObject(SIGNING_KEY_OPTIONS);
+  });
+
   it("maps admin users to the admin role and everyone else to authenticated in the JWT payload", async () => {
     const options = await loadAuthOptions();
     const jwtPlugin = options.plugins.find((plugin) => plugin.id === "jwt");
@@ -239,11 +251,14 @@ describe("auth config", () => {
       google: {
         clientId: "google-client-id",
         clientSecret: "google-client-secret",
+        // Ready for a sign-in that connects (sign-in-connection.ts).
+        accessType: "offline",
+        getUserInfo: expect.any(Function),
       },
     });
   });
 
-  it("registers microsoft for sign-in only, letting the person pick an account", async () => {
+  it("registers microsoft for sign-in, letting the person pick an account", async () => {
     vi.stubEnv("AUTH_MICROSOFT_CLIENT_ID", "microsoft-client-id");
     vi.stubEnv("AUTH_MICROSOFT_CLIENT_SECRET", "microsoft-client-secret");
 
@@ -259,23 +274,24 @@ describe("auth config", () => {
       prompt: "select_account",
       disableDefaultScope: true,
       scope: ["openid", "profile", "email"],
-      // Only the redirect flow, which the sign-up policy guards, signs in.
+      // Only the redirect flow signs in until the app has a client of its
+      // own (microsoft-native-sign-in.test.ts).
       disableIdTokenSignIn: true,
     });
   });
 
-  it("sends password reset emails with the reset link", async () => {
+  it("sends password reset emails with the reset link, back to the reset page", async () => {
     const options = await loadAuthOptions();
 
     await options.emailAndPassword.sendResetPassword({
       user: { email: "user@example.com" },
-      url: "https://platform.example.com/reset?token=abc",
+      url: "https://platform.example.com/reset/abc?callbackURL=%2Flibrary",
     });
 
     expect(sendAuthEmailMock).toHaveBeenCalledWith({
       to: "user@example.com",
       type: "reset_password",
-      url: "https://platform.example.com/reset?token=abc",
+      url: `https://platform.example.com/reset/abc?callbackURL=${encodeURIComponent("http://localhost:3000/reset-password")}`,
     });
   });
 
@@ -303,6 +319,7 @@ describe("auth config", () => {
       "bearer",
       "jwt",
       "supabase-bridge",
+      "sign-in-code",
       "next-cookies",
     ]);
   });
@@ -351,7 +368,7 @@ describe("email verification", () => {
 
 describe("team email sign-up", () => {
   type CreateUserHook = (
-    user: { email: string },
+    user: { email: string; emailVerified?: boolean },
     ctx: { path?: string } | null,
   ) => Promise<void>;
 
@@ -377,7 +394,10 @@ describe("team email sign-up", () => {
     const createUser = await loadCreateUserHook();
 
     await expect(
-      createUser({ email: "someone@agpt.co" }, { path: "/callback/google" }),
+      createUser(
+        { email: "someone@agpt.co", emailVerified: true },
+        { path: "/callback/google" },
+      ),
     ).resolves.toBeUndefined();
   });
 
@@ -420,6 +440,7 @@ describe("change email", () => {
     // the approval mail quietly fell through to the default handler and went to
     // the NEW address instead of the current one — losing the anti-takeover
     // protection. Assert the supported names, and that the dead one is gone.
+    vi.stubEnv("AUTH_REQUIRE_EMAIL_VERIFICATION", "false");
     const options = await loadAuthOptions();
     const changeEmail = options.user.changeEmail as unknown as Record<
       string,
@@ -428,8 +449,7 @@ describe("change email", () => {
 
     expect(typeof changeEmail.sendChangeEmailConfirmation).toBe("function");
     expect(changeEmail.sendChangeEmailVerification).toBeUndefined();
-    // Unverified users have no current address worth protecting, so their change
-    // applies immediately rather than being blocked behind a mail they can't get.
+    // With email verification off, an unverified user's change applies at once.
     expect(changeEmail.updateEmailWithoutVerification).toBe(true);
   });
 });

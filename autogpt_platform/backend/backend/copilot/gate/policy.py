@@ -151,7 +151,7 @@ _PLATFORM = frozenset(
 # there; Ask First still asks, as that chat runs in Auto.
 _TEAM = frozenset({"delegate_to_expert", "handoff_to_expert"})
 
-_EXTERNAL = frozenset({"browser_act"})
+_EXTERNAL = frozenset({"browser_act", "desktop_browser"})
 
 # A bot post in a chat platform the user linked: the supervisor judges it.
 _EXTERNAL_JUDGED = frozenset({"edit_chat_platform_message", "post_to_chat_platform"})
@@ -161,6 +161,9 @@ _UNGATED = frozenset(
         "connect_integration",
         "request_credential_grant",
         "resume_capability",
+        # Closes the onboarding interview it is called in, and reaches nothing
+        # outside that chat.
+        "end_interview",
         # Previews: they only park a proposal and put it to the user on its own
         # card. The confirm that applies it is what the gate holds.
         "hire_expert",
@@ -180,9 +183,16 @@ MCP_FILE_WRITE_TOOLS = frozenset({"Edit", "Write", "edit_file", "write_file"})
 MCP_FILE_READ_TOOLS = frozenset(
     {"Read", "glob", "grep", "read_file", "read_tool_result"}
 )
+# Registered the same way when a Local PC executor offers computer use: the
+# tool list it reads is a read. ``local_pc_computer`` stays unclassified, so it
+# is a platform edit unless its subject says a call reaches the disk.
+MCP_COMPUTER_READ_TOOLS = frozenset({"local_pc_computer_tools"})
 
 _EFFECTS: dict[str, Effect] = {
-    **{name: Effect.READ for name in _READ | MCP_FILE_READ_TOOLS},
+    **{
+        name: Effect.READ
+        for name in _READ | MCP_FILE_READ_TOOLS | MCP_COMPUTER_READ_TOOLS
+    },
     **{name: Effect.WORKSPACE for name in _WORKSPACE | MCP_FILE_WRITE_TOOLS},
     "bash_exec": Effect.SHELL,
     **{name: Effect.TEAM for name in _TEAM},
@@ -191,6 +201,14 @@ _EFFECTS: dict[str, Effect] = {
     **{name: Effect.EXTERNAL for name in _EXTERNAL | _BY_SUBJECT},
     **{name: Effect.UNGATED for name in _UNGATED},
 }
+
+# The policy a recorded verdict was reached under: ``chat_gate_shadow_decision``
+# carries it beside the supervisor's ``rubric_version``, so verdicts from two
+# policies are never counted as one. Raise it with any change to what the gate
+# decides for some call: this table, an effect, what can be parked, or a step
+# of ``check_action``. ``policy_test.py`` fails a change to this table until
+# the version moves with it.
+POLICY_VERSION = 1
 
 _MODE_VERDICTS: dict[AutopilotMode, dict[Effect, Verdict]] = {
     # Work in the chat's own sandbox never asks; the supervisor still holds a

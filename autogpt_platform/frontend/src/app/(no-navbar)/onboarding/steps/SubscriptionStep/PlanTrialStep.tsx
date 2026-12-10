@@ -22,7 +22,7 @@ export function PlanTrialStep({ hasPaywall }: Props) {
 }
 
 function PaywallPlanStep() {
-  const { plan, progress } = usePlan();
+  const { plan, progress, skippedDump } = usePlan();
   const paywall = usePaywallStep();
   return (
     <PlanStepCard
@@ -32,6 +32,7 @@ function PaywallPlanStep() {
       <PlanPanel
         plan={plan}
         progress={progress}
+        skippedDump={skippedDump}
         isPageTitle={paywall.isLoading}
         moment={paywall.isLoading || paywall.offer ? "trial" : "subscribe"}
       />
@@ -39,7 +40,7 @@ function PaywallPlanStep() {
         <div className="flex flex-col gap-4 bg-surface p-8" aria-busy>
           <Skeleton className="h-8 w-2/3 rounded-lg" />
           <Skeleton className="h-64 rounded-2xl" />
-          <Skeleton className="h-12 rounded-full" />
+          <Skeleton className="h-12 rounded-pill" />
         </div>
       ) : paywall.offer ? (
         <TrialPanel
@@ -69,13 +70,14 @@ function PaywallPlanStep() {
 }
 
 function PlanOnlyStep() {
-  const { plan, progress, isPending } = usePlan();
+  const { plan, progress, skippedDump, isPending } = usePlan();
   const nextStep = useOnboardingWizardStore((s) => s.nextStep);
   return (
     <PlanStepCard labelledBy={PLAN_HEADING_ID} twoColumns={false}>
       <PlanPanel
         plan={plan}
         progress={progress}
+        skippedDump={skippedDump}
         moment="continue"
         standalone
         footer={
