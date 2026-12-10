@@ -37,6 +37,21 @@ export async function personalOrg(page: Page) {
   return only;
 }
 
+/**
+ * Why this run can't make a team organization, or undefined when it can.
+ * Making one writes the stack's database (see createTeamOrg), which needs
+ * PLAYWRIGHT_JOURNEY_DATABASE_URL or DATABASE_URL; a preview has neither.
+ */
+export function teamOrgUnavailable(): string | undefined {
+  if (process.env.PLAYWRIGHT_JOURNEY_DATABASE_URL ?? process.env.DATABASE_URL) {
+    return undefined;
+  }
+  return (
+    "making a team organization writes the stack's database: set " +
+    "PLAYWRIGHT_JOURNEY_DATABASE_URL (or DATABASE_URL) to the stack's"
+  );
+}
+
 /** A team organization the user owns. The hosted stack refuses to create one
  * until SHOW_ORG_SETTINGS is on (`orgs/rollout.py`), so it is made the way an
  * operator would, in the stack's database: the rows `create_org` in

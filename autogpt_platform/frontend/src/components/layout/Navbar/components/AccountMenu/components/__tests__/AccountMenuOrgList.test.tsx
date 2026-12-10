@@ -1,8 +1,10 @@
+import { getGetFeatureFlagsQueryKey } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { server } from "@/mocks/mock-server";
 import { Flag } from "@/services/feature-flags/use-get-flag";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -49,20 +51,27 @@ const PRIVATE_TEAM = {
 };
 
 // The flags /api/feature-flags serves: organizations on, off, or no flag
-// service at all (every flag its default). Returns whether they were read.
+// service at all (every flag its default).
 function serveOrgCreation(enabled: boolean | null) {
-  const served = { read: false };
   const body =
     enabled === null
       ? { flags: {}, configured: false }
       : { flags: { [Flag.SHOW_ORG_SETTINGS]: enabled }, configured: true };
-  server.use(
-    http.get("*/api/feature-flags", () => {
-      served.read = true;
-      return HttpResponse.json(body);
-    }),
+  server.use(http.get("*/api/feature-flags", () => HttpResponse.json(body)));
+}
+
+// Waits until the served flags are in the cache, so a check that the button
+// is absent reads the served answer, not the default shown before it lands.
+async function flagsAnswered(queryClient: QueryClient) {
+  const [flagsPath] = getGetFeatureFlagsQueryKey();
+  await waitFor(() =>
+    expect(
+      queryClient
+        .getQueryCache()
+        .findAll({ queryKey: [flagsPath] })
+        .some((query) => query.state.status === "success"),
+    ).toBe(true),
   );
-  return served;
 }
 
 function seedStore(overrides = {}) {
@@ -110,12 +119,15 @@ describe("AccountMenuOrgList", () => {
   ])(
     "hides Create organization while the flag is %s, and keeps the rest of the menu",
     async (_state, enabled) => {
-      const flags = serveOrgCreation(enabled);
+      serveOrgCreation(enabled);
       seedStore();
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
 
-      render(<AccountMenuOrgList />);
+      render(<AccountMenuOrgList />, { queryClient });
 
-      await waitFor(() => expect(flags.read).toBe(true));
+      await flagsAnswered(queryClient);
       expect(screen.getByText(COMPANY_ORG.name)).toBeDefined();
       expect(screen.getByText(PRIVATE_TEAM.name)).toBeDefined();
       expect(screen.getByText("Manage teams")).toBeDefined();

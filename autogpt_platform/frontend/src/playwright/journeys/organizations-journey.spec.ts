@@ -46,8 +46,14 @@ import {
   listOrgs,
   personalOrg,
   removeMember,
+  teamOrgUnavailable,
   type Org,
 } from "./organizations";
+
+// The tests that need a team organization make it in the stack's database
+// (making one through the app is off); on a run that can't reach it, such as
+// a preview, they skip and the rest still run.
+const noTeamOrgs = teamOrgUnavailable();
 
 // A person in two organizations: the personal one every user has, and a team
 // one they made. The app lists both in the account menu and lets them switch.
@@ -123,6 +129,8 @@ const test = journeyTest.extend<{ teamOrgs: TeamOrgs; member: Person }>({
 });
 
 test.describe("organizations journey: switching", () => {
+  test.skip(Boolean(noTeamOrgs), noTeamOrgs);
+
   test(
     "a person in two organizations sees only the active one's workflows in the Library, and the first one's again on switching back",
     {
@@ -278,6 +286,7 @@ test.describe("organizations journey: switching", () => {
 });
 
 test.describe("organizations journey: members", () => {
+  test.skip(Boolean(noTeamOrgs), noTeamOrgs);
   test.use({ expectedResponses: [REFUSED_WORKFLOW] });
 
   test(
@@ -370,6 +379,7 @@ test.describe("organizations journey: members", () => {
 });
 
 test.describe("organizations journey: links", () => {
+  test.skip(Boolean(noTeamOrgs), noTeamOrgs);
   test.use({ expectedResponses: [REFUSED_WORKFLOW_OR_ENTRY] });
 
   test(
