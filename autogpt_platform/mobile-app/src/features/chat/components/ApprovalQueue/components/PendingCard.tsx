@@ -64,7 +64,7 @@ export function PendingCard({ item, status, failed, onOpen, onApprove, onReject 
       </Pressable>
       {failed ? (
         <Text accessibilityLiveRegion="polite" style={styles.error}>
-          {"Couldn't send your answer. Nothing ran. Try again."}
+          {"Couldn't confirm your answer. Check the chat before trying again."}
         </Text>
       ) : null}
       <View style={styles.actions}>

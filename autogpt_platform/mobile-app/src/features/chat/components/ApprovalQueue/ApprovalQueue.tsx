@@ -5,6 +5,7 @@ import type { ToastState } from "@/components/useToast";
 import { createStyles, radius, spacing, type } from "@/lib/theme";
 
 import { ApprovalSheet } from "./components/ApprovalSheet/ApprovalSheet";
+import { FollowTurn } from "./components/FollowTurn";
 import { PendingCard } from "./components/PendingCard";
 import { ReceiptLine } from "./components/ReceiptLine";
 import { ReceiptLinger } from "./components/ReceiptLinger";
@@ -29,7 +30,7 @@ export function ApprovalQueue({ sessionID, isBusy, recipientName, onTurnFollows,
   if (!current && queue.receipts.length === 0) return null;
 
   const who = recipientName ?? "This expert";
-  const anyBusy = queue.pending.some((item) => queue.statusOf(item.reviewId) !== "idle");
+  const anyBusy = queue.pending.some((item) => queue.statusOf(item.key) !== "idle");
 
   return (
     <View accessibilityLabel="Waiting for you" style={styles.card}>
@@ -45,9 +46,9 @@ export function ApprovalQueue({ sessionID, isBusy, recipientName, onTurnFollows,
           </View>
           <PendingCard
             item={current}
-            status={queue.statusOf(current.reviewId)}
-            failed={queue.hasFailed(current.reviewId)}
-            onOpen={() => queue.open(current.reviewId)}
+            status={queue.statusOf(current.key)}
+            failed={queue.hasFailed(current.key)}
+            onOpen={() => queue.open(current.key)}
             onApprove={() => void queue.answer(current, true)}
             onReject={() => void queue.answer(current, false)}
           />
@@ -56,7 +57,7 @@ export function ApprovalQueue({ sessionID, isBusy, recipientName, onTurnFollows,
       {queue.receipts.length > 0 ? (
         <View accessibilityLiveRegion="polite" style={styles.receipts}>
           {queue.receipts.slice(-RECEIPTS_SHOWN).map((receipt) => (
-            <ReceiptLine key={receipt.item.reviewId} receipt={receipt} />
+            <ReceiptLine key={receipt.item.key} receipt={receipt} />
           ))}
         </View>
       ) : null}
@@ -76,10 +77,13 @@ export function ApprovalQueue({ sessionID, isBusy, recipientName, onTurnFollows,
         </View>
       ) : null}
       {queue.isSettled ? <ReceiptLinger onDone={queue.clearReceipts} /> : null}
+      {queue.elsewhereFollowKey ? (
+        <FollowTurn key={queue.elsewhereFollowKey} onFollow={onTurnFollows} />
+      ) : null}
       <ApprovalSheet
         item={queue.openItem}
-        status={queue.openItem ? queue.statusOf(queue.openItem.reviewId) : "idle"}
-        failed={queue.openItem ? queue.hasFailed(queue.openItem.reviewId) : false}
+        status={queue.openItem ? queue.statusOf(queue.openItem.key) : "idle"}
+        failed={queue.openItem ? queue.hasFailed(queue.openItem.key) : false}
         who={who}
         onAnswer={(item, approved, rule, scope) => void queue.answer(item, approved, rule, scope)}
         onClose={queue.close}

@@ -50,7 +50,7 @@ export function ApprovalSheet({ item, status, failed, who, onAnswer, onClose }: 
         <RequestDetails item={open} />
         {failed ? (
           <Text accessibilityLiveRegion="polite" style={styles.error}>
-            {"Couldn't send your answer. Nothing ran. Try again."}
+            {"Couldn't confirm your answer. Check the chat before trying again."}
           </Text>
         ) : null}
         <View style={styles.actions}>

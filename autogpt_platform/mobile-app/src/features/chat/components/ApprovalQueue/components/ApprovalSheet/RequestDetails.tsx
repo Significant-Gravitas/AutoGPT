@@ -11,7 +11,7 @@ interface Props {
 /** What the call would send, spend or change, in full. */
 export function RequestDetails({ item }: Props) {
   const styles = useStyles();
-  const rows = fieldRows(item);
+  const rows = fieldRows(item, { full: true });
   const tables = item.preview?.tables.filter((table) => table.name || table.fields.length) ?? [];
 
   return (

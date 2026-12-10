@@ -132,8 +132,46 @@ test("sends a rule only with an approval", () => {
 
 test("a card gone from the list without an answer here was answered elsewhere", () => {
   const [a, b, c] = ["a", "b", "c"].map((id) => toApprovalItem(review(id, email)));
-  const gone = goneElsewhere([a, b, c], [c], new Set([a.reviewId]));
+  const gone = goneElsewhere([a, b, c], [c], new Set([a.key]));
   expect(gone.map((item) => item.reviewId)).toEqual([b.reviewId]);
+});
+
+test("a request asked again under the same review id is a new card", () => {
+  const first = toApprovalItem(review("a", { ...email, held_generation: "g1" }));
+  const again = toApprovalItem(review("a", { ...email, held_generation: "g2" }));
+  expect(again.reviewId).toBe(first.reviewId);
+  expect(again.key).not.toBe(first.key);
+  expect(goneElsewhere([first], [again], new Set()).map((item) => item.key)).toEqual([first.key]);
+});
+
+test("counts the ids the server did not name, and shows an unnamed one as its id", () => {
+  const item = toApprovalItem(
+    review("a", {
+      tool: "move_agents_to_folder",
+      arguments: { agent_ids: ["w1", "w2", "w3", "w4", "w5", "w6"] },
+      references: [
+        { key: "agent_ids", id: "w1", name: "Leads" },
+        { key: "agent_ids", id: "w2", name: null },
+        { key: "agent_ids", id: "w3", name: "Digest" },
+        { key: "agent_ids", id: "w4", name: "Invoices" },
+        { key: "agent_ids", id: "w5", name: "Triage" },
+      ],
+      reference_totals: { agent_ids: 6 },
+    }),
+  );
+  expect(fieldRows(item)[0].value).toBe("Leads, w2, Digest +3 more");
+  expect(fieldRows(item, { full: true })[0].value).toBe(
+    "Leads, w2, Digest, Invoices, Triage +1 more",
+  );
+});
+
+test("the full request lists every value; the card cuts a long list short", () => {
+  const ids = ["m1", "m2", "m3", "m4", "m5", "m6"];
+  const item = toApprovalItem(
+    review("a", { tool: "memory_forget_confirm", arguments: { memory_ids: ids } }),
+  );
+  expect(fieldRows(item)[0].value).toBe("m1, m2, m3 +3 more");
+  expect(fieldRows(item, { full: true })[0].value).toBe(ids.join(", "));
 });
 
 test("answers given before the chat opened come back as receipts", () => {

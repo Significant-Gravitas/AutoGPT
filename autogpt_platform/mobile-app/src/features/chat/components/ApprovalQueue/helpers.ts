@@ -9,6 +9,9 @@ import { OTTO_NAME } from "@/lib/otto";
 
 // Held calls in a chat; any other review belongs to a workflow run.
 const GATE_PREFIX = "copilot-node-gate-";
+// The server reuses a review id when the same call needs asking again; this
+// tells the second request from the first.
+const GENERATION = "held_generation";
 const REDACTED = "[redacted]";
 const LIST_MAX = 5;
 const LIST_SHOWN = 3;
@@ -31,11 +34,15 @@ export interface PreviewTable {
 
 export interface ApprovalItem {
   reviewId: string;
+  /** One request: its review id and which time it was asked. */
+  key: string;
   toolName: string;
   args: Record<string, unknown>;
   fields: { key: string; label: string; format: string | null }[];
   clipped: string[];
-  references: { key: string; name: string | null }[];
+  references: { key: string; id: string; name: string | null }[];
+  /** How many ids each referenced argument held; the server names only the first few. */
+  referenceTotals: Record<string, number>;
   subject: { kind: string; name: string; irreversible: boolean };
   reason: string;
   reasonKind: string;
@@ -83,6 +90,7 @@ export function toApprovalItem(review: PendingReview): ApprovalItem {
   const preview = toPreview(payload.preview);
   return {
     reviewId: review.node_exec_id,
+    key: `${review.node_exec_id}@${str(payload, GENERATION) ?? review.created_at}`,
     toolName,
     args: asObject(payload.arguments) ?? {},
     fields: asArray(payload.fields)
@@ -95,8 +103,10 @@ export function toApprovalItem(review: PendingReview): ApprovalItem {
     references: asArray(payload.references).flatMap((value) => {
       const ref = asObject(value) ?? {};
       const key = str(ref, "key");
-      return key ? [{ key, name: str(ref, "name") }] : [];
+      const id = str(ref, "id");
+      return key && id ? [{ key, id, name: str(ref, "name") }] : [];
     }),
+    referenceTotals: toTotals(payload.reference_totals),
     subject: {
       kind: str(subject, "kind") ?? "tool",
       name: str(subject, "name") ?? toolName,
@@ -186,8 +196,8 @@ export function goneElsewhere(
   current: ApprovalItem[],
   answeredHere: Set<string>,
 ) {
-  const now = new Set(current.map((item) => item.reviewId));
-  return previous.filter((item) => !now.has(item.reviewId) && !answeredHere.has(item.reviewId));
+  const now = new Set(current.map((item) => item.key));
+  return previous.filter((item) => !now.has(item.key) && !answeredHere.has(item.key));
 }
 
 export function reviewAnswer(
@@ -247,8 +257,11 @@ export function ruleCopy(rule: ChatRule, scope: RuleScope, item: ApprovalItem, w
   };
 }
 
-/** The inputs a card shows, in order, as label and readable value. */
-export function fieldRows(item: ApprovalItem): FieldRow[] {
+/**
+ * The inputs a card shows, in order, as label and readable value. A long list
+ * is cut short unless `full`, for the sheet that shows the whole request.
+ */
+export function fieldRows(item: ApprovalItem, { full = false } = {}): FieldRow[] {
   if (isHeldRead(item)) return [];
   const hidden = [...item.headlineKeys, ...(item.preview?.covers ?? [])];
   const present = [...new Set([...item.fields.map((f) => f.key), ...Object.keys(item.args)])].filter(
@@ -260,7 +273,7 @@ export function fieldRows(item: ApprovalItem): FieldRow[] {
   return keys.map((key) => ({
     key,
     label: item.fields.find((field) => field.key === key)?.label ?? humanize(key),
-    value: valueText(item, key),
+    value: valueText(item, key, full),
   }));
 }
 
@@ -285,17 +298,25 @@ export function fieldCount(count: number) {
   return count === 1 ? "1 field" : `${count} fields`;
 }
 
-function valueText(item: ApprovalItem, key: string) {
+function valueText(item: ApprovalItem, key: string, full: boolean) {
   const value = item.args[key];
-  const names = item.references
-    .filter((ref) => ref.key === key && ref.name)
-    .map((ref) => ref.name as string);
-  if (names.length > 0) return listText(names);
+  const refs = item.references.filter((ref) => ref.key === key);
+  // An id the server could not name shows as itself; ids past the named few count as more.
+  if (refs.some((ref) => ref.name)) {
+    const total = Math.max(item.referenceTotals[key] ?? refs.length, refs.length);
+    return listText(
+      refs.map((ref) => ref.name ?? ref.id),
+      full,
+      total,
+    );
+  }
   const format = item.fields.find((field) => field.key === key)?.format;
   if (format === "seconds" && typeof value === "number" && value >= 0) return durationText(value);
   if (value === REDACTED) return "Hidden";
   if (Array.isArray(value)) {
-    return value.every(isScalar) ? listText(value.map(scalarText)) : JSON.stringify(value, null, 2);
+    return value.every(isScalar)
+      ? listText(value.map(scalarText), full)
+      : JSON.stringify(value, null, 2);
   }
   if (value && typeof value === "object") {
     const entries = Object.entries(value);
@@ -307,9 +328,10 @@ function valueText(item: ApprovalItem, key: string) {
   return item.clipped.includes(key) ? `${text}…` : text;
 }
 
-function listText(values: string[]) {
-  if (values.length <= LIST_MAX) return values.join(", ");
-  return `${values.slice(0, LIST_SHOWN).join(", ")} +${values.length - LIST_SHOWN} more`;
+function listText(values: string[], full: boolean, total = values.length) {
+  const shown = full || total <= LIST_MAX ? values : values.slice(0, LIST_SHOWN);
+  const more = total - shown.length;
+  return more > 0 ? `${shown.join(", ")} +${more} more` : shown.join(", ");
 }
 
 const UNITS = [
@@ -413,6 +435,14 @@ function asObject(value: unknown): Record<string, unknown> | null {
   return parsed && typeof parsed === "object" && !Array.isArray(parsed)
     ? (parsed as Record<string, unknown>)
     : null;
+}
+
+function toTotals(raw: unknown): Record<string, number> {
+  return Object.fromEntries(
+    Object.entries(asObject(raw) ?? {}).filter(
+      (entry): entry is [string, number] => typeof entry[1] === "number",
+    ),
+  );
 }
 
 function asArray(value: unknown): unknown[] {

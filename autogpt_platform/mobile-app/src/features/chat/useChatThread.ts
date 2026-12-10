@@ -191,28 +191,48 @@ export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args
   }
 
   // An answered approval card starts the chat's next turn on the server; wait
-  // for it, then show it and pick its stream up.
+  // for it, then show it and pick its stream up. A follow asked for while a
+  // stream runs or another follow waits is queued, and runs once that is done.
   async function followServerTurn() {
-    if (isChatBusy()) {
+    if (isChatBusy() || isFollowing.current) {
       followPending.current = true;
       return;
     }
-    if (isFollowing.current) return;
     isFollowing.current = true;
+    let isTurnFound = false;
     try {
-      for (let attempt = 1; attempt <= FOLLOW_ATTEMPTS; attempt += 1) {
-        if (attempt > 1) await new Promise((resolve) => setTimeout(resolve, FOLLOW_INTERVAL_MS));
-        if (!isMounted.current || isChatBusy()) return;
-        if (isSyncing.current) continue;
-        const fresh = await getSession(sessionID);
-        // A quick turn may be over already: the last try shows what landed.
-        if (!fresh.active_stream && attempt < FOLLOW_ATTEMPTS) continue;
-        if (isMounted.current && !isSyncing.current && !isChatBusy()) await syncWithServer();
-        return;
-      }
+      isTurnFound = await waitForServerTurn();
     } finally {
+      // Released before the turn streams, so an answer given during it queues.
       isFollowing.current = false;
     }
+    if (isTurnFound && isMounted.current && !isSyncing.current && !isChatBusy())
+      await syncWithServer();
+    if (followPending.current && isMounted.current && !isChatBusy()) {
+      followPending.current = false;
+      await followServerTurn();
+    }
+  }
+
+  // True once the server's turn is there to show; false when this follow
+  // gave way to a stream, a history load or an unmount.
+  async function waitForServerTurn() {
+    for (let attempt = 1; attempt <= FOLLOW_ATTEMPTS; attempt += 1) {
+      if (attempt > 1) await new Promise((resolve) => setTimeout(resolve, FOLLOW_INTERVAL_MS));
+      if (!isMounted.current) return false;
+      if (isChatBusy()) {
+        followPending.current = true;
+        return false;
+      }
+      if (isSyncing.current) {
+        if (earlier.deferUntilLoaded("follow")) return false;
+        continue;
+      }
+      const fresh = await getSession(sessionID);
+      // A quick turn may be over already: the last try shows what landed.
+      if (fresh.active_stream || attempt === FOLLOW_ATTEMPTS) return true;
+    }
+    return false;
   }
 
   useMountEffect(() => {
@@ -262,7 +282,7 @@ export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args
   }
 
   function loadEarlier() {
-    return earlier.loadEarlier({ sync: syncWithServer, recover });
+    return earlier.loadEarlier({ follow: followServerTurn, sync: syncWithServer, recover });
   }
 
   async function stop() {

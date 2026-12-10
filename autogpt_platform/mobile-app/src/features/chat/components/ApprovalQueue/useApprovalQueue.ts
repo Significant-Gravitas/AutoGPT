@@ -66,12 +66,12 @@ export function useApprovalQueue({ sessionID, isBusy, onTurnFollows, onToast }: 
   const [seen, setSeen] = useState<{ key: string; items: ApprovalItem[] } | null>(null);
 
   const items = queueItems(waiting.data);
-  const itemsKey = items.map((item) => item.reviewId).join(",");
+  const itemsKey = items.map((item) => item.key).join(",");
   // A card that leaves the server's list without an answer from here was
   // answered on the web or on Home.
   if (waiting.data && seen?.key !== itemsKey) {
     const answeredHere = new Set([
-      ...receipts.map((receipt) => receipt.item.reviewId),
+      ...receipts.map((receipt) => receipt.item.key),
       ...Object.keys(statuses),
     ]);
     const gone = goneElsewhere(seen?.items ?? [], items, answeredHere);
@@ -79,19 +79,24 @@ export function useApprovalQueue({ sessionID, isBusy, onTurnFollows, onToast }: 
     setSeen({ key: itemsKey, items });
   }
 
-  const localIDs = new Set(receipts.map((receipt) => receipt.item.reviewId));
-  const currentIDs = new Set(items.map((item) => item.reviewId));
-  const pending = items.filter((item) => !localIDs.has(item.reviewId));
+  // Keyed by request, not review id: the server reuses an id to ask again.
+  const localKeys = new Set(receipts.map((receipt) => receipt.item.key));
+  const currentKeys = new Set(items.map((item) => item.key));
+  const pending = items.filter((item) => !localKeys.has(item.key));
   const seeded =
     pending.length > 0
-      ? seededReceipts(answered.data).filter((receipt) => !localIDs.has(receipt.item.reviewId))
+      ? seededReceipts(answered.data).filter((receipt) => !localKeys.has(receipt.item.key))
       : [];
   const shown = [...seeded, ...receipts];
   // Every card answered and off the server's list: the receipts linger, then go.
   const isSettled =
     pending.length === 0 &&
     receipts.length > 0 &&
-    receipts.every((receipt) => !currentIDs.has(receipt.item.reviewId));
+    receipts.every((receipt) => !currentKeys.has(receipt.item.key));
+  // The last card answered on the web or Home starts the next turn there too.
+  const lastReceipt = receipts.at(-1);
+  const elsewhereFollowKey =
+    pending.length === 0 && lastReceipt?.outcome === "elsewhere" ? lastReceipt.item.key : null;
 
   async function refresh() {
     await Promise.all([
@@ -101,7 +106,7 @@ export function useApprovalQueue({ sessionID, isBusy, onTurnFollows, onToast }: 
   }
 
   async function answer(item: ApprovalItem, approved: boolean, rule?: ChatRule, scope?: RuleScope) {
-    const id = item.reviewId;
+    const id = item.key;
     if ((statuses[id] ?? "idle") !== "idle") return;
     setFailed((prev) => prev.filter((other) => other !== id));
     setStatuses((prev) => ({ ...prev, [id]: approved ? "approving" : "rejecting" }));
@@ -138,7 +143,7 @@ export function useApprovalQueue({ sessionID, isBusy, onTurnFollows, onToast }: 
       onToast({ message: "Couldn't continue. Try again, or send a message.", tone: "error" });
       return;
     }
-    setContinued(shown.map((receipt) => receipt.item.reviewId));
+    setContinued(shown.map((receipt) => receipt.item.key));
     onTurnFollows();
   }
 
@@ -151,12 +156,13 @@ export function useApprovalQueue({ sessionID, isBusy, onTurnFollows, onToast }: 
     pending,
     receipts: shown,
     isSettled,
+    elsewhereFollowKey,
     canContinue:
-      pending.length > 0 && shown.some((receipt) => !continued.includes(receipt.item.reviewId)),
+      pending.length > 0 && shown.some((receipt) => !continued.includes(receipt.item.key)),
     isContinuing: continueMutation.isPending,
-    statusOf: (id: string) => statuses[id] ?? "idle",
-    hasFailed: (id: string) => failed.includes(id),
-    openItem: pending.find((item) => item.reviewId === openID) ?? null,
+    statusOf: (key: string) => statuses[key] ?? "idle",
+    hasFailed: (key: string) => failed.includes(key),
+    openItem: pending.find((item) => item.key === openID) ?? null,
     open: setOpenID,
     close: () => setOpenID(null),
     answer,
