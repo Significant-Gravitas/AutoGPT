@@ -33,6 +33,8 @@ const MAX_RECOVERIES = 3;
 // the running turn ends; its stream can show up a beat later.
 const FOLLOW_ATTEMPTS = 8;
 const FOLLOW_INTERVAL_MS = 500;
+// A sync holds its guard for a fetch; waiting on one spends no attempt, up to this many waits.
+const FOLLOW_SYNC_WAITS = 20;
 const STOP_FAILED_MESSAGE = "Couldn't stop Otto. Check your connection and try again.";
 
 interface Args {
@@ -206,31 +208,43 @@ export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args
       // Released before the turn streams, so an answer given during it queues.
       isFollowing.current = false;
     }
-    if (isTurnFound && isMounted.current && !isSyncing.current && !isChatBusy())
-      await syncWithServer();
+    if (isTurnFound && isMounted.current) {
+      if (isChatBusy()) followPending.current = true;
+      else await syncWithServer();
+    }
     if (followPending.current && isMounted.current && !isChatBusy()) {
       followPending.current = false;
       await followServerTurn();
     }
   }
 
-  // True once the server's turn is there to show; false when this follow
-  // gave way to a stream, a history load or an unmount.
+  // True once the server's turn is there to show and nothing holds the sync
+  // guard; false when this follow gave way to a stream, a history load (which
+  // runs it again once loaded) or an unmount. Time spent behind another sync
+  // costs no attempt: that sync may have read the session before the turn began.
   async function waitForServerTurn() {
-    for (let attempt = 1; attempt <= FOLLOW_ATTEMPTS; attempt += 1) {
-      if (attempt > 1) await new Promise((resolve) => setTimeout(resolve, FOLLOW_INTERVAL_MS));
-      if (!isMounted.current) return false;
+    let attempts = 0;
+    let syncWaits = 0;
+    let isTurnThere = false;
+    while (isMounted.current && syncWaits <= FOLLOW_SYNC_WAITS) {
       if (isChatBusy()) {
         followPending.current = true;
         return false;
       }
       if (isSyncing.current) {
         if (earlier.deferUntilLoaded("follow")) return false;
-        continue;
+        syncWaits += 1;
+      } else if (isTurnThere) {
+        return true;
+      } else {
+        attempts += 1;
+        const fresh = await getSession(sessionID);
+        // A quick turn may be over already: the last try shows what landed.
+        isTurnThere = Boolean(fresh.active_stream) || attempts >= FOLLOW_ATTEMPTS;
+        if (isTurnThere && !isSyncing.current) return true;
+        if (isTurnThere) continue;
       }
-      const fresh = await getSession(sessionID);
-      // A quick turn may be over already: the last try shows what landed.
-      if (fresh.active_stream || attempt === FOLLOW_ATTEMPTS) return true;
+      await new Promise((resolve) => setTimeout(resolve, FOLLOW_INTERVAL_MS));
     }
     return false;
   }

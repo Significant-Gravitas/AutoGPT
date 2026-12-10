@@ -301,15 +301,7 @@ export function fieldCount(count: number) {
 function valueText(item: ApprovalItem, key: string, full: boolean) {
   const value = item.args[key];
   const refs = item.references.filter((ref) => ref.key === key);
-  // An id the server could not name shows as itself; ids past the named few count as more.
-  if (refs.some((ref) => ref.name)) {
-    const total = Math.max(item.referenceTotals[key] ?? refs.length, refs.length);
-    return listText(
-      refs.map((ref) => ref.name ?? ref.id),
-      full,
-      total,
-    );
-  }
+  if (refs.some((ref) => ref.name)) return referenceText(item, key, refs, full);
   const format = item.fields.find((field) => field.key === key)?.format;
   if (format === "seconds" && typeof value === "number" && value >= 0) return durationText(value);
   if (value === REDACTED) return "Hidden";
@@ -326,6 +318,25 @@ function valueText(item: ApprovalItem, key: string, full: boolean) {
   }
   const text = scalarText(value);
   return item.clipped.includes(key) ? `${text}…` : text;
+}
+
+// The server names only the first few ids. The card counts the rest; the full
+// request lists every id it was sent, by name where it has one.
+function referenceText(
+  item: ApprovalItem,
+  key: string,
+  refs: ApprovalItem["references"],
+  full: boolean,
+) {
+  const names = new Map(refs.map((ref) => [ref.id, ref.name ?? ref.id]));
+  const value = item.args[key];
+  const ids = Array.isArray(value) && value.every(isScalar) ? value.map(scalarText) : [];
+  const labels =
+    full && ids.length > refs.length
+      ? ids.map((id) => names.get(id) ?? id)
+      : refs.map((ref) => ref.name ?? ref.id);
+  const total = Math.max(item.referenceTotals[key] ?? 0, ids.length, labels.length);
+  return listText(labels, full, total);
 }
 
 function listText(values: string[], full: boolean, total = values.length) {

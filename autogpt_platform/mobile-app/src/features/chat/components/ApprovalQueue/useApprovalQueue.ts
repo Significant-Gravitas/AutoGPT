@@ -10,6 +10,7 @@ import {
   listChatReviews,
   reviewKeys,
   type ChatRule,
+  type PendingReview,
   type ReviewResult,
   type RuleScope,
 } from "@/lib/api/reviews";
@@ -121,18 +122,36 @@ export function useApprovalQueue({ sessionID, isBusy, onTurnFollows, onToast }: 
     }
     if (result && isAccepted(result)) {
       tapSend();
-      setReceipts((prev) => [...prev, answeredReceipt(item, approved)]);
-      setOpenID((current) => (current === id ? null : current));
-      if (turnStarts(result)) onTurnFollows();
+      settle(answeredReceipt(item, approved), turnStarts(result));
+      await refresh();
     } else {
-      setFailed((prev) => [...prev, id]);
+      await refresh();
+      settleUnconfirmed(item, approved, result);
     }
-    await refresh();
     setStatuses((prev) => {
       const next = { ...prev };
       delete next[id];
       return next;
     });
+  }
+
+  function settle(receipt: Receipt, isTurnStarting: boolean) {
+    setReceipts((prev) => [...prev, receipt]);
+    setOpenID((current) => (current === receipt.item.key ? null : current));
+    if (isTurnStarting) onTurnFollows();
+  }
+
+  // An answer without a confirmation may still have landed, its reply lost on
+  // the way back; or another device answered first, and the server refused
+  // this one. Either way a card gone from the fresh list is answered, and the
+  // server starts the next turn once none wait.
+  function settleUnconfirmed(item: ApprovalItem, approved: boolean, result: ReviewResult | null) {
+    const left = queueItems(queryClient.getQueryData<PendingReview[]>(reviewKeys.session(sessionID)));
+    if (left.some((other) => other.key === item.key)) {
+      setFailed((prev) => [...prev, item.key]);
+      return;
+    }
+    settle(result ? elsewhereReceipt(item) : answeredReceipt(item, approved), left.length === 0);
   }
 
   // Starts the turn with what is answered; the rest stay here, still answerable.

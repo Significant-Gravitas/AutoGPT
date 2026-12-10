@@ -161,7 +161,7 @@ test("counts the ids the server did not name, and shows an unnamed one as its id
   );
   expect(fieldRows(item)[0].value).toBe("Leads, w2, Digest +3 more");
   expect(fieldRows(item, { full: true })[0].value).toBe(
-    "Leads, w2, Digest, Invoices, Triage +1 more",
+    "Leads, w2, Digest, Invoices, Triage, w6",
   );
 });
 
