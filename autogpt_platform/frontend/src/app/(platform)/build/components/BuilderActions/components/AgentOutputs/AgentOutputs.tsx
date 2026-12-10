@@ -28,8 +28,11 @@ import { useShallow } from "zustand/react/shallow";
 import { BookOpen01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
+import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
+import { cn } from "@/lib/utils";
 
 export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
+  const outputsLabel = "Workflow Outputs";
   const hasOutputs = useGraphStore(useShallow((state) => state.hasOutputs));
   const nodes = useNodeStore(useShallow((state) => state.nodes));
 
@@ -96,6 +99,8 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
               <Button
                 variant="outline"
                 size="icon"
+                aria-label={outputsLabel}
+                withTooltip={false}
                 data-id="agent-outputs-button"
                 disabled={!flowID || !hasOutputs()}
               >
@@ -104,7 +109,7 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
             </SheetTrigger>
           </TooltipTrigger>
           <TooltipContent>
-            <p>Workflow Outputs</p>
+            <p>{outputsLabel}</p>
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
@@ -114,7 +119,8 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
             <div>
               <SheetTitle>
                 <Text
-                  variant="lead-semibold"
+                  variant="lead"
+                  weight="semibold"
                   as="span"
                   tone="inherit"
                   className="block"
@@ -122,17 +128,21 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
                   Run Outputs
                 </Text>
               </SheetTitle>
-              <SheetDescription className="mt-1 text-muted-foreground">
+              <SheetDescription className="mt-1">
                 <span className="inline-flex items-center gap-1.5">
-                  <Text
-                    variant="small-medium-tight"
-                    as="span"
-                    // TODO(tokens): no exact role: bg-yellow-100 #FCEBB0, text-yellow-800 #876A00; dark-mode classes kept as written (QUALITY 43): no exact role: dark:bg-yellow-900/30 #675100, dark:text-yellow-400 #F7CD33
-                    className="rounded-md bg-yellow-100 px-2 py-0.5 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-400"
-                  >
-                    Beta
-                  </Text>
-                  <Text variant="body-tight" as="span" tone="inherit">
+                  <span className="rounded-md bg-yellow/30 px-2 py-0.5 text-yellow-foreground">
+                    <Text
+                      variant="small"
+                      weight="medium"
+                      leading="4"
+                      as="span"
+                      tone="inherit"
+                      className="block"
+                    >
+                      Beta
+                    </Text>
+                  </span>
+                  <Text variant="body" leading="5" as="span" tone="inherit">
                     This feature is in beta and may contain bugs
                   </Text>
                 </span>
@@ -141,7 +151,12 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
             {outputs.length > 0 && <OutputActions items={actionItems} />}
           </div>
         </SheetHeader>
-        <div className="flex-grow overflow-y-auto px-2 py-2">
+        <div
+          className={cn(
+            "flex-grow overflow-y-auto px-2 py-2",
+            HIDDEN_FROM_REPLAY,
+          )}
+        >
           <ScrollArea className="h-full overflow-auto pr-4">
             <div className="space-y-6">
               {outputs && outputs.length > 0 ? (
@@ -150,7 +165,9 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
                     <div>
                       <Label>
                         <Text
-                          variant="large-semibold-tight"
+                          variant="large"
+                          weight="semibold"
+                          leading="6"
                           as="span"
                           tone="inherit"
                         >
@@ -158,14 +175,13 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
                         </Text>
                       </Label>
                       {group.metadata.description && (
-                        <Label
-                          // TODO(tokens): no exact role: text-gray-600 #4B5563
-                          className="mt-1 block text-gray-600"
-                        >
+                        <Label className="mt-1 block">
                           <Text
-                            variant="body-medium-tight"
+                            variant="body"
+                            weight="medium"
+                            leading="5"
                             as="span"
-                            tone="inherit"
+                            tone="secondary"
                           >
                             {group.metadata.description}
                           </Text>
@@ -184,10 +200,7 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
                   </div>
                 ))
               ) : (
-                <div
-                  // TODO(tokens): no exact role: text-gray-500 #6B7280
-                  className="flex h-full items-center justify-center text-gray-500"
-                >
+                <div className="flex h-full items-center justify-center text-foreground-tertiary">
                   <p>No output blocks available.</p>
                 </div>
               )}

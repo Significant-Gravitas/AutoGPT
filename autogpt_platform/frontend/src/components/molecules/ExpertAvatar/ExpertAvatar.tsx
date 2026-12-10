@@ -7,9 +7,19 @@ import type { AvatarStatus } from "@/components/molecules/NotionAvatar/status";
 import { StatusDot } from "@/components/molecules/NotionAvatar/StatusDot";
 import { expertPastel } from "./colors";
 import { cn } from "@/lib/utils";
+import type { CSSProperties } from "react";
 import { getManagedAvatar, resolveExpertAvatarUrl } from "./helpers";
 
 import { ManagedExpertImage } from "./components/ManagedExpertImage";
+
+// A hairline around the circle (`outline`), and the same with a ring in the
+// sidebar's colour that cuts it out of avatars it overlaps (`stacked`).
+export const AVATAR_FRAMES = {
+  outline: "rounded-full border border-border-base",
+  stacked: "rounded-full border border-border-base ring-2 ring-surface-muted",
+} as const;
+
+export type AvatarFrame = keyof typeof AVATAR_FRAMES;
 
 interface Props {
   name: string | null;
@@ -17,6 +27,7 @@ interface Props {
   color?: string | null;
   status?: AvatarStatus;
   size?: number;
+  frame?: AvatarFrame;
   className?: string;
   /** Pastel wash behind a custom upload or generated image. A managed
    *  identity ignores it: its opaque studio tile is the artwork. */
@@ -31,9 +42,13 @@ export function ExpertAvatar({
   avatarUrl,
   status = "idle",
   size = 40,
-  className,
+  frame,
+  className: callerClassName,
   backgroundColor,
 }: Props) {
+  const className = frame
+    ? cn(AVATAR_FRAMES[frame], callerClassName)
+    : callerClassName;
   const src = resolveExpertAvatarUrl(avatarUrl);
   const managed = getManagedAvatar(src, size);
   if (managed) {
@@ -53,21 +68,25 @@ export function ExpertAvatar({
   return (
     <span
       data-slot="expert-avatar"
-      style={{
-        width: size,
-        height: size,
-        backgroundColor: backgroundColor
-          ? expertPastel(backgroundColor)
-          : undefined,
-      }}
+      style={
+        {
+          "--avatar-size": `${size}px`,
+          "--avatar-bg": backgroundColor
+            ? expertPastel(backgroundColor)
+            : undefined,
+        } as CSSProperties
+      }
       className={cn(
         "relative inline-flex shrink-0",
         backgroundColor && "rounded-full",
         className,
+        "size-(--avatar-size)",
+        backgroundColor && "bg-(--avatar-bg)",
       )}
     >
       <Avatar
         data-slot="expert-avatar-frame"
+        // oxlint-disable-next-line design-system/no-arbitrary-values -- follows the wrapper's radius; Tailwind has no rounded-inherit
         className="size-full rounded-[inherit]"
       >
         <AvatarImage
@@ -94,7 +113,7 @@ export function ExpertAvatar({
         <StatusDot
           status={status}
           size={Math.round(size * 0.34)}
-          className="absolute -bottom-0.5 -right-0.5"
+          className="absolute -right-0.5 -bottom-0.5"
         />
       )}
     </span>

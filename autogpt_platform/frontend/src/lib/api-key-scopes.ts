@@ -1,6 +1,8 @@
-import type { APIKeyPermission } from "@/app/api/__generated__/models/aPIKeyPermission";
+import { APIKeyPermission } from "@/app/api/__generated__/models/aPIKeyPermission";
 
-export type ScopeAPIVersion = "v2" | "both" | "v1";
+// "oauth" scopes are granted only through OAuth: no API route checks them, and
+// the API key form leaves them out (SCOPE_GROUPS has no group for them).
+export type ScopeAPIVersion = "v2" | "both" | "v1" | "oauth";
 
 export const SCOPE_DESCRIPTIONS: Record<APIKeyPermission, string> = {
   IDENTITY: "View your user ID, e-mail, and timezone",
@@ -31,6 +33,8 @@ export const SCOPE_DESCRIPTIONS: Record<APIKeyPermission, string> = {
   MANAGE_INTEGRATIONS: "Set up new integrations",
   READ_INTEGRATIONS: "View your connected integrations",
   DELETE_INTEGRATIONS: "Remove connected integrations",
+  CONNECT_LOCAL_EXECUTOR:
+    "Connect a computer as your Local PC, so Otto can work in the folders you choose there",
 };
 
 // Which version of the public API checks each scope, read from its routes.
@@ -60,6 +64,7 @@ export const SCOPE_API_VERSION: Record<APIKeyPermission, ScopeAPIVersion> = {
   READ_CREDITS: "v2",
   READ_FILES: "v2",
   WRITE_FILES: "v2",
+  CONNECT_LOCAL_EXECUTOR: "oauth",
 };
 
 export const SCOPE_GROUPS: { version: ScopeAPIVersion; label: string }[] = [
@@ -67,3 +72,38 @@ export const SCOPE_GROUPS: { version: ScopeAPIVersion; label: string }[] = [
   { version: "both", label: "API v1 and v2" },
   { version: "v1", label: "API v1 only (stops working 2027-02-01)" },
 ];
+
+export interface PermissionOption {
+  value: APIKeyPermission;
+  label: string;
+  description: string;
+}
+
+export interface PermissionGroup {
+  version: ScopeAPIVersion;
+  label: string;
+  options: PermissionOption[];
+}
+
+export function humanizePermission(permission: APIKeyPermission): string {
+  return permission
+    .toLowerCase()
+    .split("_")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+export function buildPermissionGroups(
+  groups: { version: ScopeAPIVersion; label: string }[],
+): PermissionGroup[] {
+  return groups.map((group) => ({
+    ...group,
+    options: Object.values(APIKeyPermission)
+      .filter((permission) => SCOPE_API_VERSION[permission] === group.version)
+      .map((permission) => ({
+        value: permission,
+        label: humanizePermission(permission),
+        description: SCOPE_DESCRIPTIONS[permission],
+      })),
+  }));
+}

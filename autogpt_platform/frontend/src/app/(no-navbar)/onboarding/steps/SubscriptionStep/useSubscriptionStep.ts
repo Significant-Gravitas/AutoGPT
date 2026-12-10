@@ -19,7 +19,7 @@ import {
   type PlanKey,
   TEAM_INTAKE_FORM_URL,
 } from "@/components/molecules/PlanCard/plans";
-import { useSubscriptionPricingExperiment } from "./useSubscriptionPricingExperiment";
+import { ONBOARDING_PLANS } from "./helpers";
 import { useCheckoutRedirect } from "@/hooks/useCheckoutRedirect";
 import { useMountEffect } from "@/hooks/useMountEffect";
 import {
@@ -55,7 +55,11 @@ export function useSubscriptionStep() {
 
   const { mutateAsync: updateTier, isPending: isUpdatingTier } =
     useUpdateSubscriptionTier();
-  const { billing, plans, pricingVariant } = useSubscriptionPricingExperiment();
+  // Monthly unless the user picked a cycle: saved progress can still carry a
+  // yearly default from the retired pricing experiment.
+  const billing = useOnboardingWizardStore((s) =>
+    s.hasUserSelectedBilling ? s.selectedBilling : "monthly",
+  );
   const searchParams = useSearchParams();
 
   // This step only mounts once the paywall is genuinely on screen, so mount is
@@ -93,7 +97,6 @@ export function useSubscriptionStep() {
       subscription_tier: planKey === PLAN_KEYS.TEAM ? "BUSINESS" : planKey,
       billing_cycle: isYearly ? "yearly" : "monthly",
       surface: "onboarding",
-      ...(pricingVariant && { pricing_variant: pricingVariant }),
     });
   }
 
@@ -175,7 +178,7 @@ export function useSubscriptionStep() {
   return {
     billing,
     setBilling: setSelectedBilling,
-    plans,
+    plans: ONBOARDING_PLANS,
     country,
     isYearly,
     handlePlanSelect,
