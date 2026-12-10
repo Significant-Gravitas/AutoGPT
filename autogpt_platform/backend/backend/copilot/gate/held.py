@@ -596,7 +596,7 @@ async def _resolve(
     if call.cost_context is None or call.cost_context.user_id != user_id:
         if row is not None:
             await review_store.discard(row, user_id)
-        deliver(_result_row(call, _RESEND, "closed"))
+        deliver(_result_row(call, _RESEND, "closed", note=_note(row)))
         return
     with restore_cost_context(user_id, call.cost_context):
         if run:
@@ -684,20 +684,22 @@ async def _recover(
     it: a held call whose card is gone is never answered.
     """
     logger.warning(f"Held call {call.review_id} not delivered ({spend})", exc_info=True)
+    # The user's note goes with whatever the chat hears instead.
+    note = _note(row)
     if spend == "spent":
-        return [_result_row(call, _MAY_HAVE_RUN, "unknown")]
+        return [_result_row(call, _MAY_HAVE_RUN, "unknown", note=note)]
     if spend == "unconfirmed":
-        return [_result_row(call, UNCONFIRMED, "closed")]
+        return [_result_row(call, UNCONFIRMED, "closed", note=note)]
     try:
         rows = await review_db().get_reviews_by_node_exec_ids([call.review_id], user_id)
     except Exception:
-        return [_result_row(call, UNCONFIRMED, "closed")]
+        return [_result_row(call, UNCONFIRMED, "closed", note=note)]
     current = rows.get(call.review_id)
     if current is None or row is None or current.created_at != row.created_at:
-        return [_result_row(call, _NO_LONGER_OPEN, "closed")]
+        return [_result_row(call, _NO_LONGER_OPEN, "closed", note=note)]
     if await _rehold(session_id, call):
         return []
-    return [_result_row(call, UNCONFIRMED, "closed")]
+    return [_result_row(call, UNCONFIRMED, "closed", note=note)]
 
 
 def _result_row(
@@ -750,8 +752,9 @@ def _note(card: "PendingHumanReviewModel | None") -> str | None:
 
 def _attribute(text: str) -> str:
     """``text`` as one quoted attribute value: on one line, with no quote or
-    angle bracket that would end the tag early for anything that parses it."""
-    return html.escape(" ".join(text.split()), quote=True)
+    angle bracket that would end the tag early for anything that parses it.
+    Apostrophes stay as written: the value is double-quoted."""
+    return html.escape(" ".join(text.split()), quote=False).replace('"', "&quot;")
 
 
 def _card_copy(card: "PendingHumanReviewModel | None") -> dict[str, Any]:

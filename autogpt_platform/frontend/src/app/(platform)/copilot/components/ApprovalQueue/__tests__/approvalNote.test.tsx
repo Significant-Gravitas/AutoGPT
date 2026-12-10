@@ -12,14 +12,19 @@ import { CHAT_SESSION, folder, heldReview } from "./fixtures";
 
 type Sent = { reviews: Record<string, unknown>[] };
 
-function serve(review: PendingHumanReviewModel = folder("a", "Q3 reports")) {
+function serve(
+  reviews: PendingHumanReviewModel[] = [folder("a", "Q3 reports")],
+  failFirst = false,
+) {
   const sent: Sent[] = [];
   server.use(
     http.get(`*/api/review/session/${CHAT_SESSION}`, () =>
-      HttpResponse.json([review]),
+      HttpResponse.json(reviews),
     ),
     http.post("*/api/review/action", async ({ request }) => {
       sent.push((await request.json()) as Sent);
+      if (failFirst && sent.length === 1)
+        return HttpResponse.json({ detail: "unavailable" }, { status: 503 });
       return HttpResponse.json({
         approved_count: 1,
         rejected_count: 0,
@@ -140,9 +145,57 @@ test("in an Expert's chat the note is addressed to the Expert", async () => {
 });
 
 test("a workflow step's card offers no note, since its answer goes to the run", async () => {
-  serve(heldReview({ id: "step", tool: "workflow_step", args: { input: {} } }));
+  serve([
+    heldReview({ id: "step", tool: "workflow_step", args: { input: {} } }),
+  ]);
   renderQueue();
 
   await screen.findByRole("button", { name: "Reject" });
   expect(screen.queryByRole("button", { name: "Add a note" })).toBeNull();
+});
+
+test("a send that failed keeps the note, and the retry sends it", async () => {
+  const sent = serve(undefined, true);
+  renderQueue();
+
+  const field = await openNote();
+  await userEvent.type(field, "Use the shared drive instead");
+  await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+  await screen.findByRole("alert");
+
+  expect(
+    (screen.getByRole("textbox", { name: "Note for Otto" }) as HTMLInputElement)
+      .value,
+  ).toBe("Use the shared drive instead");
+  await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+
+  await waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent[1].reviews[0]).toMatchObject({
+    message: "Use the shared drive instead",
+  });
+});
+
+test("answering several cards at once sends each card's own note", async () => {
+  const sent = serve([
+    folder("a", "Q3 reports", 6),
+    folder("b", "Invoices", 5),
+  ]);
+  renderQueue();
+
+  const [first] = await screen.findAllByRole("button", { name: "Add a note" });
+  await userEvent.click(first);
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Note for Otto" }),
+    "Put it under Finance",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Approve both" }));
+
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0].reviews).toEqual([
+    expect.objectContaining({
+      node_exec_id: "copilot-node-gate-create_folder:a",
+      message: "Put it under Finance",
+    }),
+    expect.not.objectContaining({ message: expect.anything() }),
+  ]);
 });

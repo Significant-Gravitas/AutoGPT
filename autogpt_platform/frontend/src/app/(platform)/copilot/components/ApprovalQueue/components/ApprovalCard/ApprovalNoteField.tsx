@@ -44,7 +44,7 @@ export function ApprovalNoteField({
       size="small"
       label={`Note for ${reader}`}
       hideLabel
-      placeholder={`Note for ${reader}: why, or what to do instead`}
+      placeholder={`Note for ${reader} (optional)`}
       wrapperClassName="mb-0"
       maxLength={MAX_NOTE_LENGTH}
       autoFocus

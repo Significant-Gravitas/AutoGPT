@@ -139,12 +139,12 @@ export function ApprovalQueue({
                 status={queue.statusOf(item.reviewId)}
                 failed={queue.hasFailed(item.reviewId)}
                 expertName={expertName}
-                onApprove={(rule, scope, note) =>
-                  queue.answer([item], true, rule, scope, note)
+                onApprove={(rule, scope) =>
+                  queue.answer([item], true, rule, scope)
                 }
-                onReject={(note) =>
-                  queue.answer([item], false, undefined, undefined, note)
-                }
+                onReject={() => queue.answer([item], false)}
+                answerNote={queue.noteOf(item.reviewId)}
+                onAnswerNote={(text) => queue.setNote(item.reviewId, text)}
               />
             )}
           </li>

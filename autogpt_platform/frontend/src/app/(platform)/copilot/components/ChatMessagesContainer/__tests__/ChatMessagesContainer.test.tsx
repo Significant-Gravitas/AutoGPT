@@ -1952,6 +1952,11 @@ describe("ChatMessagesContainer — held call rows", () => {
       'Approval answered: Post to "a.example.com" (“Use the shared drive instead”). ' +
         "Result sent to Otto, with your note.",
     ],
+    [
+      "expired",
+      'Approval answered: Post to "a.example.com" (“Use the shared drive instead”). ' +
+        "Expired; nothing was sent to Otto. Your note was sent to Otto.",
+    ],
   ])("shows the note sent with a %s card", (outcome, label) => {
     render(
       <ChatMessagesContainer

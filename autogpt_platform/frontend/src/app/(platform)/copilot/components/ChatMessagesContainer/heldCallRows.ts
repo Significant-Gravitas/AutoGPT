@@ -90,8 +90,18 @@ export function answeredLabel(
 }
 
 // Every answer writes a result row, but only an approval's carries a result;
-// a note written with the answer goes with it either way.
+// a note written with the answer goes with it whatever came of the card.
 function sentOn(outcome: AnswerKind, several: boolean, noted: boolean): string {
+  const clause = outcomeClause(outcome, several, noted);
+  if (!noted || outcome === "approved" || outcome === "rejected") return clause;
+  return `${clause} ${several ? "Your notes were" : "Your note was"} sent to ${AUTOPILOT_NAME}.`;
+}
+
+function outcomeClause(
+  outcome: AnswerKind,
+  several: boolean,
+  noted: boolean,
+): string {
   switch (outcome) {
     case "approved":
       return `${several ? "Results" : "Result"} sent to ${AUTOPILOT_NAME}${noted ? ", with your note" : ""}.`;

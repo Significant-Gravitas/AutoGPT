@@ -51,6 +51,8 @@ export function useApprovalQueue({
   const [failed, setFailed] = useState<string[]>([]);
   const [receipts, setReceipts] = useState<Receipt[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
+  // Each card's note while it is open, sent with whichever answer reaches it.
+  const [notes, setNotes] = useState<Record<string, string>>({});
   const [confirmRejectAll, setConfirmRejectAll] = useState(false);
   const [continued, setContinued] = useState<Set<string>>(new Set());
   // The cards waiting when the box collapsed; a new one opens it again.
@@ -109,11 +111,8 @@ export function useApprovalQueue({
     approved: boolean,
     rule?: ChatRule,
     scope?: RuleScope,
-    // What the person wrote with the answer; Otto reads it with the decision.
-    note?: string,
   ) {
     const ids = batch.map((item) => item.reviewId);
-    const message = note?.trim();
     setFailed((prev) => prev.filter((id) => !ids.includes(id)));
     setStatuses((prev) => ({
       ...prev,
@@ -127,11 +126,11 @@ export function useApprovalQueue({
     try {
       const res = await processReviews(
         batch.map((item) => ({
+          ...noteMessage(notes[item.reviewId]),
           node_exec_id: item.reviewId,
           approved,
           chat_rule: approved ? (rule ?? null) : null,
           ...(approved && rule && scope ? { chat_rule_scope: scope } : {}),
-          ...(message ? { message } : {}),
         })),
         batch.map((item) => item.scope),
         // This box can continue, so an answer here waits for the chat's others.
@@ -153,6 +152,7 @@ export function useApprovalQueue({
         })),
       ]);
       setConfirmRejectAll(false);
+      setNote(ids, null);
       onAnswered(turnFollows);
     } else {
       ids.forEach((id) => answeredHere.current.delete(id));
@@ -164,6 +164,18 @@ export function useApprovalQueue({
       return next;
     });
     return ok;
+  }
+
+  // null closes the note; an empty string opens it.
+  function setNote(ids: string[], text: string | null) {
+    setNotes((prev) => {
+      const next = { ...prev };
+      ids.forEach((id) => {
+        if (text === null) delete next[id];
+        else next[id] = text;
+      });
+      return next;
+    });
   }
 
   // Starts the turn with what is answered; the rest stay here, still answerable.
@@ -234,6 +246,8 @@ export function useApprovalQueue({
     expand: () => setCollapsedOver(null),
     statusOf: (id: string) => statuses[id] ?? "idle",
     hasFailed: (id: string) => failed.includes(id),
+    noteOf: (id: string): string | undefined => notes[id],
+    setNote: (id: string, text: string | null) => setNote([id], text),
     openId,
     setOpenId,
     confirmRejectAll,
@@ -261,6 +275,13 @@ function isTurnStarting(
   >,
 ) {
   return !(res.status === 200 && res.data.awaiting_other_cards);
+}
+
+// What the person wrote with the answer, which Otto reads with the decision;
+// nothing at all when the note is closed or blank.
+function noteMessage(note: string | undefined) {
+  const message = note?.trim();
+  return message ? { message } : {};
 }
 
 function receiptText(item: ApprovalItem, approved: boolean) {

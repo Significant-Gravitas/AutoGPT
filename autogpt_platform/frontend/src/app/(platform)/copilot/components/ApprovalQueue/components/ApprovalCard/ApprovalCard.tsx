@@ -22,7 +22,6 @@ import { ChangePreview } from "./ChangePreview";
 import { HeldPassage } from "./HeldPassage";
 import { MoneyBlock } from "./MoneyBlock";
 import { useApprovalFields } from "./useApprovalFields";
-import { useApprovalNote } from "./useApprovalNote";
 import { Text } from "@/components/atoms/Text/Text";
 
 export type CardStatus = "idle" | "approving" | "rejecting";
@@ -32,9 +31,12 @@ interface Props {
   status: CardStatus;
   failed: boolean;
   expertName: string | null;
-  // `note`: what the person wrote with the answer, sent with it.
-  onApprove: (rule?: ChatRule, scope?: RuleScope, note?: string) => void;
-  onReject: (note?: string) => void;
+  onApprove: (rule?: ChatRule, scope?: RuleScope) => void;
+  onReject: () => void;
+  // The note sent with the answer: undefined while closed. Without a
+  // handler the card offers none.
+  answerNote?: string;
+  onAnswerNote?: (text: string | null) => void;
   // Outside the chat: why a mode-held call asks.
   note?: string | null;
   // Home's dialog pins them in its own footer.
@@ -50,13 +52,15 @@ export function ApprovalCard({
   onReject,
   note = null,
   hideActions = false,
+  answerNote,
+  onAnswerNote,
 }: Props) {
   const fields = useApprovalFields(item);
   const reason = reasonLine(item) ?? note;
   const read = isHeldRead(item);
   const busy = status !== "idle";
-  const answerNote = useApprovalNote();
-  const noteable = !hideActions && takesNote(item);
+  const noteOpen = answerNote !== undefined;
+  const noteable = !hideActions && !!onAnswerNote && takesNote(item);
   const reader = expertName ?? AUTOPILOT_NAME;
 
   const actions = hideActions ? null : (
@@ -64,16 +68,16 @@ export function ApprovalCard({
       item={item}
       status={status}
       expertName={expertName}
-      onApprove={(rule, scope) => onApprove(rule, scope, answerNote.value)}
-      onReject={() => onReject(answerNote.value)}
+      onApprove={onApprove}
+      onReject={onReject}
       aside={
-        noteable && !answerNote.open ? (
+        noteable && !noteOpen ? (
           <Button
             variant="link-quiet"
             size="inline-xs"
             tone="quiet"
             disabled={busy}
-            onClick={answerNote.show}
+            onClick={() => onAnswerNote?.("")}
           >
             Add a note
           </Button>
@@ -83,7 +87,7 @@ export function ApprovalCard({
   );
 
   // Nothing to read beyond the headline: the card is one row, as a list line is.
-  if (isBare(item) && !failed && !reason && !answerNote.open) {
+  if (isBare(item) && !failed && !reason && !noteOpen) {
     return (
       <article
         aria-busy={busy}
@@ -129,14 +133,14 @@ export function ApprovalCard({
             referenceTotals={item.referenceTotals}
           />
         )}
-        {answerNote.open && (
+        {noteable && noteOpen && (
           <ApprovalNoteField
             id={`approval-note-${item.reviewId}`}
             reader={reader}
-            value={answerNote.text}
+            value={answerNote}
             disabled={busy}
-            onChange={answerNote.setText}
-            onClose={answerNote.close}
+            onChange={(text) => onAnswerNote?.(text)}
+            onClose={() => onAnswerNote?.(null)}
           />
         )}
         {actions}
