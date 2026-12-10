@@ -23,7 +23,7 @@ from backend.copilot.capabilities.mcp_review import (
 from backend.copilot.capabilities.models import SKILL_TOOL, CapabilityEntry
 from backend.copilot.capabilities.registry import configured_tool, get_registry
 from backend.copilot.capabilities.resolve import resolve_entry
-from backend.copilot.capabilities.sources import skill_name
+from backend.copilot.capabilities.sources import set_action_member, skill_name
 from backend.copilot.capabilities.sources.mcp_catalog import setup_hint
 from backend.copilot.context import get_current_permissions
 from backend.copilot.gate import METERED, gate_active
@@ -228,6 +228,9 @@ class RunCapabilityTool(BaseTool):
                 message="input must be an object", session_id=session_id
             ).from_outside()
         payload: dict[str, Any] = dict(input or {})
+        # A group action reaches here only unrun (validate_only, connect).
+        if (group_action := set_action_member(id)) is not None:
+            id = f"tool:{group_action[2]}"
         entry = await resolve_session_entry(user_id, session, id)
         if entry is None and id.strip().lower().startswith("https://"):
             # Open world: a server URL the catalog does not know.  The MCP

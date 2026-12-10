@@ -16,6 +16,7 @@ from ._test_data import make_session
 from .describe_capability import DescribeCapabilityTool
 from .helpers import BUILD_TOOLS, hidden_build_tools, require_guide_read
 from .models import CapabilityDetailsResponse, ErrorResponse
+from .run_capability import RunCapabilityTool
 from .skills import DEFAULT_SKILLS, _load_default_body
 from .tool_sets import TOOL_SET_TOOLS, ToolSetCatalogueResponse
 
@@ -156,6 +157,19 @@ async def test_describe_gives_an_action_its_member_inputs():
     assert result.capability["id"] == "workflow.folder.create"
     assert result.parameters == TOOL_REGISTRY["create_folder"].model_parameters
     assert 'workflow(action="folder.create"' in result.message
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"validate_only": True}, {"input": {"connect": True}}]
+)
+async def test_run_capability_answers_an_action_it_does_not_run(kwargs):
+    """The engines leave these calls to the dispatcher, which reads the action
+    id as its member's ``tool:`` id."""
+    result = await RunCapabilityTool()._execute(
+        USER, make_session(USER), id="workflow.folder.create", **kwargs
+    )
+    assert isinstance(result, CapabilityDetailsResponse), result
+    assert result.parameters == TOOL_REGISTRY["create_folder"].model_parameters
 
 
 async def test_describe_refuses_a_build_action_before_building_mode():
