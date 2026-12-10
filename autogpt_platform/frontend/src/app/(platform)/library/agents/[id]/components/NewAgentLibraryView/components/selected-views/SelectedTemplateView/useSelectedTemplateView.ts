@@ -93,6 +93,8 @@ export function useSelectedTemplateView({
     presetID: templateId,
     preset: query.data,
     seed: seedForm,
+    organizationId,
+    teamId,
   });
 
   const updateMutation = usePatchV2UpdateAnExistingPreset({

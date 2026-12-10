@@ -97,6 +97,8 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     presetID: triggerId,
     preset: query.data,
     seed: seedForm,
+    organizationId,
+    teamId,
   });
 
   const updateMutation = usePatchV2UpdateAnExistingPreset({
