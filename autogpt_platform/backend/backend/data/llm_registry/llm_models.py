@@ -244,12 +244,14 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     MINISTRAL_3_3B = "mistralai/ministral-3b-2512"
     CODESTRAL = "mistralai/codestral-2508"
     COHERE_COMMAND_A_03_2025 = "cohere/command-a-03-2025"
+    COHERE_COMMAND_A_PLUS = "cohere/command-a-plus"
     COHERE_COMMAND_A_TRANSLATE_08_2025 = "cohere/command-a-translate-08-2025"
     COHERE_COMMAND_A_REASONING_08_2025 = "cohere/command-a-reasoning-08-2025"
     COHERE_COMMAND_A_VISION_07_2025 = "cohere/command-a-vision-07-2025"
     DEEPSEEK_CHAT = "deepseek/deepseek-chat"  # Actually: DeepSeek V3
     DEEPSEEK_R1_0528 = "deepseek/deepseek-r1-0528"
     DEEPSEEK_V4_1_FLASH = "deepseek/deepseek-v4.1-flash"
+    DEEPSEEK_V4_PRO_0813 = "deepseek/deepseek-v4-pro-0813"
     PERPLEXITY_SONAR = "perplexity/sonar"
     PERPLEXITY_SONAR_PRO = "perplexity/sonar-pro"
     PERPLEXITY_SONAR_REASONING_PRO = "perplexity/sonar-reasoning-pro"
@@ -260,6 +262,7 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     AMAZON_NOVA_MICRO_V1 = "amazon/nova-micro-v1"
     AMAZON_NOVA_PRO_V1 = "amazon/nova-pro-v1"
     MICROSOFT_PHI_4 = "microsoft/phi-4"
+    MINIMAX_M3_1_FLASH = "minimax/minimax-m3.1-flash"
     GRYPHE_MYTHOMAX_L2_13B = "gryphe/mythomax-l2-13b"
     INCLUSIONAI_LING_3_0_FLASH_VL = "inclusionai/ling-3.0-flash-vl"
     META_LLAMA_4_SCOUT = "meta-llama/llama-4-scout"
@@ -299,6 +302,7 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     ZAI_GLM_5_TURBO = "z-ai/glm-5-turbo"
     ZAI_GLM_5V_TURBO = "z-ai/glm-5v-turbo"
     ZAI_GLM_5_3 = "z-ai/glm-5.3"
+    ZAI_GLM_5_3_FLASH = "z-ai/glm-5.3-flash"
     ZAI_GLM_5_4 = "z-ai/glm-5.4"
     MINIMAX_M4 = "minimax/minimax-m4"
     # Sakana AI models
@@ -667,7 +671,7 @@ LEGACY_MODEL_MAPPINGS: dict[str, LLMModel] = {
     # listed gpt-5.6-sol, which costs less than o1 did. The boot pass rewrites
     # only LLMModel fields and presets' overrides of those nodes, so Codex
     # nodes keep a stored gpt-5.1-codex, which the Codex block reads as its
-    # own gpt-5.3-codex.
+    # own gpt-6.2-sol.
     "o1": LLMModel.GPT5_6_SOL,
     "o1-mini": LLMModel.GPT6_1_TERRA,
     "o3-mini": LLMModel.GPT6_1_TERRA,
