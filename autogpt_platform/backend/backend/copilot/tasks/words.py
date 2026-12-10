@@ -34,8 +34,14 @@ FINISHED = "Finished"
 QUESTION = "Your answer"
 SIGN_IN = "You to connect an account"
 PAUSED = "Paused. Pick it up in chat."
-# Words a card never shows, and marks of markup or a link.
-_OFF_COPY = re.compile(r"\b(agents?|graphs?|copilot|autopilot|jobs?)\b", re.IGNORECASE)
+# Words a card never shows (the product's own nouns, and how the platform runs
+# the work), and marks of markup or a link. "block" stays out: it is an
+# ordinary English word ("block the afternoon").
+_OFF_COPY = re.compile(
+    r"\b(agents?|graphs?|copilot|autopilot|jobs?|subtasks?|sub-?sessions?"
+    r"|sandbox(?:es)?)\b",
+    re.IGNORECASE,
+)
 _MARKUP = re.compile(r"[<>`*#\[\]{}|]|https?://")
 # File name endings a dotted name may have without being an address. None of
 # them is a top-level domain (words_test checks against the public suffix

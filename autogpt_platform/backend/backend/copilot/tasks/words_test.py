@@ -85,6 +85,10 @@ def test_the_fallback_result_is_finished_with_the_file_names():
         "Your workflow graph ran",
         "Copilot sent it",
         "Job done",
+        "Ran three subtasks",
+        "Opened a sub-session",
+        "Set up the sandbox",
+        "Two sandboxes ran",
     ],
 )
 def test_a_line_off_the_card_rules_is_refused(line):

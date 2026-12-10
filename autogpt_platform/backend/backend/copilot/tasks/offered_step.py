@@ -10,6 +10,7 @@ did not name.
 from typing import Any
 
 from backend.copilot.tasks.cadence import repeat_button
+from backend.copilot.tasks.words import card_line
 from backend.data.expert_task_models import ExpertTaskNextStep
 from backend.util.cron import validate_cron
 
@@ -35,6 +36,17 @@ def next_step_from(args: dict[str, Any]) -> tuple[ExpertTaskNextStep | None, str
             validate_cron(cron, "UTC")
         except ValueError:
             return None, f"`cron` must be a 5-field cron expression, not {cron!r}."
+    # What the card shows; a repeat's button is the server's own words.
+    shown = ("ask", "title") if cron else ("ask", "button", "title")
+    off = [
+        key for key in shown if card_line(fields[key], NEXT_STEP_LIMITS[key]) is None
+    ]
+    if off:
+        return None, (
+            f"Write {', '.join(off)} again as one plain line the customer reads: "
+            "no link, no markup, and never the words agent, job, subtask or "
+            "sandbox."
+        )
     return (
         ExpertTaskNextStep(
             ask=fields["ask"],

@@ -830,8 +830,9 @@ class TestTaskNotes:
         assert (
             "Step names are read by the customer: name each step's outcome in "
             "plain words, with no tool names, no states such as (waiting on "
-            "your approval) and no internal steps such as loading a procedure. "
-            "The platform shows when a step waits." in notes
+            "your approval), no internal steps such as loading a procedure, "
+            "and never the words subtask, block or sandbox. The platform shows "
+            "when a step waits." in notes
         )
 
     def test_the_reply_that_finishes_a_task_says_what_was_found(self):
@@ -846,6 +847,11 @@ class TestTaskNotes:
             "up to three short points (`points`), and the one next step" in notes
         )
         assert "When a task finishes, call" not in notes
+        # What the card shows: Home's result card leads with `found`.
+        assert (
+            "Write all of them for the customer, never with the words subtask, "
+            "block or sandbox." in notes
+        )
 
     def test_every_finished_task_offers_one_next_step_never_in_text(self):
         """No finished task offered a step in testing, and Otto wrote its
