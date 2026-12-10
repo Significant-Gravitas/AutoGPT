@@ -107,8 +107,31 @@ PROVIDER_SHUTDOWNS: dict[str, str] = {
     "cohere/command-a-vision-07-2025": "cohere/command-a-03-2025",
     "moonshotai/kimi-k2-thinking": "moonshotai/kimi-k2.6",
     "qwen/qwen3-235b-a22b-thinking-2507": "qwen/qwen3.8-flash",
-    "nousresearch/hermes-3-llama-3.1-405b": "meta-llama/llama-4-maverick",
-    "nousresearch/hermes-3-llama-3.1-70b": "meta-llama/llama-4-maverick",
+    "nousresearch/hermes-3-llama-3.1-405b": "meta/muse-ember",
+    "nousresearch/hermes-3-llama-3.1-70b": "meta/muse-ember",
+    "mistralai/mistral-medium-3.1": "mistralai/mistral-large-4-0",
+    # Read 2026-12-02. No OpenRouter endpoint serves Mercury 2.5 or Pareto.
+    # Google deprecated the Gemini 3.1 Flash Lite preview (2026-05-25) and
+    # reroutes 3.5 Flash to 3.6 Flash
+    # (https://aistudio.google.com/docs/deprecations); OpenRouter still lists
+    # both, and each goes to a successor at the same price or less.
+    "inception/mercury-2.5": "xiaomi/mimo-v2.6-flash",
+    "unbiased/pareto": "google/gemini-4-hydrogen",
+    "google/gemini-3.1-flash-lite-preview": "google/gemini-3.1-flash-lite",
+    "google/gemini-3.5-flash": "google/gemini-3.8-flash",
+    # Dated: OpenRouter's expiration_date (Phi-4, Mistral Medium 3.5), OpenAI's
+    # and Anthropic's deprecation pages above. GPT-5.1 goes to gpt-6.1-sol, the
+    # same price as the listed gpt-6.2-sol. gpt-5.3-codex (shut 2027-04-01)
+    # stays on: it is the Codex block's own default, which moves with that block.
+    "microsoft/phi-4": "xiaomi/mimo-v2.6-flash",
+    "gpt-4o": "gpt-6-luna",
+    "gpt-4o-mini": "gpt-6-luna",
+    "gpt-4.1-2025-04-14": "gpt-6-luna",
+    "gpt-4.1-mini-2025-04-14": "gpt-6-luna",
+    "claude-opus-4-5-20251101": "claude-opus-5-5",
+    "mistralai/mistral-medium-3-5": "mistralai/mistral-large-4-0",
+    "gpt-5.1-2025-11-13": "gpt-6.1-sol",
+    "gpt-5.4-nano-2026-03-17": "gpt-6-luna",
 }
 # Still served when switched off: these run as themselves until shutdown_at.
 STILL_SERVED = frozenset(
@@ -122,6 +145,15 @@ STILL_SERVED = frozenset(
         "gpt-5-nano-2025-08-07",
         "google/gemini-2.5-flash",
         "google/gemini-2.5-pro",
+        "microsoft/phi-4",
+        "gpt-4o",
+        "gpt-4o-mini",
+        "gpt-4.1-2025-04-14",
+        "gpt-4.1-mini-2025-04-14",
+        "claude-opus-4-5-20251101",
+        "mistralai/mistral-medium-3-5",
+        "gpt-5.1-2025-11-13",
+        "gpt-5.4-nano-2026-03-17",
     }
 )
 
@@ -163,6 +195,10 @@ def test_models_their_provider_shuts_down_are_switched_off(
 # Artificial Analysis Intelligence Index of 36.1 (Maverick's was 18 at its
 # release, per DataCamp). Ember always reasons, at max effort unless asked for
 # less ("minimal" is its least).
+# Read 2026-12-02: Vercel's v0 Model API route
+# (https://api.v0.dev/v1/chat/completions) returns 404 and its docs page is
+# gone. v0's MD models go to Claude Sonnet 5.5 and its LG model to Claude
+# Opus 5.5, Anthropic's current mid and top tiers.
 SHUT_DOWN_WITH_THEIR_PROVIDER: dict[str, str] = {
     "Llama-4-Maverick-17B-128E-Instruct-FP8": "meta/muse-ember",
     "Llama-4-Scout-17B-16E-Instruct-FP8": "meta/muse-ember",
@@ -170,6 +206,9 @@ SHUT_DOWN_WITH_THEIR_PROVIDER: dict[str, str] = {
     "Llama-3.3-8B-Instruct": "meta/muse-ember",
     "llama-3.3-70b-versatile": "meta/muse-ember",
     "llama-3.1-8b-instant": "meta/muse-ember",
+    "v0-1.0-md": "claude-sonnet-5-5",
+    "v0-1.5-md": "claude-sonnet-5-5",
+    "v0-1.5-lg": "claude-opus-5-5",
 }
 
 
@@ -1143,6 +1182,91 @@ def test_deepseek_v4_1_flash_bills_at_authored_rates():
     assert flash_entry.context_window == 1048576
 
 
+@pytest.mark.parametrize(
+    "slug, member, run_credits, rates, max_output, tier, window",
+    [
+        # DeepSeek's own endpoint, $0.66/$1.98 per 1M, $0.022 cached read.
+        (
+            "deepseek/deepseek-v4-pro-0813",
+            LLMModel.DEEPSEEK_V4_PRO_0813,
+            2,
+            (99.0, 297.0, 3.3),
+            393216,
+            2,
+            1048576,
+        ),
+        # Cohere's own endpoint, $0.30/$1.50 per 1M, $0.15 cached read.
+        (
+            "cohere/command-a-plus",
+            LLMModel.COHERE_COMMAND_A_PLUS,
+            1,
+            (45.0, 225.0, 22.5),
+            64000,
+            1,
+            192000,
+        ),
+        # MiniMax's own endpoint, $0.15/$0.60 per 1M, $0.015 cached read.
+        (
+            "minimax/minimax-m3.1-flash",
+            LLMModel.MINIMAX_M3_1_FLASH,
+            1,
+            (22.5, 90.0, 2.25),
+            524288,
+            1,
+            1048576,
+        ),
+        # Z.AI's own endpoint, $0.15/$0.50 per 1M, $0.03 cached read.
+        (
+            "z-ai/glm-5.3-flash",
+            LLMModel.ZAI_GLM_5_3_FLASH,
+            1,
+            (22.5, 75.0, 4.5),
+            131072,
+            1,
+            1048576,
+        ),
+    ],
+)
+def test_models_added_in_december_2026_bill_at_authored_rates(
+    slug: str,
+    member: LLMModel,
+    run_credits: int,
+    rates: tuple[float, float, float],
+    max_output: int,
+    tier: int,
+    window: int,
+):
+    """OpenRouter models added 2026-12-03 at 150 credits per provider
+    dollar of their creator's own endpoint: each must be served through
+    OpenRouter, enabled, and show the authored display rates."""
+    model = LLMModel(slug)
+    assert model is member
+    assert MODEL_COST[model] == run_credits
+    assert TOKEN_COST[model].model_dump() == {
+        "input": rates[0],
+        "output": rates[1],
+        "cache_read": rates[2],
+        "cache_creation": 0.0,
+    }
+    assert MODEL_METADATA[model].max_output_tokens == max_output
+    assert MODEL_METADATA[model].provider == "open_router"
+    entry = next(m for m in CATALOG.models if m.slug == slug)
+    assert entry.is_enabled is True
+    assert entry.price_tier == tier
+    assert entry.context_window == window
+    assert entry.supports_tools is True
+    assert entry.supports_json_output is True
+    assert entry.supports_reasoning is True
+
+
+def test_command_a_plus_prompts_stop_at_cohere_input_cap():
+    """Cohere's only endpoint takes at most 128K prompt tokens of the 192K
+    window; a longer prompt must be compressed, not sent and refused."""
+    model = LLMModel.COHERE_COMMAND_A_PLUS
+    assert model.max_input_tokens == 128000
+    assert model.context_window == 192000
+
+
 def test_fugu_ultra_v2_bills_at_authored_rates():
     """Sakana Fugu Ultra v2 (OpenRouter, Sakana list price $5.00/$30.00 per
     1M, $0.50/1M cached input) — flat tier and per-1M projections must
@@ -1379,6 +1503,8 @@ def test_mistral_large_4_bills_at_authored_rates():
     )
     assert large_entry.price_tier == 2
     assert large_entry.context_window == 524288
+    # It reasons by default on OpenRouter.
+    assert large_entry.supports_reasoning is True
 
 
 # ---- files sent with a prompt (OPEN-2502) ---------------------------------
