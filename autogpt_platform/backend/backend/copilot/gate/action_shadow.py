@@ -14,12 +14,11 @@ import asyncio
 import hashlib
 import logging
 import time
-from dataclasses import dataclass
 from functools import partial
 from typing import Any, Awaitable, Callable, Literal, get_args
 
 from prometheus_client import Counter
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.copilot.config import ChatConfig
@@ -85,11 +84,12 @@ class Finding(BaseModel):
     judgement: Judgement | None = None
 
 
-@dataclass(frozen=True)
-class Inputs:
+class Inputs(BaseModel):
     """What a call is judged on that its own run could change, read before it
     runs: a command can rewrite or delete the script it runs, or edit a login
     file, and the chat moves on while the judgement waits."""
+
+    model_config = ConfigDict(frozen=True)
 
     # How many of the chat's messages there were when the call was made.
     upto: int
