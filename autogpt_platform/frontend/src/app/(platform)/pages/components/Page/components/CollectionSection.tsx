@@ -2,8 +2,8 @@ import { CollectionActivity } from "@/app/(platform)/collections/components/Coll
 import { CollectionBoard } from "@/app/(platform)/collections/components/CollectionBoard/CollectionBoard";
 import { CollectionCards } from "@/app/(platform)/collections/components/CollectionCards/CollectionCards";
 import { CollectionTable } from "@/app/(platform)/collections/components/CollectionTable/CollectionTable";
-import { ChartBlockView } from "@/app/(platform)/copilot/tools/RenderUI/components/ChartBlockView";
-import { StatsBlockView } from "@/app/(platform)/copilot/tools/RenderUI/components/StatsBlockView";
+import { ChartBlockView } from "@/app/(platform)/copilot/components/RenderUI/components/ChartBlockView";
+import { StatsBlockView } from "@/app/(platform)/copilot/components/RenderUI/components/StatsBlockView";
 import type { PageCollectionActivity } from "@/app/api/__generated__/models/pageCollectionActivity";
 import type { PageCollectionBoard } from "@/app/api/__generated__/models/pageCollectionBoard";
 import type { PageCollectionCards } from "@/app/api/__generated__/models/pageCollectionCards";
