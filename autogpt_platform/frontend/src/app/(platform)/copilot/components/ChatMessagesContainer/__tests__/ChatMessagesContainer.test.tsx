@@ -1941,11 +1941,41 @@ describe("ChatMessagesContainer — held call rows", () => {
     ).toBeDefined();
   });
 
+  it.each([
+    [
+      "rejected",
+      'Approval answered: Post to "a.example.com" (“Use the shared drive instead”). ' +
+        "Declined; your note was sent to Otto.",
+    ],
+    [
+      "approved",
+      'Approval answered: Post to "a.example.com" (“Use the shared drive instead”). ' +
+        "Result sent to Otto, with your note.",
+    ],
+  ])("shows the note sent with a %s card", (outcome, label) => {
+    render(
+      <ChatMessagesContainer
+        {...baseProps}
+        messages={answeredCards([
+          {
+            id: "a",
+            outcome,
+            read: false,
+            note: "Use the shared drive instead",
+          },
+        ])}
+      />,
+    );
+
+    expect(screen.getByText(label)).toBeDefined();
+  });
+
   interface AnsweredCard {
     id: string;
     outcome?: string;
     read?: boolean;
     body?: string;
+    note?: string;
   }
 
   // A turn's held cards, its wake row, and a result row per card, as the
@@ -1979,7 +2009,7 @@ describe("ChatMessagesContainer — held call rows", () => {
         ],
         metadata: { held_calls_answered: true },
       },
-      ...cards.map(({ id, outcome, read = true, body }) => ({
+      ...cards.map(({ id, outcome, read = true, body, note }) => ({
         id: `result-${id}`,
         role: "user" as const,
         parts: [
@@ -1994,6 +2024,7 @@ describe("ChatMessagesContainer — held call rows", () => {
             tool_name: "run_capability",
             tool_call_id: `call-${id}`,
             outcome,
+            ...(note ? { note } : {}),
           },
         },
       })),

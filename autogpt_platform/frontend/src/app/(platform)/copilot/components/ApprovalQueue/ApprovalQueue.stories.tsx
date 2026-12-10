@@ -1,7 +1,9 @@
 import type { Meta, StoryObj } from "@storybook/nextjs";
 import { delay, http, HttpResponse } from "msw";
+import { userEvent, within } from "storybook/test";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
+import { ChatMessagesContainer } from "../ChatMessagesContainer/ChatMessagesContainer";
 import type { MessagePart } from "../ChatMessagesContainer/helpers";
 import type { HeldOutcome } from "../ChatMessagesContainer/heldCallRows";
 import { ChainRowView } from "../ToolChain/ChainRowView";
@@ -238,6 +240,76 @@ export const FiveWaiting: Story = {
 export const SendFailed: Story = {
   args: queueOf([folder("a", "Q3 reports")]),
   parameters: { msw: { handlers: [answerAfter(300, 503)] } },
+};
+
+// The optional note, opened and typed; Approve or Reject sends it with the answer.
+export const WithANote: Story = {
+  args: queueOf([folder("a", "Q3 reports")]),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Add a note" }),
+    );
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "Note for Otto" }),
+      "Use the shared drive instead",
+    );
+  },
+};
+
+const NOTE = "Use the shared drive instead";
+
+// The chat after a Reject with a note, from the rows the server writes.
+export const NoteInTheChat: StoryObj = {
+  render: () => (
+    <ChatMessagesContainer
+      readOnly
+      status="ready"
+      error={undefined}
+      isLoading={false}
+      sessionID="s1"
+      messages={[
+        {
+          id: "made",
+          role: "assistant",
+          parts: [
+            { type: "text", text: "I'll make a folder for the Q3 reports." },
+            HELD_PART("a", "Q3 reports"),
+          ],
+        },
+        {
+          id: "wake",
+          role: "user",
+          parts: [
+            {
+              type: "text",
+              text: "I answered an action that was waiting for my approval.",
+            },
+          ],
+          metadata: { held_calls_answered: true },
+        },
+        {
+          id: "result",
+          role: "user",
+          parts: [
+            {
+              type: "text",
+              text: `<held_call_result tool="create_folder" tool_call_id="call-a" review_id="copilot-node-gate-create_folder:a" user_note="${NOTE}">\nNothing ran: the user declined this action and wrote a note with their answer (user_note). Follow the note. Do not retry this call as proposed unless the note asks for it.\n</held_call_result>`,
+            },
+          ],
+          metadata: {
+            held_call: {
+              review_id: "copilot-node-gate-create_folder:a",
+              tool_name: "create_folder",
+              tool_call_id: "call-a",
+              outcome: "rejected",
+              note: NOTE,
+            },
+          },
+        },
+      ]}
+    />
+  ),
 };
 
 export const Narrow: Story = {

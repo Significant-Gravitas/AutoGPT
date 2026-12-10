@@ -109,8 +109,11 @@ export function useApprovalQueue({
     approved: boolean,
     rule?: ChatRule,
     scope?: RuleScope,
+    // What the person wrote with the answer; Otto reads it with the decision.
+    note?: string,
   ) {
     const ids = batch.map((item) => item.reviewId);
+    const message = note?.trim();
     setFailed((prev) => prev.filter((id) => !ids.includes(id)));
     setStatuses((prev) => ({
       ...prev,
@@ -128,6 +131,7 @@ export function useApprovalQueue({
           approved,
           chat_rule: approved ? (rule ?? null) : null,
           ...(approved && rule && scope ? { chat_rule_scope: scope } : {}),
+          ...(message ? { message } : {}),
         })),
         batch.map((item) => item.scope),
         // This box can continue, so an answer here waits for the chat's others.

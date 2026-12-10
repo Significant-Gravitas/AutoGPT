@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import { Button } from "@/components/atoms/Button/Button";
+import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { ApprovalFields } from "@/components/organisms/ApprovalFields/ApprovalFields";
 import {
   type ApprovalItem,
@@ -12,13 +13,16 @@ import {
   isHeldRead,
   reasonLine,
   ruleSubjectName,
+  takesNote,
 } from "../../helpers";
 import { ApprovalHeadline } from "../ApprovalHeadline";
+import { ApprovalNoteField } from "./ApprovalNoteField";
 import { ApproveSplitButton } from "./ApproveSplitButton";
 import { ChangePreview } from "./ChangePreview";
 import { HeldPassage } from "./HeldPassage";
 import { MoneyBlock } from "./MoneyBlock";
 import { useApprovalFields } from "./useApprovalFields";
+import { useApprovalNote } from "./useApprovalNote";
 import { Text } from "@/components/atoms/Text/Text";
 
 export type CardStatus = "idle" | "approving" | "rejecting";
@@ -28,8 +32,9 @@ interface Props {
   status: CardStatus;
   failed: boolean;
   expertName: string | null;
-  onApprove: (rule?: ChatRule, scope?: RuleScope) => void;
-  onReject: () => void;
+  // `note`: what the person wrote with the answer, sent with it.
+  onApprove: (rule?: ChatRule, scope?: RuleScope, note?: string) => void;
+  onReject: (note?: string) => void;
   // Outside the chat: why a mode-held call asks.
   note?: string | null;
   // Home's dialog pins them in its own footer.
@@ -50,19 +55,35 @@ export function ApprovalCard({
   const reason = reasonLine(item) ?? note;
   const read = isHeldRead(item);
   const busy = status !== "idle";
+  const answerNote = useApprovalNote();
+  const noteable = !hideActions && takesNote(item);
+  const reader = expertName ?? AUTOPILOT_NAME;
 
   const actions = hideActions ? null : (
     <ApprovalActions
       item={item}
       status={status}
       expertName={expertName}
-      onApprove={onApprove}
-      onReject={onReject}
+      onApprove={(rule, scope) => onApprove(rule, scope, answerNote.value)}
+      onReject={() => onReject(answerNote.value)}
+      aside={
+        noteable && !answerNote.open ? (
+          <Button
+            variant="link-quiet"
+            size="inline-xs"
+            tone="quiet"
+            disabled={busy}
+            onClick={answerNote.show}
+          >
+            Add a note
+          </Button>
+        ) : null
+      }
     />
   );
 
   // Nothing to read beyond the headline: the card is one row, as a list line is.
-  if (isBare(item) && !failed && !reason) {
+  if (isBare(item) && !failed && !reason && !answerNote.open) {
     return (
       <article
         aria-busy={busy}
@@ -106,6 +127,16 @@ export function ApprovalCard({
             idsWhenAlone={!item.headline.object}
             references={item.blockId ? [] : item.references}
             referenceTotals={item.referenceTotals}
+          />
+        )}
+        {answerNote.open && (
+          <ApprovalNoteField
+            id={`approval-note-${item.reviewId}`}
+            reader={reader}
+            value={answerNote.text}
+            disabled={busy}
+            onChange={answerNote.setText}
+            onClose={answerNote.close}
           />
         )}
         {actions}

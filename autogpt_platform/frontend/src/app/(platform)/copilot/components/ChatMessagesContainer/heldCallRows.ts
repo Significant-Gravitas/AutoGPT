@@ -50,7 +50,10 @@ export function answeredLabel(
       asks.set(reviewId, heldAskText(card, heldToolName(card, partTool(part))));
     }
   }
-  const byOutcome = new Map<AnswerKind | null, string[]>();
+  const byOutcome = new Map<
+    AnswerKind | null,
+    { names: string[]; noted: boolean }
+  >();
   for (const message of messages.slice(wakeIndex + 1)) {
     if (getHeldCallRowKind(message.metadata) !== "result") break;
     const held = (message.metadata as { held_call: Record<string, unknown> })
@@ -67,24 +70,35 @@ export function answeredLabel(
       recorded === "closed" && isHeldReadId(str(held?.review_id))
         ? "closed-read"
         : recorded;
-    byOutcome.set(kind, [...(byOutcome.get(kind) ?? []), name]);
+    const note = str(held?.note);
+    const group = byOutcome.get(kind) ?? { names: [], noted: false };
+    byOutcome.set(kind, {
+      names: [...group.names, note ? `${name} (“${shortNote(note)}”)` : name],
+      noted: group.noted || note !== null,
+    });
   }
   if (!byOutcome.size) return "Approval answered";
-  const clauses = [...byOutcome].map(([outcome, names]) =>
-    [`${names.join(", ")}.`, outcome && sentOn(outcome, names.length > 1)]
+  const clauses = [...byOutcome].map(([outcome, { names, noted }]) =>
+    [
+      `${names.join(", ")}.`,
+      outcome && sentOn(outcome, names.length > 1, noted),
+    ]
       .filter(Boolean)
       .join(" "),
   );
   return `Approval answered: ${clauses.join(" ")}`;
 }
 
-// Every answer writes a result row, but only an approval's carries a result.
-function sentOn(outcome: AnswerKind, several: boolean): string {
+// Every answer writes a result row, but only an approval's carries a result;
+// a note written with the answer goes with it either way.
+function sentOn(outcome: AnswerKind, several: boolean, noted: boolean): string {
   switch (outcome) {
     case "approved":
-      return `${several ? "Results" : "Result"} sent to ${AUTOPILOT_NAME}.`;
+      return `${several ? "Results" : "Result"} sent to ${AUTOPILOT_NAME}${noted ? ", with your note" : ""}.`;
     case "rejected":
-      return `Declined; nothing was sent to ${AUTOPILOT_NAME}.`;
+      return noted
+        ? `Declined; your note was sent to ${AUTOPILOT_NAME}.`
+        : `Declined; nothing was sent to ${AUTOPILOT_NAME}.`;
     case "expired":
       return `Expired; nothing was sent to ${AUTOPILOT_NAME}.`;
     case "closed":
@@ -94,6 +108,15 @@ function sentOn(outcome: AnswerKind, several: boolean): string {
     case "unknown":
       return "Unclear; check before relying on it.";
   }
+}
+
+const NOTE_SHOWN_CHARS = 140;
+
+function shortNote(note: string): string {
+  const line = note.split(/\s+/).join(" ");
+  return line.length > NOTE_SHOWN_CHARS
+    ? `${line.slice(0, NOTE_SHOWN_CHARS - 1).trimEnd()}…`
+    : line;
 }
 
 function heldReviewId(output: unknown): string | null {
