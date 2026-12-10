@@ -650,7 +650,7 @@ async def create_credential(
         )
     track_integration_connected(
         user_id=auth.user_id,
-        provider=provider,
+        provider=credentials.provider,
         credential_type=credentials.type,
         method="manual",
         surface="api",

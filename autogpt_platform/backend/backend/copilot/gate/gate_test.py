@@ -74,7 +74,7 @@ def _row(status: ReviewStatus, payload: dict | None = None) -> SimpleNamespace:
 
 @pytest.fixture
 def gate_on():
-    with patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=True)):
+    with patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=True)):
         yield
 
 
@@ -105,7 +105,7 @@ def clean_session_state():
 
 
 async def test_gate_is_inert_when_the_flag_is_off():
-    with patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)):
+    with patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=False)):
         for mode in _MODES:
             assert not await gate_active("u", _session(mode))
             decision = await check_action(
@@ -705,7 +705,7 @@ async def test_an_unattended_turn_is_told_to_act_not_wait(gate_on, mode):
 async def test_a_watched_chat_with_the_gate_off_asks_in_chat():
     """No gate card can appear, so the model must ask before an outward action."""
     session = _session("auto")
-    with patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)):
+    with patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=False)):
         mode = await active_mode("u", session)
     supplement = approval_mode_supplement(mode, interactive=True)
     assert "ask for their OK with `ask_question`" in supplement
