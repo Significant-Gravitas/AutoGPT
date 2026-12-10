@@ -10,7 +10,7 @@ import type { ToolUIPart } from "ai";
 import NextLink from "next/link";
 import { useState } from "react";
 import { useCopilotChatActions } from "../../components/CopilotChatActionsProvider/useCopilotChatActions";
-import { GenericTool } from "../GenericTool/GenericTool";
+import { GenericTool } from "../../components/GenericTool/GenericTool";
 import {
   APPLY_MESSAGE,
   DISCARD_MESSAGE,
