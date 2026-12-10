@@ -6,17 +6,21 @@ on:
     paths:
       - '.github/workflows/classic-forge-ci.yml'
       - '.github/actions/start-minio/**'
+      - '.github/actions/classic-ci-claude-token/**'
       - 'classic/forge/**'
       - 'classic/pyproject.toml'
       - 'classic/poetry.lock'
+      - '!**/*.md'
   pull_request:
     branches: [ master, dev, release-* ]
     paths:
       - '.github/workflows/classic-forge-ci.yml'
       - '.github/actions/start-minio/**'
+      - '.github/actions/classic-ci-claude-token/**'
       - 'classic/forge/**'
       - 'classic/pyproject.toml'
       - 'classic/poetry.lock'
+      - '!**/*.md'
 
 concurrency:
   group: ${{ format('forge-ci-{0}', github.head_ref && format('{0}-{1}', github.event_name, github.event.pull_request.number) || github.sha) }}
@@ -31,6 +35,7 @@ jobs:
   test:
     permissions:
       contents: read
+      id-token: write # exchanged for a short-lived Claude API token
     timeout-minutes: 30
     # Pinned: Playwright has no Chromium build for ubuntu-latest's 26.04 image.
     runs-on: ubuntu-24.04
@@ -64,6 +69,23 @@ jobs:
       - name: Install Playwright browsers
         run: poetry run playwright install chromium
 
+      # For the live Anthropic tests, which skip without it. The federation rule
+      # gives a token only to pull requests from this repository's branches and
+      # to dev and master; fork pull requests get no OIDC token, and Dependabot's
+      # shouldn't spend.
+      - name: Get a Claude API token
+        id: claude
+        if: >-
+          (github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && github.event.pull_request.user.login != 'dependabot[bot]')
+          || (github.event_name != 'pull_request'
+          && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master'))
+        # A failed exchange mustn't stop the unit tests: the live tests skip
+        # without a token, and the benchmark job still fails on it.
+        continue-on-error: true
+        uses: $/.github/actions/classic-ci-claude-token
+
       - name: Run pytest with coverage
         run: |
           poetry run pytest -vv \
@@ -74,10 +96,10 @@ jobs:
         env:
           CI: true
           PLAIN_OUTPUT: True
-          # API keys - tests that need these will skip if not available
-          # Secrets are not available to fork PRs (GitHub security feature)
+          # Tests that need these skip without them. Fork pull requests get no
+          # secrets, and the Claude token is empty when the step above skipped.
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_AUTH_TOKEN: ${{ steps.claude.outputs.token }}
           S3_ENDPOINT_URL: http://127.0.0.1:9000
           AWS_ACCESS_KEY_ID: minioadmin
           AWS_SECRET_ACCESS_KEY: minioadmin
