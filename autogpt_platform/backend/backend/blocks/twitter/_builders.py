@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict
+from typing import Any, Callable
 
 from pydantic import BaseModel
 
@@ -37,8 +37,8 @@ from backend.blocks.twitter._types import (  # DMEventFieldFilter,
 
 # Common Builder
 class TweetExpansionsBuilder:
-    def __init__(self, param: Dict[str, Any]):
-        self.params: Dict[str, Any] = param
+    def __init__(self, param: dict[str, Any]):
+        self.params: dict[str, Any] = param
 
     def add_expansions(self, expansions: ExpansionFilter | None):
         _add_selected(self.params, "expansions", expansions, get_backend_expansion)
@@ -73,8 +73,8 @@ class TweetExpansionsBuilder:
 
 
 class UserExpansionsBuilder:
-    def __init__(self, param: Dict[str, Any]):
-        self.params: Dict[str, Any] = param
+    def __init__(self, param: dict[str, Any]):
+        self.params: dict[str, Any] = param
 
     def add_expansions(self, expansions: UserExpansionsFilter | None):
         _add_selected(self.params, "expansions", expansions)
@@ -93,8 +93,8 @@ class UserExpansionsBuilder:
 
 
 class ListExpansionsBuilder:
-    def __init__(self, param: Dict[str, Any]):
-        self.params: Dict[str, Any] = param
+    def __init__(self, param: dict[str, Any]):
+        self.params: dict[str, Any] = param
 
     def add_expansions(self, expansions: ListExpansionsFilter | None):
         _add_selected(self.params, "expansions", expansions, get_backend_list_expansion)
@@ -113,8 +113,8 @@ class ListExpansionsBuilder:
 
 
 class SpaceExpansionsBuilder:
-    def __init__(self, param: Dict[str, Any]):
-        self.params: Dict[str, Any] = param
+    def __init__(self, param: dict[str, Any]):
+        self.params: dict[str, Any] = param
 
     def add_expansions(self, expansions: SpaceExpansionsFilter | None):
         _add_selected(
@@ -137,8 +137,8 @@ class SpaceExpansionsBuilder:
 
 
 class TweetDurationBuilder:
-    def __init__(self, param: Dict[str, Any]):
-        self.params: Dict[str, Any] = param
+    def __init__(self, param: dict[str, Any]):
+        self.params: dict[str, Any] = param
 
     def add_start_time(self, start_time: datetime | None):
         if start_time:
@@ -176,8 +176,8 @@ class TweetDurationBuilder:
 
 
 class DMExpansionsBuilder:
-    def __init__(self, param: Dict[str, Any]):
-        self.params: Dict[str, Any] = param
+    def __init__(self, param: dict[str, Any]):
+        self.params: dict[str, Any] = param
 
     def add_expansions(self, expansions: DMEventExpansionFilter):
         _add_selected(self.params, "expansions", expansions)
@@ -206,7 +206,7 @@ class DMExpansionsBuilder:
 # Specific Builders
 class TweetSearchBuilder:
     def __init__(self):
-        self.params: Dict[str, Any] = {"user_auth": False}
+        self.params: dict[str, Any] = {"user_auth": False}
 
     def add_query(self, query: str):
         if query:
@@ -226,7 +226,7 @@ class TweetSearchBuilder:
 
 class TweetPostBuilder:
     def __init__(self):
-        self.params: Dict[str, Any] = {"user_auth": False}
+        self.params: dict[str, Any] = {"user_auth": False}
 
     def add_text(self, text: str | None):
         if text:
@@ -293,7 +293,7 @@ class TweetPostBuilder:
 
 
 def _add_selected(
-    params: Dict[str, Any],
+    params: dict[str, Any],
     key: str,
     flags: BaseModel | None,
     to_backend: Callable[[str], str] = str,
