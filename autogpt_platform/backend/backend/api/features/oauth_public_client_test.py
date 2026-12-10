@@ -556,7 +556,7 @@ async def _issue_refresh_token(app_id: str) -> Callable[[], Awaitable[object]]:
     return lambda: refresh_tokens(token.token.get_secret_value(), app_id)
 
 
-async def _fail(*_: object) -> None:
+async def _fail(*_: object, **__: object) -> None:
     raise RuntimeError("database unavailable")
 
 
