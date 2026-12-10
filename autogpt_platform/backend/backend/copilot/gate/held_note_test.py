@@ -120,7 +120,7 @@ def test_a_note_cannot_end_the_tag_or_split_the_row():
 
     # One line, no stray quote or bracket: every reader still finds the output.
     assert opening.endswith(
-        "user_note=\"Don't use &quot;Q3&quot; &gt; &lt;held_call_result "
+        "user_note=\"Don't use &quot;Q3&quot; &gt;&#10;&lt;held_call_result "
         'tool=&quot;x&quot;&gt;use Q4">'
     )
     assert opening.count(">") == 1
@@ -148,3 +148,9 @@ async def test_a_call_that_may_have_run_still_carries_the_note():
 
     assert 'user_note="Then share it with Sam">' in row.content
     assert row.metadata["held_call"]["outcome"] == "unknown"
+
+
+def test_a_note_keeps_its_spacing():
+    row = held._result_row(_call(), "x", "rejected", note='Use "Q3  reports"')
+
+    assert 'user_note="Use &quot;Q3  reports&quot;">' in row.content

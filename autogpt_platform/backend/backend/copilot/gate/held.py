@@ -753,8 +753,12 @@ def _note(card: "PendingHumanReviewModel | None") -> str | None:
 def _attribute(text: str) -> str:
     """``text`` as one quoted attribute value: on one line, with no quote or
     angle bracket that would end the tag early for anything that parses it.
-    Apostrophes stay as written: the value is double-quoted."""
-    return html.escape(" ".join(text.split()), quote=False).replace('"', "&quot;")
+    Spaces and apostrophes stay as written; a line break is a character
+    reference, so the note reads exactly as typed."""
+    escaped = html.escape(text, quote=False).replace('"', "&quot;")
+    return (
+        escaped.replace("\r\n", "&#10;").replace("\r", "&#10;").replace("\n", "&#10;")
+    )
 
 
 def _card_copy(card: "PendingHumanReviewModel | None") -> dict[str, Any]:
