@@ -639,6 +639,8 @@ async def _llm_call(
         ),
         ollama_host=ollama_host,
         timeout_seconds=LLM_REQUEST_TIMEOUT_SECONDS,
+        # A small call's reasoning floor must still fit beside the prompt.
+        max_tokens_ceiling=max(min(available_tokens, model_max_output), 1),
     )
     # Block layer never opts into batch mode (that lives on the
     # orchestrator side for the dream pass and any future async

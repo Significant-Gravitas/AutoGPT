@@ -1081,7 +1081,7 @@ class CoPilotProcessor:
             else:
                 if entry.llm_credential_id is not None:
                     raise RuntimeError("codex_session_route_mismatch")
-                # Choose service based on PostHog flag.
+                # Choose service based on config.
                 # Claude Code subscription forces SDK mode (CLI subprocess auth).
                 if config.test_mode:
                     stream_fn = stream_chat_completion_dummy
@@ -1114,8 +1114,7 @@ class CoPilotProcessor:
                     engine = "baseline"
                     log.info("Using baseline service: onboarding interview")
                 else:
-                    use_sdk = await resolve_use_sdk(
-                        entry.user_id,
+                    use_sdk = resolve_use_sdk(
                         use_claude_code_subscription=(
                             config.use_claude_code_subscription
                         ),

@@ -14,6 +14,7 @@ const STEP_KEYS: WizardStepKey[] = [
   "hire",
   "subscription",
   "connect",
+  "connectTools",
   "preparing",
 ];
 
@@ -37,6 +38,7 @@ const stepSchema = z.enum([
   "hire",
   "subscription",
   "connect",
+  "connectTools",
   "preparing",
 ]);
 function isAllowedCharacter(character: string) {
@@ -62,7 +64,7 @@ const progressSchema = z
   .object({
     version: z.literal(1),
     currentStep: stepSchema,
-    completedSteps: z.array(stepSchema).max(8),
+    completedSteps: z.array(stepSchema).max(9),
     role: wizardText(100),
     otherRole: wizardText(100),
     painPoints: z.array(wizardText(200, 1)).max(20),

@@ -20,6 +20,7 @@ as the task to start with, whatever Jev scores it.
 
 import logging
 import time
+from collections.abc import Sequence
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
@@ -54,9 +55,18 @@ async def store_ranked_plan(
     pain_points: list[str],
     *,
     context: PlanContext | None = None,
+    detected_tools: Sequence[str] | None = None,
 ) -> None:
     try:
-        await _store(user_id, recording_id, transcript, user_role, pain_points, context)
+        await _store(
+            user_id,
+            recording_id,
+            transcript,
+            user_role,
+            pain_points,
+            context,
+            detected_tools,
+        )
     except Exception as e:  # background task, nowhere to raise
         logger.warning(f"Brain dump plan not stored for user {user_id}: {e}")
 
@@ -68,6 +78,7 @@ async def _store(
     user_role: str | None,
     pain_points: list[str],
     context: PlanContext | None,
+    detected_tools: Sequence[str] | None = None,
 ) -> None:
     judgement = _Judgement()
     for _ in range(_WRITE_ATTEMPTS):
@@ -92,6 +103,7 @@ async def _store(
                 prompts,
                 team.experts,
                 context,
+                detected_tools,
             )
         ranked, capped = plan_owners.cap_team(ranked, team.experts)
         if await db.replace_plan(
@@ -114,6 +126,7 @@ async def _rank(
     prompts: list[SuggestedPrompt],
     team: list[RecommendedExpert],
     context: PlanContext | None,
+    detected_tools: Sequence[str] | None = None,
 ) -> tuple[list[SuggestedPrompt], list[int]]:
     """Jev's order and owners, or the greeting's order with hinted owners.
 
@@ -123,8 +136,16 @@ async def _rank(
     """
     if prompts != judgement.prompts:
         started = time.monotonic()
+        judge_kwargs: dict[str, Any] = {"context": context}
+        if detected_tools:
+            judge_kwargs["detected_tools"] = detected_tools
         judgement.judged = await plan.judge_plan(
-            transcript, user_role, pain_points, prompts, team, context=context
+            transcript,
+            user_role,
+            pain_points,
+            prompts,
+            team,
+            **judge_kwargs,
         )
         judgement.prompts = prompts
         judgement.latency_ms = (time.monotonic() - started) * 1000

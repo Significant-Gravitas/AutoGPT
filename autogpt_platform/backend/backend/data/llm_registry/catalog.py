@@ -163,6 +163,11 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=64000,
                 price_tier=3,
+                # Anthropic retires it 2027-01-22; its listed replacement is
+                # claude-opus-5-5.
+                is_enabled=False,
+                fallback_model_slug="claude-opus-5-5",
+                shutdown_at=date(2027, 1, 22),
                 cost=CatalogModelCost(
                     run_credits=14,
                     input_credits_per_1m=750.0,
@@ -686,11 +691,12 @@ def _build_catalog() -> CatalogPayload:
                 price_tier=1,
                 # Released 2024-12-05 and still served (OpenRouter via Bedrock,
                 # checked 2026-12-03), but switched off as too old to offer.
-                # Mistral Large 3 is newer, cheaper and, like Nova Pro, does not
-                # reason: $0.50/$1.50 per 1M vs $0.80/$3.20. (Mistral Large 4
-                # reasons by default, billing hidden output tokens.)
+                # Mistral Large 4 is newer and cheaper: $0.70/$2.10 per 1M vs
+                # $0.80/$3.20. It reasons by default; a small call asks for low
+                # effort. (Mistral Large 3 retires 2027-04-30, and a fallback
+                # must be a model the catalog keeps on.)
                 is_enabled=False,
-                fallback_model_slug="mistralai/mistral-large-2512",
+                fallback_model_slug="mistralai/mistral-large-4-0",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -705,6 +711,28 @@ def _build_catalog() -> CatalogPayload:
                     run_credits=3,
                     input_credits_per_1m=375.0,
                     output_credits_per_1m=1500.0,
+                ),
+            ),
+            CatalogModel(
+                slug="cohere/command-a-plus",
+                display_name="Command A+",
+                provider="open_router",
+                creator="cohere",
+                context_window=192000,
+                # Cohere's endpoint refuses prompts over 128K tokens.
+                max_input_tokens=128000,
+                max_output_tokens=64000,
+                price_tier=1,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Live OpenRouter listing 2026-12-03: Cohere is the only
+                # endpoint, $0.30/$1.50 per 1M, cache read $0.15/1M.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=45.0,
+                    output_credits_per_1m=225.0,
+                    cache_read_credits_per_1m=22.5,
                 ),
             ),
             CatalogModel(
@@ -773,6 +801,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=163840,
                 max_output_tokens=163840,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, median of 4 providers (SiliconFlow):
                 # $0.50/$2.18 per 1M.
                 cost=CatalogModelCost(
@@ -790,13 +819,36 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=384000,
                 price_tier=1,
-                # OpenRouter 2026-12-05, median of 27 providers:
-                # $0.2117/$0.876 per 1M, cache read $0.075.
+                supports_reasoning=True,
+                # OpenRouter 2026-12-09, median of 28 providers:
+                # $0.225/$0.90 per 1M, cache read $0.075.
                 cost=CatalogModelCost(
                     run_credits=1,
-                    input_credits_per_1m=31.755,
-                    output_credits_per_1m=131.4,
+                    input_credits_per_1m=33.75,
+                    output_credits_per_1m=135.0,
                     cache_read_credits_per_1m=11.25,
+                ),
+            ),
+            CatalogModel(
+                slug="deepseek/deepseek-v4-pro-0813",
+                display_name="DeepSeek V4 Pro 0813",
+                provider="open_router",
+                creator="deepseek",
+                context_window=1048576,
+                max_output_tokens=393216,
+                price_tier=2,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Live OpenRouter listing 2026-12-09: DeepSeek's own endpoint
+                # is $0.66/$1.98 per 1M, cache read $0.022/1M; double that
+                # on weekdays 01:00-04:00 and 06:00-10:00 UTC. The headline
+                # price is one outlier provider's.
+                cost=CatalogModelCost(
+                    run_credits=2,
+                    input_credits_per_1m=99.0,
+                    output_credits_per_1m=297.0,
+                    cache_read_credits_per_1m=3.3,
                 ),
             ),
             CatalogModel(
@@ -929,6 +981,11 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=1,
+                supports_reasoning=True,
+                # Google deprecated the preview 2026-05-25 (OpenRouter still lists
+                # it). The GA model is the same price.
+                is_enabled=False,
+                fallback_model_slug="google/gemini-3.1-flash-lite",
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=37.5,
@@ -945,6 +1002,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=2,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=300.0,
@@ -961,6 +1019,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=2,
+                # Google reroutes this endpoint to gemini-3.6-flash (OpenRouter
+                # still lists it). Gemini 3.8 Flash is newer and cheaper.
+                is_enabled=False,
+                fallback_model_slug="google/gemini-3.8-flash",
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
@@ -1001,6 +1063,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Google AI Studio's own endpoint:
                 # $0.75/$3.75 per 1M.
                 cost=CatalogModelCost(
@@ -1302,7 +1365,33 @@ def _build_catalog() -> CatalogPayload:
                 context_window=16384,
                 max_output_tokens=16384,
                 price_tier=1,
+                # OpenRouter's expiration_date is 2026-12-31. Microsoft has no
+                # successor there, so the fallback is a current model at its size.
+                is_enabled=False,
+                fallback_model_slug="xiaomi/mimo-v2.6-flash",
+                shutdown_at=date(2026, 12, 31),
                 cost=CatalogModelCost(run_credits=1),
+            ),
+            CatalogModel(
+                slug="minimax/minimax-m3.1-flash",
+                display_name="MiniMax M3.1 Flash",
+                provider="open_router",
+                creator="minimax",
+                context_window=1048576,
+                max_output_tokens=524288,
+                price_tier=1,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Live OpenRouter listing 2026-12-03: MiniMax's own endpoint
+                # (and the median of 12) is $0.15/$0.60 per 1M, cache read
+                # $0.015/1M; half that off-peak.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=22.5,
+                    output_credits_per_1m=90.0,
+                    cache_read_credits_per_1m=2.25,
+                ),
             ),
             CatalogModel(
                 slug="mistralai/codestral-2508",
@@ -1312,6 +1401,16 @@ def _build_catalog() -> CatalogPayload:
                 context_window=256000,
                 supports_pdf_input=True,
                 price_tier=1,
+                # Mistral retires it 2026-12-31 and lists no alternative
+                # (https://docs.mistral.ai/getting-started/models/, read
+                # 2026-12-10); OpenRouter's expiration_date is the same day.
+                # Mistral has no code model left, so it goes to Mistral Small 4
+                # ("unifying instruct, reasoning, and coding"), which is cheaper
+                # ($0.15/$0.60 per 1M vs $0.30/$0.90) but reads no PDF files: from
+                # that day a node that sends one fails, naming the model.
+                is_enabled=False,
+                fallback_model_slug="mistralai/mistral-small-2603",
+                shutdown_at=date(2026, 12, 31),
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=45.0,
@@ -1387,6 +1486,12 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 supports_pdf_input=True,
                 price_tier=2,
+                # Mistral retires it 2027-04-30, with Mistral Large 4 as the
+                # alternative (https://docs.mistral.ai/getting-started/models/,
+                # read 2026-12-09). Large 4 reads no PDF files.
+                is_enabled=False,
+                fallback_model_slug="mistralai/mistral-large-4-0",
+                shutdown_at=date(2027, 4, 30),
                 # Live OpenRouter rate as of 2026-09-25: $0.50/$1.50 per 1M
                 # (dropped from $2.00/$6.00; verified via check_openrouter_prices.py).
                 cost=CatalogModelCost(
@@ -1404,6 +1509,9 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=262144,
                 price_tier=2,
+                # Reasons by default; a small call asks for low effort
+                # (``small_call_reasoning``).
+                supports_reasoning=True,
                 # Live OpenRouter rate as of 2026-10-29: $0.70/$2.10 per 1M
                 # on every Mistral route (down from the $1.36/$4.18 seen on
                 # 2026-10-21); cache read $0.07; 150 credits per USD.
@@ -1421,9 +1529,10 @@ def _build_catalog() -> CatalogPayload:
                 creator="mistral-ai",
                 context_window=131072,
                 price_tier=2,
-                # Retired by Mistral 2026-08-31 in favour of Medium 3.5.
+                # Retired by Mistral 2026-08-31. Medium 3.5 retires too
+                # (2027-04-30), so it goes to Mistral Large 4.
                 is_enabled=False,
-                fallback_model_slug="mistralai/mistral-medium-3-5",
+                fallback_model_slug="mistralai/mistral-large-4-0",
                 cost=CatalogModelCost(
                     run_credits=2,
                     input_credits_per_1m=60.0,
@@ -1440,6 +1549,15 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=209715,
                 price_tier=2,
+                # Mistral retires it 2027-04-30, with Mistral Large 4 as the
+                # alternative (https://docs.mistral.ai/getting-started/models/,
+                # read 2026-12-09; OpenRouter lists no expiration_date). Large 4
+                # is newer and cheaper, but reads no PDF files: from that day a
+                # node that sends one fails, naming the model, before any call.
+                # No Mistral model that reads PDF files stays on past that day.
+                is_enabled=False,
+                fallback_model_slug="mistralai/mistral-large-4-0",
+                shutdown_at=date(2027, 4, 30),
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
@@ -1519,6 +1637,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=262144,
                 price_tier=1,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=75,
@@ -1539,6 +1658,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=262144,
                 price_tier=2,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Moonshot AI's own endpoint: $0.95/$4.00 per 1M.
                 cost=CatalogModelCost(
                     run_credits=2,
@@ -1620,9 +1740,10 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=4096,
                 price_tier=1,
                 # No OpenRouter endpoint serves it (checked 2026-11-30) and Nous
-                # has no successor there; Llama 4 Maverick is the closest Llama.
+                # has no successor there; Muse Ember is Meta's current small
+                # model, cheaper than Llama 4 Maverick, which has one provider.
                 is_enabled=False,
-                fallback_model_slug="meta-llama/llama-4-maverick",
+                fallback_model_slug="meta/muse-ember",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -1634,9 +1755,10 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=12288,
                 price_tier=1,
                 # No OpenRouter endpoint serves it (checked 2026-11-30) and Nous
-                # has no successor there; Llama 4 Maverick is the closest Llama.
+                # has no successor there; Muse Ember is Meta's current small
+                # model, cheaper than Llama 4 Maverick, which has one provider.
                 is_enabled=False,
-                fallback_model_slug="meta-llama/llama-4-maverick",
+                fallback_model_slug="meta/muse-ember",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -1647,6 +1769,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=131072,
                 max_output_tokens=131072,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, median of 21 providers (BaseTen):
                 # $0.10/$0.50 per 1M.
                 cost=CatalogModelCost(
@@ -1663,6 +1786,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=131072,
                 max_output_tokens=32768,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, median of 10 providers (Parasail):
                 # $0.03/$0.15 per 1M.
                 cost=CatalogModelCost(
@@ -1694,6 +1818,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=16000,
                 price_tier=3,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=10,
                     input_credits_per_1m=300.0,
@@ -1724,6 +1849,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=8000,
                 price_tier=2,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=300.0,
@@ -1753,6 +1879,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=2,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=300.0,
@@ -1771,15 +1898,15 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
-                # OpenRouter live pricing: $0.15/$0.47 per Mtok, $0.016/Mtok
-                # cached input, $0.20/Mtok cache write — credit rates at the
-                # standard 1.5x margin (verified live 2026-09-21).
+                # OpenRouter live pricing: $0.113/$0.382 per Mtok, $0.014/Mtok
+                # cached input, $0.177/Mtok cache write — credit rates at the
+                # standard 1.5x margin (verified live 2026-12-09).
                 cost=CatalogModelCost(
                     run_credits=1,
-                    input_credits_per_1m=22.5,
-                    output_credits_per_1m=70.5,
-                    cache_read_credits_per_1m=2.4,
-                    cache_creation_credits_per_1m=30.0,
+                    input_credits_per_1m=16.95,
+                    output_credits_per_1m=57.3,
+                    cache_read_credits_per_1m=2.1,
+                    cache_creation_credits_per_1m=26.55,
                 ),
             ),
             CatalogModel(
@@ -1934,6 +2061,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=100000,
                 price_tier=3,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, xAI's own endpoint: $1.25/$2.50 per 1M.
                 cost=CatalogModelCost(
                     run_credits=5,
@@ -1967,6 +2095,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1000000,
                 max_output_tokens=524288,
                 price_tier=2,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=3,
                     input_credits_per_1m=120.0,
@@ -1985,6 +2114,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=1,
+                supports_reasoning=True,
                 # Live OpenRouter rate as of 2026-09-28: $0.435/$0.87 per 1M,
                 # cache read $0.0036/1M. Xiaomi's flagship MiMo-V2.6 reasoning
                 # model, released 2026-09-22 (unpriced change from V2.5-Pro).
@@ -2006,6 +2136,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=1,
+                supports_reasoning=True,
                 # Live OpenRouter rate as of 2026-09-28: $0.14/$0.28 per 1M,
                 # cache read $0.0028/1M. Xiaomi's cheap high-frequency MiMo-V2.6
                 # tier, released 2026-09-22 (unpriced change from V2.5).
@@ -2024,6 +2155,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=204800,
                 max_output_tokens=204800,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $0.60/$2.20 per 1M.
                 cost=CatalogModelCost(
                     run_credits=1,
@@ -2040,6 +2172,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $0.30/$0.90 per 1M.
                 cost=CatalogModelCost(
                     run_credits=1,
@@ -2055,6 +2188,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=202752,
                 max_output_tokens=65535,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $0.60/$2.20 per 1M.
                 cost=CatalogModelCost(
                     run_credits=1,
@@ -2070,6 +2204,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=202752,
                 max_output_tokens=202752,
                 price_tier=1,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, its only provider (Cloudflare):
                 # $0.0605/$0.40 per 1M.
                 cost=CatalogModelCost(
@@ -2086,6 +2221,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=80000,
                 max_output_tokens=80000,
                 price_tier=2,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $1.00/$3.20 per 1M.
                 cost=CatalogModelCost(
                     run_credits=2,
@@ -2101,6 +2237,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=202752,
                 max_output_tokens=131072,
                 price_tier=3,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $1.20/$4.00 per 1M.
                 cost=CatalogModelCost(
                     run_credits=4,
@@ -2117,6 +2254,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=3,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $1.20/$4.00 per 1M.
                 cost=CatalogModelCost(
                     run_credits=4,
@@ -2132,6 +2270,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1048575,
                 max_output_tokens=943717,
                 price_tier=3,
+                supports_reasoning=True,
                 # OpenRouter 2026-12-02, Z.AI's own endpoint: $1.40/$4.40 per 1M.
                 cost=CatalogModelCost(
                     run_credits=5,
@@ -2155,6 +2294,27 @@ def _build_catalog() -> CatalogPayload:
                     cache_read_credits_per_1m=39.0,
                 ),
             ),
+            CatalogModel(
+                slug="z-ai/glm-5.3-flash",
+                display_name="GLM 5.3 Flash",
+                provider="open_router",
+                creator="z.ai",
+                context_window=1048576,
+                max_output_tokens=131072,
+                price_tier=1,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Live OpenRouter listing 2026-12-03: Z.AI's own endpoint is
+                # $0.15/$0.50 per 1M, cache read $0.03/1M (median of 37:
+                # $0.14/$0.50).
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=22.5,
+                    output_credits_per_1m=75.0,
+                    cache_read_credits_per_1m=4.5,
+                ),
+            ),
             # ----- OpenAI -----
             CatalogModel(
                 slug="gpt-4.1-2025-04-14",
@@ -2166,6 +2326,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=32768,
                 price_tier=1,
+                # OpenAI shuts it down 2027-01-14; its listed replacement is gpt-6-luna.
+                is_enabled=False,
+                fallback_model_slug="gpt-6-luna",
+                shutdown_at=date(2027, 1, 14),
                 cost=CatalogModelCost(
                     run_credits=2,
                     input_credits_per_1m=300.0,
@@ -2182,6 +2346,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=32768,
                 price_tier=1,
+                # OpenAI shuts it down 2027-01-14; its listed replacement is gpt-6-luna.
+                is_enabled=False,
+                fallback_model_slug="gpt-6-luna",
+                shutdown_at=date(2027, 1, 14),
                 # OpenAI list price $0.40/$1.60 per Mtok, cached input $0.10;
                 # GPT-4.1 mini bills nothing for writing the cache.
                 cost=CatalogModelCost(
@@ -2204,6 +2372,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=16384,
                 price_tier=2,
+                # OpenAI shuts it down 2027-01-14; its listed replacement is gpt-6-luna.
+                is_enabled=False,
+                fallback_model_slug="gpt-6-luna",
+                shutdown_at=date(2027, 1, 14),
                 cost=CatalogModelCost(
                     run_credits=3,
                     input_credits_per_1m=375.0,
@@ -2224,6 +2396,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=16384,
                 price_tier=1,
+                # OpenAI shuts it down 2027-01-14; its listed replacement is gpt-6-luna.
+                is_enabled=False,
+                fallback_model_slug="gpt-6-luna",
+                shutdown_at=date(2027, 1, 14),
                 cost=CatalogModelCost(
                     run_credits=1, input_credits_per_1m=23.0, output_credits_per_1m=90.0
                 ),
@@ -2321,6 +2497,11 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=2,
+                # OpenAI shuts it down 2027-04-01 and lists gpt-6.2-sol; gpt-6.1-sol
+                # costs the same and has its least reasoning effort set (providers.py).
+                is_enabled=False,
+                fallback_model_slug="gpt-6.1-sol",
+                shutdown_at=date(2027, 4, 1),
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=188.0,
@@ -2730,6 +2911,10 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=1,
+                # OpenAI shuts it down 2027-04-01; its listed replacement is gpt-6-luna.
+                is_enabled=False,
+                fallback_model_slug="gpt-6-luna",
+                shutdown_at=date(2027, 4, 1),
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=30.0,
@@ -2937,6 +3122,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=260000,
                 max_output_tokens=65536,
                 price_tier=1,
+                # No OpenRouter endpoint serves it, and no Inception model is left
+                # there (checked 2026-12-02). Fallback: a current fast, cheap model.
+                is_enabled=False,
+                fallback_model_slug="xiaomi/mimo-v2.6-flash",
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
@@ -3003,6 +3192,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=262144,
                 max_output_tokens=131072,
                 price_tier=2,
+                # No OpenRouter endpoint serves it; only the ~unbiased/pareto-latest
+                # router is left, with no endpoints (checked 2026-12-02).
+                is_enabled=False,
+                fallback_model_slug="google/gemini-4-hydrogen",
                 supports_tools=True,
                 cost=CatalogModelCost(
                     run_credits=1,
@@ -3020,6 +3213,11 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=64000,
                 price_tier=1,
+                # Vercel ended the v0 Model API: api.v0.dev/v1/chat/completions
+                # returns 404 (checked 2026-12-02). No v0 successor, so the fallback is
+                # another provider's model (the retire CLI's default target only).
+                is_enabled=False,
+                fallback_model_slug="claude-sonnet-5-5",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -3030,6 +3228,11 @@ def _build_catalog() -> CatalogPayload:
                 context_window=512000,
                 max_output_tokens=64000,
                 price_tier=1,
+                # Vercel ended the v0 Model API: api.v0.dev/v1/chat/completions
+                # returns 404 (checked 2026-12-02). No v0 successor, so the fallback is
+                # another provider's model (the retire CLI's default target only).
+                is_enabled=False,
+                fallback_model_slug="claude-opus-5-5",
                 cost=CatalogModelCost(run_credits=2),
             ),
             CatalogModel(
@@ -3040,6 +3243,11 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=64000,
                 price_tier=1,
+                # Vercel ended the v0 Model API: api.v0.dev/v1/chat/completions
+                # returns 404 (checked 2026-12-02). No v0 successor, so the fallback is
+                # another provider's model (the retire CLI's default target only).
+                is_enabled=False,
+                fallback_model_slug="claude-sonnet-5-5",
                 cost=CatalogModelCost(run_credits=1),
             ),
         ],
