@@ -264,7 +264,7 @@ export const NoteInTheChat: StoryObj = {
       onSend={() => undefined}
       onBackendTurn={() => undefined}
     >
-      <div className="flex h-[28rem] flex-col">
+      <div className="flex h-[44rem] flex-col">
         <ChatMessagesContainer
           status="ready"
           error={undefined}
