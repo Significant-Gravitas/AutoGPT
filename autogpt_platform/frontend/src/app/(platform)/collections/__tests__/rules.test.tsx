@@ -154,7 +154,9 @@ test("each rule says what its runs cost over the last 30 days", async () => {
     [],
     [
       { ...WON, runs_last_30_days: 14, cost_last_30_days_cents: 4210 },
-      { ...ADDED, runs_last_30_days: 0, cost_last_30_days_cents: 0 },
+      { ...WON, id: "rule-free", name: "Log new deals", runs_last_30_days: 1 },
+      // A rule listed before these fields existed.
+      ADDED,
     ],
   );
   render(<CollectionViewPage />);
@@ -163,6 +165,9 @@ test("each rule says what its runs cost over the last 30 days", async () => {
   const rules = within(region);
   expect(
     await rules.findByText("$42.10 in the last 30 days, over 14 runs"),
+  ).toBeDefined();
+  expect(
+    rules.getByText("$0.00 in the last 30 days, over 1 run"),
   ).toBeDefined();
   expect(rules.getByText("No runs in the last 30 days")).toBeDefined();
   // Home's notice for a paused rule links here.
