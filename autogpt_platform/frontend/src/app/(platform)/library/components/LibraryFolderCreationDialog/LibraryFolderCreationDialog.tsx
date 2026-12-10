@@ -117,8 +117,9 @@ export default function LibraryFolderCreationDialog() {
         <Form
           form={form}
           onSubmit={(values) => onSubmit(values)}
-          // oxlint-disable-next-line design-system/no-restyle -- the folder form spaces its fields; Form has no gap or padding option
-          className="flex flex-col justify-center gap-2 px-1"
+          spacing="stack-tight"
+          focusInset
+          className="justify-center"
         >
           <FormField
             control={form.control}
@@ -183,7 +184,7 @@ export default function LibraryFolderCreationDialog() {
             render={({ field }) => (
               <FormItem>
                 <div className="flex flex-col gap-2">
-                  <Text variant="large-medium" as="span">
+                  <Text variant="large" weight="medium" as="span">
                     Folder icon
                   </Text>
                   <div className="flex flex-col gap-3">
@@ -191,9 +192,9 @@ export default function LibraryFolderCreationDialog() {
                       <Text variant="small" tone="muted">
                         Selected:
                       </Text>
-                      <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-border-base bg-surface-muted text-2xl">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-border-base bg-surface-muted text-heading-md">
                         {form.watch("folderIcon") || (
-                          <span className="text-sm text-foreground-subtle">
+                          <span className="text-body text-foreground-subtle">
                             —
                           </span>
                         )}

@@ -41,3 +41,42 @@ describe("experimental dream flag defaults fail closed", () => {
     expect(result.current).toBe(true);
   });
 });
+
+describe("Local PC flag defaults fail closed", () => {
+  beforeEach(() => {
+    Object.keys(process.env)
+      .filter((k) => k.startsWith("NEXT_PUBLIC_FORCE_FLAG_"))
+      .forEach((k) => delete process.env[k]);
+  });
+
+  it.each([Flag.LOCAL_PC_EXECUTOR, Flag.WORKFLOW_RECORDING])(
+    "resolves %s to false when the flag service has not answered, so the picker and recording stay hidden",
+    (flag) => {
+      const { result } = renderHook(() => useGetFlag(flag));
+      expect(result.current).toBe(false);
+    },
+  );
+});
+
+describe("the onboarding voice interview flag fails closed", () => {
+  const ENV_KEY = "NEXT_PUBLIC_FORCE_FLAG_ONBOARDING_INTERVIEW_VOICE";
+
+  beforeEach(() => {
+    delete process.env[ENV_KEY];
+  });
+
+  it("stays off when the flag service has not answered, as the call start route does", () => {
+    const { result } = renderHook(() =>
+      useGetFlag(Flag.ONBOARDING_INTERVIEW_VOICE),
+    );
+    expect(result.current).toBe(false);
+  });
+
+  it("can be turned on for a local build", () => {
+    process.env[ENV_KEY] = "true";
+    const { result } = renderHook(() =>
+      useGetFlag(Flag.ONBOARDING_INTERVIEW_VOICE),
+    );
+    expect(result.current).toBe(true);
+  });
+});

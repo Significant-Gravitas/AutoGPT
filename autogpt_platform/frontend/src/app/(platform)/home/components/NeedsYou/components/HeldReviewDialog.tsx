@@ -70,6 +70,7 @@ export function HeldReviewDialog({ carousel, held, chatLink = true }: Props) {
               <Button
                 variant="secondary"
                 size="icon-sm"
+                shape="soft"
                 className="lg:hidden"
                 aria-label="All held calls"
                 aria-expanded={carousel.sheetOpen}
@@ -79,22 +80,25 @@ export function HeldReviewDialog({ carousel, held, chatLink = true }: Props) {
               <Button
                 variant="secondary"
                 size="icon-sm"
+                shape="soft"
                 aria-label="Previous"
                 disabled={!carousel.canPrev}
                 leadingIcon={ArrowLeft01Icon}
                 onClick={() => carousel.move(-1)}
               />
               <Text
-                variant="body-medium"
+                variant="body"
+                weight="medium"
                 as="span"
                 aria-live="polite"
-                className="tabular-nums"
+                tabular
               >
                 {carousel.position} of {carousel.total}
               </Text>
               <Button
                 variant="secondary"
                 size="icon-sm"
+                shape="soft"
                 aria-label="Next"
                 disabled={!carousel.canNext}
                 leadingIcon={ArrowRight01Icon}
@@ -174,7 +178,7 @@ export function HeldReviewDialog({ carousel, held, chatLink = true }: Props) {
                     chatLink ? (
                       <Link
                         href={current.item.primary_action.href}
-                        className="rounded-sm text-sm font-medium text-foreground-emphasis underline underline-offset-4 hover:text-foreground focus-visible:ring-2 focus-visible:ring-border-strong focus-visible:outline-none"
+                        className="rounded-sm text-body font-medium text-foreground-emphasis underline underline-offset-4 hover:text-foreground-base focus-visible:ring-2 focus-visible:ring-border-strong focus-visible:outline-none"
                       >
                         Open chat
                       </Link>
@@ -185,7 +189,7 @@ export function HeldReviewDialog({ carousel, held, chatLink = true }: Props) {
             ) : null}
           </section>
           {carousel.sheetOpen ? (
-            <div className="absolute inset-x-0 top-16 bottom-0 z-10 flex rounded-t-2xl border-t border-border-base bg-surface shadow-lg lg:hidden">
+            <div className="absolute inset-x-0 top-16 bottom-0 z-raised flex rounded-t-2xl border-t border-border-base bg-surface shadow-lg lg:hidden">
               <ReviewSidebar carousel={carousel} sheet />
             </div>
           ) : null}
@@ -202,7 +206,7 @@ function Finished({
 }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
-      <Icon icon={Tick02Icon} size={20} className="text-success" aria-hidden />
+      <Icon icon={Tick02Icon} size={20} tone="success" aria-hidden />
       <Text variant="h4" as="h3" data-pane-focus>
         All {carousel.total} reviewed
       </Text>

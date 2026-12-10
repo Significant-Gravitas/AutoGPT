@@ -35,6 +35,7 @@ PINNING = FrontendFlag.CHAT_PINNING.value
 GENERIC_TRIGGER_AGENTS = FrontendFlag.GENERIC_TRIGGER_AGENTS.value
 PROGRESS_BAR = FrontendFlag.TASK_PROGRESS_BAR.value
 STREAM_SHADOW = FrontendFlag.COPILOT_STREAM_SHADOW.value
+AUTO_MODE = FrontendFlag.COPILOT_AUTO_MODE.value
 
 app = fastapi.FastAPI()
 app.include_router(router, prefix="/api")
@@ -257,6 +258,29 @@ async def test_a_consenting_visitor_is_bucketed_by_their_own_id():
     assert shared[PINNING] is False
 
 
+@pytest.mark.parametrize("variant, enforced", [("shadow", False), ("enforce", True)])
+@pytest.mark.parametrize(
+    "user_id, visitor_id",
+    [("u-other", None), (None, None), (None, VISITOR)],
+    ids=["signed-in", "signed-out", "visitor"],
+)
+async def test_auto_modes_variants_are_served_as_the_backends_readers_take_them(
+    posthog_flags, user_id, visitor_id, variant, enforced
+):
+    """Served to everyone, a variant of copilot-auto-mode reaches the page and
+    the mobile app as the boolean the backend acts on: shadow is off."""
+    posthog_flags.feature_flags = [
+        *posthog_flags.feature_flags,
+        _variant_for_everyone(5, AUTO_MODE, variant),
+    ]
+
+    flags = (await _get_flags(user_id, visitor_id))["flags"]
+
+    assert flags[AUTO_MODE] is enforced
+    as_backend = user_id or "anonymous"
+    assert await is_feature_enabled(Flag.COPILOT_AUTO_MODE, as_backend) is enforced
+
+
 async def test_a_signed_in_caller_is_never_bucketed_by_a_visitor_id():
     flags = (await _get_flags("u-other", VISITOR))["flags"]
 
@@ -400,6 +424,19 @@ def _targeted(flag_id: int, key: str, distinct_ids: list[str]) -> dict:
                     "rollout_percentage": 100,
                 }
             ]
+        },
+    }
+
+
+def _variant_for_everyone(flag_id: int, key: str, variant: str) -> dict:
+    """A multivariate flag serving *variant* to every distinct id."""
+    return {
+        "id": flag_id,
+        "key": key,
+        "active": True,
+        "filters": {
+            "groups": [{"properties": [], "rollout_percentage": 100}],
+            "multivariate": {"variants": [{"key": variant, "rollout_percentage": 100}]},
         },
     }
 

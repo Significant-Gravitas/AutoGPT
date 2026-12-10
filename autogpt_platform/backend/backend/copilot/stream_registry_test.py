@@ -28,7 +28,9 @@ def test_tool_display_roundtrips_redis_and_sse():
 
 
 @pytest.fixture(autouse=True)
-def _clear_listener_sessions():
+def _clear_listener_sessions(mocker):
+    mocker.patch("backend.copilot.gate.held.wake", new=AsyncMock())
+    mocker.patch.object(stream_registry._notification_bus, "publish", new=AsyncMock())
     stream_registry._listener_sessions.clear()
     yield
     stream_registry._listener_sessions.clear()
@@ -413,6 +415,47 @@ async def test_mark_session_completed_skip_error_publish_emits_no_stream_error()
 
     published = await _mark(skip_error_publish=False)
     assert any(isinstance(c, stream_registry.StreamError) for c in published)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error_message, cancelled",
+    [("Operation cancelled", True), ("Boom", False), (None, False)],
+    ids=["stopped", "failed", "completed"],
+)
+async def test_the_completion_notice_says_whether_the_person_stopped_the_turn(
+    error_message, cancelled
+):
+    """A phone push must not tell someone who pressed Stop that the turn
+    went wrong, so the notice carries the Stop apart from a failure."""
+    fake_redis = _FakeRedis({"status": "running", "turn_id": "turn-1", "user_id": "u1"})
+    with (
+        patch.object(
+            stream_registry, "get_redis_async", new=AsyncMock(return_value=fake_redis)
+        ),
+        patch.object(
+            stream_registry, "hash_compare_and_set", new=AsyncMock(return_value=True)
+        ),
+        patch.object(stream_registry, "publish_chunk", new=AsyncMock()),
+        patch.object(
+            stream_registry.chat_db(),
+            "set_turn_duration",
+            new=AsyncMock(),
+            create=True,
+        ),
+        patch.object(stream_registry, "release_turn_slot", new=AsyncMock()),
+        patch(
+            "backend.copilot.stream_registry.dispatch_next_for_user",
+            new=AsyncMock(),
+        ),
+        patch.object(stream_registry.after_turn, "run_after_turn", new=AsyncMock()),
+    ):
+        await stream_registry.mark_session_completed(
+            "sess-1", error_message=error_message
+        )
+
+    event = stream_registry._notification_bus.publish.await_args.args[0]
+    assert event.payload.cancelled is cancelled
 
 
 @pytest.mark.asyncio

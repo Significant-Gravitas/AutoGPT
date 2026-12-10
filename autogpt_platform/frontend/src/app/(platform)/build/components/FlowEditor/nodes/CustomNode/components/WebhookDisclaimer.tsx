@@ -30,9 +30,9 @@ export const WebhookDisclaimer = ({ nodeId }: { nodeId: string }) => {
   return (
     <>
       <div className="px-4 pt-4">
-        <Alert className="mb-3 rounded-xlarge">
+        <Alert shape="builder" className="mb-3">
           <AlertDescription>
-            <Text variant="small-medium">
+            <Text variant="small" weight="medium">
               You can set up and manage this trigger in your{" "}
               <Link
                 href={
@@ -42,7 +42,13 @@ export const WebhookDisclaimer = ({ nodeId }: { nodeId: string }) => {
                 }
                 className="underline"
               >
-                <Text variant="small-medium-inherit" as="span" tone="inherit">
+                <Text
+                  variant="small"
+                  weight="medium"
+                  leading="inherit"
+                  as="span"
+                  tone="inherit"
+                >
                   Workflow Library
                 </Text>
               </Link>
@@ -52,7 +58,7 @@ export const WebhookDisclaimer = ({ nodeId }: { nodeId: string }) => {
         </Alert>
       </div>
 
-      <Text variant="small" className="mb-4 ml-6 !text-accent-strong">
+      <Text variant="small" tone="accent" className="mb-4 ml-6">
         Below inputs are only for display purposes and cannot be edited.
       </Text>
     </>

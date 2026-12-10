@@ -127,20 +127,24 @@ function IntegrationsTabContent({ expert }: { expert: ContextPanelExpert }) {
               {canUseExisting && (
                 <Button
                   variant="ghost"
-                  size="icon"
+                  tone="quiet-subtle"
+                  size="icon-2xs"
+                  shape="soft"
+                  withTooltip={false}
                   onClick={openUseExisting}
                   aria-label="Use existing"
-                  className="size-6 rounded-lg !p-0 text-foreground-subtle"
                 >
                   <Icon icon={Share01Icon} size={14} />
                 </Button>
               )}
               <Button
                 variant="ghost"
-                size="icon"
+                tone="quiet-subtle"
+                size="icon-2xs"
+                shape="soft"
+                withTooltip={false}
                 onClick={openConnect}
                 aria-label="Add integration"
-                className="size-6 rounded-lg !p-0 text-foreground-subtle"
               >
                 <Icon icon={PlusSignIcon} size={14} />
               </Button>
@@ -201,7 +205,7 @@ function ExpertPageLink({ expert, className }: ExpertPageLinkProps) {
     <Link
       href={`/team/${expert.id}`}
       className={cn(
-        "flex items-center gap-1 text-body-sm leading-inherit font-medium text-foreground-body transition-colors hover:text-foreground",
+        "flex items-center gap-1 text-body-sm leading-inherit font-medium text-foreground-body transition-colors hover:text-foreground-base",
         className,
       )}
     >
@@ -245,7 +249,8 @@ function IntegrationRow({
       <span className="flex min-w-0 flex-1 flex-col">
         <Text
           tone="primary"
-          variant="body-medium"
+          variant="body"
+          weight="medium"
           as="span"
           className="truncate"
         >
@@ -260,21 +265,25 @@ function IntegrationRow({
         title="Ready"
         className="size-1.5 shrink-0 rounded-full bg-success"
       />
-      <Button
-        variant="ghost"
-        size="icon"
-        onClick={onRemove}
-        disabled={isRemoving}
-        aria-busy={isRemoving}
-        aria-label={`Remove ${name}`}
-        className="size-7 shrink-0 rounded-lg !p-0 text-foreground-tertiary opacity-0 transition-opacity group-hover:opacity-100 hover:text-error focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-      >
-        <Icon
-          icon={isRemoving ? Loading03Icon : Delete02Icon}
-          size={14}
-          className={isRemoving ? "animate-spin" : undefined}
-        />
-      </Button>
+      <span className="flex shrink-0 opacity-0 transition-opacity group-hover:opacity-100 has-[:focus-visible]:opacity-100 [@media(hover:none)]:opacity-100">
+        <Button
+          variant="ghost"
+          tone="quiet-danger"
+          size="icon-xs"
+          shape="soft"
+          withTooltip={false}
+          onClick={onRemove}
+          disabled={isRemoving}
+          aria-busy={isRemoving}
+          aria-label={`Remove ${name}`}
+        >
+          <Icon
+            icon={isRemoving ? Loading03Icon : Delete02Icon}
+            size={14}
+            spin={isRemoving}
+          />
+        </Button>
+      </span>
     </div>
   );
 }
