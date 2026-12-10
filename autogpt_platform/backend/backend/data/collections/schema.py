@@ -37,20 +37,22 @@ async def apply_schema_change(
 ) -> Collection:
     fields = FieldSet([CollectionField.model_validate(f) for f in locked.fields])
     key_field = locked.keyField
+    key_removed = False
     for name in change.remove_fields:
         removed = fields.require(name)
         fields.fields.remove(removed)
         fields.changed = True
         await _strip_field(tx, locked.id, removed.name)
         if key_field == removed.name:
-            key_field = None
+            key_field, key_removed = None, True
     for spec in change.add_fields:
         fields.add(CollectionField(**spec.model_dump()))
     if change.clear_key:
         key_field = None
     if change.key_field:
         key_field = fields.require(change.key_field).name
-    if key_field != locked.keyField:
+    # A key field removed and added back under its name leaves the old keys behind.
+    if key_field != locked.keyField or key_removed:
         await _rekey(tx, locked, key_field)
     data: dict[str, Any] = {
         "fields": SafeJson([f.model_dump(mode="json") for f in fields.fields]),
@@ -58,6 +60,10 @@ async def apply_schema_change(
     }
     if change.rename:
         clean = " ".join(change.rename.split())
+        if not clean:
+            raise CollectionError(
+                f"A collection name is 1 to {MAX_NAME_CHARS} characters"
+            )
         data |= {"name": clean, "nameKey": clean.casefold()}
     if fields.changed or key_field != locked.keyField:
         data["revision"] = {"increment": 1}

@@ -25809,6 +25809,11 @@
             "type": "array",
             "title": "Manual Fields"
           },
+          "typed_fields": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Typed Fields"
+          },
           "written_by": { "type": "string", "title": "Written By" },
           "revision": { "type": "integer", "title": "Revision" },
           "created_at": {
@@ -36965,7 +36970,8 @@
             ],
             "title": "Catalogue"
           },
-          "saved": { "type": "boolean", "title": "Saved", "default": false }
+          "saved": { "type": "boolean", "title": "Saved", "default": false },
+          "clipped": { "type": "boolean", "title": "Clipped", "default": false }
         },
         "type": "object",
         "required": ["message"],

@@ -142,18 +142,25 @@ export function useCollectionTable({
     total: narrowed ? (narrowedRows.data?.total ?? 0) : total,
     waiting: narrowed ? (narrowedRows.data?.waiting ?? 0) : waiting,
     isNarrowing: narrowed && narrowedRows.isFetching,
+    narrowFailed: narrowed && narrowedRows.isError,
+    retryNarrow: () => narrowedRows.refetch(),
     isSaving:
       edit.isPending ||
       add.isPending ||
       remove.isPending ||
       accept.isPending ||
       keep.isPending,
-    saveCell(row: TableRow, field: string, value: unknown) {
+    saveCell(
+      row: TableRow,
+      field: string,
+      value: unknown,
+      basedOn = row.revision,
+    ) {
       return settled(
         edit.mutateAsync({
           collectionId: collectionID,
           rowId: row.id,
-          data: { values: { [field]: value }, based_on: row.revision },
+          data: { values: { [field]: value }, based_on: basedOn },
         }),
       );
     },

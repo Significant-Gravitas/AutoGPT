@@ -9,15 +9,18 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from backend.copilot.tools.render_ui_models import Medium, Short
+from backend.data.collections.fields import FieldSet
 from backend.data.collections.model import (
     MAX_CONDITIONS,
     MAX_FIELD_NAME_CHARS,
     AggregateOp,
+    CollectionError,
     CollectionInfo,
     Condition,
     FieldType,
     Sort,
 )
+from backend.data.collections.query import Params, where_conditions
 
 from .design_base import Ref, Strict
 
@@ -78,11 +81,12 @@ def collection_problems(section: Any, collection: CollectionInfo) -> list[str]:
         named = [c.field for c in section.filter]
         if section.sort:
             named.append(section.sort.field)
-        return _missing(named, names)
+        return _missing(named, names) or _filter_problems(section.filter, collection)
     if isinstance(section, CollectionNumbersSection):
         problems = []
         for number in section.numbers:
-            problems += _missing([c.field for c in number.filter], names)
+            missing = _missing([c.field for c in number.filter], names)
+            problems += missing or _filter_problems(number.filter, collection)
             if number.op == "count":
                 continue
             field = names.get((number.field or "").casefold())
@@ -91,6 +95,18 @@ def collection_problems(section: Any, collection: CollectionInfo) -> list[str]:
             elif field is not FieldType.NUMBER:
                 problems.append(f"'{number.label}' needs a number field")
         return problems
+    return []
+
+
+def _filter_problems(
+    conditions: list[Condition], collection: CollectionInfo
+) -> list[str]:
+    # Built as a read would, so an operator or value the query refuses fails the
+    # design now, not every page read after it is saved.
+    try:
+        where_conditions(FieldSet(collection.fields), conditions, Params())
+    except CollectionError as e:
+        return [f"a filter can't run: {e}"]
     return []
 
 
