@@ -15,6 +15,7 @@ from backend.copilot.tools.agent_json_input import (
     write_agent_json_to_workspace,
 )
 from backend.copilot.tools.models import ErrorResponse
+from backend.util.workspace import WorkspaceFileExistsError
 from backend.util.workspace_test import _make_workspace_file
 
 from ._test_data import make_session
@@ -258,39 +259,13 @@ async def test_ref_file_non_object_errors(mocker):
     assert "JSON object" in err
 
 
-_USERS_FILE = _make_workspace_file(path="/agent.json")
-_GRAPH_FILE = _USERS_FILE.model_copy(update={"is_internal": True})
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "folder_session, existing, written",
-    [
-        (None, None, True),
-        (None, _GRAPH_FILE, True),
-        (None, _USERS_FILE, False),
-        ("session-1", _USERS_FILE, True),
-    ],
-    ids=[
-        "MCP call, free name",
-        "MCP call, earlier graph file",
-        "MCP call, the user's own file",
-        "chat, its own folder",
-    ],
-)
-async def test_a_graph_file_never_replaces_one_of_the_users_own_files(
-    mocker, folder_session, existing, written
-):
-    """An MCP call writes at the workspace root, beside the user's own files,
-    so write_to may replace an earlier graph file there but nothing else."""
+async def _write_graph(mocker, *, folder_session: str | None, write_file):
     manager = mocker.MagicMock(session_id=folder_session)
-    manager.get_file_info_by_path = mocker.AsyncMock(return_value=existing)
-    manager.write_file = mocker.AsyncMock(return_value=_USERS_FILE)
+    manager.write_file = write_file
     mocker.patch(
         f"{_MODULE}.get_workspace_manager", mocker.AsyncMock(return_value=manager)
     )
-
-    ref, note = await write_agent_json_to_workspace(
+    return await write_agent_json_to_workspace(
         _GRAPH,
         "agent.json",
         _USER_ID,
@@ -300,6 +275,37 @@ async def test_a_graph_file_never_replaces_one_of_the_users_own_files(
         fallback_note="returning it inline instead.",
     )
 
-    assert (ref is not None) is written
-    assert manager.write_file.await_count == int(written)
-    assert ("already has a file named agent.json" in note) is not written
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "folder_session, internal_only",
+    [(None, True), ("session-1", False)],
+    ids=["MCP call, at the workspace root", "chat, in its own folder"],
+)
+async def test_at_the_root_a_graph_file_replaces_only_an_earlier_graph_file(
+    mocker, folder_session, internal_only
+):
+    """An MCP call writes beside the user's own files, so write_to may replace
+    only Otto's working files there; a chat's folder holds nothing else."""
+    write_file = mocker.AsyncMock(return_value=_make_workspace_file(path="/a.json"))
+
+    ref, _ = await _write_graph(
+        mocker, folder_session=folder_session, write_file=write_file
+    )
+
+    assert ref is not None
+    assert write_file.await_args.kwargs["overwrite"] is True
+    assert write_file.await_args.kwargs["replace_internal_only"] is internal_only
+
+
+@pytest.mark.asyncio
+async def test_a_graph_file_the_users_own_file_blocks_comes_back_inline(mocker):
+    write_file = mocker.AsyncMock(
+        side_effect=WorkspaceFileExistsError("File already exists at path: /a")
+    )
+
+    ref, note = await _write_graph(mocker, folder_session=None, write_file=write_file)
+
+    assert ref is None
+    assert "already has a file named agent.json" in note
+    assert note.endswith("returning it inline instead.")
