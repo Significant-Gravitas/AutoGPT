@@ -2,8 +2,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from . import publish, publish_test, revocation
-from .contract import register_source_adapter
+from . import contract, publish, publish_test, revocation
 from .publish_test import (
     BODY_V1,
     BODY_V2,
@@ -102,13 +101,13 @@ async def test_retry_after_repair_exception_recovers_without_overriding_owner_pa
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_eligible_base", [True, False])
 async def test_revocation_skips_ineligible_fallback_and_restores_or_pauses(
-    fake_store, workspace, with_eligible_base
+    fake_store, workspace, monkeypatch, with_eligible_base
 ):
     """When the newest ready fallback depends on an unavailable source,
     revocation either restores an older eligible version or pauses the skill."""
     from backend.data.skill_publication import VersionDraft
 
-    register_source_adapter(_Adapter(fake_store))
+    monkeypatch.setitem(contract._ADAPTERS, KIND, _Adapter(fake_store))
     source_e = await fake_store.upsert_source_revision(
         USER,
         expert_id=EXPERT,
@@ -195,3 +194,125 @@ async def test_revocation_skips_ineligible_fallback_and_restores_or_pauses(
         assert head.use_paused_at is None
     else:
         assert head.use_paused_at is not None
+
+
+@pytest.mark.asyncio
+async def test_revocation_pauses_when_all_restore_attempts_hit_stale_eligibility(
+    fake_store, workspace, monkeypatch
+):
+    source, current, _ = await _seed_dependent(fake_store)
+    calls: list[str] = []
+
+    async def stale_restore(**kwargs):
+        calls.append(kwargs["version_id"])
+        return publish.PublishOutcome(
+            status="stale_eligibility", reason="source became unavailable mid-restore"
+        )
+
+    monkeypatch.setattr(revocation, "restore_version", stale_restore)
+    affected = await revocation.invalidate_versions_for_source(
+        USER, source, "withdrawn"
+    )
+    assert current.id in affected
+    assert len(calls) == 1
+    head = await fake_store.get_head(USER, EXPERT, NAME)
+    assert head is not None
+    assert head.use_paused_at is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_older_eligible", [True, False])
+async def test_revocation_skips_blocked_content_and_tries_older_or_pauses(
+    fake_store, workspace, monkeypatch, with_older_eligible
+):
+    from backend.data.skill_publication import VersionDraft
+
+    source = await fake_store.upsert_source_revision(
+        USER,
+        expert_id=EXPERT,
+        source_kind=KIND,
+        source_id="withdrawn-blocked",
+        revision="1",
+        evidence_refs=[],
+        outcome_signals=[],
+    )
+    dep = publish.SourceSnapshot(
+        source_id=source.id,
+        source_kind=source.source_kind,
+        source_ref=source.source_id,
+        revision=source.revision,
+        epoch=source.epoch,
+    ).as_dependency()
+
+    specs = (
+        [(BODY_V1, []), (BODY_V2, []), (BODY_V2, [dep])]
+        if with_older_eligible
+        else [(BODY_V1, []), (BODY_V2, [dep])]
+    )
+    versions = []
+    for body, sources in specs:
+        head = await fake_store.ensure_head(USER, EXPERT, NAME)
+        committed = await fake_store.commit_version_safe(
+            USER,
+            head=head,
+            expected_current_version=head.current_version,
+            draft=VersionDraft(
+                content=_content(body),
+                description="Import a CSV",
+                triggers=["csv"],
+                origin="saved_overnight",
+                base_version_id=head.current_version_id,
+                sources=sources,
+            ),
+        )
+        await fake_store.complete_publication(
+            USER, version_id=committed.version.id, review_id=None
+        )
+        versions.append(committed.version)
+
+    blocked_candidate = versions[-2].id
+    real_restore = revocation.restore_version
+    tried: list[str] = []
+
+    async def restore_with_blocked(**kwargs):
+        tried.append(kwargs["version_id"])
+        if kwargs["version_id"] == blocked_candidate:
+            return publish.PublishOutcome(
+                status="blocked_content", reason="blocked content check"
+            )
+        return await real_restore(**kwargs)
+
+    monkeypatch.setattr(revocation, "restore_version", restore_with_blocked)
+    await revocation.invalidate_versions_for_source(USER, source, "withdrawn")
+    head = await fake_store.get_head(USER, EXPERT, NAME)
+    assert head is not None
+    if with_older_eligible:
+        assert tried == [versions[1].id, versions[0].id]
+        restored = await fake_store.get_version(USER, head.current_version_id)
+        assert restored is not None and restored.state == "ready"
+        assert restored.restored_from_version_id == versions[0].id
+        assert head.use_paused_at is None
+    else:
+        assert tried == [versions[0].id]
+        assert head.use_paused_at is not None
+
+
+@pytest.mark.asyncio
+async def test_revocation_leaves_skill_unpaused_on_write_failed(
+    fake_store, workspace, monkeypatch
+):
+    source, current, _ = await _seed_dependent(fake_store)
+
+    async def write_failed_restore(**kwargs):
+        return publish.PublishOutcome(
+            status="write_failed", reason="temporary workspace lock"
+        )
+
+    monkeypatch.setattr(revocation, "restore_version", write_failed_restore)
+    affected = await revocation.invalidate_versions_for_source(
+        USER, source, "withdrawn"
+    )
+    assert current.id in affected
+    head = await fake_store.get_head(USER, EXPERT, NAME)
+    assert head is not None
+    assert head.use_paused_at is None
