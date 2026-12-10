@@ -497,9 +497,10 @@ async def get_or_create_onboarding_interview_session(user_id: str) -> "ChatSessi
     if existing is not None:
         return _as_interview(existing)
     organization_id, team_id = await get_user_default_team(user_id)
-    if organization_id is None:
+    if organization_id is None or team_id is None:
         raise RuntimeError(
-            f"User {user_id} has no personal organization to hold the interview"
+            f"User {user_id} has no personal organization and default team "
+            "to hold the interview"
         )
     try:
         await chat_db().create_chat_session(

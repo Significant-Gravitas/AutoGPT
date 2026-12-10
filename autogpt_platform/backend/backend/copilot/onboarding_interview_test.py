@@ -788,15 +788,22 @@ async def test_the_interview_is_created_in_the_users_personal_organization(
 
 
 @pytest.mark.asyncio
-async def test_no_interview_is_made_without_a_personal_organization(
-    mocker: MockerFixture, onboarding_rows: _OnboardingRows
+@pytest.mark.parametrize(
+    "scope",
+    [(None, None), ("org-personal", None)],
+    ids=["no-organization", "no-default-team"],
+)
+async def test_no_interview_is_made_without_a_personal_organization_and_team(
+    mocker: MockerFixture,
+    onboarding_rows: _OnboardingRows,
+    scope: tuple[str | None, str | None],
 ) -> None:
-    """An interview with no organization would be refused by every chat
-    route, so none is made."""
+    """An interview outside the personal organization's default team would be
+    refused by the chat routes, which match both, so none is made."""
     _, chat_db = _session_store(mocker)
     mocker.patch(
         "backend.copilot.onboarding_interview.get_user_default_team",
-        new=AsyncMock(return_value=(None, None)),
+        new=AsyncMock(return_value=scope),
     )
 
     with pytest.raises(RuntimeError, match="no personal organization"):

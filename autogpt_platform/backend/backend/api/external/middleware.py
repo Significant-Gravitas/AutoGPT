@@ -153,6 +153,8 @@ async def _live_authorization_principal(
         if hold_until_return:
             yield
             return
+    # Not held: the lock is released before the handler runs, so a long call
+    # doesn't hold it, and access is checked again once the handler returns.
     yield
     async with _live_authorization_principal(auth, permissions):
         pass
