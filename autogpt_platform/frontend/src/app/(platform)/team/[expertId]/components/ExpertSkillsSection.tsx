@@ -58,19 +58,21 @@ export function ExpertSkillsSection({
   return (
     <section>
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-3">
-        <Text variant="large-medium" tone="primary">
+        <Text variant="large" weight="medium" tone="primary">
           {expert.name}&apos;s Skills
         </Text>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           <Button
             variant="secondary"
             size="small"
+            textSize="body-md"
             leadingIcon={PlusSignIcon}
             onClick={openAdd}
           >
             Add skill
           </Button>
           <ToolbarSearch
+            textSize="body-md"
             id="expert-skills-search"
             label="Search skills"
             value={query}
@@ -106,26 +108,15 @@ export function ExpertSkillsSection({
       {!hasAny ? (
         <SectionEmptyState
           tiles={[
-            <Icon
-              key="book"
-              icon={BookOpen01Icon}
-              size={22}
-              // TODO(tokens): no exact role: text-sky-500 #0EA5E9
-              className="text-sky-500"
-            />,
-            <Icon
-              key="bulb"
-              icon={BulbIcon}
-              size={22}
-              className="text-warning"
-            />,
-            <Icon
-              key="sparkles"
-              icon={SparklesIcon}
-              size={22}
-              // TODO(tokens): no exact role: text-violet-500 #8B5CF6
-              className="text-violet-500"
-            />,
+            <span key="book" className="inline-flex text-sky">
+              <Icon icon={BookOpen01Icon} size={22} />
+            </span>,
+            <span key="bulb" className="inline-flex text-warning">
+              <Icon icon={BulbIcon} size={22} />
+            </span>,
+            <span key="sparkles" className="inline-flex text-brand">
+              <Icon icon={SparklesIcon} size={22} />
+            </span>,
           ]}
           title="No skills yet"
           description={`Add skills from your library so ${expert.name} knows how you like things done.`}
@@ -133,6 +124,7 @@ export function ExpertSkillsSection({
           <Button
             variant="primary"
             size="small"
+            textSize="body-md"
             leadingIcon={PlusSignIcon}
             onClick={openAdd}
           >
@@ -140,7 +132,7 @@ export function ExpertSkillsSection({
           </Button>
         </SectionEmptyState>
       ) : visible.length === 0 ? (
-        <Text variant="body" tone="muted" className="pt-4">
+        <Text variant="body-md" tone="muted" className="mt-4">
           No skills match.
         </Text>
       ) : (

@@ -219,7 +219,6 @@ export type Credentials =
   | UserPasswordCredentials
   | HostScopedCredentials;
 
-// --8<-- [start:BlockIOCredentialsSubSchema]
 // Provider names are now dynamic and fetched from the API
 // This allows for SDK-registered providers without hardcoding
 export type CredentialsProviderName = string;
@@ -228,7 +227,6 @@ export type CredentialsProviderName = string;
 // populated dynamically from the API. This is a placeholder that will be
 // replaced with actual values from the /api/integrations/providers endpoint
 export const PROVIDER_NAMES = {} as Record<string, string>;
-// --8<-- [end:BlockIOCredentialsSubSchema]
 
 export type BlockIOCredentialsSubSchema = BlockIOObjectSubSchema & {
   /* Mirror of backend/data/model.py:CredentialsFieldSchemaExtra */
@@ -240,6 +238,8 @@ export type BlockIOCredentialsSubSchema = BlockIOObjectSubSchema & {
   discriminator_type_mapping?: Record<string, CredentialsType[]>;
   discriminator_values?: any[];
   credential_free_discriminator_values?: unknown[];
+  /* Set by the backend on blocks that can't run on the platform's shared keys */
+  refuses_platform_credentials?: boolean;
   secret?: boolean;
 };
 
@@ -698,6 +698,7 @@ export type UserPasswordCredentials = BaseCredentials & {
   title: string;
   username: string;
   password: string;
+  scope?: string;
 };
 
 /* Mirror of backend/backend/data/model.py:HostScopedCredentials */
@@ -909,8 +910,15 @@ export type OnboardingStep =
   // No longer used but tracked
   | "BUILDER_OPEN"
   | "BUILDER_RUN_AGENT"
-  // Copilot home first-run: capability-cards modal completed or skipped
+  // Copilot home first-run: capability-cards modal completed or skipped.
+  // Replaced by FIRST_RUN_TOUR.
   | "CAPABILITY_CARDS"
+  // The guided first run over the real sidebar, finished or skipped
+  | "FIRST_RUN_TOUR"
+  // One-time contextual tips: a second chat, a cost, an expert proposal
+  | "CHATS_TIP"
+  | "COST_TIP"
+  | "EXPERT_TIP"
   // First-visit intro card for a tab, dismissed however the user chose
   | "AGENTS_TAB_INTRO"
   | "MARKETPLACE_TAB_INTRO"

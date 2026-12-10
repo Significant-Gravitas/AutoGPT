@@ -4,14 +4,15 @@ import { Input } from "@/components/atoms/Input/Input";
 import { AuthCard } from "@/components/auth/AuthCard";
 import { CookieSettingsLink } from "@/components/molecules/CookieSettingsLink/CookieSettingsLink";
 import { ExpiredLinkMessage } from "@/components/auth/ExpiredLinkMessage";
-import { Form, FormField } from "@/components/__legacy__/ui/form";
+import { FormField } from "@/components/molecules/Form/Form";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { useServerRenderedForm } from "@/hooks/useServerRenderedForm";
 import { changePasswordFormSchema, sendEmailFormSchema } from "@/types/auth";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, FormProvider } from "react-hook-form";
 import { z } from "zod";
 import { changePassword, sendResetEmail } from "./actions";
 
@@ -89,6 +90,15 @@ function ResetPasswordContent() {
       confirmPassword: "",
     },
   });
+
+  // Both forms are in the server HTML. Until the page hydrates, a submit is
+  // the browser's own, so their buttons wait for it, and one that comes
+  // anyway (a password manager's) posts what was typed instead of putting it
+  // in the URL.
+  const { formRef: sendEmailFormRef, isHydrated: canSendEmail } =
+    useServerRenderedForm(sendEmailForm);
+  const { formRef: changePasswordFormRef, isHydrated: canChangePassword } =
+    useServerRenderedForm(changePasswordForm);
 
   const onSendEmail = useCallback(
     async (data: z.infer<typeof sendEmailFormSchema>) => {
@@ -171,10 +181,12 @@ function ResetPasswordContent() {
       <AuthCard title="Reset Password">
         {resetToken ? (
           <form
+            ref={changePasswordFormRef}
+            method="post"
             onSubmit={changePasswordForm.handleSubmit(onChangePassword)}
             className="flex w-full flex-col gap-1"
           >
-            <Form {...changePasswordForm}>
+            <FormProvider {...changePasswordForm}>
               <FormField
                 control={changePasswordForm.control}
                 name="password"
@@ -212,19 +224,22 @@ function ResetPasswordContent() {
               <Button
                 variant="primary"
                 loading={isLoading}
+                disabled={!canChangePassword}
                 type="submit"
                 className="mt-6 w-full"
               >
                 {isLoading ? "Updating password..." : "Update password"}
               </Button>
-            </Form>
+            </FormProvider>
           </form>
         ) : (
           <form
+            ref={sendEmailFormRef}
+            method="post"
             onSubmit={sendEmailForm.handleSubmit(onSendEmail)}
             className="flex w-full flex-col gap-1"
           >
-            <Form {...sendEmailForm}>
+            <FormProvider {...sendEmailForm}>
               <FormField
                 control={sendEmailForm.control}
                 name="email"
@@ -243,13 +258,13 @@ function ResetPasswordContent() {
               <Button
                 variant="primary"
                 loading={isLoading}
-                disabled={disabled}
+                disabled={!canSendEmail || disabled}
                 type="submit"
                 className="mt-6 w-full"
               >
                 Send reset email
               </Button>
-            </Form>
+            </FormProvider>
           </form>
         )}
       </AuthCard>

@@ -10,11 +10,13 @@ This module states them once, on the side that knows. It is additive —
 ``GET /transports`` keeps its shape, so nothing has to migrate at once.
 """
 
+import asyncio
 import logging
 
 from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig, CopilotLlmAuthProvider, CopilotLLMModel
+from backend.copilot.model_router import ModelMode
 from backend.copilot.provider_tiers import (
     TIER_LABELS,
     codex_tier_models,
@@ -29,17 +31,21 @@ from backend.copilot.transports import (
 )
 from backend.integrations.codex.access import CODEX_MINIMUM_PLAN_ERROR, has_codex_access
 from backend.util.entitlements import Entitlement, has_entitlement
-from backend.util.feature_flag import Flag, is_feature_enabled
+from backend.util.feature_flag import Flag, get_flag_variant
 from backend.util.settings import BehaveAs
 
 logger = logging.getLogger(__name__)
+
+# The arm of the chat-connection-upsell experiment that sees the locked
+# ChatGPT connection; control, or no enrolment, keeps today's list.
+UPSELL_ARM = "upsell"
 
 
 class ConnectionTier(BaseModel):
     """One quality level on a connection.
 
     ``display_model`` is the model this tier resolves to, run through the
-    same router the turn will use — LaunchDarkly cell, then registry, then
+    same router the turn will use — feature-flag cell, then registry, then
     config — so it cannot drift from what actually answers.
 
     On a ChatGPT connection it is the model the catalog pins for that cell,
@@ -86,20 +92,29 @@ async def get_connection_offers(user_id: str) -> list[AIConnectionOffer]:
     """Describe every connection, naming the models where they are knowable.
 
     The engine is resolved once for the user rather than per offer: it is a
-    property of the deployment and the user, not of which connection they
-    pick.
+    property of the deployment, not of which connection the user picks.
     """
     config = ChatConfig()
-    mode = await resolve_engine_mode(user_id, config)
-    models = await platform_tier_models(mode, user_id, config)
+    (mode, models), advanced_allowed, transports = await asyncio.gather(
+        _platform_models(user_id, config),
+        advanced_tier_allowed(user_id),
+        get_chat_transports(user_id),
+    )
     codex_models = codex_tier_models(mode)
-    advanced_allowed = await advanced_tier_allowed(user_id)
     offers = [
         _offer(transport, models, codex_models, advanced_allowed)
-        for transport in await get_chat_transports(user_id)
+        for transport in transports
     ]
     locked = await _locked_codex_offer(user_id, offers, codex_models)
     return offers + ([locked] if locked else [])
+
+
+async def _platform_models(
+    user_id: str, config: ChatConfig
+) -> tuple[ModelMode, dict[CopilotLLMModel, str | None]]:
+    """The engine, and what each platform tier resolves to on it."""
+    mode = resolve_engine_mode(config)
+    return mode, await platform_tier_models(mode, user_id, config)
 
 
 async def _locked_codex_offer(
@@ -138,7 +153,11 @@ async def _locked_codex_offer(
     if entitled:
         # Entitled but unconnected: the settings page owns that invitation.
         return None
-    if not await is_feature_enabled(Flag.CHAT_CONNECTION_UPSELL, user_id):
+    # Read last: the read is the experiment's exposure, so only someone the
+    # upsell could reach is counted. An override forcing the flag on reads
+    # True, and shows it too.
+    arm = await get_flag_variant(Flag.CHAT_CONNECTION_UPSELL, user_id, None)
+    if arm is not True and arm != UPSELL_ARM:
         return None
 
     return AIConnectionOffer(

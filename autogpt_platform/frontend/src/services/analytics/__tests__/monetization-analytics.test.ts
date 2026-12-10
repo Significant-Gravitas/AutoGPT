@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { posthog } = vi.hoisted(() => ({
-  posthog: { __loaded: true, is_capturing: () => true, capture: vi.fn() },
+  posthog: {
+    __loaded: true,
+    is_capturing: () => true,
+    // posthog-js returns the event it takes, and nothing when it drops one.
+    capture: vi.fn((event: string) => ({ event })),
+  },
 }));
 
 vi.mock("posthog-js", () => ({ default: posthog }));
@@ -36,19 +41,17 @@ describe("monetization analytics", () => {
     ]);
   });
 
-  it("reports the picked plan with its cycle, surface and pricing arm", () => {
+  it("reports the picked plan with its cycle and surface", () => {
     trackPlanSelected({
       subscription_tier: "MAX",
       billing_cycle: "yearly",
       surface: "onboarding",
-      pricing_variant: "yearly-max",
     });
 
     expect(posthog.capture).toHaveBeenCalledWith("plan_selected", {
       subscription_tier: "MAX",
       billing_cycle: "yearly",
       surface: "onboarding",
-      pricing_variant: "yearly-max",
     });
   });
 

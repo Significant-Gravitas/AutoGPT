@@ -20,10 +20,11 @@ import {
   FlowIcon,
   Folder01Icon,
   GridViewIcon,
-  Home10Icon,
+  Home03Icon,
   Store01Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
+import { tourTarget, type TourTarget } from "@/lib/tour-targets";
 import { motion, useReducedMotion } from "framer-motion";
 import Link, { useLinkStatus } from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -34,12 +35,13 @@ import { ChatsNavSection } from "./components/ChatsNavSection/ChatsNavSection";
 import { CollapsibleNavGroup } from "./components/CollapsibleNavGroup/CollapsibleNavGroup";
 import { ShortcutHint } from "./components/ShortcutHint/ShortcutHint";
 import { SidebarUserActions } from "./components/SidebarUserActions/SidebarUserActions";
-import { useNavItemClassName } from "./useNavItemClassName";
 
 type NavLink = {
   name: string;
   href: string;
   icon: IconSvgElement;
+  /** Pointed at by the first-run walkthrough. */
+  tourTarget?: TourTarget;
 };
 
 const MAIN_LINKS: NavLink[] = [
@@ -49,7 +51,12 @@ const MAIN_LINKS: NavLink[] = [
 ];
 
 const WORKSPACE_LINKS: NavLink[] = [
-  { name: "Files", href: "/artifacts", icon: Folder01Icon },
+  {
+    name: "Files",
+    href: "/artifacts",
+    icon: Folder01Icon,
+    tourTarget: "files",
+  },
 ];
 
 function isLinkActive(pathname: string | null, href: string) {
@@ -67,7 +74,8 @@ function NavLinkLoader() {
   return (
     <LoadingSpinner
       size="small"
-      className="ml-auto !size-4 shrink-0 text-sidebar-foreground/90 group-data-[collapsible=icon]:!size-4.5"
+      tone="emphasis-soft"
+      className="ml-auto !size-4 shrink-0 group-data-[collapsible=icon]:!size-4.5"
     />
   );
 }
@@ -79,22 +87,23 @@ function HomeIcon() {
     return (
       <LoadingSpinner
         size="small"
-        className="!size-4 shrink-0 text-sidebar-foreground/90 group-data-[collapsible=icon]:!size-4.5"
+        tone="emphasis-soft"
+        className="!size-4 shrink-0 group-data-[collapsible=icon]:!size-4.5"
       />
     );
   }
 
   return (
     <Icon
-      icon={Home10Icon}
-      className="size-4 text-sidebar-foreground/90 group-data-[collapsible=icon]:size-4.5"
+      icon={Home03Icon}
+      tone="emphasis-soft"
+      className="size-4 group-data-[collapsible=icon]:size-4.5"
     />
   );
 }
 
 function HomeItem() {
   const pathname = usePathname();
-  const navItemClassName = useNavItemClassName();
 
   return (
     <SidebarMenuItem>
@@ -102,7 +111,7 @@ function HomeItem() {
         asChild
         tooltip="Home"
         isActive={isLinkActive(pathname, "/home")}
-        className={navItemClassName}
+        variant="nav"
       >
         <Link href="/home">
           <HomeIcon />
@@ -120,20 +129,20 @@ interface NavItemProps {
 
 function NavItem({ link }: NavItemProps) {
   const pathname = usePathname();
-  const navItemClassName = useNavItemClassName();
 
   return (
-    <SidebarMenuItem>
+    <SidebarMenuItem {...(link.tourTarget && tourTarget(link.tourTarget))}>
       <SidebarMenuButton
         asChild
         tooltip={link.name}
         isActive={isLinkActive(pathname, link.href)}
-        className={navItemClassName}
+        variant="nav"
       >
         <Link href={link.href}>
           <Icon
             icon={link.icon}
-            className="size-4 text-sidebar-foreground/90 group-data-[collapsible=icon]:size-4.5"
+            tone="emphasis-soft"
+            className="size-4 group-data-[collapsible=icon]:size-4.5"
           />
           <span className="truncate">{link.name}</span>
           <NavLinkLoader />
@@ -151,7 +160,7 @@ function NavMenu({
   leading?: ReactNode;
 }) {
   return (
-    <SidebarMenu className="group-data-[collapsible=icon]:gap-1">
+    <SidebarMenu>
       {leading}
       {links.map((link) => (
         <NavItem key={link.href} link={link} />
@@ -172,7 +181,12 @@ export function AppSidebar(props: Props) {
   const mainLinks = MAIN_LINKS.filter((link) => link.href !== "/library");
 
   const workspaceLinks = [
-    { name: "Team", href: "/team", icon: AddTeamIcon },
+    {
+      name: "Team",
+      href: "/team",
+      icon: AddTeamIcon,
+      tourTarget: "team" as const,
+    },
     ...WORKSPACE_LINKS,
   ];
 
@@ -193,7 +207,7 @@ export function AppSidebar(props: Props) {
 
   return (
     <Sidebar collapsible="icon" {...props}>
-      <SidebarContent className="scroll-py-16 gap-0 overflow-y-auto overflow-x-hidden overscroll-contain [-ms-overflow-style:none] [scrollbar-width:none] group-data-[collapsible=icon]:scroll-pt-24 group-data-[collapsible=icon]:overflow-y-auto [&::-webkit-scrollbar]:hidden">
+      <SidebarContent className="scroll-py-16 [scrollbar-width:none] gap-0 overflow-x-hidden overflow-y-auto overscroll-contain [-ms-overflow-style:none] group-data-[collapsible=icon]:scroll-pt-24 group-data-[collapsible=icon]:overflow-y-auto [&::-webkit-scrollbar]:hidden">
         <AppSidebarHeader />
 
         <motion.div
@@ -205,7 +219,7 @@ export function AppSidebar(props: Props) {
           className="flex shrink-0 flex-col gap-2"
         >
           <motion.div variants={itemVariants}>
-            <SidebarGroup className="mt-0 py-1">
+            <SidebarGroup spacing="tight" className="mt-0">
               <SidebarGroupContent>
                 <NavMenu links={mainLinks} leading={<HomeItem />} />
               </SidebarGroupContent>
@@ -213,7 +227,7 @@ export function AppSidebar(props: Props) {
           </motion.div>
 
           {workspaceLinks.length > 0 ? (
-            <motion.div variants={itemVariants}>
+            <motion.div variants={itemVariants} {...tourTarget("workspace")}>
               <CollapsibleNavGroup label="Workspace">
                 <NavMenu links={workspaceLinks} />
               </CollapsibleNavGroup>
@@ -226,7 +240,7 @@ export function AppSidebar(props: Props) {
         <SidebarUserActions />
       </SidebarContent>
 
-      <SidebarRail className="w-2 translate-x-0 after:left-0 group-data-[side=left]:-right-2 group-data-[side=right]:-left-2 group-data-[side=right]:after:left-auto group-data-[side=right]:after:right-0 sm:hidden md:flex" />
+      <SidebarRail className="w-2 translate-x-0 group-data-[side=left]:-right-2 group-data-[side=right]:-left-2 after:left-0 group-data-[side=right]:after:right-0 group-data-[side=right]:after:left-auto sm:hidden md:flex" />
     </Sidebar>
   );
 }
