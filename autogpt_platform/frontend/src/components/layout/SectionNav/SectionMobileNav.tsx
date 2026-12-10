@@ -43,26 +43,21 @@ export function SectionMobileNav({ items, sectionName, showBackLink }: Props) {
         <PopoverTrigger asChild>
           <button
             type="button"
-            className="flex w-fit items-center gap-2 rounded-full border border-border-base bg-surface px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-action"
+            className="flex w-fit items-center gap-2 rounded-pill border border-border-base bg-surface px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-action"
             aria-label={`${sectionName} navigation, current: ${current.label}`}
           >
             <span className="flex items-center gap-2">
-              <UIIcon
-                icon={current.Icon}
-                size={16}
-                className="text-foreground-base"
-              />
-              <Text variant="body" as="span" className="font-medium">
+              <UIIcon icon={current.Icon} size={16} tone="base" />
+              <Text variant="body" as="span" weight="medium">
                 {current.label}
               </Text>
             </span>
             <UIIcon
               icon={ArrowDown01Icon}
               size={16}
-              className={cn(
-                "text-foreground-body transition-transform",
-                open && "rotate-180",
-              )}
+              tone="body"
+              motion="transform"
+              className={open ? "rotate-180" : undefined}
             />
           </button>
         </PopoverTrigger>
@@ -83,20 +78,13 @@ export function SectionMobileNav({ items, sectionName, showBackLink }: Props) {
                   isActive ? "bg-surface-hover" : "hover:bg-surface-muted",
                 )}
               >
-                <UIIcon
-                  icon={Icon}
-                  size={16}
-                  className="text-foreground-base"
-                />
+                <UIIcon icon={Icon} size={16} tone="base" />
                 <Text
                   variant="body"
                   as="span"
-                  className={cn(
-                    "flex-1",
-                    isActive
-                      ? "font-medium text-foreground-base"
-                      : "font-normal text-foreground-body",
-                  )}
+                  tone={isActive ? "base" : "body"}
+                  weight={isActive ? "medium" : "normal"}
+                  className="flex-1"
                 >
                   {label}
                 </Text>

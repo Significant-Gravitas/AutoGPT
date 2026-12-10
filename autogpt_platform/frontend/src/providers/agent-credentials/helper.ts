@@ -1,4 +1,3 @@
-// --8<-- [start:CredentialsProviderNames]
 // Helper function to convert provider names to display names
 export function toDisplayName(provider: unknown): string {
   if (typeof provider !== "string" || provider.length === 0) return "";
@@ -8,6 +7,7 @@ export function toDisplayName(provider: unknown): string {
     aiml_api: "AI/ML API",
     d_id: "D-ID",
     e2b: "E2B",
+    heygen: "HeyGen",
     llama_api: "Llama API",
     codex: "OpenAI",
     open_router: "Open Router",
@@ -27,4 +27,3 @@ export function toDisplayName(provider: unknown): string {
 }
 
 // Provider display names are now generated dynamically by toDisplayName function
-// --8<-- [end:CredentialsProviderNames]

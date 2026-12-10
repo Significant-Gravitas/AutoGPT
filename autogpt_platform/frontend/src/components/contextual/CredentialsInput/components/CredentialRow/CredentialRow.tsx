@@ -61,6 +61,9 @@ export function CredentialRow({
     ? getCredentialTypeIcon(credType, provider)
     : fallbackIcon;
   const isNodeVariant = variant === "node";
+  // A read-only row is as wide as what it shows, so a masked key would widen
+  // it past the width that shows one: it never has one
+  const sizesToContent = readOnly && !asSelectTrigger;
   const containerRef = useRef<HTMLDivElement>(null);
   const [showMaskedKey, setShowMaskedKey] = useState(true);
 
@@ -86,36 +89,34 @@ export function CredentialRow({
     <div
       ref={containerRef}
       className={cn(
-        "flex min-w-[20rem] items-center gap-3 rounded-medium border border-border-base bg-surface p-3 transition-colors",
+        "flex min-w-[min(20rem,100%)] items-center gap-3 rounded-medium border border-border-base bg-surface p-3 transition-colors",
         asSelectTrigger && isNodeVariant
           ? "min-w-0 flex-1 overflow-hidden border-0 bg-transparent"
           : asSelectTrigger
             ? "border-0 bg-transparent"
             : readOnly
-              ? "w-fit"
+              ? "w-fit max-w-full"
               : "",
         (showCaret || asSelectTrigger) && "cursor-pointer",
         readOnly && !showCaret && !asSelectTrigger && "cursor-default",
       )}
       onClick={readOnly || showCaret || asSelectTrigger ? undefined : onSelect}
     >
-      <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-action-hover">
-        <ProviderIcon className="h-3 w-3 text-action-foreground" />
+      <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-surface-inverse-hover">
+        <ProviderIcon className="h-3 w-3 text-foreground-inverse" />
       </div>
       <TypeIcon className="h-5 w-5 shrink-0 text-foreground-emphasis" />
       <div
         className={cn(
-          "relative flex min-w-0 flex-1 flex-nowrap items-center gap-4",
+          "flex min-w-0 flex-1 flex-nowrap items-center gap-4",
           isNodeVariant && "overflow-hidden",
         )}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <Text
             variant="body"
-            className={cn(
-              "min-w-0 shrink tracking-tight",
-              isNodeVariant ? "truncate" : "line-clamp-1 text-ellipsis",
-            )}
+            tracking="tight"
+            className="min-w-0 shrink truncate"
           >
             {getCredentialDisplayName(credential, displayName)}
           </Text>
@@ -125,22 +126,34 @@ export function CredentialRow({
             </span>
           )}
         </div>
-        {!(asSelectTrigger && isNodeVariant) && showMaskedKey && (
-          <Text
-            variant="large"
-            className={cn(
-              "absolute top-[65%] -translate-y-1/2 overflow-hidden font-mono tracking-tight whitespace-nowrap",
-              asSelectTrigger ? "right-0" : "right-6",
-            )}
-          >
-            {"*".repeat(MASKED_KEY_LENGTH)}
-          </Text>
-        )}
+        {!(asSelectTrigger && isNodeVariant) &&
+          !sizesToContent &&
+          showMaskedKey && (
+            // In the row's flow, so a long name truncates before it; no taller
+            // than the row's icons, and nudged down because asterisks sit high
+            // in their line
+            <div
+              className={cn(
+                "flex h-6 shrink-0 translate-y-[11%] items-center",
+                !asSelectTrigger && "mr-6",
+              )}
+            >
+              <Text
+                variant="large"
+                mono
+                tracking="tight"
+                className="whitespace-nowrap"
+              >
+                {"*".repeat(MASKED_KEY_LENGTH)}
+              </Text>
+            </div>
+          )}
       </div>
       {(showCaret || (asSelectTrigger && !readOnly)) && (
         <Icon
           icon={ArrowDown01Icon}
-          className="h-4 w-4 shrink-0 text-foreground-subtle"
+          tone="subtle"
+          className="h-4 w-4 shrink-0"
         />
       )}
       {!readOnly && !showCaret && !asSelectTrigger && onDelete && (
@@ -150,10 +163,7 @@ export function CredentialRow({
               className="ml-auto shrink-0 rounded p-1 hover:bg-surface-hover"
               onClick={(e) => e.stopPropagation()}
             >
-              <Icon
-                icon={MoreVerticalIcon}
-                className="h-5 w-5 text-foreground-subtle"
-              />
+              <Icon icon={MoreVerticalIcon} tone="subtle" className="h-5 w-5" />
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">

@@ -12,6 +12,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { ChainRow } from "./helpers";
 import { CARD, HALF } from "./ResultCards";
 import {
+  answerText,
   asItems,
   asObject,
   displayValue,
@@ -20,7 +21,6 @@ import {
   NOTHING_FOUND,
   humanizeKey,
   inline,
-  parseTruncatedOutput,
   resultItemKey,
   safeHostname,
   str,
@@ -48,11 +48,7 @@ function ResultFavicon({ domain }: { domain: string | null }) {
   const [failed, setFailed] = useState(false);
   if (!domain || failed) {
     return (
-      <Icon
-        icon={GlobeIcon}
-        size={14}
-        className="shrink-0 text-foreground-subtle"
-      />
+      <Icon icon={GlobeIcon} size={14} tone="subtle" className="shrink-0" />
     );
   }
   return (
@@ -108,7 +104,7 @@ export function SearchResults({ items, answer }: SearchResultsProps) {
             className="flex items-center gap-2.5 px-3 py-2"
           >
             {citation !== null && (
-              <span className="shrink-0 text-xs text-foreground-secondary tabular-nums">
+              <span className="shrink-0 text-caption text-foreground-secondary tabular-nums">
                 [{citation}]
               </span>
             )}
@@ -129,7 +125,8 @@ export function SearchResults({ items, answer }: SearchResultsProps) {
             )}
             {domain && (
               <Text
-                variant="small-tight"
+                variant="small"
+                leading="4"
                 as="span"
                 tone="subtle"
                 className="ml-auto shrink-0"
@@ -151,7 +148,7 @@ export function Terminal({ row }: RowProps) {
   const stdout = output ? str(output, "stdout", "stderr") : null;
   const exitCode = output?.exit_code;
   return (
-    <div className="rounded-xl bg-action-hover p-3 font-mono text-caption-sm leading-4">
+    <div className="rounded-xl bg-surface-inverse-hover p-3 font-mono text-caption-sm leading-4">
       {command && (
         <p className="break-words whitespace-pre-wrap text-foreground-subtle">
           <span className="text-foreground-tertiary select-none">$ </span>
@@ -159,17 +156,12 @@ export function Terminal({ row }: RowProps) {
         </p>
       )}
       {stdout && (
-        <pre className="mt-1.5 scrollbar-none max-h-40 overflow-y-auto break-words whitespace-pre-wrap text-action-foreground">
+        <pre className="mt-1.5 scrollbar-none max-h-40 overflow-y-auto break-words whitespace-pre-wrap text-foreground-inverse">
           {stdout}
         </pre>
       )}
       {typeof exitCode === "number" && exitCode !== 0 && (
-        <p
-          // oxlint-disable-next-line design-system/no-raw-colors -- on the dark terminal; error #EF4444 drops the exit code to 3.3:1
-          className="mt-1.5 text-red-400"
-        >
-          exit {exitCode}
-        </p>
+        <p className="mt-1.5 text-error-inverse">exit {exitCode}</p>
       )}
     </div>
   );
@@ -193,16 +185,15 @@ export function TodoList({ row }: RowProps) {
               <Icon
                 icon={CheckmarkCircle02Icon}
                 size={15}
-                className="shrink-0 text-success"
+                tone="success"
+                className="shrink-0"
               />
             ) : (
               <Icon
                 icon={CircleIcon}
                 size={15}
-                className={
-                  "shrink-0 " +
-                  (active ? "text-brand" : "text-foreground-disabled")
-                }
+                tone={active ? "brand" : "disabled"}
+                className="shrink-0"
               />
             )}
             <span
@@ -238,14 +229,12 @@ export function FileCard({ row }: RowProps) {
     <div className={`${CARD} ${HALF} p-2.5`}>
       <div className="flex items-center gap-2.5">
         <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-surface-hover">
-          <Icon
-            icon={fileIcon}
-            size={15}
-            className="text-foreground-secondary"
-          />
+          <Icon icon={fileIcon} size={15} tone="secondary" />
         </div>
         <Text
-          variant="small-mono-tight"
+          variant="small"
+          mono
+          leading="4"
           as="p"
           tone="body"
           className="min-w-0 flex-1 truncate"
@@ -254,7 +243,8 @@ export function FileCard({ row }: RowProps) {
         </Text>
         {typeof size === "number" && (
           <Text
-            variant="small-tight"
+            variant="small"
+            leading="4"
             as="span"
             tone="subtle"
             className="shrink-0"
@@ -264,7 +254,7 @@ export function FileCard({ row }: RowProps) {
         )}
       </div>
       {preview && (
-        <p className="mt-1.5 line-clamp-2 pl-9 text-xs whitespace-pre-wrap text-foreground-subtle">
+        <p className="mt-1.5 line-clamp-2 pl-9 text-caption whitespace-pre-wrap text-foreground-subtle">
           {preview}
         </p>
       )}
@@ -293,22 +283,25 @@ export function KeyValueList({ value }: ValueProps) {
   if (isBlankOutput(value)) return <KeyValueList value={NOTHING_FOUND} />;
   const obj = asObject(value);
   if (!obj || Object.keys(obj).length === 0) {
-    if (typeof value !== "string" || !value.trim()) return null;
-    const truncated = parseTruncatedOutput(value);
+    const { text, cut } = answerText(value);
+    const hasText = text.trim() !== "";
+    if (!hasText && !cut) return null;
     return (
       <div className={`${CARD} w-full rounded-2xl p-3`}>
-        <div className="relative">
-          <p className="scrollbar-thin max-h-40 scrollbar-thumb-surface-active scrollbar-track-transparent overflow-y-auto text-body-sm leading-relaxed break-words whitespace-pre-wrap text-foreground-secondary">
-            {truncated?.preview ?? value}
-          </p>
-          {truncated && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-surface to-transparent" />
-          )}
-        </div>
-        {truncated && (
+        {hasText && (
+          <div className="relative">
+            <p className="scrollbar-thin max-h-40 scrollbar-thumb-surface-active scrollbar-track-transparent overflow-y-auto text-body-sm leading-relaxed break-words whitespace-pre-wrap text-foreground-secondary">
+              {text}
+            </p>
+            {cut && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-surface to-transparent" />
+            )}
+          </div>
+        )}
+        {cut && (
           <p className="mt-2 text-caption-sm leading-inherit text-foreground-subtle">
-            Preview of {truncated.totalChars.toLocaleString()} characters — full
-            output saved to the workspace
+            Preview of {cut.totalChars.toLocaleString()} characters
+            {cut.savedToWorkspace && " — full output saved to the workspace"}
           </p>
         )}
       </div>
@@ -323,7 +316,7 @@ export function KeyValueList({ value }: ValueProps) {
       {entries.map(([key, entryValue]) => (
         <div
           key={key}
-          className="flex items-baseline gap-3 py-1 text-xs first:pt-0 last:pb-0"
+          className="flex items-baseline gap-3 py-1 text-caption first:pt-0 last:pb-0"
         >
           <span className="shrink-0 text-foreground-subtle">
             {humanizeKey(key)}

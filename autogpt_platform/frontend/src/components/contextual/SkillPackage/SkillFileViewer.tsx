@@ -20,7 +20,7 @@ export function SkillFileViewer({ source, path, onClose }: Props) {
 
   return (
     <Dialog
-      title={<span className="font-mono text-sm break-all">{path}</span>}
+      title={<span className="font-mono text-body break-all">{path}</span>}
       styling={{ width: "760px" }}
       controlled={{
         isOpen: path !== null,
@@ -38,7 +38,7 @@ export function SkillFileViewer({ source, path, onClose }: Props) {
               <Skeleton className="h-4 w-2/3" />
             </div>
           ) : unavailable ? (
-            <Text variant="body-tight" tone="muted">
+            <Text variant="body" leading="5" tone="muted">
               {unavailable}
             </Text>
           ) : (
