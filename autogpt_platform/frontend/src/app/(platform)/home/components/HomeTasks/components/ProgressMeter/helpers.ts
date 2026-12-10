@@ -1,7 +1,7 @@
-/** Where a task's steps have got, as Home, the chat's card and its chip
- *  all say it: the step being worked on, "Step 2 of 5". With every step
- *  done it is the last one. */
+/** How far a task's steps have got, in the words the chat's card and its
+ *  chip use for the same task: the steps done, "2 of 5 done". The bar
+ *  fills to the same count. */
 export function stepProgress(done: number, total: number) {
-  const step = Math.min(Math.max(done, 0) + 1, total);
-  return { step, label: `Step ${step} of ${total}` };
+  const count = Math.min(Math.max(done, 0), total);
+  return { count, label: `${count} of ${total} done` };
 }

@@ -187,7 +187,7 @@ describe("Home in sections", () => {
 });
 
 describe("In motion", () => {
-  test("a working task shows under In motion from the first read, with its step count", async () => {
+  test("a working task shows under In motion from the first read, with the steps done as its card counts them", async () => {
     serveFeeds(
       homeFeed({
         in_motion: [funnel],
@@ -203,13 +203,15 @@ describe("In motion", () => {
     expect(
       within(motion).getByText("Max is on “Read last month's signups”."),
     ).toBeDefined();
-    expect(within(motion).getByText("Step 2 of 5")).toBeDefined();
+    // The same count the chat's card and chip give the task: steps done.
+    expect(within(motion).getByText("1 of 5 done")).toBeDefined();
+    expect(within(motion).queryByText(/^Step \d/)).toBeNull();
     const meter = within(motion).getByRole("progressbar", {
       name: "Trial-to-paid funnel",
     });
-    expect(meter.getAttribute("aria-valuenow")).toBe("2");
+    expect(meter.getAttribute("aria-valuenow")).toBe("1");
     expect(meter.getAttribute("aria-valuemax")).toBe("5");
-    expect(meter.getAttribute("aria-valuetext")).toBe("Step 2 of 5");
+    expect(meter.getAttribute("aria-valuetext")).toBe("1 of 5 done");
     expect(
       screen.getByRole("heading", { level: 2, name: "One task is in motion" }),
     ).toBeDefined();

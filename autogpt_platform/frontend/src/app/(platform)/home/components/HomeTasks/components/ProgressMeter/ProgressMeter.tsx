@@ -10,10 +10,10 @@ interface Props {
 }
 
 /** A quiet meter at the end of a row: a 4px bar in the separator grey with
- *  the action fill up to the step in progress, and "Step 2 of 5" under it
- *  in muted tabular numbers. */
+ *  the action fill up to the steps done, and "2 of 5 done" under it in
+ *  muted tabular numbers, as the chat's card and chip count the task. */
 export function ProgressMeter({ done, total, labelledBy }: Props) {
-  const { step, label } = stepProgress(done, total);
+  const { count, label } = stepProgress(done, total);
   return (
     <div className="flex w-24 shrink-0 flex-col items-end gap-1.5 @min-[580px]:w-28">
       <Progress
@@ -21,9 +21,9 @@ export function ProgressMeter({ done, total, labelledBy }: Props) {
         aria-labelledby={labelledBy}
         aria-valuemin={0}
         aria-valuemax={total}
-        aria-valuenow={step}
+        aria-valuenow={count}
         aria-valuetext={label}
-        value={step}
+        value={count}
         max={total}
         track="separator"
         motion="still"

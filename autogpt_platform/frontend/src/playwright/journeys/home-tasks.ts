@@ -61,7 +61,8 @@ export async function expectHomeWide(card: Locator, page: Page) {
 }
 
 /** Checks In motion lists one task, with its steps' meter out of `total`
- *  ("Step 2 of 3"), and that the heading counts it, never "You're clear". */
+ *  ("1 of 3 done", as the chat's card counts it), and that the heading
+ *  counts it, never "You're clear". */
 export async function expectOneTaskInMotion(page: Page, total: number) {
   const motion = homeSection(page, "In motion");
   await expect(
@@ -73,7 +74,7 @@ export async function expectOneTaskInMotion(page: Page, total: number) {
     "aria-valuemax",
     String(total),
   );
-  const count = new RegExp(`^Step [1-${total}] of ${total}$`);
+  const count = new RegExp(`^[0-${total}] of ${total} done$`);
   await expect(meter).toHaveAttribute("aria-valuetext", count);
   await expect(motion.getByText(count)).toBeVisible();
   await expect(
