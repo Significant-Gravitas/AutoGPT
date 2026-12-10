@@ -217,3 +217,67 @@ test("switching a paused rule on unpauses it, and a rule can be deleted", async 
   expect(writes[1]).toMatchObject({ method: "DELETE" });
   expect(writes[1].url).toContain("/collections/deals/rules/rule-won");
 });
+
+function ruleItem(region: HTMLElement, name: string) {
+  const item = within(region)
+    .getAllByRole("listitem")
+    .find((li) => within(li).queryByText(name));
+  if (!item) throw new Error(`No rule ${name}`);
+  return within(item);
+}
+
+test("a rule's monthly limit can be set in dollars, and only to a sum it takes", async () => {
+  const writes: Write[] = [];
+  serve(writes);
+  render(<CollectionViewPage />);
+
+  const region = await screen.findByRole("region", { name: "Rules" });
+  await within(region).findByText("Welcome new customers");
+  const won = ruleItem(region, "Welcome new customers");
+  expect(won.getByText("No monthly limit")).toBeDefined();
+  await userEvent.click(won.getByRole("button", { name: "Set a limit" }));
+
+  const field = won.getByLabelText("Monthly limit for Welcome new customers");
+  const save = won.getByRole("button", { name: "Save" });
+  await userEvent.type(field, "0");
+  expect(save.hasAttribute("disabled")).toBe(true);
+  await userEvent.clear(field);
+  await userEvent.type(field, "10000.01");
+  expect(save.hasAttribute("disabled")).toBe(true);
+  await userEvent.clear(field);
+  await userEvent.type(field, "12.5");
+  await userEvent.click(save);
+
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0].url).toContain("/collections/deals/rules/rule-won");
+  expect(writes[0].body).toEqual({ monthly_cap_cents: 1250 });
+});
+
+test("a rule with a monthly limit says it never spends more, and the limit can be removed", async () => {
+  const writes: Write[] = [];
+  serve(writes, [{ ...WON, monthly_cap_cents: 500 }, ADDED]);
+  render(<CollectionViewPage />);
+
+  const region = await screen.findByRole("region", { name: "Rules" });
+  await within(region).findByText("Welcome new customers");
+  const won = ruleItem(region, "Welcome new customers");
+  expect(
+    won.getByText("Never more than $5.00 a month, give or take one run"),
+  ).toBeDefined();
+  expect(
+    ruleItem(region, "Score new deals").getByText("No monthly limit"),
+  ).toBeDefined();
+
+  await userEvent.click(won.getByRole("button", { name: "Change" }));
+  expect(
+    (
+      won.getByLabelText(
+        "Monthly limit for Welcome new customers",
+      ) as HTMLInputElement
+    ).value,
+  ).toContain("5.00");
+  await userEvent.click(won.getByRole("button", { name: "Remove" }));
+
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0].body).toEqual({ monthly_cap_cents: null });
+});

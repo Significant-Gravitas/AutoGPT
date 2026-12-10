@@ -651,13 +651,15 @@ def catalogue() -> dict[str, Any]:
             "rules": "collection; its rules, why any is paused, and what each "
             "one's runs cost over the last 30 days",
             "estimate_rule": "collection, rule (as set_rule), runs_per_day?; what "
-            "the rule would cost a month, and at most under its caps, without "
-            "setting it",
+            "the rule would cost a month, and at most under its caps or its "
+            "monthly limit, without setting it",
             "set_rule": "collection, rule {name, event: row_added | field_changed "
             "| field_set_to | date_reached, field?, value?, days? (date_reached: "
             "days after the date, negative before), workflow (library agent id), "
             "inputs {workflow input: field or link_field.field}, hourly_cap?, "
-            "daily_cap?}; runs the workflow when a row changes, or each morning for "
+            "daily_cap?, monthly_cap_cents? (pauses it once its runs cost that "
+            "over 30 days; only when the user asks to limit what it spends)}; "
+            "runs the workflow when a row changes, or each morning for "
             "rows on the date; replaces the rule of the same name; asks the user "
             "first. Before it, estimate_rule and tell the user what it would cost a "
             "month, and set it only after they answer; pass runs_per_day when they "

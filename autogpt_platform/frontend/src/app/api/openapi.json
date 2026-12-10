@@ -27757,6 +27757,10 @@
           },
           "hourly_cap": { "type": "integer", "title": "Hourly Cap" },
           "daily_cap": { "type": "integer", "title": "Daily Cap" },
+          "monthly_cap_cents": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Monthly Cap Cents"
+          },
           "runs_last_hour": {
             "type": "integer",
             "title": "Runs Last Hour",
@@ -43155,6 +43159,13 @@
             "title": "Daily Cap",
             "default": 500
           },
+          "monthly_cap_cents": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 1.0 },
+              { "type": "null" }
+            ],
+            "title": "Monthly Cap Cents"
+          },
           "enabled": { "type": "boolean", "title": "Enabled", "default": true }
         },
         "type": "object",
@@ -43181,6 +43192,13 @@
               { "type": "null" }
             ],
             "title": "Daily Cap"
+          },
+          "monthly_cap_cents": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 1.0 },
+              { "type": "null" }
+            ],
+            "title": "Monthly Cap Cents"
           }
         },
         "type": "object",

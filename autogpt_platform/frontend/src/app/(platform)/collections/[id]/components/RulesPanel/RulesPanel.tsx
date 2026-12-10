@@ -5,6 +5,7 @@ import { Switch } from "@/components/atoms/Switch/Switch";
 import { Text } from "@/components/atoms/Text/Text";
 import { Delete02Icon } from "@hugeicons/core-free-icons";
 import { costLine, ruleSentence, runsLine } from "./helpers";
+import { MonthlyLimit } from "./components/MonthlyLimit/MonthlyLimit";
 import { useRulesPanel } from "./useRulesPanel";
 
 interface Props {
@@ -35,6 +36,7 @@ export function RulesPanel({ collectionID }: Props) {
             key={rule.id}
             rule={rule}
             onEnabled={(enabled) => panel.setEnabled(rule.id, enabled)}
+            onLimit={(cents) => panel.setLimit(rule.id, cents)}
             onDelete={() => panel.deleteRule(rule.id)}
           />
         ))}
@@ -46,10 +48,12 @@ export function RulesPanel({ collectionID }: Props) {
 function RuleItem({
   rule,
   onEnabled,
+  onLimit,
   onDelete,
 }: {
   rule: CollectionRuleInfo;
   onEnabled(enabled: boolean): void;
+  onLimit(cents: number | null): void;
   onDelete(): void;
 }) {
   const isOn = rule.enabled && !rule.paused_reason;
@@ -81,6 +85,7 @@ function RuleItem({
         <Text variant="small" tone="muted">
           {costLine(rule)}
         </Text>
+        <MonthlyLimit rule={rule} onSave={onLimit} />
       </div>
       <Button
         variant="ghost"
