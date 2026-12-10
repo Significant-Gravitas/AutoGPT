@@ -40,7 +40,7 @@ from backend.copilot import usage_activation_fixtures
 from backend.copilot.gate import gate_active
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.model import ChatSession
-from backend.copilot.rate_limit import RateLimitUnavailable
+from backend.copilot.rate_limit import RateLimitUnavailable, SubscriptionTier
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.base import CARD_HINTS
 from backend.copilot.tools.models import ErrorResponse, FolderDeletedResponse
@@ -277,6 +277,27 @@ async def test_tools_list_states_every_tools_title_and_hints(
             "idempotentHint",
             "openWorldHint",
         }
+
+
+async def test_tools_list_gives_each_tool_the_description_written_for_clients(
+    mocker: pytest_mock.MockerFixture,
+):
+    """A client shows none of Otto's cards, so a description that sends Otto
+    to one is rewritten for clients, and tools/list sends that version."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=SimpleNamespace(scopes=[p.value for p in APIKeyPermission]),
+    )
+    server = create_mcp_server()
+
+    result = await server._mcp_server.request_handlers[ListToolsRequest](
+        ListToolsRequest(method="tools/list")
+    )
+
+    listed = {tool.name: tool.description for tool in result.root.tools}
+    assert listed == {name: TOOL_REGISTRY[name].external_description for name in listed}
+    assert "card" in TOOL_REGISTRY["setup_agent_webhook_trigger"].description
+    assert "card" not in listed["setup_agent_webhook_trigger"]
 
 
 def test_exposed_tools_declare_permissions_as_a_sequence():
@@ -648,6 +669,36 @@ async def test_a_result_leaves_out_the_session_made_for_the_call(
     reply = json.loads(result.content[0].text)
     assert reply["type"] == ("error" if fails else "folder_deleted"), reply
     assert "session_id" not in reply
+
+
+@pytest.mark.parametrize("billing", [False, True], ids=["billing off", "billing on"])
+async def test_platform_info_reaches_a_client_without_ottos_instructions(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock, billing: bool
+):
+    """Otto is told what to say about its model providers; a client's model
+    would take that as an instruction too, so the client gets the facts alone."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("get_platform_info")),
+    )
+    mocker.patch(
+        "backend.copilot.tools.platform_info.is_platform_payment_enabled",
+        return_value=billing,
+    )
+    mocker.patch(
+        "backend.copilot.tools.platform_info.get_user_tier",
+        new_callable=mock.AsyncMock,
+        return_value=SubscriptionTier.PRO,
+    )
+
+    result = await _call("get_platform_info", {"topic": "subscription"})
+
+    assert not result.isError
+    reply = json.loads(result.content[0].text)
+    assert reply["type"] == "platform_info", reply
+    assert ("Pro plan" if billing else "Billing is not enabled") in reply["message"]
+    for phrase in ("OpenRouter", "Claude SDK", "only mention", "Never direct"):
+        assert phrase not in reply["message"]
 
 
 async def test_a_tool_called_over_mcp_runs_without_waiting_for_an_approval(

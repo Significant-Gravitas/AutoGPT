@@ -124,6 +124,19 @@ class SetupAgentWebhookTriggerTool(BaseTool):
         )
 
     @property
+    def external_description(self) -> str:
+        # An MCP client shows no cards, so its model hands the URL on itself.
+        return (
+            "Set up a webhook trigger for a workflow with a webhook trigger "
+            "block. This is the only way to configure one: pass the block's "
+            "config as 'trigger_config', never by editing the workflow. If the "
+            "workflow needs an account that isn't connected or chosen yet, the "
+            "result lists it under 'setup_info'. When the trigger needs manual "
+            "setup, the result has a 'webhook_url': give it to the user to "
+            "paste into the service that sends the events."
+        )
+
+    @property
     def requires_auth(self) -> bool:
         return True
 
@@ -278,7 +291,7 @@ class SetupAgentWebhookTriggerTool(BaseTool):
             )
 
         return self._build_success_response(
-            preset, trigger_node, library_agent.id, session_id
+            preset, trigger_node, library_agent.id, session_id, session.external_caller
         )
 
     async def _resolve_graph(
@@ -515,13 +528,21 @@ class SetupAgentWebhookTriggerTool(BaseTool):
         trigger_node: Node,
         library_agent_id: str,
         session_id: str | None,
+        external_caller: bool,
     ) -> TriggerSetupResponse:
         """Build the success response, surfacing the ingress URL when manual."""
         manual = trigger_node.block.block_type == BlockType.WEBHOOK_MANUAL
         webhook_url = preset.webhook.url if preset.webhook else None
         provider = preset.webhook.provider if preset.webhook else None
 
-        if manual and webhook_url:
+        if manual and webhook_url and external_caller:
+            # An MCP client has no card to show the URL in, so the text
+            # carries it.
+            message = (
+                f"Trigger '{preset.name}' is set up. Paste this webhook URL into "
+                f"your external service (e.g. TypeForm) to finish: {webhook_url}"
+            )
+        elif manual and webhook_url:
             # User-facing copy only — the card renders the URL itself in a copy
             # box; the tool description tells the model not to reprint it.
             message = (
