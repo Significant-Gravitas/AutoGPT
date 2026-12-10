@@ -10,7 +10,7 @@ export function ChangelogFallback() {
       href={CHANGELOG_BASE_URL}
       target="_blank"
       rel="noopener noreferrer"
-      className="group flex items-center gap-4 rounded-2xl bg-surface p-4 transition-colors duration-150 smooth-shadow-ring-sm hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info motion-reduce:transition-none"
+      className="group flex items-center gap-4 rounded-2xl bg-surface p-4 smooth-shadow-ring-sm transition-colors duration-150 hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-info focus-visible:outline-none motion-reduce:transition-none"
     >
       <span
         aria-hidden
@@ -19,7 +19,7 @@ export function ChangelogFallback() {
         <Icon icon={NewsIcon} size={20} />
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <Text as="span" variant="body-medium" tone="primary">
+        <Text as="span" variant="body" weight="medium" tone="primary">
           See what we&apos;ve shipped lately
         </Text>
         <Text as="span" variant="body" tone="secondary">
@@ -27,12 +27,12 @@ export function ChangelogFallback() {
           <span className="sr-only"> (opens in a new tab)</span>
         </Text>
       </span>
-      <Icon
-        icon={ArrowUpRight01Icon}
-        size={16}
+      <span
         aria-hidden
-        className="shrink-0 text-foreground-tertiary transition-[color,transform] duration-150 group-hover:-translate-y-px group-hover:translate-x-px group-hover:text-foreground-strong motion-reduce:transition-none motion-reduce:group-hover:transform-none"
-      />
+        className="shrink-0 text-foreground-tertiary transition-[color,transform] duration-150 group-hover:translate-x-px group-hover:-translate-y-px group-hover:text-foreground-strong motion-reduce:transition-none motion-reduce:group-hover:transform-none"
+      >
+        <Icon icon={ArrowUpRight01Icon} size={16} />
+      </span>
     </a>
   );
 }

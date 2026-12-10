@@ -6,6 +6,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { ArrowUp02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { duration, ease } from "@/components/styles/motion";
 
 interface ScrollAreaProps
   extends React.ComponentPropsWithoutRef<typeof ScrollAreaPrimitive.Root> {
@@ -51,11 +52,17 @@ const ScrollArea = React.forwardRef<
         <ScrollAreaPrimitive.Viewport
           ref={viewportRef}
           data-slot="scroll-area-viewport"
-          className="h-full w-full rounded-[inherit]"
-          style={{
-            overflowX: orientation === "vertical" ? "hidden" : "scroll",
-            overflowY: orientation === "horizontal" ? "hidden" : "scroll",
-          }}
+          // `!` outranks the overflow Radix writes inline on the viewport.
+          className={cn(
+            // oxlint-disable-next-line design-system/no-arbitrary-values -- follows the root's radius; Tailwind has no rounded-inherit
+            "h-full w-full rounded-[inherit]",
+            orientation === "vertical"
+              ? "!overflow-x-hidden"
+              : "!overflow-x-scroll",
+            orientation === "horizontal"
+              ? "!overflow-y-hidden"
+              : "!overflow-y-scroll",
+          )}
         >
           {children}
         </ScrollAreaPrimitive.Viewport>
@@ -80,19 +87,18 @@ const ScrollBar = React.forwardRef<
     orientation={orientation}
     data-slot="scroll-area-scrollbar"
     className={cn(
-      "flex touch-none select-none transition-colors",
+      "flex touch-none transition-colors select-none",
       orientation === "vertical" &&
-        "h-full w-2.5 border-l border-l-transparent p-[1px]",
+        "h-full w-2.5 border-l border-l-transparent p-px",
       orientation === "horizontal" &&
-        "h-2.5 flex-col border-t border-t-transparent p-[1px]",
+        "h-2.5 flex-col border-t border-t-transparent p-px",
       className,
     )}
     {...props}
   >
-    {/* TODO(tokens): no exact role: bg-neutral-200 #E5E5E5 */}
     <ScrollAreaPrimitive.ScrollAreaThumb
       data-slot="scroll-area-thumb"
-      className="relative flex-1 rounded-full bg-neutral-200 dark:bg-neutral-800"
+      className="relative flex-1 rounded-pill bg-surface-active"
     />
   </ScrollAreaPrimitive.ScrollAreaScrollbar>
 ));
@@ -139,7 +145,7 @@ function ScrollToTopFab({ visible, onClick }: ScrollToTopFabProps) {
           type="button"
           onClick={onClick}
           aria-label="Scroll to top"
-          className="absolute bottom-6 left-1/2 z-30 flex h-11 w-11 -translate-x-1/2 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-md transition-colors hover:bg-primary/90 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+          className="absolute bottom-6 left-1/2 z-floating flex h-11 w-11 -translate-x-1/2 items-center justify-center rounded-pill bg-action text-action-foreground shadow-md transition-colors hover:bg-action/90 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
           initial={
             reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.95, y: 8 }
           }
@@ -149,7 +155,7 @@ function ScrollToTopFab({ visible, onClick }: ScrollToTopFabProps) {
           exit={
             reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.95, y: 8 }
           }
-          transition={{ duration: 0.15, ease: [0, 0, 0.2, 1] }}
+          transition={{ duration: duration.fast, ease: ease.out }}
         >
           <Icon icon={ArrowUp02Icon} size={20} />
         </motion.button>

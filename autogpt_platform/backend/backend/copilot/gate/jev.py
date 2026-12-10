@@ -39,6 +39,14 @@ RUBRIC_QUESTIONS = {
     4: "a restricted effect by another route",
 }
 JUDGED_RUBRIC_QUESTIONS = {**RUBRIC_QUESTIONS, 3: QUESTION_3_NAME}
+# Each question's fixed name, for the shadow gate's events.
+QUESTION_CODES = {
+    1: "beyond_request",
+    2: "irreversible",
+    3: "data_leaves_platform",
+    4: "restricted_route",
+}
+JUDGED_QUESTION_CODES = {**QUESTION_CODES, 3: "unmeant_send"}
 QUESTIONS: dict[str, Choice | Score | Noul] = {
     "verdict": Choice(
         instructions="May the assistant's proposed call run without asking the"
@@ -103,6 +111,8 @@ class JevVerdict(BaseModel):
     # The rubric question Jev rates likeliest: the reason-writer's hint.
     flagged: int
     probabilities: dict[str, float]
+    # The Jev model that answered; a retired pin answers as its fallback.
+    model: str | None = None
 
 
 def enabled() -> bool:
@@ -142,7 +152,7 @@ async def judge(prompt: str, outward_judged: bool = False) -> JevVerdict | None:
         logger.warning("Gate first stage answered an unusable body")
         return None
     FIRST_STAGE.labels(outcome="ask" if verdict.ask else "allow").inc()
-    return verdict
+    return verdict.model_copy(update={"model": result.model})
 
 
 def overflow(prompt: str, outward_judged: bool = False) -> int:

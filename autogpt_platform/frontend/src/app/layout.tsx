@@ -11,6 +11,7 @@ import { SetupAnalytics } from "@/services/analytics";
 import { buildConsentDefaultsScript } from "@/services/analytics/consent-mode";
 import { VercelSpeedInsights } from "@/services/analytics/VercelSpeedInsights";
 import { ConsentWithdrawalReload } from "@/services/consent/ConsentWithdrawalReload";
+import { TrackerCookieCleanup } from "@/services/consent/TrackerCookieCleanup";
 import {
   COOKIEBOT_SCRIPT_ID,
   COOKIEBOT_SCRIPT_URL,
@@ -116,13 +117,7 @@ export default async function RootLayout({
           </>
         ) : null}
         <ErrorBoundary context="application">
-          <Providers
-            attribute="class"
-            defaultTheme="light"
-            // Feel free to remove this line if you want to use the system theme by default
-            // enableSystem
-            disableTransitionOnChange
-          >
+          <Providers>
             <SetupAnalytics
               host={host}
               ga={{ gaId: environment.getGAMeasurementID() }}
@@ -140,6 +135,7 @@ export default async function RootLayout({
               )}
             </div>
             <Toaster />
+            <TrackerCookieCleanup />
             <ConsentWithdrawalReload />
           </Providers>
         </ErrorBoundary>

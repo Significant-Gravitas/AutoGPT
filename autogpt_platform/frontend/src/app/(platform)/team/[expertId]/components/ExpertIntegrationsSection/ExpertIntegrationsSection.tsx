@@ -58,7 +58,7 @@ export function ExpertIntegrationsSection({ expertId, expertName }: Props) {
   return (
     <section data-testid="expert-integrations-section">
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-3">
-        <Text variant="large-medium" tone="primary">
+        <Text variant="large" weight="medium" tone="primary">
           {expertName}&apos;s Integrations
         </Text>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
@@ -153,7 +153,7 @@ export function ExpertIntegrationsSection({ expertId, expertName }: Props) {
           ) : null}
         </SectionEmptyState>
       ) : visible.length === 0 ? (
-        <Text variant="body-md" tone="muted" className="pt-4">
+        <Text variant="body-md" tone="muted" className="mt-4">
           No integrations match.
         </Text>
       ) : (

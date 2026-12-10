@@ -13,7 +13,7 @@ from pydantic import SecretStr
 
 from backend.blocks._base import BlockCostType
 from backend.blocks.ai_condition import AIConditionBlock
-from backend.blocks.codex import CodeGenerationBlock, CodexModel
+from backend.blocks.codex import RETIRED_CODEX_MODELS, CodeGenerationBlock, CodexModel
 from backend.data.block_cost_config import BLOCK_COSTS, LLM_COST
 from backend.data.model import APIKeyCredentials, NodeExecutionStats
 
@@ -149,7 +149,7 @@ def test_perplexity_record_openrouter_cost_tags_only_on_concrete_value(
 
 def test_codex_registered_as_cost_usd_150():
     entries = BLOCK_COSTS[CodeGenerationBlock]
-    assert len(entries) == len(CodexModel)
+    assert len(entries) == len(CodexModel) + len(RETIRED_CODEX_MODELS)
     for entry in entries:
         assert entry.cost_type == BlockCostType.COST_USD
         assert entry.cost_amount == 150
@@ -174,10 +174,13 @@ def test_validate_codex_costs_catches_missing_model():
 @pytest.mark.parametrize(
     "input_tokens, output_tokens, expected_usd",
     [
-        # GPT-5.1-Codex: $1.25 / 1M input, $10 / 1M output.
-        (1_000_000, 0, 1.25),
+        # GPT-6.2 Sol: $2 / 1M input, $10 / 1M output.
+        (200_000, 0, 0.4),
         (0, 1_000_000, 10.0),
-        (100_000, 10_000, 0.225),  # 0.125 + 0.100
+        (100_000, 10_000, 0.3),  # 0.2 + 0.1
+        (272_000, 0, 0.544),
+        # Past 272K input tokens the whole request bills at $4 / $15.
+        (300_000, 1_000, 1.215),  # 1.2 + 0.015
         (0, 0, 0.0),
     ],
 )
@@ -185,11 +188,11 @@ def test_codex_computes_provider_cost_usd_from_token_counts(
     input_tokens, output_tokens, expected_usd
 ):
     """Drive CodeGenerationBlock._compute_token_usd directly. A regression
-    to the wrong rate constants (e.g. swapping the $1.25 input rate for
-    GPT-4o's $2.50) would fail this test.
+    to the wrong rate constants (e.g. swapping the $10 output rate for
+    GPT-5.6 Terra's $12) would fail this test.
     """
     assert CodeGenerationBlock._compute_token_usd(
-        CodexModel.GPT5_1_CODEX, input_tokens, output_tokens
+        CodexModel.GPT6_2_SOL, input_tokens, output_tokens
     ) == pytest.approx(expected_usd)
 
 

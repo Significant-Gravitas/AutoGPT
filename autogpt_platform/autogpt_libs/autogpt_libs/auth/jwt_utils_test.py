@@ -3,7 +3,7 @@ Comprehensive tests for JWT token parsing and validation.
 Ensures 100% line and branch coverage for JWT security functions.
 
 Verification is JWKS-only: the platform auth service issues asymmetric
-(ES256) tokens, and symmetric (HS*) tokens are rejected outright.
+(RS256) tokens, and symmetric (HS*) tokens are rejected outright.
 """
 
 import base64
@@ -14,9 +14,10 @@ from datetime import datetime, timedelta, timezone
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials
-from jwt.algorithms import ECAlgorithm, RSAAlgorithm
+from httpx import ASGITransport, AsyncClient
+from jwt.algorithms import ECAlgorithm, OKPAlgorithm, RSAAlgorithm
 from pytest_mock import MockerFixture
 
 from autogpt_libs.auth import config, jwt_utils
@@ -151,7 +152,8 @@ async def test_get_jwt_payload_with_valid_token():
     token = create_token(TEST_USER_PAYLOAD)
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
 
-    result = await jwt_utils.get_jwt_payload(credentials)
+    request = Request({"type": "http", "app": FastAPI()})
+    result = await jwt_utils.get_jwt_payload(request, credentials)
     assert result["sub"] == "test-user-id"
     assert result["role"] == "user"
 
@@ -159,7 +161,7 @@ async def test_get_jwt_payload_with_valid_token():
 async def test_get_jwt_payload_no_credentials():
     """Test JWT payload when no credentials provided."""
     with pytest.raises(HTTPException) as exc_info:
-        await jwt_utils.get_jwt_payload(None)
+        await jwt_utils.get_jwt_payload(Request({"type": "http", "app": FastAPI()}))
     assert exc_info.value.status_code == 401
     assert "Authorization header is missing" in exc_info.value.detail
 
@@ -171,9 +173,32 @@ async def test_get_jwt_payload_invalid_token():
     )
 
     with pytest.raises(HTTPException) as exc_info:
-        await jwt_utils.get_jwt_payload(credentials)
+        await jwt_utils.get_jwt_payload(
+            Request({"type": "http", "app": FastAPI()}), credentials
+        )
     assert exc_info.value.status_code == 401
     assert "Invalid token" in exc_info.value.detail
+
+
+async def test_app_session_validation_survives_override_cleanup_and_is_isolated():
+    async def reject_session(_payload: dict) -> None:
+        raise HTTPException(status_code=401, detail="Session revoked")
+
+    async def identity(payload: dict = Security(jwt_utils.get_jwt_payload)) -> dict:
+        return {"sub": payload["sub"]}
+
+    protected, independent = FastAPI(), FastAPI()
+    protected.state.jwt_payload_validator = reject_session
+    for app in (protected, independent):
+        app.get("/identity")(identity)
+    protected.dependency_overrides.clear()
+    headers = {"Authorization": f"Bearer {create_token(TEST_USER_PAYLOAD)}"}
+    for app, status in ((protected, 401), (independent, 200), (protected, 401)):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.get("/identity", headers=headers)
+            assert response.status_code == status
 
 
 def test_verify_user_with_valid_user():
@@ -413,6 +438,8 @@ def test_parse_jwt_token_algorithm_other_than_its_keys_rejected(
 ):
     """A token claiming an accepted algorithm its EC key can't serve is an auth
     error, not a 500 from loading the key under that algorithm."""
+    mocker.patch.dict(os.environ, {"JWT_JWKS_ALGORITHMS": "ES256,RS256,EdDSA"})
+    mocker.patch.object(config, "_settings", Settings())
     if not declares_alg:
         assert _signing_key is not None
         _serve_jwk(mocker, ECAlgorithm.to_jwk(_signing_key.public_key(), as_dict=True))
@@ -473,6 +500,35 @@ def test_parse_jwt_token_rsa_jwk_without_alg_verifies_listed_rsa_algorithms(
     )
 
     assert jwt_utils.parse_jwt_token(token)["sub"] == "test-user-id"
+
+
+def test_parse_jwt_token_accepts_the_frontends_rsa_3072_key_by_default(
+    mocker: MockerFixture,
+):
+    """The default settings accept what the platform auth service now signs:
+    RS256 with a 3072-bit key, published with its `alg`."""
+    rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    jwk = RSAAlgorithm.to_jwk(rsa_key.public_key(), as_dict=True) | {"alg": "RS256"}
+    _serve_jwk(mocker, jwk)
+    token = jwt.encode(
+        TEST_USER_PAYLOAD, rsa_key, algorithm="RS256", headers={"kid": _SIGNING_KID}
+    )
+
+    assert jwt_utils.parse_jwt_token(token)["sub"] == "test-user-id"
+
+
+def test_parse_jwt_token_refuses_eddsa_by_default(mocker: MockerFixture):
+    """Ed25519 is one of the curves NSA's December 2026 advisory flags; nothing
+    of ours signs with it, so the default settings refuse it."""
+    ed_key = ed25519.Ed25519PrivateKey.generate()
+    jwk = OKPAlgorithm.to_jwk(ed_key.public_key(), as_dict=True)
+    _serve_jwk(mocker, jwk | {"alg": "EdDSA"})
+    token = jwt.encode(
+        TEST_USER_PAYLOAD, ed_key, algorithm="EdDSA", headers={"kid": _SIGNING_KID}
+    )
+
+    with pytest.raises(ValueError, match="signing algorithm is not accepted"):
+        jwt_utils.parse_jwt_token(token)
 
 
 def test_parse_jwt_token_jwk_alg_pins_its_algorithm(mocker: MockerFixture):

@@ -9,6 +9,7 @@ owner (personal library or expert): a re-install overwrites that copy and is
 not counted again.
 """
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -30,6 +31,7 @@ from backend.data.db import query_raw_with_schema
 from backend.data.redis_client import get_redis_async
 from backend.util.exceptions import NotFoundError
 from backend.util.models import Pagination
+from backend.util.sql import escape_like
 
 from . import skill_model
 from .categories import category_filter_values
@@ -284,15 +286,17 @@ async def get_marketplace_skills(
     page_size: int = 20,
 ) -> skill_model.MarketplaceSkillsResponse:
     where = _live_version_where(category, search_query)
-    total = await prisma.models.SkillListingVersion.prisma().count(where=where)
-    versions = await prisma.models.SkillListingVersion.prisma().find_many(
-        where=where,
-        include={"ActiveFor": {"include": _LISTING_INCLUDE}},
-        # Seeded versions share a timestamp, and an undefined order between
-        # pages then drops or repeats a row; `id` is the uuid primary key.
-        order=[{"updatedAt": "desc"}, {"id": "desc"}],
-        skip=(page - 1) * page_size,
-        take=page_size,
+    total, versions = await asyncio.gather(
+        prisma.models.SkillListingVersion.prisma().count(where=where),
+        prisma.models.SkillListingVersion.prisma().find_many(
+            where=where,
+            include={"ActiveFor": {"include": _LISTING_INCLUDE}},
+            # Seeded versions share a timestamp, and an undefined order between
+            # pages then drops or repeats a row; `id` is the uuid primary key.
+            order=[{"updatedAt": "desc"}, {"id": "desc"}],
+            skip=(page - 1) * page_size,
+            take=page_size,
+        ),
     )
     listings = [v.ActiveFor for v in versions if v.ActiveFor is not None]
     return skill_model.MarketplaceSkillsResponse(
@@ -304,6 +308,23 @@ async def get_marketplace_skills(
             page_size=page_size,
         ),
     )
+
+
+async def get_most_installed_skills(
+    *, category: str | None, limit: int
+) -> list[skill_model.MarketplaceSkill]:
+    """The live listings installed most, within *category* when one is given."""
+    version: prisma.types.SkillListingVersionWhereInput = {}
+    if category_values := category_filter_values(category):
+        version["categories"] = {"has_some": category_values}
+    listings = await prisma.models.SkillListing.prisma().find_many(
+        where=_live_listing_where({}, version),
+        include=_LISTING_INCLUDE,
+        # Seeded listings all start at zero installs; the slug settles a tie.
+        order=[{"installCount": "desc"}, {"slug": "asc"}],
+        take=limit,
+    )
+    return [skill_model.MarketplaceSkill.from_db(listing) for listing in listings]
 
 
 async def get_marketplace_skill(slug: str) -> skill_model.MarketplaceSkillDetails:
@@ -415,7 +436,11 @@ async def get_live_skills(
 
 
 async def install_marketplace_skill(
-    user_id: str, slug: str, *, expert_id: str | None = None
+    user_id: str,
+    slug: str,
+    *,
+    expert_id: str | None = None,
+    count_install: bool = True,
 ) -> skill_model.InstalledSkill:
     """Copy a listing's whole package into *expert_id*'s skill folder, or the
     caller's own library when ``None``.
@@ -424,18 +449,28 @@ async def install_marketplace_skill(
     idempotent and a re-install picks up a newer approved version. The whole
     package is passed, so a file the new version dropped is removed too.
     """
-    [outcome] = await install_marketplace_skills(user_id, [slug], expert_id=expert_id)
+    [outcome] = await install_marketplace_skills(
+        user_id, [slug], expert_id=expert_id, count_installs=count_install
+    )
     if isinstance(outcome, Exception):
         raise outcome
     return outcome
 
 
 async def install_marketplace_skills(
-    user_id: str, slugs: list[str], *, expert_id: str | None = None
+    user_id: str,
+    slugs: list[str],
+    *,
+    expert_id: str | None = None,
+    count_installs: bool = True,
 ) -> list[skill_model.InstalledSkill | Exception]:
     """:func:`install_marketplace_skill` for several listings: one listing
     query, one file query and one locked write, with each slug's outcome
-    returned in order (``NotFoundError`` for one that is not live)."""
+    returned in order (``NotFoundError`` for one that is not live).
+
+    Area starter skills are picked by install count, so their automatic
+    installs pass ``count_installs=False`` to keep the ranking independent.
+    """
     listings = {
         listing.slug: listing
         for listing in await prisma.models.SkillListing.prisma().find_many(
@@ -498,7 +533,7 @@ async def install_marketplace_skills(
     new_ids = [
         listings[slug].id
         for slug, outcome in stored.items()
-        if isinstance(outcome, StoredSkill) and outcome.is_new
+        if count_installs and isinstance(outcome, StoredSkill) and outcome.is_new
     ]
     if new_ids:
         await prisma.models.SkillListing.prisma().update_many(
@@ -613,18 +648,20 @@ async def _find_live_listing(slug: str) -> prisma.models.SkillListing:
 
 def _live_listing_where(
     match: prisma.types.SkillListingWhereInput,
+    version: prisma.types.SkillListingVersionWhereInput | None = None,
 ) -> prisma.types.SkillListingWhereInput:
+    """A live listing matching *match* whose active version matches *version*."""
+    live_version: prisma.types.SkillListingVersionWhereInput = {
+        **(version or {}),
+        "submissionStatus": prisma.enums.SubmissionStatus.APPROVED,
+        "isAvailable": True,
+        "isDeleted": False,
+    }
     return {
         **match,
         "isDeleted": False,
         "hasApprovedVersion": True,
-        "ActiveVersion": {
-            "is": {
-                "submissionStatus": prisma.enums.SubmissionStatus.APPROVED,
-                "isAvailable": True,
-                "isDeleted": False,
-            }
-        },
+        "ActiveVersion": {"is": live_version},
     }
 
 
@@ -640,7 +677,7 @@ def _live_version_where(
     if category_values := category_filter_values(category):
         where["categories"] = {"has_some": category_values}
     if search_query and search_query.strip():
-        needle = search_query.strip()
+        needle = escape_like(search_query.strip())
         where["OR"] = [
             {"name": {"contains": needle, "mode": "insensitive"}},
             {"description": {"contains": needle, "mode": "insensitive"}},
