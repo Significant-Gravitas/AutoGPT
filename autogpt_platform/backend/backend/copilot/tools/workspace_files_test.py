@@ -1249,6 +1249,50 @@ async def test_an_external_caller_cannot_read_from_deep_in_a_file():
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "external_caller", [False, True], ids=["a chat", "an MCP call"]
+)
+async def test_an_mcp_call_lists_what_the_files_page_shows(external_caller: bool):
+    """An MCP call has no chat of its own: it lists every file but Otto's
+    working ones, and gets no advice about this chat's files."""
+    manager = AsyncMock()
+    manager.list_folders = AsyncMock(return_value=[])
+    manager.list_files = AsyncMock(return_value=[])
+    manager.get_file_count = AsyncMock(return_value=0)
+    session = make_session("user-1")
+    session.external_caller = external_caller
+
+    with patch(
+        "backend.copilot.tools.workspace_files.get_workspace_manager",
+        AsyncMock(return_value=manager),
+    ):
+        resp = await ListWorkspaceFilesTool()._execute(
+            user_id="user-1", session=session
+        )
+
+    assert isinstance(resp, WorkspaceFileListResponse), resp.message
+    for call in (manager.list_files, manager.get_file_count):
+        assert call.await_args.kwargs["include_internal"] is not external_caller
+    assert ("Only this chat's files" in resp.message) is not external_caller
+
+
+def test_the_file_tools_tell_mcp_clients_paths_start_at_the_root():
+    """Otto's descriptions scope paths to the chat; an MCP client has none."""
+    tools = [
+        ListWorkspaceFilesTool(),
+        ReadWorkspaceFileTool(),
+        WriteWorkspaceFileTool(),
+        DeleteWorkspaceFileTool(),
+    ]
+    for tool in tools:
+        assert "workspace root" in tool.external_description, tool.name
+        assert "current session" not in tool.external_description, tool.name
+    listing = ListWorkspaceFilesTool().external_parameters["properties"]
+    assert "include_all_sessions" not in listing
+    assert "this chat" not in listing["folder_id"]["description"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_large_text_files_preview_reads_only_its_head():
     manager = AsyncMock()
     manager.get_file_info = AsyncMock(return_value=_text_file(50_000_000))

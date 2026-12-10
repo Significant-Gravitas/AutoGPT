@@ -975,6 +975,7 @@ class WorkspaceManager:
         root_only: bool = False,
         allowed_path_prefixes: Optional[list[str]] = None,
         include_user_files: bool = False,
+        include_internal: bool = True,
     ) -> int:
         """
         Get number of files in workspace.
@@ -989,6 +990,7 @@ class WorkspaceManager:
             folder_id: See :meth:`list_files`.
             folder_ids: See :meth:`list_files`.
             root_only: See :meth:`list_files`.
+            include_internal: See :meth:`list_files`.
 
         Returns:
             Number of files
@@ -1010,6 +1012,7 @@ class WorkspaceManager:
             root_only=root_only,
             allowed_path_prefixes=self._allowed_prefixes(allowed_path_prefixes),
             include_user_files=self._include_user_files(include_user_files),
+            include_internal=include_internal,
         )
 
 

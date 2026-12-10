@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -42,6 +43,7 @@ from backend.copilot.gate.classifier import Judgement
 from backend.copilot.model import ChatSession
 from backend.copilot.rate_limit import RateLimitUnavailable, SubscriptionTier
 from backend.copilot.tools import TOOL_REGISTRY
+from backend.copilot.tools._test_data import setup_test_data
 from backend.copilot.tools.base import CARD_HINTS
 from backend.copilot.tools.models import ErrorResponse, FolderDeletedResponse
 from backend.data.tenancy import BILLING_ONLY_ORG_ROLE
@@ -84,6 +86,8 @@ def no_tenancy_lookups(mocker: pytest_mock.MockerFixture) -> mock.AsyncMock:
 
 
 usage_snapshot = usage_activation_fixtures.usage_snapshot
+# Re-exported so pytest finds the session-scoped fixture of a user in the DB.
+setup_test_data = setup_test_data
 
 
 async def test_the_server_carries_every_opted_in_tool_with_its_scopes():
@@ -699,6 +703,45 @@ async def test_platform_info_reaches_a_client_without_ottos_instructions(
     assert ("Pro plan" if billing else "Billing is not enabled") in reply["message"]
     for phrase in ("OpenRouter", "Claude SDK", "only mention", "Never direct"):
         assert phrase not in reply["message"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_file_one_mcp_call_saves_is_found_by_name_in_the_next(
+    mocker: pytest_mock.MockerFixture,
+    no_tenancy_lookups: mock.AsyncMock,
+    setup_test_data: dict[str, Any],
+):
+    """Each MCP call runs in a session made for it alone, so a path can't
+    depend on that session: a name one call saves is the same file to the
+    next, as it is to the v2 files API."""
+    user_id = setup_test_data["user"].id
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(
+            APIKeyPermission.READ_FILES, APIKeyPermission.WRITE_FILES
+        ).model_copy(update={"client_id": user_id}),
+    )
+    mocker.patch.object(
+        TOOL_LIMITERS["write_workspace_file"], "check", new_callable=mock.AsyncMock
+    )
+    path = f"/mcp-{uuid.uuid4().hex[:8]}/notes.txt"
+
+    saved = await _call(
+        "write_workspace_file",
+        {"filename": "notes.txt", "path": path, "content": "kept"},
+    )
+    read = await _call("read_workspace_file", {"path": path})
+    listed = await _call("list_workspace_files", {})
+    removed = await _call("delete_workspace_file", {"path": path})
+
+    assert not saved.isError, saved.content[0].text
+    written = json.loads(saved.content[0].text)
+    assert written["path"] == path
+    assert not read.isError, read.content[0].text
+    assert json.loads(read.content[0].text)["content"] == "kept"
+    files = json.loads(listed.content[0].text)["files"]
+    assert written["file_id"] in [f["file_id"] for f in files]
+    assert not removed.isError, removed.content[0].text
 
 
 async def test_a_tool_called_over_mcp_runs_without_waiting_for_an_approval(
