@@ -1779,3 +1779,31 @@ def test_every_shared_error_is_classed_as_retried_or_answered_at_once():
         if not service_module._raised_on_purpose(cls)
     }
     assert retried == _RETRIED_SHARED_ERRORS
+
+
+def test_shared_event_loop_runs_shutdown_asyncgens_before_close(caplog):
+    from unittest.mock import MagicMock
+
+    loop = MagicMock()
+    loop.shutdown_asyncgens.return_value = "coro"
+    service = MagicMock(shared_event_loop=loop)
+
+    AppService._run_shared_event_loop(service)
+
+    loop.run_forever.assert_called_once()
+    loop.run_until_complete.assert_called_once_with("coro")
+    loop.close.assert_called_once()
+
+
+def test_shared_event_loop_logs_and_closes_when_shutdown_asyncgens_fails(caplog):
+    from unittest.mock import MagicMock
+
+    loop = MagicMock()
+    loop.shutdown_asyncgens.return_value = "coro"
+    loop.run_until_complete.side_effect = RuntimeError("boom")
+    service = MagicMock(shared_event_loop=loop)
+
+    AppService._run_shared_event_loop(service)
+
+    assert "shutdown_asyncgens failed during teardown" in caplog.text
+    loop.close.assert_called_once()
