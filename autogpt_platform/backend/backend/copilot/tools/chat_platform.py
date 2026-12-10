@@ -229,17 +229,7 @@ def _resolve_platform(value: str | None) -> tuple[Platform | None, str]:
 _PlatformTarget = tuple[Platform, str, Literal["channel", "dm"]]
 
 
-class _ChatPlatformTool(BaseTool):
-    @property
-    def requires_auth(self) -> bool:
-        return True
-
-    @property
-    def is_available(self) -> bool:
-        return _any_chat_platform_configured()
-
-
-class PostToChatPlatformTool(_ChatPlatformTool):
+class PostToChatPlatformTool(BaseTool):
     """Post a message or open a thread in a linked chat-platform channel."""
 
     @property
@@ -267,6 +257,14 @@ class PostToChatPlatformTool(_ChatPlatformTool):
     @property
     def search_keywords(self) -> tuple[str, ...]:
         return _PLATFORM_KEYWORDS
+
+    @property
+    def requires_auth(self) -> bool:
+        return True
+
+    @property
+    def is_available(self) -> bool:
+        return _any_chat_platform_configured()
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -428,7 +426,7 @@ class PostToChatPlatformTool(_ChatPlatformTool):
         )
 
 
-class EditChatPlatformMessageTool(_ChatPlatformTool):
+class EditChatPlatformMessageTool(BaseTool):
     """Edit a message the bot previously posted via ``post_to_chat_platform``."""
 
     @property
@@ -449,6 +447,14 @@ class EditChatPlatformMessageTool(_ChatPlatformTool):
             "(message too old, deleted, not yours, or the platform rejecting "
             "the edit) returns an error, never silent."
         )
+
+    @property
+    def requires_auth(self) -> bool:
+        return True
+
+    @property
+    def is_available(self) -> bool:
+        return _any_chat_platform_configured()
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -567,7 +573,7 @@ class EditChatPlatformMessageTool(_ChatPlatformTool):
         )
 
 
-class ListChatPlatformChannelsTool(_ChatPlatformTool):
+class ListChatPlatformChannelsTool(BaseTool):
     """List channels the bot can post to across the user's linked servers."""
 
     @property
@@ -584,6 +590,14 @@ class ListChatPlatformChannelsTool(_ChatPlatformTool):
             "target='dm'). The user's own DMs never appear here — use "
             "target='dm' instead."
         )
+
+    @property
+    def requires_auth(self) -> bool:
+        return True
+
+    @property
+    def is_available(self) -> bool:
+        return _any_chat_platform_configured()
 
     @property
     def parameters(self) -> dict[str, Any]:
