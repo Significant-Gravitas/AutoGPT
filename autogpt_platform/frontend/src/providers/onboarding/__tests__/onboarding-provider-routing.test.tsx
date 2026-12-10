@@ -45,6 +45,7 @@ vi.mock("@/hooks/useOnboardingTimezoneDetection", () => ({
 
 let mockIsCompleted = false;
 const completedCallCount = { value: 0 };
+const stateCallCount = { value: 0 };
 vi.mock("@/app/api/__generated__/endpoints/onboarding/onboarding", () => ({
   getV1CheckIfOnboardingIsCompleted: () => {
     completedCallCount.value += 1;
@@ -58,8 +59,10 @@ vi.mock("@/app/api/__generated__/endpoints/onboarding/onboarding", () => ({
       data: { is_completed: mockIsCompleted },
     });
   },
-  getV1OnboardingState: () =>
-    Promise.resolve({ status: 200, data: { completedSteps: [] } }),
+  getV1OnboardingState: () => {
+    stateCallCount.value += 1;
+    return Promise.resolve({ status: 200, data: { completedSteps: [] } });
+  },
   patchV1UpdateOnboardingState: () => Promise.resolve({ status: 200 }),
   postV1CompleteOnboardingStep: () => Promise.resolve({ status: 200 }),
 }));
@@ -76,6 +79,7 @@ describe("OnboardingProvider routing — logged-in user", () => {
     mockIsLoggedIn = true;
     mockIsCompleted = false;
     completedCallCount.value = 0;
+    stateCallCount.value = 0;
   });
 
   test("silences cancellation and retries initialization after navigation", async () => {
@@ -378,6 +382,94 @@ describe("OnboardingProvider routing — logged-in user", () => {
     );
   });
 
+  // SECRT-3983: the app that opened its approval page is waiting on the
+  // answer, a program on a computer for five minutes, and the wizard never
+  // comes back to the page.
+  test("incomplete user on an app's approval page stays put (the app is waiting on the answer)", async () => {
+    mockPathname = "/auth/authorize";
+    mockIsCompleted = false;
+
+    render(
+      <OnboardingProvider>
+        <div data-testid="child" />
+      </OnboardingProvider>,
+    );
+
+    await new Promise((r) => setTimeout(r, 30));
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(completedCallCount.value).toBe(0);
+  });
+
+  test("a page whose address only begins like the approval page's is redirected as any other", async () => {
+    mockPathname = "/auth/authorize-elsewhere";
+    mockIsCompleted = false;
+
+    render(
+      <OnboardingProvider>
+        <div data-testid="child" />
+      </OnboardingProvider>,
+    );
+
+    await waitFor(() =>
+      expect(routerReplace).toHaveBeenCalledWith("/onboarding"),
+    );
+  });
+
+  test("a page under the approval page's address stays put with it", async () => {
+    mockPathname = "/auth/authorize/consent";
+    mockIsCompleted = false;
+
+    render(
+      <OnboardingProvider>
+        <div data-testid="child" />
+      </OnboardingProvider>,
+    );
+
+    await new Promise((r) => setTimeout(r, 30));
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(completedCallCount.value).toBe(0);
+  });
+
+  test("leaving the approval page for another page still redirects to /onboarding", async () => {
+    mockPathname = "/auth/authorize";
+    mockIsCompleted = false;
+    const { rerender } = render(
+      <OnboardingProvider>
+        <div data-testid="child" />
+      </OnboardingProvider>,
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    expect(routerReplace).not.toHaveBeenCalled();
+
+    mockPathname = "/home";
+    rerender(
+      <OnboardingProvider>
+        <div data-testid="child" />
+      </OnboardingProvider>,
+    );
+
+    await waitFor(() =>
+      expect(routerReplace).toHaveBeenCalledWith("/onboarding"),
+    );
+  });
+
+  // Pages that share the folder, such as a connection's own callback, are not
+  // an app waiting on an answer.
+  test("incomplete user on another /auth page is still redirected to /onboarding", async () => {
+    mockPathname = "/auth/integrations/setup-wizard";
+    mockIsCompleted = false;
+
+    render(
+      <OnboardingProvider>
+        <div data-testid="child" />
+      </OnboardingProvider>,
+    );
+
+    await waitFor(() =>
+      expect(routerReplace).toHaveBeenCalledWith("/onboarding"),
+    );
+  });
+
   test("incomplete user already on /onboarding stays put", async () => {
     mockPathname = "/onboarding";
     mockIsCompleted = false;
@@ -391,5 +483,32 @@ describe("OnboardingProvider routing — logged-in user", () => {
     // Give async work time to resolve, then assert no redirect.
     await new Promise((r) => setTimeout(r, 30));
     expect(routerReplace).not.toHaveBeenCalled();
+  });
+
+  test("leaves an unfinished user's state to the wizard instead of reading it again", async () => {
+    mockPathname = "/onboarding";
+    mockIsCompleted = false;
+
+    render(
+      <OnboardingProvider>
+        <div data-testid="child" />
+      </OnboardingProvider>,
+    );
+
+    await waitFor(() => expect(completedCallCount.value).toBe(1));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(stateCallCount.value).toBe(0);
+  });
+
+  test("still reads the state of a finished user outside the wizard", async () => {
+    mockPathname = "/home";
+    mockIsCompleted = true;
+
+    render(
+      <OnboardingProvider>
+        <div data-testid="child" />
+      </OnboardingProvider>,
+    );
+    await waitFor(() => expect(stateCallCount.value).toBe(1));
   });
 });

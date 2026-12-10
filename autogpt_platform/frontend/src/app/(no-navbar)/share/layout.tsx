@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 
+// Every shared page stays out of search results. Each kind of share names
+// itself, in its tab and link preview, from a layout beside its page.
 export const metadata: Metadata = {
-  title: "Shared Workflow Run - AutoGPT",
-  description: "View shared workflow run results",
   robots: "noindex, nofollow",
 };
 
