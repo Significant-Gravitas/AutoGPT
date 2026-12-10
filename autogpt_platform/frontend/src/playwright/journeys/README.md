@@ -575,8 +575,10 @@ so it keeps today's product.
   `test.use({ flagOverrides: { "expert-tasks": true } })`. Its first step
   checks the two agree: `GET /api/proxy/api/feature-flags` answers
   `flags["expert-tasks"] === true` for the account.
-- **Approval cards** park only with `copilot-auto-mode` on, which is off on
-  this stack as in production. The same switch turns it on for one account:
+- **Approval cards** park only while `copilot-auto-mode` is on. PostHog
+  serves it as a variant, and the code reads `true` or `"enforce"` as on and
+  `"shadow"` as off (it judges every call and holds none). It is off on this
+  stack, which has no PostHog. The same switch turns it on for one account:
   store `copilot-auto-mode-test` as `on`, and add
   `"copilot-auto-mode": true` to `flagOverrides` so the page shows the
   chat's approval mode too. Create the chat with `autopilot_mode: "ask_first"`

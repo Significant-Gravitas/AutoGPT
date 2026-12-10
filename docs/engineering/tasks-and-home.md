@@ -820,9 +820,10 @@ turn). A card parked in a later turn never joins an older group.
   "OK to start these 3 parts of the task?"); it is looked up by the tool's
   name (`group_ask`), never by the ask's words. Without one they ask for
   the one thing they share, or the ask as it reads alone, counted ("OK to
-  give a task to an Expert, all 3?"). These cards exist only with Auto
-  mode (`copilot-auto-mode`), so the words change for every such account,
-  tasks on or off.
+  give a task to an Expert, all 3?"). These cards exist only while Auto
+  mode is on, when `copilot-auto-mode` is served as `true` or `"enforce"`
+  (its `"shadow"` variant holds no calls, so it shows none), so the words
+  change for every such account, tasks on or off.
 - **A part of the task's title.** `run_sub_session` takes a required
   `title` ("Up to 8 words, what this part does, written for the
   customer."), and its card is headed by it (`sub_work_title`): the title
