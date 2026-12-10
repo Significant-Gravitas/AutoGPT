@@ -681,6 +681,8 @@ This block runs Ideogram models with both simple and advanced settings.
 This block generates images using Ideogram's models (V1, V2, V3) which excel at rendering text within images. Configure aspect ratio, style type, and optionally enable MagicPrompt for enhanced results.
 
 Advanced options include upscaling, custom color palettes, and negative prompts to exclude unwanted elements. Set a seed for reproducible generation.
+
+The block runs on your own Ideogram API key. To create images with platform credits instead, use the AI Image Generator block.
 <!-- END MANUAL -->
 
 ### Inputs

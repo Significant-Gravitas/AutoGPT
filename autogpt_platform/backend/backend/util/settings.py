@@ -2078,7 +2078,6 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
 
     replicate_api_key: str = Field(default="", description="Replicate API Key")
     unreal_speech_api_key: str = Field(default="", description="Unreal Speech API Key")
-    ideogram_api_key: str = Field(default="", description="Ideogram API Key")
     jina_api_key: str = Field(default="", description="Jina API Key")
 
     fal_api_key: str = Field(default="", description="FAL API key")

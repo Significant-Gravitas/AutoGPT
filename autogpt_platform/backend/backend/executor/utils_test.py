@@ -4774,3 +4774,64 @@ def test_validate_exec_keeps_an_mcp_tools_own_credentials_argument():
     data, msg = validate_exec(node, {})
 
     assert data == {"credentials": tool_credentials}, msg
+
+
+# ============ retired platform keys ============ #
+
+
+@pytest.mark.asyncio
+async def test_a_saved_node_on_the_retired_ideogram_key_says_what_to_do(
+    mocker: MockerFixture,
+):
+    """The platform no longer supplies an Ideogram key. A saved Ideogram node
+    still naming it is refused before the store is read, with what to do
+    instead, and the refusal still reads as a credential error."""
+    from backend.blocks.ideogram import IdeogramModelBlock
+    from backend.integrations.credentials_store import RETIRED_SYSTEM_CREDENTIALS
+
+    retired_id = "760f84fc-b270-42de-91f6-08efe1b512d0"
+    assert retired_id in RETIRED_SYSTEM_CREDENTIALS
+    node = Node(
+        block_id=IdeogramModelBlock().id,
+        input_default={
+            "credentials": {
+                "id": retired_id,
+                "provider": "ideogram",
+                "type": "api_key",
+                "title": "Use Credits for Ideogram",
+            },
+            "prompt": "a cat",
+        },
+    )
+    graph = mocker.MagicMock()
+    graph.nodes = [node]
+    snapshot = mocker.MagicMock()
+    snapshot.get = mocker.AsyncMock(side_effect=AssertionError("store read"))
+
+    errors, nodes_to_skip = await _validate_node_input_credentials(
+        graph=graph, user_id="user-1", user_credentials=snapshot
+    )
+
+    message = errors[node.id]["credentials"]
+    assert message.startswith(CRED_ERR_NOT_AVAILABLE_PREFIX)
+    assert "your own Ideogram API key" in message
+    assert "AI Image Generator block" in message
+    assert is_credential_validation_error_message(message)
+    assert node.id not in nodes_to_skip
+    snapshot.get.assert_not_called()
+
+
+def test_the_retired_ideogram_key_is_not_offered_or_billed():
+    from backend.blocks.ideogram import IdeogramModelBlock
+    from backend.data.block_cost_config import BLOCK_COSTS
+    from backend.integrations.credentials_store import (
+        DEFAULT_CREDENTIALS,
+        is_system_credential,
+        is_system_provider,
+    )
+
+    retired_id = "760f84fc-b270-42de-91f6-08efe1b512d0"
+    assert all(cred.provider != "ideogram" for cred in DEFAULT_CREDENTIALS)
+    assert not is_system_credential(retired_id)
+    assert not is_system_provider("ideogram")
+    assert IdeogramModelBlock not in BLOCK_COSTS
