@@ -226,13 +226,18 @@ def gemini_client(response, calls: list[dict]):
         calls.append(request)
         return response
 
+    class Aio:
+        models = SimpleNamespace(generate_content=generate_content)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            calls.append({"closed": True})
+
     def client(**kwargs):
         calls.append({"client": kwargs})
-        return SimpleNamespace(
-            aio=SimpleNamespace(
-                models=SimpleNamespace(generate_content=generate_content)
-            )
-        )
+        return SimpleNamespace(aio=Aio())
 
     return client
 
@@ -299,6 +304,7 @@ async def test_gemini_round_trip_sends_prompt_and_references_and_returns_validat
     assert sent["config"].image_config.aspect_ratio == "1:1"
     assert sent["config"].image_config.image_size == "1K"
     assert sent["config"].thinking_config.thinking_level == "MINIMAL"
+    assert calls[2] == {"closed": True}
 
 
 @pytest.mark.asyncio
@@ -312,14 +318,16 @@ async def test_gemini_reply_without_an_image_fails_the_job(monkeypatch):
             SimpleNamespace(
                 content=SimpleNamespace(
                     parts=[SimpleNamespace(thought=None, inline_data=None)]
-                )
+                ),
+                finish_reason="IMAGE_SAFETY",
             )
-        ]
+        ],
+        prompt_feedback=None,
     )
     monkeypatch.setattr(avatar_generation, "Client", gemini_client(response, []))
     monkeypatch.setattr(avatar_generation, "Settings", gemini_settings)
 
-    with pytest.raises(ValueError, match="no image"):
+    with pytest.raises(ValueError, match="no image.*IMAGE_SAFETY"):
         await avatar_generation.generate_avatar(ExpertAvatarRequest())
 
 

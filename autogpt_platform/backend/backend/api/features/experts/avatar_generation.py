@@ -100,30 +100,35 @@ async def generate_avatar(request: ExpertAvatarRequest) -> io.BytesIO:
 async def _generate_with_gemini(
     settings: Settings, model: str, request: ExpertAvatarRequest
 ) -> bytes:
-    client = Client(
-        api_key=settings.secrets.gemini_api_key,
-        http_options=types.HttpOptions(timeout=180_000),
-    )
     references = [
         types.Part.from_bytes(data=content, mime_type=mime_type)
         for _, content, mime_type in reference_images(request.category)
     ]
-    response = await client.aio.models.generate_content(
-        model=model,
-        contents=[types.Part.from_text(text=avatar_prompt(request)), *references],
-        config=types.GenerateContentConfig(
-            response_modalities=["IMAGE"],
-            image_config=types.ImageConfig(aspect_ratio="1:1", image_size="1K"),
-            thinking_config=types.ThinkingConfig(
-                thinking_level=types.ThinkingLevel.MINIMAL
+    async with Client(
+        api_key=settings.secrets.gemini_api_key,
+        http_options=types.HttpOptions(timeout=180_000),
+    ).aio as client:
+        response = await client.models.generate_content(
+            model=model,
+            contents=[types.Part.from_text(text=avatar_prompt(request)), *references],
+            config=types.GenerateContentConfig(
+                response_modalities=["IMAGE"],
+                image_config=types.ImageConfig(aspect_ratio="1:1", image_size="1K"),
+                thinking_config=types.ThinkingConfig(
+                    thinking_level=types.ThinkingLevel.MINIMAL
+                ),
             ),
-        ),
-    )
+        )
     for candidate in response.candidates or []:
         for part in (candidate.content.parts if candidate.content else None) or []:
             if part.inline_data and part.inline_data.data and not part.thought:
                 return await asyncio.to_thread(as_png, part.inline_data.data)
-    raise ValueError("Image provider returned no image")
+    # A safety block returns no image; say why in the job's log.
+    reasons = [str(c.finish_reason) for c in response.candidates or []]
+    blocked = getattr(response.prompt_feedback, "block_reason", None)
+    raise ValueError(
+        f"Image provider returned no image (finish: {reasons}, blocked: {blocked})"
+    )
 
 
 def as_png(content: bytes) -> bytes:

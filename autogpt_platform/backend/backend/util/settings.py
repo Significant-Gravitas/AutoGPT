@@ -2092,8 +2092,9 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
 
     gemini_api_key: str = Field(
         default="",
-        description="Gemini Developer API key for the onboarding voice interview: "
-        "the live call and its scope classifier",
+        description="Gemini Developer API key for the onboarding voice interview "
+        "(the live call and its scope classifier) and for Expert avatar "
+        "generation (EXPERT_AVATAR_MODEL)",
     )
     livekit_api_key: str = Field(
         default="",
