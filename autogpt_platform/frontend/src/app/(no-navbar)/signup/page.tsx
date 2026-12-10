@@ -15,6 +15,7 @@ import { SignInWithoutConnecting } from "@/components/auth/SignInWithoutConnecti
 import { AuthDivider } from "@/components/auth/AuthSplitLayout/AuthDivider";
 import { AuthSplitLayout } from "@/components/auth/AuthSplitLayout/AuthSplitLayout";
 import { MobileWarningBanner } from "@/components/auth/MobileWarningBanner";
+import { AUTH_PASSWORD_MIN_LENGTH } from "@/lib/auth/password-policy";
 import { environment } from "@/services/environment";
 import { useSearchParams } from "next/navigation";
 import { LoadingSignup } from "./components/LoadingSignup";
@@ -120,6 +121,7 @@ export default function SignupPage() {
                 id={field.name}
                 label="Password"
                 placeholder="Create a password"
+                hint={`At least ${AUTH_PASSWORD_MIN_LENGTH} characters`}
                 type="password"
                 autoComplete="new-password"
                 error={form.formState.errors.password?.message}

@@ -270,6 +270,13 @@ describe("SignupPage", () => {
     expect(screen.getByRole("button", { name: "Hide password" })).toBeDefined();
   });
 
+  test("names the password's minimum length before the first submit", () => {
+    render(<SignupPage />);
+
+    expect(screen.getByText("At least 12 characters")).toBeDefined();
+    expect(screen.queryByText(/Password must contain at least/)).toBeNull();
+  });
+
   test("puts the Log in link under the title, keeping ?next=", () => {
     navigation.searchParams = new URLSearchParams({
       next: "/library?tab=runs",
