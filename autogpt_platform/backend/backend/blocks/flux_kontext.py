@@ -44,6 +44,7 @@ class ImageEditorModel(str, Enum):
     FLUX_KONTEXT_MAX = "Flux Kontext Max"
     NANO_BANANA_PRO = "Nano Banana Pro"
     NANO_BANANA_2 = "Nano Banana 2"
+    NANO_BANANA_3 = "Nano Banana 3"
 
     @property
     def api_name(self) -> str:
@@ -52,12 +53,19 @@ class ImageEditorModel(str, Enum):
             "FLUX_KONTEXT_MAX": "black-forest-labs/flux-kontext-max",
             "NANO_BANANA_PRO": "google/nano-banana-pro",
             "NANO_BANANA_2": "google/nano-banana-2",
+            "NANO_BANANA_3": "google/nano-banana-3",
         }
         return _map[self.name]
 
 
 # Keep old name as alias for backwards compatibility
 FluxKontextModelName = ImageEditorModel
+
+NANO_BANANA_MODELS = (
+    ImageEditorModel.NANO_BANANA_PRO,
+    ImageEditorModel.NANO_BANANA_2,
+    ImageEditorModel.NANO_BANANA_3,
+)
 
 
 class AspectRatio(str, Enum):
@@ -77,6 +85,15 @@ class AspectRatio(str, Enum):
     ASPECT_1_2 = "1:2"
 
 
+# Ratios only Flux Kontext takes. Replicate refuses them for Nano Banana
+# models, so those run at the nearest ratio they support.
+NANO_BANANA_NEAREST_RATIO = {
+    AspectRatio.ASPECT_9_21: AspectRatio.ASPECT_9_16,
+    AspectRatio.ASPECT_2_1: AspectRatio.ASPECT_16_9,
+    AspectRatio.ASPECT_1_2: AspectRatio.ASPECT_9_16,
+}
+
+
 class AIImageEditorBlock(Block):
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput[
@@ -94,7 +111,10 @@ class AIImageEditorBlock(Block):
             title="Input Image",
         )
         aspect_ratio: AspectRatio = SchemaField(
-            description="Aspect ratio of the generated image",
+            description=(
+                "Aspect ratio of the generated image. Nano Banana models make "
+                "9:21 and 1:2 images at 9:16, and 2:1 images at 16:9."
+            ),
             default=AspectRatio.MATCH_INPUT_IMAGE,
             title="Aspect Ratio",
             advanced=False,
@@ -107,7 +127,7 @@ class AIImageEditorBlock(Block):
         )
         model: ImageEditorModel = SchemaField(
             description="Model variant to use",
-            default=ImageEditorModel.NANO_BANANA_2,
+            default=ImageEditorModel.NANO_BANANA_3,
             title="Model",
         )
 
@@ -131,7 +151,7 @@ class AIImageEditorBlock(Block):
                 "input_image": "data:image/png;base64,MQ==",
                 "aspect_ratio": AspectRatio.MATCH_INPUT_IMAGE,
                 "seed": None,
-                "model": ImageEditorModel.NANO_BANANA_2,
+                "model": ImageEditorModel.NANO_BANANA_3,
                 "credentials": TEST_CREDENTIALS_INPUT,
             },
             test_output=[
@@ -196,20 +216,23 @@ class AIImageEditorBlock(Block):
         client = ReplicateClient(api_token=api_key.get_secret_value())
         model_name = model.api_name
 
-        is_nano_banana = model in (
-            ImageEditorModel.NANO_BANANA_PRO,
-            ImageEditorModel.NANO_BANANA_2,
-        )
-        if is_nano_banana:
+        if model in NANO_BANANA_MODELS:
+            ratio = AspectRatio(aspect_ratio)
             input_params: dict = {
                 "prompt": prompt,
-                "aspect_ratio": aspect_ratio,
+                "aspect_ratio": NANO_BANANA_NEAREST_RATIO.get(ratio, ratio).value,
                 "output_format": "jpg",
-                "safety_filter_level": "block_only_high",
             }
+            # Nano Banana 3 has no safety_filter_level input.
+            if model != ImageEditorModel.NANO_BANANA_3:
+                input_params["safety_filter_level"] = "block_only_high"
             # NB API expects "image_input" as a list, unlike Flux's single "input_image"
             if input_image_b64:
                 input_params["image_input"] = [input_image_b64]
+            if model == ImageEditorModel.NANO_BANANA_3:
+                # Replicate bills Nano Banana 3 by output resolution; pin the
+                # tier that block_cost_config.py prices.
+                input_params["resolution"] = "1K"
         else:
             input_params = {
                 "prompt": prompt,
