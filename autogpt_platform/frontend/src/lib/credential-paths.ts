@@ -28,9 +28,7 @@ export function pageTokenAfter(start: RegExp) {
   );
 }
 
-// In text, a URL starts at the text's start or after a space, "(", "<" or
-// "=": `(url)`, `<url>`, `href=/link/<token>`.
-const PAGE_CREDENTIAL_SEGMENT = pageTokenAfter(/^|[\s(<=]/);
+const PAGE_CREDENTIAL_SEGMENT = pageTokenAfter(/^|[\s(<="']/);
 
 /**
  * Mask the path segments that are credentials themselves: a setup link's or a
