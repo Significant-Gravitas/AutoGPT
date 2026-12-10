@@ -8,8 +8,11 @@ on:
       - 'classic/original_autogpt/**'
       - 'classic/forge/**'
       - .github/workflows/classic-benchmark-ci.yml
+      - .github/actions/classic-ci-claude-token/**
       - 'classic/pyproject.toml'
       - 'classic/poetry.lock'
+      # Every run makes paid Claude calls, and docs don't change what it measures.
+      - '!**/*.md'
   pull_request:
     branches: [ master, dev, release-* ]
     paths:
@@ -17,8 +20,15 @@ on:
       - 'classic/original_autogpt/**'
       - 'classic/forge/**'
       - .github/workflows/classic-benchmark-ci.yml
+      - .github/actions/classic-ci-claude-token/**
       - 'classic/pyproject.toml'
       - 'classic/poetry.lock'
+      - '!**/*.md'
+  # For the regression run, the costliest: weekly on master (the default
+  # branch) and by hand.
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -36,8 +46,20 @@ env:
 
 jobs:
   benchmark-tests:
+    # Calls Claude, so it runs only where the federation rule gives out a token:
+    # pull requests from this repository's branches, and dev and master. Fork
+    # pull requests get no OIDC token, and Dependabot's shouldn't spend.
+    if: >-
+      (github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]')
+      || (github.event_name != 'pull_request'
+      && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # exchanged for a short-lived Claude API token
     defaults:
       run:
         shell: bash
@@ -67,6 +89,11 @@ jobs:
 
       - name: Install dependencies
         run: poetry install
+
+      # Just before the Claude calls: the token expires an hour after this.
+      - name: Get a Claude API token
+        id: claude
+        uses: $/.github/actions/classic-ci-claude-token
 
       - name: Run basic benchmark tests
         run: |
@@ -87,7 +114,7 @@ jobs:
             --json
         env:
           CI: true
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_AUTH_TOKEN: ${{ steps.claude.outputs.token }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           NONINTERACTIVE_MODE: "true"
 
@@ -103,7 +130,7 @@ jobs:
             --json
         env:
           CI: true
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_AUTH_TOKEN: ${{ steps.claude.outputs.token }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           NONINTERACTIVE_MODE: "true"
 
@@ -119,15 +146,23 @@ jobs:
             --json
         env:
           CI: true
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_AUTH_TOKEN: ${{ steps.claude.outputs.token }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           NONINTERACTIVE_MODE: "true"
 
-  # Run regression tests on maintain challenges
+  # Regression tests on previously beaten challenges: the longest and costliest
+  # run, so only weekly, on pushes to master, and by hand on dev or master.
   regression-tests:
+    if: >-
+      github.event_name == 'schedule'
+      || (github.event_name == 'push' && github.ref == 'refs/heads/master')
+      || (github.event_name == 'workflow_dispatch'
+      && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/dev'
+    permissions:
+      contents: read
+      id-token: write # exchanged for a short-lived Claude API token
     defaults:
       run:
         shell: bash
@@ -158,6 +193,10 @@ jobs:
       - name: Install dependencies
         run: poetry install
 
+      - name: Get a Claude API token
+        id: claude
+        uses: $/.github/actions/classic-ci-claude-token
+
       - name: Run regression tests
         run: |
           echo "Running regression tests (previously beaten challenges)..."
@@ -170,6 +209,6 @@ jobs:
             --json
         env:
           CI: true
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_AUTH_TOKEN: ${{ steps.claude.outputs.token }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           NONINTERACTIVE_MODE: "true"

@@ -3,7 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from forge.llm.providers.anthropic import (
     ANTHROPIC_CHAT_MODELS,
@@ -135,6 +135,48 @@ class TestAnthropicCredentials:
         kwargs = creds.get_api_access_kwargs()
         assert kwargs["api_key"] == "sk-test"
         assert kwargs["base_url"] == "https://custom.api"
+
+    def test_a_token_alone_is_sent_as_a_bearer_token(self, monkeypatch):
+        """CI has no API key: it exchanges its OIDC token for ANTHROPIC_AUTH_TOKEN."""
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        creds = AnthropicCredentials(auth_token=SecretStr("sk-ant-oat01-test"))
+        assert creds.get_api_access_kwargs() == {"auth_token": "sk-ant-oat01-test"}
+
+        settings = AnthropicSettings(
+            name="test_anthropic",
+            description="Test",
+            configuration=ModelProviderConfiguration(),
+            credentials=creds,
+            budget=ModelProviderBudget(),
+        )
+        client = AnthropicProvider(settings=settings)._client
+        assert client.auth_headers == {"Authorization": "Bearer sk-ant-oat01-test"}
+
+    def test_the_api_key_wins_when_both_are_set(self):
+        creds = AnthropicCredentials(
+            api_key=SecretStr("sk-test"), auth_token=SecretStr("sk-ant-oat01-test")
+        )
+        assert creds.get_api_access_kwargs() == {"api_key": "sk-test"}
+
+    def test_from_env_reads_the_token(self, monkeypatch):
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv("ANTHROPIC_API_BASE_URL", raising=False)
+        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "sk-ant-oat01-test")
+        creds = AnthropicCredentials.from_env()
+        assert creds.get_api_access_kwargs() == {"auth_token": "sk-ant-oat01-test"}
+
+    @pytest.mark.parametrize("value", [None, ""], ids=["unset", "empty"])
+    def test_no_credential_is_missing(self, monkeypatch, value):
+        """An empty variable counts as unset: a CI job with no token passes ""."""
+        for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+            if value is None:
+                monkeypatch.delenv(name, raising=False)
+            else:
+                monkeypatch.setenv(name, value)
+        with pytest.raises(ValidationError) as caught:
+            AnthropicCredentials.from_env()
+        # "missing", which is what lets callers skip a provider without credentials.
+        assert [error["type"] for error in caught.value.errors()] == ["missing"]
 
 
 # ---------------------------------------------------------------------------

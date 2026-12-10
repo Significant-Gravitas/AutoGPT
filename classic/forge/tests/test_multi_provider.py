@@ -85,6 +85,38 @@ class TestMultiProviderInit:
 
 
 # ---------------------------------------------------------------------------
+# Anthropic availability: an API key or an OAuth token (CI has only a token)
+# ---------------------------------------------------------------------------
+class TestAnthropicAvailability:
+    @pytest.fixture(autouse=True)
+    def _no_anthropic_env(self, monkeypatch):
+        for name in (
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_API_BASE_URL",
+        ):
+            monkeypatch.delenv(name, raising=False)
+
+    def test_a_token_alone_makes_anthropic_available(self, monkeypatch):
+        from forge.llm.providers.anthropic import AnthropicProvider
+
+        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "sk-ant-oat01-test")
+        provider = MultiProvider()._get_provider(ModelProviderName.ANTHROPIC)
+        assert isinstance(provider, AnthropicProvider)
+        assert provider._client.auth_headers == {
+            "Authorization": "Bearer sk-ant-oat01-test"
+        }
+
+    def test_empty_variables_leave_anthropic_unavailable(self, monkeypatch):
+        """A CI job that got no token passes empty variables. Anthropic must count
+        as unavailable then, not fail at its first request."""
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "")
+        with pytest.raises(ValueError, match="unavailable"):
+            MultiProvider()._get_provider(ModelProviderName.ANTHROPIC)
+
+
+# ---------------------------------------------------------------------------
 # _get_provider_class
 # ---------------------------------------------------------------------------
 class TestGetProviderClass:
