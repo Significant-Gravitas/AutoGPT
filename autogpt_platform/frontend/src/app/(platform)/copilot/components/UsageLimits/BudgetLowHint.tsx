@@ -40,7 +40,7 @@ export function BudgetLowHint({ usage, className }: Props) {
       )}
     >
       <BudgetRing label={WINDOW_LABEL[lowWindow]} percent={percent} />
-      <Text variant="small" className="!text-xs !text-foreground-tertiary">
+      <Text tone="muted" variant="small" leading="4">
         {budgetLowHint(lowWindow, percent)}
       </Text>
     </div>

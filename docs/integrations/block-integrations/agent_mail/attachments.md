@@ -1,7 +1,16 @@
+---
+description: Download file attachments from AgentMail messages and threads as base64-encoded content.
+layout:
+  description:
+    visible: false
+---
+
 # Agent Mail Attachments
 <!-- MANUAL: file_description -->
 Blocks for downloading file attachments from AgentMail messages and threads. Attachments are files associated with messages (PDFs, CSVs, images, etc.) and are returned as base64-encoded content.
 <!-- END MANUAL -->
+
+[AgentMail on AutoGPT](https://agpt.co/integrations/agentmail/)
 
 ## Agent Mail Get Message Attachment
 

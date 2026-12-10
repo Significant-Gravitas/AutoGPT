@@ -1,7 +1,16 @@
+---
+description: Get an overview of your Conductor account in one call, including your identity, projects (repositories), sections and routines.
+layout:
+  description:
+    visible: false
+---
+
 # Conductor Account
 <!-- MANUAL: file_description -->
 One-call overview of a Conductor account: identity, projects (repositories), sections and routines. Requires your own Conductor API key, created at [app.conductor.build/users/api-keys](https://app.conductor.build/users/api-keys) and added through AutoGPT’s credentials UI. Select that credential for each Conductor block; no server-wide default key is used.
 <!-- END MANUAL -->
+
+[Conductor on AutoGPT](https://agpt.co/integrations/conductor/)
 
 ## Conductor Get Account
 

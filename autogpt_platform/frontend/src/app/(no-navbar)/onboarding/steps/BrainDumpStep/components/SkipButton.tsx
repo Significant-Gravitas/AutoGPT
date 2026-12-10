@@ -15,7 +15,7 @@ export function SkipButton({ isHidden, isProcessing, onSkip }: Props) {
   return (
     <div
       className={cn(
-        "absolute right-4 top-4 flex items-center gap-2 sm:right-6 sm:top-6 sm:gap-5",
+        "absolute top-4 right-4 flex items-center gap-2 sm:top-6 sm:right-6 sm:gap-5",
         isHidden && "hidden",
       )}
     >
@@ -25,10 +25,10 @@ export function SkipButton({ isHidden, isProcessing, onSkip }: Props) {
       {!isProcessing && (
         <Button
           type="button"
-          variant="ghost"
+          variant="toggle"
           size="xs"
+          shape="sharp"
           onClick={onSkip}
-          className="text-foreground-subtle hover:text-foreground-body"
         >
           Skip for now
         </Button>
