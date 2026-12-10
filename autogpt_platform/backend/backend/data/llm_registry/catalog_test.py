@@ -119,8 +119,10 @@ PROVIDER_SHUTDOWNS: dict[str, str] = {
     "unbiased/pareto": "google/gemini-4-hydrogen",
     "google/gemini-3.1-flash-lite-preview": "google/gemini-3.1-flash-lite",
     "google/gemini-3.5-flash": "google/gemini-3.8-flash",
-    # Dated: OpenRouter's expiration_date (Phi-4, Mistral Medium 3.5), OpenAI's
-    # and Anthropic's deprecation pages above. GPT-5.1 goes to gpt-6.1-sol, the
+    # Dated: OpenRouter's expiration_date (Phi-4), Mistral's models page
+    # (https://docs.mistral.ai/getting-started/models/, read 2026-12-09: Medium
+    # 3.5 and Large 3 retire 2027-04-30, alternative Large 4), OpenAI's and
+    # Anthropic's deprecation pages above. GPT-5.1 goes to gpt-6.1-sol, the
     # same price as the listed gpt-6.2-sol. gpt-5.3-codex (shut 2027-04-01)
     # stays on: it is the Codex block's own default, which moves with that block.
     "microsoft/phi-4": "xiaomi/mimo-v2.6-flash",
@@ -130,6 +132,7 @@ PROVIDER_SHUTDOWNS: dict[str, str] = {
     "gpt-4.1-mini-2025-04-14": "gpt-6-luna",
     "claude-opus-4-5-20251101": "claude-opus-5-5",
     "mistralai/mistral-medium-3-5": "mistralai/mistral-large-4-0",
+    "mistralai/mistral-large-2512": "mistralai/mistral-large-4-0",
     "gpt-5.1-2025-11-13": "gpt-6.1-sol",
     "gpt-5.4-nano-2026-03-17": "gpt-6-luna",
 }
@@ -152,6 +155,7 @@ STILL_SERVED = frozenset(
         "gpt-4.1-mini-2025-04-14",
         "claude-opus-4-5-20251101",
         "mistralai/mistral-medium-3-5",
+        "mistralai/mistral-large-2512",
         "gpt-5.1-2025-11-13",
         "gpt-5.4-nano-2026-03-17",
     }
@@ -241,7 +245,7 @@ def test_models_shut_down_with_their_provider_are_switched_off(slug: str):
 SWITCHED_OFF_FOR_AGE: dict[str, str] = {
     "amazon/nova-micro-v1": "mistralai/ministral-8b-2512",
     "amazon/nova-lite-v1": "mistralai/ministral-14b-2512",
-    "amazon/nova-pro-v1": "mistralai/mistral-large-2512",
+    "amazon/nova-pro-v1": "mistralai/mistral-large-4-0",
     "gryphe/mythomax-l2-13b": "mistralai/ministral-8b-2512",
 }
 

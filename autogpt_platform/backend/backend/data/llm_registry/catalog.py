@@ -691,11 +691,12 @@ def _build_catalog() -> CatalogPayload:
                 price_tier=1,
                 # Released 2024-12-05 and still served (OpenRouter via Bedrock,
                 # checked 2026-12-03), but switched off as too old to offer.
-                # Mistral Large 3 is newer, cheaper and, like Nova Pro, does not
-                # reason: $0.50/$1.50 per 1M vs $0.80/$3.20. (Mistral Large 4
-                # reasons by default, billing hidden output tokens.)
+                # Mistral Large 4 is newer and cheaper: $0.70/$2.10 per 1M vs
+                # $0.80/$3.20. It reasons by default; a small call asks for low
+                # effort. (Mistral Large 3 retires 2027-04-30, and a fallback
+                # must be a model the catalog keeps on.)
                 is_enabled=False,
-                fallback_model_slug="mistralai/mistral-large-2512",
+                fallback_model_slug="mistralai/mistral-large-4-0",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -1475,6 +1476,12 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 supports_pdf_input=True,
                 price_tier=2,
+                # Mistral retires it 2027-04-30, with Mistral Large 4 as the
+                # alternative (https://docs.mistral.ai/getting-started/models/,
+                # read 2026-12-09). Large 4 reads no PDF files.
+                is_enabled=False,
+                fallback_model_slug="mistralai/mistral-large-4-0",
+                shutdown_at=date(2027, 4, 30),
                 # Live OpenRouter rate as of 2026-09-25: $0.50/$1.50 per 1M
                 # (dropped from $2.00/$6.00; verified via check_openrouter_prices.py).
                 cost=CatalogModelCost(
@@ -1512,8 +1519,8 @@ def _build_catalog() -> CatalogPayload:
                 creator="mistral-ai",
                 context_window=131072,
                 price_tier=2,
-                # Retired by Mistral 2026-08-31. Medium 3.5 expires too
-                # (2027-01-31), so it goes to Mistral Large 4.
+                # Retired by Mistral 2026-08-31. Medium 3.5 retires too
+                # (2027-04-30), so it goes to Mistral Large 4.
                 is_enabled=False,
                 fallback_model_slug="mistralai/mistral-large-4-0",
                 cost=CatalogModelCost(
@@ -1532,11 +1539,15 @@ def _build_catalog() -> CatalogPayload:
                 supports_pdf_input=True,
                 max_output_tokens=209715,
                 price_tier=2,
-                # OpenRouter's expiration_date is 2027-01-31. Mistral Large 4 is
-                # newer and cheaper.
+                # Mistral retires it 2027-04-30, with Mistral Large 4 as the
+                # alternative (https://docs.mistral.ai/getting-started/models/,
+                # read 2026-12-09; OpenRouter lists no expiration_date). Large 4
+                # is newer and cheaper, but reads no PDF files: from that day a
+                # node that sends one fails, naming the model, before any call.
+                # No Mistral model that reads PDF files stays on past that day.
                 is_enabled=False,
                 fallback_model_slug="mistralai/mistral-large-4-0",
-                shutdown_at=date(2027, 1, 31),
+                shutdown_at=date(2027, 4, 30),
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
