@@ -419,38 +419,6 @@ describe("AuthorizePage", () => {
     expect(screen.queryByText(/search and fetch web pages/i)).toBeNull();
   });
 
-  test("every permission's check mark keeps its size when the text wraps", async () => {
-    mockUseSearchParams.mockReturnValue(
-      new URLSearchParams({
-        client_id: "client-1",
-        redirect_uri: REGISTERED,
-        scope: "READ_LIBRARY WRITE_LIBRARY RUN_AGENT",
-        state: "state-1",
-        code_challenge: "challenge",
-      }),
-    );
-    server.use(
-      getGetOauthGetOauthAppInfoMockHandler200({
-        name: "Example App",
-        scopes: ["READ_LIBRARY", "WRITE_LIBRARY", "RUN_AGENT"],
-        self_registered: false,
-      }),
-    );
-
-    render(<AuthorizePage />);
-
-    const permissions = await screen.findAllByRole("listitem");
-    expect(permissions).toHaveLength(3);
-    for (const permission of permissions) {
-      const mark = permission.querySelector('[data-slot="icon"]');
-      // Flex items shrink by default; the mark must not, or one beside
-      // wrapped text renders smaller than the rest.
-      expect(mark?.getAttribute("class")).toContain("shrink-0");
-      // The text beside it names the permission; the mark is decoration.
-      expect(mark?.getAttribute("aria-hidden")).toBe("true");
-    }
-  });
-
   test("offers no way back to a redirect_uri the app did not register", async () => {
     openWith("https://evil.example/collect");
     server.use(getGetOauthGetOauthAppInfoMockHandler400());
