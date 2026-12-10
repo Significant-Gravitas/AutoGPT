@@ -15,6 +15,7 @@ import {
 import { expertKeys } from "@/lib/api/experts";
 
 import {
+  canWatchComputer,
   computerState,
   expertSchedules,
   RECENT_LIMIT,
@@ -121,6 +122,7 @@ export function useExpertActivity(expertID: string, isOpen: boolean) {
       isLoading: computer.isPending,
       isShown: computerWord !== null,
       state: computerWord,
+      canWatch: computer.data ? canWatchComputer(computer.data) : false,
     },
   };
 }
