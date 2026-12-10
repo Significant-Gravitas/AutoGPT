@@ -4,6 +4,7 @@ its card, once, whether the gate is off or in any mode, and nothing else asks.
 Driven through ``BaseTool.execute``, as both engines call it.
 """
 
+import asyncio
 import json
 import os
 import uuid
@@ -17,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from prisma.enums import ReviewStatus
 
-from backend.copilot.gate import held
+from backend.copilot.gate import action_shadow, held
 from backend.copilot.gate.card_approval import record_card_decisions
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.gate.headline import Headline
@@ -25,6 +26,7 @@ from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.review import HELD_GENERATION, review_payload
 from backend.copilot.model import ChatMessage, ChatSession, ChatSessionMetadata
 from backend.copilot.trial_cost_context import TrialCostContext
+from backend.util.posthog_events import PostHogEvent
 
 from . import expert_handoff_proposal, update_expert, update_soul
 from .base import BaseTool
@@ -105,6 +107,43 @@ async def test_the_cards_approve_applies_the_change_once(
     assert _output(first)["type"] == "expert_change_applied"
     assert _output(second)["type"] == "error"
     applies(db).assert_awaited_once()
+
+
+@pytest.mark.parametrize("preview, args, applies", _PREVIEWS, ids=_PREVIEW_IDS)
+async def test_in_shadow_only_the_cards_approve_applies_the_change(
+    monkeypatch: pytest.MonkeyPatch, preview: BaseTool, args, applies
+):
+    """Shadow reads every call before it runs, and must leave the card's answer
+    for the confirm to take."""
+    monkeypatch.setattr(action_shadow.config, "gate_shadow_sample_rate", 1.0)
+    capture = MagicMock(return_value=True)
+    session = _session("ask_first")
+    with (
+        _gate("ask_first", served="shadow") as store,
+        patch.object(action_shadow.posthog_client, "capture", capture),
+        _env() as db,
+    ):
+        await preview.execute(_USER, session, "call-1", **args)
+        unanswered = await _confirm(session, "call-2")
+        await _send(session, _APPROVED)
+        first = await _confirm(session, "call-3")
+        second = await _confirm(session, "call-4")
+        await asyncio.gather(*list(action_shadow._in_flight))
+
+    assert [_output(r)["type"] for r in (unanswered, first, second)] == [
+        "error",
+        "expert_change_applied",
+        "error",
+    ]
+    applies(db).assert_awaited_once()
+    store.open_review.assert_not_awaited()
+    store.supervise.assert_not_awaited()
+    recorded = {
+        (call.args[2]["tool_name"], call.args[2]["reason_code"])
+        for call in capture.call_args_list
+        if call.args[1] == PostHogEvent.CHAT_GATE_SHADOW_DECISION
+    }
+    assert recorded == {(preview.name, "not_gated"), (_CONFIRM, "not_gated")}
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -349,9 +388,9 @@ async def _confirm_soul(session: ChatSession, call_id: str):
 
 
 @contextmanager
-def _gate(mode: str):
-    """The gate on in ``mode``, or off; a supervisor that would allow anything,
-    so only the tool itself can stop a confirm."""
+def _gate(mode: str, served: Any = None):
+    """The gate on in ``mode``, or off, or serving ``served``; a supervisor that
+    would allow anything, so only the tool itself can stop a confirm."""
     store = SimpleNamespace(
         find_review=AsyncMock(return_value=None),
         open_review=AsyncMock(return_value=Headline(ask="Confirm the team change")),
@@ -360,7 +399,8 @@ def _gate(mode: str):
     )
     with (
         patch(
-            f"{_GATE}.is_feature_enabled", AsyncMock(return_value=mode != "gate_off")
+            f"{_GATE}.get_flag_variant",
+            AsyncMock(return_value=mode != "gate_off" if served is None else served),
         ),
         patch(f"{_GATE}.review_store.find_review", store.find_review),
         patch(f"{_GATE}.review_store.open_review", store.open_review),

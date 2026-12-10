@@ -200,7 +200,7 @@ _TRANSPORT_PROFILES: dict[TransportName, TransportProfile] = {
 # - 'extended_thinking': route to the Claude Agent SDK path with the default
 #   (opus) model.
 # ``None`` means "no override"; the server falls back to the Claude Code
-# subscription flag → the COPILOT_SDK flag → config.use_claude_agent_sdk.
+# subscription flag → config.use_claude_agent_sdk.
 CopilotMode = Literal["fast", "extended_thinking"]
 
 # Per-request model tier set by the frontend model toggle.
@@ -356,6 +356,14 @@ class ChatConfig(BaseSettings):
         description="Share of chats whose reads the read screen's shadow mode "
         "(``copilot-read-screen`` = shadow) judges and records, 0 to 1. Picked "
         "per chat, so a sampled chat is recorded whole.",
+    )
+    gate_shadow_sample_rate: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=1.0,
+        description="Share of chats whose tool calls the action gate's shadow mode "
+        "(``copilot-auto-mode`` = shadow) judges and records, 0 to 1. Picked per "
+        "chat, so a sampled chat is recorded whole.",
     )
     content_judge_timeout_s: float = Field(
         default=15.0,
