@@ -422,6 +422,91 @@ describe("OrgTeamProvider", () => {
     }
   });
 
+  // The API refuses anything but the personal scope without organizations, so
+  // a shared organization open when they turn off can't stay in use while the
+  // personal lookup runs, or stall there if it never answers.
+  it("closes a shared organization at once when organizations turn off, before the personal lookup answers", async () => {
+    mockLoggedIn();
+    useOrgTeamStore.setState({
+      activeOrgID: COMPANY_ORG.id,
+      orgs: [COMPANY_ORG, PERSONAL_ORG],
+      isLoaded: true,
+    });
+    let answerLookup: (value: unknown) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) => {
+        if (url.endsWith("/default")) {
+          return new Promise((resolve) => {
+            answerLookup = resolve;
+          });
+        }
+        const orgID = url.includes(COMPANY_ORG.id)
+          ? COMPANY_ORG.id
+          : PERSONAL_ORG.id;
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            data: isWorkspacesUrl(url)
+              ? [
+                  {
+                    id:
+                      orgID === COMPANY_ORG.id
+                        ? "team-company"
+                        : "team-default",
+                    name: "General",
+                    slug: "general",
+                    is_default: true,
+                    join_policy: "OPEN",
+                    org_id: orgID,
+                    is_member: true,
+                  },
+                ]
+              : [COMPANY_ORG_API, PERSONAL_ORG_API],
+          }),
+        });
+      }),
+    );
+    const { rerender } = render(
+      <OrgTeamProvider>
+        <span>app content</span>
+      </OrgTeamProvider>,
+    );
+    await waitForOrgs();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
+    const switchesBefore = useOrgTeamStore.getState().switchCount;
+
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
+    rerender(
+      <OrgTeamProvider>
+        <span>app content</span>
+      </OrgTeamProvider>,
+    );
+
+    expect(useOrgTeamStore.getState()).toMatchObject({
+      activeOrgID: null,
+      isLoaded: false,
+      switchCount: switchesBefore + 1,
+    });
+    expect(getOrgContextHeaders()).toEqual({});
+    expect(screen.getByText("app content")).toBeDefined();
+
+    await act(async () => {
+      answerLookup({
+        ok: true,
+        json: async () => ({ data: PERSONAL_ORG_API }),
+      });
+    });
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState()).toMatchObject({
+        activeOrgID: PERSONAL_ORG.id,
+        activeTeamID: "team-default",
+        isLoaded: true,
+      }),
+    );
+    expect(useOrgTeamStore.getState().switchCount).toBe(switchesBefore + 1);
+  });
+
   it("discards in-flight shared-org results when the flag turns off", async () => {
     mockLoggedIn();
     useOrgTeamStore.setState({ activeOrgID: COMPANY_ORG.id });

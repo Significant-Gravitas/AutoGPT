@@ -142,7 +142,21 @@ export function useOrgTeamProvider() {
       }
     }
 
-    void (collaborationEnabled ? openListedOrg() : openPersonalScope(userID));
+    if (collaborationEnabled) {
+      void openListedOrg();
+    } else {
+      // Organizations just turned off with another workspace open (a shared
+      // one, say): the API refuses anything but the personal scope now, so it
+      // closes at once rather than once the personal lookup answers.
+      const personal = personalScope.current;
+      const openOrgID = useOrgTeamStore.getState().activeOrgID;
+      const isOwnPersonal =
+        personal?.userID === userID && personal.org.id === openOrgID;
+      if (openOrgID !== null && !isOwnPersonal) {
+        useOrgTeamStore.getState().dropScope();
+      }
+      void openPersonalScope(userID);
+    }
     return () => {
       cancelled = true;
     };

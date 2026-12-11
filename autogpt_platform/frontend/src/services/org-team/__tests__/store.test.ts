@@ -160,6 +160,25 @@ describe("useOrgTeamStore", () => {
       expect(useOrgTeamStore.getState().switchCount).toBe(2);
     });
 
+    it("goes up when dropScope closes a loaded workspace, which keeps the saved choice", () => {
+      useOrgTeamStore.getState().setActiveOrg("org-1");
+      useOrgTeamStore.getState().setLoaded(true);
+
+      useOrgTeamStore.getState().dropScope();
+
+      expect(useOrgTeamStore.getState()).toMatchObject({
+        activeOrgID: null,
+        activeTeamID: null,
+        isLoaded: false,
+        switchCount: 1,
+      });
+      expect(storage.get(Key.ACTIVE_ORG)).toBe("org-1");
+
+      // Nothing loaded to close: not a switch.
+      useOrgTeamStore.getState().dropScope();
+      expect(useOrgTeamStore.getState().switchCount).toBe(1);
+    });
+
     it("stays put when the loaded organization is chosen again, or only its team changes", () => {
       useOrgTeamStore.getState().setPersonalScope(ORG, TEAM);
 

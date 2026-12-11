@@ -39,10 +39,13 @@ interface OrgTeamState {
   // gave them, in one update. Saves nothing: without organizations there is no
   // choice to remember.
   setPersonalScope(org: Org, team: Team): void;
+  // Closes the open workspace and leaves the saved choice alone: requests go
+  // out with no organization (the personal workspace) until the next opens.
+  dropScope(): void;
   clearContext(): void;
 }
 
-function countSwitch(state: OrgTeamState, orgID: string) {
+function countSwitch(state: OrgTeamState, orgID: string | null) {
   const replacesLoadedOrg =
     state.isLoaded && state.activeOrgID !== null && state.activeOrgID !== orgID;
   return replacesLoadedOrg ? state.switchCount + 1 : state.switchCount;
@@ -100,6 +103,17 @@ export const useOrgTeamStore = create<OrgTeamState>((set) => ({
       teams: [team],
       isLoaded: true,
       switchCount: countSwitch(state, org.id),
+    }));
+  },
+
+  dropScope() {
+    set((state) => ({
+      activeOrgID: null,
+      activeTeamID: null,
+      orgs: [],
+      teams: [],
+      isLoaded: false,
+      switchCount: countSwitch(state, null),
     }));
   },
 
