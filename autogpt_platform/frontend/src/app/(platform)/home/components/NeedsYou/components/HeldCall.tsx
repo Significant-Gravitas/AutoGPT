@@ -1,6 +1,9 @@
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import type { CardStatus } from "@/app/(platform)/copilot/components/ApprovalQueue/components/ApprovalCard/ApprovalCard";
-import { toApprovalItem } from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
+import {
+  isWorkflowStep,
+  toApprovalItem,
+} from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
 import type { HeldReceipt } from "../useHeldReview";
 import { HeldCallRow } from "./HeldCallRow";
 import { HeldReceiptRow } from "./HeldReceiptRow";
@@ -14,6 +17,8 @@ interface Props {
   avatarSize?: number | null;
   onOpen: () => void;
   onDecide: (approved: boolean) => void;
+  note: string;
+  onNote: (text: string) => void;
 }
 
 // One held AutoPilot call on the list: its row, or its receipt once decided.
@@ -25,6 +30,8 @@ export function HeldCall({
   avatarSize = 40,
   onOpen,
   onDecide,
+  note,
+  onNote,
 }: Props) {
   const approval = toApprovalItem(item.review!);
   if (receipt) return <HeldReceiptRow approval={approval} receipt={receipt} />;
@@ -37,6 +44,8 @@ export function HeldCall({
       avatarSize={avatarSize}
       onOpen={onOpen}
       onDecide={onDecide}
+      note={note}
+      onNote={isWorkflowStep(approval) ? undefined : onNote}
     />
   );
 }

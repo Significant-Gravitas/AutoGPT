@@ -6,6 +6,7 @@ import {
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { ReviewStatus } from "@/app/api/__generated__/models/reviewStatus";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { noteMessage } from "@/components/molecules/ApprovalNoteField/helpers";
 import { useProcessReviews } from "@/hooks/useProcessReviews";
 import type { HeldReceipt } from "@/app/(platform)/home/components/NeedsYou/useHeldReview";
 import { HeldOutcomesContext } from "../ChatMessagesContainer/HeldOutcomesContext";
@@ -16,21 +17,21 @@ import {
   type ChatRule,
   type RuleScope,
   isHeldRead,
+  isWorkflowStep,
   toApprovalItem,
 } from "./helpers";
 import { duration } from "@/components/styles/motion";
 
 export interface Receipt extends HeldReceipt {
   item: ApprovalItem;
-  // The note sent with the answer, shown with it.
-  note?: string;
 }
 
 interface Args {
   items: ApprovalItem[];
   answered?: PendingHumanReviewModel[];
   // Whether the chat's turn starts now; false while other cards still wait.
-  onAnswered: (turnFollows: boolean) => void;
+  // `said`: notes no turn carries, for the chat to send as the person's message.
+  onAnswered: (turnFollows: boolean, said: string | null) => void;
   onContinued?: () => void;
 }
 
@@ -168,7 +169,7 @@ export function useApprovalQueue({
       ]);
       setConfirmRejectAll(false);
       setNote(ids, null);
-      onAnswered(turnFollows);
+      onAnswered(turnFollows, stepNotes(batch, approved, notes));
     } else {
       ids.forEach((id) => answeredHere.current.delete(id));
       setFailed((prev) => [...prev, ...ids]);
@@ -280,11 +281,20 @@ function isTurnStarting(
   return !(res.status === 200 && res.data.awaiting_other_cards);
 }
 
-// What the person wrote with the answer, which Otto reads with the decision;
-// nothing at all when the note is blank.
-function noteMessage(note: string | undefined) {
-  const message = note?.trim();
-  return message ? { message } : {};
+// A workflow step's note names its step: the chat never proposed it.
+function stepNotes(
+  batch: ApprovalItem[],
+  approved: boolean,
+  notes: Record<string, string>,
+) {
+  const lines = batch.flatMap((item) => {
+    const note = notes[item.reviewId]?.trim();
+    if (!note || !isWorkflowStep(item)) return [];
+    const { ask, object } = item.headline;
+    const step = object ? `${ask} ${object}` : ask;
+    return [`${approved ? "Approved" : "Rejected"} “${step}”: ${note}`];
+  });
+  return lines.join("\n") || null;
 }
 
 function receiptText(item: ApprovalItem, approved: boolean) {

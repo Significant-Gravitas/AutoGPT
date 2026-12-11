@@ -257,16 +257,11 @@ export function hiddenFieldKeys(item: ApprovalItem) {
   return [...item.headlineKeys, ...(item.preview?.covers ?? [])];
 }
 
-// A workflow step's answer resumes its run, not the chat, so a note would reach no one.
-const WORKFLOW_STEP_TOOL = "workflow_step";
-
-export function takesNote(item: ApprovalItem) {
-  return item.toolName !== WORKFLOW_STEP_TOOL;
+// A workflow step's answer resumes its run and never wakes the chat, so a note
+// with it reaches Otto or the Expert only as a message sent from the chat.
+export function isWorkflowStep(item: ApprovalItem) {
+  return item.toolName === "workflow_step";
 }
-
-// The longest note the server takes with an answer: `ReviewItem.message` in
-// backend/api/features/graph_executions/review/model.py.
-export const MAX_NOTE_LENGTH = 2000;
 
 // Nothing to read beyond the headline, so a compact line may answer it in place.
 export function isBare(item: ApprovalItem) {

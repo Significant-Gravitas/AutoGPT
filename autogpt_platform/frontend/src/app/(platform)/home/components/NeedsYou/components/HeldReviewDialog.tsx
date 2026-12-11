@@ -15,6 +15,7 @@ import {
   ApprovalCard,
 } from "@/app/(platform)/copilot/components/ApprovalQueue/components/ApprovalCard/ApprovalCard";
 import {
+  isWorkflowStep,
   modeLine,
   toApprovalItem,
 } from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
@@ -28,7 +29,10 @@ import { ReviewSidebar } from "./ReviewSidebar";
 
 interface Props {
   carousel: ReturnType<typeof useReviewCarousel>;
-  held: Pick<ReturnType<typeof useHeldReview>, "statusOf" | "hasFailed">;
+  held: Pick<
+    ReturnType<typeof useHeldReview>,
+    "statusOf" | "hasFailed" | "noteOf" | "setNote"
+  >;
   // Off inside the chat the calls came from.
   chatLink?: boolean;
 }
@@ -42,6 +46,8 @@ export function HeldReviewDialog({ carousel, held, chatLink = true }: Props) {
     // The rule menu portals out of this subtree; its arrows are the menu's.
     if (!e.currentTarget.contains(e.target as Node) || e.defaultPrevented)
       return;
+    // In the note the arrows move the caret.
+    if (e.target instanceof HTMLInputElement) return;
     if (isKey(e, "ArrowLeft")) carousel.move(-1);
     else if (isKey(e, "ArrowRight")) carousel.move(1);
   }
@@ -146,13 +152,23 @@ export function HeldReviewDialog({ carousel, held, chatLink = true }: Props) {
                   expertName={current.item.expert?.name ?? null}
                   note={
                     approval.reasonKind === "mode"
-                      ? modeLine(approval.mode)
+                      ? modeLine(
+                          approval.mode,
+                          current.item.expert?.name ?? null,
+                        )
                       : null
                   }
                   onApprove={(rule, scope) =>
                     carousel.decide(current.item, true, rule, scope)
                   }
                   onReject={() => carousel.decide(current.item, false)}
+                  answerNote={held.noteOf(current.item.id)}
+                  // Outside its chat a workflow step's note would reach no one.
+                  onAnswerNote={
+                    chatLink && isWorkflowStep(approval)
+                      ? undefined
+                      : (text) => held.setNote(current.item.id, text)
+                  }
                   hideActions
                 />
               ) : null}

@@ -147,14 +147,51 @@ test("in an Expert's chat the card names the Expert, not Otto", async () => {
   expect(screen.queryByText(/Otto/)).toBeNull();
 });
 
-test("a workflow step's card has no note, since its answer goes to the run", async () => {
-  serve([
-    heldReview({ id: "step", tool: "workflow_step", args: { input: {} } }),
+test("a workflow step's note is sent as the person's message, since its answer wakes no turn", async () => {
+  const sent = serve([
+    heldReview({
+      id: "step",
+      tool: "workflow_step",
+      args: { input: {} },
+      headline: { ask: "Run", object: "Gmail Send" },
+    }),
   ]);
-  renderQueue();
+  const onSend = vi.fn();
+  const onBackendTurn = vi.fn();
+  render(
+    <CopilotChatActionsProvider onSend={onSend} onBackendTurn={onBackendTurn}>
+      <CopilotPendingReviews chatSessionId={CHAT_SESSION} />
+    </CopilotChatActionsProvider>,
+  );
 
-  await screen.findByRole("button", { name: "Reject" });
-  expect(screen.queryByRole("textbox")).toBeNull();
+  await userEvent.type(await noteField(), "Use the shared inbox");
+  await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+
+  await waitFor(() =>
+    expect(onSend).toHaveBeenCalledWith(
+      "Rejected “Run Gmail Send”: Use the shared inbox",
+    ),
+  );
+  expect(onSend).toHaveBeenCalledTimes(1);
+  expect(onBackendTurn).not.toHaveBeenCalled();
+  expect(sent).toHaveLength(1);
+});
+
+test("a held call's own note is never sent as a second message", async () => {
+  const sent = serve();
+  const onSend = vi.fn();
+  render(
+    <CopilotChatActionsProvider onSend={onSend} onBackendTurn={vi.fn()}>
+      <CopilotPendingReviews chatSessionId={CHAT_SESSION} />
+    </CopilotChatActionsProvider>,
+  );
+
+  await userEvent.type(await noteField(), "Use the shared drive instead");
+  await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+
+  await screen.findByText("· Rejected");
+  expect(sent).toHaveLength(1);
+  expect(onSend).not.toHaveBeenCalled();
 });
 
 test("a send that failed keeps the note, and the retry sends it", async () => {

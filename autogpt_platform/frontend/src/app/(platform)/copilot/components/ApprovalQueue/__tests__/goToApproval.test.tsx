@@ -56,3 +56,36 @@ test.each([1, 4])(
     );
   },
 );
+
+test("in an Expert's chat the held call's row names the Expert", async () => {
+  server.use(
+    http.get(`*/api/review/session/${CHAT_SESSION}`, () =>
+      HttpResponse.json([]),
+    ),
+  );
+  const held = {
+    type: "tool-create_folder",
+    state: "output-available",
+    toolCallId: "call-a",
+    input: { name: "Q3 reports" },
+    output: {
+      type: "approval_required",
+      tool_name: "create_folder",
+      review_id: "copilot-node-gate-create_folder:a",
+      ask: "Create library folder",
+      object: "Q3 reports",
+    },
+  } as MessagePart;
+
+  render(
+    <CopilotChatActionsProvider onSend={vi.fn()} assistantName="Frankie">
+      <ToolChain parts={[held]} isStreaming={false} />
+    </CopilotChatActionsProvider>,
+  );
+
+  expect(
+    await screen.findByText(
+      "Nothing has run yet. Frankie carried on without it.",
+    ),
+  ).toBeDefined();
+});

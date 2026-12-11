@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
+import { ApprovalNoteField } from "@/components/molecules/ApprovalNoteField/ApprovalNoteField";
 import { ApprovalFields } from "@/components/organisms/ApprovalFields/ApprovalFields";
 import {
   type ApprovalItem,
@@ -13,10 +14,8 @@ import {
   isHeldRead,
   reasonLine,
   ruleSubjectName,
-  takesNote,
 } from "../../helpers";
 import { ApprovalHeadline } from "../ApprovalHeadline";
-import { ApprovalNoteField } from "./ApprovalNoteField";
 import { ApproveSplitButton } from "./ApproveSplitButton";
 import { ChangePreview } from "./ChangePreview";
 import { HeldPassage } from "./HeldPassage";
@@ -58,7 +57,6 @@ export function ApprovalCard({
   const reason = reasonLine(item) ?? note;
   const read = isHeldRead(item);
   const busy = status !== "idle";
-  const noteable = !hideActions && !!onAnswerNote && takesNote(item);
   const reader = expertName ?? AUTOPILOT_NAME;
 
   const actions = hideActions ? null : (
@@ -73,7 +71,7 @@ export function ApprovalCard({
 
   // Nothing to read beyond the headline: the card is one row, as a list line is.
   // The note field needs a line of its own.
-  if (isBare(item) && !failed && !reason && !noteable) {
+  if (isBare(item) && !failed && !reason && !onAnswerNote) {
     return (
       <article
         aria-busy={busy}
@@ -119,13 +117,12 @@ export function ApprovalCard({
             referenceTotals={item.referenceTotals}
           />
         )}
-        {noteable && (
+        {onAnswerNote && (
           <ApprovalNoteField
-            id={`approval-note-${item.reviewId}`}
             reader={reader}
             value={answerNote}
             disabled={busy}
-            onChange={(text) => onAnswerNote?.(text)}
+            onChange={onAnswerNote}
           />
         )}
         {actions}

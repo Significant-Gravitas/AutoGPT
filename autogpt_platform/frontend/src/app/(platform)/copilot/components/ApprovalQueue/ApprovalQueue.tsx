@@ -30,7 +30,7 @@ interface Props {
   // The chat's Expert, or null in a chat with Otto.
   expertName?: string | null;
   expert?: HomeExpert | null;
-  onAnswered: (turnFollows: boolean) => void;
+  onAnswered: (turnFollows: boolean, said: string | null) => void;
   onContinued?: () => void;
 }
 

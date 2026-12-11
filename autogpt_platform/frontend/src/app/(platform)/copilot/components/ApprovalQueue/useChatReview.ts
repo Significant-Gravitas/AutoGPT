@@ -36,6 +36,8 @@ export function useChatReview({ queue, reviews, expert }: Args) {
   const held = {
     statusOf: queue.statusOf,
     hasFailed: queue.hasFailed,
+    noteOf: queue.noteOf,
+    setNote: queue.setNote,
     async decide(
       batch: HomeAttentionItem[],
       approved: boolean,
@@ -100,5 +102,7 @@ function toAttentionItem(
 }
 
 function heldReceipt(receipt: Receipt | undefined) {
-  return receipt ? { outcome: receipt.outcome, text: receipt.text } : null;
+  return receipt
+    ? { outcome: receipt.outcome, text: receipt.text, note: receipt.note }
+    : null;
 }
