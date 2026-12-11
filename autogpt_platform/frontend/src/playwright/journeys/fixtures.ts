@@ -84,9 +84,15 @@ export async function serveHostedFlags(
     },
     {
       key: PW_FLAG_OVERRIDES_STORAGE_KEY,
-      value: JSON.stringify({ ...hostedFlags, ...overrides }),
+      value: JSON.stringify(servedFlags(overrides)),
     },
   );
+}
+
+/** The flags serveHostedFlags gives a context: the hosted ones, with
+ *  `overrides`. */
+export function servedFlags(overrides: Record<string, unknown>) {
+  return { ...hostedFlags, ...overrides };
 }
 
 export interface Person {

@@ -55,6 +55,12 @@ export interface RouteRule {
   shows?: string;
   /** Showing the error card is the page's job. */
   showsErrorCard?: boolean;
+  /**
+   * The page is only for people with this flag on: anyone else gets the
+   * not-found page. A visit expects that page while the flags its browser is
+   * served (fixtures.ts) leave the flag off.
+   */
+  onlyWithFlag?: string;
   /** API responses of 400 or more the page gets by design. */
   expectedResponses?: ExpectedResponse[];
   /** It ends the session it is opened with, so it gets one of its own. */
@@ -235,6 +241,11 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
     reason:
       "Billing: a self-hosted stack without payments answers it with the not-found page (useBillingStatus)",
     hostedOnly: true,
+  },
+  "/settings/organization": {
+    reason:
+      "Organizations: only a person with them on has the page, and anyone else gets the not-found page. The crawl's people have them off: hosted-flags.json leaves SHOW_ORG_SETTINGS out, because CI also hands that file to the backend as FORCE_FLAG_ overrides, and one for this flag would switch every admin's grant off",
+    onlyWithFlag: "SHOW_ORG_SETTINGS",
   },
   "/profile/dashboard": {
     reason: "an old link: the page moved to Settings",
@@ -478,6 +489,13 @@ function addsSegment(folder: string) {
 
 export function isDynamic(route: string) {
   return route.includes("[");
+}
+
+/** Whether a visit to `route`, in a browser served `flags`, must find the
+ *  not-found page: the page is only for people with a flag those leave off. */
+export function showsNotFound(route: string, flags: Record<string, unknown>) {
+  const flag = ROUTE_RULES[route]?.onlyWithFlag;
+  return flag !== undefined && flags[flag] !== true;
 }
 
 export function accessOf(route: string): Access {
