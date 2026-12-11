@@ -16,6 +16,7 @@ export { Flag };
 const isPwMockEnabled = process.env.NEXT_PUBLIC_PW_TEST === "true";
 
 const defaultFlags = {
+  [Flag.SHOW_ORG_SETTINGS]: false,
   [Flag.MARKETPLACE_SEARCH_TERMS]: DEFAULT_SEARCH_TERMS,
   [Flag.CHAT_MODE_OPTION]: false,
   [Flag.LOCAL_PC_EXECUTOR]: false,
@@ -64,6 +65,8 @@ type FlagValues = typeof defaultFlags;
  */
 function readEnvOverride(flag: Flag): string | undefined {
   switch (flag) {
+    case Flag.SHOW_ORG_SETTINGS:
+      return process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
     case Flag.MARKETPLACE_SEARCH_TERMS:
       return process.env.NEXT_PUBLIC_FORCE_FLAG_MARKETPLACE_SEARCH_TERMS;
     case Flag.CHAT_MODE_OPTION:
