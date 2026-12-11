@@ -2,7 +2,6 @@
 through its link, and accept or decline it by id from their own list, so a
 lost email isn't the end of it. Accepting itself is invitation_routes.py's."""
 
-from datetime import datetime, timezone
 from typing import Annotated, Literal
 
 from autogpt_libs.auth import get_user_id, requires_user
@@ -14,7 +13,11 @@ from backend.data.db import prisma
 from backend.data.user import get_user_email_verification
 from backend.util.exceptions import NotFoundError
 
-from .invitation_routes import decline_loaded_invitation, join_from_invitation
+from .invitation_routes import (
+    decline_loaded_invitation,
+    invitation_expired,
+    join_from_invitation,
+)
 from .model import InvitationAcceptResponse, InvitationDetailsResponse
 from .rollout import org_collaboration_enabled, require_org_collaboration
 
@@ -62,7 +65,11 @@ async def get_invitation_details(
         raise HTTPException(401, detail="User not found")
     matches = user.email.lower() == invitation.email.lower()
     status = _status(invitation)
-    if matches and status == "pending" and not await org_collaboration_enabled(user_id):
+    if (
+        matches
+        and status == "pending"
+        and not await org_collaboration_enabled(user_id, recheck_refusal=True)
+    ):
         raise HTTPException(403, detail=ORG_CLOSED_TO_INVITEES)
     member = await prisma.orgmember.find_unique(
         where={"orgId_userId": {"orgId": invitation.orgId, "userId": user_id}}
@@ -95,7 +102,7 @@ async def accept_invitation_by_id(
     invitation_id: str,
     user_id: Annotated[str, Security(get_user_id)],
 ) -> InvitationAcceptResponse:
-    await require_org_collaboration(user_id)
+    await require_org_collaboration(user_id, recheck_refusal=True)
     invitation = await _own_invitation(invitation_id, user_id)
     return await join_from_invitation(invitation, user_id)
 
@@ -144,7 +151,7 @@ def _status(invitation: OrgInvitation) -> InvitationStatus:
         return "accepted"
     if invitation.revokedAt is not None:
         return "revoked"
-    if invitation.expiresAt <= datetime.now(timezone.utc):
+    if invitation_expired(invitation):
         return "expired"
     return "pending"
 

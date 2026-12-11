@@ -91,18 +91,23 @@ and converting a personal organization, drop the cached copy at once.
 
 ### Joining
 
-- The invitation email links to `/org/invite/<token>`; the inviter also sees
-  that link, with a copy button, after creating or resending. The page works
-  signed out: it sends the visitor through sign-up or sign-in and back to
-  itself, then shows the organization with Accept and Decline. Accepting makes
-  that organization the active one.
+- The invitation email links to `/org/invite/<token>` on `FRONTEND_BASE_URL`;
+  the inviter also sees that same link, with a copy button, after creating or
+  resending. The page works signed out: it sends the visitor through sign-up
+  or sign-in and back to itself, then shows the organization with Accept and
+  Decline. Accepting makes that organization the active one.
 - Only the account whose email the invitation was sent to may accept or
   decline it, compared case-insensitively. Another account holding the link
-  sees where it went only partly.
+  sees where it went only partly, whatever became of the invitation.
+- An account that is signed in when it is invited can join at once: creating
+  or resending an invitation drops the cached access answers of the accounts
+  it reaches, and the join page and Accept ask the database again before a
+  cached "no" stands.
 - "My invitations" in organization settings accepts or declines by id
   (`/api/invitations/by-id/{id}/accept|decline`), so a lost email isn't the
   end of it. Without the link's token, the account must have proved its email
-  address is its own (a verified auth identity, or a Google sign-in).
+  address is its own (a verified auth identity, or a Google sign-in); until it
+  has, its list (`GET /api/invitations/pending`) is empty.
 
 ### Turning it off
 

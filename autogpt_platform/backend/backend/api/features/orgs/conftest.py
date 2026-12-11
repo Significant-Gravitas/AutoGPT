@@ -136,6 +136,6 @@ def invitation_emails_not_sent(mocker):
         new=AsyncMock(return_value=False),
     )
     mocker.patch(
-        "backend.api.features.orgs.invitation_routes._forget_cached_org_access",
-        new=AsyncMock(),
+        "backend.api.features.orgs.invitation_routes.forget_org_access_best_effort",
+        new=AsyncMock(return_value=True),
     )

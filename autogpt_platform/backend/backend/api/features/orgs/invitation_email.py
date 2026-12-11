@@ -3,6 +3,8 @@
 Sent once the invitation is saved, on create and on every resend, which mints
 a new token so the earlier email's link stops working. A failed send never
 undoes the invitation: the inviter is told, and can copy the link instead.
+The inviter waits on the send, so it gives up after a few seconds rather than
+the notification service's usual minutes.
 """
 
 import asyncio
@@ -17,7 +19,7 @@ from backend.notifications.org_invitation import (
     render_org_invitation_email,
 )
 from backend.notifications.renderer import RenderedEmail
-from backend.util.clients import get_notification_manager_client
+from backend.util.clients import get_quick_notification_manager_client
 from backend.util.exceptions import EmailUndeliverableError
 from backend.util.settings import Settings
 
@@ -36,10 +38,13 @@ def invitation_join_url(token: str) -> str | None:
     return f"{base}{JOIN_PATH}{token}"
 
 
-async def send_invitation_email(invitation: OrgInvitation, ttl_days: int) -> bool:
-    """Email *invitation*'s link to its address. True once the mailer took it;
-    False when it couldn't be sent. Never raises, and never logs the address."""
-    join_url = invitation_join_url(invitation.token)
+async def send_invitation_email(
+    invitation: OrgInvitation, join_url: str | None, ttl_days: int
+) -> bool:
+    """Email *invitation*'s link, *join_url*, to its address. True once the
+    mailer took it; False when it couldn't be sent, or there is no link
+    because this server doesn't know where its frontend is. Never raises,
+    and never logs the address."""
     if join_url is None:
         logger.warning(
             f"Invitation {invitation.id} not emailed: FRONTEND_BASE_URL is not set"
@@ -48,7 +53,7 @@ async def send_invitation_email(invitation: OrgInvitation, ttl_days: int) -> boo
     try:
         email = await _render(invitation, join_url, ttl_days)
         await asyncio.to_thread(
-            get_notification_manager_client().send_email_or_raise,
+            get_quick_notification_manager_client().send_email_or_raise,
             invitation.email,
             email.subject,
             email.html,

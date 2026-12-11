@@ -1,6 +1,5 @@
 """Invitation API routes for organization membership."""
 
-import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
@@ -18,12 +17,13 @@ from prisma.types import OrgInvitationWhereInput
 from backend.api.live_auth import requires_live_org_permission
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.data.db import execute_raw_with_schema, prisma, transaction
-from backend.data.org_access import has_org_access
+from backend.data.org_access import forget_org_access_best_effort
 from backend.data.tenancy import lock_live_org_permission_scope
+from backend.data.user import get_user_email_verification
 from backend.util.exceptions import NotFoundError
 
 from .db import check_membership_count, lock_org_membership
-from .invitation_email import send_invitation_email
+from .invitation_email import invitation_join_url, send_invitation_email
 from .invitation_limits import check_invitation_rate
 from .model import (
     CreateInvitationRequest,
@@ -77,6 +77,12 @@ async def _get_org_invitation(
     if invitation is None or invitation.orgId != org_id:
         raise NotFoundError(f"Invitation {invitation_id} not found")
     return invitation
+
+
+def invitation_expired(invitation: OrgInvitation) -> bool:
+    """Whether *invitation* has run out. Its last instant counts as run out,
+    as it does for the queries that keep only ``expiresAt > now``."""
+    return invitation.expiresAt <= datetime.now(timezone.utc)
 
 
 def _reject_if_not_pending(invitation: OrgInvitation) -> None:
@@ -238,19 +244,20 @@ async def _create_invitation_locked(
         ) from error
 
     if target_user is not None:
-        await _forget_cached_org_access(target_user.id)
-    email_sent = await send_invitation_email(invitation, INVITATION_TTL_DAYS)
-    return InvitationCreateResponse.from_db(invitation, email_sent=email_sent)
+        # The account's cached "no access" answer would refuse the link it is
+        # about to get.
+        await forget_org_access_best_effort(target_user.id)
+    return await _email_invitation(invitation)
 
 
-async def _forget_cached_org_access(user_id: str) -> None:
-    """An existing account an invitation now passes organizations on to: its
-    cached "no access" answer would refuse its link for up to a minute. Best
-    effort, since the invitation is already saved."""
-    try:
-        await asyncio.to_thread(has_org_access.cache_delete, user_id)
-    except Exception as e:
-        logger.warning(f"Org access cache not refreshed: {type(e).__name__}")
+async def _email_invitation(invitation: OrgInvitation) -> InvitationCreateResponse:
+    """Email *invitation*'s link and answer with it, so the link the inviter
+    can copy is the one the email carries."""
+    join_url = invitation_join_url(invitation.token)
+    email_sent = await send_invitation_email(invitation, join_url, INVITATION_TTL_DAYS)
+    return InvitationCreateResponse.from_db(
+        invitation, email_sent=email_sent, join_url=join_url
+    )
 
 
 @org_router.get(
@@ -354,7 +361,7 @@ async def resend_invitation(
         await _lock_invitation_admin(tx, org_id, ctx.user_id, preliminary.targetUserId)
         invitation = await _get_org_invitation(org_id, invitation_id, tx)
         _reject_if_not_pending(invitation)
-        if invitation.expiresAt <= datetime.now(timezone.utc):
+        if invitation_expired(invitation):
             # An expired invitation gave its seat back; reviving it takes one.
             await assert_free_seat(tx, org_id, ctx.user_id, accepting=False)
 
@@ -379,9 +386,17 @@ async def resend_invitation(
         refreshed = await tx.orginvitation.find_unique(where={"id": invitation_id})
         if refreshed is None:
             raise NotFoundError(f"Invitation {invitation_id} not found")
+        holder = await tx.user.find_first(
+            where={"email": {"equals": refreshed.email, "mode": "insensitive"}}
+        )
 
-    email_sent = await send_invitation_email(refreshed, INVITATION_TTL_DAYS)
-    return InvitationCreateResponse.from_db(refreshed, email_sent=email_sent)
+    # Like a new one, a revived invitation passes organizations on again: to
+    # the account it was sent to, and to whichever account holds its address
+    # now. Their cached "no access" answers would refuse the new link.
+    reached = [refreshed.targetUserId, holder.id if holder is not None else None]
+    if user_ids := [user_id for user_id in reached if user_id is not None]:
+        await forget_org_access_best_effort(*user_ids)
+    return await _email_invitation(refreshed)
 
 
 async def _surviving_team_ids(
@@ -425,7 +440,7 @@ async def accept_invitation(
     token: str,
     user_id: Annotated[str, Security(get_user_id)],
 ) -> InvitationAcceptResponse:
-    await require_org_collaboration(user_id)
+    await require_org_collaboration(user_id, recheck_refusal=True)
     invitation = await prisma.orginvitation.find_unique(
         where={"token": token}, include={"Org": True}
     )
@@ -445,7 +460,7 @@ async def join_from_invitation(
         raise HTTPException(400, detail="Invitation already accepted")
     if invitation.revokedAt is not None:
         raise HTTPException(400, detail="Invitation has been revoked")
-    if invitation.expiresAt < datetime.now(timezone.utc):
+    if invitation_expired(invitation):
         raise HTTPException(400, detail="Invitation has expired")
 
     if invitation.Org is None or invitation.Org.deletedAt is not None:
@@ -663,7 +678,7 @@ async def decline_loaded_invitation(invitation: OrgInvitation, user_id: str) -> 
         raise HTTPException(400, detail="Invitation already accepted")
     if invitation.revokedAt is not None:
         raise HTTPException(400, detail="Invitation already revoked")
-    if invitation.expiresAt < datetime.now(timezone.utc):
+    if invitation_expired(invitation):
         raise HTTPException(400, detail="Invitation has expired")
 
     if invitation.Org is None or invitation.Org.deletedAt is not None:
@@ -702,10 +717,13 @@ async def decline_loaded_invitation(invitation: OrgInvitation, user_id: str) -> 
 async def list_pending_for_user(
     user_id: Annotated[str, Security(get_user_id)],
 ) -> list[UserInvitationResponse]:
+    """The invitations sent to the signed-in account's address. An account
+    that hasn't proved the address is its own (a verified email, or a Google
+    sign-in) sees none, as anyone can sign up with an address and the list
+    names each invitation's organization; their emailed links still work."""
     await require_org_collaboration(user_id)
-    # Get user's email
     user = await prisma.user.find_unique(where={"id": user_id})
-    if user is None:
+    if user is None or not await get_user_email_verification(user_id):
         return []
 
     invitations = await prisma.orginvitation.find_many(

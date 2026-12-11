@@ -9,15 +9,12 @@ import fastapi.testclient
 import pytest
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
-from backend.api.features.orgs import invitee_routes
+from backend.api.features.orgs import invitation_routes, invitee_routes
 from backend.api.features.orgs.invitee_routes import (
     EMAIL_NOT_PROVEN,
     ORG_CLOSED_TO_INVITEES,
 )
-from backend.api.features.orgs.model import (
-    InvitationAcceptResponse,
-    UserInvitationResponse,
-)
+from backend.api.features.orgs.model import InvitationAcceptResponse
 from backend.api.utils.exceptions import add_exception_handlers
 
 NOW = datetime.now(timezone.utc)
@@ -83,9 +80,13 @@ def org_gate(mocker):
 
 
 class TestDetails:
-    def test_the_invitee_sees_who_invited_them_to_what(self, db, client, org_gate):
+    def test_the_invitee_sees_who_invited_them_to_what(
+        self, db, client, org_gate, test_user_id
+    ):
         response = client.get("/invitations/tok-1/details")
 
+        # A "no" cached before the invitation was sent must not close it.
+        org_gate.assert_awaited_once_with(test_user_id, recheck_refusal=True)
         assert response.status_code == 200
         assert response.json() == {
             "org_id": "org-1",
@@ -167,7 +168,7 @@ class TestDetails:
 class TestByID:
     @pytest.fixture(autouse=True)
     def edges(self, mocker):
-        mocker.patch.object(
+        self.org_gate = mocker.patch.object(
             invitee_routes, "require_org_collaboration", AsyncMock(return_value=None)
         )
         self.proven = mocker.patch.object(
@@ -195,6 +196,7 @@ class TestByID:
         assert response.json() == {"orgId": "org-1", "message": "Invitation accepted"}
         invitation, user_id = self.join.await_args.args
         assert (invitation.id, user_id) == ("inv-1", test_user_id)
+        self.org_gate.assert_awaited_once_with(test_user_id, recheck_refusal=True)
 
     def test_the_invitee_declines_from_their_list(self, db, client, test_user_id):
         response = client.post("/invitations/by-id/inv-1/decline")
@@ -235,14 +237,48 @@ class TestByID:
         self.decline.assert_not_awaited()
 
 
-def test_a_signed_in_invitee_can_accept_from_their_invitation_list():
-    """Dec 3 bug 1, moved from the recheck: the invitee's list leaves out the
-    token, so accepting from it goes by the invitation's id."""
-    list_carries_token = "token" in UserInvitationResponse.model_fields
-    accept_by_id = any(
-        path.endswith("{invitation_id}/accept")
-        for path in (
-            getattr(route, "path", "") for route in invitee_routes.router.routes
-        )
+EXPIRY = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+
+
+class _AtExpiry(datetime):
+    """The clock stopped at the invitation's last instant."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return EXPIRY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["accept", "decline"])
+async def test_an_answer_at_the_invitations_last_instant_is_told_it_expired(
+    mocker, test_user_id, answer
+):
+    """Its last instant counts as run out everywhere, as it does for the
+    queries that keep only ``expiresAt > now``: the answer is refused as
+    expired before anything is written."""
+    mocker.patch.object(invitation_routes, "datetime", _AtExpiry)
+    prisma = MagicMock()
+    prisma.user.find_unique = AsyncMock(return_value=_person(INVITED))
+    prisma.orginvitation.update_many = AsyncMock(
+        side_effect=AssertionError("wrote to the invitation")
     )
-    assert list_carries_token or accept_by_id
+    mocker.patch.object(invitation_routes, "prisma", prisma)
+    joining = mocker.patch.object(
+        invitation_routes,
+        "transaction",
+        MagicMock(side_effect=AssertionError("began joining")),
+    )
+    run_out = _invitation(expiresAt=EXPIRY)
+
+    with pytest.raises(fastapi.HTTPException) as refused:
+        if answer == "accept":
+            await invitation_routes.join_from_invitation(run_out, test_user_id)
+        else:
+            await invitation_routes.decline_loaded_invitation(run_out, test_user_id)
+
+    assert (refused.value.status_code, refused.value.detail) == (
+        400,
+        "Invitation has expired",
+    )
+    joining.assert_not_called()
+    prisma.orginvitation.update_many.assert_not_awaited()

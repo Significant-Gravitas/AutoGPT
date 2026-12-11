@@ -12631,6 +12631,7 @@
       "get": {
         "tags": ["v2", "invitations", "invitations"],
         "summary": "List pending invitations for current user",
+        "description": "The invitations sent to the signed-in account's address. An account\nthat hasn't proved the address is its own (a verified email, or a Google\nsign-in) sees none, as anyone can sign up with an address and the list\nnames each invitation's organization; their emailed links still work.",
         "operationId": "getV2List pending invitations for current user",
         "responses": {
           "200": {
@@ -34393,6 +34394,11 @@
             "title": "Email Sent",
             "description": "Whether the invitation's link was emailed to its address. When it wasn't, the link can be shared by hand.",
             "default": false
+          },
+          "join_url": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Join Url",
+            "description": "The invitation's link, as its email carries it. None when the server has no frontend address (FRONTEND_BASE_URL) to build it on."
           }
         },
         "type": "object",

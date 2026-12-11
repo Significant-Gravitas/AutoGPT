@@ -2378,6 +2378,10 @@ class TestInvitationListPending:
         self.prisma.user.find_first = AsyncMock(return_value=None)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
         self.prisma.orginvitation.find_first = AsyncMock(return_value=None)
+        self.proven = mocker.patch(
+            "backend.api.features.orgs.invitation_routes.get_user_email_verification",
+            AsyncMock(return_value=True),
+        )
 
     @pytest.fixture
     def _app_and_client(self, mock_jwt_user):
@@ -2450,6 +2454,25 @@ class TestInvitationListPending:
 
         assert resp.status_code == 200
         assert resp.json() == []
+
+    def test_an_unproven_address_sees_no_invitations(
+        self, _app_and_client, test_user_id
+    ):
+        """Anyone can sign up with an address, and the list names each
+        invitation's organization; the emailed link still works."""
+        _, client = _app_and_client
+        self.prisma.user.find_unique = AsyncMock(
+            return_value=MagicMock(email="test@example.com")
+        )
+        self.prisma.orginvitation.find_many = AsyncMock(return_value=[MagicMock()])
+        self.proven.return_value = False
+
+        resp = client.get("/invitations/pending")
+
+        assert resp.status_code == 200
+        assert resp.json() == []
+        self.proven.assert_awaited_once_with(test_user_id)
+        self.prisma.orginvitation.find_many.assert_not_awaited()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

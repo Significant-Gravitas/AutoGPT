@@ -12,6 +12,7 @@ from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.models import RequestContext
 from pytest_snapshot.plugin import Snapshot
 
+from backend.api.features.orgs import invitation_email
 from backend.api.features.orgs.invitation_routes import INVITATION_TTL_DAYS, org_router
 from backend.api.utils.exceptions import add_exception_handlers
 
@@ -19,9 +20,11 @@ USER_ID = "user-owner-1"
 OTHER_USER_ID = "user-member-2"
 ORG_ID = "org-aaa"
 FIXED_NOW = datetime(2025, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
-# Excluded from the response snapshot: `token` is a bearer credential and the
-# timestamps move on every run. Both are asserted explicitly instead.
-_VOLATILE_FIELDS = {"token", "expires_at", "created_at"}
+FRONTEND = "https://platform.example.com"
+# Excluded from the response snapshot: `token` and the `join_url` that carries
+# it are bearer credentials, and the timestamps move on every run. They are
+# asserted explicitly instead.
+_VOLATILE_FIELDS = {"token", "join_url", "expires_at", "created_at"}
 
 
 def _owner_ctx() -> RequestContext:
@@ -61,6 +64,8 @@ class TestInvitationResend:
         # Default: no teams to re-validate. Tests that exercise team pruning
         # override this.
         self.prisma.team.find_many = AsyncMock(return_value=[])
+        # No account holds the invitation's address yet.
+        self.prisma.user.find_first = AsyncMock(return_value=None)
         mocker.patch("backend.api.features.orgs.invitation_routes.prisma", self.prisma)
 
         @asynccontextmanager
@@ -89,6 +94,7 @@ class TestInvitationResend:
         inv.token = "tok-old"
         inv.email = "alice@example.com"
         inv.orgId = ORG_ID
+        inv.targetUserId = None
         inv.isAdmin = False
         inv.isBillingManager = False
         inv.acceptedAt = None
@@ -111,8 +117,11 @@ class TestInvitationResend:
         return fastapi.testclient.TestClient(app, raise_server_exceptions=False)
 
     def test_resend_pending_rotates_token_and_extends_expiry(
-        self, configured_snapshot: Snapshot
+        self, configured_snapshot: Snapshot, monkeypatch
     ):
+        monkeypatch.setattr(
+            invitation_email.settings.config, "frontend_base_url", FRONTEND
+        )
         invitation = self._make_invitation()
         refreshed = self._make_invitation(token="tok-new")
         self._expect_successful_resend(invitation, refreshed)
@@ -135,6 +144,7 @@ class TestInvitationResend:
         body = resp.json()
         assert body["token"] == "tok-new"
         assert body["token"] != "tok-old"
+        assert body["join_url"] == f"{FRONTEND}/org/invite/tok-new"
 
         # Snapshot the rest of the payload so drift in any other
         # InvitationCreateResponse field is caught. The token is a bearer

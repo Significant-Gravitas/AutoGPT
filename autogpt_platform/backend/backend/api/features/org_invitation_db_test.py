@@ -9,6 +9,7 @@ API hands it to the notification service.
 
 import re
 import uuid
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -21,7 +22,7 @@ from backend.api.features.orgs import invitation_email
 from backend.api.model import CreateGraph
 from backend.api.rest_api import app
 from backend.blocks.text import FillTextTemplateBlock
-from backend.data.org_access import grant_org_access
+from backend.data import org_access
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
 from backend.util.test import SpinTestServer, wait_execution
@@ -68,7 +69,7 @@ def _link_token(email: SimpleNamespace) -> str:
 def outbox(monkeypatch) -> _Outbox:
     box = _Outbox()
     monkeypatch.setattr(
-        invitation_email, "get_notification_manager_client", lambda: box
+        invitation_email, "get_quick_notification_manager_client", lambda: box
     )
     monkeypatch.setattr(invitation_email.settings.config, "frontend_base_url", FRONTEND)
     return box
@@ -115,7 +116,9 @@ async def _sign_up(email: str, *, proven: bool = False) -> _Account:
 
 
 async def _granted(account: _Account) -> _Account:
-    await grant_org_access(account.user_id, account.user_id, "invitation test")
+    await org_access.grant_org_access(
+        account.user_id, account.user_id, "invitation test"
+    )
     return account
 
 
@@ -142,6 +145,14 @@ async def _invite(client, owner: _Account, org_id: str, email: str) -> dict:
     )
     assert invited.status_code == 200, invited.text
     return invited.json()
+
+
+async def _signed_in_without_organizations(client, account: _Account) -> None:
+    """The account's open browser asks for its flags, as the app does on every
+    page, so its "no organizations" answer is cached for a minute."""
+    flags = await _as(client, account, "GET", "/api/feature-flags")
+    assert flags.status_code == 200, flags.text
+    assert flags.json()["flags"].get("SHOW_ORG_SETTINGS") is not True
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -267,6 +278,88 @@ async def test_a_resend_emails_a_new_link_and_the_old_one_stops_working(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_signed_in_invitee_answers_at_once_when_invited_and_when_revived(
+    server: SpinTestServer, client: httpx.AsyncClient, outbox: _Outbox
+):
+    owner = await _granted(await _sign_up(_address("owner")))
+    org_id = await _team_org(client, owner)
+    sam = await _sign_up(_address("sam"))
+    await _signed_in_without_organizations(client, sam)
+
+    # Invited while signed in, Sam's link opens at once, not a minute later.
+    invited = await _invite(client, owner, org_id, sam.email)
+    first_token = _link_token(outbox.to(sam.email)[0])
+    details = await _as(client, sam, "GET", f"/api/invitations/{first_token}/details")
+    assert details.status_code == 200, details.text
+    assert details.json()["status"] == "pending"
+
+    # The invitation runs out, and a minute later Sam's answer is "no" again.
+    await prisma.models.OrgInvitation.prisma().update(
+        where={"id": invited["id"]},
+        data={"expiresAt": datetime.now(timezone.utc) - timedelta(minutes=1)},
+    )
+    org_access.has_org_access.cache_delete(sam.user_id)
+    await _signed_in_without_organizations(client, sam)
+
+    # Revived, it lets Sam in at once, as a new one does.
+    resent = await _as(
+        client,
+        owner,
+        "POST",
+        f"/api/orgs/{org_id}/invitations/{invited['id']}/resend",
+        org_id,
+    )
+    assert resent.status_code == 200, resent.text
+    new_token = _link_token(outbox.to(sam.email)[-1])
+    accepted = await _as(client, sam, "POST", f"/api/invitations/{new_token}/accept")
+    assert accepted.status_code == 200, accepted.text
+    orgs = await _as(client, sam, "GET", "/api/orgs")
+    assert org_id in {org["id"] for org in orgs.json()}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("opens_the_page_first", [True, False], ids=["page", "accept"])
+async def test_an_invitee_whose_cached_no_outlived_the_invitation_still_gets_in(
+    server: SpinTestServer,
+    client: httpx.AsyncClient,
+    outbox: _Outbox,
+    opens_the_page_first: bool,
+):
+    """Dropping a signed-in invitee's cached answer is best effort: Redis may
+    not answer, or a request already reading the old answer may store it just
+    after. The invitation written here drops nothing, as such a miss would
+    leave it; the invitee's page and Accept, each on its own, still read the
+    invitation."""
+    owner = await _granted(await _sign_up(_address("owner")))
+    org_id = await _team_org(client, owner)
+    sam = await _sign_up(_address("sam"))
+    await _signed_in_without_organizations(client, sam)
+    invitation = await prisma.models.OrgInvitation.prisma().create(
+        data={
+            "orgId": org_id,
+            "email": sam.email,
+            "targetUserId": sam.user_id,
+            "invitedByUserId": owner.user_id,
+            "teamIds": [],
+            "expiresAt": datetime.now(timezone.utc) + timedelta(days=7),
+        }
+    )
+
+    if opens_the_page_first:
+        details = await _as(
+            client, sam, "GET", f"/api/invitations/{invitation.token}/details"
+        )
+        assert details.status_code == 200, details.text
+        assert details.json()["status"] == "pending"
+    accepted = await _as(
+        client, sam, "POST", f"/api/invitations/{invitation.token}/accept"
+    )
+    assert accepted.status_code == 200, accepted.text
+    orgs = await _as(client, sam, "GET", "/api/orgs")
+    assert org_id in {org["id"] for org in orgs.json()}
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_an_invitation_is_refused_to_any_account_it_was_not_sent_to(
     server: SpinTestServer, client: httpx.AsyncClient, outbox: _Outbox
 ):
@@ -305,20 +398,27 @@ async def test_an_invitation_is_refused_to_any_account_it_was_not_sent_to(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_an_invitee_answers_from_their_list_once_their_address_is_proven(
+async def test_an_invitee_sees_and_answers_their_list_once_their_address_is_proven(
     server: SpinTestServer, client: httpx.AsyncClient, outbox: _Outbox
 ):
     owner = await _granted(await _sign_up(_address("owner")))
     org_id = await _team_org(client, owner)
     unproven_email, proven_email = _address("unproven"), _address("proven")
-    for email in (unproven_email, proven_email):
-        await _invite(client, owner, org_id, email)
+    unproven_invitation = await _invite(client, owner, org_id, unproven_email)
+    await _invite(client, owner, org_id, proven_email)
     unproven = await _sign_up(unproven_email)
     proven = await _sign_up(proven_email, proven=True)
 
-    (listed,) = (await _as(client, unproven, "GET", "/api/invitations/pending")).json()
+    # Anyone can sign up with an address: until the account proves it is its
+    # own, it neither sees the invitations to it, nor the organizations they
+    # name, nor answers one by its id. The emailed link still works.
+    listed = await _as(client, unproven, "GET", "/api/invitations/pending")
+    assert (listed.status_code, listed.json()) == (200, [])
     refused = await _as(
-        client, unproven, "POST", f"/api/invitations/by-id/{listed['id']}/accept"
+        client,
+        unproven,
+        "POST",
+        f"/api/invitations/by-id/{unproven_invitation['id']}/accept",
     )
     assert refused.status_code == 403, refused.text
     assert "Verify your email address" in refused.json()["detail"]

@@ -241,9 +241,18 @@ class InvitationCreateResponse(InvitationResponse):
             "wasn't, the link can be shared by hand."
         ),
     )
+    join_url: str | None = Field(
+        default=None,
+        description=(
+            "The invitation's link, as its email carries it. None when the "
+            "server has no frontend address (FRONTEND_BASE_URL) to build it on."
+        ),
+    )
 
     @staticmethod
-    def from_db(inv, email_sent: bool = False) -> "InvitationCreateResponse":
+    def from_db(
+        inv, email_sent: bool = False, join_url: str | None = None
+    ) -> "InvitationCreateResponse":
         return InvitationCreateResponse(
             id=inv.id,
             email=inv.email,
@@ -254,6 +263,7 @@ class InvitationCreateResponse(InvitationResponse):
             created_at=inv.createdAt,
             team_ids=inv.teamIds,
             email_sent=email_sent,
+            join_url=join_url,
         )
 
 

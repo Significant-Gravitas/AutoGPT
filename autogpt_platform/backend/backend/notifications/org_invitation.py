@@ -2,6 +2,8 @@
 to which organization, and the link that lets them join, through the shared
 service-email kit. Sent to an address that may have no account yet."""
 
+import re
+
 from pydantic import BaseModel
 
 from backend.notifications.renderer import RenderedEmail, build_urls, otto_asset_url
@@ -15,6 +17,14 @@ _text_env = create_body_environment(autoescape=False)
 # A name longer than this is cut short in the email: the subject line and the
 # headline both carry it.
 MAX_SHOWN_NAME = 80
+
+# Mail clients turn text that looks like a web or email address into a link,
+# in HTML mail as in plain text. The organization's and the inviter's names
+# are whatever the inviter typed, in an email from our domain, so a zero-width
+# space follows each ".", ":", "/" and "@" that more text follows: the names
+# read the same, and no client finds an address in them to link.
+_LINKABLE_SEPARATOR = re.compile(r"[.:/@](?=\S)")
+_ZERO_WIDTH_SPACE = "\u200b"
 
 
 class OrgInvitationEmail(BaseModel):
@@ -30,9 +40,9 @@ class OrgInvitationEmail(BaseModel):
 
 
 def render_org_invitation_email(invitation: OrgInvitationEmail) -> RenderedEmail:
-    org = _shown(invitation.org_name)
+    org = _plain_name(invitation.org_name)
     inviter = _inviter_line(invitation.inviter_name, invitation.inviter_email)
-    who = _shown(invitation.inviter_name or invitation.inviter_email or "")
+    who = _sender(invitation.inviter_name, invitation.inviter_email)
     subject = (
         f"{who} invited you to join {org} on AutoGPT"
         if who
@@ -82,8 +92,28 @@ def _inviter_line(name: str | None, email: str | None) -> str:
     shown_name = _shown(name or "")
     shown_email = _shown(email or "")
     if shown_name and shown_email and shown_name != shown_email:
-        return f"{shown_name} ({shown_email})"
-    return shown_name or shown_email
+        return f"{_unlinkable(shown_name)} ({shown_email})"
+    return shown_email or _unlinkable(shown_name)
+
+
+def _sender(name: str | None, email: str | None) -> str:
+    """The inviter in the fewest words: their name, else their email. A name
+    that is just their own address is shown as that address."""
+    shown_name = _shown(name or "")
+    shown_email = _shown(email or "")
+    if not shown_name or shown_name == shown_email:
+        return shown_email
+    return _unlinkable(shown_name)
+
+
+def _plain_name(text: str) -> str:
+    return _unlinkable(_shown(text))
+
+
+def _unlinkable(name: str) -> str:
+    return _LINKABLE_SEPARATOR.sub(
+        lambda separator: separator.group(0) + _ZERO_WIDTH_SPACE, name
+    )
 
 
 def _shown(text: str) -> str:

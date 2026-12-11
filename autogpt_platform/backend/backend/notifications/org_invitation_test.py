@@ -14,6 +14,7 @@ from backend.notifications.org_invitation import (
 
 JOIN_URL = "https://platform.example.com/org/invite/tok-123"
 ADDRESS = "3rd Floor, 1 Ashley Road, Altrincham, WA14 2DT, UK"
+ZERO_WIDTH_SPACE = chr(0x200B)
 
 
 def _email(**overrides) -> OrgInvitationEmail:
@@ -97,10 +98,38 @@ def test_a_name_stays_on_one_line_and_is_cut_short():
     )
 
     assert "\n" not in email.subject and "\r" not in email.subject
-    assert "Acme Inc Bcc: x@y.z" in email.subject
+    assert "Acme Inc Bcc: x@y.z" in email.subject.replace(ZERO_WIDTH_SPACE, "")
     shown = email.subject.split(" invited you")[0]
     assert len(shown) == MAX_SHOWN_NAME
     assert shown.endswith("…")
+
+
+@pytest.mark.parametrize(
+    "names, linkable",
+    [
+        ({"org_name": "acme.example/login"}, ["acme.example"]),
+        (
+            {"org_name": "Visit https://evil.example now"},
+            ["https://evil", "evil.example"],
+        ),
+        ({"inviter_name": "support@evil.example"}, ["support@evil", "evil.example"]),
+        ({"inviter_name": "www.evil.example"}, ["www.evil", "evil.example"]),
+    ],
+    ids=["domain and path", "web address", "email address", "www name"],
+)
+def test_a_name_that_looks_like_an_address_is_never_linkable(names, linkable):
+    """Mail clients link text that looks like a web or email address, and
+    these names are whatever the inviter typed. They read the same, but no
+    part of them is an address a client would link."""
+    (name,) = names.values()
+    email = render_org_invitation_email(_email(**names))
+    html = unescape(email.html)
+
+    for part in (html, email.text):
+        assert name in part.replace(ZERO_WIDTH_SPACE, "")
+    for part in (email.subject, email.preheader, html, email.text):
+        for address in linkable:
+            assert address not in part
 
 
 def test_names_are_escaped_in_the_html_part():
