@@ -85,8 +85,8 @@ export const useAgentInfo = ({
       });
       return;
     }
-    // The button is clickable again once the add returns, so leave at once
-    // and refresh the caches without waiting.
+    // Keep the button busy until the page leaves, so it can't add twice, and
+    // navigate at once: the cache refreshes don't need to finish first.
     setHasAdded(true);
     openLibraryAgent(added);
     toast({

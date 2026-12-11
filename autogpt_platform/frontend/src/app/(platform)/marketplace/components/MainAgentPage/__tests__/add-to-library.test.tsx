@@ -128,9 +128,11 @@ test("without organizations, Add to library adds the listed version and opens it
     expect.objectContaining({ description: "Redirecting to your library..." }),
   );
   // While the page navigates away, the button can't send a second add.
-  expect(
-    screen.getByTestId("agent-add-library-button").hasAttribute("disabled"),
-  ).toBe(true);
+  await waitFor(() =>
+    expect(
+      screen.getByTestId("agent-add-library-button").hasAttribute("disabled"),
+    ).toBe(true),
+  );
   // No workspace picker: with a team in the store, the picker would be named
   // after the team or the org.
   expect(
