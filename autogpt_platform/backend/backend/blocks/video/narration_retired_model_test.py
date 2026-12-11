@@ -6,6 +6,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from prisma.models import AgentNode
 
 from backend.blocks.elevenlabs._auth import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.blocks.video.narration import VideoNarrationBlock
@@ -14,6 +15,7 @@ from backend.data.graph import Node, NodeModel
 from backend.executor.billing import usage_hold
 from backend.executor.utils import block_usage_cost, validate_exec
 from backend.integrations.credentials_store import elevenlabs_credentials
+from backend.util.type import convert
 
 # Each retired model, what it runs on, and the credits 1,000 characters of
 # script cost on it before it left the list.
@@ -123,18 +125,18 @@ def test_a_model_the_block_never_offered_is_still_refused():
     ],
 )
 def test_the_builder_shows_a_saved_node_on_the_model_it_runs(stored: str, shown: str):
-    from prisma.models import AgentNode
-
-    row = AgentNode(
-        id="node",
-        agentBlockId=VideoNarrationBlock().id,
-        agentGraphId="graph",
-        agentGraphVersion=1,
-        constantInput=json.dumps(saved_inputs(stored)),  # type: ignore[arg-type]
-        metadata=json.dumps({}),  # type: ignore[arg-type]
+    row = AgentNode.model_validate(
+        {
+            "id": "node",
+            "agentBlockId": VideoNarrationBlock().id,
+            "agentGraphId": "graph",
+            "agentGraphVersion": 1,
+            "constantInput": json.dumps(saved_inputs(stored)),
+            "metadata": json.dumps({}),
+        }
     )
 
     node = NodeModel.from_db(row)
 
     assert node.input_default["model_id"] == shown
-    assert row.constantInput["model_id"] == stored  # type: ignore[index]
+    assert convert(row.constantInput, dict)["model_id"] == stored

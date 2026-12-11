@@ -33,10 +33,6 @@ _REPLACEMENT_VOICES: dict[str, str] = {
 }
 
 
-def _today() -> date:
-    return datetime.now(timezone.utc).date()
-
-
 def serving_voice_id(voice_id: str) -> str:
     """The voice ElevenLabs is asked for in place of *voice_id*: from the day
     the Default voices expire, the replacement of one of them. Any other id,
@@ -44,3 +40,7 @@ def serving_voice_id(voice_id: str) -> str:
     if _today() < DEFAULT_VOICES_EXPIRE_ON:
         return voice_id
     return _REPLACEMENT_VOICES.get(voice_id, voice_id)
+
+
+def _today() -> date:
+    return datetime.now(timezone.utc).date()

@@ -5,6 +5,7 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
+from prisma.models import AgentNode
 
 from backend.blocks.replicate import flux_advanced
 from backend.blocks.replicate._auth import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
@@ -14,6 +15,7 @@ from backend.data.execution import ExecutionContext
 from backend.data.graph import Node, NodeModel
 from backend.executor.utils import block_usage_cost, validate_exec
 from backend.integrations.credentials_store import replicate_credentials
+from backend.util.type import convert
 
 RETIRED = "Flux Pro"
 REPLACEMENT = "Flux Pro 1.1"
@@ -93,18 +95,18 @@ def test_a_node_saved_on_flux_pro_costs_what_it_did():
     ],
 )
 def test_the_builder_shows_a_saved_node_on_the_model_it_runs(stored: str, shown: str):
-    from prisma.models import AgentNode
-
-    row = AgentNode(
-        id="node",
-        agentBlockId=ReplicateFluxAdvancedModelBlock().id,
-        agentGraphId="graph",
-        agentGraphVersion=1,
-        constantInput=json.dumps(saved_inputs(stored)),  # type: ignore[arg-type]
-        metadata=json.dumps({}),  # type: ignore[arg-type]
+    row = AgentNode.model_validate(
+        {
+            "id": "node",
+            "agentBlockId": ReplicateFluxAdvancedModelBlock().id,
+            "agentGraphId": "graph",
+            "agentGraphVersion": 1,
+            "constantInput": json.dumps(saved_inputs(stored)),
+            "metadata": json.dumps({}),
+        }
     )
 
     node = NodeModel.from_db(row)
 
     assert node.input_default["replicate_model_name"] == shown
-    assert row.constantInput["replicate_model_name"] == stored  # type: ignore[index]
+    assert convert(row.constantInput, dict)["replicate_model_name"] == stored
