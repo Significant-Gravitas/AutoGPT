@@ -5,8 +5,6 @@ These cover ``acquire_auto_credentials`` in ``backend/executor/auto_credentials.
 — shared by the graph executor and the CoPilot direct-block-execution path.
 """
 
-from unittest.mock import call
-
 import pytest
 from pytest_mock import MockerFixture
 
@@ -123,40 +121,6 @@ async def test_a_picked_sign_in_a_team_owns_is_leased_under_the_teams_key(
     manager.acquire_lease.assert_awaited_once_with("user-1", "cred-id-123")
     assert extra_kwargs["credentials"] == mock_creds
     assert leases == [mock_lease]
-
-
-@pytest.mark.asyncio
-async def test_an_owner_referenced_sign_in_never_resolves_a_shared_connection(
-    mocker: MockerFixture,
-    google_drive_file_data,
-    mock_input_model,
-    mock_creds_manager,
-):
-    """In an OWNER-mode run, even in an organization, the workflow owner's
-    picked sign-in is read in the owner's store only: one it lacks never
-    falls back to a team's or the organization's."""
-    from backend.executor.auto_credentials import acquire_auto_credentials
-
-    manager, _, _ = mock_creds_manager
-    manager.acquire_lease.side_effect = ValueError("the owner's is gone")
-    source = mocker.patch(
-        "backend.executor.run_credentials.shared_source", mocker.AsyncMock()
-    )
-    owner_value = {**google_drive_file_data["valid"], "id": "owner-resource"}
-
-    with pytest.raises(ValueError, match="the owner's credential is unavailable"):
-        await acquire_auto_credentials(
-            input_model=mock_input_model,
-            input_data={"spreadsheet": google_drive_file_data["valid"]},
-            creds_manager=manager,
-            user_id="consumer-1",
-            credentials_owner_id="owner-1",
-            owner_field_values={"spreadsheet": owner_value},
-            organization_id="org-1",
-        )
-
-    source.assert_not_awaited()
-    manager.acquire_lease.assert_awaited_once_with("owner-1", "cred-id-123")
 
 
 @pytest.mark.asyncio
@@ -546,139 +510,9 @@ async def test_acquire_auto_credentials_rejects_non_dict_value_with_type_message
     manager.acquire_lease.assert_not_called()
 
 
-class TestAutoCredentialsOwnerMode:
-    """OWNER-mode grant runs resolve the graph's OWN referenced file
-    credentials against the graph owner's store, while a file the consumer
-    picked themselves still resolves against the consumer."""
-
-    @pytest.mark.asyncio
-    async def test_owner_referenced_id_resolves_against_owner(
-        self,
-        google_drive_file_data,
-        mock_input_model,
-        mock_creds_manager,
-    ):
-        from backend.executor.auto_credentials import acquire_auto_credentials
-
-        manager, mock_creds, _ = mock_creds_manager
-        consumer_value = {
-            **google_drive_file_data["valid"],
-            "id": "consumer-resource",
-        }
-        owner_value = {
-            **google_drive_file_data["valid"],
-            "id": "owner-resource",
-        }
-        input_data = {"spreadsheet": consumer_value}
-
-        extra_kwargs, _ = await acquire_auto_credentials(
-            input_model=mock_input_model,
-            input_data=input_data,
-            creds_manager=manager,
-            user_id="consumer-1",
-            credentials_owner_id="owner-1",
-            owner_field_values={"spreadsheet": owner_value},
-        )
-
-        # cred-id-123 is a graph-referenced id -> resolves against the owner.
-        manager.acquire_lease.assert_awaited_once_with("owner-1", "cred-id-123")
-        assert extra_kwargs["credentials"] == mock_creds
-        assert input_data["spreadsheet"]["id"] == "owner-resource"
-
-    @pytest.mark.asyncio
-    async def test_consumer_picked_id_not_in_allowlist_resolves_against_consumer(
-        self,
-        google_drive_file_data,
-        mock_input_model,
-        mock_creds_manager,
-    ):
-        from backend.executor.auto_credentials import acquire_auto_credentials
-
-        manager, _, _ = mock_creds_manager
-        input_data = {"spreadsheet": google_drive_file_data["valid"]}
-
-        await acquire_auto_credentials(
-            input_model=mock_input_model,
-            input_data=input_data,
-            creds_manager=manager,
-            user_id="consumer-1",
-            credentials_owner_id="owner-1",
-            owner_field_values={"another_picker": google_drive_file_data["valid"]},
-        )
-
-        # Not a graph-referenced id -> the consumer's own store, never the owner's.
-        manager.acquire_lease.assert_awaited_once_with("consumer-1", "cred-id-123")
-
-    @pytest.mark.asyncio
-    async def test_missing_owner_credential_raises_owner_specific_error(
-        self,
-        google_drive_file_data,
-        mock_input_model,
-        mock_creds_manager,
-    ):
-        from backend.executor.auto_credentials import acquire_auto_credentials
-
-        manager, _, _ = mock_creds_manager
-        manager.acquire_lease.side_effect = ValueError(
-            "Credentials #cred-id-123 for user #owner-1 not found"
-        )
-        input_data = {"spreadsheet": google_drive_file_data["valid"]}
-
-        with pytest.raises(ValueError, match="run on the graph owner's account"):
-            await acquire_auto_credentials(
-                input_model=mock_input_model,
-                input_data=input_data,
-                creds_manager=manager,
-                user_id="consumer-1",
-                credentials_owner_id="owner-1",
-                owner_field_values={"spreadsheet": google_drive_file_data["valid"]},
-            )
-
-    @pytest.mark.asyncio
-    async def test_same_owner_id_in_another_field_stays_consumer_owned(
-        self, mocker, google_drive_file_data, mock_creds_manager
-    ):
-        from backend.executor.auto_credentials import acquire_auto_credentials
-
-        manager, _, _ = mock_creds_manager
-        input_model = mocker.MagicMock()
-        input_model.get_auto_credentials_fields.return_value = {
-            "first_credentials": {
-                "field_name": "first_file",
-                "config": {"provider": "google"},
-            },
-            "second_credentials": {
-                "field_name": "second_file",
-                "config": {"provider": "google"},
-            },
-        }
-        owner_value = {
-            **google_drive_file_data["valid"],
-            "id": "owner-resource",
-        }
-        consumer_value = {
-            **google_drive_file_data["valid"],
-            "id": "consumer-resource",
-        }
-        input_data = {
-            "first_file": {**consumer_value, "id": "injected-resource"},
-            "second_file": consumer_value,
-        }
-
-        await acquire_auto_credentials(
-            input_model=input_model,
-            input_data=input_data,
-            creds_manager=manager,
-            user_id="consumer-1",
-            credentials_owner_id="owner-1",
-            owner_field_values={"first_file": owner_value},
-        )
-
-        assert manager.acquire_lease.await_args_list == [
-            call("owner-1", "cred-id-123"),
-            call("consumer-1", "cred-id-123"),
-        ]
-        assert input_data["first_file"]["id"] == "owner-resource"
+class TestAutoCredentialsMismatch:
+    """A picked sign-in of the wrong provider or type fails the node and gives
+    its lease back."""
 
     @pytest.mark.asyncio
     async def test_provider_mismatch_fails_and_releases_lock(

@@ -10,6 +10,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
@@ -186,13 +187,12 @@ describe("ShareAgentDialog", () => {
       principal_type: "TEAM",
       principal_id: "team-a",
       capability: "EXECUTE",
-      credential_mode: "CONSUMER",
       follow_latest: false,
       graph_version: 3,
     });
   });
 
-  it("shares the latest version with owner credentials when toggled", async () => {
+  it("shares the latest version with view access when toggled", async () => {
     let body: Record<string, unknown> | null = null;
     server.use(
       http.get(GRANTS_URL, () => HttpResponse.json([], { status: 200 })),
@@ -214,26 +214,18 @@ describe("ShareAgentDialog", () => {
       screen.getByRole("switch", { name: "Always share latest version" }),
     );
 
-    fireEvent.click(screen.getByRole("combobox", { name: "Credentials" }));
-    fireEvent.click(
-      await screen.findByRole("option", { name: "Run with my credentials" }),
-    );
-    // Owner-credential warning surfaces.
-    expect(screen.getByText("Runs use your connected accounts.")).toBeDefined();
-
     await userEvent.click(screen.getByRole("button", { name: "Share" }));
 
     await waitFor(() => expect(body).not.toBeNull());
     expect(body).toMatchObject({
       principal_id: "team-b",
       capability: "VIEW",
-      credential_mode: "OWNER",
       follow_latest: true,
       graph_version: null,
     });
   });
 
-  it("hides the credential mode selector for non-owners and omits credential_mode", async () => {
+  it("never offers to run the workflow on the sharer's connections", async () => {
     let body: Record<string, unknown> | null = null;
     server.use(
       http.get(GRANTS_URL, () => HttpResponse.json([], { status: 200 })),
@@ -243,8 +235,13 @@ describe("ShareAgentDialog", () => {
       }),
     );
 
-    renderDialog({ ...AGENT, can_access_graph: false });
+    renderDialog();
 
+    expect(
+      await screen.findByText(
+        "They run it with their own connections, or ones their team or organization lets them use.",
+      ),
+    ).toBeDefined();
     expect(screen.queryByRole("combobox", { name: "Credentials" })).toBeNull();
 
     await openTeamSelect();
@@ -252,10 +249,73 @@ describe("ShareAgentDialog", () => {
     await userEvent.click(screen.getByRole("button", { name: "Share" }));
 
     await waitFor(() => expect(body).not.toBeNull());
-    expect(body).not.toBeNull();
     expect(Object.prototype.hasOwnProperty.call(body, "credential_mode")).toBe(
       false,
     );
+  });
+
+  it.each([
+    ["a team", "TEAM", true],
+    ["the organization", "ORG", true],
+    ["a person", "USER", false],
+  ] as const)(
+    "says who can share a workflow that belongs to %s before anyone tries",
+    async (_owner, ownerType, restricted) => {
+      server.use(
+        http.get(GRANTS_URL, () => HttpResponse.json([], { status: 200 })),
+      );
+
+      renderDialog({ ...AGENT, owner_type: ownerType });
+
+      await screen.findByTestId("share-agent-dialog");
+      expect(
+        screen.queryByText(
+          "Only an organization owner or admin can share a workflow that belongs to a team or the organization.",
+        ) !== null,
+      ).toBe(restricted);
+    },
+  );
+
+  it("explains whose connections a run uses only when the team may run it", async () => {
+    server.use(
+      http.get(GRANTS_URL, () => HttpResponse.json([], { status: 200 })),
+    );
+    const note =
+      "They run it with their own connections, or ones their team or organization lets them use.";
+
+    renderDialog();
+    expect(await screen.findByText(note)).toBeDefined();
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Access" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Can view" }));
+
+    await waitFor(() => expect(screen.queryByText(note)).toBeNull());
+  });
+
+  it("says who can share, and offers no sharing or revoking, to someone the server won't let share", async () => {
+    server.use(
+      http.get(GRANTS_URL, () =>
+        HttpResponse.json(
+          {
+            detail:
+              "Only the workflow's owner or an organization admin can see who it's shared with",
+          },
+          { status: 403 },
+        ),
+      ),
+    );
+
+    renderDialog();
+
+    expect(
+      await screen.findByText(
+        "Only this workflow's owner, or an organization owner or admin, can share it.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Revoke" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+    expect(screen.queryByText(/Couldn.t load existing shares/)).toBeNull();
   });
 
   it("lists existing grants and revokes one", async () => {
@@ -270,10 +330,10 @@ describe("ShareAgentDialog", () => {
 
     renderDialog();
 
-    // Row renders with its capability/version summary. Team badges render
-    // nothing while teams are hidden.
-    expect(await screen.findByTestId("share-grant-row")).toBeDefined();
-    expect(screen.getByText(/Can run · v3/)).toBeDefined();
+    // The row names the team it was shared with, and what it may do.
+    const row = await screen.findByTestId("share-grant-row");
+    expect(await within(row).findByText("Growth")).toBeDefined();
+    expect(within(row).getByText(/Can run · v3/)).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
     await waitFor(() => expect(deleted).toBe(true));

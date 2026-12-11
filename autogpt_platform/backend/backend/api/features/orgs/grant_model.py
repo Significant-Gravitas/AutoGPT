@@ -2,6 +2,7 @@
 
 from datetime import datetime
 
+from prisma.enums import GrantCredentialMode
 from pydantic import BaseModel, Field
 
 from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH
@@ -16,7 +17,8 @@ class CreateGrantRequest(BaseModel):
     graph_version: int | None = None
     # VIEW or EXECUTE
     capability: str = Field(default="EXECUTE", max_length=MAX_NAME_LENGTH)
-    # CONSUMER or OWNER
+    # CONSUMER only: whoever runs a shared workflow uses their own connections
+    # (SECRT-3068); OWNER is refused.
     credential_mode: str = Field(default="CONSUMER", max_length=MAX_NAME_LENGTH)
     follow_latest: bool = False
 
@@ -44,7 +46,9 @@ class GrantResponse(BaseModel):
             principal_type=grant.principalType,
             principal_id=grant.principalId,
             capability=grant.capability,
-            credential_mode=grant.credentialMode,
+            # A run uses its runner's connections; a row stored as OWNER
+            # before SECRT-3068 runs that way too, so it reads as CONSUMER.
+            credential_mode=GrantCredentialMode.CONSUMER,
             org_id=grant.organizationId,
             created_by_user_id=grant.createdByUserId,
             created_at=grant.createdAt,
@@ -72,7 +76,7 @@ class ReceivedGrantResponse(BaseModel):
             follow_latest=grant.followLatest,
             principal_id=grant.principalId,
             capability=grant.capability,
-            credential_mode=grant.credentialMode,
+            credential_mode=GrantCredentialMode.CONSUMER,
             graph_name=grant.AgentGraph.name if grant.AgentGraph else None,
             graph_description=(
                 grant.AgentGraph.description if grant.AgentGraph else None

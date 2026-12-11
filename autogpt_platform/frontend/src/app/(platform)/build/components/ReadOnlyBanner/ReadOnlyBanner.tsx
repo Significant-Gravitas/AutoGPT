@@ -43,17 +43,16 @@ export function ReadOnlyBanner() {
       </div>
       {showDuplicate && (
         <div className="flex items-center gap-2">
-          {hasTeams ? (
-            <TeamPicker
-              surfaceKey={CreateSurface.BuilderDuplicate}
-              value={teamId}
-              onChange={setTeamId}
-              hideLabel
-              label="Duplicate into team"
-              className="!h-9 w-40"
-              wrapperClassName="!mb-0"
-            />
-          ) : null}
+          <TeamPicker
+            surfaceKey={CreateSurface.BuilderDuplicate}
+            hasTeams={hasTeams}
+            value={teamId}
+            onChange={setTeamId}
+            hideLabel
+            label="Duplicate into team"
+            className="!h-9 w-40"
+            wrapperClassName="!mb-0"
+          />
           <Button
             variant="primary"
             size="small"

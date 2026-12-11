@@ -36,8 +36,6 @@ from backend.executor.utils import (
     CRED_ERR_INVALID_PREFIX,
     CRED_ERR_INVALID_TYPE_MISMATCH,
     CRED_ERR_NOT_AVAILABLE_PREFIX,
-    CRED_ERR_OWNER_REFERENCE_ONLY,
-    CRED_ERR_OWNER_UNSAFE_BLOCK,
     CRED_ERR_REQUIRED,
     CRED_ERR_UNKNOWN_PREFIX,
     ExecutionNotRequeuedError,
@@ -522,10 +520,6 @@ async def test_add_graph_execution_is_repeatable(mocker: MockerFixture):
 
     mock_udb.get_user_by_id = mocker.AsyncMock(return_value=mock_user)
     mock_gdb.get_graph_settings = mocker.AsyncMock(return_value=mock_settings)
-    mocker.patch(
-        "backend.executor.utils.grants_db.resolve_execution_credentials_owner",
-        mocker.AsyncMock(return_value=None),
-    )
     mock_get_queue.return_value = mock_queue
     mock_get_event_bus.return_value = mock_event_bus
 
@@ -623,100 +617,6 @@ async def test_add_graph_execution_is_repeatable(mocker: MockerFixture):
     assert result2 == mock_graph_exec_2
 
 
-@pytest.mark.asyncio
-async def test_add_graph_execution_owner_mode_threads_owner_and_audits(
-    mocker: MockerFixture, caplog
-):
-    """When ``resolve_execution_credentials_owner`` reports an OWNER-mode grant,
-    the run threads the owner id onto the ExecutionContext, passes it into
-    validation, and emits the audit log line — no secrets, only ids."""
-    import logging
-
-    from backend.data.execution import GraphExecutionWithNodes
-    from backend.executor.utils import add_graph_execution
-
-    graph_id = "g-owned"
-    user_id = "consumer-1"
-
-    mock_graph = mocker.MagicMock()
-    mock_graph.version = 4
-
-    mock_graph_exec = mocker.MagicMock(spec=GraphExecutionWithNodes)
-    # The context's identity is pinned from the persisted row.
-    mock_graph_exec.user_id = user_id
-    mock_graph_exec.graph_id = graph_id
-    mock_graph_exec.is_dry_run = False
-    mock_graph_exec.organization_id = None
-    mock_graph_exec.expert_id = None
-    mock_graph_exec.team_id = None
-    mock_graph_exec.id = "exec-owner-1"
-    mock_graph_exec.node_executions = []
-    mock_graph_exec.status = ExecutionStatus.QUEUED
-    mock_graph_exec.graph_version = 4
-    mock_graph_exec.to_graph_execution_entry.return_value = mocker.MagicMock()
-
-    mock_validate = mocker.patch(
-        "backend.executor.utils.validate_and_construct_node_execution_input"
-    )
-    mock_validate.return_value = (mock_graph, [], {}, set())
-
-    mock_prisma = mocker.patch("backend.executor.utils.prisma")
-    mock_prisma.is_connected.return_value = True
-    mock_edb = mocker.patch("backend.executor.utils.execution_db")
-    mock_edb.create_graph_execution = mocker.AsyncMock(return_value=mock_graph_exec)
-    mock_edb.update_graph_execution_stats = mocker.AsyncMock(
-        return_value=mock_graph_exec
-    )
-    mock_udb = mocker.patch("backend.executor.utils.user_db")
-    mock_user = mocker.MagicMock()
-    mock_user.timezone = "UTC"
-    mock_udb.get_user_by_id = mocker.AsyncMock(return_value=mock_user)
-    mock_gdb = mocker.patch("backend.executor.utils.graph_db")
-    mock_gdb.get_graph_settings = mocker.AsyncMock(
-        return_value=mocker.MagicMock(
-            human_in_the_loop_safe_mode=True, sensitive_action_safe_mode=False
-        )
-    )
-    # The OWNER-mode decision: consumer reaches g-owned via an OWNER grant.
-    mocker.patch(
-        "backend.executor.utils.grants_db.resolve_execution_credentials_owner",
-        mocker.AsyncMock(return_value=("owner-9", "grant-42")),
-    )
-    mock_wdb = mocker.patch("backend.executor.utils.workspace_db")
-    mock_wdb.get_or_create_workspace = mocker.AsyncMock(
-        return_value=mocker.MagicMock(id="ws-1")
-    )
-    mocker.patch("backend.executor.utils.onboarding_db")
-    mock_get_queue = mocker.patch("backend.executor.utils.get_async_execution_queue")
-    mock_get_queue.return_value = mocker.AsyncMock()
-    mocker.patch(
-        "backend.executor.utils.get_async_execution_event_bus",
-        return_value=mocker.MagicMock(publish=mocker.AsyncMock()),
-    )
-    mocker.patch(
-        "backend.executor.utils.require_entitlement",
-        mocker.AsyncMock(return_value=None),
-    )
-
-    with caplog.at_level(logging.INFO, logger="backend.executor.utils"):
-        await add_graph_execution(graph_id=graph_id, user_id=user_id)
-
-    # validation ran against the owner, not the consumer
-    assert mock_validate.call_args.kwargs["credentials_owner_id"] == "owner-9"
-
-    # the ExecutionContext carried to the queue names the owner
-    ctx = mock_graph_exec.to_graph_execution_entry.call_args.kwargs["execution_context"]
-    assert ctx.credentials_owner_id == "owner-9"
-    assert ctx.credentials_grant_id == "grant-42"
-
-    # audit line names graph, owner, grant, consumer — and leaks no secret
-    audit = [r.message for r in caplog.records if "OWNER-mode credentials" in r.message]
-    assert audit, "expected an OWNER-mode audit log line"
-    assert "owner-9" in audit[0]
-    assert "grant-42" in audit[0]
-    assert user_id in audit[0]
-
-
 # ============================================================================
 # Regression test: RPC layer returns typed User model, not raw dict
 # ============================================================================
@@ -788,9 +688,6 @@ async def test_add_graph_execution_via_rpc_returns_typed_user(
         return_value=mocker.MagicMock(
             human_in_the_loop_safe_mode=False, sensitive_action_safe_mode=False
         )
-    )
-    mock_db_client.resolve_execution_credentials_owner = mocker.AsyncMock(
-        return_value=None
     )
     mock_db_client.create_graph_execution = mocker.AsyncMock(
         return_value=mock_graph_exec
@@ -894,9 +791,6 @@ async def test_add_graph_execution_resolves_unique_scope_before_validation_via_r
         return_value=mocker.MagicMock(id="ws-id")
     )
     mock_db_client.increment_onboarding_runs = mocker.AsyncMock()
-    mock_db_client.resolve_execution_credentials_owner = mocker.AsyncMock(
-        return_value=None
-    )
     # The RPC resolver (runs in the DB-manager process, which HAS prisma).
     mock_rpc_resolve = mocker.AsyncMock(return_value=("org-rpc", "team-rpc"))
     mock_db_client.resolve_unique_library_agent_scope = mock_rpc_resolve
@@ -1051,31 +945,6 @@ async def test_validate_node_input_credentials_required_missing_creds_error(
 
 
 @pytest.mark.asyncio
-async def test_owner_credentials_reject_user_controlled_code_block(
-    mocker: MockerFixture,
-) -> None:
-    from backend.executor.utils import _validate_node_input_credentials
-
-    node = mocker.MagicMock()
-    node.id = "unsafe-node"
-    node.block.allow_owner_credentials = False
-    node.block.input_schema.get_credentials_fields.return_value = {
-        "anthropic_api_key": mocker.MagicMock()
-    }
-    node.block.input_schema.get_auto_credentials_fields.return_value = {}
-    graph = mocker.MagicMock(nodes=[node])
-
-    errors, nodes_to_skip = await _validate_node_input_credentials(
-        graph=graph,
-        user_id="consumer",
-        credentials_owner_id="owner",
-    )
-
-    assert errors == {"unsafe-node": {"credentials": CRED_ERR_OWNER_UNSAFE_BLOCK}}
-    assert nodes_to_skip == set()
-
-
-@pytest.mark.asyncio
 async def test_validate_graph_with_credentials_returns_nodes_to_skip(
     mocker: MockerFixture,
 ):
@@ -1195,10 +1064,6 @@ async def test_add_graph_execution_with_nodes_to_skip(mocker: MockerFixture):
 
     mock_udb.get_user_by_id = mocker.AsyncMock(return_value=mock_user)
     mock_gdb.get_graph_settings = mocker.AsyncMock(return_value=mock_settings)
-    mocker.patch(
-        "backend.executor.utils.grants_db.resolve_execution_credentials_owner",
-        mocker.AsyncMock(return_value=None),
-    )
     mock_get_queue.return_value = mocker.AsyncMock()
     mock_get_event_bus.return_value = mocker.MagicMock(publish=mocker.AsyncMock())
 
@@ -1277,10 +1142,6 @@ async def test_add_graph_execution_resume_backfills_org_from_row(mocker: MockerF
     )
     mock_get_queue.return_value = mocker.AsyncMock()
     mock_get_event_bus.return_value = mocker.MagicMock(publish=mocker.AsyncMock())
-    mocker.patch(
-        "backend.executor.utils.grants_db.resolve_execution_credentials_owner",
-        mocker.AsyncMock(return_value=None),
-    )
 
     # Resume must backfill tenancy from the row, never re-resolve a default —
     # re-resolving could re-tenant an existing row under a different org.
@@ -1597,7 +1458,6 @@ def test_credential_error_markers_cover_all_raise_sites():
     assert is_credential_validation_error_message(
         f"{CRED_ERR_UNKNOWN_PREFIX}abc-123-def"
     )
-    assert is_credential_validation_error_message(CRED_ERR_OWNER_REFERENCE_ONLY)
 
 
 def test_credential_error_marker_matching_is_case_insensitive():
@@ -2510,10 +2370,6 @@ async def test_add_graph_execution_bypass_paywall_skips_check(
     mocker.patch("backend.executor.utils.workspace_db")
     mocker.patch("backend.executor.utils.onboarding_db")
     mock_edb = mocker.patch("backend.executor.utils.execution_db")
-    mocker.patch(
-        "backend.executor.utils.grants_db.resolve_execution_credentials_owner",
-        mocker.AsyncMock(return_value=None),
-    )
     # Force an early sentinel error AFTER the gate so we can verify the
     # gate was passed without simulating the whole requeue pipeline.
     mock_edb.get_graph_execution = mocker.AsyncMock(
@@ -2622,10 +2478,6 @@ def _mock_add_graph_execution_create_path(
     mock_edb.update_node_execution_status_batch = mocker.AsyncMock()
 
     mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
-    mocker.patch(
-        "backend.executor.utils.grants_db.resolve_execution_credentials_owner",
-        new=mocker.AsyncMock(return_value=None),
-    )
 
     mock_user = mocker.MagicMock()
     mock_user.timezone = "UTC"
@@ -2721,10 +2573,6 @@ def _mock_add_graph_execution_requeue_path(
     graph_exec.to_graph_execution_entry.side_effect = capture_to_entry
 
     mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
-    mocker.patch(
-        "backend.executor.utils.grants_db.resolve_execution_credentials_owner",
-        new=mocker.AsyncMock(return_value=None),
-    )
     execution_store = mocker.patch("backend.executor.utils.execution_db")
 
     persisted_parent = mocker.MagicMock(spec=GraphExecutionMeta)
@@ -2828,7 +2676,7 @@ async def test_persisted_execution_root_rejects_cycles(mocker: MockerFixture):
 
 
 @pytest.mark.asyncio
-async def test_child_requeue_uses_persisted_hierarchy_and_never_owner_credentials(
+async def test_child_requeue_uses_persisted_hierarchy(
     mocker: MockerFixture,
 ):
     from backend.data.execution import ExecutionContext
@@ -2840,10 +2688,6 @@ async def test_child_requeue_uses_persisted_hierarchy_and_never_owner_credential
         team_id="team",
         parent_execution_id="persisted-parent",
     )
-    resolve_owner = mocker.patch(
-        "backend.executor.utils.grants_db.resolve_execution_credentials_owner",
-        new=mocker.AsyncMock(return_value=("owner", "grant")),
-    )
 
     await add_graph_execution(
         graph_id="g",
@@ -2852,16 +2696,13 @@ async def test_child_requeue_uses_persisted_hierarchy_and_never_owner_credential
         execution_context=ExecutionContext(user_id="consumer"),
     )
 
-    resolve_owner.assert_not_awaited()
     context = captured["execution_context"]
     assert context.parent_execution_id == "persisted-parent"
     assert context.root_execution_id == "persisted-parent"
-    assert context.credentials_owner_id is None
-    assert context.credentials_grant_id is None
 
 
 @pytest.mark.asyncio
-async def test_top_level_requeue_ignores_stale_caller_parent_and_resolves_owner(
+async def test_top_level_requeue_ignores_stale_caller_parent(
     mocker: MockerFixture,
 ):
     from backend.data.execution import ExecutionContext
@@ -2871,10 +2712,6 @@ async def test_top_level_requeue_ignores_stale_caller_parent_and_resolves_owner(
         expert_id=None,
         organization_id="org",
         team_id="team",
-    )
-    resolve_owner = mocker.patch(
-        "backend.executor.utils.grants_db.resolve_execution_credentials_owner",
-        new=mocker.AsyncMock(return_value=("owner", "grant")),
     )
 
     await add_graph_execution(
@@ -2886,17 +2723,9 @@ async def test_top_level_requeue_ignores_stale_caller_parent_and_resolves_owner(
         ),
     )
 
-    resolve_owner.assert_awaited_once_with(
-        user_id="consumer",
-        graph_id="g",
-        graph_version=1,
-        team_id_restriction="team",
-    )
     context = captured["execution_context"]
     assert context.parent_execution_id is None
     assert context.root_execution_id == "existing-execution"
-    assert context.credentials_owner_id == "owner"
-    assert context.credentials_grant_id == "grant"
 
 
 @pytest.mark.asyncio
@@ -2907,7 +2736,7 @@ async def test_top_level_requeue_ignores_stale_caller_parent_and_resolves_owner(
         ("g", 2, "does not match persisted execution"),
     ],
 )
-async def test_requeue_rejects_graph_identity_mismatch_before_owner_resolution(
+async def test_requeue_rejects_graph_identity_mismatch(
     mocker: MockerFixture,
     graph_id: str,
     graph_version: int | None,
@@ -2919,10 +2748,6 @@ async def test_requeue_rejects_graph_identity_mismatch_before_owner_resolution(
         organization_id="org",
         team_id="team",
     )
-    resolve_owner = mocker.patch(
-        "backend.executor.utils.grants_db.resolve_execution_credentials_owner",
-        new=mocker.AsyncMock(return_value=("owner", "grant")),
-    )
 
     with pytest.raises(ValueError, match=error):
         await add_graph_execution(
@@ -2932,7 +2757,6 @@ async def test_requeue_rejects_graph_identity_mismatch_before_owner_resolution(
             graph_exec_id="existing-execution",
         )
 
-    resolve_owner.assert_not_awaited()
     queue.publish_message.assert_not_called()
 
 
@@ -2956,10 +2780,6 @@ async def test_requeue_rejects_caller_scope_mismatch(
         organization_id="org",
         team_id="team",
     )
-    resolve_owner = mocker.patch(
-        "backend.executor.utils.grants_db.resolve_execution_credentials_owner",
-        new=mocker.AsyncMock(return_value=("owner", "grant")),
-    )
 
     with pytest.raises(ValueError, match=error):
         await add_graph_execution(
@@ -2970,7 +2790,6 @@ async def test_requeue_rejects_caller_scope_mismatch(
             team_id=team_id,
         )
 
-    resolve_owner.assert_not_awaited()
     queue.publish_message.assert_not_called()
 
 
@@ -4770,11 +4589,6 @@ async def _resume_and_capture_entry(
     mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
     mocker.patch(
         "backend.executor.utils.require_entitlement",
-        new=mocker.AsyncMock(return_value=None),
-    )
-    # A resume re-resolves OWNER-mode credentials; this run has no grant.
-    mocker.patch(
-        "backend.executor.utils.grants_db.resolve_execution_credentials_owner",
         new=mocker.AsyncMock(return_value=None),
     )
     mock_edb = mocker.patch("backend.executor.utils.execution_db")

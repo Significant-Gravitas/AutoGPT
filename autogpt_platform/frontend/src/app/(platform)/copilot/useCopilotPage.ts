@@ -129,6 +129,7 @@ function useCopilotPageSession() {
   const {
     teamId: selectedCreateTeamId,
     setTeamId: setCreateTeamId,
+    hasTeams: hasCreateTeams,
     isReady: isSelectedTeamContextReady,
   } = useCreateTeamSelection(CreateSurface.Copilot);
   const searchParams = useSearchParams();
@@ -318,6 +319,7 @@ function useCopilotPageSession() {
     createOrganizationId,
     createTeamId,
     setCreateTeamId,
+    hasCreateTeams,
     createLinkScope: explicitCreateScope,
     isTeamContextReady,
     isChatTransportPending,
@@ -377,6 +379,7 @@ function useCopilotPageChat(
     createOrganizationId,
     createTeamId,
     setCreateTeamId,
+    hasCreateTeams,
     createLinkScope,
     isTeamContextReady,
     isChatTransportPending,
@@ -821,7 +824,8 @@ function useCopilotPageChat(
     createTeamId,
     setCreateTeamId,
     isTeamContextReady,
-    canSelectCreateTeam: canPickCreateTeam(expertId, createLinkScope),
+    canSelectCreateTeam:
+      hasCreateTeams && canPickCreateTeam(expertId, createLinkScope),
     followBackendTurn,
   };
 }

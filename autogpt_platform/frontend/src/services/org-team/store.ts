@@ -133,3 +133,16 @@ export const useOrgTeamStore = create<OrgTeamState>((set) => ({
     });
   },
 }));
+
+interface ActiveOrgScope {
+  activeOrgID: string | null;
+  orgs: { id: string; isPersonal: boolean }[];
+}
+
+// Teams are a team organization's: a personal organization keeps everything
+// in its one default team.
+export function isTeamOrgActive(state: ActiveOrgScope): boolean {
+  return state.orgs.some(
+    (org) => org.id === state.activeOrgID && !org.isPersonal,
+  );
+}

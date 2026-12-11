@@ -45,7 +45,7 @@ export function TeamManagePanel({
     members,
     isLoading,
     isError,
-    isForbidden,
+    isRosterHidden,
     canManage,
     currentTeamMember,
     memberToRemove,
@@ -114,7 +114,7 @@ export function TeamManagePanel({
           </Text>
         ) : isError ? (
           <Text variant="small" tone="muted" data-testid="team-manage-hint">
-            {rosterUnavailableHint(team, isForbidden)}
+            {rosterUnavailableHint(team, isRosterHidden)}
           </Text>
         ) : (
           <ul className="flex flex-col divide-y divide-separator">

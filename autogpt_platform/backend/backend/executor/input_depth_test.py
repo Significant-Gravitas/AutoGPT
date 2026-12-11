@@ -55,9 +55,8 @@ def graph_source(mocker):
     source = AsyncMock()
     source.get_graph.return_value = graph
     # Before its inputs are validated, a run is let into its org and team (a
-    # schedule's still live there) and finds no grant owner's credentials.
+    # schedule's still live there).
     source.resolve_member_tenancy.side_effect = lambda _user, org, team: (org, team)
-    source.resolve_execution_credentials_owner.return_value = None
     source.has_live_resource_access.return_value = True
     mocker.patch("backend.executor.utils.graph_db", source)
     mocker.patch("backend.executor.utils.execution_db", source)

@@ -5,6 +5,10 @@ import { useTeamPicker } from "./useTeamPicker";
 
 interface Props {
   surfaceKey: string;
+  // Whether the screen offers a team: `hasTeams` from its
+  // `useCreateTeamSelection`, which also checks the organization the work
+  // goes to, plus any rule of the screen's own.
+  hasTeams: boolean;
   value: string | null;
   onChange: (teamId: string | null) => void;
   label?: string;
@@ -14,10 +18,12 @@ interface Props {
 }
 
 // Explicit team ownership picker for create flows. Lists "Organization"
-// (org-home) plus the user's teams. Renders nothing for solo users (no teams),
-// so those surfaces look unchanged.
+// (org-home) plus the user's teams. Renders nothing unless the screen offers
+// a team, so a screen can't show another organization's teams by leaving out
+// a check of its own.
 export function TeamPicker({
   surfaceKey,
+  hasTeams,
   value,
   onChange,
   label = "Team",
@@ -25,7 +31,7 @@ export function TeamPicker({
   className,
   wrapperClassName,
 }: Props) {
-  const { hasTeams, options, selectValue, handleChange } = useTeamPicker({
+  const { options, selectValue, handleChange } = useTeamPicker({
     value,
     onChange,
   });

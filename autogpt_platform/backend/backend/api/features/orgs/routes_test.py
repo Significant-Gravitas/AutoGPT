@@ -1441,7 +1441,9 @@ class TestWorkspaceDbCreate:
         )
         self.prisma.team.create = AsyncMock()
 
-        with pytest.raises(NotAuthorizedError):
+        with pytest.raises(
+            NotAuthorizedError, match="^Team creation access was revoked$"
+        ):
             await create_team(
                 org_id=ORG_ID,
                 name="Finance",

@@ -51,8 +51,9 @@ describe("ReadOnlyBanner", () => {
   });
 
   test("offers teams only from the organization the copy goes to", () => {
-    // The selection hook is mocked, but TeamPicker itself reads this store:
-    // with a team here it would render unless the banner leaves it out.
+    // The selection hook is mocked. The active organization here has a team,
+    // so a picker that decided from the store would render; it shows only
+    // when the banner passes the selection's hasTeams.
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
     useOrgTeamStore.setState({
       activeOrgID: "org-active",

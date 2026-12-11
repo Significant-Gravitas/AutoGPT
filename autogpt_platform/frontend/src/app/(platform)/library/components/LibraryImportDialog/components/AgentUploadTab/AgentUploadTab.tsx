@@ -89,6 +89,7 @@ export default function AgentUploadTab({ upload }: AgentUploadTabProps) {
         />
         <TeamPicker
           surfaceKey={CreateSurface.LibraryUpload}
+          hasTeams={upload.hasTeams}
           value={upload.teamId}
           onChange={upload.setTeamId}
           wrapperClassName="!mb-4"

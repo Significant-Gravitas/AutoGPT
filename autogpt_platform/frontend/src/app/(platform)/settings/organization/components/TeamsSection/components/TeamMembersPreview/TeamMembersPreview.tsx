@@ -36,7 +36,7 @@ export function TeamMembersPreview({
     members,
     isLoading,
     isError,
-    isPrivate,
+    isRosterHidden,
     currentUserId,
     canManage,
     memberToRemove,
@@ -78,7 +78,7 @@ export function TeamMembersPreview({
           className="text-foreground-tertiary"
           data-testid="team-members-hint"
         >
-          {rosterUnavailableHint(team, isPrivate)}
+          {rosterUnavailableHint(team, isRosterHidden)}
         </Text>
       ) : members.length === 0 ? (
         <Text variant="small" className="text-foreground-tertiary">

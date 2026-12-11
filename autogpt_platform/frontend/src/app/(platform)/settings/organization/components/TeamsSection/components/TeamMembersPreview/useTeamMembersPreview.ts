@@ -13,7 +13,7 @@ import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
-import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { isRosterHiddenError } from "../../helpers";
 
 interface Args {
   orgId: string;
@@ -54,9 +54,7 @@ export function useTeamMembersPreview({
 
   const members = membersQuery.data ?? [];
 
-  const error: unknown = membersQuery.error;
-  const status = error instanceof ApiError ? error.status : undefined;
-  const isPrivate = status === 403 || status === 404;
+  const isRosterHidden = isRosterHiddenError(membersQuery.error);
 
   // A caller manages this roster if they're an admin of this team (their own
   // row's is_admin) or an admin/owner at the org level.
@@ -146,7 +144,7 @@ export function useTeamMembersPreview({
     members,
     isLoading: membersQuery.isLoading,
     isError: membersQuery.isError,
-    isPrivate,
+    isRosterHidden,
     currentUserId,
     canManage,
     memberToRemove,

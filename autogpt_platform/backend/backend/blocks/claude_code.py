@@ -320,7 +320,6 @@ class ClaudeCodeBlock(Block):
                     "sandbox_id",  # sandbox_id
                 ),
             },
-            allow_owner_credentials=False,
         )
 
     async def execute_claude_code(

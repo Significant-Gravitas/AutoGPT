@@ -66,15 +66,14 @@ export function CronSchedulerDialog({
             error={scheduleNameError}
           />
 
-          {hasTeams ? (
-            <TeamPicker
-              surfaceKey={CreateSurface.BuilderSchedule}
-              value={teamId}
-              onChange={setTeamId}
-              className="max-w-80"
-              wrapperClassName="!mb-0"
-            />
-          ) : null}
+          <TeamPicker
+            surfaceKey={CreateSurface.BuilderSchedule}
+            hasTeams={hasTeams}
+            value={teamId}
+            onChange={setTeamId}
+            className="max-w-80"
+            wrapperClassName="!mb-0"
+          />
 
           <CronScheduler
             onCronExpressionChange={setCronExpression}

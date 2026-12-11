@@ -47,7 +47,6 @@ export function ScheduleAgentModal({
     handleSetScheduleName,
     handleSetCronExpression,
     resetForm,
-    isReady,
   } = useScheduleAgentModal(agent, inputValues, credentials, {
     onCreateSchedule: (schedule) => {
       onScheduleCreated?.(schedule);
@@ -59,10 +58,7 @@ export function ScheduleAgentModal({
   });
 
   const canSchedule =
-    scheduleName.trim() !== "" &&
-    isScheduleFormValid &&
-    cronExpression !== "" &&
-    isReady;
+    scheduleName.trim() !== "" && isScheduleFormValid && cronExpression !== "";
 
   function handleClose() {
     resetForm();
