@@ -187,7 +187,9 @@ export function useAgentSelectStep({
 
   return {
     myAgents,
-    isLoading,
+    // The list waits for the workspace, and a query that waits reports it
+    // isn't loading: "no workflows yet" would show before it was asked.
+    isLoading: isLoading || !isTenantReady,
     isFetching,
     error,
     selectedAgentId,

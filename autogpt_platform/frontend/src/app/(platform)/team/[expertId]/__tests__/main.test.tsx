@@ -53,7 +53,9 @@ import {
   getPostV2InstallMarketplaceSkillMockHandler200,
 } from "@/app/api/__generated__/endpoints/store/store.msw";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -270,6 +272,30 @@ async function openTab(name: string) {
 }
 
 describe("ExpertDetailPage", () => {
+  // The page renders before the workspace has loaded; the expert waits for it.
+  test("waits for the workspace without calling the expert missing", async () => {
+    let schedulesAnswered = false;
+    server.use(
+      getGetV1ListExecutionSchedulesForAUserMockHandler(() => {
+        schedulesAnswered = true;
+        return [mariaSchedule];
+      }),
+    );
+    useOrgTeamStore.setState({ isLoaded: false });
+
+    render(<ExpertDetailPage />);
+    await waitFor(() => expect(schedulesAnswered).toBe(true));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    expect(screen.queryByText("We could not load this expert.")).toBeNull();
+
+    act(() => useOrgTeamStore.setState({ isLoaded: true }));
+
+    expect(await screen.findByRole("heading", { name: "Maria" })).toBeDefined();
+  });
+
   test("renders the expert profile with workflows and schedule state", async () => {
     render(<ExpertDetailPage />);
 

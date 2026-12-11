@@ -1,7 +1,9 @@
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -96,6 +98,23 @@ describe("RecentChats — empty + loading", () => {
     expect(screen.queryByText(/no conversations yet/i)).toBeNull();
 
     fireEvent.click(retry);
+    expect(await screen.findByText("autopilot chat 1")).toBeDefined();
+  });
+
+  // Every page renders before the workspace loads, the sidebar included.
+  it("is loading, not empty, until the workspace loads", async () => {
+    serve(groupChats(2));
+    useOrgTeamStore.setState({ isLoaded: false });
+    renderRecentChats();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    expect(screen.queryByText(/no conversations yet/i)).toBeNull();
+    expect(requests).toEqual([]);
+
+    act(() => useOrgTeamStore.setState({ isLoaded: true }));
+
     expect(await screen.findByText("autopilot chat 1")).toBeDefined();
   });
 });

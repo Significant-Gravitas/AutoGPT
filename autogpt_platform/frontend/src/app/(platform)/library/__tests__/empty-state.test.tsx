@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { render, screen } from "@/tests/integrations/test-utils";
+import { act, render, screen } from "@/tests/integrations/test-utils";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   getGetV2ListLibraryAgentsMockHandler,
   getGetV2ListLibraryAgentsResponseMock,
@@ -134,5 +135,23 @@ describe("LibraryPage empty state", () => {
 
     expect(await screen.findByText("My Folder")).toBeDefined();
     expect(screen.queryByText("Your library is empty")).toBeNull();
+  });
+
+  // The page renders before the workspace has loaded, and the list waits for
+  // it: until then it is loading, not empty.
+  test("does not call the library empty while the workspace is still loading", async () => {
+    setupHandlers();
+    useOrgTeamStore.setState({ isLoaded: false });
+
+    render(<LibraryPage />);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    expect(screen.queryByText("Your library is empty")).toBeNull();
+
+    act(() => useOrgTeamStore.setState({ isLoaded: true }));
+
+    expect(await screen.findByText("Your library is empty")).toBeDefined();
   });
 });

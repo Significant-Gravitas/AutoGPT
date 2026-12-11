@@ -184,7 +184,9 @@ export function useLibraryAgentList({
   } = isFavoritesTab
     ? favoriteAgentsData
     : {
-        agentLoading: allAgentsLoading,
+        // The list waits for the workspace, and a query that waits reports
+        // it isn't loading: the empty Library would show before it was asked.
+        agentLoading: allAgentsLoading || !isTenantReady,
         agentCount: allAgentsCount,
         allAgents: allAgentsList,
         hasNextPage: hasNextPage,

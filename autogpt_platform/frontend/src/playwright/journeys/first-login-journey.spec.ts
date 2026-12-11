@@ -54,10 +54,11 @@ function isProfileRead(url: URL) {
   return url.pathname === "/api/proxy/api/store/profile";
 }
 
-// No page mounts, so nothing asks for the profile, until the app has its
-// flags and the workspace: the organization (the personal one, or the list
-// when organizations are on), then its teams. They create at most the
-// personal organization, never the profile, so they are not held.
+// The flags and the workspace: the organization (the personal one, or the
+// list when organizations are on), then its teams. The page no longer waits
+// for them, so holding them would not stall the profile read either; they
+// create at most the personal organization, never the profile, so they need
+// not wait for it.
 function isWorkspaceStartup(url: URL) {
   return (
     url.pathname === "/api/proxy/api/feature-flags" ||

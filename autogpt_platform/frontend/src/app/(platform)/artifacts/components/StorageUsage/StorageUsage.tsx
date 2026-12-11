@@ -31,7 +31,9 @@ export function StorageUsage() {
     request: getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
   });
 
-  if (isLoading) {
+  // Until the workspace loads the query waits, which it reports as not
+  // loading; that wait is loading too.
+  if (isLoading || !isTenantReady) {
     return (
       <div
         className="flex items-center gap-3"
