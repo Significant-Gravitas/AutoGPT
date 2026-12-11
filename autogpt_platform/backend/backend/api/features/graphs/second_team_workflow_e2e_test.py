@@ -83,9 +83,17 @@ async def test_a_second_teams_workflow_is_its_members_and_hidden_from_the_first(
         _ctx(member, org.id, None),
     )
 
-    # Its team lists it; the colleague lists and opens the home workflow but
-    # neither lists nor opens the second team's.
+    # Its team lists and opens it; the colleague lists and opens the home
+    # workflow but neither lists nor opens the second team's.
     assert created.id in await _library_graph_ids(member, org.id)
+    opened_in_team = await graphs_routes.get_graph(
+        created.id,
+        member,
+        _ctx(member, org.id, second_team.id),
+        version=None,
+        for_export=False,
+    )
+    assert opened_in_team.id == created.id
     colleague_lists = await _library_graph_ids(colleague, org.id)
     assert home.id in colleague_lists
     assert created.id not in colleague_lists

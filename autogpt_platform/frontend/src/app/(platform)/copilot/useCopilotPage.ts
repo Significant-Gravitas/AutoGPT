@@ -63,6 +63,7 @@ import { useWorkflowImportAutoSubmit } from "./useWorkflowImportAutoSubmit";
 import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
 import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { canPickCreateTeam } from "./helpers/createTeamPicker";
 
 function trimVisibleMessagesForActiveRestore(messages: UIMessage[]) {
   const lastUserIndex = messages.findLastIndex(
@@ -317,6 +318,7 @@ function useCopilotPageSession() {
     createOrganizationId,
     createTeamId,
     setCreateTeamId,
+    createLinkScope: explicitCreateScope,
     isTeamContextReady,
     isChatTransportPending,
   };
@@ -375,6 +377,7 @@ function useCopilotPageChat(
     createOrganizationId,
     createTeamId,
     setCreateTeamId,
+    createLinkScope,
     isTeamContextReady,
     isChatTransportPending,
   } = session;
@@ -818,7 +821,7 @@ function useCopilotPageChat(
     createTeamId,
     setCreateTeamId,
     isTeamContextReady,
-    canSelectCreateTeam: !expertId,
+    canSelectCreateTeam: canPickCreateTeam(expertId, createLinkScope),
     followBackendTurn,
   };
 }
