@@ -6,6 +6,7 @@ record that it fired, so a restart or a second pass starts nothing twice. A rule
 over its caps pauses itself, and the changes it skips are not replayed.
 """
 
+import logging
 import uuid
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
@@ -34,6 +35,8 @@ from .rule_model import (
     RuleStart,
 )
 from .rule_store import GONE_WORKFLOW
+
+logger = logging.getLogger(__name__)
 
 CLAIM_BATCH = 200
 _COUNTED = ["claimed", "started"]
@@ -110,8 +113,14 @@ async def claim_date_rule_starts(now: datetime | None = None) -> list[RuleStart]
     claimed: list[tuple[RuleStart, CollectionRow, CollectionRule]] = []
     for listed in due:
         today = _morning(listed, now)
-        if today is not None:
+        if today is None:
+            continue
+        # Each rule commits its own claims: one that fails rolls back alone, unchecked
+        # so the next pass retries it, and the claims before it must still start.
+        try:
             claimed += await _claim_dated(listed.id, today, now)
+        except Exception:
+            logger.exception(f"Date rule {listed.id} couldn't claim its runs")
     return [
         start.model_copy(update={"inputs": await _inputs(rule, row)})
         for start, row, rule in claimed
@@ -197,7 +206,10 @@ async def _claim_dated(
         rule = await CollectionRule.prisma(tx).find_unique(
             where={"id": rule_id}, include={"Collection": True, "User": True}
         )
-        if rule is None or rule.pausedReason or not rule.enabled:
+        # Re-read under the lock: set_rule may have replaced it with another event.
+        if rule is None or rule.event != "date_reached":
+            return []
+        if rule.pausedReason or not rule.enabled:
             return []
         if _morning(rule, now) != today or rule.Collection is None:
             return []

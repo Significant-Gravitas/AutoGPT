@@ -39,6 +39,7 @@ from backend.data.collections.model import (
     expert_writer,
 )
 from backend.data.collections.rule_model import (
+    DATE_RULE_HOUR,
     MAX_RULE_DEPTH,
     MAX_RULES_PER_COLLECTION,
     RULE_DAILY_CAP,
@@ -592,7 +593,8 @@ def catalogue() -> dict[str, Any]:
             "row they link to and are deleted with it. Filter a link with is and "
             "the other row's key or title.",
             f"A rule runs its workflow as the user within 15 seconds of the change, "
-            f"never on a change its own run made; a chain of rules stops "
+            f"or a date_reached one once a morning, from {DATE_RULE_HOUR}:00 the "
+            f"user's time; never on a change its own run made; a chain of rules stops "
             f"{MAX_RULE_DEPTH} runs deep. {MAX_RULES_PER_COLLECTION} rules a "
             f"collection, each at most {RULE_HOURLY_CAP} runs an hour and "
             f"{RULE_DAILY_CAP} a day; past that it pauses until the user switches "

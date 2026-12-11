@@ -2,7 +2,7 @@
 days away in the owner's morning, once per row and date, within the caps."""
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from prisma.models import AgentGraph, Collection, CollectionRule, LibraryAgent, User
@@ -10,7 +10,7 @@ from prisma.models import AgentGraph, Collection, CollectionRule, LibraryAgent, 
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
-from . import db, rule_dispatch, rule_store
+from . import db, rule_dispatch, rule_store, rule_sweep
 from .model import CollectionError, FieldSpec, FieldType, workflow_writer
 from .rule_model import RuleSpec, RuleStart, RuleUpdate, RuleWorkflow
 from .schema import SchemaChange
@@ -141,6 +141,59 @@ async def test_a_date_rule_over_its_hourly_cap_pauses(
     assert rule.paused_reason == "Ran 1 times in an hour, its limit"
 
 
+async def test_a_rule_that_fails_its_claim_leaves_the_others_runs_started(
+    user_id: str,
+    invoices: str,
+    workflow: RuleWorkflow,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    await _add(user_id, "INV-1", "2026-11-28")
+    remind = await _rule(user_id, workflow, days=0)
+    chase = await rule_store.set_rule(
+        user_id,
+        "Invoices",
+        RuleSpec(
+            name="Chase",
+            event="date_reached",
+            field="due",
+            days=0,
+            workflow="w",
+            inputs={"invoice": "invoice"},
+        ),
+        workflow,
+    )
+    claim = rule_dispatch._claim_dated
+
+    async def times_out(rule_id: str, today: date, now: datetime):
+        if rule_id == chase.id:
+            raise RuntimeError("Transaction already closed")
+        return await claim(rule_id, today, now)
+
+    monkeypatch.setattr(rule_dispatch, "_claim_dated", times_out)
+    assert await _rule_ids(MORNING, user_id) == [remind.id]
+
+    # The failed claim rolled back unchecked, so the next pass that morning runs it.
+    monkeypatch.setattr(rule_dispatch, "_claim_dated", claim)
+    assert await _rule_ids(MORNING + timedelta(hours=1), user_id) == [chase.id]
+
+
+async def test_a_date_run_whose_start_was_lost_starts_once_in_a_later_morning(
+    user_id: str, invoices: str, workflow: RuleWorkflow
+):
+    await _add(user_id, "INV-1", "2026-11-28")
+    await _rule(user_id, workflow, days=0)
+    # Claimed, and the scheduler died before starting it.
+    assert await _invoices(MORNING, user_id) == ["INV-1"]
+    later = MORNING + rule_sweep.LOST_AFTER + timedelta(minutes=5)
+
+    by_changes = await _lost(later, user_id, dated=False)
+    by_mornings = await _lost(later, user_id, dated=True)
+    again = await _lost(later, user_id, dated=True)
+
+    # Only the date pass restarts a date rule's run.
+    assert (by_changes, by_mornings, again) == ([], ["INV-1"], [])
+
+
 async def test_a_switched_off_date_rule_runs_nothing(
     user_id: str, invoices: str, workflow: RuleWorkflow
 ):
@@ -151,6 +204,44 @@ async def test_a_switched_off_date_rule_runs_nothing(
     )
 
     assert await _invoices(MORNING, user_id) == []
+
+
+@pytest.mark.parametrize("event", ["field_changed", "row_added"])
+async def test_a_date_rule_replaced_mid_pass_neither_runs_nor_pauses(
+    user_id: str,
+    invoices: str,
+    workflow: RuleWorkflow,
+    monkeypatch: pytest.MonkeyPatch,
+    event: str,
+):
+    await _add(user_id, "INV-1", "2026-11-28")
+    remind = await _rule(user_id, workflow, days=0)
+    claim = rule_dispatch._claim_dated
+
+    # Replaced after the pass listed it as a date rule, before its claim locked it.
+    async def replaced_first(rule_id: str, today: date, now: datetime):
+        if rule_id == remind.id:
+            await rule_store.set_rule(
+                user_id,
+                "Invoices",
+                RuleSpec.model_validate(
+                    {
+                        "name": "Remind",
+                        "event": event,
+                        "field": "due" if event == "field_changed" else None,
+                        "workflow": "w",
+                        "inputs": {"invoice": "invoice"},
+                    }
+                ),
+                workflow,
+            )
+        return await claim(rule_id, today, now)
+
+    monkeypatch.setattr(rule_dispatch, "_claim_dated", replaced_first)
+
+    assert await _invoices(MORNING, user_id) == []
+    (rule,) = await rule_store.list_rules(user_id, "Invoices")
+    assert (rule.event, rule.paused_reason) == (event, None)
 
 
 async def test_a_date_rule_waits_for_its_morning_not_for_a_change(
@@ -245,6 +336,17 @@ async def _invoices(now: datetime, user_id: str) -> list[str]:
     """The invoices the morning pass at *now* started runs for, for this user;
     other tests' rules share the database."""
     starts: list[RuleStart] = await rule_dispatch.claim_date_rule_starts(now=now)
+    return sorted(str(s.inputs["invoice"]) for s in starts if s.user_id == user_id)
+
+
+async def _rule_ids(now: datetime, user_id: str) -> list[str]:
+    starts = await rule_dispatch.claim_date_rule_starts(now=now)
+    return [s.rule_id for s in starts if s.user_id == user_id]
+
+
+async def _lost(now: datetime, user_id: str, *, dated: bool) -> list[str]:
+    """The invoices whose lost runs a sweep at *now* starts again, for this user."""
+    starts = await rule_sweep.restart_lost_rule_starts(now=now, dated=dated)
     return sorted(str(s.inputs["invoice"]) for s in starts if s.user_id == user_id)
 
 
