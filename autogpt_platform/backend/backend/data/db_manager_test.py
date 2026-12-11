@@ -92,13 +92,6 @@ def test_add_store_agent_rpc_request_schema_is_constructible() -> None:
     manager._create_fastapi_endpoint(manager.add_store_agent_to_library)
 
 
-def test_owner_grant_validator_is_registered_on_rpc_service_and_client() -> None:
-    assert hasattr(DatabaseManager, "validate_execution_credentials_owner")
-    assert hasattr(DatabaseManagerAsyncClient, "validate_execution_credentials_owner")
-    manager = DatabaseManager()
-    manager._create_fastapi_endpoint(manager.validate_execution_credentials_owner)
-
-
 def test_shared_memory_access_is_registered_on_rpc_clients() -> None:
     for method in (
         "get_shared_memory_org_access",

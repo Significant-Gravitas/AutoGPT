@@ -6,15 +6,16 @@ import { Select } from "@/components/atoms/Select/Select";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Switch } from "@/components/atoms/Switch/Switch";
 import { Text } from "@/components/atoms/Text/Text";
-import { TeamBadge } from "@/components/contextual/TeamBadge/TeamBadge";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useEffect } from "react";
 
 import {
   capabilityLabel,
   capabilityOptions,
-  CredentialMode,
-  credentialModeOptions,
+  GrantCapability,
+  SHARING_NOT_ALLOWED,
+  sharingRestriction,
+  teamName,
 } from "./helpers";
 import { useShareAgentDialog } from "./useShareAgentDialog";
 
@@ -35,12 +36,10 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
     setCapability,
     followLatest,
     setFollowLatest,
-    credentialMode,
-    setCredentialMode,
-    isOwner,
     grants,
     isLoadingGrants,
     isGrantsError,
+    isNotAllowed,
     isSharing,
     canShare,
     handleShare,
@@ -53,17 +52,45 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
 
   if (!isEnabled) return null;
 
+  if (isNotAllowed) {
+    return (
+      <Dialog
+        controlled={{ isOpen, set: setIsOpen }}
+        styling={{ maxWidth: "34rem" }}
+        title="Share workflow"
+      >
+        <Dialog.Content>
+          <div className="flex flex-col gap-4" data-testid="share-agent-dialog">
+            <Text variant="body" tone="secondary">
+              Share “{agent.name}” with a team in your organization.
+            </Text>
+            <Text variant="small" tone="muted" data-testid="share-not-allowed">
+              {SHARING_NOT_ALLOWED}
+            </Text>
+          </div>
+        </Dialog.Content>
+      </Dialog>
+    );
+  }
+
+  const restriction = sharingRestriction(agent.owner_type);
+
   return (
     <Dialog
       controlled={{ isOpen, set: setIsOpen }}
       styling={{ maxWidth: "34rem" }}
-      title="Share agent"
+      title="Share workflow"
     >
       <Dialog.Content>
         <div className="flex flex-col gap-4" data-testid="share-agent-dialog">
           <Text variant="body" className="text-foreground-secondary">
             Share “{agent.name}” with a team in your organization.
           </Text>
+          {restriction ? (
+            <Text variant="small" tone="muted" data-testid="share-restriction">
+              {restriction}
+            </Text>
+          ) : null}
 
           <Select
             id="share-team"
@@ -79,14 +106,22 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
             size="small"
           />
 
-          <Select
-            id="share-capability"
-            label="Access"
-            value={capability}
-            onValueChange={setCapability}
-            options={capabilityOptions}
-            size="small"
-          />
+          <div className="flex flex-col gap-1">
+            <Select
+              id="share-capability"
+              label="Access"
+              value={capability}
+              onValueChange={setCapability}
+              options={capabilityOptions}
+              size="small"
+            />
+            {capability === GrantCapability.Execute ? (
+              <Text variant="small" tone="muted">
+                They run it with their own connections, or ones their team or
+                organization lets them use.
+              </Text>
+            ) : null}
+          </div>
 
           <div className="flex items-start justify-between gap-3">
             <div className="flex flex-col">
@@ -105,24 +140,6 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
               aria-label="Always share latest version"
             />
           </div>
-
-          {isOwner ? (
-            <div className="flex flex-col gap-1">
-              <Select
-                id="share-credential-mode"
-                label="Credentials"
-                value={credentialMode}
-                onValueChange={setCredentialMode}
-                options={credentialModeOptions}
-                size="small"
-              />
-              {credentialMode === CredentialMode.Owner ? (
-                <Text variant="small" className="text-warning-foreground">
-                  Runs use your connected accounts.
-                </Text>
-              ) : null}
-            </div>
-          ) : null}
 
           <div className="flex justify-end">
             <Button
@@ -157,7 +174,13 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
                     data-testid="share-grant-row"
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      <TeamBadge teamId={grant.principal_id} />
+                      <Text
+                        variant="small"
+                        weight="medium"
+                        className="truncate"
+                      >
+                        {teamName(teams, grant.principal_id)}
+                      </Text>
                       <Text
                         variant="small"
                         className="truncate text-foreground-tertiary"

@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 from types import SimpleNamespace
 from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock, call, patch
@@ -251,52 +250,39 @@ async def test_reference_only_credential_is_validated_without_outer_lease():
 
 
 @pytest.mark.asyncio
-async def test_owner_mode_revalidates_exact_grant_and_uses_owner_runtime_lease():
-    credentials = _codex_credentials("owner-cred")
-    lease = _lease(credentials)
+async def test_a_run_queued_to_use_its_owners_credentials_reads_only_its_runner():
+    """A run queued while grants could lend their owner's credentials, whose
+    node still names the owner's, reads the person running it alone: the
+    owner's store is never asked, and the node fails as for any connection
+    they don't have."""
     manager = MagicMock()
-    manager.acquire_lease = AsyncMock(return_value=lease)
-    captured: dict[str, object] = {}
-    block = _block_with_credentials({"credentials": CodexCredentialsInput}, captured)
-    owner_metadata = _credential_metadata("owner-cred")
-    node = _node(block, input_default={"credentials": owner_metadata})
-    context = ExecutionContext(
-        credentials_owner_id="owner-1",
-        credentials_grant_id="grant-1",
+    manager.acquire_lease = AsyncMock(side_effect=ValueError("not theirs"))
+    block = _block_with_credentials({"credentials": CodexCredentialsInput}, {})
+    block.input_schema.model_fields = {"credentials": SimpleNamespace(default=None)}
+    owners = _credential_metadata("owner-cred")
+    queued = ExecutionContext.model_validate(
+        {
+            "credentials_owner_id": "owner-1",
+            "credentials_grant_id": "grant-1",
+            "organization_id": "org-1",
+        }
     )
-    db_client = MagicMock()
-    db_client.validate_execution_credentials_owner = AsyncMock(return_value=True)
-    db_client.acquire_agent_graph_attachment_lease = AsyncMock(return_value="lease-1")
-    db_client.is_agent_graph_attachment_lease_active = AsyncMock(return_value=True)
-    db_client.release_agent_graph_attachment_lease = AsyncMock(return_value=True)
+    source = AsyncMock(return_value=None)
 
     with (
-        patch("backend.executor.manager.get_db_async_client", return_value=db_client),
         patch("backend.executor.manager.enforce_codex_access", new=AsyncMock()),
+        patch("backend.executor.run_credentials.shared_source", new=source),
+        pytest.raises(ValueError, match="not theirs"),
     ):
-        outputs = [
-            item
-            async for item in execute_node(
-                node,
-                _entry(
-                    {"credentials": _credential_metadata("consumer-injected")},
-                    execution_context=context,
-                ),
-                _processor(manager),
-            )
-        ]
+        async for _ in execute_node(
+            _node(block, input_default={"credentials": owners}),
+            _entry({"credentials": owners}, execution_context=queued),
+            _processor(manager),
+        ):
+            pass
 
-    assert outputs == [("response", "ok")]
-    db_client.validate_execution_credentials_owner.assert_awaited_once_with(
-        user_id="user-1",
-        graph_id="graph-1",
-        graph_version=1,
-        owner_user_id="owner-1",
-        grant_id="grant-1",
-    )
-    manager.acquire_lease.assert_awaited_once_with("owner-1", "owner-cred")
-    assert captured["credential_leases"] == {"credentials": lease}
-    lease.release.assert_awaited_once()
+    manager.acquire_lease.assert_awaited_once_with("user-1", "owner-cred")
+    source.assert_awaited_once_with(manager, "user-1", "org-1", "owner-cred")
 
 
 @pytest.mark.asyncio
@@ -473,295 +459,6 @@ async def test_a_run_hands_its_organization_to_picker_credentials():
 
     assert outputs == [("response", "ok")]
     assert picker.await_args.kwargs["organization_id"] == "org-1"
-
-
-@pytest.mark.asyncio
-async def test_owner_mode_never_reads_a_shared_connection():
-    """An OWNER-mode reference the owner's store lacks stays the owner's,
-    even in an organization: it never falls back to a team's or the
-    organization's connection."""
-    manager = MagicMock()
-    manager.acquire_lease = AsyncMock(side_effect=ValueError("the owner's is gone"))
-    block = _block_with_credentials({"credentials": CodexCredentialsInput}, {})
-    node = _node(
-        block, input_default={"credentials": _credential_metadata("owner-cred")}
-    )
-    context = ExecutionContext(
-        credentials_owner_id="owner-1",
-        credentials_grant_id="grant-1",
-        organization_id="org-1",
-    )
-    db_client = MagicMock()
-    db_client.validate_execution_credentials_owner = AsyncMock(return_value=True)
-    db_client.acquire_agent_graph_attachment_lease = AsyncMock(return_value="lease-1")
-    db_client.is_agent_graph_attachment_lease_active = AsyncMock(return_value=True)
-    db_client.release_agent_graph_attachment_lease = AsyncMock(return_value=True)
-    source = AsyncMock()
-
-    with (
-        patch("backend.executor.manager.get_db_async_client", return_value=db_client),
-        patch("backend.executor.manager.enforce_codex_access", new=AsyncMock()),
-        patch("backend.executor.run_credentials.shared_source", new=source),
-        contextlib.suppress(ValueError),
-    ):
-        async for _ in execute_node(
-            node, _entry({}, execution_context=context), _processor(manager)
-        ):
-            pass
-
-    source.assert_not_awaited()
-    manager.acquire_lease.assert_awaited_once_with("owner-1", "owner-cred")
-
-
-@pytest.mark.asyncio
-async def test_revoked_owner_grant_fails_before_credential_access():
-    manager = MagicMock()
-    manager.acquire_lease = AsyncMock()
-    block = _block_with_credentials({"credentials": CodexCredentialsInput}, {})
-    owner_metadata = _credential_metadata("owner-cred")
-    context = ExecutionContext(
-        credentials_owner_id="owner-1",
-        credentials_grant_id="grant-1",
-    )
-    db_client = MagicMock()
-    db_client.validate_execution_credentials_owner = AsyncMock(return_value=False)
-    db_client.acquire_agent_graph_attachment_lease = AsyncMock(return_value="lease-1")
-    db_client.is_agent_graph_attachment_lease_active = AsyncMock(return_value=True)
-    db_client.release_agent_graph_attachment_lease = AsyncMock(return_value=True)
-
-    with (
-        patch("backend.executor.manager.get_db_async_client", return_value=db_client),
-        pytest.raises(ValueError, match="authorization changed"),
-    ):
-        await anext(
-            execute_node(
-                _node(block, input_default={"credentials": owner_metadata}),
-                _entry({"credentials": owner_metadata}, execution_context=context),
-                _processor(manager),
-            )
-        )
-
-    manager.acquire_lease.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_incomplete_owner_authorization_context_fails_closed():
-    manager = MagicMock()
-    manager.acquire_lease = AsyncMock()
-    block = _block_with_credentials({"credentials": CodexCredentialsInput}, {})
-    context = ExecutionContext(credentials_owner_id="owner-1")
-
-    with pytest.raises(ValueError, match="Incomplete OWNER"):
-        await anext(
-            execute_node(
-                _node(block),
-                _entry(
-                    {"credentials": _credential_metadata("owner-cred")},
-                    execution_context=context,
-                ),
-                _processor(manager),
-            )
-        )
-
-    manager.acquire_lease.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_owner_mode_rejects_user_controlled_code_before_credential_access():
-    manager = MagicMock()
-    manager.acquire_lease = AsyncMock()
-    block = _block_with_credentials({"credentials": CodexCredentialsInput}, {})
-    block.allow_owner_credentials = False
-    context = ExecutionContext(
-        credentials_owner_id="owner-1",
-        credentials_grant_id="grant-1",
-    )
-    db_client = MagicMock()
-    db_client.validate_execution_credentials_owner = AsyncMock(return_value=True)
-    db_client.acquire_agent_graph_attachment_lease = AsyncMock(return_value="lease-1")
-    db_client.is_agent_graph_attachment_lease_active = AsyncMock(return_value=True)
-    db_client.release_agent_graph_attachment_lease = AsyncMock(return_value=True)
-
-    with (
-        patch("backend.executor.manager.get_db_async_client", return_value=db_client),
-        pytest.raises(ValueError, match="user-controlled code"),
-    ):
-        await anext(
-            execute_node(
-                _node(
-                    block,
-                    input_default={"credentials": _credential_metadata("owner-cred")},
-                ),
-                _entry(
-                    {"credentials": _credential_metadata("owner-cred")},
-                    execution_context=context,
-                ),
-                _processor(manager),
-            )
-        )
-
-    manager.acquire_lease.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_owner_reference_only_credential_rejected_before_lookup():
-    manager = MagicMock()
-    manager.get = AsyncMock()
-    manager.acquire_lease = AsyncMock()
-    block = _block_with_credentials(
-        {"codex_credentials": CodexCredentialsInput},
-        {},
-        reference_only_fields={"codex_credentials"},
-    )
-    owner_metadata = _credential_metadata("owner-cred")
-    context = ExecutionContext(
-        credentials_owner_id="owner-1",
-        credentials_grant_id="grant-1",
-    )
-    db_client = MagicMock()
-    db_client.validate_execution_credentials_owner = AsyncMock(return_value=True)
-    db_client.acquire_agent_graph_attachment_lease = AsyncMock(return_value="lease-1")
-    db_client.is_agent_graph_attachment_lease_active = AsyncMock(return_value=True)
-    db_client.release_agent_graph_attachment_lease = AsyncMock(return_value=True)
-
-    with (
-        patch("backend.executor.manager.get_db_async_client", return_value=db_client),
-        pytest.raises(ValueError, match="runtime-managed"),
-    ):
-        await anext(
-            execute_node(
-                _node(
-                    block,
-                    input_default={"codex_credentials": owner_metadata},
-                ),
-                _entry(
-                    {"codex_credentials": owner_metadata},
-                    execution_context=context,
-                ),
-                _processor(manager),
-            )
-        )
-
-    manager.get.assert_not_awaited()
-    manager.acquire_lease.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_inactive_owner_reference_only_credential_stays_inactive_at_runtime():
-    manager = MagicMock()
-    manager.get = AsyncMock()
-    manager.acquire_lease = AsyncMock()
-    captured: dict[str, object] = {}
-    # "platform" is declared credential-free, so the attached owner
-    # reference is inactive for this run.
-    block = _discriminated_reference_block(captured)
-    owner_metadata = _credential_metadata("stale-owner-cred")
-    context = ExecutionContext(
-        credentials_owner_id="owner-1",
-        credentials_grant_id="grant-1",
-    )
-    db_client = MagicMock()
-    db_client.validate_execution_credentials_owner = AsyncMock(return_value=True)
-    db_client.acquire_agent_graph_attachment_lease = AsyncMock(return_value="lease-1")
-    db_client.is_agent_graph_attachment_lease_active = AsyncMock(return_value=True)
-    db_client.release_agent_graph_attachment_lease = AsyncMock(return_value=True)
-
-    with patch("backend.executor.manager.get_db_async_client", return_value=db_client):
-        outputs = [
-            item
-            async for item in execute_node(
-                _node(
-                    block,
-                    input_default={
-                        "transport": "platform",
-                        "codex_credentials": owner_metadata,
-                    },
-                ),
-                _entry(
-                    {
-                        "transport": "platform",
-                        "codex_credentials": owner_metadata,
-                    },
-                    execution_context=context,
-                ),
-                _processor(manager),
-            )
-        ]
-
-    assert outputs == [("response", "ok")]
-    manager.get.assert_not_awaited()
-    manager.acquire_lease.assert_not_awaited()
-    assert captured["input_data"]["codex_credentials"] is None
-
-
-@pytest.mark.asyncio
-async def test_consumer_activating_owner_reference_only_credential_fails_closed():
-    manager = MagicMock()
-    manager.get = AsyncMock()
-    block = _block_with_credentials(
-        {"codex_credentials": CodexCredentialsInput},
-        {},
-        reference_only_fields={"codex_credentials"},
-        credential_discriminators={
-            "codex_credentials": ("transport", {"codex": ProviderName.CODEX})
-        },
-    )
-    owner_metadata = _credential_metadata("stale-owner-cred")
-    context = ExecutionContext(
-        credentials_owner_id="owner-1",
-        credentials_grant_id="grant-1",
-    )
-    db_client = MagicMock()
-    db_client.validate_execution_credentials_owner = AsyncMock(return_value=True)
-    db_client.acquire_agent_graph_attachment_lease = AsyncMock(return_value="lease-1")
-    db_client.is_agent_graph_attachment_lease_active = AsyncMock(return_value=True)
-    db_client.release_agent_graph_attachment_lease = AsyncMock(return_value=True)
-
-    with (
-        patch("backend.executor.manager.get_db_async_client", return_value=db_client),
-        pytest.raises(ValueError, match="runtime-managed"),
-    ):
-        await anext(
-            execute_node(
-                _node(
-                    block,
-                    input_default={
-                        "transport": "platform",
-                        "codex_credentials": owner_metadata,
-                    },
-                ),
-                _entry(
-                    {
-                        "transport": "codex",
-                        "codex_credentials": owner_metadata,
-                    },
-                    execution_context=context,
-                ),
-                _processor(manager),
-            )
-        )
-
-    manager.get.assert_not_awaited()
-
-
-def test_owner_credential_log_redaction_removes_ids_and_titles():
-    from backend.executor.manager import _redact_owner_credentials_from_log
-
-    redacted = _redact_owner_credentials_from_log(
-        {
-            "credentials": {"id": "secret-id", "title": "Owner account"},
-            "file": {
-                "id": "resource-id",
-                "_credentials_id": "secret-picker-id",
-                "name": "Quarterly plan",
-            },
-        },
-        {"credentials": "secret-id", "file": "secret-picker-id"},
-    )
-
-    assert redacted["credentials"] == "<owner credential redacted>"
-    assert "_credentials_id" not in redacted["file"]
-    assert redacted["file"]["id"] == "resource-id"
 
 
 def _discriminated_reference_block(

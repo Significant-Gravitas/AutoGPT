@@ -39,11 +39,9 @@ from backend.data import redis_client as redis
 from backend.data.block import BlockInput, BlockOutput, BlockOutputEntry
 from backend.data.db_accessors import (
     LIVE_LEASE_IDLE_SECONDS,
-    AgentGraphAttachmentLeaseGuard,
     LiveResourceAccessGuard,
     LiveResourceAccessRevoked,
     LiveResourceLeaseGuard,
-    acquire_named_lease,
     acquire_named_live_resource_lease,
     acquire_named_live_resource_lease_sync,
     experts_db,
@@ -169,7 +167,6 @@ from .utils import (
     LogMetadata,
     NodeExecutionProgress,
     create_execution_queue_config,
-    owner_referenced_credentials,
     validate_exec,
 )
 
@@ -537,51 +534,6 @@ def execute_graph(
         processor.wait_for_nodes_to_end(cluster_lock)
 
 
-async def _revalidate_owner_credentials(
-    execution_context: ExecutionContext,
-    *,
-    user_id: str,
-    graph_id: str,
-    graph_version: int,
-) -> None:
-    """Fail closed if an OWNER grant or team membership changed after queueing."""
-    owner_id = execution_context.credentials_owner_id
-    grant_id = execution_context.credentials_grant_id
-    if owner_id is None and grant_id is None:
-        return
-    if owner_id is None or grant_id is None:
-        raise ValueError("Incomplete OWNER credential authorization context")
-
-    is_authorized = await get_db_async_client().validate_execution_credentials_owner(
-        user_id=user_id,
-        graph_id=graph_id,
-        graph_version=graph_version,
-        owner_user_id=owner_id,
-        grant_id=grant_id,
-    )
-    if not is_authorized:
-        raise ValueError(
-            "OWNER credential authorization changed after this run was queued; "
-            "the grant and active team membership must still match"
-        )
-
-
-def _redact_owner_credentials_from_log(
-    input_data: dict[str, Any],
-    owner_references: dict[str, str],
-) -> dict[str, Any]:
-    redacted = dict(input_data)
-    for field_name in owner_references:
-        value = redacted.get(field_name)
-        if isinstance(value, dict) and "_credentials_id" in value:
-            redacted[field_name] = {
-                key: item for key, item in value.items() if key != "_credentials_id"
-            }
-        else:
-            redacted[field_name] = "<owner credential redacted>"
-    return redacted
-
-
 # How often a worker held for a stopped node that hasn't ended says so again
 STOPPED_NODE_WARNING_SECONDS = 600
 
@@ -757,60 +709,19 @@ async def execute_node(
     nodes_to_skip: Optional[set[str]] = None,
 ) -> BlockOutput:
     with credential_scope(data.execution_context.organization_id):
-        grant_id = data.execution_context.credentials_grant_id
-        lease_id: str | None = None
-        attachment_guard: AgentGraphAttachmentLeaseGuard | None = None
-        db_client = get_db_async_client()
+        iterator = _execute_node_authorized(
+            node,
+            data,
+            execution_processor,
+            execution_stats,
+            nodes_input_masks,
+            nodes_to_skip,
+        )
         try:
-            if grant_id is not None:
-                # An OWNER grant runs one member's workflow for another, so
-                # the workflow's org, the grant's, has two members and is a
-                # team org (a personal org has one), whatever org the run is
-                # in. Naming no orgs holds the lease under team_orgs
-                # (`backend.data.lease_policy.holds_lease`).
-                lease_id = await acquire_named_lease(
-                    db_client,
-                    lambda name: db_client.acquire_agent_graph_attachment_lease(
-                        [data.graph_id], lease_id=name, organization_ids=None
-                    ),
-                    db_client.release_agent_graph_attachment_lease,
-                )
-                attachment_guard = AgentGraphAttachmentLeaseGuard(db_client, lease_id)
-            await _revalidate_owner_credentials(
-                data.execution_context,
-                user_id=data.user_id,
-                graph_id=data.graph_id,
-                graph_version=data.graph_version,
-            )
-            iterator = _execute_node_authorized(
-                node,
-                data,
-                execution_processor,
-                execution_stats,
-                nodes_input_masks,
-                nodes_to_skip,
-            )
-            try:
-                while True:
-                    action = anext(iterator)
-                    try:
-                        output = (
-                            await attachment_guard.run(action)
-                            if attachment_guard is not None
-                            else await action
-                        )
-                    except StopAsyncIteration:
-                        break
-                    yield output
-            finally:
-                await iterator.aclose()
+            async for output in iterator:
+                yield output
         finally:
-            if lease_id is not None and not await release_live_lease(
-                db_client.release_agent_graph_attachment_lease, lease_id
-            ):
-                raise RuntimeError(
-                    "OWNER grant authorization lease expired during execution"
-                )
+            await iterator.aclose()
 
 
 async def _execute_node_authorized(
@@ -982,38 +893,7 @@ async def _execute_node_authorized(
     runtime_credential_leases: dict[str, CredentialLease] = {}
     expert_allowed_credentials: set[str] | None = None
 
-    # OWNER-mode grant runs: the consumer reaches this graph only via a
-    # team grant whose credentialMode is OWNER, so the graph's OWN stored
-    # credential references resolve against the graph owner's credential
-    # store, not the executing consumer's. Set once at execution-start (see
-    # ``resolve_execution_credentials_owner``); ``None`` for every normal run.
-    # We deliberately re-read the reference from ``node.input_default`` (the
-    # owner's baked-in value) rather than trusting ``input_data`` — a consumer
-    # must never be able to redirect the lookup to an arbitrary id in the
-    # owner's store; each allowed reference stays bound to its baked field.
-    credentials_owner_id = execution_context.credentials_owner_id
-    if credentials_owner_id and not node_block.allow_owner_credentials:
-        raise ValueError(
-            "OWNER credential mode is not allowed for blocks that execute "
-            "user-controlled code"
-        )
-    owner_references: dict[str, str] = (
-        owner_referenced_credentials(node.input_default, input_model)
-        if credentials_owner_id
-        else {}
-    )
-    owner_field_values = {
-        info["field_name"]: node.input_default[info["field_name"]]
-        for info in input_model.get_auto_credentials_fields().values()
-        if info["field_name"] in owner_references
-        and isinstance(node.input_default.get(info["field_name"]), dict)
-    }
-    log_metadata.debug(
-        "Executed node with input",
-        input=json.dumps(
-            _redact_owner_credentials_from_log(input_data, owner_references)
-        ),
-    )
+    log_metadata.debug("Executed node with input", input=json.dumps(input_data))
 
     try:
         # Handle regular credentials fields
@@ -1047,21 +927,7 @@ async def _execute_node_authorized(
                 extra_exec_kwargs[field_name] = _dry_run_creds
                 continue
 
-            # OWNER mode ignores consumer-supplied credential overrides and
-            # resolves only the graph owner's baked reference.
-            resolve_user_id = user_id
-            owner_ref = (
-                node.input_default.get(field_name) if credentials_owner_id else None
-            )
-            if (
-                credentials_owner_id
-                and isinstance(owner_ref, dict)
-                and owner_references.get(field_name) == owner_ref.get("id")
-            ):
-                field_value = owner_ref
-                resolve_user_id = credentials_owner_id
-            else:
-                field_value = input_data.get(field_name)
+            field_value = input_data.get(field_name)
 
             if not field_value or (
                 isinstance(field_value, dict) and not field_value.get("id")
@@ -1096,18 +962,9 @@ async def _execute_node_authorized(
                         f"'{field_name}' have not been granted to this expert. "
                         f"Grant them on the expert's Integrations page."
                     )
-            if resolve_user_id != user_id:
-                # Do not copy the owner's credential title into the consumer's
-                # execution record. Secrets are never written to input_data.
-                credentials_meta = credentials_meta.model_copy(update={"title": None})
             # Write normalized values back so JSON schema validation also passes
             # (model_validator may have fixed legacy formats like "ProviderName.MCP")
             input_data[field_name] = credentials_meta.model_dump(mode="json")
-            if resolve_user_id != user_id and field_info.credential_reference_only:
-                raise ValueError(
-                    "OWNER credential mode does not support runtime-managed "
-                    f"credential references (field '{field_name}')"
-                )
             # A person's run reads their own store first, then a team's or the
             # organization's connection they may use there.
             if field_info.credential_reference_only:
@@ -1117,11 +974,10 @@ async def _execute_node_authorized(
                     ),
                     creds_manager,
                     user_id=user_id,
-                    resolve_user_id=resolve_user_id,
                     organization_id=execution_context.organization_id,
                     credentials_id=credentials_meta.id,
                 )
-                if read_key not in (user_id, resolve_user_id):
+                if read_key != user_id:
                     input_data[field_name] = _untitled(credentials_meta)
                 if not (
                     provider_matches(
@@ -1132,7 +988,7 @@ async def _execute_node_authorized(
                 ):
                     raise ValueError(
                         f"Credentials #{credentials_meta.id} for user "
-                        f"#{resolve_user_id} not found"
+                        f"#{user_id} not found"
                     )
                 if provider_matches(credentials.provider, "codex"):
                     await enforce_codex_access(user_id)
@@ -1144,29 +1000,11 @@ async def _execute_node_authorized(
                     ),
                     creds_manager,
                     user_id=user_id,
-                    resolve_user_id=resolve_user_id,
                     organization_id=execution_context.organization_id,
                     credentials_id=credentials_meta.id,
                 )
             except ValueError:
                 # Credential was deleted or doesn't exist.
-                if resolve_user_id != user_id:
-                    # OWNER mode never falls back to the consumer's store.
-                    if input_model.model_fields[field_name].default is not None:
-                        log_metadata.warning(
-                            f"Owner credential #{credentials_meta.id} for field "
-                            f"'{field_name}' not found, running without (optional)"
-                        )
-                        input_data[field_name] = None
-                        continue
-                    raise ValueError(
-                        f"Graph #{graph_id} is shared to run on its owner's "
-                        f"credentials, but the owner's credential "
-                        f"#{credentials_meta.id} for field '{field_name}' is "
-                        "unavailable (missing, deleted, or revoked). The graph "
-                        "owner must reconnect it."
-                    )
-                # Consumer mode preserves the existing optional-field behavior.
                 if input_model.model_fields[field_name].default is not None:
                     log_metadata.warning(
                         f"Credentials #{credentials_meta.id} not found, "
@@ -1175,9 +1013,9 @@ async def _execute_node_authorized(
                     input_data[field_name] = None
                     continue
                 raise
-            if read_key not in (user_id, resolve_user_id):
+            if read_key != user_id:
                 # A team's or the organization's: its title stays out of the
-                # run's record, as an owner's does.
+                # run's record.
                 input_data[field_name] = _untitled(credentials_meta)
             if lease is not None:
                 credential_leases[field_name] = lease
@@ -1190,7 +1028,7 @@ async def _execute_node_authorized(
             ):
                 raise ValueError(
                     f"Credentials #{credentials_meta.id} for user "
-                    f"#{resolve_user_id} not found"
+                    f"#{user_id} not found"
                 )
             if (
                 not simulate
@@ -1212,8 +1050,6 @@ async def _execute_node_authorized(
             input_data=input_data,
             creds_manager=creds_manager,
             user_id=user_id,
-            credentials_owner_id=credentials_owner_id,
-            owner_field_values=owner_field_values,
             expert_id=execution_context.expert_id,
             organization_id=execution_context.organization_id,
         )

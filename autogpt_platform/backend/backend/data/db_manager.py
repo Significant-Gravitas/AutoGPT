@@ -182,10 +182,6 @@ from backend.data.execution import (
     upsert_execution_output,
 )
 from backend.data.feedback_prompts import claim_feedback_prompt, count_feedback_prompts
-from backend.data.grants import (
-    resolve_execution_credentials_owner,
-    validate_execution_credentials_owner,
-)
 from backend.data.graph import (
     get_connected_output_nodes,
     get_copied_graph_ids,
@@ -625,8 +621,6 @@ class DatabaseManager(AppService):
     update_library_agent = _(update_library_agent)
     update_graph_in_library = _(update_graph_in_library)
     validate_graph_execution_permissions = _(validate_graph_execution_permissions)
-    resolve_execution_credentials_owner = _(resolve_execution_credentials_owner)
-    validate_execution_credentials_owner = _(validate_execution_credentials_owner)
     setup_triggered_preset = _(setup_triggered_preset)
     update_triggered_preset = _(update_triggered_preset)
     delete_preset_with_webhook_cleanup = _(delete_preset_with_webhook_cleanup)
@@ -1218,8 +1212,6 @@ class DatabaseManagerClient(AppServiceClient):
     list_library_agents = _(d.list_library_agents)
     add_store_agent_to_library = _(d.add_store_agent_to_library)
     validate_graph_execution_permissions = _(d.validate_graph_execution_permissions)
-    resolve_execution_credentials_owner = _(d.resolve_execution_credentials_owner)
-    validate_execution_credentials_owner = _(d.validate_execution_credentials_owner)
 
     acquire_platform_link_lease = _(d.acquire_platform_link_lease)
     release_platform_link_lease = _(d.release_platform_link_lease)
@@ -1419,8 +1411,6 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     update_library_agent = d.update_library_agent
     update_graph_in_library = d.update_graph_in_library
     validate_graph_execution_permissions = d.validate_graph_execution_permissions
-    resolve_execution_credentials_owner = d.resolve_execution_credentials_owner
-    validate_execution_credentials_owner = d.validate_execution_credentials_owner
     setup_triggered_preset = d.setup_triggered_preset
     update_triggered_preset = d.update_triggered_preset
     delete_preset_with_webhook_cleanup = d.delete_preset_with_webhook_cleanup

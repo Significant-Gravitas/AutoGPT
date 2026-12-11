@@ -19,23 +19,51 @@ const agent = {
   team_id: "default-team",
 } as LibraryAgent;
 
-beforeEach(() => {
+const TEAM_ORG = {
+  id: "org-1",
+  name: "Acme",
+  slug: "acme",
+  avatarUrl: null,
+  isPersonal: false,
+  memberCount: 3,
+};
+const DEFAULT_TEAM = {
+  id: "default-team",
+  orgId: "org-1",
+  name: "Everyone",
+  slug: "everyone",
+  isDefault: true,
+  joinPolicy: "open",
+};
+const GROWTH_TEAM = {
+  id: "team-a",
+  orgId: "org-1",
+  name: "Growth",
+  slug: "growth",
+  isDefault: false,
+  joinPolicy: "closed",
+};
+
+function seed({
+  isPersonal = false,
+  teams = [DEFAULT_TEAM, GROWTH_TEAM],
+} = {}) {
   useOrgTeamStore.setState({
     activeOrgID: "org-1",
     activeTeamID: "default-team",
     isLoaded: true,
-    teams: [
-      {
-        id: "team-a",
-        orgId: "org-1",
-        name: "Growth",
-        slug: "growth",
-        isDefault: false,
-        joinPolicy: "closed",
-      },
-    ],
+    orgs: [{ ...TEAM_ORG, isPersonal }],
+    teams,
   });
-});
+}
+
+function openMenu() {
+  fireEvent.pointerDown(screen.getByRole("button", { name: "More actions" }), {
+    button: 0,
+  });
+}
+
+beforeEach(() => seed());
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -65,15 +93,24 @@ describe.each([
     expect(screen.queryByTestId("share-agent-dialog")).toBeNull();
   });
 
-  it("offers no team sharing while teams are hidden, even when enabled", async () => {
+  it("offers sharing with a team in a team organization", async () => {
     vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
     render(<Menu agent={agent} />);
-    fireEvent.pointerDown(
-      screen.getByRole("button", { name: "More actions" }),
-      {
-        button: 0,
-      },
-    );
+    openMenu();
+
+    expect(
+      await screen.findByRole("menuitem", { name: "Share with a team" }),
+    ).toBeDefined();
+  });
+
+  it.each([
+    ["in a personal workspace", { isPersonal: true }],
+    ["before the organization's teams load", { teams: [] }],
+  ])("offers no sharing %s", async (_case, scope) => {
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+    seed(scope);
+    render(<Menu agent={agent} />);
+    openMenu();
 
     expect(
       await screen.findByRole("menuitem", { name: "Edit workflow" }),

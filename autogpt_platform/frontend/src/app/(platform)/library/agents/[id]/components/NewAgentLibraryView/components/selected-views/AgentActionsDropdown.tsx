@@ -31,6 +31,7 @@ import {
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
 import { exportAsJSONFile } from "@/lib/utils";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
@@ -40,6 +41,7 @@ import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
 import { ShareAgentDialog } from "@/app/(platform)/library/components/ShareAgentDialog/ShareAgentDialog";
+import { canShareWithATeam } from "@/app/(platform)/library/components/ShareAgentDialog/helpers";
 import { getBuilderHref } from "@/services/org-team/builder";
 
 interface Props {
@@ -77,9 +79,9 @@ export function AgentActionsDropdown({
   const [showDeleteRunDialog, setShowDeleteRunDialog] = useState(false);
   const [showShareDialog, setShowShareDialog] = useState(false);
 
-  // Share only makes sense once the user has teams; the backend enforces
-  // owner/admin rights and any 400 is surfaced via the dialog's toast.
-  const hasTeams = false;
+  // Share only makes sense in a team organization; the backend enforces
+  // owner/admin rights and the dialog's toast shows a refusal.
+  const canShare = useOrgTeamStore(canShareWithATeam);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
 
   const { mutateAsync: deleteSchedule } = useDeleteV1DeleteExecutionSchedule({
@@ -243,7 +245,7 @@ export function AgentActionsDropdown({
           <DropdownMenuItem onClick={handleExport}>
             Export workflow to file
           </DropdownMenuItem>
-          {showOrgSettings && hasTeams ? (
+          {showOrgSettings && canShare ? (
             <DropdownMenuItem
               onClick={() => setShowShareDialog(true)}
               data-testid="agent-actions-share"
@@ -359,7 +361,7 @@ export function AgentActionsDropdown({
         </Dialog.Content>
       </Dialog>
 
-      {hasTeams ? (
+      {canShare ? (
         <ShareAgentDialog
           agent={agent}
           isOpen={showShareDialog}

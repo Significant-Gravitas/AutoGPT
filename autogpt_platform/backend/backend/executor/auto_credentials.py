@@ -5,9 +5,8 @@ CoPilot direct-block-execution path (``backend/copilot/tools/helpers.py``)
 so both handle ``_credentials_id`` payloads identically.
 """
 
-import copy
 import logging
-from typing import Any, Mapping
+from typing import Any
 
 from backend.blocks._base import BlockSchema
 from backend.data.db_accessors import experts_db
@@ -36,8 +35,6 @@ async def acquire_auto_credentials(
     input_data: dict[str, Any],
     creds_manager: IntegrationCredentialsManager,
     user_id: str,
-    credentials_owner_id: str | None = None,
-    owner_field_values: Mapping[str, Mapping[str, Any]] | None = None,
     expert_id: str | None = None,
     organization_id: str | None = None,
 ) -> tuple[dict[str, Any], list[CredentialLease]]:
@@ -53,13 +50,6 @@ async def acquire_auto_credentials(
         (extra_exec_kwargs, locks): kwargs to inject into block execution,
         and credential locks to release after execution completes.
 
-    Args:
-        credentials_owner_id: Graph owner for an OWNER-mode grant run.
-        owner_field_values: Field-bound picker values from the graph's baked
-            ``input_default``. OWNER mode replaces the entire matching picker
-            value with this trusted copy, so a consumer cannot pair an owner's
-            credential id with another field or arbitrary resource id.
-
     Raises:
         MissingAutoCredentialsError: when a field is missing or lacks a
             ``_credentials_id``. Caller can decide whether to surface a
@@ -68,24 +58,13 @@ async def acquire_auto_credentials(
     """
     extra_exec_kwargs: dict[str, Any] = {}
     leases: list[CredentialLease] = []
-    owner_field_values = owner_field_values or {}
     allowed: set[str] | None = None
 
     try:
         for kwarg_name, info in input_model.get_auto_credentials_fields().items():
             field_name = info["field_name"]
             provider = info.get("config", {}).get("provider", "external service")
-            owner_field_data = owner_field_values.get(field_name)
-            uses_owner = (
-                credentials_owner_id is not None and owner_field_data is not None
-            )
-            field_data = (
-                copy.deepcopy(owner_field_data)
-                if uses_owner
-                else input_data.get(field_name)
-            )
-            if uses_owner:
-                input_data[field_name] = field_data
+            field_data = input_data.get(field_name)
 
             if field_data and isinstance(field_data, dict):
                 if "_credentials_id" in field_data:
@@ -103,11 +82,6 @@ async def acquire_auto_credentials(
                             f"builder and re-select the file."
                         )
                     file_name = field_data.get("name", "selected file")
-                    resolve_user_id = (
-                        credentials_owner_id
-                        if uses_owner and credentials_owner_id is not None
-                        else user_id
-                    )
                     if expert_id is not None and not is_system_credential(cred_id):
                         if allowed is None:
                             allowed = set(
@@ -127,23 +101,10 @@ async def acquire_auto_credentials(
                             lambda manager, key: manager.acquire_lease(key, cred_id),
                             creds_manager,
                             user_id=user_id,
-                            resolve_user_id=resolve_user_id,
                             organization_id=organization_id,
                             credentials_id=cred_id,
                         )
                     except ValueError:
-                        if resolve_user_id != user_id:
-                            # OWNER mode: the graph owner's referenced file
-                            # credential is gone. Fail loudly — never fall back
-                            # to the consumer's store.
-                            raise ValueError(
-                                f"{provider.capitalize()} credentials for "
-                                f"'{file_name}' in field '{field_name}' are "
-                                f"shared to run on the graph owner's account, "
-                                f"but the owner's credential is unavailable "
-                                f"(missing, deleted, or revoked). The graph "
-                                f"owner must re-select the file."
-                            )
                         raise ValueError(
                             f"{provider.capitalize()} credentials for "
                             f"'{file_name}' in field '{field_name}' are not "
