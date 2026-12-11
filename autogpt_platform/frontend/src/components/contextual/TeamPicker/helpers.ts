@@ -29,7 +29,6 @@ export const CreateSurface = {
   BuilderSchedule: "builder-schedule",
   LibraryFolder: "library-folder",
   LibraryUpload: "library-upload",
-  ScheduleAgent: "schedule-agent",
   ApiKey: "api-key",
   MarketplaceAdd: "marketplace-add",
   Copilot: "copilot",

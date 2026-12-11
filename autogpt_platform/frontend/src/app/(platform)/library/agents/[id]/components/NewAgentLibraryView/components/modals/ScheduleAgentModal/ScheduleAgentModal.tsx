@@ -9,8 +9,6 @@ import { ScheduleKeysNotice } from "./components/ScheduleKeysNotice/ScheduleKeys
 import { useScheduleAgentModal } from "./useScheduleAgentModal";
 import { useScheduleKeys } from "./useScheduleKeys";
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
-import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
-import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 
 interface Props {
   isOpen: boolean;
@@ -49,8 +47,6 @@ export function ScheduleAgentModal({
     handleSetScheduleName,
     handleSetCronExpression,
     resetForm,
-    teamId,
-    setTeamId,
     isReady,
   } = useScheduleAgentModal(agent, inputValues, credentials, {
     onCreateSchedule: (schedule) => {
@@ -104,14 +100,6 @@ export function ScheduleAgentModal({
               onCronExpressionChange={handleSetCronExpression}
               onValidityChange={setIsScheduleFormValid}
             />
-            <div className="mt-4">
-              <TeamPicker
-                surfaceKey={CreateSurface.ScheduleAgent}
-                value={teamId}
-                onChange={setTeamId}
-                wrapperClassName="!mb-0"
-              />
-            </div>
             <ScheduleKeysNotice
               replacedKeys={replacedKeys}
               usesFormKeys={usesFormKeys}

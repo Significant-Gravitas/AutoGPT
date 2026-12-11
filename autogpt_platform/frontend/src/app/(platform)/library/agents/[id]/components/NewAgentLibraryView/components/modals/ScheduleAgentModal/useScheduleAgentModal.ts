@@ -37,13 +37,11 @@ export function useScheduleAgentModal(
   const [cronExpression, setCronExpression] = useState(
     agent.recommended_schedule_cron || "0 9 * * 1",
   );
-  const teamId = agent.team_id ?? null;
   const isReady = true;
-  const hasTeams = false;
-  function setTeamId(_teamId: string | null) {}
+  // A schedule for a saved workflow belongs to that workflow's team.
   const teamRequestInit = getTenantRequestInit(
     agent.organization_id ?? null,
-    teamId,
+    agent.team_id ?? null,
   );
 
   const createScheduleMutation = useCreateSchedule({
@@ -143,10 +141,6 @@ export function useScheduleAgentModal(
     // Loading state
     isCreatingSchedule: createScheduleMutation.isPending,
 
-    // Team ownership
-    teamId,
-    setTeamId,
-    hasTeams,
     isReady,
 
     // Actions
