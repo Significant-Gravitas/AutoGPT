@@ -10,7 +10,7 @@ from typing import AsyncIterator
 import prisma.models
 import pytest
 import pytest_asyncio
-from prisma.enums import OwnerType
+from prisma.enums import OwnerType, ResourceVisibility
 
 from backend.api.features.library._add_to_library import library_scope_key
 from backend.api.features.orgs import db as orgs_db
@@ -66,6 +66,11 @@ async def test_a_deleted_private_teams_agents_and_runs_stay_in_it(
         user_id=author,
         organization_id=org.id,
         team_id=team.id,
+    )
+    # Shared with the team, so the teammate reaches it through the team alone:
+    # a run nobody shared is its author's only.
+    await prisma.models.AgentGraphExecution.prisma().update(
+        where={"id": run.id}, data={"visibility": ResourceVisibility.TEAM}
     )
 
     assert await _sees(teammate, org.id, graph.id, run.id) == (True, True)
