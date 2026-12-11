@@ -412,15 +412,14 @@ class TestLogSystemCredentialCost:
 
     @pytest.mark.asyncio
     async def test_round_instead_of_int_for_microdollars(self):
-        # 0.0015 * 1_000_000 = 1499.9999999... with float math
-        # round() should give 1500, int() would give 1499
+        # $0.0000029 is 2.9 microdollars: round() gives 3, int() would give 2
         db_client = await _log_cost(
             {"credentials": {"id": "sys-cred", "provider": "openai"}},
-            NodeExecutionStats(provider_cost=0.0015),
+            NodeExecutionStats(provider_cost=2.9e-06),
         )
 
         entry = db_client.log_platform_cost.call_args[0][0]
-        assert entry.cost_microdollars == 1500
+        assert entry.cost_microdollars == 3
 
     @pytest.mark.asyncio
     async def test_per_run_metadata_has_no_provider_cost_raw(self):
