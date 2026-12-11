@@ -61,6 +61,8 @@ export function ComputerScreen({ link, title, onClose }: Props) {
               javaScriptCanOpenWindowsAutomatically={false}
               allowsLinkPreview={false}
               keyboardDisplayRequiresUserAction={false}
+              accessibilityElementsHidden={!viewer.isControlling}
+              importantForAccessibility={viewer.isControlling ? "auto" : "no-hide-descendants"}
               style={styles.web}
             />
           ) : null}
