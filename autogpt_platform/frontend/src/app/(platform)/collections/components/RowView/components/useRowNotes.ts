@@ -14,24 +14,32 @@ interface Args {
 export function useRowNotes({ collectionID, rowID, refresh }: Args) {
   const { toast } = useToast();
   const [draft, setDraft] = useState("");
-  const mutation = {
-    onSuccess: refresh,
-    onError: () =>
-      toast({ title: "Couldn't save the note", variant: "destructive" }),
-  };
-  const add = useAddCollectionRowNote({ mutation });
-  const remove = useDeleteCollectionRowNote({ mutation });
+  const add = useAddCollectionRowNote({
+    mutation: {
+      onSuccess: refresh,
+      onError: () =>
+        toast({ title: "Couldn't save the note", variant: "destructive" }),
+    },
+  });
+  const remove = useDeleteCollectionRowNote({
+    mutation: {
+      onSuccess: refresh,
+      onError: () =>
+        toast({ title: "Couldn't delete the note", variant: "destructive" }),
+    },
+  });
 
   async function addNote() {
     const body = draft.trim();
     if (!body) return;
+    const submitted = draft;
     try {
       await add.mutateAsync({
         collectionId: collectionID,
         rowId: rowID,
         data: { body },
       });
-      setDraft("");
+      setDraft((current) => (current === submitted ? "" : current));
     } catch {
       // The toast has said so; the draft stays to try again.
     }

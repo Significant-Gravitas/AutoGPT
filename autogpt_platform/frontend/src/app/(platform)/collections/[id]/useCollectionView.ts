@@ -48,6 +48,8 @@ export function useCollectionView(collectionID: string) {
     rows: rows.data?.rows ?? [],
     total: rows.data?.total ?? 0,
     waiting: rows.data?.waiting ?? 0,
+    rowsError: rows.error,
+    retryRows: () => rows.refetch(),
     isLoading: collection.isLoading || rows.isLoading,
     isMissing: collection.isError,
     confirmingDelete,

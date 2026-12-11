@@ -61,7 +61,10 @@ JUDGED_READS: frozenset[str] = frozenset(
         "browser_act",
         "browser_navigate",
         "browser_screenshot",
+        # Rows and fields that workflows and experts wrote; the user's own included.
+        "collection",
         "delegate_to_expert",
+        "design_page",
         "desktop_browser",
         # Only a graph it returns that another user owns, or a copy, reaches the judge.
         "find_library_agent",
@@ -93,6 +96,8 @@ _SOURCE_KINDS = {
     "browser_screenshot": "web",
     "desktop_browser": "web",
     "delegate_to_expert": "chat",
+    "design_page": "workflow",
+    "collection": "workflow",
     "get_sub_session_result": "chat",
     "read_expert_chat": "chat",
     "run_sub_session": "chat",
@@ -114,6 +119,8 @@ _SOURCE_KINDS = {
 _READ_LABELS = {
     "find_library_agent": "the library search",
     "desktop_browser": "the desktop browser",
+    "design_page": "the page",
+    "collection": "the collection",
 }
 
 # The SDK engine caps a registry tool's text again after ``BaseTool.execute``

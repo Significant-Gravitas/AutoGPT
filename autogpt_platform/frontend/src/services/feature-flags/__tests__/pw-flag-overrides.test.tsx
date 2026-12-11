@@ -41,7 +41,7 @@ describe("Playwright runtime flag overrides", () => {
     expect(
       renderHook(() => useFlagStatus(Flag.GENERIC_TRIGGER_AGENTS)).result
         .current,
-    ).toEqual({ enabled: true, ready: true, answered: true });
+    ).toEqual({ enabled: true, ready: true, answered: true, leftOut: false });
     expect(
       renderHook(() => useGetFlag(Flag.CHAT_WORKSPACE_FILES)).result.current,
     ).toBe(false);

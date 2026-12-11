@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from prisma.models import CollectionRow, CollectionRowLink
 
+from backend.data.db import query_raw_with_schema
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
@@ -150,26 +151,31 @@ async def test_two_writers_naming_one_missing_key_at_once_add_one_row(
         await asyncio.wait_for(barrier.wait(), timeout=10)
         return await real(*args, **kwargs)
 
+    async def both_writers():
+        # A TaskGroup cancels and awaits the other writer when one fails.
+        async with asyncio.TaskGroup() as group:
+            deal = group.create_task(
+                db.write_rows(
+                    user_id,
+                    "Deals",
+                    [{"deal": "Intro", "company": "acme.com"}],
+                    writer=SYNC,
+                    create_missing_links=True,
+                )
+            )
+            contact = group.create_task(
+                db.write_rows(
+                    user_id,
+                    "Contacts",
+                    [{"email": "ana@acme.com", "employer": "acme.com"}],
+                    writer=SYNC,
+                    create_missing_links=True,
+                )
+            )
+        return deal.result(), contact.result()
+
     monkeypatch.setattr(links, "_add_by_key", both_find_it_missing)
-    deal, contact = await asyncio.wait_for(
-        asyncio.gather(
-            db.write_rows(
-                user_id,
-                "Deals",
-                [{"deal": "Intro", "company": "acme.com"}],
-                writer=SYNC,
-                create_missing_links=True,
-            ),
-            db.write_rows(
-                user_id,
-                "Contacts",
-                [{"email": "ana@acme.com", "employer": "acme.com"}],
-                writer=SYNC,
-                create_missing_links=True,
-            ),
-        ),
-        timeout=60,
-    )
+    deal, contact = await asyncio.wait_for(both_writers(), timeout=60)
 
     acme = [r for r in await _rows(user_id, "Companies") if r.key == "acme.com"]
     assert len(acme) == 1
@@ -204,6 +210,39 @@ async def test_deleting_a_linked_row_clears_its_links_and_keeps_the_rows(
     assert await _link_triples(crm["deals"]) == {
         (annual.id, "partners", crm["oko.studio"])
     }
+
+
+async def test_an_edit_committed_while_a_linked_row_is_deleted_is_kept(
+    user_id: str, crm: dict[str, str], monkeypatch: pytest.MonkeyPatch
+):
+    deal = await _deal(
+        user_id, {"deal": "Annual plan", "company": "tidewell.com", "stage": "Lead"}
+    )
+    real = db._store_fields
+    deleting: list[asyncio.Task[int]] = []
+
+    async def delete_while_the_edit_holds_the_row(tx: Any, *args: Any):
+        # The edit has written the deal and not committed; the delete starts now.
+        (me,) = await query_raw_with_schema("SELECT pg_backend_pid() AS pid", client=tx)
+        deleting.append(
+            asyncio.create_task(
+                db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=SYNC)
+            )
+        )
+        await asyncio.wait_for(_blocked_by(me["pid"], deleting[0]), timeout=10)
+        return await real(tx, *args)
+
+    monkeypatch.setattr(db, "_store_fields", delete_while_the_edit_holds_the_row)
+    await db.edit_row(
+        user_id, crm["deals"], deal.id, {"stage": "Won"}, based_on=deal.revision
+    )
+    assert await asyncio.wait_for(deleting[0], timeout=10) == 1
+
+    after = await db.get_row(user_id, "Deals", row_id=deal.id)
+    assert after is not None
+    assert after.values["stage"] == "Won"
+    assert after.values["company"] is None
+    assert after.revision == deal.revision + 2
 
 
 async def test_deleting_a_parent_deletes_the_rows_it_owns_and_nothing_else(
@@ -282,6 +321,57 @@ async def test_a_row_can_belong_to_neither_itself_nor_a_row_below_it(user_id: st
     assert related.values["related"] == [launch.id]
 
     assert await db.delete_rows(user_id, "Tasks", keys=["Launch"], writer=SYNC) == 3
+
+
+async def test_an_ownership_chain_deeper_than_fifty_rows_is_walked_to_its_end(
+    user_id: str,
+):
+    await db.create_collection(
+        user_id,
+        "Steps",
+        [
+            FieldSpec(name="step", type=TEXT),
+            FieldSpec(name="after", type=LINK, target="Steps", owns=True),
+        ],
+        "step",
+    )
+    chain = [{"step": "s0"}] + [
+        {"step": f"s{i}", "after": f"s{i - 1}"} for i in range(1, 52)
+    ]
+    await db.write_rows(user_id, "Steps", chain, writer=SYNC)
+
+    with pytest.raises(CollectionError, match="can't belong to itself"):
+        await db.update_row(user_id, "Steps", {"after": "s51"}, writer=SYNC, key="s0")
+    assert await db.delete_rows(user_id, "Steps", keys=["s0"], writer=SYNC) == 52
+    assert await _rows(user_id, "Steps") == []
+
+
+async def test_a_row_a_missing_self_link_adds_counts_toward_the_row_limit(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(db, "MAX_ROWS", 2)
+    monkeypatch.setattr(links, "MAX_ROWS", 2)
+    await db.create_collection(
+        user_id,
+        "Tasks",
+        [
+            FieldSpec(name="task", type=TEXT),
+            FieldSpec(name="after", type=LINK, target="Tasks"),
+        ],
+        "task",
+    )
+    await db.write_rows(user_id, "Tasks", [{"task": "Plan"}], writer=SYNC)
+
+    # "Build" fits as the second row, so "Ship" would be a third.
+    with pytest.raises(CollectionError, match="most rows a collection takes"):
+        await db.write_rows(
+            user_id,
+            "Tasks",
+            [{"task": "Ship", "after": "Build"}],
+            writer=SYNC,
+            create_missing_links=True,
+        )
+    assert [r.key for r in await _rows(user_id, "Tasks")] == ["Plan"]
 
 
 async def test_another_users_collection_and_rows_are_no_link_target(
@@ -401,6 +491,20 @@ async def test_a_page_reads_a_field_one_link_away_and_a_picker_finds_titles(
     assert found == [LinkRef(id=crm["brightline.io"], title="Brightline")]
 
 
+async def test_a_field_whose_name_has_a_dot_is_read_as_itself_not_through_a_link(
+    user_id: str, crm: dict[str, str]
+):
+    await _deal(
+        user_id,
+        {"deal": "Annual plan", "company": "tidewell.com", "company.domain": None},
+    )
+
+    (row,) = await _rows(user_id, "Deals", hops=["company.domain"])
+
+    assert row.hops == {}
+    assert row.values["company.domain"] is None
+
+
 async def _link_triples(collection_id: str) -> set[tuple[str, str, str]]:
     found = await CollectionRowLink.prisma().find_many(
         where={"fromCollectionId": collection_id}
@@ -422,6 +526,15 @@ async def _cell_triples(collection_id: str) -> set[tuple[str, str, str]]:
     }
 
 
+async def _blocked_by(pid: int, task: asyncio.Task[Any]) -> None:
+    """Returns once some session waits on *pid*'s locks, or *task* has ended."""
+    while not task.done() and not await query_raw_with_schema(
+        "SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))",
+        pid,
+    ):
+        await asyncio.sleep(0.02)
+
+
 async def test_a_held_link_value_reads_back_by_its_rows_titles(
     user_id: str, crm: dict[str, str]
 ):
@@ -441,3 +554,62 @@ async def test_a_held_link_value_reads_back_by_its_rows_titles(
     assert held.links["company"][0].title == "Brightline"
     assert held.pending == {"company": crm["oko.studio"]}
     assert held.pending_from["company"].titles == ["Oko Studio"]
+
+
+async def test_accepting_a_held_parent_cannot_close_an_ownership_cycle(user_id: str):
+    tasks = await db.create_collection(
+        user_id,
+        "Tasks",
+        [
+            FieldSpec(name="task", type=TEXT),
+            FieldSpec(name="parent", type=LINK, target="Tasks", owns=True),
+        ],
+        "task",
+    )
+    await db.write_rows(
+        user_id, "Tasks", [{"task": "Launch"}, {"task": "Brief"}], writer=SYNC
+    )
+    launch = await db.get_row(user_id, tasks.id, key="Launch")
+    assert launch is not None
+    await db.edit_row(
+        user_id, tasks.id, launch.id, {"parent": None}, based_on=launch.revision
+    )
+    held = await db.update_row(
+        user_id, "Tasks", {"parent": "Brief"}, writer=SYNC, key="Launch"
+    )
+    brief = await db.update_row(
+        user_id, "Tasks", {"parent": "Launch"}, writer=SYNC, key="Brief"
+    )
+    assert held.pending == {"parent": brief.id}
+
+    with pytest.raises(CollectionError, match="can't belong to itself"):
+        await db.accept_pending_values(
+            user_id, tasks.id, launch.id, ["parent"], based_on=held.revision
+        )
+    after = await db.get_row(user_id, tasks.id, row_id=launch.id)
+    assert after is not None and after.values["parent"] is None
+
+
+async def test_a_held_link_to_a_row_deleted_since_is_refused_and_can_be_declined(
+    user_id: str, crm: dict[str, str]
+):
+    deal = await _deal(user_id, {"deal": "Renewal", "company": "tidewell.com"})
+    await db.edit_row(
+        user_id,
+        crm["deals"],
+        deal.id,
+        {"company": crm["oko.studio"]},
+        based_on=deal.revision,
+    )
+    held = await _deal(user_id, {"deal": "Renewal", "company": "brightline.io"})
+    await db.delete_rows(user_id, "Companies", keys=["brightline.io"], writer=SYNC)
+
+    with pytest.raises(CollectionError, match="has no row with the key or id"):
+        await db.accept_pending_values(
+            user_id, crm["deals"], deal.id, ["company"], based_on=held.revision
+        )
+    kept = await db.keep_pending_values(
+        user_id, crm["deals"], deal.id, ["company"], based_on=held.revision
+    )
+    assert kept.values["company"] == crm["oko.studio"]
+    assert kept.pending == {}

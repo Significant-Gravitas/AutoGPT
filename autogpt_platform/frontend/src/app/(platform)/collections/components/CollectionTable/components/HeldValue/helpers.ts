@@ -22,8 +22,11 @@ export interface Held {
 
 /** The newer value waiting on a cell, or null; a held empty value counts. */
 export function heldOf(column: TableColumn, row: TableRow): Held | null {
-  if (!(column.field in (row.pending ?? {}))) return null;
-  const from = row.pending_from?.[column.field] ?? null;
+  // Own keys only: a field named "constructor" would find Object's otherwise.
+  if (!Object.hasOwn(row.pending ?? {}, column.field)) return null;
+  const from = Object.hasOwn(row.pending_from ?? {}, column.field)
+    ? (row.pending_from?.[column.field] ?? null)
+    : null;
   const value = row.pending?.[column.field];
   const theirs =
     column.type === "link" ? linkedText(value, from) : cellText(column, value);

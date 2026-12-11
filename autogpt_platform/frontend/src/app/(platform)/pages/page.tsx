@@ -6,6 +6,7 @@ import { okData } from "@/app/api/helpers";
 import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { stashCopilotPrompt } from "@/services/copilot/prompt-handoff";
 import { CollectionsList } from "@/app/(platform)/collections/components/CollectionsList/CollectionsList";
 import {
@@ -78,6 +79,16 @@ function PagesTab({ router }: { router: ReturnType<typeof useRouter> }) {
       </header>
       {query.isLoading ? (
         <Skeleton className="h-40 w-full rounded-2xl" />
+      ) : query.isError ? (
+        <ErrorCard
+          context="your pages"
+          responseError={
+            query.error instanceof Error
+              ? { message: query.error.message }
+              : undefined
+          }
+          onRetry={() => void query.refetch()}
+        />
       ) : pages.length ? (
         <ul className="flex flex-col gap-2">
           {pages.map((page) => (

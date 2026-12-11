@@ -22,6 +22,9 @@ const USER_PAYLOAD_KEYS = new Set([
   "payload",
   "reviewed_data",
   "agentInput",
+  // A collection row's cells: a text or date cell holds the string as stored.
+  "values",
+  "pending",
 ]);
 
 /**

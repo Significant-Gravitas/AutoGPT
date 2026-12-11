@@ -8,6 +8,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 import { useState } from "react";
 import type { PageButton } from "@/app/api/__generated__/models/pageButton";
+import { hopPaths } from "../RowButtons/helpers";
 import { useRowButtons } from "../RowButtons/useRowButtons";
 import { RowSheet } from "../RowSheet/RowSheet";
 import { useRowSheet } from "../RowSheet/useRowSheet";
@@ -58,6 +59,7 @@ export function CollectionTable({
     waiting,
     filter,
     sort,
+    hops: hopPaths(buttons),
   });
   const [adding, setAdding] = useState(false);
   const runs = useRowButtons({
@@ -180,11 +182,18 @@ export function CollectionTable({
             <Text variant="body" tone="secondary">
               {table.isNarrowing
                 ? "Looking…"
-                : table.waitingOnly
-                  ? "No updates waiting."
-                  : "No rows."}
+                : table.narrowFailed
+                  ? "Couldn't load the matching rows."
+                  : table.waitingOnly
+                    ? "No updates waiting."
+                    : "No rows."}
             </Text>
-            {table.waitingOnly && !table.isNarrowing ? (
+            {table.narrowFailed && !table.isNarrowing ? (
+              <Button size="xs" variant="outline" onClick={table.retryNarrow}>
+                Try again
+              </Button>
+            ) : null}
+            {table.waitingOnly && !table.isNarrowing && !table.narrowFailed ? (
               <Button size="xs" variant="outline" onClick={table.toggleWaiting}>
                 Show all rows
               </Button>

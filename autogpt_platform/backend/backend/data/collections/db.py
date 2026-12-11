@@ -162,7 +162,15 @@ async def write_rows(
                 writer=writer,
                 row_id=existing.id if existing else None,
                 create_missing=create_missing_links,
+                cause=cause,
             )
+            if create_missing_links and any(
+                f.target == locked.id for f in fields.links()
+            ):
+                # A missing row a self-link named was just added to this collection.
+                count = await CollectionRow.prisma(tx).count(
+                    where={"collectionId": locked.id}
+                )
             if existing is not None:
                 if not match_on_key:
                     raise CollectionError(
@@ -239,6 +247,7 @@ async def update_row(
             fields.coerce_row(values, grow=True),
             writer=writer,
             row_id=row.id,
+            cause=cause,
         )
         merged = automated_write(_state(row), coerced, _by(writer, cause))
         key_field = _key_field(fields, locked.keyField)
@@ -282,6 +291,7 @@ async def row_detail(
     row_id: str | None = None,
     notes_shown: int = MAX_NOTES_PER_ROW,
     changes_shown: int = MAX_CHANGES_PER_ROW,
+    hops: list[str] | None = None,
 ) -> RowDetail | None:
     """One row with what links to it, its newest notes and its newest changes."""
     found = await _find(user_id, collection)
@@ -292,7 +302,7 @@ async def row_detail(
     )
     if row is None:
         return None
-    (record,) = await _with_links(user_id, [row], _fields(found))
+    (record,) = await _with_links(user_id, [row], _fields(found), hops)
     return RowDetail(
         row=record,
         related=await _related(user_id, row.id),
@@ -590,6 +600,10 @@ async def accept_pending_values(
         fields = FieldSet(_fields(locked))
         saved = row
         if merged.changed:
+            # A held link was checked when it was held; since then its row may
+            # be gone, or the ownership tree may have moved under it.
+            held = {n: v for n, v in _state(row).pending.items() if n in names}
+            await links.resolve(tx, locked, fields, held, writer=OWNER, row_id=row.id)
             key_field = _key_field(fields, locked.keyField)
             key = key_text(merged.state.data.get(key_field)) if key_field else None
             await _refuse_duplicate_key(tx, locked, key, row.id)
@@ -676,7 +690,7 @@ async def change_schema(
     """The owner's change to a collection's name, fields or key."""
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=False)
-        if change.rename and change.rename.strip().casefold() != locked.nameKey:
+        if change.rename and _name_key(change.rename) != locked.nameKey:
             await _refuse_taken_name(tx, user_id, change.rename)
         updated = await apply_schema_change(tx, locked, change, user_id)
         count = await CollectionRow.prisma(tx).count(where={"collectionId": locked.id})
@@ -697,27 +711,23 @@ async def _find(user_id: str, ref: str) -> Collection | None:
     if by_id is not None:
         return by_id
     return await Collection.prisma().find_first(
-        where={"userId": user_id, "nameKey": ref.strip().casefold()}
+        where={"userId": user_id, "nameKey": _name_key(ref)}
     )
 
 
 async def _lock(tx: Any, user_id: str, ref: str, *, create: bool) -> Collection:
     """The collection, its row locked for this transaction; with *create*, made
     first when the user has none by that name."""
-    found = await query_raw_with_schema(
-        'SELECT "id" FROM {schema_prefix}"Collection" '
-        'WHERE "userId" = $1 AND ("id" = $2 OR "nameKey" = $3) '
-        'ORDER BY ("id" = $2) DESC LIMIT 1 FOR UPDATE',
-        user_id,
-        ref,
-        ref.strip().casefold(),
-        client=tx,
-    )
+    found = await _select_locked(tx, user_id, ref)
+    if not found and create:
+        # A parallel first write may have made it while this one waited on the owner.
+        await _lock_owner(tx, user_id)
+        found = await _select_locked(tx, user_id, ref)
+        if not found:
+            created = await _create(tx, user_id, ref, [], None)
+            return await _lock(tx, user_id, created.id, create=False)
     if not found:
-        if not create:
-            raise CollectionNotFoundError(f"No collection named '{ref}'")
-        created = await _create(tx, user_id, ref, [], None)
-        return await _lock(tx, user_id, created.id, create=False)
+        raise CollectionNotFoundError(f"No collection named '{ref}'")
     row = await Collection.prisma(tx).find_unique(where={"id": found[0]["id"]})
     assert row is not None
     return row
@@ -734,11 +744,7 @@ async def _create(
     if not clean or len(clean) > MAX_NAME_CHARS:
         raise CollectionError(f"A collection name is 1 to {MAX_NAME_CHARS} characters")
     # Parallel first writes take turns on the owner, so the cap and the name hold.
-    await query_raw_with_schema(
-        'SELECT "id" FROM {schema_prefix}"User" WHERE "id" = $1 FOR UPDATE',
-        user_id,
-        client=tx,
-    )
+    await _lock_owner(tx, user_id)
     await _refuse_taken_name(tx, user_id, clean)
     if await Collection.prisma(tx).count(where={"userId": user_id}) >= (
         MAX_COLLECTIONS_PER_USER
@@ -764,7 +770,7 @@ async def _create(
             "id": collection_id,
             "userId": user_id,
             "name": clean,
-            "nameKey": clean.casefold(),
+            "nameKey": _name_key(clean),
             "fields": SafeJson([f.model_dump(mode="json") for f in fields.fields]),
             "keyField": key,
         }
@@ -772,12 +778,31 @@ async def _create(
 
 
 async def _refuse_taken_name(tx: Any, user_id: str, name: str) -> None:
-    clean = " ".join(name.split())
     taken = await Collection.prisma(tx).find_first(
-        where={"userId": user_id, "nameKey": clean.casefold()}
+        where={"userId": user_id, "nameKey": _name_key(name)}
     )
     if taken is not None:
         raise CollectionError(f"You already have a collection named '{taken.name}'")
+
+
+async def _select_locked(tx: Any, user_id: str, ref: str) -> list[dict]:
+    return await query_raw_with_schema(
+        'SELECT "id" FROM {schema_prefix}"Collection" '
+        'WHERE "userId" = $1 AND ("id" = $2 OR "nameKey" = $3) '
+        'ORDER BY ("id" = $2) DESC LIMIT 1 FOR UPDATE',
+        user_id,
+        ref,
+        _name_key(ref),
+        client=tx,
+    )
+
+
+async def _lock_owner(tx: Any, user_id: str) -> None:
+    await query_raw_with_schema(
+        'SELECT "id" FROM {schema_prefix}"User" WHERE "id" = $1 FOR UPDATE',
+        user_id,
+        client=tx,
+    )
 
 
 async def _existing(
@@ -811,6 +836,8 @@ async def _one(
 def _row_where(
     user_id: str, collection_id: str, *, key: str | None, row_id: str | None
 ) -> Any:
+    # A blank id is an unset input (a cleared builder field), so the key names the row.
+    row_id = row_id or None
     if key is None and row_id is None:
         raise CollectionError("Name the row by its key or its id")
     where: dict[str, Any] = {"userId": user_id, "collectionId": collection_id}
@@ -864,7 +891,7 @@ async def _insert(
         }
     )
     await links.sync(tx, created, fields.fields)
-    await history.created(tx, created, locked, cause)
+    await history.created(tx, created, _current(locked, fields), cause)
     formulas.saved(None, created)
     return created
 
@@ -900,9 +927,18 @@ async def _save(
     )
     assert saved is not None
     await links.sync(tx, saved, fields.fields)
-    await history.saved(tx, row, saved, locked, cause, accepted=accepted, kept=kept)
+    await history.saved(
+        tx, row, saved, _current(locked, fields), cause, accepted=accepted, kept=kept
+    )
     formulas.saved(row, saved)
     return saved
+
+
+def _current(locked: Collection, fields: FieldSet) -> Collection:
+    # Fields a write inferred are stored on the collection only after its rows.
+    return locked.model_copy(
+        update={"fields": [f.model_dump(mode="json") for f in fields.fields]}
+    )
 
 
 async def _store_fields(tx: Any, locked: Collection, fields: FieldSet) -> Collection:
@@ -1041,6 +1077,11 @@ def _lookup_key(row: Collection, key: str | None) -> str | None:
         return key
 
 
+def _name_key(name: str) -> str:
+    # The one form a name is stored and looked up in, as _create cleans it.
+    return " ".join(name.split()).casefold()
+
+
 def _key_field(fields: FieldSet, key_field: str | None) -> str | None:
     if key_field is None:
         return None
@@ -1084,6 +1125,7 @@ def _record(row: CollectionRow) -> CollectionRowRecord:
         pending=_as_dict(row.pending),
         pending_from=_held_from(row),
         manual_fields=list(row.manualFields or []),
+        typed_fields=_typed(row),
         written_by=row.writtenBy,
         revision=row.revision,
         created_at=row.createdAt,
@@ -1098,6 +1140,14 @@ def _held_from(row: CollectionRow) -> dict[str, HeldFrom]:
         for name, where in _as_dict(row.pendingFrom).items()
         if name in held and isinstance(where, dict)
     }
+
+
+def _typed(row: CollectionRow) -> list[str]:
+    # An automated write leaves its value in sourceData, also under the owner's
+    # later edit, so an edit of outside text never counts as typed.
+    if not isinstance(row.sourceData, dict):
+        return []
+    return [name for name in row.manualFields or [] if name not in row.sourceData]
 
 
 def _by(writer: Writer, cause: RuleCause) -> HeldBy:

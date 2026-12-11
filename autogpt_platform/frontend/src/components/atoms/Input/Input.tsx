@@ -19,7 +19,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 type InputElement = HTMLInputElement | HTMLTextAreaElement;
 
 export interface TextFieldProps
-  extends Omit<BaseInputProps, "size" | "onKeyDown"> {
+  extends Omit<BaseInputProps, "size" | "onKeyDown" | "onBlur"> {
   label: string;
   id: string;
   hideLabel?: boolean;
@@ -46,6 +46,7 @@ export interface TextFieldProps
   // Widened over BaseInputProps, which only describes the <input> branch, so the
   // handler is callable with either element's event and needs no cast.
   onKeyDown?: React.KeyboardEventHandler<InputElement>;
+  onBlur?: React.FocusEventHandler<InputElement>;
   // Textarea-specific props
   rows?: number;
   amountPrefix?: string;
@@ -183,6 +184,8 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
           placeholder={placeholder || label}
           onChange={handleTextareaChange}
           onKeyDown={guardedOnKeyDown}
+          onBlur={props.onBlur}
+          autoFocus={props.autoFocus}
           rows={props.rows || 3}
           aria-label={
             props["aria-label"] ?? (hideLabel && label ? label : undefined)
