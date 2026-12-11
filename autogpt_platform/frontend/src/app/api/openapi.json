@@ -15343,6 +15343,7 @@
       "post": {
         "tags": ["v2", "orgs", "orgs"],
         "summary": "Create organization",
+        "description": "Create a team organization owned by the caller. Needs organizations\nturned on for the caller's own account.",
         "operationId": "postV2Create organization",
         "requestBody": {
           "content": {
@@ -30037,6 +30038,7 @@
       "FrontendFlag": {
         "type": "string",
         "enum": [
+          "SHOW_ORG_SETTINGS",
           "marketplace-search-terms",
           "chat-mode-option",
           "local-pc-executor",
@@ -30061,6 +30063,7 @@
         "title": "FrontendFlag",
         "description": "Every flag the frontend reads; the frontend's `Flag` is generated from this.\n\nA key the backend reads too comes from the backend's `Flag`, so it is written once.",
         "x-enum-varnames": [
+          "SHOW_ORG_SETTINGS",
           "MARKETPLACE_SEARCH_TERMS",
           "CHAT_MODE_OPTION",
           "LOCAL_PC_EXECUTOR",

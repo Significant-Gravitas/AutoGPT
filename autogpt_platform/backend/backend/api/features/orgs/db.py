@@ -305,6 +305,10 @@ async def create_org(
 ) -> OrgResponse:
     """Create a team organization and make the user the owner.
 
+    The organizations journey makes its team organizations with the same rows
+    (``TEAM_ORG_INSERT`` in ``frontend/src/playwright/journeys/organizations.ts``)
+    while creating one is off in hosted CI; change both together.
+
     Raises:
         ValueError: If the slug is already taken by another org or alias.
     """
