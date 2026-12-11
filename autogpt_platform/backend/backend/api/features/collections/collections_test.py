@@ -23,6 +23,7 @@ from backend.api.features.pages.resolved import (
 from backend.api.features.pages.service import check, resolve_page
 from backend.api.model import CreateGraph
 from backend.api.rest_api import app as rest_app
+from backend.blocks import blocks_hidden_for
 from backend.blocks.collections import (
     INSTALLED_REFUSAL,
     AddToCollectionBlock,
@@ -509,6 +510,46 @@ async def test_a_block_in_an_installed_workflow_stops_and_writes_nothing(
     rows = await collections_db.query_rows(user_id, collection, RowQuery())
     assert rows.total == 4
     assert rows.rows[0].written_by == workflow_writer(mine.id)
+
+
+@pytest.mark.parametrize("flag_on", [True, False])
+async def test_every_collection_block_is_hidden_while_the_flag_is_off(flag_on: bool):
+    blocks = {
+        block().id
+        for block in (
+            AddToCollectionBlock,
+            CreateCollectionBlock,
+            DeleteCollectionRowBlock,
+            FindCollectionRowsBlock,
+            GetCollectionRowBlock,
+            UpdateCollectionRowBlock,
+        )
+    }
+    with patch(FLAG, AsyncMock(return_value=flag_on)):
+        hidden = await blocks_hidden_for("user-1")
+
+    assert hidden & blocks == (set() if flag_on else blocks)
+
+
+async def test_a_collection_block_still_refuses_to_run_while_the_flag_is_off():
+    block = AddToCollectionBlock()
+    data = block.input_schema(collection="Invoices", row={"invoice_no": "INV-9"})
+
+    with (
+        patch(
+            "backend.blocks.collections.is_feature_enabled",
+            AsyncMock(return_value=False),
+        ),
+        pytest.raises(CollectionError, match="not available"),
+    ):
+        async for _ in block.run(
+            data,
+            user_id="user-1",
+            graph_id=f"{COPILOT_SESSION_PREFIX}flag-off",
+            node_exec_id=str(uuid.uuid4()),
+            execution_context=ExecutionContext(user_id="user-1"),
+        ):
+            pass
 
 
 async def test_a_create_block_that_loses_a_race_reports_the_collection_made_meanwhile(

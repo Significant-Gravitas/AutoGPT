@@ -15,6 +15,7 @@ import pytest
 import backend.api.features.builder.db as db
 from backend.api.features.builder.routes import sanitize_query
 from backend.blocks._base import BlockInfo, BlockType
+from backend.blocks.collections import AddToCollectionBlock
 from backend.util.text import split_camelcase
 
 
@@ -117,9 +118,10 @@ def _entry(
     *,
     is_integration: bool = False,
     has_llm_model: bool = False,
+    block_id: str | None = None,
 ) -> db._BlockIndexEntry:
     return db._BlockIndexEntry(
-        block_info=BlockInfo.model_construct(id=name, name=name),
+        block_info=BlockInfo.model_construct(id=block_id or name, name=name),
         normalized_name=normalized_name,
         name_sort_key=name.lower(),
         searchable_text=searchable_text,
@@ -341,6 +343,38 @@ async def test_build_cached_search_results_merges_all_branches(mocker):
     # Each branch is awaited exactly once with the expected arguments.
     mock_library.assert_awaited_once_with("user-1", "youtube", "youtube", None)
     mock_marketplace.assert_awaited_once_with([], "youtube", "youtube")
+
+
+@pytest.mark.parametrize("flag_on", [True, False])
+@pytest.mark.parametrize("query", ["collection", ""])
+async def test_search_offers_a_flagged_block_only_while_its_flag_is_on(
+    mocker, query: str, flag_on: bool
+):
+    _patch_index(
+        mocker,
+        [
+            _entry(
+                "AddToCollectionBlock",
+                "add to collection",
+                "add a row",
+                block_id=AddToCollectionBlock().id,
+            ),
+            _entry("CollectionSummary", "collection summary", "sum a collection"),
+        ],
+    )
+    mocker.patch(
+        "backend.util.feature_flag.is_feature_enabled",
+        AsyncMock(return_value=flag_on),
+    )
+
+    result = await db._build_cached_search_results.__wrapped__(
+        "user-1", query, ("blocks",), ()
+    )
+
+    names = [item.name for item in result.items]
+    assert "CollectionSummary" in names
+    assert ("AddToCollectionBlock" in names) is flag_on
+    assert result.total_items["blocks"] == len(names)
 
 
 def test_search_blocks_routes_query_vs_listing(mocker):

@@ -9,6 +9,7 @@ from autogpt_libs.auth.dependencies import (
 )
 from autogpt_libs.auth.models import RequestContext
 
+from backend.blocks import blocks_hidden_for
 from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.integrations.providers import ProviderName
 from backend.util.models import MAX_PAGE, Pagination
@@ -54,6 +55,7 @@ async def get_suggestions(
     """
     Get all suggestions for the Blocks Menu.
     """
+    hidden = await blocks_hidden_for(user_id)
     return builder_model.SuggestionsResponse(
         recent_searches=await builder_db.get_recent_searches(user_id),
         providers=[
@@ -64,7 +66,11 @@ async def get_suggestions(
             ProviderName.DISCORD,
             ProviderName.GOOGLE_MAPS,
         ],
-        top_blocks=await builder_db.get_suggested_blocks(),
+        top_blocks=[
+            block
+            for block in await builder_db.get_suggested_blocks()
+            if block.id not in hidden
+        ],
     )
 
 
@@ -74,12 +80,15 @@ async def get_suggestions(
     response_model=Sequence[builder_model.BlockCategoryResponse],
 )
 async def get_block_categories(
+    user_id: Annotated[str, fastapi.Security(get_user_id)],
     blocks_per_category: Annotated[int, fastapi.Query()] = 3,
 ) -> Sequence[builder_model.BlockCategoryResponse]:
     """
     Get all block categories with a specified number of blocks per category.
     """
-    return builder_db.get_block_categories(blocks_per_category)
+    return builder_db.get_block_categories(
+        blocks_per_category, hidden=await blocks_hidden_for(user_id)
+    )
 
 
 @router.get(
@@ -88,6 +97,7 @@ async def get_block_categories(
     response_model=builder_model.BlockResponse,
 )
 async def get_blocks(
+    user_id: Annotated[str, fastapi.Security(get_user_id)],
     category: Annotated[str | None, fastapi.Query()] = None,
     type: Annotated[builder_model.BlockTypeFilter | None, fastapi.Query()] = None,
     provider: Annotated[ProviderName | None, fastapi.Query()] = None,
@@ -103,6 +113,7 @@ async def get_blocks(
         provider=provider,
         page=page,
         page_size=page_size,
+        hidden=await blocks_hidden_for(user_id),
     )
 
 
