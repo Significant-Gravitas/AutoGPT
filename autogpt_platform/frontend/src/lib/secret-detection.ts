@@ -111,21 +111,23 @@ const SAVEABLE_PATTERNS: {
   },
 ];
 
+/** Every key in the text that can be saved as a connection, in the order they
+ *  appear. Each is the whole match: "-" and "_" belong to these keys'
+ *  alphabets, so a key may well end in one. */
+export function findSaveableSecrets(
+  text: string,
+): { secret: SaveableSecret; index: number }[] {
+  return SAVEABLE_PATTERNS.flatMap(({ pattern, ...service }) =>
+    Array.from(text.matchAll(pattern), (match) => ({
+      secret: { ...service, value: match[0] },
+      index: match.index,
+    })),
+  )
+    .filter(({ secret }) => !isPlaceholder(secret.value))
+    .sort((a, b) => a.index - b.index);
+}
+
 /** The first key in the text that can be saved as a connection, or null. */
 export function findSaveableSecret(text: string): SaveableSecret | null {
-  let first: SaveableSecret | null = null;
-  let firstIndex = Infinity;
-  for (const { pattern, ...service } of SAVEABLE_PATTERNS) {
-    for (const match of text.matchAll(pattern)) {
-      if (isPlaceholder(match[0])) continue;
-      if (match.index < firstIndex) {
-        // The whole match: "-" and "_" belong to these keys' alphabets, so a
-        // key may well end in one.
-        first = { ...service, value: match[0] };
-        firstIndex = match.index;
-      }
-      break;
-    }
-  }
-  return first;
+  return findSaveableSecrets(text)[0]?.secret ?? null;
 }

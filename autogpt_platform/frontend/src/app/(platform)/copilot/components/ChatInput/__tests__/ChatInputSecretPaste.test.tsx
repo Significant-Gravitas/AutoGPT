@@ -190,4 +190,52 @@ describe("ChatInput secret warning", () => {
       ),
     );
   });
+
+  it("saves two keys one after the other, when one starts with the other", async () => {
+    const longer = `${GITHUB_TOKEN}Z`;
+    const saved: string[] = [];
+    server.use(
+      getGetV1ListCredentialsMockHandler([]),
+      http.post("*/api/integrations/github/credentials", async (info) => {
+        const body = (await info.request.json()) as { api_key: string };
+        saved.push(body.api_key);
+        return HttpResponse.json(
+          {
+            id: `cred-${saved.length}`,
+            provider: "github",
+            type: "api_key",
+            title: `Token ${saved.length}`,
+            scopes: null,
+            username: null,
+          },
+          { status: 201 },
+        );
+      }),
+    );
+    const user = userEvent.setup();
+    render(<ChatInput onSend={vi.fn()} />);
+
+    async function save() {
+      await user.click(
+        await screen.findByRole("button", { name: "Save as a connection" }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "Save connection" }),
+      );
+    }
+
+    await user.click(composer());
+    await user.paste(`${GITHUB_TOKEN} ${longer}`);
+    await save();
+
+    await waitFor(() =>
+      expect(screen.getByRole("textbox").textContent).toBe(`Token 1 ${longer}`),
+    );
+    await save();
+
+    await waitFor(() =>
+      expect(screen.getByRole("textbox").textContent).toBe("Token 1 Token 2"),
+    );
+    expect(saved).toEqual([GITHUB_TOKEN, longer]);
+  });
 });
