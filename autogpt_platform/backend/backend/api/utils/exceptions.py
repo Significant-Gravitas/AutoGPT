@@ -35,6 +35,7 @@ from backend.util.exceptions import (
     NotAuthorizedError,
     NotFoundError,
     PreconditionFailed,
+    RequestSlotUnavailableError,
     SchedulerUnavailableError,
 )
 from backend.util.service import UnhealthyServiceError
@@ -48,6 +49,9 @@ SCHEDULER_RETRY_AFTER_SECONDS = 15
 SCHEDULER_UNAVAILABLE_DETAIL = (
     "Schedules are temporarily unavailable. Try again in a moment."
 )
+# A request refused a slot has already waited 10 s on a process that is busy.
+REQUEST_SLOT_RETRY_AFTER_SECONDS = 5
+REQUEST_SLOT_UNAVAILABLE_DETAIL = "The server is busy. Try again in a moment."
 
 
 def add_exception_handlers(
@@ -113,6 +117,7 @@ def add_exception_handlers(
             expose_detail=expose_missing_config_detail,
         ),
         SchedulerUnavailableError: _handle_scheduler_unavailable,
+        RequestSlotUnavailableError: _handle_request_slot_unavailable,
         PrismaError: _handle_error(status.HTTP_500_INTERNAL_SERVER_ERROR),
         Exception: _handle_error(status.HTTP_500_INTERNAL_SERVER_ERROR),
     }.items():
@@ -187,6 +192,29 @@ def _handle_scheduler_unavailable(
         },
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         headers={"Retry-After": str(SCHEDULER_RETRY_AFTER_SECONDS)},
+    )
+
+
+def _handle_request_slot_unavailable(
+    request: fastapi.Request, exc: Exception
+) -> fastapi.responses.Response:
+    # A warning, which Sentry doesn't file: the wait metric
+    # (autogpt_live_request_slot_wait_seconds) is what shows a process that
+    # keeps refusing.
+    logger.warning(
+        "%s %s answered 503: %s",
+        request.method,
+        redact_url(request.url.path),
+        exc,
+    )
+    return fastapi.responses.JSONResponse(
+        content={
+            "message": f"Failed to process {request.method} {request.url.path}",
+            "detail": REQUEST_SLOT_UNAVAILABLE_DETAIL,
+            "hint": f"Retry in {REQUEST_SLOT_RETRY_AFTER_SECONDS} seconds.",
+        },
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        headers={"Retry-After": str(REQUEST_SLOT_RETRY_AFTER_SECONDS)},
     )
 
 

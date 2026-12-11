@@ -419,6 +419,12 @@ class SchedulerUnavailableError(Exception):
         return self.message
 
 
+class RequestSlotUnavailableError(Exception):
+    """Every request-transaction slot in this process stayed taken for the
+    whole wait (`backend.data.request_slots`). Nothing was read or changed, so
+    asking again shortly is safe (HTTP 503)."""
+
+
 class ExpertRunPausedError(ValueError):
     """An expert-attributed run (schedule, trigger, or ``run_agent`` from her
     chat) was refused because the expert's schedules are paused (weekly credit

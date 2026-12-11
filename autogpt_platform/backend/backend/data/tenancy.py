@@ -24,7 +24,6 @@ does not re-verify org membership.
 
 import asyncio
 import logging
-import os
 from collections.abc import Collection
 from contextlib import asynccontextmanager
 from contextvars import Context, ContextVar, copy_context
@@ -46,19 +45,16 @@ from backend.data.db import DATABASE_URL, HTTP_TIMEOUT, add_param, prisma
 from backend.data.lease_mode import unheld_lease_id
 from backend.data.lease_policy import holds_lease
 from backend.data.live_leases import LiveLeases
+from backend.data.request_slots import request_slot
 from backend.util.exceptions import NotAuthorizedError
 from backend.util.retry import conn_retry
 
 logger = logging.getLogger(__name__)
 LIVE_ACTION_TRANSACTION_TIMEOUT = timedelta(minutes=31)
-LIVE_REQUEST_TRANSACTION_LIMIT = max(
-    1, min(2, int(os.getenv("DB_CONNECTION_LIMIT") or 5) - 1)
-)
 LIVE_TRANSACTION_LEASE_CLASS_LIMIT = 3
 LIVE_TRANSACTION_LEASE_POOL_LIMIT = LIVE_TRANSACTION_LEASE_CLASS_LIMIT * 3 + 3
 LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS = 5.0
 LIVE_RESOURCE_LEASE_TIMEOUT_SECONDS = 60.0
-_live_request_transaction_slots: dict[asyncio.AbstractEventLoop, asyncio.Semaphore] = {}
 LiveTransactionLeaseClass = Literal["resource", "attachment", "delivery"]
 _live_transaction_lease_slots: dict[
     asyncio.AbstractEventLoop, dict[LiveTransactionLeaseClass, asyncio.Semaphore]
@@ -77,15 +73,6 @@ live_transaction_lease_prisma = Prisma(
         )
     },
 )
-
-
-def _get_live_request_transaction_slots() -> asyncio.Semaphore:
-    loop = asyncio.get_running_loop()
-    slots = _live_request_transaction_slots.get(loop)
-    if slots is None:
-        slots = asyncio.Semaphore(LIVE_REQUEST_TRANSACTION_LIMIT)
-        _live_request_transaction_slots[loop] = slots
-    return slots
 
 
 def _get_live_transaction_lease_slots(
@@ -155,7 +142,7 @@ async def live_request_transaction(
         yield active[2]
         return
 
-    async with _get_live_request_transaction_slots():
+    async with request_slot():
         async with request_client.tx(timeout=LIVE_ACTION_TRANSACTION_TIMEOUT) as tx:
             token = _active_live_request_transaction.set((task, request_client, tx))
             try:

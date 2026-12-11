@@ -398,6 +398,23 @@ def isolated_versioned_caches(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
+def round_trips(monkeypatch: pytest.MonkeyPatch):
+    """Count a block's database round trips, as ``with round_trips() as
+    counted:`` (`backend.data.round_trip_count`). Imported here, not at the
+    top, to keep Prisma out of unit-only runs."""
+    from prisma.engine._http import AsyncHTTPEngine
+
+    from backend.data import round_trip_count
+
+    monkeypatch.setattr(
+        AsyncHTTPEngine,
+        "request",
+        round_trip_count.counting_engine_request(AsyncHTTPEngine.request),
+    )
+    return round_trip_count.count_round_trips
+
+
+@pytest.fixture
 def test_user_id() -> str:
     """Test user ID fixture."""
     return "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
