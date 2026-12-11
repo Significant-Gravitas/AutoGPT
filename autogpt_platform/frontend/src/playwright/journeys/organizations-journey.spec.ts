@@ -1,12 +1,17 @@
 import type { Page } from "@playwright/test";
 import {
+  adminGrantUnavailable,
+  grantAdminRole,
+  revokeAdminRole,
+} from "./admin-role";
+import {
   asAnotherPerson,
   expect,
   test as journeyTest,
   type Person,
 } from "./fixtures";
 import type { ExpectedResponse } from "./guard";
-import { pinKnownFailure } from "./known-failure";
+import type { JourneyUser } from "./journey-user";
 import {
   createWorkflows,
   expectListed,
@@ -17,7 +22,6 @@ import {
 import {
   completedLists,
   isLibraryEntryRead,
-  isLibraryListRead,
   isWorkflowRead,
   recordListReads,
   waitForLibraryList,
@@ -33,37 +37,44 @@ import {
 import {
   closeMenus,
   expectMarkedActive,
+  openAccountMenu,
   openOrgMenu,
   orgRow,
+  switchOrganization,
 } from "./organization-menu";
 import {
   addMember,
+  askToCreateOrg,
   createTeamOrg,
   createWorkflowIn,
   deleteTeamOrg,
+  grantOrgAccess,
   inOrg,
+  listOrgs,
   personalOrg,
   removeMember,
+  revokeOrgAccess,
   type Org,
 } from "./organizations";
 
 // A person in two organizations: the personal one every user has, and a team
-// one they made. The app lists both in the account menu and lets them switch.
-// What each organization holds is made through the API; switching, and what
-// the person then sees, go through the app.
+// one they made. The app lists both in the account menu and lets them switch;
+// a switch opens Home in the organization chosen. What each organization
+// holds is made through the API; switching, and what the person then sees,
+// go through the app.
+//
+// Organizations are off on the hosted stack, as in production, so the
+// journey turns them on per person the way an admin does for a customer: a
+// grant through the admin API (organizations.ts), and the flag the browser
+// reads. Without a grant they stay off, which the last test checks.
 
-const SWITCH_CHANGES_NOTHING = {
-  issue: "https://github.com/Significant-Gravitas/AutoGPT/issues/17533",
-  bug: "#17533: switching organization changes nothing the app shows",
-};
-const ENTRY_IGNORES_ORG = {
-  issue: "https://github.com/Significant-Gravitas/AutoGPT/issues/17534",
-  bug: "#17534: a workflow's Library page opens from another organization",
-};
-const CREATE_ORG_DOES_NOTHING = {
-  issue: "https://github.com/Significant-Gravitas/AutoGPT/issues/17535",
-  bug: "#17535: Create organization does nothing",
-};
+// The browser's half of turning organizations on: a Playwright build reads
+// its flags from the journey, not from the backend's answer for the account.
+const ORGANIZATIONS_ON = { SHOW_ORG_SETTINGS: true };
+// Granting takes an admin, which takes the stack's database.
+const noAdmin = adminGrantUnavailable();
+// Three people, one of them an admin, before the journey's own steps.
+const PEOPLE_TIMEOUT_MS = 180_000;
 
 // The builder's reads of a workflow the active organization doesn't hold:
 // refused by design, which the builder says, then leaves for the Library.
@@ -85,8 +96,54 @@ interface TeamOrgs {
   create(stamp: string): Promise<Org>;
 }
 
-const test = journeyTest.extend<{ teamOrgs: TeamOrgs; member: Person }>({
-  teamOrgs: async ({ page }, provide) => {
+interface OrgAccess {
+  /** Turns organizations on for `user` until the test ends. */
+  grant(user: JourneyUser): Promise<void>;
+}
+
+const test = journeyTest.extend<{
+  admin: Person;
+  orgAccess: OrgAccess;
+  teamOrgs: TeamOrgs;
+  member: Person;
+}>({
+  // A platform admin, who turns organizations on for the others, in a browser
+  // of their own.
+  admin: async ({ browser, baseURL, flagOverrides }, provide) => {
+    await asAnotherPerson(
+      browser,
+      { baseURL, flagOverrides, who: "the admin" },
+      async (person) => {
+        try {
+          await grantAdminRole(person.page, person.user);
+          await provide(person);
+        } finally {
+          await revokeAdminRole(person.user);
+        }
+      },
+    );
+  },
+  orgAccess: async ({ admin }, provide) => {
+    const granted: JourneyUser[] = [];
+    await provide({
+      async grant(user) {
+        await grantOrgAccess(admin.page, user);
+        granted.push(user);
+      },
+    });
+    // Noted, not failed, like the organizations' own clean-up.
+    for (const user of granted) {
+      const problem = await revokeOrgAccess(admin.page, user);
+      if (problem) {
+        journeyTest
+          .info()
+          .annotations.push({ type: "cleanup", description: problem });
+      }
+    }
+  },
+  teamOrgs: async ({ page, journeyUser, orgAccess }, provide) => {
+    // Whoever makes a team organization has organizations on.
+    await orgAccess.grant(journeyUser);
     const made: Org[] = [];
     await provide({
       async create(stamp) {
@@ -109,210 +166,205 @@ const test = journeyTest.extend<{ teamOrgs: TeamOrgs; member: Person }>({
   // Someone the journey's user invites to their team organization, in a
   // browser of their own.
   member: async (
-    { browser, baseURL, flagOverrides, expectedResponses },
+    { browser, baseURL, flagOverrides, expectedResponses, orgAccess },
     provide,
   ) => {
     await asAnotherPerson(
       browser,
       { baseURL, flagOverrides, who: "the member", expectedResponses },
-      provide,
+      async (person) => {
+        // Granted rather than passed on by the invitation: an account's
+        // answer is cached for up to a minute (ACCESS_CACHE_SECONDS), and the
+        // member's sign-up has just read it, so accepting straight after
+        // would be refused.
+        await orgAccess.grant(person.user);
+        await provide(person);
+      },
     );
   },
 });
 
 test.describe("organizations journey: switching", () => {
-  test(
-    "a person in two organizations sees only the active one's workflows in the Library, and the first one's again on switching back",
-    {
-      annotation: { type: "issue", description: SWITCH_CHANGES_NOTHING.issue },
-    },
-    async ({ page, journeyUser: _user, teamOrgs }) => {
-      const { personal, team, mine, teams } = await twoOrganizations(
-        page,
-        teamOrgs,
-      );
-      const both = [mine, teams];
-      await openLibrary(page);
-      await expectListed(
-        page,
-        both,
-        [mine],
-        "the personal organization's Library should list only its own workflow",
-      );
+  test.skip(Boolean(noAdmin), noAdmin);
+  test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
+  test.use({ flagOverrides: ORGANIZATIONS_ON });
 
-      const menu = await openOrgMenu(page);
-      await expect(orgRow(menu, personal)).toContainText("Personal");
-      await expectMarkedActive(menu, [personal, team], personal);
-      const reread = page.waitForResponse((response) =>
-        isLibraryListRead(response.request()),
-      );
-      await orgRow(menu, team).click();
-      await expectMarkedActive(menu, [personal, team], team);
-      expect(
-        (await reread).ok(),
-        "the Library should read its list again after the switch",
-      ).toBe(true);
-      await closeMenus(page);
+  test("a person in two organizations sees only the active one's workflows in the Library, and the first one's again on switching back", async ({
+    page,
+    journeyUser: _user,
+    teamOrgs,
+  }) => {
+    const { personal, team, mine, teams } = await twoOrganizations(
+      page,
+      teamOrgs,
+    );
+    const both = [mine, teams];
+    await openLibrary(page);
+    await expectListed(
+      page,
+      both,
+      [mine],
+      "the personal organization's Library should list only its own workflow",
+    );
 
-      const pinned = pinKnownFailure(
-        SWITCH_CHANGES_NOTHING.bug,
-        "the team organization's Library should list only its own workflow",
-      );
-      await expectListed(page, both, [teams], pinned);
+    const menu = await openOrgMenu(page);
+    await expect(orgRow(menu, personal)).toContainText("Personal");
+    await expectMarkedActive(menu, [personal, team], personal);
+    await switchOrganization(page, menu, team);
 
-      await page.reload();
-      await expectListed(
-        page,
-        both,
-        [teams],
-        "after a reload, the team organization should still be the active one",
-      );
-      const again = await openOrgMenu(page);
-      await expectMarkedActive(again, [personal, team], team);
-      await orgRow(again, personal).click();
-      await expectMarkedActive(again, [personal, team], personal);
-      await closeMenus(page);
-      await expectListed(
-        page,
-        both,
-        [mine],
-        "switching back should bring back the personal organization's workflow, and only it",
-      );
-    },
-  );
+    await openLibrary(page);
+    await expectListed(
+      page,
+      both,
+      [teams],
+      "the team organization's Library should list only its own workflow",
+    );
 
-  test(
-    "while the team organization is active the personal one's workflows never show, not for a moment after the switch nor while a reload paints, and every list the Library gets is the team organization's",
-    {
-      annotation: { type: "issue", description: SWITCH_CHANGES_NOTHING.issue },
-    },
-    async ({ page, journeyUser: _user, teamOrgs }) => {
-      const { personal, team, mine, teams } = await twoOrganizations(
-        page,
-        teamOrgs,
-      );
-      const both = [mine, teams];
-      await openLibrary(page);
-      await expectListed(
-        page,
-        both,
-        [mine],
-        "the personal organization's Library should list its workflow",
-      );
-      await watchCardsNow(page);
+    await page.reload();
+    await expectListed(
+      page,
+      both,
+      [teams],
+      "after a reload, the team organization should still be the active one",
+    );
+    const again = await openOrgMenu(page);
+    await expectMarkedActive(again, [personal, team], team);
+    await switchOrganization(page, again, personal);
+    await openLibrary(page);
+    await expectListed(
+      page,
+      both,
+      [mine],
+      "switching back should bring back the personal organization's workflow, and only it",
+    );
+  });
 
-      const menu = await openOrgMenu(page);
-      // Every read of the list from the click on, and what it came to. The
-      // switch resets the app's cache twice, so the second reset cancels the
-      // first read, before or after its answer starts.
-      const reads = recordListReads(page);
-      const answered = page.waitForResponse(
-        (response) => isLibraryListRead(response.request()) && response.ok(),
-      );
-      await orgRow(menu, team).click();
-      await answered;
-      await expectMarkedActive(menu, [personal, team], team);
-      await closeMenus(page);
-      const switched = completedLists(
-        await reads.settled(),
-        "after the switch",
-      );
+  test("while the team organization is active the personal one's workflows never show, not for a moment after the switch nor while a reload paints, and every list the Library gets is the team organization's", async ({
+    page,
+    journeyUser: _user,
+    teamOrgs,
+  }) => {
+    const { team, mine, teams } = await twoOrganizations(page, teamOrgs);
+    const both = [mine, teams];
+    await openLibrary(page);
+    await expectListed(
+      page,
+      both,
+      [mine],
+      "the personal organization's Library should list its workflow",
+    );
+    await watchCardsNow(page);
+    // And every page the tab loads from here on, from its first paint, which
+    // may come from the server.
+    await watchCardsFromFirstPaint(page);
 
-      const pinned = pinKnownFailure(
-        SWITCH_CHANGES_NOTHING.bug,
-        "every list the Library got after the switch should be the team organization's",
-      );
-      expect(
-        switched.map((ids) => whose(ids, mine, teams)),
-        pinned,
-      ).toEqual(switched.map(() => TEAMS_LIST));
+    const menu = await openOrgMenu(page);
+    // Every read of the list from the click on, and what it came to. The
+    // switch resets the app's cache and leaves for Home, either of which can
+    // cancel a read before or after its answer starts.
+    const reads = recordListReads(page);
+    await switchOrganization(page, menu, team);
+    const leaving = await shownCards(page);
+    expect(
+      seenActive(leaving, team),
+      "the watch should have seen the team organization active",
+    ).toBe(true);
+    expect(
+      staleShowings(leaving, team, mine, teams),
+      "the personal organization's workflow should go as the switch leaves the Library, and not come back",
+    ).toEqual([]);
 
-      await expectListed(
-        page,
-        both,
-        [teams],
-        "the team organization's Library should list only its own workflow",
-      );
-      const afterSwitch = await shownCards(page);
-      expect(
-        seenActive(afterSwitch, team),
-        "the watch should have seen the team organization active",
-      ).toBe(true);
-      expect(
-        staleShowings(afterSwitch, team, mine, teams),
-        "the Library should clear the personal organization's workflow before the team's shows, and not bring it back",
-      ).toEqual([]);
+    await openLibrary(page);
+    await expectListed(
+      page,
+      both,
+      [teams],
+      "the team organization's Library should list only its own workflow",
+    );
+    const inTeam = await shownCards(page);
+    expect(
+      seenActive(inTeam, team),
+      "the watch should have seen the team organization active in its Library",
+    ).toBe(true);
+    expect(
+      timesShownIn(inTeam, team, mine),
+      "the personal organization's workflow should never show while the team organization's Library paints",
+    ).toBe(0);
+    const switched = completedLists(await reads.settled(), "after the switch");
+    expect(
+      switched.map((ids) => whose(ids, mine, teams)),
+      "every list the Library got after the switch should be the team organization's",
+    ).toEqual(switched.map(() => TEAMS_LIST));
 
-      // A reload: the page reads the active organization afresh, and its
-      // first paint may come from the server.
-      await watchCardsFromFirstPaint(page);
-      const beforeReload = reads.count();
-      await page.reload();
-      await expectListed(
-        page,
-        both,
-        [teams],
-        "after a reload, the team organization's Library should list only its workflow",
-      );
-      const afterReload = await shownCards(page);
-      expect(
-        seenActive(afterReload, team),
-        "the watch should have seen the team organization active after the reload",
-      ).toBe(true);
-      expect(
-        timesShownIn(afterReload, team, mine),
-        "the personal organization's workflow should never show while the reload paints",
-      ).toBe(0);
-      const reloaded = completedLists(
-        await reads.settled(beforeReload),
-        "after the reload",
-      );
-      expect(
-        reloaded.map((ids) => whose(ids, mine, teams)),
-        "every list the Library got after the reload should be the team organization's",
-      ).toEqual(reloaded.map(() => TEAMS_LIST));
-    },
-  );
+    // A reload: the page reads the active organization afresh, and its
+    // first paint may come from the server.
+    const beforeReload = reads.count();
+    await page.reload();
+    await expectListed(
+      page,
+      both,
+      [teams],
+      "after a reload, the team organization's Library should list only its workflow",
+    );
+    const afterReload = await shownCards(page);
+    expect(
+      seenActive(afterReload, team),
+      "the watch should have seen the team organization active after the reload",
+    ).toBe(true);
+    expect(
+      timesShownIn(afterReload, team, mine),
+      "the personal organization's workflow should never show while the reload paints",
+    ).toBe(0);
+    const reloaded = completedLists(
+      await reads.settled(beforeReload),
+      "after the reload",
+    );
+    expect(
+      reloaded.map((ids) => whose(ids, mine, teams)),
+      "every list the Library got after the reload should be the team organization's",
+    ).toEqual(reloaded.map(() => TEAMS_LIST));
+  });
 });
 
 test.describe("organizations journey: members", () => {
-  test.use({ expectedResponses: [REFUSED_WORKFLOW] });
+  test.skip(Boolean(noAdmin), noAdmin);
+  test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
+  test.use({
+    expectedResponses: [REFUSED_WORKFLOW],
+    flagOverrides: ORGANIZATIONS_ON,
+  });
 
-  test(
-    "a member who accepts an invitation finds the organization in their menu, and opens its shared workflow while it is active",
-    {
-      annotation: { type: "issue", description: SWITCH_CHANGES_NOTHING.issue },
-    },
-    async ({ page, journeyUser: _owner, teamOrgs, member }) => {
-      const { team, shared } = await sharedWorkflow(page, teamOrgs, member);
-      const theirs = await personalOrg(member.page);
+  test("a member who accepts an invitation finds the organization in their menu, and opens its shared workflow while it is active", async ({
+    page,
+    journeyUser: _owner,
+    teamOrgs,
+    member,
+  }) => {
+    const { team, shared } = await sharedWorkflow(page, teamOrgs, member);
+    const theirs = await personalOrg(member.page);
 
-      await openLibrary(member.page);
-      const menu = await openOrgMenu(member.page);
-      await expectMarkedActive(menu, [theirs, team], theirs);
-      await orgRow(menu, team).click();
-      await expectMarkedActive(menu, [theirs, team], team);
-      await closeMenus(member.page);
+    await openLibrary(member.page);
+    const menu = await openOrgMenu(member.page);
+    await expectMarkedActive(menu, [theirs, team], theirs);
+    await switchOrganization(member.page, menu, team);
 
-      const read = member.page.waitForResponse(isWorkflowRead(shared));
-      await member.page.goto(`/build?flowID=${shared.graphID}`);
-      const opened = await read;
-      const pinned = pinKnownFailure(
-        SWITCH_CHANGES_NOTHING.bug,
-        "the member should be able to open the organization's shared workflow",
-      );
-      expect(opened.status(), pinned).toBe(200);
+    const read = member.page.waitForResponse(isWorkflowRead(shared));
+    await member.page.goto(`/build?flowID=${shared.graphID}`);
+    const opened = await read;
+    expect(
+      opened.status(),
+      "the member should be able to open the organization's shared workflow",
+    ).toBe(200);
 
-      const { nodes } = (await opened.json()) as { nodes: { id: string }[] };
-      for (const node of nodes) {
-        await expect(
-          member.page.locator(`[data-id="custom-node-${node.id}"]`),
-          "the builder should show the shared workflow's steps",
-        ).toBeVisible({ timeout: 20_000 });
-      }
-      await expect(member.page).toHaveURL(/\/build\?/);
-    },
-  );
+    const { nodes } = (await opened.json()) as { nodes: { id: string }[] };
+    for (const node of nodes) {
+      await expect(
+        member.page.locator(`[data-id="custom-node-${node.id}"]`),
+        "the builder should show the shared workflow's steps",
+      ).toBeVisible({ timeout: 20_000 });
+    }
+    await expect(member.page).toHaveURL(/\/build\?/);
+  });
 
   test("a member removed from the organization loses it: the API refuses them its workflow, it leaves their menu, their app goes back to their personal organization, and the workflow's link is refused cleanly", async ({
     page,
@@ -326,8 +378,7 @@ test.describe("organizations journey: members", () => {
       member,
     );
     const theirs = await personalOrg(member.page);
-    // Their own access, asked of the backend: the app can't reach the
-    // workflow even before the removal (#17533).
+    // Their own access, asked of the backend, before and after the removal.
     const asMember = await inOrg(member.page, team);
     expect(
       (await asMember.get(`/graphs/${shared.graphID}`)).status(),
@@ -336,9 +387,7 @@ test.describe("organizations journey: members", () => {
 
     await openLibrary(member.page);
     const menu = await openOrgMenu(member.page);
-    await orgRow(menu, team).click();
-    await expectMarkedActive(menu, [theirs, team], team);
-    await closeMenus(member.page);
+    await switchOrganization(member.page, menu, team);
 
     await removeMember(owner, member);
     expect(
@@ -368,64 +417,89 @@ test.describe("organizations journey: members", () => {
 });
 
 test.describe("organizations journey: links", () => {
-  test.use({ expectedResponses: [REFUSED_WORKFLOW_OR_ENTRY] });
+  test.skip(Boolean(noAdmin), noAdmin);
+  test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
+  test.use({
+    expectedResponses: [REFUSED_WORKFLOW_OR_ENTRY],
+    flagOverrides: ORGANIZATIONS_ON,
+  });
 
-  test(
-    "with the personal organization active, links to the team organization's workflow are refused cleanly, in the builder and on its Library page",
-    { annotation: { type: "issue", description: ENTRY_IGNORES_ORG.issue } },
-    async ({ page, journeyUser: _user, teamOrgs }) => {
-      const stamp = uniqueStamp();
-      const team = await teamOrgs.create(stamp);
-      const teams = await createWorkflowIn(
-        await inOrg(page, team),
-        `Org journey ${stamp} Team`,
-      );
+  test("with the personal organization active, links to the team organization's workflow are refused cleanly, in the builder and on its Library page", async ({
+    page,
+    journeyUser: _user,
+    teamOrgs,
+  }) => {
+    const stamp = uniqueStamp();
+    const team = await teamOrgs.create(stamp);
+    const teams = await createWorkflowIn(
+      await inOrg(page, team),
+      `Org journey ${stamp} Team`,
+    );
 
-      await page.goto(`/build?flowID=${teams.graphID}`);
-      await expect(
-        page.getByText("Workflow not found", { exact: true }),
-        "the builder should say the workflow can't be found",
-      ).toBeVisible();
-      await expect(page).toHaveURL(/\/library(\?|$)/);
-      await waitForLibraryList(page);
-      await expect(page.getByText(teams.name)).toHaveCount(0);
+    await page.goto(`/build?flowID=${teams.graphID}`);
+    await expect(
+      page.getByText("Workflow not found", { exact: true }),
+      "the builder should say the workflow can't be found",
+    ).toBeVisible();
+    await expect(page).toHaveURL(/\/library(\?|$)/);
+    await waitForLibraryList(page);
+    await expect(page.getByText(teams.name)).toHaveCount(0);
 
-      const read = page.waitForResponse(isLibraryEntryRead(teams));
-      await page.goto(`/library/agents/${teams.libraryAgentID}`);
-      await read;
-      const shown = page.getByText(teams.name, { exact: true });
-      const refused = page.locator('[data-slot="error-card"]');
-      await expect(shown.or(refused).first()).toBeVisible();
-      const pinned = pinKnownFailure(
-        ENTRY_IGNORES_ORG.bug,
-        "the team organization's workflow page should be refused while the personal one is active",
-      );
-      await expect(shown, pinned).toHaveCount(0, { timeout: 5_000 });
-      await expect(refused).toBeVisible();
-    },
-  );
+    const read = page.waitForResponse(isLibraryEntryRead(teams));
+    await page.goto(`/library/agents/${teams.libraryAgentID}`);
+    await read;
+    const shown = page.getByText(teams.name, { exact: true });
+    const refused = page.locator('[data-slot="error-card"]');
+    await expect(shown.or(refused).first()).toBeVisible();
+    await expect(
+      shown,
+      "the team organization's workflow page should be refused while the personal one is active",
+    ).toHaveCount(0, { timeout: 5_000 });
+    await expect(refused).toBeVisible();
+  });
 });
 
 test.describe("organizations journey: making one", () => {
-  test(
-    "Create organization in the account menu opens a dialog to make one",
-    {
-      annotation: { type: "issue", description: CREATE_ORG_DOES_NOTHING.issue },
-    },
-    async ({ page, journeyUser: _user }) => {
-      await openLibrary(page);
-      const menu = await openOrgMenu(page);
-      await menu.getByRole("button", { name: "Create organization" }).click();
-      const pinned = pinKnownFailure(
-        CREATE_ORG_DOES_NOTHING.bug,
-        "Create organization should open a dialog to make one",
-      );
-      await expect(
-        page.getByRole("dialog", { name: "Create organization", exact: true }),
-        pinned,
-      ).toBeVisible();
-    },
-  );
+  test.skip(Boolean(noAdmin), noAdmin);
+  test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
+  test.use({ flagOverrides: ORGANIZATIONS_ON });
+
+  test("Create organization in the account menu opens a dialog to make one", async ({
+    page,
+    journeyUser,
+    orgAccess,
+  }) => {
+    await orgAccess.grant(journeyUser);
+    await openLibrary(page);
+    const menu = await openOrgMenu(page);
+    await menu.getByRole("button", { name: "Create organization" }).click();
+    await expect(
+      page.getByRole("dialog", { name: "Create organization", exact: true }),
+      "Create organization should open a dialog to make one",
+    ).toBeVisible();
+  });
+});
+
+test.describe("organizations journey: making one while organizations are off", () => {
+  test("someone organizations aren't on for gets no organizations in the account menu, and the API refuses to make one", async ({
+    page,
+    journeyUser: _user,
+  }) => {
+    const before = await listOrgs(page);
+    await openLibrary(page);
+    const menu = await openAccountMenu(page);
+    // The menu has loaded once it names the account.
+    await expect(menu.getByTestId("account-menu-user-email")).toBeVisible();
+    await expect(
+      menu.getByTestId("account-menu-org-trigger"),
+      "the account menu should offer no organizations",
+    ).toHaveCount(0);
+    await closeMenus(page);
+
+    const refused = await askToCreateOrg(page, uniqueStamp());
+    expect(refused.status(), await refused.text()).toBe(403);
+    expect(await listOrgs(page)).toEqual(before);
+  });
 });
 
 // ── Set-up and reading only this journey does ──────────────────────────

@@ -4,13 +4,18 @@ import type { Org } from "./organizations";
 // The account menu's organization list, opened as a person opens it: the
 // profile button, then their name at the top of the menu.
 
-export async function openOrgMenu(page: Page) {
+export async function openAccountMenu(page: Page) {
   const accountMenu = page.getByTestId("account-menu-popover");
-  const orgMenu = page.getByTestId("account-menu-org-popover");
   await openWith(
     page.getByRole("button", { name: "Open profile menu" }),
     accountMenu,
   );
+  return accountMenu;
+}
+
+export async function openOrgMenu(page: Page) {
+  const accountMenu = await openAccountMenu(page);
+  const orgMenu = page.getByTestId("account-menu-org-popover");
   await openWith(accountMenu.getByTestId("account-menu-org-trigger"), orgMenu);
   await expect(
     orgMenu.getByText("Organizations", { exact: true }),
@@ -61,6 +66,18 @@ export async function expectMarkedActive(
       message: `the menu should mark ${active.name} as the active organization`,
     })
     .toEqual([active.name]);
+}
+
+/** Switches to `org` in the open list, as a person does. The app closes the
+ * list, drops what it held for the organization it leaves and opens Home in
+ * the new one (useOrganizationNavigation); the menus are then closed. */
+export async function switchOrganization(page: Page, menu: Locator, org: Org) {
+  await orgRow(menu, org).click();
+  await expect(
+    page,
+    `switching to ${org.name} should open Home in it`,
+  ).toHaveURL(/\/home(\?|$)/);
+  await closeMenus(page);
 }
 
 /** Closes the organization list, then the account menu: Escape closes the

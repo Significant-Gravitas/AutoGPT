@@ -664,6 +664,16 @@ allows. Flag values live in `hosted-flags.json`, read by both sides:
   one cached frontend image; build-time `NEXT_PUBLIC_FORCE_FLAG_*` would mean
   a second, uncached Next.js build on every run.
 
+Organizations stay off for every journey user, as in production, and
+`hosted-flags.json` leaves `SHOW_ORG_SETTINGS` out on purpose: any
+`FORCE_FLAG_SHOW_ORG_SETTINGS`, `false` included, decides for every account
+and switches off the admin grants. The organizations journey turns them on
+for its own people with a grant through the admin API, as an admin does for a
+customer, plus a `SHOW_ORG_SETTINGS` flag override for their browsers
+(`organizations.ts`). Without `PLAYWRIGHT_JOURNEY_DATABASE_URL` it can't make
+the admin, so those tests skip; the test that checks organizations stay off
+still runs.
+
 Differences from hosted that are still open:
 
 | Area               | Journeys leg                                                                                                                                                                                                                              | Hosted                                                                         |
