@@ -39,20 +39,23 @@ export function useArtifactsPage({
   const [expertFilter, setExpertFilter] = useState<string | null>(null);
   const [view, setView] = useState<ArtifactsView>("list");
 
+  const organizationId = useOrgTeamStore((state) => state.activeOrgID);
+  const teamId = useOrgTeamStore((state) => state.activeTeamID);
+  const isTenantReady = useOrgTeamStore((state) => state.isLoaded);
+
   // The open folder lives in the URL so a reload, a shared link and the back
   // button land in it. Only a settled folders query can prove an id is gone,
   // so until then it is taken at face value and the files load straight away
-  // rather than queueing behind the folder list.
+  // rather than queueing behind the folder list. Before the workspace loads,
+  // the folders query hasn't run, so it proves nothing yet.
   const folderParam = searchParams.get(FOLDER_PARAM);
   const isStaleFolder =
     folderParam !== null &&
+    isTenantReady &&
     !isFoldersLoading &&
     !isFoldersError &&
     !folders.some((folder) => folder.id === folderParam);
   const selectedFolderId = isStaleFolder ? null : folderParam;
-  const organizationId = useOrgTeamStore((state) => state.activeOrgID);
-  const teamId = useOrgTeamStore((state) => state.activeTeamID);
-  const isTenantReady = useOrgTeamStore((state) => state.isLoaded);
 
   // Remembered while the folder is live, so deleting it (or an ancestor) can
   // land the user one level up instead of back at the root.
@@ -134,7 +137,9 @@ export function useArtifactsPage({
 
   return {
     files: flattenFiles(query.data),
-    isLoading: query.isLoading,
+    // Until the workspace loads the query waits, which it reports as not
+    // loading: the empty state would show before anything was asked for.
+    isLoading: query.isLoading || !isTenantReady,
     isError: query.isError,
     error: query.error,
     searchTerm,

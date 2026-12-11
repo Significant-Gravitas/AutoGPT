@@ -171,6 +171,42 @@ async def test_a_pending_invitation_passes_access_and_a_spent_one_does_not(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_asking_again_replaces_a_cached_no_an_invitation_made_stale(
+    server: SpinTestServer,
+):
+    owner_id, _ = await _user("owner")
+    invitee_id, invitee_email = await _user("invitee")
+    org_id = await _team_org(owner_id)
+    await org_access.grant_org_access(owner_id, owner_id, None)
+    assert not await _access(invitee_id)
+    await OrgInvitation.prisma().create(
+        data={
+            "orgId": org_id,
+            "email": invitee_email,
+            "invitedByUserId": owner_id,
+            "teamIds": [],
+            "expiresAt": datetime.now(timezone.utc) + timedelta(days=7),
+        }
+    )
+    # Written without dropping the invitee's answer, the invitation leaves
+    # the cached "no" standing...
+    assert not await org_access.has_org_access(invitee_id)
+
+    # ...until it is asked again, and the "yes" then replaces it for the
+    # requests that follow.
+    assert await org_access.has_org_access_now(invitee_id)
+    assert await org_access.has_org_access(invitee_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_asking_again_keeps_a_true_no(server: SpinTestServer):
+    user_id, _ = await _user("nobody")
+
+    assert not await org_access.has_org_access_now(user_id)
+    assert not await org_access.has_org_access(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_an_owner_without_a_grant_passes_nothing_on(server: SpinTestServer):
     owner_id, _ = await _user("owner")
     member_id, _ = await _user("member")

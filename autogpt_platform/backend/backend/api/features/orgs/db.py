@@ -19,6 +19,7 @@ from backend.data.db import (
     prisma,
     transaction,
 )
+from backend.data.lease_policy import converting_to_team_org
 from backend.data.org_credit import forget_personal_org_owner
 from backend.data.org_migration import (
     _sanitize_slug,
@@ -681,14 +682,17 @@ async def convert_personal_org(org_id: str, user_id: str) -> OrgResponse:
     user = await prisma.user.find_unique(where={"id": user_id})
     display_name = user.name if user and user.name else org.name
 
-    await _create_personal_org_for_user(
-        user_id=user_id,
-        slug_base=slug_base,
-        display_name=display_name,
-        replaces_org_id=org_id,
-        # The new personal org is a membership like any other.
-        check_first=lambda tx: check_membership_count(tx, user_id),
-    )
+    # Its leases are held under team_orgs from before the flip commits, since
+    # a member could join it at once.
+    async with converting_to_team_org(org_id):
+        await _create_personal_org_for_user(
+            user_id=user_id,
+            slug_base=slug_base,
+            display_name=display_name,
+            replaces_org_id=org_id,
+            # The new personal org is a membership like any other.
+            check_first=lambda tx: check_membership_count(tx, user_id),
+        )
     # New runs bill the team org's balance now, not after the cached minute,
     # and its own plan, not its owner's, decides what its members may use.
     forget_personal_org_owner(org_id)

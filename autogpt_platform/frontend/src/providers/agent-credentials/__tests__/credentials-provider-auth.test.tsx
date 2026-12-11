@@ -385,13 +385,54 @@ describe("CredentialsProvider device-auth upserts", () => {
   });
 });
 
+describe("the workspace", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    queryClient.clear();
+    apiMock.listCredentials.mockResolvedValue([
+      { id: "team-key", provider: "google", type: "api_key" },
+    ]);
+    apiMock.listProviders.mockResolvedValue(["google"]);
+    apiMock.listSystemProviders.mockResolvedValue([]);
+    useAuthMock.mockReturnValue({ isLoggedIn: true, isUserLoading: false });
+  });
+
+  it("is waited for before a signed-in user's keys are read, then read once", async () => {
+    useOrgTeamStore.setState({ activeOrgID: null, isLoaded: false });
+    render(
+      <CredentialsProvider>
+        <ProviderState />
+        <UpsertProbe provider="google" />
+      </CredentialsProvider>,
+      { wrapper: TestWrapper },
+    );
+    await act(async () => undefined);
+
+    expect(screen.getByTestId("provider-state").textContent).toBe("loading");
+    expect(apiMock.listProviders).not.toHaveBeenCalled();
+    expect(apiMock.listCredentials).not.toHaveBeenCalled();
+
+    // A team organization opens: its keys, never the personal ones first.
+    act(() =>
+      useOrgTeamStore.setState({ activeOrgID: "org-team", isLoaded: true }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("saved-ids").textContent).toBe("team-key"),
+    );
+    expect(apiMock.listProviders).toHaveBeenCalledOnce();
+    expect(apiMock.listCredentials).toHaveBeenCalledOnce();
+    act(() => useOrgTeamStore.setState({ activeOrgID: null }));
+  });
+});
+
 describe("organization switching", () => {
   it("discards a slow old-org list and pending upserts", async () => {
     vi.clearAllMocks();
     queryClient.clear();
     apiMock.listProviders.mockResolvedValue(["google"]);
     useAuthMock.mockReturnValue({ isLoggedIn: true, isUserLoading: false });
-    useOrgTeamStore.setState({ activeOrgID: "org-a" });
+    useOrgTeamStore.setState({ activeOrgID: "org-a", isLoaded: true });
     const oldList = deferred<CredentialsMetaResponse[]>();
     apiMock.listCredentials
       .mockReturnValueOnce(oldList.promise)
@@ -406,7 +447,8 @@ describe("organization switching", () => {
     );
     await waitFor(() => expect(apiMock.listCredentials).toHaveBeenCalled());
     act(() => screen.getByTestId("do-upsert").click());
-    act(() => useOrgTeamStore.setState({ activeOrgID: "org-b" }));
+    act(() => useOrgTeamStore.getState().setActiveOrg("org-b"));
+    act(() => useOrgTeamStore.getState().setLoaded(true));
     await waitFor(() =>
       expect(screen.getByTestId("saved-ids").textContent).toContain(
         "org-b-key",
@@ -419,6 +461,9 @@ describe("organization switching", () => {
     );
     expect(screen.getByTestId("saved-ids").textContent).not.toContain(
       "org-a-key",
+    );
+    expect(screen.getByTestId("saved-ids").textContent).not.toContain(
+      "cred-device",
     );
     act(() => useOrgTeamStore.setState({ activeOrgID: null }));
   });

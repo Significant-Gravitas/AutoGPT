@@ -27,6 +27,7 @@ from backend.copilot.response_model import (
     StreamTurnPaused,
 )
 from backend.copilot.turn_pause import TurnPause
+from backend.data.lease_mode import is_unheld
 from backend.data.redis_client import get_redis_async
 from backend.platform_linking.models import (
     MAX_BOT_MESSAGE_CHARS,
@@ -326,9 +327,15 @@ class BotBackend:
         )
 
     async def release_platform_link_lease(self, lease_id: str) -> bool:
+        # A lease granted unheld (`backend.data.lease_mode`) has nothing to
+        # release or to lose, so it takes no call.
+        if is_unheld(lease_id):
+            return True
         return await self._client.release_platform_link_lease(lease_id=lease_id)
 
     async def is_platform_link_lease_active(self, lease_id: str) -> bool:
+        if is_unheld(lease_id):
+            return True
         return await self._client.is_platform_link_lease_active(lease_id=lease_id)
 
     async def is_platform_link_owner(

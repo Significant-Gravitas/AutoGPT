@@ -68,6 +68,9 @@ const ONBOARDING_EXEMPT_PREFIXES = [
   // A bot account-link page (/link/<token>, /link/slack/installed). Its token
   // expires in 30 minutes and the wizard never returns here.
   "/link/",
+  // An organization invitation (/org/invite/<token>). Someone who signs up
+  // from its link comes back here to accept it before anything else.
+  "/org/invite/",
   // Signing out from the wizard must not bounce the user back into it.
   "/logout",
 ];

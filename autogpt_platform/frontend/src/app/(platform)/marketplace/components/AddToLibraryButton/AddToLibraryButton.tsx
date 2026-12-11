@@ -83,6 +83,9 @@ interface Props {
   agentSlug: string;
   agentName: string;
   agentGraphID: string;
+  // A caller's own lookup of whether the workflow is already in the Library
+  // (a listing page's) that has yet to answer: Add waits for it too.
+  libraryLookupPending?: boolean;
   className?: string;
   variant?: ButtonProps["variant"];
   size?: ButtonProps["size"];
@@ -95,6 +98,7 @@ export function AddToLibraryButton({
   agentSlug,
   agentName,
   agentGraphID,
+  libraryLookupPending = false,
   className,
   variant = "ghost",
   size = "small",
@@ -174,6 +178,7 @@ export function AddToLibraryButton({
   );
 
   if (!isLibraryLoading && availableTargets.length === 0) return null;
+  const isCheckingLibrary = isLibraryLoading || libraryLookupPending;
 
   async function handleAdd(teamId: string | null, e?: React.MouseEvent) {
     e?.stopPropagation();
@@ -253,7 +258,7 @@ export function AddToLibraryButton({
         variant={variant}
         size={size}
         loading={isPending}
-        disabled={!isLoaded || isLibraryLoading}
+        disabled={!isLoaded || isCheckingLibrary}
         leftIcon={<Icon icon={PlusSignIcon} size={14} />}
         onClick={(e) => handleAdd(personalTeamId, e)}
         className={buttonClassName}
@@ -288,7 +293,7 @@ export function AddToLibraryButton({
         variant={variant}
         size={size}
         loading={isPending}
-        disabled={isLibraryLoading}
+        disabled={isCheckingLibrary}
         leftIcon={<Icon icon={PlusSignIcon} size={14} />}
         primaryLabel={isPending ? "Adding..." : `Add to ${primaryLabelName}`}
         primaryAriaLabel={`Add ${agentName} to ${primaryLabelName}`}

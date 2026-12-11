@@ -82,6 +82,14 @@ afterEach(() => {
   mockToast.mockReset();
 });
 
+// The listing shows before its Library lookup answers, with Add held off
+// until then: a click before it would be lost.
+async function addOnceTheLibraryHasAnswered() {
+  const add = await screen.findByRole("button", { name: "Add to library" });
+  await waitFor(() => expect(add.hasAttribute("disabled")).toBe(false));
+  return add;
+}
+
 test("without organizations, Add to library adds the listed version and opens it in the Library", async () => {
   const addRequests: unknown[] = [];
   server.use(
@@ -114,9 +122,7 @@ test("without organizations, Add to library adds the listed version and opens it
     <MainAgentPage params={{ creator: "autogpt", slug: "listed-agent" }} />,
   );
 
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Add to library" }),
-  );
+  fireEvent.click(await addOnceTheLibraryHasAnswered());
 
   await waitFor(() =>
     expect(mockPush).toHaveBeenCalledWith(
@@ -213,9 +219,7 @@ test("without organizations, a failed add shows an error and stays on the listin
     <MainAgentPage params={{ creator: "autogpt", slug: "listed-agent" }} />,
   );
 
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Add to library" }),
-  );
+  fireEvent.click(await addOnceTheLibraryHasAnswered());
 
   await waitFor(() =>
     expect(mockToast).toHaveBeenCalledWith(

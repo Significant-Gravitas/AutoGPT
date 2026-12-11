@@ -207,3 +207,63 @@ async def test_inherited_access_cannot_create_or_convert(
         await call
     assert error.value.status_code == 403
     blocked.assert_not_awaited()
+
+
+@pytest.fixture
+def access_without_a_flag(mocker, monkeypatch):
+    """No installation override and no rollout flag: only grants decide."""
+    monkeypatch.delenv("FORCE_FLAG_SHOW_ORG_SETTINGS", raising=False)
+    mocker.patch.object(rollout, "is_feature_enabled", AsyncMock(return_value=False))
+
+
+@pytest.mark.asyncio
+@pytest.mark.real_org_access
+@pytest.mark.parametrize("fresh, allowed", [(True, True), (False, False)])
+async def test_an_invitees_cached_refusal_is_asked_again_before_it_stands(
+    mocker, access_without_a_flag, fresh, allowed
+):
+    """An invitee may hold a "no" cached before their invitation was sent, so
+    a refusal is read again from the database before it stands."""
+    mocker.patch.object(rollout, "has_org_access", AsyncMock(return_value=False))
+    asked_again = mocker.patch.object(
+        rollout, "has_org_access_now", AsyncMock(return_value=fresh)
+    )
+
+    assert (
+        await rollout.org_collaboration_enabled("invitee", recheck_refusal=True)
+        is allowed
+    )
+    asked_again.assert_awaited_once_with("invitee")
+
+
+@pytest.mark.asyncio
+@pytest.mark.real_org_access
+async def test_other_requests_and_a_cached_yes_are_not_asked_again(
+    mocker, access_without_a_flag
+):
+    cached = mocker.patch.object(
+        rollout, "has_org_access", AsyncMock(return_value=False)
+    )
+    asked_again = mocker.patch.object(
+        rollout, "has_org_access_now", AsyncMock(return_value=True)
+    )
+
+    with pytest.raises(HTTPException):
+        await rollout.require_org_collaboration("member")
+    cached.return_value = True
+    await rollout.require_org_collaboration("member", recheck_refusal=True)
+
+    asked_again.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.real_org_access
+async def test_an_installation_override_is_not_asked_again(mocker, monkeypatch):
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "false")
+    asked_again = mocker.patch.object(
+        rollout, "has_org_access_now", AsyncMock(return_value=True)
+    )
+
+    with pytest.raises(HTTPException):
+        await rollout.require_org_collaboration("invitee", recheck_refusal=True)
+    asked_again.assert_not_awaited()

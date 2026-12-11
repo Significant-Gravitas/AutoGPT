@@ -16,6 +16,7 @@ import { MultiToggle } from "@/components/molecules/MultiToggle/MultiToggle";
 
 import { OrgRoleSelect } from "../OrgRoleSelect/OrgRoleSelect";
 import { flagsToRole, roleLabel } from "../OrgRoleSelect/roleAccess";
+import { InvitationLinkNotice } from "./components/InvitationLinkNotice/InvitationLinkNotice";
 import { assignedTeamLabels } from "./helpers";
 import { useInvitationsSection } from "./useInvitationsSection";
 
@@ -35,11 +36,13 @@ export function InvitationsSection({ orgId, isAdmin, isOwner = false }: Props) {
     teamNameById,
     isInviting,
     seatRefusal,
+    sent,
     revokingId,
     resendingId,
     handleInvite,
     handleRevoke,
     handleResend,
+    dismissSent,
   } = useInvitationsSection({ orgId, isAdmin });
 
   if (!isAdmin) {
@@ -135,6 +138,10 @@ export function InvitationsSection({ orgId, isAdmin, isOwner = false }: Props) {
           />
         ) : null}
       </Form>
+
+      {sent ? (
+        <InvitationLinkNotice invitation={sent} onDismiss={dismissSent} />
+      ) : null}
 
       {invitations.length > 0 ? (
         <ul className="flex flex-col divide-y divide-separator">

@@ -121,10 +121,11 @@ export function useSkillPage(slug: string) {
     refetch: query.refetch,
     // Nothing renders before auth, the user's own skills and the
     // roster have all answered, so the button never flashes into "Added" nor
-    // grows its dropdown half under the pointer.
+    // grows its dropdown half under the pointer. Pending, not loading: both
+    // wait for the workspace, and a query that waits reports it isn't loading.
     isReady:
       !isUserLoading &&
-      (!isLoggedIn || (!installedSkills.isLoading && !expertsQuery.isLoading)),
+      (!isLoggedIn || (!installedSkills.isPending && !expertsQuery.isPending)),
     isAdded,
     isAdding,
     experts,

@@ -123,3 +123,19 @@ def seats_and_invitation_rates_unchecked(mocker, request):
         "backend.api.features.orgs.invitation_routes.check_invitation_rate",
         new=AsyncMock(),
     )
+
+
+@pytest.fixture(autouse=True)
+def invitation_emails_not_sent(mocker):
+    """Creating or resending an invitation emails it and refreshes the
+    invitee's cached access, through the notification service and Redis,
+    which these tests don't have. A test about the email patches the send
+    itself."""
+    mocker.patch(
+        "backend.api.features.orgs.invitation_routes.send_invitation_email",
+        new=AsyncMock(return_value=False),
+    )
+    mocker.patch(
+        "backend.api.features.orgs.invitation_routes.forget_org_access_best_effort",
+        new=AsyncMock(return_value=True),
+    )

@@ -44,7 +44,10 @@ export function useExpertPage({ expertId }: Args) {
     // rather than risk naming a provider the platform supplies.
     systemProviders: systemProvidersQuery.data,
     isLoggedIn,
-    isActionReady: !isUserLoading && !expertsQuery.isLoading,
+    // Hire only once it is known whether this expert is already hired: the
+    // roster waits for the workspace, and a query that waits reports it isn't
+    // loading, so pending, not loading.
+    isActionReady: !isUserLoading && (!isLoggedIn || !expertsQuery.isPending),
     isLoading: templatesQuery.isLoading,
     isError: templatesQuery.isError,
     refetch: templatesQuery.refetch,

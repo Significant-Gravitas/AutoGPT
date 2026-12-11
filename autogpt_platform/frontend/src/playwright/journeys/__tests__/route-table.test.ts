@@ -2,6 +2,8 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { afterEach, describe, expect, it } from "vitest";
+import { FrontendFlag } from "@/app/api/__generated__/models/frontendFlag";
+import hostedFlags from "../hosted-flags.json";
 import {
   accessOf,
   APP_TITLE,
@@ -13,6 +15,7 @@ import {
   PAGE_TITLES,
   ROUTE_RULES,
   samplingGaps,
+  showsNotFound,
 } from "../route-table";
 
 const routes = listAppRoutes();
@@ -128,6 +131,30 @@ describe("the route crawl's table", () => {
       }),
     );
     expect(unmarked.map(([route]) => route)).toEqual([]);
+  });
+
+  it("expects the not-found page at Organization settings while the hosted flags leave organizations off, and the page once a test serves them on", () => {
+    expect(showsNotFound("/settings/organization", hostedFlags)).toBe(true);
+    expect(
+      showsNotFound("/settings/organization", {
+        ...hostedFlags,
+        [FrontendFlag.SHOW_ORG_SETTINGS]: true,
+      }),
+    ).toBe(false);
+    expect(showsNotFound("/settings/profile", hostedFlags)).toBe(false);
+  });
+
+  it("names only flags the app declares", () => {
+    const declared: string[] = Object.values(FrontendFlag);
+    expect(
+      Object.entries(ROUTE_RULES)
+        .filter(
+          ([, rule]) =>
+            rule.onlyWithFlag !== undefined &&
+            !declared.includes(rule.onlyWithFlag),
+        )
+        .map(([route]) => route),
+    ).toEqual([]);
   });
 
   it("crawls /admin pages as an admin and the rest signed in by default", () => {

@@ -81,11 +81,15 @@ export const useMainAgentPage = ({
     },
   });
 
+  // The listing renders without waiting for the Library: the lookup waits for
+  // the workspace, and the page may already be on screen when it starts. Only
+  // the actions that depend on it wait for it.
   const isLoading =
-    isAgentLoading ||
-    isOtherAgentsLoading ||
-    isSimilarAgentsLoading ||
-    isLibraryAgentLoading;
+    isAgentLoading || isOtherAgentsLoading || isSimilarAgentsLoading;
+  const isLibraryAgentPending =
+    !!user &&
+    !!okData(agent)?.active_version_id &&
+    (!isOrgTeamLoaded || isLibraryAgentLoading);
 
   const hasError =
     isAgentError ||
@@ -98,6 +102,7 @@ export const useMainAgentPage = ({
     otherAgents,
     similarAgents,
     libraryAgent,
+    isLibraryAgentPending,
     isLoading,
     hasError,
     user,

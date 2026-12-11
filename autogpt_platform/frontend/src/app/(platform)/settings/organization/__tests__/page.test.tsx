@@ -25,9 +25,11 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import {
   getDeleteV2RevokeInvitationMockHandler,
+  getGetV2ListPendingInvitationsForCurrentUserMockHandler,
   getGetV2ListPendingInvitationsMockHandler,
   getPostV2CreateInvitationMockHandler,
 } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
+import { http, HttpResponse } from "msw";
 
 import OrganizationSettingsPage from "../page";
 import {
@@ -37,6 +39,7 @@ import {
   DEFAULT_TEAM,
   ENGINEERING_TEAM,
   MARKETING_TEAM,
+  OTHER_ORG,
   OWNER_MEMBER,
   PENDING_INVITATION_FROM_OTHER_ORG,
   PERSONAL_ORG,
@@ -367,23 +370,97 @@ describe("OrganizationSettingsPage", () => {
     );
   });
 
-  it("directs invitees to their email without exposing token actions", async () => {
+  it("lets an invitee accept from their list, and takes them into the organization", async () => {
+    let acceptedId = "";
     mockOrg({ myInvitations: [PENDING_INVITATION_FROM_OTHER_ORG] });
+    server.use(
+      http.post(
+        "/api/proxy/api/invitations/by-id/:invitationId/accept",
+        ({ params }) => {
+          acceptedId = String(params.invitationId);
+          return HttpResponse.json({
+            orgId: OTHER_ORG.id,
+            message: "Invitation accepted",
+          });
+        },
+      ),
+      http.get("/api/proxy/api/orgs", () =>
+        HttpResponse.json([TEAM_ORG, OTHER_ORG]),
+      ),
+    );
     render(<OrganizationSettingsPage />);
 
     const section = await screen.findByTestId("my-invitations-section");
     expect(within(section).getByText("Other Corp")).toBeDefined();
-    expect(
-      within(section).getByText(
-        "Use your invitation link to accept or decline.",
+    await userEvent.click(
+      within(section).getByRole("button", {
+        name: "Accept the invitation to Other Corp",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(OTHER_ORG.id),
+    );
+    expect(acceptedId).toBe(PENDING_INVITATION_FROM_OTHER_ORG.id);
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "You joined Other Corp" }),
+    );
+  });
+
+  it("lets an invitee decline from their list", async () => {
+    let declinedId = "";
+    let invitations = [PENDING_INVITATION_FROM_OTHER_ORG];
+    mockOrg();
+    server.use(
+      getGetV2ListPendingInvitationsForCurrentUserMockHandler(
+        () => invitations,
       ),
-    ).toBeDefined();
-    expect(
-      within(section).queryByRole("button", { name: "Accept" }),
-    ).toBeNull();
-    expect(
-      within(section).queryByRole("button", { name: "Decline" }),
-    ).toBeNull();
+      http.post(
+        "/api/proxy/api/invitations/by-id/:invitationId/decline",
+        ({ params }) => {
+          declinedId = String(params.invitationId);
+          invitations = [];
+          return new HttpResponse(null, { status: 204 });
+        },
+      ),
+    );
+    render(<OrganizationSettingsPage />);
+
+    const section = await screen.findByTestId("my-invitations-section");
+    await userEvent.click(
+      within(section).getByRole("button", {
+        name: "Decline the invitation to Other Corp",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("my-invitations-section")).toBeNull(),
+    );
+    expect(declinedId).toBe(PENDING_INVITATION_FROM_OTHER_ORG.id);
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(TEAM_ORG.id);
+  });
+
+  it("says why an invitation can't be answered from the list", async () => {
+    const refusal =
+      "Verify your email address to answer invitations here, or open the link in the invitation email.";
+    mockOrg({ myInvitations: [PENDING_INVITATION_FROM_OTHER_ORG] });
+    server.use(
+      http.post("/api/proxy/api/invitations/by-id/:invitationId/accept", () =>
+        HttpResponse.json({ detail: refusal }, { status: 403 }),
+      ),
+    );
+    render(<OrganizationSettingsPage />);
+
+    const section = await screen.findByTestId("my-invitations-section");
+    await userEvent.click(
+      within(section).getByRole("button", {
+        name: "Accept the invitation to Other Corp",
+      }),
+    );
+
+    expect((await within(section).findByRole("alert")).textContent).toBe(
+      refusal,
+    );
     expect(useOrgTeamStore.getState().activeOrgID).toBe(TEAM_ORG.id);
   });
   it("shows an error when the members query fails", async () => {
