@@ -62,6 +62,11 @@ RECORD = tweepy.List(
 OWNER = tweepy.List({field: f"owner.{field}" for field in ("id", "name", "username")})
 # A lookup by one id answers with one record, every other endpoint with a list.
 SINGLE_RECORD_ENDPOINTS = {"get_list", "get_space", "get_tweet", "get_user"}
+# These two serialize before their not-found check, so an empty answer crashes them.
+CRASH_ON_EMPTY = {
+    "tweets.tweet_lookup.TwitterGetTweetBlock",
+    "users.user_lookup.TwitterGetUserBlock",
+}
 
 # The answer field each output carries.
 CARRIES = {
@@ -92,7 +97,8 @@ def fake_client(monkeypatch):
 
         def __getattr__(self, endpoint):
             def call(*args, **kwargs):
-                # Binding to the real method refuses a parameter tweepy does not take.
+                # Binding refuses a keyword tweepy does not take only for WRITES:
+                # every READS endpoint takes **params, so there it checks arity alone.
                 inspect.signature(getattr(real_client, endpoint)).bind(
                     self, *args, **kwargs
                 )
@@ -131,7 +137,11 @@ async def test_a_read_block_reports_an_empty_answer_as_an_error(
 ):
     fake_client.empty = True
 
-    assert [name for name, _ in await _run(path)] == ["error"]
+    outputs = await _run(path)
+
+    assert [name for name, _ in outputs] == ["error"]
+    if path not in CRASH_ON_EMPTY:
+        assert "NoneType" not in outputs[0][1]
 
 
 async def _run(path: str) -> list[tuple[str, object]]:
