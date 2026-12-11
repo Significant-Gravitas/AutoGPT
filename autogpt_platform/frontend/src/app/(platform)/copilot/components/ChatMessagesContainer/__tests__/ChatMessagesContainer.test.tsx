@@ -2025,15 +2025,11 @@ describe("ChatMessagesContainer — held call rows", () => {
 
   it.each([
     [
-      "Approved: Then assign it to Sam\n\nAll pending reviews have been processed. For any approved reviews, call resume_capability with the corresponding review_id to execute them.",
+      "Approved: Then assign it to Sam\n\nThis answers the review “Send Email”. All pending reviews have been processed. For any approved reviews, call resume_capability with the corresponding review_id to execute them.",
       "Approved: Then assign it to Sam",
     ],
     [
-      "Approved “Send Email”: Check\n\nthe name\n\nFor any approved reviews, call resume_capability with the corresponding review_id to execute them.",
-      "Approved “Send Email”: Check\n\nthe name",
-    ],
-    [
-      "Rejected: Wrong customer\n\nAll pending reviews have been processed. The workflow execution will resume automatically for approved reviews.",
+      "Rejected: Wrong customer\n\nThis answers the review “Send Email”.",
       "Rejected: Wrong customer",
     ],
     [
@@ -2055,7 +2051,7 @@ describe("ChatMessagesContainer — held call rows", () => {
       <ChatMessagesContainer
         {...baseProps}
         queuedMessages={[
-          "Approved: Then assign it to Sam\n\nFor any approved reviews, call resume_capability with the corresponding review_id to execute them.",
+          "Approved: Then assign it to Sam\n\nThis answers the review “Send Email”. For any approved reviews, call resume_capability with the corresponding review_id to execute them.",
         ]}
       />,
     );

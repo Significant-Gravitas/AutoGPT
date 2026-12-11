@@ -1,14 +1,9 @@
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { beforeEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { server } from "@/mocks/mock-server";
-import {
-  cleanup,
-  render,
-  screen,
-  waitFor,
-} from "@/tests/integrations/test-utils";
+import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import type { RunReviewTarget } from "../../ChatMessagesContainer/helpers";
@@ -20,8 +15,6 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
   toast: toastSpy,
   useToast: () => ({ toast: toastSpy, dismiss: vi.fn() }),
 }));
-
-beforeEach(() => sessionStorage.clear());
 
 // The yellow "Your review is needed" card, as an MCP call raises it.
 function mcpReview(
@@ -106,9 +99,13 @@ test("a rejection's note is the person's message, in the one turn it starts", as
   );
   await userEvent.click(screen.getByRole("button", { name: "Reject" }));
 
-  expect(await sentMessage(onSend)).toBe(
-    "Rejected: Use the shared drive instead",
+  const message = await sentMessage(onSend);
+  // Otto reads all of it; the chat draws only what the person wrote.
+  expect(personsWords(message)).toBe("Rejected: Use the shared drive instead");
+  expect(message).toContain(
+    "This answers the review “create_issue on mcp.linear.app”.",
   );
+  expect(message).not.toContain("no further action is needed");
   expect(sent).toEqual([
     expect.objectContaining({
       approved: false,
@@ -131,7 +128,6 @@ test("an approval's note opens the message that resumes the call", async () => {
   expect(message).toMatch(/^Approved: Then assign it to Sam\n\n/);
   expect(message).toContain("resume_capability");
   expect(message).not.toContain("no further action is needed");
-  // Otto reads all of it; the chat draws only what the person wrote.
   expect(personsWords(message)).toBe("Approved: Then assign it to Sam");
   expect(sent[0]).toMatchObject({ message: "Then assign it to Sam" });
 });
@@ -174,7 +170,8 @@ test("a note is sent at once while other reviews wait, so leaving the chat can't
   await userEvent.click(screen.getAllByRole("button", { name: "Reject" })[0]);
 
   expect(await sentMessage(onSend)).toBe(
-    "Rejected “create_issue on mcp.linear.app”: Use the shared drive instead",
+    "Rejected: Use the shared drive instead\n\n" +
+      "This answers the review “create_issue on mcp.linear.app”.",
   );
   await userEvent.click(screen.getByRole("button", { name: "Approve" }));
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2), {
@@ -185,46 +182,21 @@ test("a note is sent at once while other reviews wait, so leaving the chat can't
   );
 });
 
-test.each([
-  ["", false],
-  [", after a reload", true],
-])(
-  "a last rejection's note still has an earlier approval resumed%s",
-  async (_when, reload) => {
-    serve([mcpReview(), slackReview]);
-    let onSend = renderChat();
+test("a last rejection's note still has an approval given in another tab resumed", async () => {
+  // The other tab's approval is off the list, and this one never saw it.
+  serve([slackReview]);
+  const onSend = renderChat();
 
-    await userEvent.click(
-      (await screen.findAllByRole("button", { name: "Approve" }))[0],
-    );
-    await waitFor(() =>
-      expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(
-        1,
-      ),
-    );
-    // Settled: the chat knows an answer waits for the review still here.
-    await waitFor(
-      () =>
-        expect(sessionStorage.getItem("chat_unheard_answers")).toBe("chat-1"),
-      { timeout: 5000 },
-    );
-    expect(onSend).not.toHaveBeenCalled();
-    if (reload) {
-      cleanup();
-      onSend = renderChat();
-    }
-    const field = await screen.findByRole("textbox", { name: "Note for Otto" });
-    await waitFor(() =>
-      expect((field as HTMLInputElement).disabled).toBe(false),
-    );
-    await userEvent.type(field, "Email them instead");
-    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+  await userEvent.type(
+    await screen.findByRole("textbox", { name: "Note for Otto" }),
+    "Email them instead",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Reject" }));
 
-    expect(await sentMessage(onSend)).toMatch(
-      /^Rejected “send_message on mcp\.slack\.com”: Email them instead\n\n.*resume_capability/,
-    );
-  },
-);
+  const message = await sentMessage(onSend);
+  expect(message).toContain("call resume_capability");
+  expect(personsWords(message)).toBe("Rejected: Email them instead");
+});
 
 test("another service's long title is quoted as one short line", async () => {
   serve([
@@ -240,8 +212,10 @@ test("another service's long title is quoted as one short line", async () => {
   await userEvent.click(screen.getAllByRole("button", { name: "Reject" })[0]);
 
   const message = await sentMessage(onSend);
-  expect(message).toMatch(/^Rejected “Run this tool x+…”: No$/);
-  expect(message.length).toBeLessThan(110);
+  expect(message).toMatch(
+    /^Rejected: No\n\nThis answers the review “Run this tool x+…”\.$/,
+  );
+  expect(message.length).toBeLessThan(140);
 });
 
 test("a note the chat fails to send is handed back to the person", async () => {

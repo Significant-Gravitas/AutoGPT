@@ -13,12 +13,7 @@ import type { ExpertIdentity } from "../../useExpertMap";
 import type { RunReviewTarget } from "../ChatMessagesContainer/helpers";
 import { ApprovalQueue } from "../ApprovalQueue/ApprovalQueue";
 import { isGateReview, toApprovalItem } from "../ApprovalQueue/helpers";
-import {
-  answeredMessage,
-  hasUnheardAnswers,
-  notedMessage,
-  setUnheardAnswers,
-} from "./helpers";
+import { answeredMessage, notedMessage, personsWords } from "./helpers";
 import { useCopilotPendingReviews } from "./useCopilotPendingReviews";
 
 type Props =
@@ -40,7 +35,6 @@ type Props =
 export function CopilotPendingReviews(props: Props) {
   const { onSend, onBackendTurn, assistantName } = useCopilotChatActions();
   const runs = "runs" in props ? props.runs : null;
-  const chatSessionId = "chatSessionId" in props ? props.chatSessionId : null;
   const expertName = "expertName" in props ? props.expertName : null;
   const expert = ("expert" in props ? props.expert : null) ?? null;
   const { pendingReviews, answeredReviews, refetch } =
@@ -60,7 +54,7 @@ export function CopilotPendingReviews(props: Props) {
     } catch {
       toast({
         title: "Your answer was saved, but your note wasn't sent",
-        description: `Send it as a message: ${message.split("\n\n")[0]}`,
+        description: `Send it as a message: ${personsWords(message)}`,
         variant: "destructive",
       });
     }
@@ -87,20 +81,16 @@ export function CopilotPendingReviews(props: Props) {
     );
 
     const left = remaining.length > 0;
-    const othersAnswered = hasUnheardAnswers(chatSessionId);
     // A note is never held back: kept only here, leaving the chat would lose it.
     if (decision?.note) {
-      setUnheardAnswers(chatSessionId, left && othersAnswered);
       await say(
         notedMessage(decision, {
           left,
-          othersAnswered,
           decidedRuns: runs ? decidedRuns : null,
         }),
       );
       return;
     }
-    setUnheardAnswers(chatSessionId, left && (othersAnswered || !!decision));
     if (!left) onSend(answeredMessage(runs ? decidedRuns : null));
   }
 
