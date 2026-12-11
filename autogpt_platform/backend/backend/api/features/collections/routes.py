@@ -4,19 +4,22 @@ import csv
 import io
 from collections.abc import AsyncIterator
 from typing import Annotated, Any, Literal
+from urllib.parse import quote
 
 import autogpt_libs.auth as autogpt_auth_lib
 from fastapi import APIRouter, Depends, Path, Query, Response, Security, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
+from backend.api.features.pages.resolve import owner_today
 from backend.api.features.workspace.service import store_workspace_upload
 from backend.copilot.rate_limit import enforce_payment_paywall
-from backend.data.collections import db
+from backend.data.collections import db, files
 from backend.data.collections.model import (
     MAX_COLLECTIONS_PER_USER,
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
+    MAX_HOPS,
     MAX_NOTE_CHARS,
     MAX_QUERY_LIMIT,
     MAX_ROW_BYTES,
@@ -111,6 +114,14 @@ class NoteRequest(BaseModel):
     body: str = Field(min_length=1, max_length=MAX_NOTE_CHARS)
 
 
+class CollectionFileUpload(FileRef):
+    unfiled: str | None = Field(
+        default=None,
+        description="Why the file is at the top of the owner's files rather than in "
+        "its collection's folder.",
+    )
+
+
 class OwnedRows(BaseModel):
     detail: str
     children: int = Field(description="Rows that belong to this one and go with it.")
@@ -156,6 +167,13 @@ async def list_rows(
     waiting: Annotated[
         bool, Query(description="Only rows with a newer value waiting.")
     ] = False,
+    hops: Annotated[
+        list[str],
+        Query(
+            max_length=MAX_HOPS,
+            description="Fields one link away to fill in, as link_field.field.",
+        ),
+    ] = [],
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> RowPage:
     await _require_flag(user_id)
@@ -174,6 +192,9 @@ async def list_rows(
         cursor=cursor,
         limit=limit,
         links_to=links_to,
+        hops=hops,
+        # The page that sent this filter read "today" in the owner's zone.
+        today=await owner_today(user_id),
     )
     return await db.query_rows(user_id, owned.id, query)
 
@@ -207,9 +228,7 @@ async def export_collection(
     return StreamingResponse(
         csv_pages(user_id, owned),
         media_type="text/csv",
-        headers={
-            "Content-Disposition": f'attachment; filename="{_file_name(owned.name)}.csv"'
-        },
+        headers={"Content-Disposition": _disposition(owned.name)},
     )
 
 
@@ -222,19 +241,20 @@ async def upload_file(
     collection_id: CollectionID,
     file: UploadFile,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
-) -> FileRef:
-    """A file for a row's file field, stored in the owner's files under a folder
-    named for the collection; the row holds a reference to it."""
+) -> CollectionFileUpload:
+    """A file for a row's file field, stored in the owner's files in the
+    collection's folder; the row holds a reference to it."""
     await _require_flag(user_id)
     owned = await _owned(user_id, collection_id)
     stored = await store_workspace_upload(
         user_id, file, folder=f"/Collections/{_file_name(owned.name)}"
     )
-    return FileRef(
+    return CollectionFileUpload(
         file_id=stored.id,
         name=stored.name,
         mime=stored.mime_type,
         size=stored.size_bytes,
+        unfiled=await files.file_upload(user_id, owned.id, stored.id),
     )
 
 
@@ -355,12 +375,19 @@ async def delete_row(
 async def get_row(
     collection_id: CollectionID,
     row_id: RowID,
+    hops: Annotated[
+        list[str],
+        Query(
+            max_length=MAX_HOPS,
+            description="Fields one link away to fill in, as link_field.field.",
+        ),
+    ] = [],
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> RowDetail:
     """One row with what links to it, its notes and its newest changes."""
     await _require_flag(user_id)
     owned = await _owned(user_id, collection_id)
-    detail = await db.row_detail(user_id, owned.id, row_id=row_id)
+    detail = await db.row_detail(user_id, owned.id, row_id=row_id, hops=hops)
     if detail is None:
         raise NotFoundError(f"Row #{row_id} not found")
     return detail
@@ -491,7 +518,7 @@ def _stale(error: StaleRowError) -> JSONResponse:
 
 async def csv_pages(user_id: str, collection: CollectionInfo) -> AsyncIterator[str]:
     names = [field.name for field in collection.fields]
-    yield _csv_lines([names])
+    yield _csv_lines([[_csv_cell(name) for name in names]])
     cursor: str | None = None
     while True:
         page = await db.query_rows(
@@ -530,6 +557,14 @@ def _csv_cell(value: Any) -> str:
 
 
 _FORMULA_STARTS = {"=", "+", "-", "@", "\t", "\r"}
+
+
+def _disposition(name: str) -> str:
+    file_name = f"{_file_name(name)}.csv"
+    if file_name.isascii():
+        return f'attachment; filename="{file_name}"'
+    # Starlette sends headers as Latin-1; RFC 5987 carries any other name.
+    return f"attachment; filename*=UTF-8''{quote(file_name, safe='')}"
 
 
 def _file_name(name: str) -> str:

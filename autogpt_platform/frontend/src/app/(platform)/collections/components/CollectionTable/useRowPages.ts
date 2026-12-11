@@ -76,5 +76,7 @@ export function useRowPages({
     hasMore,
     loadMore,
     isLoading: pages.isFetching,
+    failed: pages.isError,
+    retry: () => pages.refetch(),
   };
 }

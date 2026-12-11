@@ -28,6 +28,24 @@ export function useRowButtons({ onRunStarted, onRunFinished }: Args) {
   async function run(button: PageButton, row: TableRow) {
     setRunning(`${button.label}:${row.id}`);
     try {
+      const runID = await start(button, row);
+      if (runID === null) return;
+      // The run exists from here on: a failed check must not read as a failed start.
+      try {
+        await untilFinished(button.graph_id, runID);
+        onRunFinished();
+      } catch {
+        toast({
+          title: "The run started, but its progress couldn't be checked",
+        });
+      }
+    } finally {
+      setRunning(null);
+    }
+  }
+
+  async function start(button: PageButton, row: TableRow) {
+    try {
       const response = await execute.mutateAsync({
         graphId: button.graph_id,
         graphVersion: button.graph_version,
@@ -37,12 +55,10 @@ export function useRowButtons({ onRunStarted, onRunFinished }: Args) {
       if (!started) throw new Error("The run did not start");
       trackPageRunStarted("row_button");
       onRunStarted?.(button.library_agent_id, started.id);
-      await untilFinished(button.graph_id, started.id);
-      onRunFinished();
+      return started.id;
     } catch {
       toast({ title: "Couldn't start the run", variant: "destructive" });
-    } finally {
-      setRunning(null);
+      return null;
     }
   }
 

@@ -44,6 +44,8 @@ _COLLECTION_HELP = "The collection's name; one is made on the first write."
 
 
 class CollectionBlockBase(Block):
+    feature_flag = Flag.COLLECTIONS
+
     async def _guard(self, user_id: str, graph_id: str) -> None:
         if not await is_feature_enabled(Flag.COLLECTIONS, user_id, default=False):
             raise CollectionError("Collections are not available on your account yet")
@@ -131,6 +133,8 @@ class AddToCollectionBlock(CollectionBlockBase):
             write_id=node_exec_id,
             create_missing_links=input_data.create_missing_links,
             run=execution_context.root_execution_id,
+            # Otto running the block itself has its chat and no run.
+            session=execution_context.session_id,
         )
         (row,) = result.rows
         yield "row", _row(row)
@@ -149,6 +153,7 @@ class AddToCollectionBlock(CollectionBlockBase):
         write_id: str,
         create_missing_links: bool,
         run: str | None,
+        session: str | None,
     ) -> WriteResult:
         return await collections_db().write_rows(
             user_id,
@@ -159,6 +164,7 @@ class AddToCollectionBlock(CollectionBlockBase):
             write_id=write_id,
             create_missing_links=create_missing_links,
             run=run,
+            session=session,
         )
 
 
@@ -221,12 +227,19 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
             input_data,
             graph_id=graph_id,
             run=execution_context.root_execution_id,
+            session=execution_context.session_id,
         )
         yield "row", _row(row)
         yield "row_id", row.id
 
     async def _update(
-        self, user_id: str, input_data: Input, *, graph_id: str, run: str | None
+        self,
+        user_id: str,
+        input_data: Input,
+        *,
+        graph_id: str,
+        run: str | None,
+        session: str | None,
     ) -> CollectionRowRecord:
         return await collections_db().update_row(
             user_id,
@@ -236,6 +249,7 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
             key=input_data.key,
             row_id=input_data.row_id,
             run=run,
+            session=session,
         )
 
 
@@ -489,20 +503,35 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
             yield "deleted", False
             return
         deleted = await self._delete(
-            user_id, graph_id, input_data, run=execution_context.root_execution_id
+            user_id,
+            graph_id,
+            input_data,
+            run=execution_context.root_execution_id,
+            session=execution_context.session_id,
         )
         yield "deleted", deleted > 0
 
     async def _delete(
-        self, user_id: str, graph_id: str, input_data: Input, *, run: str | None
+        self,
+        user_id: str,
+        graph_id: str,
+        input_data: Input,
+        *,
+        run: str | None,
+        session: str | None,
     ) -> int:
+        # The id wins over the key, as in Get and Update; passing both would
+        # delete two rows when they name different ones.
         return await collections_db().delete_rows(
             user_id,
             input_data.collection,
-            keys=[input_data.key] if input_data.key else None,
+            keys=(
+                [input_data.key] if input_data.key and not input_data.row_id else None
+            ),
             row_ids=[input_data.row_id] if input_data.row_id else None,
             writer=workflow_writer(graph_id),
             run=run,
+            session=session,
         )
 
 
@@ -566,7 +595,16 @@ class CreateCollectionBlock(CollectionBlockBase):
         if execution_context.dry_run:
             yield "created", False
             return
-        created = await self._create(user_id, input_data)
+        try:
+            created = await self._create(user_id, input_data)
+        except CollectionError:
+            # A parallel run may have made it since the look above.
+            existing = await self._existing(user_id, input_data.name)
+            if existing is None:
+                raise
+            yield "collection_id", existing.id
+            yield "created", False
+            return
         yield "collection_id", created.id
         yield "created", True
 

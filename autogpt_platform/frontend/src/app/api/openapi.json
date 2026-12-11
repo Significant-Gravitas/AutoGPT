@@ -6413,7 +6413,7 @@
       "post": {
         "tags": ["collections"],
         "summary": "Upload File",
-        "description": "A file for a row's file field, stored in the owner's files under a folder\nnamed for the collection; the row holds a reference to it.",
+        "description": "A file for a row's file field, stored in the owner's files in the\ncollection's folder; the row holds a reference to it.",
         "operationId": "upload_collection_file",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -6443,7 +6443,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/FileRef" }
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionFileUpload"
+                }
               }
             }
           },
@@ -6590,6 +6592,20 @@
               "title": "Waiting"
             },
             "description": "Only rows with a newer value waiting."
+          },
+          {
+            "name": "hops",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": { "type": "string" },
+              "maxItems": 12,
+              "description": "Fields one link away to fill in, as link_field.field.",
+              "default": [],
+              "title": "Hops"
+            },
+            "description": "Fields one link away to fill in, as link_field.field."
           }
         ],
         "responses": {
@@ -6743,6 +6759,20 @@
             "in": "path",
             "required": true,
             "schema": { "type": "string", "maxLength": 64, "title": "Row Id" }
+          },
+          {
+            "name": "hops",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": { "type": "string" },
+              "maxItems": 12,
+              "description": "Fields one link away to fill in, as link_field.field.",
+              "default": [],
+              "title": "Hops"
+            },
+            "description": "Fields one link away to fill in, as link_field.field."
           }
         ],
         "responses": {
@@ -17981,6 +18011,17 @@
               "minimum": 0,
               "title": "Index"
             }
+          },
+          {
+            "name": "based_on",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "description": "The revision the index was read from, refused once stale.",
+              "title": "Based On"
+            },
+            "description": "The revision the index was read from, refused once stale."
           }
         ],
         "responses": {
@@ -26503,6 +26544,27 @@
         "required": ["name", "type"],
         "title": "CollectionField"
       },
+      "CollectionFileUpload": {
+        "properties": {
+          "file_id": { "type": "string", "title": "File Id" },
+          "name": { "type": "string", "title": "Name" },
+          "mime": { "type": "string", "title": "Mime" },
+          "size": { "type": "integer", "title": "Size" },
+          "removed": {
+            "type": "boolean",
+            "title": "Removed",
+            "default": false
+          },
+          "unfiled": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Unfiled",
+            "description": "Why the file is at the top of the owner's files rather than in its collection's folder."
+          }
+        },
+        "type": "object",
+        "required": ["file_id", "name", "mime", "size"],
+        "title": "CollectionFileUpload"
+      },
       "CollectionInfo": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -26600,6 +26662,11 @@
             "items": { "type": "string" },
             "type": "array",
             "title": "Manual Fields"
+          },
+          "typed_fields": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Typed Fields"
           },
           "written_by": { "type": "string", "title": "Written By" },
           "revision": { "type": "integer", "title": "Revision" },
@@ -31886,19 +31953,6 @@
           "file"
         ],
         "title": "FieldType"
-      },
-      "FileRef": {
-        "properties": {
-          "file_id": { "type": "string", "title": "File Id" },
-          "name": { "type": "string", "title": "Name" },
-          "mime": { "type": "string", "title": "Mime" },
-          "size": { "type": "integer", "title": "Size" },
-          "removed": { "type": "boolean", "title": "Removed", "default": false }
-        },
-        "type": "object",
-        "required": ["file_id", "name", "mime", "size"],
-        "title": "FileRef",
-        "description": "One file in a file cell: a reference to the owner's workspace file."
       },
       "FinalizeRequest": {
         "properties": {
@@ -37942,7 +37996,12 @@
             "title": "Pin To",
             "description": "A library workflow id."
           },
-          "unpin": { "type": "boolean", "title": "Unpin", "default": false }
+          "unpin": { "type": "boolean", "title": "Unpin", "default": false },
+          "based_on": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Based On",
+            "description": "The revision the order was read from, refused once stale."
+          }
         },
         "type": "object",
         "title": "PageEdit"
@@ -38267,7 +38326,8 @@
             ],
             "title": "Catalogue"
           },
-          "saved": { "type": "boolean", "title": "Saved", "default": false }
+          "saved": { "type": "boolean", "title": "Saved", "default": false },
+          "clipped": { "type": "boolean", "title": "Clipped", "default": false }
         },
         "type": "object",
         "required": ["message"],
@@ -41576,11 +41636,7 @@
           "graph_id": { "type": "string", "title": "Graph Id" },
           "graph_version": { "type": "integer", "title": "Graph Version" },
           "input": { "type": "string", "title": "Input" },
-          "values": {
-            "items": { "type": "string" },
-            "type": "array",
-            "title": "Values"
-          }
+          "values": { "items": {}, "type": "array", "title": "Values" }
         },
         "type": "object",
         "required": [

@@ -61,19 +61,16 @@ export function waitingText(count: number) {
 export function parseInput(type: FieldType, text: string): unknown {
   const trimmed = text.trim();
   if (!trimmed) return null;
-  if (type === "multi_select") {
-    return trimmed
-      .split(",")
-      .map((part) => part.trim())
-      .filter(Boolean);
-  }
+  if (type === "multi_select") return splitOptions(trimmed);
   return trimmed;
 }
 
 /** The text an edit box starts with. */
 export function editText(value: unknown): string {
   if (value === null || value === undefined) return "";
-  if (Array.isArray(value)) return value.map(String).join(", ");
+  if (Array.isArray(value)) {
+    return value.map((option) => quoteOption(String(option))).join(", ");
+  }
   return String(value);
 }
 
@@ -116,6 +113,33 @@ export function chipColumn(columns: TableColumn[]): TableColumn | null {
 
 export function isNumeric(column: TableColumn) {
   return column.type === "number";
+}
+
+// An option can hold a comma ("Acme, Inc"); quoted as in CSV, it stays one option.
+function quoteOption(option: string) {
+  return /[,"]/.test(option) ? `"${option.replace(/"/g, '""')}"` : option;
+}
+
+function splitOptions(text: string): string[] {
+  const options: string[] = [];
+  let current = "";
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (quoted && char === '"' && text[i + 1] === '"') {
+      current += '"';
+      i++;
+    } else if (char === '"' && (quoted || !current.trim())) {
+      quoted = !quoted;
+    } else if (char === "," && !quoted) {
+      options.push(current.trim());
+      current = "";
+    } else {
+      current += char;
+    }
+  }
+  options.push(current.trim());
+  return options.filter(Boolean);
 }
 
 function hostOf(url: string) {

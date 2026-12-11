@@ -170,6 +170,7 @@ from backend.data.collections.rule_store import (
     set_rule,
     update_rule,
 )
+from backend.data.collections.rule_sweep import restart_lost_rule_starts
 from backend.data.credit import (
     UsageTransactionMetadata,
     get_recent_daily_spend,
@@ -696,6 +697,7 @@ class DatabaseManager(AppService):
     claim_rule_starts = _(claim_rule_starts)
     rule_started = _(rule_started)
     rule_start_failed = _(rule_start_failed)
+    restart_lost_rule_starts = _(restart_lost_rule_starts)
 
     # ============ Pages ============ #
     get_page = _(get_page)
@@ -1379,6 +1381,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     claim_rule_starts = d.claim_rule_starts
     rule_started = d.rule_started
     rule_start_failed = d.rule_start_failed
+    restart_lost_rule_starts = d.restart_lost_rule_starts
 
     # ============ Pages ============ #
     get_page = d.get_page

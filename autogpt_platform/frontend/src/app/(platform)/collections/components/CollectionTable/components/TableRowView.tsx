@@ -52,7 +52,9 @@ export function TableRowView({
             rowLabel={rowLabel}
             readOnly={readOnly}
             collectionID={collectionID}
-            onSave={(value) => table.saveCell(row, column.field, value)}
+            onSave={(value, basedOn) =>
+              table.saveCell(row, column.field, value, basedOn)
+            }
             onAccept={() => table.acceptPending(row, column)}
             onKeep={() => table.keepMine(row, column)}
           />

@@ -23,6 +23,7 @@ from .model import (
 )
 
 _NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
+_INTEGER = re.compile(r"[+-]?\d+")
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _TRUE = {"true", "yes", "1"}
 _FALSE = {"false", "no", "0", ""}
@@ -53,6 +54,8 @@ class FieldSet:
 
     def add(self, field: CollectionField) -> CollectionField:
         check_field_name(field.name)
+        # Stored trimmed, the form find() compares a name against.
+        field.name = field.name.strip()
         if self.find(field.name):
             raise CollectionError(f"A field named '{field.name}' already exists")
         if len(self.fields) >= MAX_FIELDS:
@@ -142,7 +145,8 @@ def coerce(field: CollectionField, value: Any) -> Any:
     if field.type is FieldType.LINK:
         return _link_refs(field, value)
     if field.type is FieldType.FILE:
-        return _file_refs(value)
+        # No files is an empty cell, never [], which a workflow input reads as text.
+        return _file_refs(value) or None
     if field.type is FieldType.MULTI_SELECT:
         items = value if isinstance(value, list) else [value]
         return [_option(item) for item in items if item is not None]
@@ -150,8 +154,8 @@ def coerce(field: CollectionField, value: Any) -> Any:
 
 
 def infer_type(value: Any) -> FieldType:
-    if _is_file_ref(value) or (
-        isinstance(value, list) and value and all(_is_file_ref(v) for v in value)
+    if _names_a_file(value) or (
+        isinstance(value, list) and value and all(_names_a_file(v) for v in value)
     ):
         return FieldType.FILE
     if isinstance(value, bool):
@@ -227,9 +231,14 @@ def _number(value: Any) -> int | float:
         if not math.isfinite(value):
             raise ValueError("not a finite number")
         return value
-    if isinstance(value, str) and _NUMBER.fullmatch(value.strip()):
-        number = float(value.strip())
-        return int(number) if number.is_integer() and "." not in value else number
+    if isinstance(value, str) and _NUMBER.fullmatch(text := value.strip()):
+        # Whole numbers skip float, whose 53 bits would merge two long ids into one key.
+        if _INTEGER.fullmatch(text):
+            return int(text)
+        number = float(text)
+        if not math.isfinite(number):
+            raise ValueError("not a finite number")
+        return int(number) if number.is_integer() and "." not in text else number
     raise ValueError(f"'{_short(value)}' is not a number")
 
 
@@ -326,6 +335,13 @@ def _file_refs(value: Any) -> list[dict[str, Any]]:
 
 def _is_file_ref(value: Any) -> bool:
     return isinstance(value, str) and value.strip().startswith("workspace://")
+
+
+def _names_a_file(value: Any) -> bool:
+    """A file as a file field takes it: workspace://<id>, or a reference read back."""
+    return _is_file_ref(value) or (
+        isinstance(value, dict) and isinstance(value.get("file_id"), str)
+    )
 
 
 _FILE_KEYS = ("file_id", "name", "mime", "size")

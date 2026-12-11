@@ -102,9 +102,12 @@ async def get_user_info(
         READ_LIMIT,
     ],
 )
-async def get_graph_blocks() -> Sequence[dict[Any, Any]]:
+async def get_graph_blocks(
+    auth: APIAuthorizationInfo = Security(require_auth),
+) -> Sequence[dict[Any, Any]]:
+    hidden = await backend.blocks.blocks_hidden_for(auth.user_id)
     blocks = [block() for block in backend.blocks.get_blocks().values()]
-    return [b.to_dict() for b in blocks if not b.disabled]
+    return [b.to_dict() for b in blocks if not b.disabled and b.id not in hidden]
 
 
 @v1_router.post(

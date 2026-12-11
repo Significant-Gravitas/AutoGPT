@@ -1,8 +1,12 @@
-import type { FileRef } from "@/app/api/__generated__/models/fileRef";
+import type { CollectionFileUpload } from "@/app/api/__generated__/models/collectionFileUpload";
 import {
   getFileDownloadUrl,
   getFilePreviewUrl,
+  getPreviewKind,
 } from "@/app/(platform)/artifacts/components/ArtifactsList/helpers";
+
+/** One file in a file cell; an upload answers with one and where it was filed. */
+export type FileRef = Omit<CollectionFileUpload, "unfiled">;
 
 export const MAX_FILES_PER_CELL = 5;
 
@@ -17,12 +21,11 @@ export function fileRefs(value: unknown): FileRef[] {
   );
 }
 
-/** A file the preview route draws: an image, or a PDF's first page. */
+/** A file the preview route draws: an image, or a PDF's first page, within
+ *  its size limit; an SVG is previewed as text, so it draws none. */
 export function hasPicture(ref: FileRef) {
-  return (
-    !ref.removed &&
-    (ref.mime.startsWith("image/") || ref.mime === "application/pdf")
-  );
+  const kind = previewKind(ref);
+  return !ref.removed && (kind === "image" || kind === "pdf");
 }
 
 export function downloadURL(ref: FileRef) {
@@ -33,11 +36,11 @@ export function pictureURL(ref: FileRef, width: number) {
   return getFilePreviewUrl(ref.file_id, { width });
 }
 
-/** The cell's first image, a card's picture. */
+/** The cell's first image the preview route draws, a card's picture. */
 export function firstImage(value: unknown): FileRef | null {
   return (
     fileRefs(value).find(
-      (ref) => !ref.removed && ref.mime.startsWith("image/"),
+      (ref) => !ref.removed && previewKind(ref) === "image",
     ) ?? null
   );
 }
@@ -46,4 +49,8 @@ export function firstImage(value: unknown): FileRef | null {
 export function workflowInput(value: unknown): string | null {
   const first = fileRefs(value)[0];
   return first ? `workspace://${first.file_id}` : null;
+}
+
+function previewKind(ref: FileRef) {
+  return getPreviewKind(ref.mime, ref.size, ref.name);
 }

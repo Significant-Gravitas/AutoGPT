@@ -14,7 +14,10 @@ export function DeleteOwnedDialog({ columns, table }: Props) {
   const owned = table.owned;
   const label =
     (owned && columns[0] ? rowText(columns[0], owned.row) : "") || "this row";
-  const rows = owned?.children === 1 ? "1 row" : `${owned?.children} rows`;
+  const message =
+    owned?.children === 1
+      ? "1 row belongs to it, and goes with it."
+      : `${owned?.children} rows belong to it, and go with it.`;
   return (
     <Dialog
       controlled={{
@@ -28,7 +31,7 @@ export function DeleteOwnedDialog({ columns, table }: Props) {
     >
       <Dialog.Content>
         <div className="flex flex-col gap-3">
-          <Text variant="body">{rows} belong to it, and go with it.</Text>
+          <Text variant="body">{message}</Text>
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={table.dismissOwned}>
               Cancel

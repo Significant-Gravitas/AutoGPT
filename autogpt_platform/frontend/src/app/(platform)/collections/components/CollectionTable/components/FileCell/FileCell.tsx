@@ -1,4 +1,3 @@
-import type { FileRef } from "@/app/api/__generated__/models/fileRef";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Link } from "@/components/atoms/Link/Link";
@@ -15,6 +14,7 @@ import {
   hasPicture,
   MAX_FILES_PER_CELL,
   pictureURL,
+  type FileRef,
 } from "./helpers";
 import { useFileCell } from "./useFileCell";
 

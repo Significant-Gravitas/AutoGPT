@@ -956,6 +956,8 @@ model UserWorkspaceFolder {
   isDeleted Boolean @default(false)
 
   Files UserWorkspaceFile[]
+  // The collection whose uploads this folder was made for.
+  Collection Collection?
 
   // Names are unique among LIVE siblings, which Prisma cannot express: both
   // rules are partial unique indexes created in migrations
@@ -1649,6 +1651,10 @@ model Collection {
   keyField String?
   // The field a row is shown by wherever it is linked; unset means the key field.
   titleField String?
+  // The folder in the owner's files that uploads go in, found by this link and not
+  // by name, so a renamed collection keeps it; deleting the folder for good clears it.
+  filesFolderId String?              @unique
+  FilesFolder   UserWorkspaceFolder? @relation(fields: [filesFolderId], references: [id], onDelete: SetNull)
   // Bumped on every schema change.
   revision Int     @default(1)
   // Rules switched on and not paused; a write flags its changes for them only when above 0.

@@ -10,7 +10,9 @@ from backend.util.exceptions import NotFoundError
 from .utils import match_user_credentials_to_graph
 
 
-async def rule_workflow(user_id: str, library_agent_id: str) -> RuleWorkflow:
+async def rule_workflow(
+    user_id: str, library_agent_id: str, expert_id: str | None = None
+) -> RuleWorkflow:
     try:
         agent = await library_db().get_library_agent(library_agent_id, user_id)
     except NotFoundError as e:
@@ -20,7 +22,10 @@ async def rule_workflow(user_id: str, library_agent_id: str) -> RuleWorkflow:
     )
     if graph is None:
         raise CollectionNotFoundError("No workflow with that id in your library")
-    credentials, missing = await match_user_credentials_to_graph(user_id, graph)
+    # An expert's rule gets the credentials granted to it, as its runs do.
+    credentials, missing = await match_user_credentials_to_graph(
+        user_id, graph, expert_id
+    )
     if missing:
         raise CollectionError(
             f"{agent.name} needs {', '.join(missing)} connected before a rule can "
