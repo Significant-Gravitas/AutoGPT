@@ -1711,7 +1711,15 @@ async def create_session(
                 )
                 if adopted is None:
                     raise
-                session = await create_cloud_session(*adopted, request.autopilot_mode)
+                adopted_expert_id, adopted_routed = adopted
+                # An adopted chat keeps the mode it has. Should the winner be
+                # deleted meanwhile, this creates one instead, and a routed
+                # chat nobody picked a mode for then starts on the strictest.
+                session = await create_cloud_session(
+                    adopted_expert_id,
+                    adopted_routed,
+                    request.autopilot_mode or ("ask_first" if adopted_routed else None),
+                )
         except SessionIdConflictError as e:
             raise HTTPException(
                 status_code=409, detail="Session id already in use"

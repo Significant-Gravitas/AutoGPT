@@ -7608,13 +7608,13 @@ def test_auto_routing_keeps_it_with_otto_when_the_expert_cannot_take_it(
 def test_a_routed_chat_starts_no_more_permissive_than_otto(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
-    expert_default: str | None,
-    picked: str | None,
+    expert_default: AutopilotMode | None,
+    picked: AutopilotMode | None,
     started_on: str,
 ) -> None:
     create = _mock_create_chat_session(mocker)
     expert = _make_expert("expert-1")
-    expert.autopilot_mode = expert_default  # type: ignore[assignment]
+    expert.autopilot_mode = expert_default
     _auto_routing(mocker, picks=expert)
     body: dict = {"route_message": "Draft this week's newsletter"}
     if picked is not None:
@@ -8337,6 +8337,56 @@ def test_a_routed_create_whose_otto_fallback_meets_the_winning_chat_adopts_it(
     assert response.json()["metadata"]["auto_routed"] is True
 
 
+def test_a_routed_chat_recreated_after_a_race_starts_on_the_strictest_mode(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    """The chat that won the race was deleted before this attempt could adopt
+    it, so this attempt creates one, never looser than Otto's would be."""
+    store, create = _in_memory_session_store(mocker)
+    session_id = "0b8f3c1e-2d4a-4f6b-9c1d-3e5f7a9b1c94"
+    winner = ChatSession.new(
+        test_user_id,
+        dry_run=False,
+        session_id=session_id,
+        expert_id="expert-2",
+        auto_routed=True,
+    )
+
+    async def _delete_the_winner():
+        store.pop(session_id, None)
+
+    mocker.patch.object(
+        chat_routes,
+        "get_chat_session_metadata",
+        side_effect=[None, winner],
+    )
+
+    async def _winner_lands(user_id: str, message: str):
+        store[session_id] = winner
+        return None
+
+    pick = _auto_routing(mocker)
+    pick.side_effect = _winner_lands
+    adopt = chat_routes._adoptable_routed_session
+
+    async def _adopt(*args):
+        adopted = await adopt(*args)
+        await _delete_the_winner()
+        return adopted
+
+    mocker.patch.object(chat_routes, "_adoptable_routed_session", side_effect=_adopt)
+
+    response = client.post(
+        "/sessions",
+        json={"session_id": session_id, "route_message": "Draft the newsletter"},
+    )
+
+    assert response.status_code == 200
+    assert create.call_args.kwargs["expert_id"] == "expert-2"
+    assert create.call_args.kwargs["autopilot_mode"] == "ask_first"
+
+
 def test_the_otto_fallback_starts_on_otto_mode_not_the_expert_one(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
@@ -8351,7 +8401,7 @@ def test_the_otto_fallback_starts_on_otto_mode_not_the_expert_one(
 
     create.side_effect = _expert_unavailable
     expert = _make_expert("expert-1")
-    expert.autopilot_mode = "ask_first"  # type: ignore[assignment]
+    expert.autopilot_mode = "ask_first"
     _auto_routing(mocker, picks=expert)
 
     response = client.post(
