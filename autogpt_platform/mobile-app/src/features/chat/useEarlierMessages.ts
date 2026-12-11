@@ -15,8 +15,10 @@ interface Args {
   isMountedRef: RefObject<boolean>;
 }
 
-type Deferred = "sync" | "recover";
+type Deferred = "follow" | "sync" | "recover";
 type CatchUp = Record<Deferred, () => Promise<void>>;
+
+const RANK: Record<Deferred, number> = { follow: 0, sync: 1, recover: 2 };
 
 function pageOf(session: SessionDetail) {
   return {
@@ -60,11 +62,12 @@ export function useEarlierMessages({
     setMessages(hydrate());
   }
 
-  // A sync or recovery refused because a load holds `isSyncing` runs once the
-  // load is done. A sync wins over a recovery: it reloads everything anyway.
+  // A follow, sync or recovery refused because a load holds `isSyncing` runs
+  // once the load is done. Only the strongest runs: a follow ends in a sync,
+  // and a sync reloads everything a recovery would.
   function deferUntilLoaded(action: Deferred) {
     if (!holdsGuard.current) return false;
-    if (action === "sync" || deferred.current === null) {
+    if (deferred.current === null || RANK[action] < RANK[deferred.current]) {
       deferred.current = action;
     }
     return true;
