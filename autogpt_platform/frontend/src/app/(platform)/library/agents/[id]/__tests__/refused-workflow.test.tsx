@@ -1,7 +1,7 @@
 import { resetClientRequestFailureLog } from "@/app/api/mutators/request-failure-log";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { render, screen } from "@/tests/integrations/test-utils";
+import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
@@ -32,7 +32,12 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
   useFlagStatus: () => ({ enabled: false, ready: true }),
 }));
 
+// The app's own retry policy, which retries a failed read three times with a
+// backoff of a second and more.
+let queryClient: QueryClient;
+
 beforeEach(() => {
+  queryClient = new QueryClient();
   useOrgTeamStore.setState({
     activeOrgID: "org-1",
     activeTeamID: null,
@@ -41,6 +46,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  queryClient.clear();
   resetClientRequestFailureLog();
 });
 
@@ -60,14 +66,22 @@ test("a workflow the person can't open is refused at once, not after retries", a
     <NuqsTestingAdapter hasMemory>
       <AgentLibraryPage />
     </NuqsTestingAdapter>,
-    // The app's own retry policy, which retries a failed read three times
-    // with a backoff of a second and more.
-    { queryClient: new QueryClient() },
+    { queryClient },
   );
 
   expect(await screen.findByText("Something went wrong")).toBeDefined();
-  // Past the first retry's one-second backoff: still one read for the page
-  // and one for the tab's title, as a 404 isn't retried.
-  await new Promise((resolve) => setTimeout(resolve, 1500));
+  // The page's read and the tab title's each end at their first 404. A read
+  // that retried would still be fetching, waiting out its backoff.
+  await waitFor(() => {
+    const workflowReads = queryClient.getQueryCache().findAll({
+      predicate: (query) =>
+        query.queryKey[0] === "/api/library/agents/library-agent",
+    });
+    expect(workflowReads).toHaveLength(2);
+    for (const read of workflowReads) {
+      expect(read.state.status).toBe("error");
+      expect(read.state.fetchFailureCount).toBe(1);
+    }
+  });
   expect(reads).toBe(2);
 });
