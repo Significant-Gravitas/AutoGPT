@@ -668,7 +668,7 @@ function renderMentions(args: Partial<MentionArgs> & { value: string }) {
         ...args,
         ...props,
       }),
-    { wrapper: Wrapper, initialProps: {} },
+    { wrapper: Wrapper, initialProps: {} as Partial<MentionArgs> },
   );
 }
 
