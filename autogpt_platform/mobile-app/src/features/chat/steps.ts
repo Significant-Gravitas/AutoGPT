@@ -13,6 +13,7 @@ import {
 import type { IconSvgElement } from "@hugeicons/react-native";
 import type { DynamicToolUIPart, ToolUIPart, UIMessage } from "ai";
 
+import { desktopStreamLink } from "../computer/helpers";
 import { ONBOARDING_TOOL } from "./components/OnboardingCard/helpers";
 import {
   parseSetupRequirements,
@@ -50,7 +51,8 @@ export type Block =
   | { kind: "thinking"; key: string }
   | { kind: "steps"; key: string; steps: Step[] }
   | { kind: "onboarding"; key: string; part: StepPart }
-  | { kind: "setup"; key: string; setup: SetupRequest };
+  | { kind: "setup"; key: string; setup: SetupRequest }
+  | { kind: "desktop"; key: string; link: string };
 
 export const stepIcons: Record<VisibleStepKind, IconSvgElement> = {
   file: File01Icon,
@@ -128,7 +130,7 @@ export function stepState(part: StepPart): StepState {
  * Splits a message's parts into render blocks. Tool parts separated only by
  * parts that render nothing (step-start, finished reasoning, empty text)
  * share one steps block. The expert onboarding card stands on its own, and
- * so does a result asking the user to connect a service.
+ * so do a result asking the user to connect a service and a live screen.
  */
 export function groupParts(parts: UIMessage["parts"]): Block[] {
   const blocks: Block[] = [];
@@ -145,6 +147,15 @@ export function groupParts(parts: UIMessage["parts"]): Block[] {
     if (isToolUIPart(part) && stepToolName(part) === ONBOARDING_TOOL) {
       closeRun();
       blocks.push({ kind: "onboarding", key: part.toolCallId, part });
+      return;
+    }
+    const desktopLink =
+      isToolUIPart(part) && part.state === "output-available"
+        ? desktopStreamLink(part.output)
+        : null;
+    if (isToolUIPart(part) && desktopLink) {
+      closeRun();
+      blocks.push({ kind: "desktop", key: part.toolCallId, link: desktopLink });
       return;
     }
     const setup =

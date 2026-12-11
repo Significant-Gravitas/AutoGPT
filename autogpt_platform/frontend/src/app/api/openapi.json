@@ -7882,6 +7882,47 @@
         }
       }
     },
+    "/api/desktop-preview/stream": {
+      "get": {
+        "tags": ["v1"],
+        "summary": "Get Desktop Preview Stream",
+        "description": "Hand the desktop's owner its live stream URL, for a client that opens it.\n\nThe mobile app shows the stream in a web view. Opening\n``/desktop-preview`` there would carry the app's bearer through the\nredirect to the stream's host, so the app reads the URL here instead\nand opens it without one.",
+        "operationId": "getV1GetDesktopPreviewStream",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 8192, "title": "Token" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopPreviewStream"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Preview unavailable" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/email/": {
       "post": {
         "tags": ["v1", "email"],
@@ -15343,6 +15384,7 @@
       "post": {
         "tags": ["v2", "orgs", "orgs"],
         "summary": "Create organization",
+        "description": "Create a team organization owned by the caller. Needs organizations\nturned on for the caller's own account.",
         "operationId": "postV2Create organization",
         "requestBody": {
           "content": {
@@ -26773,6 +26815,12 @@
         "title": "DenyAuthorizeRequest",
         "description": "OAuth 2.0 authorization denial request."
       },
+      "DesktopPreviewStream": {
+        "properties": { "url": { "type": "string", "title": "Url" } },
+        "type": "object",
+        "required": ["url"],
+        "title": "DesktopPreviewStream"
+      },
       "DesktopStream": {
         "properties": {
           "kind": {
@@ -30037,6 +30085,7 @@
       "FrontendFlag": {
         "type": "string",
         "enum": [
+          "SHOW_ORG_SETTINGS",
           "marketplace-search-terms",
           "chat-mode-option",
           "local-pc-executor",
@@ -30061,6 +30110,7 @@
         "title": "FrontendFlag",
         "description": "Every flag the frontend reads; the frontend's `Flag` is generated from this.\n\nA key the backend reads too comes from the backend's `Flag`, so it is written once.",
         "x-enum-varnames": [
+          "SHOW_ORG_SETTINGS",
           "MARKETPLACE_SEARCH_TERMS",
           "CHAT_MODE_OPTION",
           "LOCAL_PC_EXECUTOR",
