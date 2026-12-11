@@ -201,6 +201,39 @@ class TestMCPClient:
         assert tools == []
 
     @pytest.mark.asyncio(loop_scope="session")
+    async def test_list_tools_follows_next_cursor(self):
+        client = MCPClient("https://mcp.example.com")
+        pages = {
+            None: {"tools": [{"name": "a"}, {"name": "b"}], "nextCursor": "p2"},
+            "p2": {"tools": [{"name": "c"}], "nextCursor": "p3"},
+            "p3": {"tools": [{"name": "d"}]},
+        }
+        calls = []
+
+        async def mock_send(method, params=None):
+            calls.append((method, params))
+            return pages[(params or {}).get("cursor")]
+
+        with patch.object(client, "_send_request", side_effect=mock_send):
+            tools = await client.list_tools()
+
+        assert [t.name for t in tools] == ["a", "b", "c", "d"]
+        assert calls == [
+            ("tools/list", None),
+            ("tools/list", {"cursor": "p2"}),
+            ("tools/list", {"cursor": "p3"}),
+        ]
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_list_tools_rejects_repeated_cursor(self):
+        client = MCPClient("https://mcp.example.com")
+        page = {"tools": [{"name": "a"}], "nextCursor": "same"}
+
+        with patch.object(client, "_send_request", return_value=page):
+            with pytest.raises(MCPClientError, match="twice"):
+                await client.list_tools()
+
+    @pytest.mark.asyncio(loop_scope="session")
     async def test_call_tool_success(self):
         client = MCPClient("https://mcp.example.com")
 

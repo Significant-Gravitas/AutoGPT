@@ -52,6 +52,7 @@ from backend.blocks.mcp.protocol import (
     name_header_for,
     negotiate_version,
 )
+from backend.blocks.mcp.tool_pages import ToolPagingError, collect_tool_pages
 from backend.util.request import HTTPClientError, Requests, Response
 
 logger = logging.getLogger(__name__)
@@ -828,13 +829,15 @@ class MCPClient:
         Returns a list of MCPTool objects with name, description, and input schema.
         On modern servers, tools whose ``x-mcp-header`` annotations are invalid
         are dropped (and logged), as the transport spec requires.
+        Follows ``nextCursor`` across pages.
         """
-        result = await self._send_request("tools/list")
-        if not result or "tools" not in result:
-            return []
+        try:
+            pages = await collect_tool_pages(self._send_request)
+        except ToolPagingError as e:
+            raise MCPClientError(f"MCP server {self.server_url} {e}") from e
 
         tools = []
-        for tool_data in result["tools"]:
+        for tool_data in pages:
             name = tool_data.get("name", "")
             input_schema = tool_data.get("inputSchema", {})
             if self.era is MCPProtocolEra.MODERN:
