@@ -103,6 +103,12 @@ def _generic_outputs(result: str, files: list[str] | None = None) -> list[tuple]
             [SAVED[A]],
             id="JSON with a file in it",
         ),
+        pytest.param(
+            {"image": A, "score": 1},
+            "No output received",
+            [SAVED[A]],
+            id="a JSON object with a file in it",
+        ),
     ],
 )
 async def test_files_are_saved_and_result_is_unchanged(

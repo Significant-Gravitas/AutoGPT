@@ -125,7 +125,10 @@ class ReplicateFluxAdvancedModelBlock(Block):
             )
         )
         files: list[MediaFileType] = SchemaField(
-            description="The image, saved to your Files. This copy lasts"
+            description=(
+                "The image, saved to your Files so it lasts. Not given if it "
+                "couldn't be saved; `result` still has the link"
+            )
         )
 
     def __init__(self):

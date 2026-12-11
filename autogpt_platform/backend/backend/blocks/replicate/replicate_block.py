@@ -123,8 +123,9 @@ class ReplicateModelBlock(Block):
         files: list[MediaFileType] = SchemaField(
             description=(
                 "The files the model made (images, videos, audio), saved to "
-                "your Files. These copies last. Not given for a model that "
-                "only answers with text"
+                "your Files so they last. A file that couldn't be saved is "
+                "left out; `result` still has its link. Not given for a model "
+                "that only answers with text"
             )
         )
         status: str = SchemaField(description="Status of the prediction")

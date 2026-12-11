@@ -19,7 +19,7 @@ This block runs Flux models on Replicate with advanced settings. `files` is the 
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-The block takes a text prompt and several customization options as input. It then sends this information to the selected Flux model on the Replicate platform. The AI model processes the input and generates an image based on the provided specifications. Finally, the block saves the image to your Files and returns it as `files`, along with Replicate's own URL as `result`, which stops working after an hour.
+The block takes a text prompt and several customization options as input. It then sends this information to the selected Flux model on the Replicate platform. The AI model processes the input and generates an image based on the provided specifications. Finally, the block saves the image to your Files and returns it as `files`, along with Replicate's own URL as `result`, which stops working after an hour. If the image can't be saved, only `result` is returned.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -43,7 +43,7 @@ The block takes a text prompt and several customization options as input. It the
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
 | result | Link to the image on Replicate. It stops working after an hour; use `files` for the copy that lasts | str |
-| files | The image, saved to your Files. This copy lasts | List[str (file)] |
+| files | The image, saved to your Files so it lasts. Not given if it couldn't be saved; `result` still has the link | List[str (file)] |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

@@ -339,11 +339,14 @@ describe("downloadOutputs", () => {
   });
 
   it("includes every file of a list of workspace files", async () => {
-    globalThis.fetch = vi.fn().mockImplementation(async () => ({
-      ok: true,
-      headers: new Headers(),
-      blob: () => Promise.resolve(new Blob(["image"])),
-    }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        headers: new Headers(),
+        blob: () => Promise.resolve(new Blob(["image"])),
+      }),
+    );
 
     await downloadOutputs([
       {
