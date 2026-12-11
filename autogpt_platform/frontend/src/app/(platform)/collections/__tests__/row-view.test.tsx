@@ -498,15 +498,18 @@ test("Add stays busy until the row it added opens, so a second click adds nothin
   const panel = within(await openInvoice());
   const add = () => panel.getByRole("button", { name: "Add to Invoice lines" });
 
-  await userEvent.click(
-    await panel.findByRole("button", { name: "Add to Invoice lines" }),
-  );
-  await refreshStarted;
-  // A person's second click comes after the first one's answer has drawn.
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  await userEvent.click(add());
-  released = true;
-  held.forEach((release) => release());
+  try {
+    await userEvent.click(
+      await panel.findByRole("button", { name: "Add to Invoice lines" }),
+    );
+    await refreshStarted;
+    // A person's second click comes after the first one's answer has drawn.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await userEvent.click(add());
+  } finally {
+    released = true;
+    held.forEach((release) => release());
+  }
 
   await waitFor(() =>
     expect(
@@ -561,13 +564,16 @@ test("a note that fails to delete says the delete failed", async () => {
 test("text typed while a note saves stays in the box", async () => {
   serve([]);
   let release = () => {};
+  let done = false;
   const arrived = new Promise<void>((landed) => {
     server.use(
       http.post(`${API}/invoices/rows/r1/notes`, async () => {
         landed();
-        await new Promise<void>((resolve) => {
-          release = resolve;
-        });
+        if (!done) {
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
         return HttpResponse.json({ ...NOTE, id: "n2", author: "user" });
       }),
     );
@@ -575,11 +581,15 @@ test("text typed while a note saves stays in the box", async () => {
   const panel = within(await openInvoice());
   const box = await panel.findByRole("textbox", { name: "New note" });
 
-  await userEvent.type(box, "Paid.");
-  await userEvent.click(panel.getByRole("button", { name: "Add note" }));
-  await arrived;
-  await userEvent.type(box, " Refund due.");
-  release();
+  try {
+    await userEvent.type(box, "Paid.");
+    await userEvent.click(panel.getByRole("button", { name: "Add note" }));
+    await arrived;
+    await userEvent.type(box, " Refund due.");
+  } finally {
+    done = true;
+    release();
+  }
 
   await waitFor(() =>
     expect(

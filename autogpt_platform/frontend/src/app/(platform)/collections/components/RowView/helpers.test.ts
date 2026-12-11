@@ -57,3 +57,18 @@ test("a value written before its field became a checkbox reads as it was written
     "A workflow changed paid from no to Yes",
   ]);
 });
+
+test("a changed address shows in full, not only its host", () => {
+  const change = {
+    kind: "changed",
+    writer: "user",
+    changes: {
+      site: { old: "https://example.com/old", new: "https://example.com/new" },
+    },
+  } as unknown as RowChange;
+  const site = { field: "site", type: "url" } as TableColumn;
+
+  expect(changeLines(change, [site])).toEqual([
+    "You changed site from https://example.com/old to https://example.com/new",
+  ]);
+});

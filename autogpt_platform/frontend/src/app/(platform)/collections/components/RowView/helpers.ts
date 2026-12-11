@@ -91,11 +91,14 @@ function asList(value: unknown): unknown[] {
 
 function shown(column: TableColumn | undefined, value: unknown) {
   if (value === null || value === undefined || value === "") return "nothing";
-  // History keeps a value as written: "no", from before the field was a checkbox.
+  // History keeps a value as written: "no", from before the field was a
+  // checkbox, and a whole address, where a table cell shows only its host.
   const text =
     column?.type === "link"
       ? asList(value).map(String).join(", ")
-      : column && (column.type !== "checkbox" || typeof value === "boolean")
+      : column &&
+          column.type !== "url" &&
+          (column.type !== "checkbox" || typeof value === "boolean")
         ? cellText(column, value)
         : String(value);
   if (text.length > SHOWN_CHARS) return `${text.slice(0, SHOWN_CHARS)}\u2026`;
