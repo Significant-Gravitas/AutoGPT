@@ -115,7 +115,7 @@ function CellValue({
   const [draft, setDraft] = useState<string | null>(null);
   // The version the person began on: a newer row refetched meanwhile must
   // turn their save into a 409, not quietly overwrite it.
-  const [basedOn, setBasedOn] = useState(revision);
+  const [basedOn, setBasedOn] = useState<number | undefined>(revision);
   const editButton = useRef<HTMLButtonElement>(null);
 
   if (column.type === "checkbox") {
@@ -199,6 +199,8 @@ function CellValue({
       return;
     }
     if (await onSave(parseInput(column.type, text), basedOn)) close(refocus);
+    // Refused: the text stays, and saving it again replaces the newer row.
+    else setBasedOn(undefined);
   }
 
   return (
