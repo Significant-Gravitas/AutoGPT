@@ -16,6 +16,7 @@ import {
   createWorkflows,
   expectListed,
   openLibrary,
+  openLibraryInApp,
   uniqueStamp,
   type Workflow,
 } from "./library-organization";
@@ -76,7 +77,7 @@ import {
 const ORGANIZATIONS_ON = { SHOW_ORG_SETTINGS: true };
 // Granting takes an admin, which takes the stack's database.
 const noAdmin = adminGrantUnavailable();
-// Three people, one of them an admin, before the journey's own steps.
+// Up to three people, one of them an admin, before the journey's own steps.
 const PEOPLE_TIMEOUT_MS = 180_000;
 // A team organization's seats: its owner, and the one member the members
 // journeys invite.
@@ -96,6 +97,14 @@ const REFUSED_WORKFLOW_OR_ENTRY: ExpectedResponse = {
   ...REFUSED_WORKFLOW,
   url: /\/api\/proxy\/api\/(graphs|library\/agents|library\/agents\/by-graph)\/[0-9a-f-]{36}(\?.*)?$/,
 };
+// A plain member's wallet in a team organization: only its owner and billing
+// managers may read the balance. The member's app asks, is refused by design,
+// and says who manages the credits instead (billing/credits/routes.py).
+const PLAIN_MEMBERS_WALLET: ExpectedResponse = {
+  status: 403,
+  method: "GET",
+  url: /\/api\/proxy\/api\/credits(\?.*)?$/,
+};
 
 interface TeamOrgs {
   /** A team organization the journey user owns, with an active plan,
@@ -104,7 +113,8 @@ interface TeamOrgs {
 }
 
 interface OrgAccess {
-  /** Turns organizations on for `user` until the test ends. */
+  /** Turns organizations on for `user` until the test ends, unless the
+   * account already had them. */
   grant(user: JourneyUser): Promise<void>;
 }
 
@@ -134,8 +144,8 @@ const test = journeyTest.extend<{
     const granted: JourneyUser[] = [];
     await provide({
       async grant(user) {
-        await grantOrgAccess(admin.page, user);
-        granted.push(user);
+        // Only a grant this test made is taken back.
+        if (await grantOrgAccess(admin.page, user)) granted.push(user);
       },
     });
     // Noted, not failed, like the organizations' own clean-up.
@@ -181,7 +191,12 @@ const test = journeyTest.extend<{
   ) => {
     await asAnotherPerson(
       browser,
-      { baseURL, flagOverrides, who: "the member", expectedResponses },
+      {
+        baseURL,
+        flagOverrides,
+        who: "the member",
+        expectedResponses: [...expectedResponses, PLAIN_MEMBERS_WALLET],
+      },
       async (person) => {
         // Granted, not left to the invitation. An invitation passes access
         // on, but each account's answer is cached for up to a minute
@@ -285,14 +300,18 @@ test.describe("organizations journey: switching", () => {
       "the personal organization's workflow should go as the switch leaves the Library, and not come back",
     ).toEqual([]);
 
-    await openLibrary(page);
+    // Back to the Library from inside the app, as a person goes: the page
+    // keeps what the app has cached, so a list the switch failed to drop
+    // would show here.
+    await openLibraryInApp(page);
     await expectListed(
       page,
       both,
       [teams],
       "the team organization's Library should list only its own workflow",
     );
-    const inTeam = await shownCards(page);
+    // What the watch recorded since the switch left the Library.
+    const inTeam = (await shownCards(page)).slice(leaving.length);
     expect(
       seenActive(inTeam, team),
       "the watch should have seen the team organization active in its Library",
@@ -501,13 +520,19 @@ test.describe("organizations journey: making one while organizations are off", (
     const menu = await openAccountMenu(page);
     // The menu has loaded once it names the account.
     await expect(menu.getByTestId("account-menu-user-email")).toBeVisible();
+    // The menu follows the browser's flag, which here is the journey's (off),
+    // so this holds whatever the account's grant; the API below checks that.
     await expect(
       menu.getByTestId("account-menu-org-trigger"),
-      "the account menu should offer no organizations",
+      "the account menu should offer no organizations while the flag is off",
     ).toHaveCount(0);
     await closeMenus(page);
 
     const refused = await askToCreateOrg(page, uniqueStamp());
+    if (refused.ok()) {
+      // Made after all: delete it before failing, so no stack keeps it.
+      await deleteTeamOrg(page, (await refused.json()) as Org);
+    }
     expect(refused.status(), await refused.text()).toBe(403);
     expect(await listOrgs(page)).toEqual(before);
   });

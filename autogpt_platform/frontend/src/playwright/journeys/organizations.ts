@@ -18,19 +18,29 @@ import { echoGraph, type Workflow } from "./library-organization";
 
 /** Turns organizations on for `user`, as an admin does for a customer: the
  * admin API's grant, which also drops the account's cached answer, so the
- * backend allows them at once. `admin` is a signed-in platform admin. */
+ * backend allows them at once. `admin` is a signed-in platform admin.
+ * Answers whether the grant is new: an existing account
+ * (PLAYWRIGHT_JOURNEY_EMAIL) may hold one of its own, which the backend
+ * keeps as it is and the test must not take back. */
 export async function grantOrgAccess(admin: Page, user: JourneyUser) {
   if (!user.id) throw new Error(`no user id for ${user.email} to grant`);
-  const response = await admin.request.put(
-    `/api/proxy/api/admin/org-access/users/${user.id}`,
-    { data: { note: "Organizations journey" } },
-  );
+  const url = `/api/proxy/api/admin/org-access/users/${user.id}`;
+  const before = await admin.request.get(url);
+  expect(
+    before.ok(),
+    `reading ${user.email}'s organization access: ${before.status()} ${await before.text()}`,
+  ).toBe(true);
+  const { grant } = (await before.json()) as { grant: unknown };
+  const response = await admin.request.put(url, {
+    data: { note: "Organizations journey" },
+  });
   expect(
     response.ok(),
     `turning organizations on for ${user.email}: ${response.status()} ${await response.text()}`,
   ).toBe(true);
   const status = (await response.json()) as { has_access: boolean };
   expect(status.has_access, `organizations for ${user.email}`).toBe(true);
+  return grant === null;
 }
 
 /** Takes the grant back. Returns what went wrong, or null: a test's clean-up

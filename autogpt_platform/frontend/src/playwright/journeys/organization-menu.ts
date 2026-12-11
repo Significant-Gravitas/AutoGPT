@@ -4,19 +4,30 @@ import type { Org } from "./organizations";
 // The account menu's organization list, opened as a person opens it: the
 // profile button, then their name at the top of the menu.
 
+// One try at opening a menu waits this long at each step, all of them within
+// OPEN_WITHIN_MS.
+const TRY_MS = 2_000;
+const OPEN_WITHIN_MS = 15_000;
+
 export async function openAccountMenu(page: Page) {
   const accountMenu = page.getByTestId("account-menu-popover");
-  await openWith(
-    page.getByRole("button", { name: "Open profile menu" }),
-    accountMenu,
-  );
+  await openWith(profileButton(page), accountMenu);
   return accountMenu;
 }
 
 export async function openOrgMenu(page: Page) {
-  const accountMenu = await openAccountMenu(page);
+  const trigger = page
+    .getByTestId("account-menu-popover")
+    .getByTestId("account-menu-org-trigger");
   const orgMenu = page.getByTestId("account-menu-org-popover");
-  await openWith(accountMenu.getByTestId("account-menu-org-trigger"), orgMenu);
+  // On someone's first page the app renders its menus again once it has
+  // settled into their organization, closing an account menu opened before
+  // then, so each try first opens that again if it has closed.
+  await expect(async () => {
+    await openOnce(profileButton(page));
+    await openOnce(trigger);
+  }).toPass({ timeout: OPEN_WITHIN_MS });
+  await expect(orgMenu).toBeVisible();
   await expect(
     orgMenu.getByText("Organizations", { exact: true }),
   ).toBeVisible();
@@ -27,15 +38,25 @@ export async function openOrgMenu(page: Page) {
 // trigger is clicked until it says its menu is open. Asking the trigger, not
 // the menu, never clicks shut a menu that is still opening.
 export async function openWith(trigger: Locator, menu: Locator) {
-  await expect(async () => {
-    if ((await trigger.getAttribute("aria-expanded")) !== "true") {
-      await trigger.click();
-    }
-    await expect(trigger).toHaveAttribute("aria-expanded", "true", {
-      timeout: 2_000,
-    });
-  }).toPass({ timeout: 15_000 });
+  await expect(() => openOnce(trigger)).toPass({ timeout: OPEN_WITHIN_MS });
   await expect(menu).toBeVisible();
+}
+
+// One try: a click unless the trigger says its menu is open, then a short
+// wait for it to say so. Each step is bounded, so a trigger the app renders
+// away fails the try rather than holding it.
+async function openOnce(trigger: Locator) {
+  const expanded = await trigger.getAttribute("aria-expanded", {
+    timeout: TRY_MS,
+  });
+  if (expanded !== "true") await trigger.click({ timeout: TRY_MS });
+  await expect(trigger).toHaveAttribute("aria-expanded", "true", {
+    timeout: TRY_MS,
+  });
+}
+
+function profileButton(page: Page) {
+  return page.getByRole("button", { name: "Open profile menu" });
 }
 
 export function orgRow(menu: Locator, org: Org) {

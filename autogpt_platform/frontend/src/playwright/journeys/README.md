@@ -670,9 +670,11 @@ Organizations stay off for every journey user, as in production, and
 and switches off the admin grants. The organizations journey turns them on
 for its own people with a grant through the admin API, as an admin does for a
 customer, plus a `SHOW_ORG_SETTINGS` flag override for their browsers
-(`organizations.ts`). Without `PLAYWRIGHT_JOURNEY_DATABASE_URL` it can't make
-the admin, so those tests skip; the test that checks organizations stay off
-still runs.
+(`organizations.ts`). The same admin then sets an active plan for each team
+organization the journey makes (`setTeamPlan`), as for a customer who bought
+one: without it, saving a workflow there is refused (402) and nobody can be
+invited. Without `PLAYWRIGHT_JOURNEY_DATABASE_URL` it can't make the admin,
+so those tests skip; the test that checks organizations stay off still runs.
 
 Differences from hosted that are still open:
 
