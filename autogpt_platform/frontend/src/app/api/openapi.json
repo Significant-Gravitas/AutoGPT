@@ -6466,6 +6466,20 @@
               "title": "Waiting"
             },
             "description": "Only rows with a newer value waiting."
+          },
+          {
+            "name": "hops",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": { "type": "string" },
+              "maxItems": 12,
+              "description": "Fields one link away to fill in, as link_field.field.",
+              "default": [],
+              "title": "Hops"
+            },
+            "description": "Fields one link away to fill in, as link_field.field."
           }
         ],
         "responses": {

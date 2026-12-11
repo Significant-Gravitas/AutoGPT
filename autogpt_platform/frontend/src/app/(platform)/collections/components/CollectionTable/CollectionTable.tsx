@@ -8,6 +8,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 import { useState } from "react";
 import type { PageButton } from "@/app/api/__generated__/models/pageButton";
+import { hopPaths } from "../RowButtons/helpers";
 import { useRowButtons } from "../RowButtons/useRowButtons";
 import { DeleteOwnedDialog } from "./components/DeleteOwnedDialog";
 import { HeldDot } from "./components/HeldValue/HeldValue";
@@ -56,6 +57,7 @@ export function CollectionTable({
     waiting,
     filter,
     sort,
+    hops: hopPaths(buttons),
   });
   const [adding, setAdding] = useState(false);
   const runs = useRowButtons({

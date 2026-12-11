@@ -17,6 +17,7 @@ from backend.data.collections.model import (
     MAX_COLLECTIONS_PER_USER,
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
+    MAX_HOPS,
     MAX_ROW_BYTES,
     MAX_ROWS,
     CollectionInfo,
@@ -141,6 +142,13 @@ async def list_rows(
     waiting: Annotated[
         bool, Query(description="Only rows with a newer value waiting.")
     ] = False,
+    hops: Annotated[
+        list[str],
+        Query(
+            max_length=MAX_HOPS,
+            description="Fields one link away to fill in, as link_field.field.",
+        ),
+    ] = [],
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> RowPage:
     await _require_flag(user_id)
@@ -158,6 +166,7 @@ async def list_rows(
         offset=offset,
         limit=limit,
         links_to=links_to,
+        hops=hops,
         # The page that sent this filter read "today" in the owner's zone.
         today=await owner_today(user_id),
     )

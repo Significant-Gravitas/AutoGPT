@@ -18,6 +18,8 @@ MAX_NAME_CHARS = 80
 MAX_FIELD_NAME_CHARS = 60
 MAX_CONDITIONS = 3
 MAX_QUERY_LIMIT = 200
+# Fields one link away a query fills in: two row buttons of six inputs each.
+MAX_HOPS = 12
 MAX_LINK_FIELDS = 5
 # Targets in one cell of a link field that takes many.
 MAX_LINK_TARGETS = 20
@@ -191,7 +193,7 @@ class RowQuery(BaseModel):
     )
     hops: list[str] = Field(
         default_factory=list,
-        max_length=6,
+        max_length=MAX_HOPS,
         description="Values one link away to fill in, as link_field.field.",
     )
 

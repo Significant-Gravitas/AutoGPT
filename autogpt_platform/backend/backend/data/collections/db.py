@@ -147,6 +147,13 @@ async def write_rows(
                 row_id=existing.id if existing else None,
                 create_missing=create_missing_links,
             )
+            if create_missing_links and any(
+                f.target == locked.id for f in fields.links()
+            ):
+                # A missing row a self-link named was just added to this collection.
+                count = await CollectionRow.prisma(tx).count(
+                    where={"collectionId": locked.id}
+                )
             if existing is not None:
                 if not match_on_key:
                     raise CollectionError(
@@ -433,6 +440,10 @@ async def accept_pending_values(
         fields = FieldSet(_fields(locked))
         saved = row
         if merged.changed:
+            # A held link was checked when it was held; since then its row may
+            # be gone, or the ownership tree may have moved under it.
+            held = {n: v for n, v in _state(row).pending.items() if n in names}
+            await links.resolve(tx, locked, fields, held, writer=OWNER, row_id=row.id)
             key_field = _key_field(fields, locked.keyField)
             key = key_text(merged.state.data.get(key_field)) if key_field else None
             await _refuse_duplicate_key(tx, locked, key, row.id)

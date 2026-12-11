@@ -119,9 +119,17 @@ test("a link cell shows the rows it names and writes the one picked by title", a
     screen.getByRole("button", { name: "Choose company of Annual plan" }),
   );
   const company = await screen.findByRole("dialog");
+  expect(
+    await within(company).findByRole("button", { name: "Oko Studio" }),
+  ).toBeDefined();
   await userEvent.type(
     within(company).getByPlaceholderText("Search"),
     "bright",
+  );
+  await waitFor(() =>
+    expect(
+      within(company).queryByRole("button", { name: "Oko Studio" }),
+    ).toBeNull(),
   );
   await userEvent.click(
     await within(company).findByRole("button", { name: "Brightline" }),
@@ -147,6 +155,36 @@ test("a link cell shows the rows it names and writes the one picked by title", a
       { values: { company: null }, based_on: 3 },
     ]),
   );
+});
+
+test("a failed title search says so and can be tried again", async () => {
+  serve([]);
+  let failing = true;
+  server.use(
+    http.get("/api/proxy/api/collections/companies/titles", () =>
+      failing
+        ? HttpResponse.json({ detail: "Search is down" }, { status: 500 })
+        : HttpResponse.json([BRIGHTLINE]),
+    ),
+  );
+  render(<CollectionViewPage />);
+
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "Choose company of Annual plan",
+    }),
+  );
+  const picker = await screen.findByRole("dialog");
+  const retry = await within(picker).findByRole("button", {
+    name: /try again/i,
+  });
+  expect(within(picker).queryByText("No rows match")).toBeNull();
+  failing = false;
+  await userEvent.click(retry);
+
+  expect(
+    await within(picker).findByRole("button", { name: "Brightline" }),
+  ).toBeDefined();
 });
 
 test("a held link value names the rows it would link by title", async () => {
@@ -221,4 +259,28 @@ test("deleting a row others belong to asks first, then takes them with it", asyn
       screen.queryByRole("dialog", { name: "Delete Annual plan?" }),
     ).toBeNull(),
   );
+});
+
+test("a row that one other row belongs to says so in the singular", async () => {
+  serve(
+    [],
+    [
+      HttpResponse.json(
+        { detail: "Deleting the row would also delete 1 row", children: 1 },
+        { status: 409 },
+      ),
+    ],
+  );
+  render(<CollectionViewPage />);
+
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Delete Annual plan" }),
+  );
+  const ask = await screen.findByRole("dialog", {
+    name: "Delete Annual plan?",
+  });
+
+  expect(
+    within(ask).getByText("1 row belongs to it, and goes with it."),
+  ).toBeDefined();
 });

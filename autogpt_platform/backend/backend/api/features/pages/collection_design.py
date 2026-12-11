@@ -218,8 +218,10 @@ def _number_field(
 
 def _button_fields(buttons: list[RowButton], names: dict[str, FieldType]) -> list[str]:
     named = [f for b in buttons for f in b.inputs.values()]
-    problems = _missing([f for f in named if "." not in f], names)
-    for path in (f for f in named if "." in f):
+    # A field whose own name has a dot is that field, not a path through a link.
+    paths = [f for f in named if "." in f and f.casefold() not in names]
+    problems = _missing([f for f in named if f not in paths], names)
+    for path in paths:
         link = path.split(".", 1)[0]
         if names.get(link.casefold()) is not FieldType.LINK:
             problems.append(
