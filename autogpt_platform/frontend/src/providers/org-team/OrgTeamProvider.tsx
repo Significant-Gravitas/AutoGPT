@@ -14,6 +14,7 @@ import { getQueryClient } from "@/lib/react-query/queryClient";
 import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import { useEffect, useRef, useState } from "react";
+import { handleAccountRefusal } from "./helpers";
 
 interface Props {
   children: React.ReactNode;
@@ -58,6 +59,7 @@ export default function OrgTeamProvider({ children }: Props) {
     orgId: string;
   } | null>(null);
   const [workspaceError, setWorkspaceError] = useState(false);
+  const [accountRefused, setAccountRefused] = useState(false);
   const [retry, setRetry] = useState(0);
   const {
     activeOrgID,
@@ -98,6 +100,7 @@ export default function OrgTeamProvider({ children }: Props) {
 
     let cancelled = false;
     setWorkspaceError(false);
+    setAccountRefused(false);
     if (!collaborationEnabled) {
       // Drop persisted shared context before resolving the caller's own
       // personal org. isPersonal alone is insufficient: a member can also
@@ -118,8 +121,11 @@ export default function OrgTeamProvider({ children }: Props) {
         );
         if (cancelled) return;
         if (!res.ok) {
+          const refused = await handleAccountRefusal(res);
+          if (cancelled) return;
           setLoaded(true);
-          if (!collaborationEnabled) setWorkspaceError(true);
+          if (refused) setAccountRefused(true);
+          else if (!collaborationEnabled) setWorkspaceError(true);
           return;
         }
         const data = await res.json();
@@ -254,8 +260,11 @@ export default function OrgTeamProvider({ children }: Props) {
             setTeams([mapTeam(defaultTeam)]);
             setActiveTeam(defaultTeam.id);
           }
-        } else if (!cancelled && !collaborationEnabled) {
-          setWorkspaceError(true);
+        } else if (!cancelled) {
+          const refused = await handleAccountRefusal(res);
+          if (cancelled) return;
+          if (refused) setAccountRefused(true);
+          else if (!collaborationEnabled) setWorkspaceError(true);
         }
       } catch {
         if (!cancelled) {
@@ -315,6 +324,9 @@ export default function OrgTeamProvider({ children }: Props) {
     );
   }
   if (!collaborationEnabled && isLoggedIn) {
+    // A closed or banned account has no workspace. Its own page (the
+    // account-closed screen, or the sign-out) must still render.
+    if (accountRefused) return <>{children}</>;
     if (workspaceError) {
       return (
         <ErrorCard

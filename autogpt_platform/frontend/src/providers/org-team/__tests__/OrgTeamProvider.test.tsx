@@ -245,6 +245,67 @@ describe("OrgTeamProvider", () => {
     expect(useOrgTeamStore.getState().orgs).toEqual([]);
   });
 
+  // The API refuses a closed or banned account on every route, the personal
+  // workspace lookup included. Its page has to render anyway: the
+  // account-closed screen offers Keep my account, and /logout signs a banned
+  // account out.
+  it.each([
+    {
+      account: "closed",
+      path: "/account-closed",
+      status: 401,
+      body: { detail: "This account is closed." },
+      goesTo: [],
+    },
+    {
+      account: "closed",
+      path: "/home",
+      status: 401,
+      body: { detail: "This account is closed." },
+      goesTo: ["/account-closed"],
+    },
+    {
+      account: "banned",
+      path: "/home",
+      status: 403,
+      body: { detail: { code: "account_banned" } },
+      goesTo: ["/logout?reason=banned"],
+    },
+  ])(
+    "renders a $account account's page on $path instead of a workspace error",
+    async ({ path, status, body, goesTo }) => {
+      process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
+      mockLoggedIn();
+      window.history.replaceState({}, "", path);
+      const replace = vi
+        .spyOn(window.location, "replace")
+        .mockImplementation(() => undefined);
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValue({ ok: false, status, json: async () => body }),
+      );
+
+      try {
+        render(
+          <OrgTeamProvider>
+            <span>account page</span>
+          </OrgTeamProvider>,
+        );
+
+        await screen.findByText("account page");
+        expect(
+          screen.queryByText("We couldn't load your workspace."),
+        ).toBeNull();
+        expect(replace.mock.calls.map(([url]) => url)).toEqual(goesTo);
+      } finally {
+        replace.mockRestore();
+        window.history.replaceState({}, "", "/");
+      }
+    },
+  );
+
   it("discards in-flight shared-org results when the flag turns off", async () => {
     mockLoggedIn();
     useOrgTeamStore.setState({ activeOrgID: COMPANY_ORG.id });
