@@ -57,6 +57,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   cleanup();
 });
 
@@ -150,7 +151,6 @@ describe("the task card in its chat", () => {
     expect(within(card).getByText("10 follow-ups sent.")).toBeDefined();
     expect(within(card).getByText("follow-ups.csv")).toBeDefined();
     await waitFor(() => expect(seen).toEqual(["task-1"]));
-    vi.unstubAllGlobals();
   });
 
   test("a finished task is marked seen when a later report in the same call shows it", async () => {
@@ -168,7 +168,6 @@ describe("the task card in its chat", () => {
     renderChat(ROWS);
     await findCard();
     await waitFor(() => expect(seen).toEqual(["task-1"]));
-    vi.unstubAllGlobals();
   });
 
   test("while a turn runs, the turn's ticks move the steps forward only", async () => {
