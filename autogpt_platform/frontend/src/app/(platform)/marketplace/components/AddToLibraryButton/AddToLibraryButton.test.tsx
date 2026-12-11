@@ -160,7 +160,7 @@ describe("AddToLibraryButton", () => {
     });
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
     expect(
-      screen.queryByRole("button", { name: /Choose where to add/ }),
+      screen.queryByRole("button", { name: /^Choose where to add / }),
     ).toBeNull();
     expect(
       screen.queryByText(/Add to (Organization|Growth|Design)/),
@@ -169,6 +169,8 @@ describe("AddToLibraryButton", () => {
 
     await waitFor(() => expect(add.called).toBe(1));
     expect(add.teamHeader).toBe(personalTeam.id);
+    // The success toast comes after the step that would remember a team.
+    await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
     expect(getLastUsedTeam("org-1", CreateSurface.MarketplaceAdd)).toBe(
       TEAM_B.id,
     );
@@ -186,13 +188,15 @@ describe("AddToLibraryButton", () => {
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
     // A personal workspace has no teams to pick between.
     expect(
-      screen.queryByRole("button", { name: /Choose where to add/ }),
+      screen.queryByRole("button", { name: /^Choose where to add / }),
     ).toBeNull();
     await userEvent.click(button);
 
     await waitFor(() => expect(add.called).toBe(1));
     expect(add.teamHeader).toBe(personalTeam.id);
-    // Nothing to remember: there was no choice.
+    // Nothing to remember: there was no choice. The success toast comes after
+    // the step that would remember a team, so wait for it first.
+    await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
     expect(window.localStorage.getItem("create-surface-teams")).toBeNull();
   });
 

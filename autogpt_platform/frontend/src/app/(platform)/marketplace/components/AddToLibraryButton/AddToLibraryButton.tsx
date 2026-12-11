@@ -20,12 +20,11 @@ import {
   getLastUsedTeam,
   getTeamScopedQueryKey,
   getTenantRequestInit,
-  isTeamOrgActive,
   setLastUsedTeam,
 } from "@/components/contextual/TeamPicker/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { getLibraryAgentHref } from "@/services/org-team/builder";
 import * as Sentry from "@sentry/nextjs";
