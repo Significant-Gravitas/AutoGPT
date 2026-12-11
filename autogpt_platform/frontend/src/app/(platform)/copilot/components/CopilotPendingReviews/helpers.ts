@@ -49,7 +49,7 @@ export function notedMessage(
   const answer = approved ? "Approved" : "Rejected";
   const said =
     left || othersAnswered
-      ? `${answer} “${title}”: ${note}`
+      ? `${answer} “${shortTitle(title)}”: ${note}`
       : `${answer}: ${note}`;
   if (decidedRuns)
     return left ? said : `${said}\n\n${runsMessage(decidedRuns)}`;
@@ -60,9 +60,30 @@ export function notedMessage(
     : said;
 }
 
+const TITLE_CHARS = 80;
+
+// The title can be another service's words, such as an MCP tool's name, so
+// the person's message quotes one short line of it.
+function shortTitle(title: string) {
+  const line = title.split(/\s+/).join(" ").trim();
+  return line.length > TITLE_CHARS
+    ? `${line.slice(0, TITLE_CHARS - 1).trimEnd()}…`
+    : line;
+}
+
 const PROCESSED = "All pending reviews have been processed.";
 const RESUME =
   "For any approved reviews, call resume_capability with the corresponding review_id to execute them.";
+
+// A noted answer's message as the person wrote it. What follows tells Otto or
+// the Expert what to do next, so they read it and the person's bubble drops it.
+export function personsWords(text: string) {
+  if (!/^(Approved|Rejected)(:| “)/.test(text)) return text;
+  const starts = [PROCESSED, RESUME]
+    .map((line) => text.lastIndexOf(`\n\n${line}`))
+    .filter((start) => start > 0);
+  return starts.length > 0 ? text.slice(0, Math.min(...starts)) : text;
+}
 
 // Graph executions auto-resume after approval; chat reviews need resume_capability.
 function runsMessage(decidedRuns: string[]) {

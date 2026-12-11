@@ -169,7 +169,10 @@ export function useApprovalQueue({
       ]);
       setConfirmRejectAll(false);
       setNote(ids, null);
-      onAnswered(turnFollows, stepNotes(batch, approved, notes));
+      const said = stepNotes(batch, approved, notes);
+      // A step wakes no turn, so with a note its message starts the only one.
+      const wakes = !said || batch.some((item) => !isWorkflowStep(item));
+      onAnswered(turnFollows && wakes, said);
     } else {
       ids.forEach((id) => answeredHere.current.delete(id));
       setFailed((prev) => [...prev, ...ids]);

@@ -21,6 +21,7 @@ import { isToolCallPending } from "../ToolChain/helpers";
 import { TurnEndAnnouncer } from "../JobStatsBar/TurnEndAnnouncer";
 import { useElapsedAnchor } from "../JobStatsBar/useElapsedTimer";
 import { CopilotPendingReviews } from "../CopilotPendingReviews/CopilotPendingReviews";
+import { personsWords } from "../CopilotPendingReviews/helpers";
 import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages";
 import { hideKickoffMessages } from "../../expertKickoff";
 import { Text } from "@/components/atoms/Text/Text";
@@ -28,6 +29,7 @@ import {
   answeredLabel,
   getHeldCallRowKind,
   heldNoteText,
+  withoutRepeatedResults,
 } from "./heldCallRows";
 import { extractReviewTargets, getLatestCompactionPhase } from "./helpers";
 import { reviewRefetchKey } from "./reviewRefetchKey";
@@ -335,7 +337,7 @@ export function ChatMessagesContainer({
   // the windowed transcript's hooks, which the compiler skips and which key
   // their row measurements on the rows' identity.
   const renderRows = useMemo(
-    () => splitMessagesAtDrainHints(messages),
+    () => withoutRepeatedResults(splitMessagesAtDrainHints(messages)),
     [messages],
   );
   const messageIndexById = buildMessageIndexById(messages);
@@ -485,7 +487,7 @@ export function ChatMessagesContainer({
         </Text>
       );
     }
-    const shown = asNoteBubble(message);
+    const shown = asPersonsWords(message);
 
     const isLastRow = rowIndex === renderRows.length - 1;
     const isAssistant = message.role === "assistant";
@@ -661,7 +663,7 @@ export function ChatMessagesContainer({
                   )}
                 >
                   <span>
-                    <CredentialMentionText text={msg} />
+                    <CredentialMentionText text={personsWords(msg)} />
                   </span>
                   <Text
                     variant="small"
@@ -730,13 +732,34 @@ function toTranscriptRows(renderRows: ChatMessage[]): TranscriptRow[] {
   return rows;
 }
 
-// The result row's note as a plain user message; the row itself, which
-// carries the call's output for the model, is never shown.
-function asNoteBubble(message: ChatMessage): ChatMessage {
-  if (getRowHeldCallKind(message) !== "result") return message;
-  const text = heldNoteText(message.metadata);
-  if (text === null) return message;
-  return { ...message, parts: [{ type: "text", text }], metadata: undefined };
+// Kept per message, so a row whose message has not changed is not redrawn.
+const personsWordsCache = new WeakMap<ChatMessage, ChatMessage>();
+
+// A user row as the person said it: a result row as the note it carries, and
+// an answered review's message without what the app told Otto to do next.
+function asPersonsWords(message: ChatMessage): ChatMessage {
+  if (message.role !== "user") return message;
+  const cached = personsWordsCache.get(message);
+  if (cached) return cached;
+  const shown = drawPersonsWords(message);
+  personsWordsCache.set(message, shown);
+  return shown;
+}
+
+function drawPersonsWords(message: ChatMessage): ChatMessage {
+  if (getRowHeldCallKind(message) === "result") {
+    const text = heldNoteText(message.metadata);
+    if (text === null) return message;
+    return { ...message, parts: [{ type: "text", text }], metadata: undefined };
+  }
+  const parts = message.parts.map((part) => {
+    if (part.type !== "text") return part;
+    const text = personsWords(part.text);
+    return text === part.text ? part : { ...part, text };
+  });
+  return parts.every((part, i) => part === message.parts[i])
+    ? message
+    : { ...message, parts };
 }
 
 /** Whether the last assistant message's last text part is a persisted error

@@ -13,6 +13,7 @@ import { expectTypingKept } from "@/tests/integrations/typing";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import type { RunReviewTarget } from "../../ChatMessagesContainer/helpers";
 import { CopilotPendingReviews } from "../CopilotPendingReviews";
+import { personsWords } from "../helpers";
 
 const { toastSpy } = vi.hoisted(() => ({ toastSpy: vi.fn() }));
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
@@ -130,6 +131,8 @@ test("an approval's note opens the message that resumes the call", async () => {
   expect(message).toMatch(/^Approved: Then assign it to Sam\n\n/);
   expect(message).toContain("resume_capability");
   expect(message).not.toContain("no further action is needed");
+  // Otto reads all of it; the chat draws only what the person wrote.
+  expect(personsWords(message)).toBe("Approved: Then assign it to Sam");
   expect(sent[0]).toMatchObject({ message: "Then assign it to Sam" });
 });
 
@@ -199,8 +202,12 @@ test.each([
         1,
       ),
     );
-    // The first answer settles for half a second before it looks at what is left.
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // Settled: the chat knows an answer waits for the review still here.
+    await waitFor(
+      () =>
+        expect(sessionStorage.getItem("chat_unheard_answers")).toBe("chat-1"),
+      { timeout: 5000 },
+    );
     expect(onSend).not.toHaveBeenCalled();
     if (reload) {
       cleanup();
@@ -218,6 +225,24 @@ test.each([
     );
   },
 );
+
+test("another service's long title is quoted as one short line", async () => {
+  serve([
+    mcpReview({ instructions: `Run\n\nthis tool ${"x".repeat(200)}` }),
+    slackReview,
+  ]);
+  const onSend = renderChat();
+
+  const [first] = await screen.findAllByRole("textbox", {
+    name: "Note for Otto",
+  });
+  await userEvent.type(first, "No");
+  await userEvent.click(screen.getAllByRole("button", { name: "Reject" })[0]);
+
+  const message = await sentMessage(onSend);
+  expect(message).toMatch(/^Rejected “Run this tool x+…”: No$/);
+  expect(message.length).toBeLessThan(110);
+});
 
 test("a note the chat fails to send is handed back to the person", async () => {
   serve([mcpReview()]);
@@ -264,6 +289,7 @@ test("a workflow run's note opens the message about the run", async () => {
   const message = await sentMessage(onSend);
   expect(message).toMatch(/^Rejected: Wrong customer\n\n/);
   expect(message).toContain('execution_id="exec-9"');
+  expect(personsWords(message)).toBe("Rejected: Wrong customer");
   expect(sent[0]).toMatchObject({ message: "Wrong customer" });
 });
 

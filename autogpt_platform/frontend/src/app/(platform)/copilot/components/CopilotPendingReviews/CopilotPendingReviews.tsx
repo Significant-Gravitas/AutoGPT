@@ -71,8 +71,8 @@ export function CopilotPendingReviews(props: Props) {
     said: string | null,
   ) {
     await refetch();
+    if (turnFollows) onBackendTurn?.();
     if (said) await say(said);
-    else if (turnFollows) onBackendTurn?.();
   }
 
   async function handleReviewComplete(decision?: GroupDecision) {

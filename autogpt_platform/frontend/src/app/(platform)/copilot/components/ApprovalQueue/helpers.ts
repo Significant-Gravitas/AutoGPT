@@ -225,7 +225,7 @@ export function modeLabel(mode: string | null) {
   return null;
 }
 
-// In an Expert's chat the line names the Expert, who is not "he".
+// In an Expert's chat the line names the Expert, with no pronoun.
 export function modeLine(
   mode: string | null,
   expertName: string | null = null,

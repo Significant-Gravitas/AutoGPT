@@ -106,6 +106,30 @@ export function heldNoteText(metadata: unknown): string | null {
   return note;
 }
 
+// A live chat can hold one result row twice, under two ids. Only a repeat
+// within the same answer is dropped: the same call proposed again later is
+// held under the same review id, and its answer is a new one.
+export function withoutRepeatedResults<Row extends { metadata?: unknown }>(
+  rows: Row[],
+): Row[] {
+  let seen = new Set<string>();
+  const kept = rows.filter((row) => {
+    if (getHeldCallRowKind(row.metadata) !== "result") {
+      seen = new Set();
+      return true;
+    }
+    const held = (row.metadata as { held_call: Record<string, unknown> })
+      .held_call;
+    const reviewId = str(held?.review_id);
+    if (!reviewId) return true;
+    if (seen.has(reviewId)) return false;
+    seen.add(reviewId);
+    return true;
+  });
+  // Same array back when nothing was dropped, so memos keyed on it hold.
+  return kept.length === rows.length ? rows : kept;
+}
+
 // Every answer writes a result row, but only an approval's carries a result;
 // a note written with the answer goes with it whatever came of the card.
 function sentOn(

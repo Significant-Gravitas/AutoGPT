@@ -122,7 +122,6 @@ test("the note field keeps what was typed, and Enter answers nothing", async () 
       .disabled,
   ).toBe(false);
   expect(screen.getByRole("article").getAttribute("aria-busy")).toBe("false");
-  await new Promise((resolve) => setTimeout(resolve, 200));
   expect(sent).toHaveLength(0);
   expect(screen.queryByText("· Rejected")).toBeNull();
   expect(field.value).toBe("共有ドライブを使って");
@@ -175,6 +174,59 @@ test("a workflow step's note is sent as the person's message, since its answer w
   expect(onSend).toHaveBeenCalledTimes(1);
   expect(onBackendTurn).not.toHaveBeenCalled();
   expect(sent).toHaveLength(1);
+});
+
+test("a batch of a noted step and a held call follows the held call's turn too", async () => {
+  serve([
+    folder("a", "Q3 reports", 6),
+    heldReview({
+      id: "step",
+      tool: "workflow_step",
+      headline: { ask: "Run", object: "Gmail Send" },
+    }),
+  ]);
+  const onSend = vi.fn();
+  const onBackendTurn = vi.fn();
+  render(
+    <CopilotChatActionsProvider onSend={onSend} onBackendTurn={onBackendTurn}>
+      <CopilotPendingReviews chatSessionId={CHAT_SESSION} />
+    </CopilotChatActionsProvider>,
+  );
+
+  const fields = await screen.findAllByRole("textbox", {
+    name: "Note for Otto",
+  });
+  await userEvent.type(fields[1], "Use the shared inbox");
+  await userEvent.click(screen.getByRole("button", { name: "Reject all 2…" }));
+  await userEvent.click(screen.getByRole("button", { name: "Reject all" }));
+
+  await waitFor(() =>
+    expect(onSend).toHaveBeenCalledWith(
+      "Rejected “Run Gmail Send”: Use the shared inbox",
+    ),
+  );
+  expect(onBackendTurn).toHaveBeenCalledTimes(1);
+});
+
+test("a line with a note keeps its card open, so the note is never sent unseen", async () => {
+  serve(
+    ["A", "B", "C", "D"].map((name, i) =>
+      folder(name, `Folder ${name}`, 9 - i),
+    ),
+  );
+  renderQueue();
+
+  await userEvent.click(
+    await screen.findByRole("button", { name: /Folder A$/ }),
+  );
+  await userEvent.type(await noteField(), "Put it under Finance");
+  await userEvent.click(screen.getByRole("button", { name: /Folder B$/ }));
+
+  await waitFor(() =>
+    expect(
+      screen.getAllByRole("textbox", { name: "Note for Otto" }),
+    ).toHaveLength(2),
+  );
 });
 
 test("a held call's own note is never sent as a second message", async () => {

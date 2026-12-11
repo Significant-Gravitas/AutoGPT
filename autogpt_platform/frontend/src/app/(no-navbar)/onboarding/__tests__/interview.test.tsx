@@ -15,6 +15,7 @@ import {
 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import type { InterviewDetails } from "@/app/api/__generated__/models/interviewDetails";
 import type { SessionDetailResponse } from "@/app/api/__generated__/models/sessionDetailResponse";
+import { getGetV2GetPendingReviewsForChatSessionMockHandler } from "@/app/api/__generated__/endpoints/executions/executions.msw";
 import { getGetExperimentsGetExperimentAssignmentMockHandler } from "@/app/api/__generated__/endpoints/experiments/experiments.msw";
 import { Experiment } from "@/app/api/__generated__/models/experiment";
 import { FrontendFlag } from "@/app/api/__generated__/models/frontendFlag";
@@ -501,6 +502,9 @@ beforeEach(() => {
     backendSocket.addEventListener("connection", () => {}),
     // Nothing heard unless a test says otherwise.
     getGetOnboardingInterviewDetailsMockHandler200({ details: null }),
+    // Nothing waits for approval: the generated mock would invent reviews,
+    // whose cards have text fields of their own.
+    getGetV2GetPendingReviewsForChatSessionMockHandler([]),
   );
   useAuthStore.setState({
     user: { id: USER_ID, email: "interview@example.com", user_metadata: {} },

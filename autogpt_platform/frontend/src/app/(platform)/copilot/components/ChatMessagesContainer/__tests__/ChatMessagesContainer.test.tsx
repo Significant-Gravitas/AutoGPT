@@ -1984,6 +1984,86 @@ describe("ChatMessagesContainer — held call rows", () => {
     },
   );
 
+  it("shows one note for a result row the live chat holds twice", () => {
+    const rows = answeredCards([
+      { id: "a", outcome: "rejected", read: false, note: "Use the drive" },
+    ]);
+    const result = rows[rows.length - 1];
+    render(
+      <ChatMessagesContainer
+        {...baseProps}
+        messages={[...rows, { ...result, id: "result-a-live" }]}
+      />,
+    );
+
+    expect(screen.getAllByText("Rejected: Use the drive")).toHaveLength(1);
+    expect(
+      screen.getByText(
+        'Approval answered: Post to "a.example.com". Declined; your note was sent to Otto.',
+      ),
+    ).toBeDefined();
+  });
+
+  it("shows both notes when the same call is asked and answered again", () => {
+    const card = { id: "a", outcome: "rejected", read: false };
+    const first = answeredCards([{ ...card, note: "Use the drive" }]);
+    const again = answeredCards([{ ...card, note: "Use the drive" }]).map(
+      (row) => ({ ...row, id: `${row.id}-again` }),
+    );
+    render(
+      <ChatMessagesContainer {...baseProps} messages={[...first, ...again]} />,
+    );
+
+    expect(screen.getAllByText("Rejected: Use the drive")).toHaveLength(2);
+  });
+
+  const said = (text: string): Message => ({
+    id: "said",
+    role: "user",
+    parts: [{ type: "text", text }],
+  });
+
+  it.each([
+    [
+      "Approved: Then assign it to Sam\n\nAll pending reviews have been processed. For any approved reviews, call resume_capability with the corresponding review_id to execute them.",
+      "Approved: Then assign it to Sam",
+    ],
+    [
+      "Approved “Send Email”: Check\n\nthe name\n\nFor any approved reviews, call resume_capability with the corresponding review_id to execute them.",
+      "Approved “Send Email”: Check\n\nthe name",
+    ],
+    [
+      "Rejected: Wrong customer\n\nAll pending reviews have been processed. The workflow execution will resume automatically for approved reviews.",
+      "Rejected: Wrong customer",
+    ],
+    [
+      "All pending reviews have been processed. For rejected reviews, no further action is needed.",
+      "All pending reviews have been processed. For rejected reviews, no further action is needed.",
+    ],
+    [
+      "Approved: read it twice\n\nThen send it",
+      "Approved: read it twice\n\nThen send it",
+    ],
+  ])("draws only the person's words: %s", (text, shown) => {
+    render(<ChatMessagesContainer {...baseProps} messages={[said(text)]} />);
+
+    expect(screen.getByTestId("message-user").textContent).toBe(shown);
+  });
+
+  it("draws only the person's words while the message waits in the queue", () => {
+    render(
+      <ChatMessagesContainer
+        {...baseProps}
+        queuedMessages={[
+          "Approved: Then assign it to Sam\n\nFor any approved reviews, call resume_capability with the corresponding review_id to execute them.",
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("Approved: Then assign it to Sam")).toBeDefined();
+    expect(screen.queryByText(/resume_capability/)).toBeNull();
+  });
+
   it("shows no message for a card answered without a note", () => {
     render(
       <ChatMessagesContainer

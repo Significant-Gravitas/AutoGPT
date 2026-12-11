@@ -125,7 +125,9 @@ export function ApprovalQueue({
           >
             {compact &&
             queue.openId !== item.reviewId &&
-            !queue.hasFailed(item.reviewId) ? (
+            !queue.hasFailed(item.reviewId) &&
+            // A line answers in place, which would send a note unseen.
+            !queue.noteOf(item.reviewId) ? (
               <CompactApprovalLine
                 item={item}
                 bare={isBare(item)}
