@@ -80,10 +80,6 @@ vi.mock("@/app/api/__generated__/endpoints/admin/admin", () => ({
     mutateAsync: vi.fn(),
     isPending: false,
   }),
-  usePostV2RequeueMultipleStuckExecutions: () => ({
-    mutateAsync: vi.fn(),
-    isPending: false,
-  }),
   usePostV2RequeueAllStuckQueuedExecutions: () => ({
     mutateAsync: vi.fn(),
     isPending: false,
