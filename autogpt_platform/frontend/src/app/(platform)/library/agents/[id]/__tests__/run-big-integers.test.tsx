@@ -112,7 +112,7 @@ function mockRun() {
       },
     }),
     http.get(
-      "/api/proxy/api/graphs/:graphId/executions/:graphExecId",
+      "/api/proxy/api/internal/graphs/:graphId/executions/:graphExecId",
       () =>
         new HttpResponse(runResponseText(), {
           headers: { "Content-Type": "application/json" },

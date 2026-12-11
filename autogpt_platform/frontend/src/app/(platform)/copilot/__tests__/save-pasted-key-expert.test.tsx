@@ -94,27 +94,33 @@ function arrange() {
   const requests = { grants: [] as unknown[] };
   server.use(
     getGetV1ListCredentialsMockHandler([]),
-    http.get("*/api/experts/:expertId/credentials", () =>
+    http.get("*/api/internal/experts/:expertId/credentials", () =>
       HttpResponse.json([]),
     ),
-    http.post("*/api/integrations/openai/credentials", async ({ request }) => {
-      const body = (await request.json()) as { title: string };
-      return HttpResponse.json(
-        {
-          id: "cred-openai",
-          provider: "openai",
-          type: "api_key",
-          title: body.title,
-          scopes: null,
-          username: null,
-        },
-        { status: 201 },
-      );
-    }),
-    http.post("*/api/experts/:expertId/credentials", async ({ request }) => {
-      requests.grants.push(await request.json());
-      return HttpResponse.json([]);
-    }),
+    http.post(
+      "*/api/internal/integrations/openai/credentials",
+      async ({ request }) => {
+        const body = (await request.json()) as { title: string };
+        return HttpResponse.json(
+          {
+            id: "cred-openai",
+            provider: "openai",
+            type: "api_key",
+            title: body.title,
+            scopes: null,
+            username: null,
+          },
+          { status: 201 },
+        );
+      },
+    ),
+    http.post(
+      "*/api/internal/experts/:expertId/credentials",
+      async ({ request }) => {
+        requests.grants.push(await request.json());
+        return HttpResponse.json([]);
+      },
+    ),
   );
   return requests;
 }

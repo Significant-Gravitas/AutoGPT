@@ -78,7 +78,7 @@ describe("useArtifactContent", () => {
       id: "cp1252-csv",
       title: "export.csv",
       mimeType: "text/csv",
-      sourceUrl: "/api/proxy/api/workspace/files/cp1252-csv/download",
+      sourceUrl: "/api/proxy/api/internal/workspace/files/cp1252-csv/download",
       origin: "agent",
     } as ArtifactRef;
     const classification = { type: "csv" } as ArtifactClassification;

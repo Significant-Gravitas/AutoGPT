@@ -45,17 +45,17 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
 import { useConnectToolsPanel } from "../useConnectToolsPanel";
 
 const PROVIDERS_URL =
-  "http://localhost:3000/api/proxy/api/integrations/providers";
+  "http://localhost:3000/api/proxy/api/internal/integrations/providers";
 const CREDENTIALS_URL =
-  "http://localhost:3000/api/proxy/api/integrations/credentials";
+  "http://localhost:3000/api/proxy/api/internal/integrations/credentials";
 const RECOMMENDED_URL =
-  "http://localhost:3000/api/proxy/api/onboarding/brain-dump/recommended-providers";
+  "http://localhost:3000/api/proxy/api/internal/onboarding/brain-dump/recommended-providers";
 const DETECTED_TOOLS_URL =
-  "http://localhost:3000/api/proxy/api/onboarding/brain-dump/detected-tools";
+  "http://localhost:3000/api/proxy/api/internal/onboarding/brain-dump/detected-tools";
 const OAUTH_LOGIN_URL =
-  "http://localhost:3000/api/proxy/api/integrations/:provider/login";
+  "http://localhost:3000/api/proxy/api/internal/integrations/:provider/login";
 const OAUTH_CALLBACK_URL =
-  "http://localhost:3000/api/proxy/api/integrations/:provider/callback";
+  "http://localhost:3000/api/proxy/api/internal/integrations/:provider/callback";
 
 const POLL_MS = 2_500;
 // Long enough for the requests in flight to answer, short of the next poll.

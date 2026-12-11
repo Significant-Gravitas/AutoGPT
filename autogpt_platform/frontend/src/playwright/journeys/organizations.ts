@@ -19,7 +19,7 @@ export interface Org {
 
 /** The organizations the signed-in user is in: what the account menu lists. */
 export async function listOrgs(page: Page) {
-  const response = await page.request.get("/api/proxy/api/orgs");
+  const response = await page.request.get("/api/proxy/api/internal/orgs");
   expect(response.ok(), `listing organizations: ${response.status()}`).toBe(
     true,
   );
@@ -124,7 +124,7 @@ SELECT id, name, slug, "isPersonal" AS is_personal FROM org`;
 /** What the API says to the signed-in user asking it to create a team
  * organization: refused while SHOW_ORG_SETTINGS is off for them. */
 export async function askToCreateOrg(page: Page, stamp: string) {
-  return page.request.post("/api/proxy/api/orgs", {
+  return page.request.post("/api/proxy/api/internal/orgs", {
     data: { name: `Journey org ${stamp}`, slug: `journey-org-${stamp}` },
   });
 }
@@ -159,7 +159,7 @@ export async function inOrg(page: Page, org: Org) {
   );
   const { token } = (await minted.json()) as { token: string };
   const headers = { Authorization: `Bearer ${token}`, "X-Org-Id": org.id };
-  const url = (path: string) => `${backendURL()}/api${path}`;
+  const url = (path: string) => `${backendURL()}/api/internal${path}`;
   return {
     org,
     get: (path: string) => page.request.get(url(path), { headers }),
@@ -210,7 +210,7 @@ export async function addMember(owner: OrgAPI, member: Person) {
   ).toBe(true);
   const { token } = (await invited.json()) as { token: string };
   const accepted = await member.page.request.post(
-    `/api/proxy/api/invitations/${token}/accept`,
+    `/api/proxy/api/internal/invitations/${token}/accept`,
   );
   expect(
     accepted.ok(),

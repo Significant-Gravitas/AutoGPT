@@ -77,26 +77,29 @@ function arrange(): Requests {
   const requests: Requests = { streamBodies: [], created: [] };
   server.use(
     getGetV1ListCredentialsMockHandler([]),
-    http.post("*/api/integrations/:provider/credentials", async (info) => {
-      const body = (await info.request.json()) as Record<string, unknown>;
-      requests.created.push({
-        provider: String(info.params.provider),
-        body,
-      });
-      return HttpResponse.json(
-        {
-          id: CREDENTIAL_ID,
-          provider: body.provider,
-          type: "api_key",
-          title: body.title,
-          scopes: null,
-          username: null,
-        },
-        { status: 201 },
-      );
-    }),
     http.post(
-      `${TEST_BACKEND_BASE_URL}/api/chat/sessions/${TEST_SESSION_ID}/stream`,
+      "*/api/internal/integrations/:provider/credentials",
+      async (info) => {
+        const body = (await info.request.json()) as Record<string, unknown>;
+        requests.created.push({
+          provider: String(info.params.provider),
+          body,
+        });
+        return HttpResponse.json(
+          {
+            id: CREDENTIAL_ID,
+            provider: body.provider,
+            type: "api_key",
+            title: body.title,
+            scopes: null,
+            username: null,
+          },
+          { status: 201 },
+        );
+      },
+    ),
+    http.post(
+      `${TEST_BACKEND_BASE_URL}/api/internal/chat/sessions/${TEST_SESSION_ID}/stream`,
       async ({ request }) => {
         requests.streamBodies.push(await request.text());
         return streamSseResponse(assistantTextChunks("On it."), {
@@ -241,7 +244,7 @@ describe("a key pasted into the chat box", () => {
   it("keeps the key in the box when saving fails", async () => {
     const requests = arrange();
     server.use(
-      http.post("*/api/integrations/:provider/credentials", () =>
+      http.post("*/api/internal/integrations/:provider/credentials", () =>
         HttpResponse.json({ detail: "Server error" }, { status: 500 }),
       ),
     );

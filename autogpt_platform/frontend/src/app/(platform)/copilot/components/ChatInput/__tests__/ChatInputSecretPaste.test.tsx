@@ -139,7 +139,7 @@ describe("ChatInput secret warning", () => {
     const requests = { grants: [] as unknown[] };
     server.use(
       getGetV1ListCredentialsMockHandler([]),
-      http.post("*/api/integrations/github/credentials", () =>
+      http.post("*/api/internal/integrations/github/credentials", () =>
         HttpResponse.json(
           {
             id: "cred-github",
@@ -152,10 +152,13 @@ describe("ChatInput secret warning", () => {
           { status: 201 },
         ),
       ),
-      http.post("*/api/experts/:expertId/credentials", async ({ request }) => {
-        requests.grants.push(await request.json());
-        return HttpResponse.json([]);
-      }),
+      http.post(
+        "*/api/internal/experts/:expertId/credentials",
+        async ({ request }) => {
+          requests.grants.push(await request.json());
+          return HttpResponse.json([]);
+        },
+      ),
     );
     const user = userEvent.setup();
     render(

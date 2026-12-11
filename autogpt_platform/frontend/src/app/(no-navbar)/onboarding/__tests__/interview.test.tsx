@@ -190,7 +190,9 @@ vi.mock("@/app/api/__generated__/endpoints/onboarding/onboarding", () => ({
 }));
 
 vi.mock("@/app/api/__generated__/endpoints/credits/credits", () => ({
-  getGetSubscriptionStatusQueryKey: () => ["/api/credits/subscription"],
+  getGetSubscriptionStatusQueryKey: () => [
+    "/api/internal/credits/subscription",
+  ],
   useGetSubscriptionStatus: (opts: {
     query: { select: (res: { status: number; data: unknown }) => unknown };
   }) => ({
@@ -336,7 +338,7 @@ function interviewHandlers({
     }),
     getGetV2GetPendingMessagesMockHandler200({ messages: [], count: 0 }),
     http.get(
-      `${BACKEND}/api/chat/sessions/${SESSION_ID}/stream`,
+      `${BACKEND}/api/internal/chat/sessions/${SESSION_ID}/stream`,
       ({ request }) => {
         serverInterview = {
           ...serverInterview,
@@ -350,7 +352,7 @@ function interviewHandlers({
       },
     ),
     http.post(
-      `${BACKEND}/api/chat/sessions/${SESSION_ID}/stream`,
+      `${BACKEND}/api/internal/chat/sessions/${SESSION_ID}/stream`,
       async ({ request }) => {
         const body = await request.clone().text();
         streamBodies.push(body);
@@ -372,7 +374,7 @@ function interviewHandlers({
       },
     ),
     http.post(
-      `${BACKEND}/api/chat/sessions/${SESSION_ID}/messages/pending`,
+      `${BACKEND}/api/internal/chat/sessions/${SESSION_ID}/messages/pending`,
       async ({ request }) => {
         pendingBodies.push(await request.clone().text());
         return HttpResponse.json({
@@ -383,7 +385,7 @@ function interviewHandlers({
       },
     ),
     http.post(
-      "/api/proxy/api/onboarding/brain-dump/interview/finish",
+      "/api/proxy/api/internal/onboarding/brain-dump/interview/finish",
       async ({ request }) => {
         finishCalls += 1;
         finishBodies.push(await request.text());
@@ -413,7 +415,7 @@ function startFailsWith(
   body: { detail: string | Record<string, unknown> },
 ) {
   server.use(
-    http.post("/api/proxy/api/onboarding/brain-dump/interview", () =>
+    http.post("/api/proxy/api/internal/onboarding/brain-dump/interview", () =>
       HttpResponse.json(body, { status }),
     ),
   );
@@ -1093,11 +1095,13 @@ describe("onboarding interview", () => {
     startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
     // The first handler that matches answers, so the refusal goes first.
     server.use(
-      http.post(`${BACKEND}/api/chat/sessions/${SESSION_ID}/stream`, () =>
-        HttpResponse.json(
-          { detail: "onboarding_interview_closed" },
-          { status: 409 },
-        ),
+      http.post(
+        `${BACKEND}/api/internal/chat/sessions/${SESSION_ID}/stream`,
+        () =>
+          HttpResponse.json(
+            { detail: "onboarding_interview_closed" },
+            { status: 409 },
+          ),
       ),
       ...interviewHandlers(),
     );
@@ -1114,10 +1118,13 @@ describe("onboarding interview", () => {
     flags = {};
     let starts = 0;
     server.use(
-      http.post("/api/proxy/api/onboarding/brain-dump/interview", () => {
-        starts += 1;
-        return HttpResponse.json({});
-      }),
+      http.post(
+        "/api/proxy/api/internal/onboarding/brain-dump/interview",
+        () => {
+          starts += 1;
+          return HttpResponse.json({});
+        },
+      ),
     );
 
     render(<OnboardingPage />);
@@ -1151,10 +1158,13 @@ describe("onboarding interview, by the person's arm of its experiment", () => {
     const reads = servesArm("control");
     let starts = 0;
     server.use(
-      http.post("/api/proxy/api/onboarding/brain-dump/interview", () => {
-        starts += 1;
-        return HttpResponse.json({});
-      }),
+      http.post(
+        "/api/proxy/api/internal/onboarding/brain-dump/interview",
+        () => {
+          starts += 1;
+          return HttpResponse.json({});
+        },
+      ),
     );
 
     render(<OnboardingPage />);
@@ -1194,7 +1204,7 @@ describe("onboarding interview, with a slow flag service", () => {
       answer = resolve;
     });
     server.use(
-      http.get("*/api/feature-flags", async () => {
+      http.get("*/api/internal/feature-flags", async () => {
         await answered;
         return HttpResponse.json({
           configured: true,
@@ -1285,7 +1295,7 @@ describe("onboarding interview: the ending screens", () => {
     const startBodies: string[] = [];
     server.use(
       http.post(
-        "/api/proxy/api/onboarding/brain-dump/interview",
+        "/api/proxy/api/internal/onboarding/brain-dump/interview",
         async ({ request }) => {
           startBodies.push(await request.text());
           return HttpResponse.json({
@@ -1562,7 +1572,7 @@ describe("onboarding interview: starting over", () => {
   function startsOverInto(startBodies: string[]) {
     server.use(
       http.post(
-        "/api/proxy/api/onboarding/brain-dump/interview",
+        "/api/proxy/api/internal/onboarding/brain-dump/interview",
         async ({ request }) => {
           const body = await request.text();
           startBodies.push(body);
@@ -1700,7 +1710,7 @@ describe("onboarding interview: starting over", () => {
       const startBodies: string[] = [];
       server.use(
         http.post(
-          "/api/proxy/api/onboarding/brain-dump/interview",
+          "/api/proxy/api/internal/onboarding/brain-dump/interview",
           async ({ request }) => {
             const body = await request.text();
             startBodies.push(body);
@@ -1821,7 +1831,7 @@ describe("onboarding interview: the screen decides the typed ending", () => {
       ...interviewHandlers(),
       getGetOnboardingInterviewDetailsMockHandler200({ details: HEARD }),
       http.post(
-        "/api/proxy/api/onboarding/brain-dump/interview",
+        "/api/proxy/api/internal/onboarding/brain-dump/interview",
         async ({ request }) => {
           startBodies.push(JSON.parse(await request.text()));
           return HttpResponse.json({
@@ -2058,7 +2068,7 @@ describe("onboarding interview: the meter on a phone", () => {
     setScreenWidth(PHONE_WIDTH);
     server.use(
       http.post(
-        "/api/proxy/api/onboarding/brain-dump/interview",
+        "/api/proxy/api/internal/onboarding/brain-dump/interview",
         () => new Promise(() => {}),
       ),
     );
@@ -2118,7 +2128,7 @@ describe("onboarding interview: the meter on a phone", () => {
     closesOnAPhone({ topics: ["work"] });
     server.use(
       http.post(
-        "/api/proxy/api/onboarding/brain-dump/interview",
+        "/api/proxy/api/internal/onboarding/brain-dump/interview",
         async ({ request }) => {
           const body = await request.text();
           if (body.includes("start_over")) {
@@ -2761,8 +2771,9 @@ describe("onboarding interview: the ending on a phone", () => {
   it("ends on Meet your team under the chat when what was heard cannot be read", async () => {
     closesOnScreen();
     server.use(
-      http.get("/api/proxy/api/onboarding/brain-dump/interview/details", () =>
-        HttpResponse.json({ detail: "unavailable" }, { status: 500 }),
+      http.get(
+        "/api/proxy/api/internal/onboarding/brain-dump/interview/details",
+        () => HttpResponse.json({ detail: "unavailable" }, { status: 500 }),
       ),
     );
 
@@ -3135,7 +3146,7 @@ describe("onboarding interview: a start sent again for the screen", () => {
     server.use(
       ...interviewHandlers(),
       http.post(
-        "/api/proxy/api/onboarding/brain-dump/interview",
+        "/api/proxy/api/internal/onboarding/brain-dump/interview",
         async ({ request }) => {
           startBodies.push(JSON.parse(await request.text()));
           const count = startBodies.length;
@@ -3179,7 +3190,7 @@ describe("onboarding interview: a start sent again that fails", () => {
     server.use(
       ...interviewHandlers(),
       http.post(
-        "/api/proxy/api/onboarding/brain-dump/interview",
+        "/api/proxy/api/internal/onboarding/brain-dump/interview",
         async ({ request }) => {
           const body = JSON.parse(await request.text());
           startBodies.push(body);
@@ -3245,7 +3256,7 @@ describe("onboarding interview: an interview that is over whose session cannot b
   it("offers Meet your team under the chat", async () => {
     returnsClosed();
     server.use(
-      http.get("/api/proxy/api/chat/sessions/:sessionId", () =>
+      http.get("/api/proxy/api/internal/chat/sessions/:sessionId", () =>
         HttpResponse.json({ detail: "unavailable" }, { status: 500 }),
       ),
     );

@@ -16,9 +16,9 @@ vi.mock("posthog-js", () => ({ default: posthog }));
 import { SidePanel } from "../components/SidePanel";
 
 const DETECTED_TOOLS_URL =
-  "http://localhost:3000/api/proxy/api/onboarding/brain-dump/detected-tools";
+  "http://localhost:3000/api/proxy/api/internal/onboarding/brain-dump/detected-tools";
 const DISMISS_TOOL_URL =
-  "http://localhost:3000/api/proxy/api/onboarding/brain-dump/detected-tools/:slug/dismiss";
+  "http://localhost:3000/api/proxy/api/internal/onboarding/brain-dump/detected-tools/:slug/dismiss";
 
 beforeEach(() => {
   posthog.capture.mockReset();

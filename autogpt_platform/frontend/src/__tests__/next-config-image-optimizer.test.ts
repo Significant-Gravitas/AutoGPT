@@ -22,8 +22,8 @@ describe("next.config.mjs image optimizer", () => {
   it.each([
     "/api/store/media/user-123/images/thumbnail.png",
     "/API/store/media/user-123/images/thumbnail.png",
-    "/api/proxy/api/store/media/user-123/images/thumbnail.png",
-    "/api/proxy/api/workspace/files/file-123/download",
+    "/api/proxy/api/internal/store/media/user-123/images/thumbnail.png",
+    "/api/proxy/api/internal/workspace/files/file-123/download",
     "/images/../api/store/media/user-123/images/thumbnail.png",
     "/profile",
   ])("does not optimize %s", async (path) => {

@@ -80,12 +80,12 @@ const CREATE_ORG_DOES_NOTHING = {
 const REFUSED_WORKFLOW: ExpectedResponse = {
   status: 404,
   method: "GET",
-  url: /\/api\/proxy\/api\/(graphs|library\/agents\/by-graph)\/[0-9a-f-]{36}(\?.*)?$/,
+  url: /\/api\/proxy\/api\/internal\/(graphs|library\/agents\/by-graph)\/[0-9a-f-]{36}(\?.*)?$/,
 };
 // ...and the workflow page's read of its Library entry too.
 const REFUSED_WORKFLOW_OR_ENTRY: ExpectedResponse = {
   ...REFUSED_WORKFLOW,
-  url: /\/api\/proxy\/api\/(graphs|library\/agents|library\/agents\/by-graph)\/[0-9a-f-]{36}(\?.*)?$/,
+  url: /\/api\/proxy\/api\/internal\/(graphs|library\/agents|library\/agents\/by-graph)\/[0-9a-f-]{36}(\?.*)?$/,
 };
 
 interface TeamOrgs {
@@ -429,7 +429,7 @@ test.describe("organizations journey: making one while organizations are off", (
     // once they have been served, not against the default shown before.
     const flagsServed = page.waitForResponse(
       (response) =>
-        response.url().includes("/api/feature-flags") && response.ok(),
+        response.url().includes("/api/internal/feature-flags") && response.ok(),
     );
     await openLibrary(page);
     await flagsServed;

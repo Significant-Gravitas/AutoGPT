@@ -213,7 +213,9 @@ vi.mock("@/app/api/__generated__/endpoints/onboarding/onboarding", () => ({
 }));
 
 vi.mock("@/app/api/__generated__/endpoints/credits/credits", () => ({
-  getGetSubscriptionStatusQueryKey: () => ["/api/credits/subscription"],
+  getGetSubscriptionStatusQueryKey: () => [
+    "/api/internal/credits/subscription",
+  ],
   useGetSubscriptionStatus: (opts: {
     query: { select: (res: { status: number; data: unknown }) => unknown };
   }) => ({
@@ -363,7 +365,7 @@ function recordBrainDumpTraffic() {
       return { status: null };
     }),
     http.get(
-      "http://localhost:3000/api/proxy/api/onboarding/brain-dump/recording",
+      "http://localhost:3000/api/proxy/api/internal/onboarding/brain-dump/recording",
       () => {
         calls.push({ endpoint: "recording" });
         return HttpResponse.json({});
@@ -372,7 +374,7 @@ function recordBrainDumpTraffic() {
     // Answered by default so the preparing step's team gate never stalls a
     // wizard test; the section itself is exercised on the greeting page.
     http.get(
-      "http://localhost:3000/api/proxy/api/onboarding/brain-dump/recommended-experts",
+      "http://localhost:3000/api/proxy/api/internal/onboarding/brain-dump/recommended-experts",
       () => HttpResponse.json({ ready: true, team: null }),
     ),
   );
@@ -626,7 +628,7 @@ describe("onboarding brain dump — typed fallback", () => {
   it("returns to the text with the limit spelled out when finalize refuses it as too long", async () => {
     server.use(
       http.post(
-        "http://localhost:3000/api/proxy/api/onboarding/brain-dump/finalize",
+        "http://localhost:3000/api/proxy/api/internal/onboarding/brain-dump/finalize",
         () =>
           HttpResponse.json(
             {
@@ -973,7 +975,7 @@ describe("onboarding brain dump — finishing a take", () => {
 });
 
 const PART_REFUSED =
-  "Request failed on client: POST /api/onboarding/brain-dump/parts 409";
+  "Request failed on client: POST /api/internal/onboarding/brain-dump/parts 409";
 const TAKE_DISCARDED_WHILE_RECORDING =
   "Brain dump part refused: its take was discarded while being recorded";
 const DISCARDED_DETAIL = "This recording was discarded";
@@ -1005,7 +1007,7 @@ function holdFirstPartThenRefuseIt() {
   onTestFinished(() => parts.refuse());
   server.use(
     http.post(
-      "/api/proxy/api/onboarding/brain-dump/parts",
+      "/api/proxy/api/internal/onboarding/brain-dump/parts",
       async ({ request }) => {
         const recordingId = String(
           (await request.formData()).get("recording_id"),
@@ -1146,7 +1148,7 @@ describe("onboarding brain dump — a part still on its way when the take is thr
     const attempts: string[] = [];
     server.use(
       http.post(
-        "/api/proxy/api/onboarding/brain-dump/parts",
+        "/api/proxy/api/internal/onboarding/brain-dump/parts",
         async ({ request }) => {
           attempts.push(String((await request.formData()).get("recording_id")));
           return HttpResponse.json(
@@ -1175,7 +1177,7 @@ describe("onboarding brain dump — a part still on its way when the take is thr
 
   it("reports another 409 on a part as a failed request, not as a discarded take", async () => {
     server.use(
-      http.post("/api/proxy/api/onboarding/brain-dump/parts", () =>
+      http.post("/api/proxy/api/internal/onboarding/brain-dump/parts", () =>
         HttpResponse.json(
           { detail: "Another conflict on this part" },
           { status: 409 },

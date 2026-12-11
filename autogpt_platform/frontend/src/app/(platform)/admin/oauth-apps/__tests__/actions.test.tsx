@@ -78,7 +78,7 @@ describe("OAuth app actions", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(patches).toEqual([
       {
-        url: "/api/proxy/api/oauth/admin/apps/app-1",
+        url: "/api/proxy/api/internal/oauth/admin/apps/app-1",
         body: { is_active: false },
       },
     ]);
@@ -96,7 +96,7 @@ describe("OAuth app actions", () => {
     await waitFor(() =>
       expect(patches).toEqual([
         {
-          url: "/api/proxy/api/oauth/admin/apps/app-1",
+          url: "/api/proxy/api/internal/oauth/admin/apps/app-1",
           body: { is_active: true },
         },
       ]),
@@ -120,7 +120,7 @@ describe("OAuth app actions", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(patches).toEqual([
       {
-        url: "/api/proxy/api/oauth/admin/apps/app-1",
+        url: "/api/proxy/api/internal/oauth/admin/apps/app-1",
         body: { description: null },
       },
     ]);
@@ -151,7 +151,7 @@ describe("OAuth app actions", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(patches).toEqual([
       {
-        url: "/api/proxy/api/oauth/admin/apps/app-1",
+        url: "/api/proxy/api/internal/oauth/admin/apps/app-1",
         body: { name: "Billing", scopes: ["IDENTITY", "READ_RUN"] },
       },
     ]);
@@ -187,6 +187,6 @@ describe("OAuth app actions", () => {
     );
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(deletes).toEqual(["/api/proxy/api/oauth/admin/apps/app-1"]);
+    expect(deletes).toEqual(["/api/proxy/api/internal/oauth/admin/apps/app-1"]);
   });
 });
