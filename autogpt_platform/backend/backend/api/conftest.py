@@ -16,7 +16,7 @@ from prisma.enums import SubscriptionTier
 from pytest_snapshot.plugin import Snapshot
 
 from backend.api.features import oauth_client_metadata, oauth_registration
-from backend.api.utils.rate_limit import RateLimiter
+from backend.api.utils import rate_limit
 from backend.copilot.rate_limit import is_user_paywalled as _REAL_IS_USER_PAYWALLED
 from backend.data.pro_activation import UsageActivationState
 from backend.data.user import is_user_account_closed as _REAL_IS_USER_ACCOUNT_CLOSED
@@ -91,9 +91,12 @@ def _fresh_limiters(
     monkeypatch: pytest.MonkeyPatch, module: ModuleType, per_caller: str
 ) -> None:
     run = uuid.uuid4().hex
+    # These limiters refuse a request they could not count, and a stalled CI
+    # runner has held one count ~2 s against the 0.25 s timeout: allow 10x that.
+    monkeypatch.setattr(rate_limit, "REDIS_TIMEOUT_SECONDS", 20)
     for name in (per_caller, "_overall_limiter"):
-        limiter: RateLimiter = getattr(module, name)
-        fresh = RateLimiter(
+        limiter: rate_limit.RateLimiter = getattr(module, name)
+        fresh = rate_limit.RateLimiter(
             f"{limiter.name}:test:{run}",
             max_requests=limiter.max_requests,
             window_seconds=limiter.window_seconds,
