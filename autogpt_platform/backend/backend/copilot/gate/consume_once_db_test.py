@@ -42,7 +42,7 @@ async def _held_under(scene) -> list[str]:
 
 @pytest.fixture
 def gate_on():
-    with patch("backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)):
+    with patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True)):
         yield
 
 
@@ -126,9 +126,7 @@ async def test_a_fold_with_the_gate_off_spends_the_approval_before_it_runs(
     scene = await new_scene(test_user_id, post_tool)
     await scene.approve()
 
-    with patch(
-        "backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=False)
-    ):
+    with patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=False)):
         [delivered] = await resolved(test_user_id, scene.session)
 
     assert post_tool.runs == [ARGS]
@@ -148,7 +146,7 @@ async def test_a_fold_that_cannot_spend_the_approval_runs_nothing(
     scene = await new_scene(test_user_id, post_tool)
     await scene.approve()
     gate_state = patch(
-        "backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=gate)
+        "backend.copilot.gate.get_flag_variant", AsyncMock(return_value=gate)
     )
 
     with faulty_reviews(deletes="fail"), gate_state:
@@ -623,7 +621,7 @@ async def test_a_held_call_with_a_non_json_argument_spends_its_approval_once(
     scene = await new_scene(test_user_id, post_tool, {"text": "once", "when": when})
     await scene.approve()
 
-    with patch("backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=gate)):
+    with patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=gate)):
         [delivered] = await resolved(test_user_id, scene.session)
 
     assert delivered.metadata["held_call"]["outcome"] == "approved"
@@ -735,7 +733,7 @@ async def test_a_held_call_whose_arguments_change_before_its_gate_leaves_no_appr
 
     with (
         patch.object(review_store, "review_id_for", renamed),
-        patch("backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=gate)),
+        patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=gate)),
     ):
         [delivered] = await resolved(test_user_id, scene.session)
 
