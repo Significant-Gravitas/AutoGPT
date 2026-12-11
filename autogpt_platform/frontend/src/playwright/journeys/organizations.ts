@@ -12,7 +12,9 @@ import { echoGraph, type Workflow } from "./library-organization";
 // production. An admin turns them on for one account with a grant, as for a
 // customer (grantOrgAccess); the browser gets them from the journey's
 // SHOW_ORG_SETTINGS flag override, since a Playwright build serves its own
-// flag values rather than the backend's answer for the account.
+// flag values rather than the backend's answer for the account. A team
+// organization is then of use only once an admin has set its plan
+// (setTeamPlan), as sales does for the customer who bought it.
 
 /** Turns organizations on for `user`, as an admin does for a customer: the
  * admin API's grant, which also drops the account's cached answer, so the
@@ -45,6 +47,33 @@ export async function revokeOrgAccess(admin: Page, user: JourneyUser) {
     const reason = error instanceof Error ? error.message : String(error);
     return `taking organizations back from ${user.email} failed: ${reason.split("\n")[0]}`;
   }
+}
+
+/** Gives a team organization an active plan, as an admin does once sales has
+ * invoiced its buyer (docs/engineering/organizations-rollout.md). Without
+ * one, its members are refused paid features in it, saving a workflow
+ * included (402), and its owner holds its only seat, so nobody can be
+ * invited. `seats` counts the owner. `admin` is a signed-in platform admin. */
+export async function setTeamPlan(admin: Page, org: Org, seats: number) {
+  const response = await admin.request.put(
+    `/api/proxy/api/admin/org-plans/orgs/${org.id}`,
+    {
+      data: {
+        tier: "BUSINESS",
+        seats,
+        status: "active",
+        note: "Organizations journey",
+      },
+    },
+  );
+  expect(
+    response.ok(),
+    `setting ${org.name}'s plan: ${response.status()} ${await response.text()}`,
+  ).toBe(true);
+  const { plan } = (await response.json()) as {
+    plan: { in_effect: boolean } | null;
+  };
+  expect(plan?.in_effect, `${org.name}'s plan should be in effect`).toBe(true);
 }
 
 /** What the API says to the signed-in user asking it to create a team
@@ -84,7 +113,8 @@ export async function personalOrg(page: Page) {
 
 /** A team organization the user owns, made through the API: the journey's
  * set-up, not what it checks. The user needs organizations granted
- * (grantOrgAccess). `deleteTeamOrg` deletes it. */
+ * (grantOrgAccess), and the organization a plan before it is used
+ * (setTeamPlan). `deleteTeamOrg` deletes it. */
 export async function createTeamOrg(page: Page, stamp: string) {
   // Where the backend is, before anything is made: without it, a remote
   // stack's organization couldn't be used or deleted, only left behind.

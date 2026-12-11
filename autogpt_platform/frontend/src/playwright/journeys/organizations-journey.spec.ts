@@ -54,6 +54,7 @@ import {
   personalOrg,
   removeMember,
   revokeOrgAccess,
+  setTeamPlan,
   type Org,
 } from "./organizations";
 
@@ -66,7 +67,9 @@ import {
 // Organizations are off on the hosted stack, as in production, so the
 // journey turns them on per person the way an admin does for a customer: a
 // grant through the admin API (organizations.ts), and the flag the browser
-// reads. Without a grant they stay off, which the last test checks.
+// reads. Without a grant they stay off, which the last test checks. Each
+// team organization then gets the plan an admin sets for the customer who
+// bought it.
 
 // The browser's half of turning organizations on: a Playwright build reads
 // its flags from the journey, not from the backend's answer for the account.
@@ -75,6 +78,9 @@ const ORGANIZATIONS_ON = { SHOW_ORG_SETTINGS: true };
 const noAdmin = adminGrantUnavailable();
 // Three people, one of them an admin, before the journey's own steps.
 const PEOPLE_TIMEOUT_MS = 180_000;
+// A team organization's seats: its owner, and the one member the members
+// journeys invite.
+const TEAM_SEATS = 2;
 
 // The builder's reads of a workflow the active organization doesn't hold:
 // refused by design, which the builder says, then leaves for the Library.
@@ -92,7 +98,8 @@ const REFUSED_WORKFLOW_OR_ENTRY: ExpectedResponse = {
 };
 
 interface TeamOrgs {
-  /** A team organization the journey user owns, deleted when the test ends. */
+  /** A team organization the journey user owns, with an active plan,
+   * deleted when the test ends. */
   create(stamp: string): Promise<Org>;
 }
 
@@ -141,7 +148,7 @@ const test = journeyTest.extend<{
       }
     }
   },
-  teamOrgs: async ({ page, journeyUser, orgAccess }, provide) => {
+  teamOrgs: async ({ page, journeyUser, admin, orgAccess }, provide) => {
     // Whoever makes a team organization has organizations on.
     await orgAccess.grant(journeyUser);
     const made: Org[] = [];
@@ -149,6 +156,9 @@ const test = journeyTest.extend<{
       async create(stamp) {
         const org = await createTeamOrg(page, stamp);
         made.push(org);
+        // Sales-led, as for a customer: the buyer makes the organization,
+        // then an admin sets the plan they bought.
+        await setTeamPlan(admin.page, org, TEAM_SEATS);
         return org;
       },
     });
@@ -173,10 +183,11 @@ const test = journeyTest.extend<{
       browser,
       { baseURL, flagOverrides, who: "the member", expectedResponses },
       async (person) => {
-        // Granted rather than passed on by the invitation: an account's
-        // answer is cached for up to a minute (ACCESS_CACHE_SECONDS), and the
-        // member's sign-up has just read it, so accepting straight after
-        // would be refused.
+        // Granted, not left to the invitation. An invitation passes access
+        // on, but each account's answer is cached for up to a minute
+        // (ACCESS_CACHE_SECONDS) and inviting doesn't drop it, so a member
+        // whose app asked in the minute before the invitation (every page
+        // does) would be refused on accepting. A grant drops it at once.
         await orgAccess.grant(person.user);
         await provide(person);
       },
