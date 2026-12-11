@@ -6,6 +6,7 @@ Lives outside ``orgs/``, whose conftest stubs the ``server`` fixture; these
 tests need only Postgres, so they connect Prisma themselves.
 """
 
+import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 
@@ -305,7 +306,24 @@ async def _team_org(user_id: str) -> str:
 async def _workflow_using(
     user_id: str, sub: graph_db.GraphModel, organization_id: str | None
 ) -> graph_db.GraphModel:
-    """A workflow whose one node runs *sub*."""
+    """A workflow whose one node runs *sub*.
+
+    Its block's row is stored first, as server start-up stores every block's,
+    so the node can refer to it when this file runs on its own.
+    """
+    block = AgentExecutorBlock()
+    await prisma.agentblock.upsert(
+        where={"id": block.id},
+        data={
+            "create": {
+                "id": block.id,
+                "name": block.name,
+                "inputSchema": json.dumps(block.input_schema.jsonschema()),
+                "outputSchema": json.dumps(block.output_schema.jsonschema()),
+            },
+            "update": {},
+        },
+    )
     return await graph_db.create_graph(
         graph_db.make_graph_model(
             graph_db.Graph(
@@ -313,7 +331,7 @@ async def _workflow_using(
                 description="Summarises the week",
                 nodes=[
                     graph_db.Node(
-                        block_id=AgentExecutorBlock().id,
+                        block_id=block.id,
                         input_default={
                             "user_id": user_id,
                             "graph_id": sub.id,
