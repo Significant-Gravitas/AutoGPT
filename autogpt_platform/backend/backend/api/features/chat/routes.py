@@ -229,6 +229,7 @@ from backend.copilot.tools.models import (
     MemoryStoreResponse,
     NeedLoginResponse,
     NoResultsResponse,
+    ScheduleCreatedResponse,
     SetupRequirementsResponse,
     SuggestedGoalResponse,
     TaskDecompositionResponse,
@@ -3506,6 +3507,7 @@ ToolResponseUnion = (
     | AgentDetailsResponse
     | SetupRequirementsResponse
     | ExecutionStartedResponse
+    | ScheduleCreatedResponse
     | NeedLoginResponse
     | ErrorResponse
     | InputValidationErrorResponse

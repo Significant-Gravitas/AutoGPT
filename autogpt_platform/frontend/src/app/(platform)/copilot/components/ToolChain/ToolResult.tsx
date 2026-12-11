@@ -60,6 +60,7 @@ import {
   isEmptyResult,
   isWebhookIngressUrl,
   NOTHING_FOUND,
+  scheduleFromRunOutput,
   str,
   stripBaseFields,
 } from "./resultHelpers";
@@ -336,6 +337,20 @@ function toolCard(
   switch (cardTool(row.tool)) {
     case "run_agent":
     case "schedule_agent": {
+      const schedule = output && scheduleFromRunOutput(output, input);
+      if (schedule) {
+        return (
+          <ScheduleCreatedCard
+            title={schedule.name}
+            detail={
+              schedule.workflowName ? `Runs ${schedule.workflowName}` : null
+            }
+            nextRunTime={schedule.nextRunTime}
+            recurring
+            href={schedule.href}
+          />
+        );
+      }
       const name =
         (output && str(output, "graph_name", "agent_name")) ??
         (input ? str(input, "username_agent_slug", "agent_name") : null);
@@ -473,7 +488,11 @@ function toolCard(
     }
     case "schedule_followup":
       return output && str(output, "next_run_time") ? (
-        <ScheduleCreatedCard output={output} />
+        <ScheduleCreatedCard
+          title="Follow-up scheduled"
+          nextRunTime={str(output, "next_run_time")}
+          recurring={output.is_recurring === true}
+        />
       ) : null;
     case "list_folders": {
       const folders = output && asItems(output.folders);

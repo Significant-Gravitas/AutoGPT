@@ -457,12 +457,21 @@ export function useBuilderChatPanel({
           // run_agent's output can be either ExecutionStartedResponse
           // (async enqueue → execution_id on output directly) or
           // AgentOutputResponse for a sync wait_for_result path
-          // (execution_id nested under output.execution).
+          // (execution_id nested under output.execution). A schedule has no
+          // run to show; chats saved before schedules got their own reply
+          // hold its id in execution_id, with status SCHEDULED.
           const direct = output.execution_id;
           const nested = (output.execution as Record<string, unknown> | null)
             ?.execution_id;
           const execId = typeof direct === "string" ? direct : nested;
-          if (typeof execId === "string" && /^[\w-]+$/i.test(execId)) {
+          const isSchedule =
+            typeof output.status === "string" &&
+            output.status.toUpperCase() === "SCHEDULED";
+          if (
+            !isSchedule &&
+            typeof execId === "string" &&
+            /^[\w-]+$/i.test(execId)
+          ) {
             setQueryStates({ flowExecutionID: execId });
           }
         }

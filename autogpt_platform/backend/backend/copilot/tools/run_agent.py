@@ -93,6 +93,7 @@ from .models import (
     ExecutionOutputInfo,
     ExecutionStartedResponse,
     InputValidationErrorResponse,
+    ScheduleCreatedResponse,
     SetupInfo,
     SetupRequirementsResponse,
     ToolResponseBase,
@@ -151,7 +152,6 @@ async def _safe_link_to_chat_share(session_id: str, execution_id: str) -> None:
 # Constants for response messages
 MSG_DO_NOT_RUN_AGAIN = "Do not run again unless explicitly requested."
 MSG_DO_NOT_SCHEDULE_AGAIN = "Do not schedule again unless explicitly requested."
-SCHEDULED_STATUS = "SCHEDULED"
 MSG_ASK_USER_FOR_VALUES = (
     "Ask the user what values to use, or call again with use_defaults=true "
     "to run with default values."
@@ -558,7 +558,7 @@ class RunAgentTool(BaseTool):
             # Step 4: persist the validated config as a reusable preset — only
             # after the run/schedule actually started, so a failed operation
             # (e.g. schedule validation, credential race) doesn't orphan a preset.
-            if isinstance(result, ExecutionStartedResponse):
+            if isinstance(result, (ExecutionStartedResponse, ScheduleCreatedResponse)):
                 try:
                     saved_preset_id = await self._maybe_save_preset(
                         user_id=user_id,
@@ -1476,7 +1476,7 @@ class RunAgentTool(BaseTool):
             default_tenant=lambda: orgs_db().get_user_default_team(user_id),
         )
         if existing is not None:
-            return ExecutionStartedResponse(
+            return ScheduleCreatedResponse(
                 message=(
                     f"Already scheduled: '{existing.name}' runs workflow "
                     f"'{library_agent.name}' on '{cron}' with these inputs, so "
@@ -1485,12 +1485,17 @@ class RunAgentTool(BaseTool):
                     f"{MSG_DO_NOT_SCHEDULE_AGAIN}"
                 ),
                 session_id=session_id,
-                execution_id=existing.id,
+                schedule_id=existing.id,
+                next_run_time=_in_user_timezone(existing.next_run_time, user_timezone),
+                is_recurring=True,
+                already_scheduled=True,
+                name=existing.name,
+                cron=existing.cron,
+                timezone=user_timezone,
                 graph_id=library_agent.graph_id,
                 graph_name=library_agent.name,
                 library_agent_id=library_agent.id,
                 library_agent_link=library_agent_link,
-                status=SCHEDULED_STATUS,
             ).from_outside()
 
         # Create schedule — the scheduler re-validates credentials via
@@ -1533,12 +1538,6 @@ class RunAgentTool(BaseTool):
                 message=str(e), error="step_disabled", session_id=session_id
             ).from_outside()
 
-        # Convert next_run_time to user timezone for display
-        if result.next_run_time:
-            result.next_run_time = convert_utc_time_to_user_timezone(
-                result.next_run_time, user_timezone
-            )
-
         # Track successful schedule
         session.successful_agent_schedules[library_agent.graph_id] = (
             session.successful_agent_schedules.get(library_agent.graph_id, 0) + 1
@@ -1554,20 +1553,32 @@ class RunAgentTool(BaseTool):
             library_agent_id=library_agent.id,
         )
 
-        return ExecutionStartedResponse(
+        return ScheduleCreatedResponse(
             message=(
                 f"Workflow '{library_agent.name}' scheduled successfully as '{schedule_name}'. "
                 f"View at {library_agent_link}. "
                 f"{MSG_DO_NOT_SCHEDULE_AGAIN}"
             ),
             session_id=session_id,
-            execution_id=result.id,
+            schedule_id=result.id,
+            next_run_time=_in_user_timezone(result.next_run_time, user_timezone),
+            is_recurring=True,
+            name=schedule_name,
+            cron=cron,
+            timezone=user_timezone,
             graph_id=library_agent.graph_id,
             graph_name=library_agent.name,
             library_agent_id=library_agent.id,
             library_agent_link=library_agent_link,
-            status=SCHEDULED_STATUS,
         ).from_outside()
+
+
+def _in_user_timezone(next_run_time: str | None, user_timezone: str) -> str:
+    """A schedule's next run, which the scheduler gives in UTC, in the user's
+    timezone; empty for a schedule with no next run, such as a paused one."""
+    if not next_run_time:
+        return ""
+    return convert_utc_time_to_user_timezone(next_run_time, user_timezone)
 
 
 def _input_defaults(graph: GraphModel) -> dict[str, Any]:

@@ -73,6 +73,8 @@ logger = logging.getLogger(__name__)
 _EXECUTION_STARTED_TYPE = "execution_started"
 _AGENT_OUTPUT_TYPE = "agent_output"
 _ERROR_TYPE = "error"
+# A schedule now answers with its own `schedule_created` reply, which links no
+# run; chats saved before that hold `execution_started` with this status.
 _SCHEDULED_STATUS = "SCHEDULED"
 
 

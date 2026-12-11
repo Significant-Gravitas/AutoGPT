@@ -256,7 +256,7 @@ Running an agent takes three calls:
 | Tool | Arguments | What it returns |
 | --- | --- | --- |
 | `find_library_agent` | `query`: words from the agent's name or description | `{"type": "agents_found", "agents": [...]}`. Each agent's `id` is its library agent ID, and it comes with the agent's `input_schema` and `output_schema`. |
-| `run_agent` | `library_agent_id`, `inputs` | `{"type": "execution_started", "execution_id": "..."}`, without outputs. If an input without a default is missing, nothing runs: you get `{"type": "agent_details"}` with a `message` that names the inputs to send. |
+| `run_agent` | `library_agent_id`, `inputs` | `{"type": "execution_started", "execution_id": "..."}`, without outputs. If an input without a default is missing, nothing runs: you get `{"type": "agent_details"}` with a `message` that names the inputs to send. With `schedule_name` and `cron` it schedules the agent instead and returns `{"type": "schedule_created", "schedule_id": "...", "next_run_time": "..."}`; if the same schedule already exists, you get that one back with `"already_scheduled": true`. |
 | `view_agent_output` | `library_agent_id` and `execution_id` | `{"execution": {"status": "COMPLETED", "outputs": {...}}}`. As in the REST API, each output is a [list of values](running-agents.md#read-the-outputs). The call returns at once; while the run is still going, call it again after a few seconds. |
 
 This script runs the quickstart's sample agent by name and prints its outputs:

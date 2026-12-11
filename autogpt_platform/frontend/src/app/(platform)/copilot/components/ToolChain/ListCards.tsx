@@ -25,8 +25,12 @@ interface SchedulesProps {
   schedules: Record<string, unknown>[];
 }
 
-interface OutputProps {
-  output: Record<string, unknown>;
+interface ScheduleCreatedProps {
+  title: string;
+  detail?: string | null;
+  nextRunTime?: string | null;
+  recurring?: boolean;
+  href?: string | null;
 }
 
 interface FoldersProps {
@@ -124,10 +128,21 @@ export function ScheduleList({ schedules }: SchedulesProps) {
   );
 }
 
-export function ScheduleCreatedCard({ output }: OutputProps) {
-  const next = str(output, "next_run_time");
+export function ScheduleCreatedCard({
+  title,
+  detail,
+  nextRunTime,
+  recurring,
+  href,
+}: ScheduleCreatedProps) {
+  const when = [detail, nextRunTime && formatWhen(nextRunTime)]
+    .filter(Boolean)
+    .join(" · ");
   return (
-    <div className={`${CARD} ${HALF} flex items-center gap-2.5 p-2.5`}>
+    <div
+      data-testid="schedule-card"
+      className={`${CARD} ${HALF} flex items-center gap-2.5 p-2.5`}
+    >
       <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-surface-hover">
         <Icon icon={ClockIcon} size={15} tone="secondary" />
       </div>
@@ -139,17 +154,24 @@ export function ScheduleCreatedCard({ output }: OutputProps) {
           tone="emphasis"
           className="truncate"
         >
-          Follow-up scheduled
+          {title}
         </Text>
-        {next && (
+        {when && (
           <p className="flex items-center gap-1 text-caption text-foreground-tertiary">
-            {output.is_recurring === true && (
-              <Icon icon={RepeatIcon} size={11} />
-            )}
-            {formatWhen(next)}
+            {recurring && <Icon icon={RepeatIcon} size={11} />}
+            <span className="truncate">{when}</span>
           </p>
         )}
       </div>
+      {href && (
+        <Link
+          href={href}
+          aria-label="Open schedule"
+          className="shrink-0 rounded-pill p-1 text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground-body"
+        >
+          <Icon icon={LinkSquare01Icon} size={14} />
+        </Link>
+      )}
     </div>
   );
 }
