@@ -25,6 +25,7 @@ from backend.data.llm_registry import llm_models
 from backend.data.llm_registry.catalog import get_catalog
 from backend.data.llm_registry.catalog_model import CATALOG_SCHEMA_VERSION, CatalogModel
 from backend.data.llm_registry.llm_models import retired_model_fallback
+from backend.util.llm.attachments import check_model_accepts
 
 CATALOG = get_catalog()
 
@@ -119,8 +120,10 @@ PROVIDER_SHUTDOWNS: dict[str, str] = {
     "unbiased/pareto": "google/gemini-4-hydrogen",
     "google/gemini-3.1-flash-lite-preview": "google/gemini-3.1-flash-lite",
     "google/gemini-3.5-flash": "google/gemini-3.8-flash",
-    # Dated: OpenRouter's expiration_date (Phi-4, Mistral Medium 3.5), OpenAI's
-    # and Anthropic's deprecation pages above. GPT-5.1 goes to gpt-6.1-sol, the
+    # Dated: OpenRouter's expiration_date (Phi-4), Mistral's models page
+    # (https://docs.mistral.ai/getting-started/models/, read 2026-12-09: Medium
+    # 3.5 and Large 3 retire 2027-04-30, alternative Large 4), OpenAI's and
+    # Anthropic's deprecation pages above. GPT-5.1 goes to gpt-6.1-sol, the
     # same price as the listed gpt-6.2-sol. gpt-5.3-codex (shut 2027-04-01)
     # stays on: it is the Codex block's own default, which moves with that block.
     "microsoft/phi-4": "xiaomi/mimo-v2.6-flash",
@@ -130,8 +133,15 @@ PROVIDER_SHUTDOWNS: dict[str, str] = {
     "gpt-4.1-mini-2025-04-14": "gpt-6-luna",
     "claude-opus-4-5-20251101": "claude-opus-5-5",
     "mistralai/mistral-medium-3-5": "mistralai/mistral-large-4-0",
+    "mistralai/mistral-large-2512": "mistralai/mistral-large-4-0",
     "gpt-5.1-2025-11-13": "gpt-6.1-sol",
     "gpt-5.4-nano-2026-03-17": "gpt-6-luna",
+    # Read 2026-12-10: Mistral's models page
+    # (https://docs.mistral.ai/getting-started/models/) and OpenRouter's
+    # expiration_date both retire Codestral 2508 on 2026-12-31. Mistral lists
+    # no alternative and no code model of its own stays on; Small 4 unifies
+    # instruct, reasoning and coding.
+    "mistralai/codestral-2508": "mistralai/mistral-small-2603",
 }
 # Still served when switched off: these run as themselves until shutdown_at.
 STILL_SERVED = frozenset(
@@ -152,8 +162,10 @@ STILL_SERVED = frozenset(
         "gpt-4.1-mini-2025-04-14",
         "claude-opus-4-5-20251101",
         "mistralai/mistral-medium-3-5",
+        "mistralai/mistral-large-2512",
         "gpt-5.1-2025-11-13",
         "gpt-5.4-nano-2026-03-17",
+        "mistralai/codestral-2508",
     }
 )
 
@@ -181,6 +193,33 @@ def test_models_their_provider_shuts_down_are_switched_off(
         assert retired_model_fallback(slug) is None
         monkeypatch.setattr(llm_models, "_today", lambda: shutdown_at)
     assert retired_model_fallback(slug) == LLMModel(replacement)
+
+
+def test_codestral_falls_back_to_a_cheaper_current_mistral_model():
+    """A saved Codestral node runs Mistral Small 4 from 2026-12-31, on the
+    same OpenRouter credentials, at a lower rate and with room for the same
+    prompts. Small 4 reads no PDF files, so a node that sends one fails
+    before any call, naming the model."""
+    by_slug = {m.slug: m for m in CATALOG.models}
+    codestral = by_slug["mistralai/codestral-2508"]
+    small = by_slug[codestral.fallback_model_slug or ""]
+
+    assert small.slug == "mistralai/mistral-small-2603"
+    assert small.is_enabled and small.shutdown_at is None
+    assert (small.provider, small.creator) == (codestral.provider, codestral.creator)
+    assert small.context_window >= codestral.context_window
+    assert small.cost and codestral.cost
+    assert small.cost.run_credits == codestral.cost.run_credits
+    assert (small.cost.input_credits_per_1m or 0) < (
+        codestral.cost.input_credits_per_1m or 0
+    )
+    assert (small.cost.output_credits_per_1m or 0) < (
+        codestral.cost.output_credits_per_1m or 0
+    )
+
+    check_model_accepts(LLMModel.CODESTRAL, {"pdf"})
+    with pytest.raises(ValueError, match="Mistral Small 4 can't read PDF files"):
+        check_model_accepts(LLMModel.MISTRAL_SMALL_4, {"pdf"})
 
 
 # Models shut down with their provider's whole service, or for every account
@@ -241,7 +280,7 @@ def test_models_shut_down_with_their_provider_are_switched_off(slug: str):
 SWITCHED_OFF_FOR_AGE: dict[str, str] = {
     "amazon/nova-micro-v1": "mistralai/ministral-8b-2512",
     "amazon/nova-lite-v1": "mistralai/ministral-14b-2512",
-    "amazon/nova-pro-v1": "mistralai/mistral-large-2512",
+    "amazon/nova-pro-v1": "mistralai/mistral-large-4-0",
     "gryphe/mythomax-l2-13b": "mistralai/ministral-8b-2512",
 }
 
@@ -1180,6 +1219,91 @@ def test_deepseek_v4_1_flash_bills_at_authored_rates():
     )
     assert flash_entry.price_tier == 1
     assert flash_entry.context_window == 1048576
+
+
+@pytest.mark.parametrize(
+    "slug, member, run_credits, rates, max_output, tier, window",
+    [
+        # DeepSeek's own endpoint, $0.66/$1.98 per 1M, $0.022 cached read.
+        (
+            "deepseek/deepseek-v4-pro-0813",
+            LLMModel.DEEPSEEK_V4_PRO_0813,
+            2,
+            (99.0, 297.0, 3.3),
+            393216,
+            2,
+            1048576,
+        ),
+        # Cohere's own endpoint, $0.30/$1.50 per 1M, $0.15 cached read.
+        (
+            "cohere/command-a-plus",
+            LLMModel.COHERE_COMMAND_A_PLUS,
+            1,
+            (45.0, 225.0, 22.5),
+            64000,
+            1,
+            192000,
+        ),
+        # MiniMax's own endpoint, $0.15/$0.60 per 1M, $0.015 cached read.
+        (
+            "minimax/minimax-m3.1-flash",
+            LLMModel.MINIMAX_M3_1_FLASH,
+            1,
+            (22.5, 90.0, 2.25),
+            524288,
+            1,
+            1048576,
+        ),
+        # Z.AI's own endpoint, $0.15/$0.50 per 1M, $0.03 cached read.
+        (
+            "z-ai/glm-5.3-flash",
+            LLMModel.ZAI_GLM_5_3_FLASH,
+            1,
+            (22.5, 75.0, 4.5),
+            131072,
+            1,
+            1048576,
+        ),
+    ],
+)
+def test_models_added_in_december_2026_bill_at_authored_rates(
+    slug: str,
+    member: LLMModel,
+    run_credits: int,
+    rates: tuple[float, float, float],
+    max_output: int,
+    tier: int,
+    window: int,
+):
+    """OpenRouter models added 2026-12-03 at 150 credits per provider
+    dollar of their creator's own endpoint: each must be served through
+    OpenRouter, enabled, and show the authored display rates."""
+    model = LLMModel(slug)
+    assert model is member
+    assert MODEL_COST[model] == run_credits
+    assert TOKEN_COST[model].model_dump() == {
+        "input": rates[0],
+        "output": rates[1],
+        "cache_read": rates[2],
+        "cache_creation": 0.0,
+    }
+    assert MODEL_METADATA[model].max_output_tokens == max_output
+    assert MODEL_METADATA[model].provider == "open_router"
+    entry = next(m for m in CATALOG.models if m.slug == slug)
+    assert entry.is_enabled is True
+    assert entry.price_tier == tier
+    assert entry.context_window == window
+    assert entry.supports_tools is True
+    assert entry.supports_json_output is True
+    assert entry.supports_reasoning is True
+
+
+def test_command_a_plus_prompts_stop_at_cohere_input_cap():
+    """Cohere's only endpoint takes at most 128K prompt tokens of the 192K
+    window; a longer prompt must be compressed, not sent and refused."""
+    model = LLMModel.COHERE_COMMAND_A_PLUS
+    assert model.max_input_tokens == 128000
+    assert model.context_window == 192000
 
 
 def test_fugu_ultra_v2_bills_at_authored_rates():
