@@ -320,7 +320,9 @@ describe("ToolResult", () => {
       expect(screen.getByText(/^Runs Daily Digest/)).toBeDefined();
       expect(screen.queryByTestId("execution-card")).toBeNull();
       expect(
-        screen.getByRole("link", { name: "Open schedule" }).getAttribute("href"),
+        screen
+          .getByRole("link", { name: "Open schedule" })
+          .getAttribute("href"),
       ).toBe("/library/agents/lib-1?activeTab=scheduled&activeItem=sched-1");
     });
 
