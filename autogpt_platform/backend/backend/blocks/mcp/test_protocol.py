@@ -792,7 +792,7 @@ class TestLegacyRequests:
             def __init__(self, *a, **kw):
                 deleted.append(kw.get("extra_headers") or {})
 
-            async def delete(self, url):
+            async def delete(self, url, **_kwargs):
                 return _FakeResponse(200)
 
         with patch("backend.blocks.mcp.client.Requests", _FakeRequests):

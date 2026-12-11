@@ -344,7 +344,8 @@ class MCPClient:
         try:
             response = await self._post(payload, self._build_headers())
         except asyncio.CancelledError:
-            await self._try_send_cancelled(payload["id"], modern=False)
+            if method != "initialize":
+                await self._try_send_cancelled(payload["id"], modern=False)
             raise
         response.raise_for_status()
 
@@ -468,11 +469,12 @@ class MCPClient:
         try:
             response = await self._post(payload, headers)
         except asyncio.CancelledError:
-            await self._try_send_cancelled(
-                payload["id"],
-                modern=True,
-                protocol_version=protocol_version,
-            )
+            if method != "initialize":
+                await self._try_send_cancelled(
+                    payload["id"],
+                    modern=True,
+                    protocol_version=protocol_version,
+                )
             raise
         return self._decode_reply(response, strict=False)
 
@@ -869,8 +871,7 @@ class MCPClient:
             response = await requests.delete(
                 self.server_url, allow_redirects=self.follow_redirects
             )
-            status = getattr(response, "status_code", None)
-            if not isinstance(status, int) or (status < 500 and status != 429):
+            if response.status < 500 and response.status != 429:
                 cleared = True
         except Exception:
             pass
