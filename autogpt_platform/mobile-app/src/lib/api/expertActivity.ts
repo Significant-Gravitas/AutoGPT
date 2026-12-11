@@ -93,6 +93,20 @@ export function getExpertComputer(expertID: string) {
   );
 }
 
+/** `DesktopPreviewStream` in backend/api/features/desktop_preview.py. */
+export interface DesktopPreviewStream {
+  url: string;
+}
+
+/**
+ * The live stream an owner-bound link leads to. The viewer opens it without
+ * a bearer, so the app's token never reaches the stream's host. `token` is
+ * still URL-encoded, as it was in the link.
+ */
+export function getDesktopPreviewStream(token: string) {
+  return apiRequest<DesktopPreviewStream>(`/api/desktop-preview/stream?token=${token}`);
+}
+
 /**
  * Turns the screen on, or hands back the stream of one already on. Wakes a
  * paused box and charges its running time, so only call it on a tap.

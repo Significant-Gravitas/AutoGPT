@@ -3,8 +3,7 @@
 // `create_preview_link` in backend/util/desktop_preview.py: the web's proxy
 // path, then a token that only the computer's owner can redeem.
 const WEB_PREVIEW_LINK = /^\/api\/proxy\/api\/desktop-preview\?token=([A-Za-z0-9_.%-]+)$/;
-const PREVIEW_PATH = "/api/desktop-preview";
-// noVNC's page, where the preview route redirects its owner.
+// noVNC's page, where the preview link leads its owner.
 const STREAM_PAGE_PATH = "/vnc.html";
 
 export const SHOW_KEYBOARD_SCRIPT =
@@ -39,13 +38,15 @@ export const WATCH_STREAM_SCRIPT = `(function () {
 })();
 true;`;
 
-/**
- * The owner-bound link, opened on the backend itself: the app sends its own
- * bearer rather than going through the web's proxy. Any other link is refused.
- */
-export function previewURL(link: string, apiURL: string) {
-  const token = WEB_PREVIEW_LINK.exec(link)?.[1];
-  return token ? `${apiURL}${PREVIEW_PATH}?token=${token}` : null;
+/** The token in the owner-bound link, still URL-encoded. Any other link is refused. */
+export function previewToken(link: string) {
+  return WEB_PREVIEW_LINK.exec(link)?.[1] ?? null;
+}
+
+/** The stream the backend handed back, if it is an https noVNC page. */
+export function streamPageURL(url: string) {
+  const target = parseURL(url);
+  return target?.protocol === "https:" && target.pathname === STREAM_PAGE_PATH ? url : null;
 }
 
 /** The owner-bound link in a tool result: start_desktop's, or a stream on its own. */
@@ -57,23 +58,16 @@ export function desktopStreamLink(output: unknown) {
   return WEB_PREVIEW_LINK.test(stream.url) ? stream.url : null;
 }
 
-/**
- * The viewer opens the preview route and the stream page it redirects to;
- * nothing else. That first stream page is the server's redirect, so its
- * origin is the one the token was issued for: once seen, `streamOrigin`
- * holds it and a stream page anywhere else is refused.
- */
-export function viewerNavigation(url: string, startURL: string, streamOrigin: string | null) {
+/** The viewer may open the stream's own page and nothing else. */
+export function isViewerNavigation(url: string, streamURL: string) {
   const target = parseURL(url);
-  const start = parseURL(startURL);
-  const refused = { isAllowed: false, streamOrigin };
-  if (!target || !start) return refused;
-  if (target.origin === start.origin && target.pathname === PREVIEW_PATH) {
-    return { isAllowed: true, streamOrigin };
-  }
-  if (target.protocol !== "https:" || target.pathname !== STREAM_PAGE_PATH) return refused;
-  if (streamOrigin !== null && target.origin !== streamOrigin) return refused;
-  return { isAllowed: true, streamOrigin: target.origin };
+  const stream = parseURL(streamURL);
+  if (!target || !stream) return false;
+  return (
+    target.protocol === "https:" &&
+    target.origin === stream.origin &&
+    target.pathname === STREAM_PAGE_PATH
+  );
 }
 
 export function computerTitle(name: string | null) {

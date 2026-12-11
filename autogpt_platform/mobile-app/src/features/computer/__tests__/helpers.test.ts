@@ -1,19 +1,19 @@
 import {
   computerTitle,
   desktopStreamLink,
-  previewURL,
+  isViewerNavigation,
+  previewToken,
   STREAM_ENDED_MESSAGE,
-  viewerNavigation,
+  streamPageURL,
   WATCH_STREAM_SCRIPT,
 } from "../helpers";
 
-const API = "https://backend.example.com";
 const LINK = "/api/proxy/api/desktop-preview?token=gAAAAAB_abc-123%3D%3D";
-const START = `${API}/api/desktop-preview?token=gAAAAAB_abc-123%3D%3D`;
+const STREAM = "https://6080-box.e2b.app/vnc.html?autoconnect=true&password=secret";
 
-describe("previewURL", () => {
-  it("opens the web's link on the backend, without the web's proxy", () => {
-    expect(previewURL(LINK, API)).toBe(START);
+describe("previewToken", () => {
+  it("reads the token from the web's link, still encoded", () => {
+    expect(previewToken(LINK)).toBe("gAAAAAB_abc-123%3D%3D");
   });
 
   it.each([
@@ -25,9 +25,24 @@ describe("previewURL", () => {
       "/api/proxy/api/desktop-preview?token=abc&next=https://evil.example.com",
     ],
     ["an empty token", "/api/proxy/api/desktop-preview?token="],
-    ["a raw stream URL", "https://6080-box.e2b.app/vnc.html?password=secret"],
+    ["a raw stream URL", STREAM],
   ])("refuses %s", (_case, link) => {
-    expect(previewURL(link, API)).toBeNull();
+    expect(previewToken(link)).toBeNull();
+  });
+});
+
+describe("streamPageURL", () => {
+  it("keeps an https noVNC page", () => {
+    expect(streamPageURL(STREAM)).toBe(STREAM);
+  });
+
+  it.each([
+    ["plain http", "http://6080-box.e2b.app/vnc.html"],
+    ["another page", "https://6080-box.e2b.app/"],
+    ["a script", "javascript:alert(1)"],
+    ["not a URL", "not a url"],
+  ])("refuses %s", (_case, url) => {
+    expect(streamPageURL(url)).toBeNull();
   });
 });
 
@@ -53,37 +68,19 @@ describe("desktopStreamLink", () => {
   });
 });
 
-describe("viewerNavigation", () => {
-  const STREAM = "https://6080-box.e2b.app/vnc.html?autoconnect=true";
-  const STREAM_ORIGIN = "https://6080-box.e2b.app";
-
-  it("allows the preview route and the stream page it redirects to", () => {
-    expect(viewerNavigation(START, START, null)).toEqual({ isAllowed: true, streamOrigin: null });
-    expect(viewerNavigation(STREAM, START, null)).toEqual({
-      isAllowed: true,
-      streamOrigin: STREAM_ORIGIN,
-    });
-  });
-
-  it("keeps to the stream's origin once it has redirected there", () => {
-    expect(viewerNavigation(STREAM, START, STREAM_ORIGIN).isAllowed).toBe(true);
-    expect(viewerNavigation(START, START, STREAM_ORIGIN).isAllowed).toBe(true);
-    expect(viewerNavigation("https://evil.example.com/vnc.html", START, STREAM_ORIGIN)).toEqual({
-      isAllowed: false,
-      streamOrigin: STREAM_ORIGIN,
-    });
+describe("isViewerNavigation", () => {
+  it("allows the stream's own page", () => {
+    expect(isViewerNavigation(STREAM, STREAM)).toBe(true);
+    expect(isViewerNavigation("https://6080-box.e2b.app/vnc.html", STREAM)).toBe(true);
   });
 
   it("refuses anything else", () => {
-    expect(viewerNavigation("https://evil.example.com/", START, null).isAllowed).toBe(false);
-    expect(viewerNavigation("http://6080-box.e2b.app/vnc.html", START, null).isAllowed).toBe(false);
-    expect(viewerNavigation(`${API}/api/experts`, START, null).isAllowed).toBe(false);
-    expect(viewerNavigation("javascript:alert(1)", START, null).isAllowed).toBe(false);
-    expect(viewerNavigation("not a url", START, null).isAllowed).toBe(false);
-  });
-
-  it("never lets a refused page set the stream's origin", () => {
-    expect(viewerNavigation("https://evil.example.com/", START, null).streamOrigin).toBeNull();
+    expect(isViewerNavigation("https://evil.example.com/vnc.html", STREAM)).toBe(false);
+    expect(isViewerNavigation("https://6080-box.e2b.app/", STREAM)).toBe(false);
+    expect(isViewerNavigation("http://6080-box.e2b.app/vnc.html", STREAM)).toBe(false);
+    expect(isViewerNavigation("https://backend.example.com/api/experts", STREAM)).toBe(false);
+    expect(isViewerNavigation("javascript:alert(1)", STREAM)).toBe(false);
+    expect(isViewerNavigation("not a url", STREAM)).toBe(false);
   });
 });
 

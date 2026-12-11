@@ -1,19 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import type {
   ShouldStartLoadRequest,
   WebViewMessageEvent,
 } from "react-native-webview/lib/WebViewTypes";
 
-import { authHeaders } from "@/lib/api/client";
-import { API_URL } from "@/lib/env";
+import { getDesktopPreviewStream } from "@/lib/api/expertActivity";
 
 import {
   HIDE_KEYBOARD_SCRIPT,
-  previewURL,
+  isViewerNavigation,
+  previewToken,
   SHOW_KEYBOARD_SCRIPT,
   STREAM_ENDED_MESSAGE,
-  viewerNavigation,
+  streamPageURL,
 } from "./helpers";
 
 // The part of the web view the viewer drives.
@@ -21,7 +21,7 @@ interface ScreenHandle {
   injectJavaScript: (script: string) => void;
 }
 
-const viewerKeys = { headers: ["computer", "viewer-headers"] as const };
+const viewerKeys = { stream: (link: string) => ["computer", "stream", link] as const };
 
 export function useComputerViewer(link: string) {
   const [screen, setScreen] = useState<ScreenHandle | null>(null);
@@ -29,28 +29,27 @@ export function useComputerViewer(link: string) {
   const [isLoading, setIsLoading] = useState(true);
   // The page failed to load, or its stream ended after it did.
   const [hasEnded, setHasEnded] = useState(false);
-  // Read and written while the web view decides, never rendered.
-  const streamOrigin = useRef<string | null>(null);
-  const uri = previewURL(link, API_URL);
-  // Read fresh for each opening and dropped on close. Never refetched while
-  // open: a new token would change the source and reload the screen.
-  const headers = useQuery({
-    queryKey: viewerKeys.headers,
-    queryFn: authHeaders,
-    enabled: uri !== null,
+  const token = previewToken(link);
+  // The stream URL carries the computer's password: read fresh for each
+  // opening, dropped on close, never persisted. Never refetched while open:
+  // a new URL would reload the screen.
+  const stream = useQuery({
+    queryKey: viewerKeys.stream(link),
+    queryFn: () => getDesktopPreviewStream(token ?? ""),
+    enabled: token !== null,
     gcTime: 0,
     staleTime: Infinity,
     retry: false,
   });
 
-  const source = uri && headers.data ? { uri, headers: headers.data } : null;
-  const hasFailed = uri === null || headers.isError || hasEnded;
+  const streamURL = stream.data ? streamPageURL(stream.data.url) : null;
+  // No headers: the app's bearer stays with the backend.
+  const source = streamURL ? { uri: streamURL } : null;
+  const hasFailed =
+    token === null || stream.isError || (stream.isSuccess && streamURL === null) || hasEnded;
 
   function handleShouldStartLoad(request: ShouldStartLoadRequest) {
-    if (uri === null) return false;
-    const navigation = viewerNavigation(request.url, uri, streamOrigin.current);
-    streamOrigin.current = navigation.streamOrigin;
-    return navigation.isAllowed;
+    return streamURL !== null && isViewerNavigation(request.url, streamURL);
   }
 
   function handleLoadEnd() {

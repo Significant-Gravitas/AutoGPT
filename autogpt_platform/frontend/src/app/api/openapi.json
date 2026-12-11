@@ -7882,6 +7882,47 @@
         }
       }
     },
+    "/api/desktop-preview/stream": {
+      "get": {
+        "tags": ["v1"],
+        "summary": "Get Desktop Preview Stream",
+        "description": "Hand the desktop's owner its live stream URL, for a client that opens it.\n\nThe mobile app shows the stream in a web view. Opening\n``/desktop-preview`` there would carry the app's bearer through the\nredirect to the stream's host, so the app reads the URL here instead\nand opens it without one.",
+        "operationId": "getV1GetDesktopPreviewStream",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 8192, "title": "Token" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopPreviewStream"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Preview unavailable" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/email/": {
       "post": {
         "tags": ["v1", "email"],
@@ -26773,6 +26814,12 @@
         "required": ["client_id", "redirect_uri", "state"],
         "title": "DenyAuthorizeRequest",
         "description": "OAuth 2.0 authorization denial request."
+      },
+      "DesktopPreviewStream": {
+        "properties": { "url": { "type": "string", "title": "Url" } },
+        "type": "object",
+        "required": ["url"],
+        "title": "DesktopPreviewStream"
       },
       "DesktopStream": {
         "properties": {
