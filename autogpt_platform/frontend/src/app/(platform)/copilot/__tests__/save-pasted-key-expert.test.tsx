@@ -188,6 +188,44 @@ describe("saving a pasted key", () => {
     );
   });
 
+  test("in an expert's chat leaves the box once shared, before the expert's list has refreshed", async () => {
+    const requests = arrange();
+    let heldRefreshes = 0;
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get("*/api/experts/:expertId/credentials", async () => {
+        if (requests.grants.length > 0) {
+          heldRefreshes += 1;
+          await released;
+          heldRefreshes -= 1;
+        }
+        return HttpResponse.json([]);
+      }),
+    );
+    renderChat(maria);
+    const user = await pasteKey();
+    await user.click(
+      await screen.findByRole("button", { name: "Save as a connection" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Save connection" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(screen.getByLabelText(/chat message input/i).textContent).toMatch(
+        /^Use this key: OpenAI key \(/,
+      ),
+    );
+    await waitFor(() => expect(heldRefreshes).toBeGreaterThan(0));
+
+    release();
+    await waitFor(() => expect(heldRefreshes).toBe(0));
+  });
+
   test("in Otto's chat names Otto and shares it with no expert", async () => {
     const requests = arrange();
     renderChat(null);

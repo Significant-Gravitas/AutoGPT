@@ -93,7 +93,9 @@ async function saveConnection({
       });
     return null;
   }
-  await invalidateConnectionQueries(queryClient);
+  // Not awaited, here or after the grant: the key leaves the message once it
+  // is saved, however long the lists take to refresh.
+  void invalidateConnectionQueries(queryClient);
   reload();
   if (!expertId) {
     toast({ title: "Saved to your account", variant: "success" });
@@ -102,7 +104,10 @@ async function saveConnection({
   // The connection belongs to the account; an expert only sees the accounts
   // granted to it.
   const expert = expertName ?? "this expert";
-  if (await grantToExpert(queryClient, expertId, credential.id))
+  const isShared = await grantToExpert(queryClient, expertId, credential.id, {
+    awaitRefresh: false,
+  });
+  if (isShared)
     toast({
       title: `Saved to your account and shared with ${expert}`,
       variant: "success",
