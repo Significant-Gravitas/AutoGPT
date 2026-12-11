@@ -181,6 +181,17 @@ async def test_files_on_any_host_are_saved(run_generic, store, replicate, schema
 
 
 @pytest.mark.asyncio
+async def test_each_schema_is_read_once(run_generic, store, replicate):
+    refs = [{"$ref": f"#/a/S{i}"} for i in range(50)]
+    replicate.schemas = {"Output": refs[0]} | {
+        f"S{i}": {"anyOf": refs} for i in range(50)
+    }
+
+    assert await run_generic(C) == _generic_outputs(C)
+    store.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_the_schema_of_the_version_that_ran_is_read(run_generic, replicate):
     await run_generic(C)
     await run_generic(C, version="abc/1")

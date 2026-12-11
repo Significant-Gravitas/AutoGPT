@@ -304,7 +304,7 @@ async def model_makes_files(
     try:
         async with asyncio.timeout(_SCHEMA_TIMEOUT_SECONDS):
             async with _client(headers) as http:
-                schemas = await _output_schemas(http, model_name, version)
+                return _has_file(await _output_schemas(http, model_name, version))
     except Exception:
         logger.warning(
             "Could not read the output schema of Replicate model %s",
@@ -312,7 +312,6 @@ async def model_makes_files(
             exc_info=True,
         )
         return True
-    return _has_file(schemas["Output"], schemas)
 
 
 async def _output_schemas(
@@ -335,22 +334,25 @@ async def _output_schemas(
     return schemas
 
 
-def _has_file(
-    schema: Any, schemas: dict, followed: frozenset[str] = frozenset()
-) -> bool:
-    """Whether a file is anywhere in a schema, or in the ones it refers to."""
-    if isinstance(schema, list):
-        return any(_has_file(item, schemas, followed) for item in schema)
-    if not isinstance(schema, dict):
-        return False
-    if schema.get("format") == "uri":
-        return True
-    ref = schema.get("$ref")
-    if isinstance(ref, str) and ref not in followed:
-        target = schemas.get(ref.rpartition("/")[2])
-        if _has_file(target, schemas, followed | {ref}):
+def _has_file(schemas: dict) -> bool:
+    """Whether a file is anywhere in the "Output" schema, or in the ones it
+    refers to, each read once."""
+    unread: list[Any] = [schemas["Output"]]
+    followed: set[str] = set()
+    while unread:
+        schema = unread.pop()
+        if isinstance(schema, list):
+            unread.extend(schema)
+        if not isinstance(schema, dict):
+            continue
+        if schema.get("format") == "uri":
             return True
-    return any(_has_file(value, schemas, followed) for value in schema.values())
+        unread.extend(schema.values())
+        ref = schema.get("$ref")
+        if isinstance(ref, str) and ref not in followed:
+            followed.add(ref)
+            unread.append(schemas.get(ref.rpartition("/")[2]))
+    return False
 
 
 async def save_output_files(
