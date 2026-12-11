@@ -229,6 +229,28 @@ async def test_a_step_card_hides_only_the_step_it_was_opened_for(
     assert page.get("nodeExecId") == hidden
 
 
+@pytest.mark.parametrize(
+    "scope, key, value",
+    [
+        ({"graph_id": "graph-1"}, "graphId", "graph-1"),
+        ({"graph_exec_ids": ["exec-1"]}, "OR", [{"graphExecId": {"in": ["exec-1"]}}]),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_scoped_listing_is_scoped_in_the_query_that_pages_it(
+    mocker: pytest_mock.MockFixture, scope, key, value
+):
+    # Scoped after the page was cut, 50 newer approvals elsewhere hid them all.
+    prisma = mocker.patch("backend.data.human_review.PendingHumanReview.prisma")
+    prisma.return_value.count = AsyncMock(return_value=0)
+    prisma.return_value.find_many = AsyncMock(side_effect=[[], []])
+
+    await get_pending_reviews_for_user("user-1", 1, 50, **scope)
+
+    page = prisma.return_value.find_many.call_args_list[1].kwargs
+    assert (page["where"][key], page["take"]) == (value, 50)
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_the_external_api_lists_a_step_whose_card_waits_in_a_chat(
     mocker: pytest_mock.MockFixture,

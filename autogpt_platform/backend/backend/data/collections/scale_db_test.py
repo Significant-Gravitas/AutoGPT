@@ -6,6 +6,7 @@ Otto's summarize answers without paging."""
 
 import asyncio
 import uuid
+from datetime import date, timedelta
 from typing import Any
 
 import pytest
@@ -20,6 +21,8 @@ from backend.util.test import SpinTestServer
 from . import db
 from .fields import FieldSet
 from .model import (
+    MAX_GROUPS,
+    SORT_PREFIX_CHARS,
     Aggregate,
     Condition,
     FieldSpec,
@@ -234,6 +237,32 @@ async def test_a_cursor_visits_every_row_once_while_rows_are_added(
     assert before <= set(seen)
 
 
+async def test_text_sorts_by_its_first_200_characters_then_newest_first(
+    user_id: str,
+):
+    created = await db.create_collection(
+        user_id, "Notes", [FieldSpec(name="note", type=FieldType.TEXT)]
+    )
+    # Four UTF-8 bytes a character: the cursor passes the old 1,024-character limit.
+    shared = "🦊" * SORT_PREFIX_CHARS
+    older = await db.write_rows(user_id, "Notes", [{"note": shared + "a"}], writer=SYNC)
+    await db.write_rows(user_id, "Notes", [{"note": shared + "b"}], writer=SYNC)
+    await query_raw_with_schema(
+        'UPDATE {schema_prefix}"CollectionRow" SET "createdAt" = '
+        '"createdAt" - make_interval(mins => 1) WHERE "id" = $1 RETURNING "id"',
+        older.rows[0].id,
+    )
+
+    by_note = Sort(field="note")
+    first = await db.query_rows(user_id, created.id, RowQuery(sort=by_note, limit=1))
+    assert first.next_cursor is not None
+    rest = await db.query_rows(
+        user_id, created.id, RowQuery(sort=by_note, limit=1, cursor=first.next_cursor)
+    )
+
+    assert [r.values["note"][-1] for r in first.rows + rest.rows] == ["b", "a"]
+
+
 async def test_a_cursor_from_another_order_is_refused(user_id: str):
     collection_id = await _tickets(user_id, 60)
     page = await db.query_rows(user_id, collection_id, RowQuery(limit=50))
@@ -247,6 +276,41 @@ async def test_a_cursor_from_another_order_is_refused(user_id: str):
         )
     with pytest.raises(db.CollectionError, match="isn't one this list gave"):
         await db.query_rows(user_id, collection_id, RowQuery(cursor="not-a-cursor"))
+
+
+async def test_a_later_page_reads_today_as_its_first_page_did(user_id: str):
+    created = await db.create_collection(
+        user_id,
+        "Chores",
+        [
+            FieldSpec(name="chore", type=FieldType.TEXT),
+            FieldSpec(name="due", type=FieldType.DATE),
+        ],
+        key_field="chore",
+    )
+    await db.write_rows(
+        user_id,
+        "Chores",
+        [{"chore": f"C-{n}", "due": "2031-03-04"} for n in range(3)],
+        writer=SYNC,
+    )
+    due_today = [Condition(field="due", op="today")]
+
+    # A page section reads "today" in the owner's zone; Load more names no date.
+    first = await db.query_rows(
+        user_id,
+        created.id,
+        RowQuery(conditions=due_today, today=date(2031, 3, 4), limit=2),
+    )
+    rest = await db.query_rows(
+        user_id,
+        created.id,
+        RowQuery(conditions=due_today, cursor=first.next_cursor, limit=2),
+    )
+
+    assert first.next_cursor is not None
+    assert {r.key for r in first.rows + rest.rows} == {"C-0", "C-1", "C-2"}
+    assert rest.total == 3
 
 
 async def test_the_gin_index_serves_a_status_filter(user_id: str):
@@ -338,3 +402,33 @@ async def test_summarize_counts_and_groups_without_paging(user_id: str):
         user_id, "Tickets", "status", Aggregate(op="sum", field="points")
     )
     assert getattr(grouped, "groups")
+
+
+async def test_a_summary_cut_at_the_group_limit_says_so(user_id: str):
+    await db.create_collection(
+        user_id,
+        "Visits",
+        [
+            FieldSpec(name="visit", type=FieldType.TEXT),
+            FieldSpec(name="day", type=FieldType.DATE),
+        ],
+    )
+    first = date(2031, 1, 1)
+    await db.write_rows(
+        user_id,
+        "Visits",
+        [
+            {"visit": f"V-{n}", "day": (first + timedelta(days=n)).isoformat()}
+            for n in range(MAX_GROUPS + 1)
+        ],
+        writer=SYNC,
+    )
+    args = {
+        "collection": "Visits",
+        "find": {"op": "count", "group_by": "day", "bucket": "day"},
+    }
+
+    summary = await collections_tool._summarize(user_id, args, "", "session")
+
+    assert len(getattr(summary, "groups")) == MAX_GROUPS
+    assert "narrow the conditions" in getattr(summary, "message")

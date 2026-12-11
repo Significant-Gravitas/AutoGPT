@@ -10,7 +10,6 @@ import { getFirstRenderUser } from "@/lib/auth/server/getFirstRenderUser";
 import { cookies } from "next/headers";
 import { PushNotificationProvider } from "@/services/push-notifications/PushNotificationProvider";
 import { ReactNode } from "react";
-import { AutoPilotBridgeProvider } from "@/contexts/AutoPilotBridgeContext";
 import { PlatformChrome } from "./PlatformChrome/PlatformChrome";
 import { ProActivationProvider } from "@/services/pro-activation/ProActivationProvider";
 import { TrialStatusSync } from "@/services/trials/TrialStatusSync";
@@ -25,7 +24,7 @@ export default async function PlatformLayout({
   const sidebarWidthCookie = cookieStore.get(SIDEBAR_WIDTH_COOKIE_NAME)?.value;
   const user = await getFirstRenderUser();
   return (
-    <AutoPilotBridgeProvider>
+    <>
       <ServerUserSeed user={user} />
       <NetworkStatusMonitor />
       <PushNotificationProvider />
@@ -38,6 +37,6 @@ export default async function PlatformLayout({
           {children}
         </PlatformChrome>
       </ProActivationProvider>
-    </AutoPilotBridgeProvider>
+    </>
   );
 }

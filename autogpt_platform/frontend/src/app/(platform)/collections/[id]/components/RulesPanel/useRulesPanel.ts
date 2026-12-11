@@ -28,6 +28,8 @@ export function useRulesPanel(collectionID: string) {
   return {
     rules: rules.data ?? [],
     isLoading: rules.isLoading,
+    error: rules.error,
+    retry: () => rules.refetch(),
     setEnabled(ruleID: string, enabled: boolean) {
       update.mutate({
         collectionId: collectionID,

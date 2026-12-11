@@ -52,7 +52,8 @@ ROW = CollectionRowRecord(
             writer="workflow:graph-1", at=WHEN, writer_name="Invoice intake"
         )
     },
-    manual_fields=["amount"],
+    manual_fields=["amount", "invoice_no"],
+    typed_fields=["invoice_no"],
     written_by="workflow:graph-1",
     revision=4,
     created_at=WHEN,

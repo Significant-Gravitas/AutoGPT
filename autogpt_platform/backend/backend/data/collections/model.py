@@ -15,11 +15,19 @@ MAX_ROWS_PER_USER = 200_000
 MAX_FIELDS = 30
 MAX_ROW_BYTES = 8_192
 MAX_TEXT_CHARS = 2_000
+# Text sorts by its first this many characters, so a page's cursor stays small.
+SORT_PREFIX_CHARS = 200
+# A cursor holding the longest sort value, every character escaped, fits well inside.
+MAX_CURSOR_CHARS = 4_096
 MAX_OPTIONS = 20
 MAX_NAME_CHARS = 80
 MAX_FIELD_NAME_CHARS = 60
 MAX_CONDITIONS = 3
 MAX_QUERY_LIMIT = 200
+# Groups a chart or a summary reads, the first in label order.
+MAX_GROUPS = 100
+# Fields one link away a query fills in: two row buttons of six inputs each.
+MAX_HOPS = 12
 MAX_LINK_FIELDS = 5
 MAX_FORMULA_CHARS = 300
 MAX_FILES_PER_CELL = 5
@@ -128,6 +136,11 @@ def expert_writer(expert_id: str) -> Writer:
     return f"expert:{expert_id}"
 
 
+def expert_of(writer: Writer) -> str | None:
+    """The expert an expert writer names."""
+    return writer.removeprefix("expert:") if writer.startswith("expert:") else None
+
+
 def rule_writer(rule_id: str) -> Writer:
     return f"rule:{rule_id}"
 
@@ -177,6 +190,9 @@ class CollectionRowRecord(BaseModel):
     # Where each held value came from; absent for one held before it was recorded.
     pending_from: dict[str, HeldFrom] = Field(default_factory=dict)
     manual_fields: list[str] = Field(default_factory=list)
+    # Of those, the fields no workflow, expert, Otto or import has ever written:
+    # what the owner typed in the app, which the read screen leaves unjudged.
+    typed_fields: list[str] = Field(default_factory=list)
     written_by: Writer
     revision: int
     created_at: datetime
@@ -185,6 +201,10 @@ class CollectionRowRecord(BaseModel):
     links: dict[str, list[LinkRef]] = Field(default_factory=dict)
     # Values one link away ("company.domain") that a page asked for.
     hops: dict[str, Any] = Field(default_factory=dict)
+
+    def outside_values(self) -> dict[str, Any]:
+        """Every value but those only the owner ever typed."""
+        return {k: v for k, v in self.values.items() if k not in self.typed_fields}
 
 
 ChangeKind = Literal[
@@ -306,7 +326,10 @@ class Sort(BaseModel):
 
 
 class RowQuery(BaseModel):
-    conditions: list[Condition] = Field(default_factory=list, max_length=MAX_CONDITIONS)
+    # One past what a person sets: a board column adds its own condition.
+    conditions: list[Condition] = Field(
+        default_factory=list, max_length=MAX_CONDITIONS + 1
+    )
     sort: Sort | None = None
     search: str | None = Field(default=None, max_length=200)
     # Field -> options, from the chips a person flips; ORed within a field.
@@ -317,7 +340,7 @@ class RowQuery(BaseModel):
     offset: int = Field(default=0, ge=0, le=MAX_ROWS)
     cursor: str | None = Field(
         default=None,
-        max_length=1024,
+        max_length=MAX_CURSOR_CHARS,
         description="Where the previous page ended, from its next_cursor.",
     )
     today: date | None = Field(
@@ -328,7 +351,7 @@ class RowQuery(BaseModel):
     )
     hops: list[str] = Field(
         default_factory=list,
-        max_length=6,
+        max_length=MAX_HOPS,
         description="Values one link away to fill in, as link_field.field.",
     )
 

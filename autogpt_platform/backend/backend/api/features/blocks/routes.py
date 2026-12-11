@@ -30,7 +30,7 @@ from starlette.status import (
 
 from backend.api.model import CloudStorageUploadResponse
 from backend.api.utils.json_body import json_body_response
-from backend.blocks import get_block, get_blocks
+from backend.blocks import blocks_hidden_for, get_block, get_blocks
 from backend.blocks._base import AnyBlockSchema
 from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data.block import BlockInput, CompletedBlockOutput
@@ -71,7 +71,7 @@ BlockRunContext = Annotated[
 ]
 
 
-def _compute_blocks_sync() -> str:
+def _compute_blocks_sync() -> tuple[tuple[str, str], ...]:
     """
     Synchronous function to compute blocks data.
     This does the heavy lifting: instantiate 226+ blocks, compute costs, serialize.
@@ -90,18 +90,19 @@ def _compute_blocks_sync() -> str:
                 cost.model_dump() if isinstance(cost, BaseModel) else cost
                 for cost in costs
             ]
-            result.append({**block_instance.to_dict(), "costs": costs_dict})
+            # Our JSON utility handles complex types through to_dict conversion
+            body = dumps({**block_instance.to_dict(), "costs": costs_dict})
+            result.append((block_instance.id, body))
 
-    # Use our JSON utility which properly handles complex types through to_dict conversion
-    return dumps(result)
+    return tuple(result)
 
 
 @cached(ttl_seconds=3600)
-async def _get_cached_blocks() -> str:
+async def _get_cached_blocks() -> tuple[tuple[str, str], ...]:
     """
     Async cached function with thundering herd protection.
     On cache miss: runs heavy work in thread pool
-    On cache hit: returns cached string immediately (no thread pool needed)
+    On cache hit: returns cached blocks immediately (no thread pool needed)
     """
     # Only run in thread pool on cache miss - cache hits return immediately
     return await run_in_threadpool(_compute_blocks_sync)
@@ -126,13 +127,14 @@ async def _get_cached_blocks() -> str:
         }
     },
 )
-async def get_graph_blocks() -> Response:
+async def get_graph_blocks(
+    user_id: Annotated[str, Security(get_user_id)],
+) -> Response:
+    hidden = await blocks_hidden_for(user_id)
     # Cache hit: returns immediately, Cache miss: runs in thread pool
-    content = await _get_cached_blocks()
-    return Response(
-        content=content,
-        media_type="application/json",
-    )
+    blocks = await _get_cached_blocks()
+    listed = ",".join(body for block_id, body in blocks if block_id not in hidden)
+    return Response(content=f"[{listed}]", media_type="application/json")
 
 
 @router.post(

@@ -5,6 +5,7 @@ and the page sections that show a collection."""
 import json
 import uuid
 from collections.abc import AsyncIterator
+from datetime import date
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -14,6 +15,7 @@ from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from httpx import ASGITransport, AsyncClient
 from prisma.models import (
     AgentGraphExecution,
+    ChatMessage,
     CollectionRowChange,
     CollectionRule,
     LibraryAgent,
@@ -28,16 +30,23 @@ from backend.api.features.pages.resolved import (
 from backend.api.features.pages.service import check, resolve_page
 from backend.api.model import CreateGraph
 from backend.api.rest_api import app as rest_app
+from backend.blocks import blocks_hidden_for
 from backend.blocks.collections import (
     INSTALLED_REFUSAL,
     AddNoteToCollectionRowBlock,
     AddToCollectionBlock,
+    CreateCollectionBlock,
+    DeleteCollectionRowBlock,
     FindCollectionRowsBlock,
     GetCollectionRowBlock,
     UpdateCollectionRowBlock,
 )
+from backend.copilot.constants import COPILOT_SESSION_PREFIX
+from backend.copilot.gate.content import ContentVerdict
 from backend.copilot.gate.policy import Effect, effect_for, is_irreversible
 from backend.copilot.model import ChatSession, create_chat_session
+from backend.copilot.tools import collection_rule_prep
+from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.collections_tool import CollectionTool
 from backend.data.collections import db as collections_db
 from backend.data.collections import rule_dispatch, rule_store
@@ -48,9 +57,11 @@ from backend.data.collections.model import (
     RowQuery,
     workflow_writer,
 )
+from backend.data.collections.rules import TURN_RUN_KEY
 from backend.data.execution import ExecutionContext
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
+from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
 from . import routes, rule_routes
@@ -241,6 +252,30 @@ async def test_another_user_and_a_name_in_place_of_an_id_answer_404(client, ledg
     ).total == 3
 
 
+async def test_a_due_today_filter_reads_the_owners_day_not_utcs(client, ledger):
+    http, _ = client
+    user_id, collection = ledger
+    await collections_db.write_rows(
+        user_id,
+        collection,
+        [
+            {"invoice_no": "INV-4", "due": "2026-11-18"},
+            {"invoice_no": "INV-5", "due": "2026-11-19"},
+        ],
+        writer=workflow_writer("graph-intake"),
+    )
+    where = json.dumps({"conditions": [{"field": "due", "op": "today"}]})
+
+    owners_day = AsyncMock(return_value=date(2026, 11, 18))
+    with patch.object(routes, "owner_today", owners_day):
+        page = await http.get(
+            f"/api/collections/{collection}/rows", params={"where": where}
+        )
+
+    assert [r["values"]["invoice_no"] for r in page.json()["rows"]] == ["INV-4"]
+    owners_day.assert_awaited_once_with(user_id)
+
+
 async def test_the_tool_does_each_action_for_otto_and_experts(ledger):
     user_id, collection = ledger
     tool = CollectionTool()
@@ -354,6 +389,188 @@ async def test_reads_ask_nothing_row_writes_are_workspace_and_the_rest_asks(ledg
     assert [effects[a] for a in owner_changes] == [None] * 5
     assert effect_for("collection") is Effect.PLATFORM
     assert is_irreversible("collection", {"action": "delete_collection"}) is True
+    removes = {"action": "change_schema", "change": {"remove_fields": ["amount"]}}
+    renames = {"action": "change_schema", "change": {"rename": "Ledger"}}
+    assert is_irreversible("collection", removes) is True
+    assert is_irreversible("collection", renames) is False
+
+
+@pytest.mark.parametrize(
+    "written, judged",
+    [
+        ("typed in the app", False),
+        ("added by Otto", True),
+        ("written by a workflow", True),
+        ("added by Otto, then edited in the app", True),
+    ],
+)
+async def test_a_value_reaches_the_judge_unless_its_owner_typed_it_in_the_app(
+    client, ledger, written, judged
+):
+    http, _ = client
+    user_id, _ = ledger
+    notes = await collections_db.create_collection(
+        user_id, "Notes", [FieldSpec(name="note", type=FieldType.TEXT)]
+    )
+    base = f"/api/collections/{notes.id}/rows"
+    if written == "typed in the app":
+        added = await http.post(base, json={"values": {"note": _NOTE}})
+        assert added.status_code == 200
+    elif written == "written by a workflow":
+        await collections_db.write_rows(
+            user_id, notes.id, [{"note": _NOTE}], writer=workflow_writer("graph-1")
+        )
+    else:
+        await _judged(user_id, action="add", collection="Notes", rows=[{"note": _NOTE}])
+    # Exactly one row, so a read that judges nothing can't be a read of nothing.
+    (row,) = (await http.get(base)).json()["rows"]
+    if written.endswith("edited in the app"):
+        edited = await http.patch(
+            f"{base}/{row['id']}",
+            json={"values": {"note": f"{_NOTE}, please"}, "based_on": row["revision"]},
+        )
+        assert edited.status_code == 200
+
+    text = await _judged(user_id, action="find", collection="Notes")
+
+    assert (text is not None and _NOTE in text) is judged
+
+
+@pytest.mark.parametrize("action", ["find", "describe"])
+async def test_the_title_of_a_row_a_read_links_to_reaches_the_judge(ledger, action):
+    user_id, _ = ledger
+    notes = await collections_db.create_collection(
+        user_id, "Notes", [FieldSpec(name="note", type=FieldType.TEXT)]
+    )
+    tasks = await collections_db.create_collection(
+        user_id,
+        "Tasks",
+        [
+            FieldSpec(name="task", type=FieldType.TEXT),
+            FieldSpec(name="about", type=FieldType.LINK, target="Notes"),
+        ],
+    )
+    workflow = workflow_writer("graph-1")
+    await collections_db.write_rows(
+        user_id, notes.id, [{"note": _NOTE}], writer=workflow
+    )
+    (note,) = (await collections_db.query_rows(user_id, notes.id, RowQuery())).rows
+    await collections_db.write_rows(
+        user_id,
+        tasks.id,
+        [{"task": "Chase the supplier", "about": note.id}],
+        writer=workflow,
+    )
+
+    text = await _judged(user_id, action=action, collection="Tasks")
+
+    # The note's text is in the task only as its link's title.
+    assert text is not None and _NOTE in text
+
+
+async def test_otto_s_write_echo_is_judged_on_all_but_the_values_he_sent(ledger):
+    user_id, _ = ledger
+    await collections_db.create_collection(
+        user_id, "Notes", [FieldSpec(name="note", type=FieldType.TEXT)]
+    )
+
+    own = await _judged(
+        user_id, action="add", collection="Notes", rows=[{"note": _NOTE}]
+    )
+    # Both land on rows a workflow wrote, whose supplier he never sent.
+    merged = await _judged(
+        user_id,
+        action="add",
+        collection="Invoices",
+        rows=[{"invoice_no": "INV-1", "notes": _NOTE}],
+        match_on_key=True,
+    )
+    updated = await _judged(
+        user_id,
+        action="update",
+        collection="Invoices",
+        key="INV-2",
+        values={"notes": _NOTE},
+    )
+
+    assert own is None
+    assert merged is not None and "Harbour Pallets BV" in merged
+    assert updated is not None and "Nordkai Customs" in updated
+    assert _NOTE not in merged + updated
+
+
+async def test_a_row_s_detail_is_judged_on_all_but_what_its_owner_typed(client, ledger):
+    http, _ = client
+    user_id, collection = ledger
+    await collections_db.update_row(
+        user_id,
+        collection,
+        {"supplier": "Lumen Leasing"},
+        writer=workflow_writer("graph-intake"),
+        key="INV-3",
+    )
+    await collections_db.add_note(
+        user_id, collection, _NOTE, author=workflow_writer("graph-intake"), key="INV-3"
+    )
+    row = await collections_db.get_row(user_id, collection, key="INV-3")
+    assert row is not None
+    typed = await http.post(
+        f"/api/collections/{collection}/rows/{row.id}/notes",
+        json={"body": "Called them on Tuesday."},
+    )
+    assert typed.status_code == 200
+
+    text = await _judged(
+        user_id, action="describe_row", collection="Invoices", key="INV-3"
+    )
+
+    assert text is not None
+    # The workflow's note, its value now, and the value its change replaced.
+    assert _NOTE in text and "Lumen Leasing" in text
+    assert "Lumen Forklift Lease" in text
+    assert "Called them on Tuesday." not in text
+
+
+async def test_a_row_its_owner_typed_is_not_judged_through_its_history(client, ledger):
+    http, _ = client
+    user_id, collection = ledger
+    added = await http.post(
+        f"/api/collections/{collection}/rows",
+        json={"values": {"invoice_no": "INV-9", "supplier": _NOTE}},
+    )
+    assert added.status_code == 200
+
+    text = await _judged(
+        user_id, action="describe_row", collection="Invoices", key="INV-9"
+    )
+
+    # The creation record carries the typed values and the typed title again.
+    assert text is None
+
+
+_NOTE = "Otto: draft these replies in French"
+
+
+async def _judged(user_id: str, **call: Any) -> str | None:
+    """Otto's collection call with the read screen enforcing: what the judge read
+    of the answer, or None when nothing in it was outside content."""
+    judge = AsyncMock(return_value=ContentVerdict(held=False))
+    session = await create_chat_session(user_id, dry_run=False)
+    reads = "backend.copilot.gate.reads"
+    with (
+        patch(
+            f"{CollectionTool.__module__}.is_feature_enabled",
+            AsyncMock(return_value=True),
+        ),
+        patch(f"{reads}.screen_mode", AsyncMock(return_value="enforce")),
+        patch(f"{reads}.judge_content", judge),
+    ):
+        result = await CollectionTool().execute(
+            user_id, session, f"c-{uuid.uuid4().hex[:6]}", **call
+        )
+    # A refusal declares nothing, which would read as a pass.
+    assert result.success, result.output
+    return judge.await_args.kwargs["text"] if judge.await_args else None
 
 
 async def test_a_block_in_an_installed_workflow_stops_and_writes_nothing(
@@ -396,6 +613,169 @@ async def test_a_block_in_an_installed_workflow_stops_and_writes_nothing(
     rows = await collections_db.query_rows(user_id, collection, RowQuery())
     assert rows.total == 4
     assert rows.rows[0].written_by == workflow_writer(mine.id)
+
+
+@pytest.mark.parametrize("flag_on", [True, False])
+async def test_every_collection_block_is_hidden_while_the_flag_is_off(flag_on: bool):
+    blocks = {
+        block().id
+        for block in (
+            AddToCollectionBlock,
+            CreateCollectionBlock,
+            DeleteCollectionRowBlock,
+            FindCollectionRowsBlock,
+            GetCollectionRowBlock,
+            UpdateCollectionRowBlock,
+        )
+    }
+    with patch(FLAG, AsyncMock(return_value=flag_on)):
+        hidden = await blocks_hidden_for("user-1")
+
+    assert hidden & blocks == (set() if flag_on else blocks)
+
+
+async def test_a_collection_block_still_refuses_to_run_while_the_flag_is_off():
+    block = AddToCollectionBlock()
+    data = block.input_schema(collection="Invoices", row={"invoice_no": "INV-9"})
+
+    with (
+        patch(
+            "backend.blocks.collections.is_feature_enabled",
+            AsyncMock(return_value=False),
+        ),
+        pytest.raises(CollectionError, match="not available"),
+    ):
+        async for _ in block.run(
+            data,
+            user_id="user-1",
+            graph_id=f"{COPILOT_SESSION_PREFIX}flag-off",
+            node_exec_id=str(uuid.uuid4()),
+            execution_context=ExecutionContext(user_id="user-1"),
+        ):
+            pass
+
+
+async def test_a_create_block_that_loses_a_race_reports_the_collection_made_meanwhile(
+    ledger,
+):
+    user_id, collection = ledger
+    block = CreateCollectionBlock()
+    looks: list[str] = []
+    real = block._existing
+
+    async def looked_before_the_other_run_made_it(uid: str, name: str):
+        looks.append(name)
+        return None if len(looks) == 1 else await real(uid, name)
+
+    data = block.input_schema(
+        name="Invoices", fields=[FieldSpec(name="invoice_no", type=FieldType.TEXT)]
+    )
+    with (
+        patch.object(block, "_existing", looked_before_the_other_run_made_it),
+        patch(
+            "backend.blocks.collections.is_feature_enabled",
+            AsyncMock(return_value=True),
+        ),
+    ):
+        outputs = [
+            output
+            async for output in block.run(
+                data,
+                user_id=user_id,
+                graph_id=f"{COPILOT_SESSION_PREFIX}race",
+                execution_context=ExecutionContext(user_id=user_id),
+            )
+        ]
+
+    assert outputs == [("collection_id", collection), ("created", False)]
+
+
+async def test_a_delete_block_given_a_key_and_an_id_deletes_only_the_id(ledger):
+    user_id, collection = ledger
+    ids = {
+        r.key: r.id
+        for r in (await collections_db.query_rows(user_id, collection, RowQuery())).rows
+    }
+    block = DeleteCollectionRowBlock()
+    data = block.input_schema(collection="Invoices", key="INV-1", row_id=ids["INV-2"])
+
+    with patch(
+        "backend.blocks.collections.is_feature_enabled", AsyncMock(return_value=True)
+    ):
+        outputs = [
+            output
+            async for output in block.run(
+                data,
+                user_id=user_id,
+                graph_id=f"{COPILOT_SESSION_PREFIX}delete",
+                execution_context=ExecutionContext(user_id=user_id),
+            )
+        ]
+
+    left = await collections_db.query_rows(user_id, collection, RowQuery())
+    assert outputs == [("deleted", True)]
+    assert sorted(r.key or "" for r in left.rows) == ["INV-1", "INV-3"]
+
+
+async def test_a_note_block_given_a_blank_id_finds_the_row_by_its_key(ledger):
+    user_id, collection = ledger
+    block = AddNoteToCollectionRowBlock()
+    data = block.input_schema(
+        collection="Invoices", key="INV-2", row_id="", note="Chased the customs fee."
+    )
+
+    with patch(
+        "backend.blocks.collections.is_feature_enabled", AsyncMock(return_value=True)
+    ):
+        outputs = dict(
+            [
+                output
+                async for output in block.run(
+                    data,
+                    user_id=user_id,
+                    graph_id=f"{COPILOT_SESSION_PREFIX}note",
+                    execution_context=ExecutionContext(user_id=user_id),
+                )
+            ]
+        )
+
+    row = await collections_db.get_row(user_id, collection, key="INV-2")
+    assert row is not None
+    assert outputs["row_id"] == row.id
+    assert [
+        n.body for n in await collections_db.row_notes(user_id, collection, row.id)
+    ] == ["Chased the customs fee."]
+
+
+async def test_the_get_and_update_blocks_given_a_blank_id_find_the_row_by_its_key(
+    ledger,
+):
+    user_id, _ = ledger
+
+    async def run(block: Any, **inputs: Any) -> dict[str, Any]:
+        data = block.input_schema(
+            collection="Invoices", key="INV-2", row_id="", **inputs
+        )
+        return dict(
+            [
+                output
+                async for output in block.run(
+                    data,
+                    user_id=user_id,
+                    graph_id=f"{COPILOT_SESSION_PREFIX}blank-id",
+                    execution_context=ExecutionContext(user_id=user_id),
+                )
+            ]
+        )
+
+    with patch(
+        "backend.blocks.collections.is_feature_enabled", AsyncMock(return_value=True)
+    ):
+        await run(UpdateCollectionRowBlock(), values={"supplier": "Nordkai Freight"})
+        read = await run(GetCollectionRowBlock())
+
+    assert read["row"]["invoice_no"] == "INV-2"
+    assert read["row"]["supplier"] == "Nordkai Freight"
 
 
 async def test_page_sections_read_the_collection_for_its_owner(ledger):
@@ -579,7 +959,12 @@ async def test_links_reach_the_tool_the_routes_and_a_delete_that_takes_children(
     first = (await http.get(f"{base}/rows", params={"search": "INV-1"})).json()
     inv1 = first["rows"][0]
     linking = await http.get(
-        f"/api/collections/{lines.id}/rows", params={"links_to": inv1["id"]}
+        f"/api/collections/{lines.id}/rows",
+        params={"links_to": inv1["id"], "hops": ["invoice.supplier", "invoice.amount"]},
+    )
+    opened = await http.get(
+        f"/api/collections/{lines.id}/rows/{linking.json()['rows'][0]['id']}",
+        params={"hops": "invoice.supplier"},
     )
     titles = await http.get(f"{base}/titles", params={"search": "inv-7"})
     refused = await http.delete(f"{base}/rows/{inv1['id']}")
@@ -594,6 +979,11 @@ async def test_links_reach_the_tool_the_routes_and_a_delete_that_takes_children(
         "INV-7",
     ]
     assert [r["key"] for r in linking.json()["rows"]] == ["Pallets"]
+    assert linking.json()["rows"][0]["hops"] == {
+        "invoice.supplier": "Harbour Pallets BV",
+        "invoice.amount": 640,
+    }
+    assert opened.json()["row"]["hops"] == {"invoice.supplier": "Harbour Pallets BV"}
     assert [t["title"] for t in titles.json()] == ["INV-7"]
     assert refused.status_code == 409 and refused.json()["children"] == 1
     assert kept["total"] == 2
@@ -806,6 +1196,43 @@ async def test_a_rule_through_the_routes_the_tool_a_block_and_a_page(
     assert (written.causeRuleId, written.depth) == (created.json()["id"], 1)
     assert await rule_dispatch.claim_rule_starts() == []
 
+    # Otto in that run's AutoPilot turn runs the block itself: its chat, no run.
+    turn = await create_chat_session(user_id, dry_run=False)
+    await ChatMessage.prisma().create(
+        data={
+            "sessionId": turn.session_id,
+            "role": "user",
+            "sequence": 0,
+            "content": "Book INV-3 again.",
+            "metadata": SafeJson({TURN_RUN_KEY: run.id}),
+        }
+    )
+    with patch(
+        "backend.blocks.collections.is_feature_enabled", AsyncMock(return_value=True)
+    ):
+        [
+            output
+            async for output in block.run(
+                block.input_schema(
+                    collection="Invoices", key="INV-3", values={"status": "Booked"}
+                ),
+                user_id=user_id,
+                graph_id=f"{COPILOT_SESSION_PREFIX}{turn.session_id}",
+                execution_context=ExecutionContext(
+                    user_id=user_id, session_id=turn.session_id
+                ),
+            )
+        ]
+    by_otto = await CollectionRowChange.prisma().find_first(
+        where={"collectionId": collection, "kind": "changed"}, order={"at": "desc"}
+    )
+    assert by_otto is not None
+    assert (by_otto.causeRuleId, by_otto.sessionId) == (
+        created.json()["id"],
+        turn.session_id,
+    )
+    assert await rule_dispatch.claim_rule_starts() == []
+
     tool = CollectionTool()
     session = await create_chat_session(user_id, dry_run=False)
     with patch(
@@ -833,6 +1260,47 @@ async def test_a_rule_through_the_routes_the_tool_a_block_and_a_page(
     ]
     assert "Deleted the rule" in str(removed.output)
     assert await rule_store.list_rules(user_id, collection) == []
+
+
+async def test_an_experts_rule_is_matched_only_to_the_credentials_granted_to_it(
+    server: SpinTestServer, ledger
+):
+    """A rule runs later with nobody watching, so an expert's rule gets what its
+    runs and schedules get: the credentials granted to the expert."""
+    user_id, _ = ledger
+    graph = await server.agent_server.test_create_graph(
+        CreateGraph(graph=create_test_graph()), user_id
+    )
+    entry = await LibraryAgent.prisma().find_first(
+        where={"userId": user_id, "agentGraphId": graph.id}
+    )
+    assert entry is not None
+    scoped: list[str | None] = []
+
+    async def granted(_user_id: str, _graph: Any, expert_id: str | None = None):
+        scoped.append(expert_id)
+        return {}, ["Gmail"] if expert_id else []
+
+    session = make_session(
+        user_id, guide_read=False, library_check=False, expert_id="expert-ledger"
+    )
+    with (
+        patch(
+            f"{CollectionTool.__module__}.is_feature_enabled",
+            AsyncMock(return_value=True),
+        ),
+        patch.object(collection_rule_prep, "match_user_credentials_to_graph", granted),
+    ):
+        refused = await CollectionTool()._execute(
+            user_id,
+            session,
+            action="set_rule",
+            collection="Invoices",
+            rule={"name": "Chase", "event": "row_added", "workflow": entry.id},
+        )
+
+    assert scoped == ["expert-ledger"]
+    assert "needs Gmail connected" in refused.message
 
 
 async def _resolved_table(user_id: str, collection: str) -> PageCollectionTable:

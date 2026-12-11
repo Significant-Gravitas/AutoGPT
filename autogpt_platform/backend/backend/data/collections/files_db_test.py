@@ -1,10 +1,11 @@
 """File fields against a real Postgres: a cell holds references to the owner's
 workspace files, checked on write and marked when a file has since been
-deleted; another user's file is refused, clearing a cell leaves the file, and a
-rule hands a workflow the file as a workspace:// reference."""
+deleted; another user's file is refused, clearing a cell leaves the file, a
+rule hands a workflow the file as a workspace:// reference, and an upload is
+filed in its collection's folder in the owner's files."""
 
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -18,15 +19,17 @@ from prisma.models import (
     CollectionRule,
     UserWorkspace,
     UserWorkspaceFile,
+    UserWorkspaceFolder,
 )
 
 from backend.api.features.collections import routes
+from backend.api.features.library.exceptions import FolderValidationError
 from backend.api.rest_api import app as rest_app
 from backend.data.user import get_or_create_user
 from backend.data.workspace import WorkspaceFile
 from backend.util.test import SpinTestServer
 
-from . import db, rule_dispatch
+from . import db, files, rule_dispatch
 from .model import (
     CollectionError,
     Condition,
@@ -268,21 +271,40 @@ async def test_a_rule_hands_the_workflow_the_first_file_as_a_reference(expenses)
         [{"item": "Flight", "receipt": [f"workspace://{f}" for f in mine[3:5]]}],
         writer=INTAKE,
     )
+    trips = await db.create_collection(
+        user,
+        "Trips",
+        [
+            FieldSpec(name="trip", type=FieldType.TEXT),
+            FieldSpec(name="expense", type=FieldType.LINK, target="Expenses"),
+        ],
+        key_field="trip",
+    )
+    await db.write_rows(
+        user, "Trips", [{"trip": "Lisbon", "expense": "Flight"}], writer=INTAKE
+    )
     flight = await db.get_row(user, "Expenses", key="Flight")
-    assert flight is not None
-    collection = await Collection.prisma().find_unique(where={"id": expenses["id"]})
-    row = await CollectionRow.prisma().find_unique(where={"id": flight.id})
+    lisbon = await db.get_row(user, "Trips", key="Lisbon")
+    assert flight is not None and lisbon is not None
+
+    assert await _rule_inputs(
+        user, expenses["id"], flight.id, {"document": "receipt", "what": "item"}
+    ) == {"document": f"workspace://{mine[3]}", "what": "Flight"}
+    assert await _rule_inputs(
+        user, trips.id, lisbon.id, {"document": "expense.receipt", "trip": "trip"}
+    ) == {"document": f"workspace://{mine[3]}", "trip": "Lisbon"}
+
+
+async def _rule_inputs(
+    user_id: str, collection_id: str, row_id: str, inputs: dict[str, str]
+) -> dict[str, Any]:
+    collection = await Collection.prisma().find_unique(where={"id": collection_id})
+    row = await CollectionRow.prisma().find_unique(where={"id": row_id})
     assert collection is not None and row is not None
     rule = CollectionRule.model_construct(
-        userId=user,
-        inputs={"document": "receipt", "what": "item"},
-        Collection=collection,
+        userId=user_id, inputs=inputs, Collection=collection
     )
-
-    assert await rule_dispatch._inputs(rule, row) == {
-        "document": f"workspace://{mine[3]}",
-        "what": "Flight",
-    }
+    return await rule_dispatch._inputs(rule, row)
 
 
 @pytest.fixture
@@ -337,6 +359,7 @@ async def test_an_upload_lands_in_the_collections_folder_beside_a_namesake(
         "mime": "application/pdf",
         "size": 1200,
         "removed": False,
+        "unfiled": None,
     }
     kwargs = manager.return_value.write_file.call_args.kwargs
     assert kwargs["path"] == "/Collections/Expenses/receipt.pdf"
@@ -344,3 +367,112 @@ async def test_an_upload_lands_in_the_collections_folder_beside_a_namesake(
     assert kwargs["overwrite"] is False
     assert stranger.status_code == 404
     assert manager.return_value.write_file.await_count == 1
+
+
+@pytest.fixture
+def real_uploads(expenses) -> Iterator[None]:
+    """Each upload is a row in the owner's files, as storing one makes it."""
+
+    async def write_file(_content: bytes, filename: str, **_kwargs: Any):
+        workspace = await UserWorkspace.prisma().find_unique(
+            where={"userId": expenses["user"]}
+        )
+        assert workspace is not None
+        made = await UserWorkspaceFile.prisma().create(
+            data={
+                "workspaceId": workspace.id,
+                "name": filename,
+                "path": f"/uploads/{uuid.uuid4().hex}/{filename}",
+                "storagePath": f"local://{uuid.uuid4().hex}",
+                "mimeType": "application/pdf",
+                "sizeBytes": 1200,
+            }
+        )
+        return WorkspaceFile.from_db(made)
+
+    with patch("backend.api.features.workspace.service.WorkspaceManager") as manager:
+        manager.return_value.write_file = AsyncMock(side_effect=write_file)
+        yield
+
+
+async def test_an_upload_is_filed_in_collections_under_the_collections_name(
+    client, expenses, real_uploads
+):
+    http, _ = client
+
+    uploaded = await _upload(http, expenses["id"])
+
+    folder = await _folder_of(uploaded["file_id"])
+    assert folder is not None and folder.name == "Expenses"
+    parent = await UserWorkspaceFolder.prisma().find_unique(
+        where={"id": folder.parentId or ""}
+    )
+    assert parent is not None
+    assert (parent.name, parent.parentId) == ("Collections", None)
+    assert uploaded["unfiled"] is None
+
+
+async def test_a_second_upload_goes_in_the_same_folder(client, expenses, real_uploads):
+    http, _ = client
+
+    first = await _upload(http, expenses["id"])
+    second = await _upload(http, expenses["id"])
+
+    one = await _folder_of(first["file_id"])
+    two = await _folder_of(second["file_id"])
+    assert one is not None and two is not None and one.id == two.id
+
+
+async def test_a_renamed_collection_keeps_its_folder_and_its_old_name_gets_another(
+    client, expenses, real_uploads
+):
+    http, _ = client
+    user = expenses["user"]
+    before = await _upload(http, expenses["id"])
+    await db.change_schema(user, expenses["id"], SchemaChange(rename="Receipts"))
+    newcomer = await db.create_collection(
+        user, "Expenses", [FieldSpec(name="item", type=FieldType.TEXT)]
+    )
+
+    after = await _upload(http, expenses["id"])
+    other = await _upload(http, newcomer.id)
+
+    kept = await _folder_of(before["file_id"])
+    later = await _folder_of(after["file_id"])
+    theirs = await _folder_of(other["file_id"])
+    assert kept is not None and later is not None and theirs is not None
+    assert (later.id, later.name) == (kept.id, "Expenses")
+    assert theirs.id != kept.id and theirs.name == "Expenses (2)"
+
+
+async def test_an_upload_stays_at_the_top_of_files_when_no_folder_can_be_made(
+    client, expenses, real_uploads, monkeypatch: pytest.MonkeyPatch
+):
+    async def refuse(*_args: Any, **_kwargs: Any):
+        raise FolderValidationError("You have the most folders your files take")
+
+    monkeypatch.setattr(files, "create_folder", refuse)
+    http, _ = client
+
+    uploaded = await _upload(http, expenses["id"])
+
+    assert await _folder_of(uploaded["file_id"]) is None
+    assert uploaded["unfiled"].startswith("Saved at the top of your files")
+    assert "the most folders" in uploaded["unfiled"]
+
+
+async def _upload(http: AsyncClient, collection_id: str) -> dict[str, Any]:
+    response = await http.post(
+        f"/api/collections/{collection_id}/files",
+        files={"file": ("receipt.pdf", b"%PDF-1.4", "application/pdf")},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def _folder_of(file_id: str) -> UserWorkspaceFolder | None:
+    stored = await UserWorkspaceFile.prisma().find_unique(
+        where={"id": file_id}, include={"Folder": True}
+    )
+    assert stored is not None
+    return stored.Folder

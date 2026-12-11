@@ -1,15 +1,24 @@
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from backend.api.features.pages.resolved import (
+    PageCollectionTable,
+    PageTableColumn,
+    ResolvedPage,
+)
+from backend.api.features.pages.sources import PageSources
 from backend.copilot.gate.policy import Effect, effect_for
 from backend.copilot.gate.subject import NO_OP
 from backend.copilot.model import ChatSession
+from backend.data.collections.model import CollectionRowRecord, FieldType
 
 from . import flag_disabled_tools, get_available_tools
 from .design_page import (
     DESIGN_PAGE_TOOL,
     DesignPageTool,
+    PageResponse,
     pages_disabled_tools,
 )
 
@@ -73,3 +82,69 @@ async def test_with_the_flag_off_a_turn_declares_exactly_what_dev_declares() -> 
         for t in get_available_tools(disabled_tools=hidden_flag_on)
     }
     assert DESIGN_PAGE_TOOL in names
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tables", [1, 4], ids=["one long table", "four long tables"])
+async def test_long_collection_tables_are_cut_so_the_card_still_gets_its_page(
+    tables: int,
+) -> None:
+    page = ResolvedPage(
+        title="Research", sections=[_long_table(i) for i in range(tables)]
+    )
+    design = "backend.copilot.tools.design_page"
+
+    with (
+        patch(_FLAG, AsyncMock(return_value=True)),
+        patch(f"{design}.check", AsyncMock(return_value=(PageSources(), []))),
+        patch(f"{design}.resolve_page", AsyncMock(return_value=page)),
+        patch(
+            "backend.copilot.tools.base._persist_and_summarize",
+            AsyncMock(return_value="stored"),
+        ) as stored,
+    ):
+        result = await DesignPageTool().execute(
+            "user-1",
+            _session(),
+            "call-1",
+            page={"title": "Research", "sections": [{"kind": "text", "body": "Hi"}]},
+        )
+
+    # Past the output limit the chat gets a stored copy's summary, which the card
+    # can't draw.
+    stored.assert_not_awaited()
+    assert isinstance(result.output, str)
+    response = PageResponse.model_validate_json(result.output)
+    assert response.clipped is True and response.page is not None
+    shown = response.page.sections
+    assert all(isinstance(s, PageCollectionTable) and s.read_only for s in shown)
+    first = shown[0]
+    assert isinstance(first, PageCollectionTable)
+    assert (len(first.rows), first.total) == (10, 50)
+    assert len(first.rows[0].values["note_0"]) == 200
+
+
+def _long_table(index: int) -> PageCollectionTable:
+    """50 rows of 8 notes, each note 2,000 characters."""
+    notes = [f"note_{n}" for n in range(8)]
+    now = datetime.now(UTC)
+    return PageCollectionTable(
+        kind="collection_table",
+        index=index,
+        collection_id=f"c{index}",
+        collection_name="Research notes",
+        columns=[PageTableColumn(field=n, type=FieldType.TEXT) for n in notes],
+        rows=[
+            CollectionRowRecord(
+                id=f"r{i}",
+                values={n: "x" * 2_000 for n in notes},
+                written_by="workflow:g1",
+                revision=1,
+                created_at=now,
+                updated_at=now,
+            )
+            for i in range(50)
+        ],
+        total=50,
+        read_only=False,
+    )
