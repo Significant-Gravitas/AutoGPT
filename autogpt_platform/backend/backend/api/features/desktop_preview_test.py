@@ -74,6 +74,42 @@ def test_unauthenticated_request_is_rejected(configured_snapshot: Snapshot):
     )
 
 
+def test_owner_reads_stream_url_privately(client):
+    with patch(
+        "backend.api.features.desktop_preview.resolve_preview_link",
+        return_value="https://6080-sandbox.e2b.app/vnc.html?password=private",
+    ) as resolve:
+        response = client.get("/api/desktop-preview/stream?token=encrypted")
+    resolve.assert_called_once_with("owner", "encrypted")
+    assert response.status_code == 200
+    assert response.json() == {
+        "url": "https://6080-sandbox.e2b.app/vnc.html?password=private"
+    }
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["referrer-policy"] == "no-referrer"
+
+
+def test_stream_url_withheld_from_wrong_owner(client):
+    with patch(
+        "backend.api.features.desktop_preview.resolve_preview_link", return_value=None
+    ):
+        response = client.get("/api/desktop-preview/stream?token=encrypted")
+    assert response.status_code == 404
+    assert "private" not in response.text
+
+
+def test_stream_url_needs_authentication():
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    with (
+        TestClient(app) as client,
+        patch("backend.api.features.desktop_preview.resolve_preview_link") as resolve,
+    ):
+        response = client.get("/api/desktop-preview/stream?token=encrypted")
+    assert response.status_code == 401
+    resolve.assert_not_called()
+
+
 def _response_json(response: Response) -> str:
     return json.dumps(
         {
