@@ -1,6 +1,6 @@
 """A row written without an org lands in its owner's personal org and default
 team, the tenancy the org bootstrap gives every older row: each writer of the
-tables it tags, against Postgres.
+tables it tags, and of activity events, against Postgres.
 
 Lives outside ``orgs/``, whose conftest stubs the ``server`` fixture; these
 tests need only Postgres, so they connect Prisma themselves.
@@ -26,6 +26,7 @@ from backend.copilot.onboarding_interview import (
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data import human_review
+from backend.data.activity_event import ActivityEventDraft, create_activity_event
 from backend.data.auth.api_key import create_api_key
 from backend.data.db import prisma
 from backend.data.integrations import Webhook, create_webhook
@@ -109,7 +110,7 @@ async def test_a_writer_given_no_org_tags_the_row_with_the_personal_org(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-@pytest.mark.parametrize("writer", ["api_key", "builder_search"])
+@pytest.mark.parametrize("writer", ["api_key", "builder_search", "activity_event"])
 async def test_an_org_only_writer_given_no_org_tags_the_personal_org(user_id, writer):
     written = await _WRITERS[writer](user_id)
 
@@ -500,6 +501,20 @@ async def _write_builder_search(user_id: str) -> Tenancy:
     return Tenancy(organization_id=row.organizationId, team_id=None)
 
 
+async def _write_activity_event(user_id: str) -> Tenancy:
+    event = await create_activity_event(
+        user_id,
+        ActivityEventDraft(
+            category="INTEGRATION",
+            event_type="integration.action",
+            title="Airtable Create Table",
+            provider="airtable",
+        ),
+    )
+    row = await prisma.activityevent.find_unique_or_raise(where={"id": event.id})
+    return Tenancy(organization_id=row.organizationId, team_id=None)
+
+
 _WRITERS: dict[str, Callable[[str], Awaitable[Tenancy]]] = {
     "graph": _write_graph,
     "graph_execution": _write_graph_execution,
@@ -513,4 +528,5 @@ _WRITERS: dict[str, Callable[[str], Awaitable[Tenancy]]] = {
     "gate_approval": _write_gate_approval,
     "api_key": _write_api_key,
     "builder_search": _write_builder_search,
+    "activity_event": _write_activity_event,
 }
