@@ -14,7 +14,7 @@ import { getQueryClient } from "@/lib/react-query/queryClient";
 import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import { useEffect, useRef, useState } from "react";
-import { handleAccountRefusal } from "./helpers";
+import { handleIfAccountRefused } from "./helpers";
 
 interface Props {
   children: React.ReactNode;
@@ -121,7 +121,7 @@ export default function OrgTeamProvider({ children }: Props) {
         );
         if (cancelled) return;
         if (!res.ok) {
-          const refused = await handleAccountRefusal(res);
+          const refused = await handleIfAccountRefused(res);
           if (cancelled) return;
           setLoaded(true);
           if (refused) setAccountRefused(true);
@@ -261,7 +261,7 @@ export default function OrgTeamProvider({ children }: Props) {
             setActiveTeam(defaultTeam.id);
           }
         } else if (!cancelled) {
-          const refused = await handleAccountRefusal(res);
+          const refused = await handleIfAccountRefused(res);
           if (cancelled) return;
           if (refused) setAccountRefused(true);
           else if (!collaborationEnabled) setWorkspaceError(true);

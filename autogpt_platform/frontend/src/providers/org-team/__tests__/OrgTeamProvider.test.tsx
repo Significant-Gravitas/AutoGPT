@@ -249,43 +249,63 @@ describe("OrgTeamProvider", () => {
   // workspace lookup included. Its page has to render anyway: the
   // account-closed screen offers Keep my account, and /logout signs a banned
   // account out.
+  const CLOSED = { detail: "This account is closed." };
+  const BANNED = { detail: { code: "account_banned" } };
+
+  function jsonResponse(status: number, body: unknown) {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  // A real Response for every request, so the app's other refusal handling
+  // runs too: a redirect counts if any request made it.
+  function refuseEveryRequest(status: number, body: unknown) {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockImplementation(() => Promise.resolve(jsonResponse(status, body))),
+    );
+  }
+
+  function spyOnRedirects(path: string) {
+    window.history.replaceState({}, "", path);
+    return vi
+      .spyOn(window.location, "replace")
+      .mockImplementation(() => undefined);
+  }
+
   it.each([
     {
       account: "closed",
       path: "/account-closed",
       status: 401,
-      body: { detail: "This account is closed." },
-      goesTo: [],
+      body: CLOSED,
+      goesTo: null,
     },
     {
       account: "closed",
       path: "/home",
       status: 401,
-      body: { detail: "This account is closed." },
-      goesTo: ["/account-closed"],
+      body: CLOSED,
+      goesTo: "/account-closed",
     },
     {
       account: "banned",
       path: "/home",
       status: 403,
-      body: { detail: { code: "account_banned" } },
-      goesTo: ["/logout?reason=banned"],
+      body: BANNED,
+      goesTo: "/logout?reason=banned",
     },
   ])(
     "renders a $account account's page on $path instead of a workspace error",
     async ({ path, status, body, goesTo }) => {
       process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
       mockLoggedIn();
-      window.history.replaceState({}, "", path);
-      const replace = vi
-        .spyOn(window.location, "replace")
-        .mockImplementation(() => undefined);
-      vi.stubGlobal(
-        "fetch",
-        vi
-          .fn()
-          .mockResolvedValue({ ok: false, status, json: async () => body }),
-      );
+      const replace = spyOnRedirects(path);
+      refuseEveryRequest(status, body);
 
       try {
         render(
@@ -298,13 +318,79 @@ describe("OrgTeamProvider", () => {
         expect(
           screen.queryByText("We couldn't load your workspace."),
         ).toBeNull();
-        expect(replace.mock.calls.map(([url]) => url)).toEqual(goesTo);
+        await waitFor(() => {
+          const urls = replace.mock.calls.map(([url]) => url);
+          if (goesTo === null) {
+            expect(urls).toEqual([]);
+          } else {
+            expect(urls).toContain(goesTo);
+            expect(urls.every((url) => url === goesTo)).toBe(true);
+          }
+        });
       } finally {
         replace.mockRestore();
         window.history.replaceState({}, "", "/");
       }
     },
   );
+
+  it("renders a closed account's page when only the teams request is refused", async () => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
+    mockLoggedIn();
+    const replace = spyOnRedirects("/home");
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockImplementation((url: string) =>
+          Promise.resolve(
+            url.endsWith("/default")
+              ? jsonResponse(200, { data: PERSONAL_ORG_API })
+              : jsonResponse(401, CLOSED),
+          ),
+        ),
+    );
+
+    try {
+      render(
+        <OrgTeamProvider>
+          <span>account page</span>
+        </OrgTeamProvider>,
+      );
+
+      await screen.findByText("account page");
+      expect(screen.queryByText("We couldn't load your workspace.")).toBeNull();
+      await waitFor(() => {
+        expect(replace.mock.calls.map(([url]) => url)).toContain(
+          "/account-closed",
+        );
+      });
+    } finally {
+      replace.mockRestore();
+      window.history.replaceState({}, "", "/");
+    }
+  });
+
+  it("keeps the workspace error for a refusal that isn't about the account", async () => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
+    mockLoggedIn();
+    const replace = spyOnRedirects("/home");
+    refuseEveryRequest(401, { detail: { code: "session_revoked" } });
+
+    try {
+      render(
+        <OrgTeamProvider>
+          <span>account page</span>
+        </OrgTeamProvider>,
+      );
+
+      await screen.findByText("We couldn't load your workspace.");
+      expect(screen.queryByText("account page")).toBeNull();
+    } finally {
+      replace.mockRestore();
+      window.history.replaceState({}, "", "/");
+    }
+  });
 
   it("discards in-flight shared-org results when the flag turns off", async () => {
     mockLoggedIn();
