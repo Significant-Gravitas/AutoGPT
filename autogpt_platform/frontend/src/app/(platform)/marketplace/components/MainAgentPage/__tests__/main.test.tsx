@@ -191,91 +191,115 @@ describe("MainAgentPage", () => {
     ).toBeDefined();
   });
 
-  test("shows the listing before the workspace loads, and keeps Add off until the Library lookup answers", async () => {
-    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "false");
-    mockUseAuth.mockReturnValue({
-      user: { id: "user-1" },
-      isLoggedIn: true,
-      isUserLoading: false,
-    });
-    let answerLookup: () => void = () => {};
-    const lookupAnswered = new Promise<void>((resolve) => {
-      answerLookup = resolve;
-    });
-    let lookupAsked = false;
-    let libraryListed = false;
-    server.use(
-      getGetV2GetSpecificAgentMockHandler(
-        getGetV2GetSpecificAgentResponseMock({
-          agent_name: "Listed Agent",
-          creator: "AutoGPT",
-          graph_id: "graph-1",
-          active_version_id: "store-version-1",
-          store_listing_version_id: "listing-1",
+  test.each([
+    // Without organizations, the listing's own Add (#18015).
+    { organizations: "off", add: "Add to library", checksLibrary: false },
+    // With them, the Add that picks where to add, which checks the Library
+    // itself too.
+    {
+      organizations: "on",
+      add: "Add Listed Agent to library",
+      checksLibrary: true,
+    },
+  ])(
+    "with organizations $organizations, shows the listing before the workspace loads, and keeps Add off until the Library lookup answers",
+    async ({ organizations, add: addName, checksLibrary }) => {
+      vi.stubEnv(
+        "NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS",
+        organizations === "on" ? "true" : "false",
+      );
+      mockUseAuth.mockReturnValue({
+        user: { id: "user-1" },
+        isLoggedIn: true,
+        isUserLoading: false,
+      });
+      let answerLookup: () => void = () => {};
+      const lookupAnswered = new Promise<void>((resolve) => {
+        answerLookup = resolve;
+      });
+      let lookupAsked = false;
+      let libraryListed = false;
+      server.use(
+        getGetV2GetSpecificAgentMockHandler(
+          getGetV2GetSpecificAgentResponseMock({
+            agent_name: "Listed Agent",
+            creator: "AutoGPT",
+            graph_id: "graph-1",
+            active_version_id: "store-version-1",
+            store_listing_version_id: "listing-1",
+          }),
+        ),
+        getGetV2ListStoreAgentsMockHandler(
+          getGetV2ListStoreAgentsResponseMock({ agents: [] }),
+        ),
+        getGetV2GetAgentByStoreIdMockHandler(async () => {
+          lookupAsked = true;
+          await lookupAnswered;
+          return null;
         }),
-      ),
-      getGetV2ListStoreAgentsMockHandler(
-        getGetV2ListStoreAgentsResponseMock({ agents: [] }),
-      ),
-      getGetV2GetAgentByStoreIdMockHandler(async () => {
-        lookupAsked = true;
-        await lookupAnswered;
-        return null;
-      }),
-      // The button's own check of the Library answers at once.
-      getGetV2ListLibraryAgentsMockHandler(() => {
-        libraryListed = true;
-        return getGetV2ListLibraryAgentsResponseMock({ agents: [] });
-      }),
-    );
+        // The button's own check of the Library answers at once.
+        getGetV2ListLibraryAgentsMockHandler(() => {
+          libraryListed = true;
+          return getGetV2ListLibraryAgentsResponseMock({ agents: [] });
+        }),
+      );
 
-    render(
-      <MainAgentPage params={{ creator: "autogpt", slug: "listed-agent" }} />,
-    );
+      render(
+        <MainAgentPage params={{ creator: "autogpt", slug: "listed-agent" }} />,
+      );
 
-    expect((await screen.findByTestId("agent-title")).textContent).toContain(
-      "Listed Agent",
-    );
-    const add = () =>
-      screen.getByRole("button", { name: "Add Listed Agent to library" });
-    expect(add().hasAttribute("disabled")).toBe(true);
+      expect((await screen.findByTestId("agent-title")).textContent).toContain(
+        "Listed Agent",
+      );
+      const add = () => screen.getByRole("button", { name: addName });
+      expect(add().hasAttribute("disabled")).toBe(true);
 
-    act(() =>
-      useOrgTeamStore.getState().setPersonalScope(
-        {
-          id: "org-personal",
-          name: "Personal",
-          slug: "personal",
-          avatarUrl: null,
-          isPersonal: true,
-          memberCount: 1,
-        },
-        {
-          id: "team-default",
-          name: "General",
-          slug: "general",
-          isDefault: true,
-          joinPolicy: "OPEN",
-          orgId: "org-personal",
-        },
-      ),
-    );
+      act(() => {
+        if (organizations === "on") {
+          useOrgTeamStore.setState({
+            activeOrgID: "org-acme",
+            activeTeamID: null,
+            teams: [],
+            isLoaded: true,
+          });
+          return;
+        }
+        useOrgTeamStore.getState().setPersonalScope(
+          {
+            id: "org-personal",
+            name: "Personal",
+            slug: "personal",
+            avatarUrl: null,
+            isPersonal: true,
+            memberCount: 1,
+          },
+          {
+            id: "team-default",
+            name: "General",
+            slug: "general",
+            isDefault: true,
+            joinPolicy: "OPEN",
+            orgId: "org-personal",
+          },
+        );
+      });
 
-    // The lookup is out and the button's own check is back: the listing stays
-    // on screen, and Add stays off.
-    await waitFor(() => {
-      expect(lookupAsked).toBe(true);
-      expect(libraryListed).toBe(true);
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
-    expect(screen.getByTestId("agent-title")).toBeDefined();
-    expect(add().hasAttribute("disabled")).toBe(true);
+      // The lookup is out (and the button's own check back): the listing stays
+      // on screen, and Add stays off.
+      await waitFor(() => {
+        expect(lookupAsked).toBe(true);
+        expect(libraryListed).toBe(checksLibrary);
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(screen.getByTestId("agent-title")).toBeDefined();
+      expect(add().hasAttribute("disabled")).toBe(true);
 
-    answerLookup();
+      answerLookup();
 
-    await waitFor(() => expect(add().hasAttribute("disabled")).toBe(false));
-    expect(screen.getByTestId("agent-title")).toBeDefined();
-  });
+      await waitFor(() => expect(add().hasAttribute("disabled")).toBe(false));
+      expect(screen.getByTestId("agent-title")).toBeDefined();
+    },
+  );
 });

@@ -20,6 +20,8 @@ import Link from "next/link";
 import { InstallOnExpertButton } from "../InstallOnExpertButton/InstallOnExpertButton";
 import { AddToLibraryButton } from "../AddToLibraryButton/AddToLibraryButton";
 import { useAgentInfo } from "./useAgentInfo";
+import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@/components/atoms/Icon/Icon";
 
 interface AgentInfoProps {
   user: User | null;
@@ -60,8 +62,15 @@ export const AgentInfo = ({
   creatorSlug,
   agentSlug,
 }: AgentInfoProps) => {
-  const { handleDownload, isDownloadingAgent, handleOpenLibraryAgent } =
-    useAgentInfo({ storeListingVersionId, libraryAgent });
+  const {
+    organizationsOn,
+    organizationsKnown,
+    isAddingAgentToLibrary,
+    handleAddToLibrary,
+    handleOpenLibraryAgent,
+    handleDownload,
+    isDownloadingAgent,
+  } = useAgentInfo({ storeListingVersionId, libraryAgent });
 
   // Get store agent data for version history
   const params: GetV2GetSpecificAgentParams = { include_changelog: true };
@@ -178,32 +187,57 @@ export const AgentInfo = ({
 
           {/* Buttons */}
           <div className="mt-6 flex w-full items-center gap-2 lg:mt-8">
-            {user && libraryAgent && (
-              <Button
-                variant="primary"
-                /* oxlint-disable design-system/no-restyle -- the purple add button; no Button variant is brand */
-                className="group/add min-w-36 border-brand bg-brand transition-shadow duration-300 hover:border-brand/90 hover:bg-brand/90 hover:shadow-glow hover:shadow-brand/40"
-                /* oxlint-enable design-system/no-restyle */
-                data-testid="agent-add-library-button"
-                onClick={handleOpenLibraryAgent}
-              >
-                See runs
-              </Button>
-            )}
-            {user && creatorSlug && agentSlug && (
-              <AddToLibraryButton
-                creatorSlug={creatorSlug}
-                agentSlug={agentSlug}
-                agentName={name}
-                agentGraphID={agentGraphID}
-                libraryLookupPending={libraryAgentPending}
-                variant="primary"
-                size="large"
-                /* oxlint-disable design-system/no-arbitrary-values -- the hover glow has no shadow token */
-                className="group/add min-w-36 border-brand bg-brand transition-shadow duration-300 hover:border-brand/90 hover:bg-brand/90 hover:shadow-[0_0_20px_rgba(139,92,246,0.4)]"
-                /* oxlint-enable design-system/no-arbitrary-values */
-              />
-            )}
+            {user &&
+              (libraryAgent || (organizationsKnown && !organizationsOn)) && (
+                <Button
+                  variant="primary"
+                  /* oxlint-disable design-system/no-restyle -- the purple add button; no Button variant is brand */
+                  className="group/add min-w-36 border-brand bg-brand transition-shadow duration-300 hover:border-brand/90 hover:bg-brand/90 hover:shadow-glow hover:shadow-brand/40"
+                  /* oxlint-enable design-system/no-restyle */
+                  data-testid="agent-add-library-button"
+                  // Until the Library lookup answers, Add could make a second
+                  // copy: it waits, as the See runs it may turn into does.
+                  disabled={isAddingAgentToLibrary || libraryAgentPending}
+                  loading={isAddingAgentToLibrary}
+                  leftIcon={
+                    !isAddingAgentToLibrary && !libraryAgent ? (
+                      <Icon
+                        icon={PlusSignIcon}
+                        size={16}
+                        motion="transform"
+                        className="group-hover/add:scale-125 group-hover/add:rotate-90"
+                      />
+                    ) : undefined
+                  }
+                  onClick={
+                    libraryAgent ? handleOpenLibraryAgent : handleAddToLibrary
+                  }
+                >
+                  {isAddingAgentToLibrary
+                    ? "Adding..."
+                    : libraryAgent
+                      ? "See runs"
+                      : "Add to library"}
+                </Button>
+              )}
+            {user &&
+              organizationsKnown &&
+              organizationsOn &&
+              creatorSlug &&
+              agentSlug && (
+                <AddToLibraryButton
+                  creatorSlug={creatorSlug}
+                  agentSlug={agentSlug}
+                  agentName={name}
+                  agentGraphID={agentGraphID}
+                  libraryLookupPending={libraryAgentPending}
+                  variant="primary"
+                  size="large"
+                  /* oxlint-disable design-system/no-arbitrary-values -- the hover glow has no shadow token */
+                  className="group/add min-w-36 border-brand bg-brand transition-shadow duration-300 hover:border-brand/90 hover:bg-brand/90 hover:shadow-[0_0_20px_rgba(139,92,246,0.4)]"
+                  /* oxlint-enable design-system/no-arbitrary-values */
+                />
+              )}
             <InstallOnExpertButton
               storeListingVersionId={storeListingVersionId}
             />
