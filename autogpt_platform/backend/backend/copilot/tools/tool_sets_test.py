@@ -172,9 +172,14 @@ async def test_run_capability_answers_an_action_it_does_not_run(kwargs):
     assert result.parameters == TOOL_REGISTRY["create_folder"].model_parameters
 
 
-async def test_describe_refuses_a_build_action_before_building_mode():
-    result = await DescribeCapabilityTool()._execute(
-        USER, _building("fresh"), id="workflow.create"
+@pytest.mark.parametrize(
+    ("tool", "kwargs"),
+    [(DescribeCapabilityTool(), {}), (RunCapabilityTool(), {"validate_only": True})],
+    ids=["describe", "validate_only"],
+)
+async def test_a_build_action_is_refused_before_building_mode(tool, kwargs):
+    result = await tool._execute(
+        USER, _building("fresh"), id="workflow.create", **kwargs
     )
     assert isinstance(result, ErrorResponse)
     assert 'workflow(action="start_building")' in result.message

@@ -46,6 +46,7 @@ from .describe_capability import (
     MCP_RUN_PARAMETERS,
     UNKNOWN_ID_HINT,
     describe_expert,
+    describe_set_action,
     describe_skill,
 )
 from .helpers import (
@@ -230,7 +231,9 @@ class RunCapabilityTool(BaseTool):
         payload: dict[str, Any] = dict(input or {})
         # A group action reaches here only unrun (validate_only, connect).
         if (group_action := set_action_member(id)) is not None:
-            id = f"tool:{group_action[2]}"
+            return await describe_set_action(
+                group_action, user_id, session, expand=True
+            )
         entry = await resolve_session_entry(user_id, session, id)
         if entry is None and id.strip().lower().startswith("https://"):
             # Open world: a server URL the catalog does not know.  The MCP

@@ -112,7 +112,7 @@ class DescribeCapabilityTool(BaseTool):
                 message="Authentication required", session_id=session_id
             )
         if (group_action := set_action_member(id)) is not None:
-            return await _describe_set_action(group_action, user_id, session, expand)
+            return await describe_set_action(group_action, user_id, session, expand)
         entry = await resolve_session_entry(user_id, session, id)
         if entry is None and id.strip().lower().startswith("https://"):
             entry = custom_mcp_entry(id.strip())
@@ -147,7 +147,7 @@ class DescribeCapabilityTool(BaseTool):
         )
 
 
-async def _describe_set_action(
+async def describe_set_action(
     group_action: tuple[str, str, str],
     user_id: str,
     session: ChatSession,
