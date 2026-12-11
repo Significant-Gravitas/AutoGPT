@@ -23,6 +23,8 @@ import {
 } from "./helpers";
 
 const RESUME_FAILED = "Couldn't resume routines. Try again.";
+// The screen can turn on while the panel is open; Watch shows when it does.
+const COMPUTER_REFRESH_MS = 15_000;
 
 // Fetched only while the panel is open; each opening refreshes stale data.
 export function useExpertActivity(expertID: string, isOpen: boolean) {
@@ -52,6 +54,7 @@ export function useExpertActivity(expertID: string, isOpen: boolean) {
     queryKey: expertActivityKeys.computer(expertID),
     queryFn: () => getExpertComputer(expertID),
     enabled: isOpen,
+    refetchInterval: COMPUTER_REFRESH_MS,
   });
   const resume = useMutation({
     mutationFn: () => resumeExpertSchedules(expertID),
