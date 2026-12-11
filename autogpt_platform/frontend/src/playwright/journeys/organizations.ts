@@ -242,7 +242,10 @@ export async function addMember(owner: OrgAPI, member: Person) {
 }
 
 // How long no request to the organization has been out before its page counts
-// as settled.
+// as settled. The reads a switch releases come from whichever page is mounted
+// when the organization's teams load (the Library, or Home once it has taken
+// over), so there's no one response to wait for; this window catches the
+// reads that start just after the teams arrive.
 const ORG_REQUESTS_QUIET_MS = 750;
 
 /**
@@ -262,32 +265,40 @@ export function trackOrgRequests(page: Page, org: Org) {
       request.headers()["x-org-id"] === org.id
     );
   }
+  function started(request: Request) {
+    if (!isScoped(request)) return;
+    inFlight += 1;
+    lastChange = Date.now();
+  }
   function finished(request: Request) {
     if (!isScoped(request)) return;
     inFlight -= 1;
     lastChange = Date.now();
   }
-  page.on("request", (request) => {
-    if (!isScoped(request)) return;
-    inFlight += 1;
-    lastChange = Date.now();
-  });
+  page.on("request", started);
   page.on("requestfinished", finished);
   page.on("requestfailed", finished);
 
   return {
-    /** Waits until none of the page's requests to the organization is out. */
+    /** Waits until none of the page's requests to the organization is out,
+     * then stops tracking them. */
     async settled() {
-      await expect
-        .poll(
-          () =>
-            inFlight === 0 && Date.now() - lastChange > ORG_REQUESTS_QUIET_MS,
-          {
-            message: `the page's requests to ${org.name} should settle`,
-            timeout: 30_000,
-          },
-        )
-        .toBe(true);
+      try {
+        await expect
+          .poll(
+            () =>
+              inFlight === 0 && Date.now() - lastChange > ORG_REQUESTS_QUIET_MS,
+            {
+              message: `the page's requests to ${org.name} should settle`,
+              timeout: 30_000,
+            },
+          )
+          .toBe(true);
+      } finally {
+        page.off("request", started);
+        page.off("requestfinished", finished);
+        page.off("requestfailed", finished);
+      }
     },
   };
 }
