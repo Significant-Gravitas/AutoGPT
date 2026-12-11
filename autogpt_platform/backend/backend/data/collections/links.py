@@ -171,7 +171,7 @@ async def delete_rows(
                 reading[collection_id],
                 sorted(stale),
                 writer=writer,
-                cause=RuleCause(run_id=cause.run_id, session_id=cause.session_id),
+                cause=cause,
             )
     return deleted
 

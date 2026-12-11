@@ -689,6 +689,7 @@ async def change_schema(
 ) -> CollectionInfo:
     """The owner's change to a collection's name, fields or key."""
     async with transaction() as tx:
+        await computed.lock_for_change(tx, user_id, collection)
         locked = await _lock(tx, user_id, collection, create=False)
         if change.rename and _name_key(change.rename) != locked.nameKey:
             await _refuse_taken_name(tx, user_id, change.rename)

@@ -124,7 +124,10 @@ async def apply_schema_change(
             raise CollectionError(
                 f"'{field.name}' isn't a formula field; add a formula field instead"
             )
-        field.formula = edit.formula.strip()
+        formula = edit.formula.strip()
+        if not formula:
+            raise CollectionError(f"Formula '{field.name}': A formula can't be empty")
+        field.formula = formula
         fields.changed = True
     if change.clear_key:
         key_field = None

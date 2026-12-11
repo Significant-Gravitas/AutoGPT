@@ -22,6 +22,9 @@ from .rule_model import NO_CAUSE, RuleCause
 logger = logging.getLogger(__name__)
 
 RECOMPUTE_BATCH = 500
+# How often a refresh re-reads a row another write keeps changing; after that the
+# row's formulas wait for its next write, which works them out again.
+REFRESH_TRIES = 3
 
 Row = tuple[str | None, dict[str, Any]]
 
@@ -91,24 +94,54 @@ async def scope_of(
     return Scope(collection_id, collections)
 
 
+async def lock_for_change(tx: Any, user_id: str, ref: str) -> None:
+    """Before a schema change to *ref*: it and the collections whose formulas read
+    it, locked in id order, so changes to two that read each other take turns."""
+    # One owner's schema changes take turns, so none adds a reader meanwhile; a
+    # new collection that does is locked when its fields are saved.
+    await execute_raw_with_schema(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        f"collection-schema:{user_id}",
+        client=tx,
+    )
+    found = await query_raw_with_schema(
+        'SELECT "id" FROM {schema_prefix}"Collection" '
+        'WHERE "userId" = $1 AND ("id" = $2 OR "nameKey" = $3) '
+        'ORDER BY ("id" = $2) DESC LIMIT 1',
+        user_id,
+        ref,
+        ref.strip().casefold(),
+        client=tx,
+    )
+    if not found:
+        return
+    target = found[0]["id"]
+    readers = {reader.id for reader in await readers_of(tx, user_id, target)}
+    for collection_id in sorted(readers | {target}):
+        await _lock(tx, user_id, collection_id)
+
+
 async def check_change(
     tx: Any, user_id: str, collection_id: str, name: str, fields: FieldSet
 ) -> None:
     """*fields* checked as the collection's next shape: its own formulas, which
     takes each formula field's type and reads from its expression, and the
-    formulas of the collections that read it, which must still hold."""
+    formulas of the collections that read it, which must still hold. A reader's
+    formula whose type moves with the change is saved with its new type."""
     check_formulas(await scope_of(tx, user_id, collection_id, name, fields))
     for reader in await readers_of(tx, user_id, collection_id):
         if reader.id == collection_id:
             continue
-        scope = await scope_of(
-            tx, user_id, reader.id, reader.name, FieldSet(stored_fields(reader.fields))
-        )
+        reading = FieldSet(stored_fields(reader.fields))
+        before = _formula_types(reading)
+        scope = await scope_of(tx, user_id, reader.id, reader.name, reading)
         scope.collections[collection_id] = (name, FieldSet(fields.fields))
         try:
             check_formulas(scope)
         except CollectionError as e:
             raise CollectionError(f"'{reader.name}' reads this collection. {e}") from e
+        if _formula_types(reading) != before:
+            await _save_reader(tx, user_id, reader, reading)
 
 
 async def readers_of(tx: Any, user_id: str, collection_id: str) -> list[Collection]:
@@ -200,25 +233,60 @@ async def refresh_rows(
     cause: RuleCause = NO_CAUSE,
     record: bool = True,
 ) -> None:
-    """The formulas of *row_ids* worked out again, and each change saved."""
+    """The formulas of *row_ids* worked out again, and each change saved. Only the
+    formula fields are written, and only over the revision read, so a row another
+    write changed meanwhile is read and worked out again."""
     plan = await plan_for(
         tx, user_id, collection, FieldSet(stored_fields(collection.fields))
     )
     if not plan:
         return
-    rows = await CollectionRow.prisma(tx).find_many(
-        where={"id": {"in": row_ids}, "collectionId": collection.id}
-    )
-    worked = await work_out_rows(tx, user_id, plan, [(r.id, _data(r)) for r in rows])
-    for row, data in zip(rows, worked):
-        if data == _data(row):
-            continue
-        updated = await CollectionRow.prisma(tx).update(
-            where={"id": row.id},
-            data={"data": SafeJson(data), "revision": {"increment": 1}},
+    pending = row_ids
+    for _ in range(REFRESH_TRIES):
+        rows = await CollectionRow.prisma(tx).find_many(
+            where={"id": {"in": pending}, "collectionId": collection.id}
         )
-        if updated is not None and record:
-            await history.computed(tx, row, updated, collection, writer, cause)
+        worked = await work_out_rows(
+            tx, user_id, plan, [(r.id, _data(r)) for r in rows]
+        )
+        pending = []
+        for row, data in zip(rows, worked):
+            if data == _data(row):
+                continue
+            updated = await _write_formulas(tx, row, data, plan)
+            if updated is None:
+                pending.append(row.id)
+            elif record:
+                await history.computed(tx, row, updated, collection, writer, cause)
+        if not pending:
+            return
+    logger.warning(
+        f"Formulas of {len(pending)} rows in collection {collection.id} left to "
+        f"their next write: each changed {REFRESH_TRIES} times under the refresh"
+    )
+
+
+async def _write_formulas(
+    tx: Any, row: CollectionRow, data: dict[str, Any], plan: list[Checked]
+) -> CollectionRow | None:
+    """*row*'s formula fields set as in *data*, while it is still the revision
+    read; None when another write changed it first."""
+    names = [checked.field for checked in plan]
+    written = await query_raw_with_schema(
+        'UPDATE {schema_prefix}"CollectionRow" SET "data" = ("data" - ARRAY('
+        "SELECT jsonb_array_elements_text($3::jsonb))) || $4::jsonb, "
+        '"revision" = "revision" + 1, '
+        "\"updatedAt\" = now() AT TIME ZONE 'UTC' "
+        'WHERE "id" = $1 AND "revision" = $2 RETURNING "id"',
+        row.id,
+        row.revision,
+        json.dumps([name for name in names if name not in data]),
+        json.dumps({name: data[name] for name in names if name in data}),
+        client=tx,
+    )
+    if not written:
+        return None
+    return await CollectionRow.prisma(tx).find_unique(where={"id": row.id})
 
 
 async def recompute(user_id: str, collection_id: str) -> None:
@@ -290,6 +358,25 @@ async def _lock(tx: Any, user_id: str, collection_id: str) -> Collection | None:
     if not found:
         return None
     return await Collection.prisma(tx).find_unique(where={"id": collection_id})
+
+
+async def _save_reader(
+    tx: Any, user_id: str, reader: Collection, fields: FieldSet
+) -> None:
+    # Held already by lock_for_change, or a collection made since, which nothing
+    # holding it can be waiting on this change for.
+    await _lock(tx, user_id, reader.id)
+    await Collection.prisma(tx).update(
+        where={"id": reader.id},
+        data={
+            "fields": SafeJson([f.model_dump(mode="json") for f in fields.fields]),
+            "revision": {"increment": 1},
+        },
+    )
+
+
+def _formula_types(fields: FieldSet) -> dict[str, FieldType]:
+    return {f.name: f.type for f in fields.fields if f.formula}
 
 
 async def _set_recomputing(collection_id: str, on: bool) -> None:
