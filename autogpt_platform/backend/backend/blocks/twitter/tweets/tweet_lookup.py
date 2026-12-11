@@ -144,13 +144,13 @@ class TwitterGetTweetBlock(Block):
                 meta = response.meta
 
             included = IncludesSerializer.serialize(response.includes)
-            data = ResponseDataSerializer.serialize_dict(response.data)
 
             if included and "users" in included:
                 user_id = str(included["users"][0]["id"])
                 user_name = included["users"][0]["username"]
 
             if response.data:
+                data = ResponseDataSerializer.serialize_dict(response.data)
                 return data, included, meta, user_id, user_name
 
             raise Exception("Tweet not found")
