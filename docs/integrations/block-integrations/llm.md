@@ -317,7 +317,7 @@ Configure duration, temperature (for variety), and output format. Higher tempera
 | Output | Description | Type |
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
-| result | URL of the generated audio file | str |
+| result | The generated audio file | str (file) |
 
 ### Possible use case
 <!-- MANUAL: use_case -->
