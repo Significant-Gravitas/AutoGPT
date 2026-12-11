@@ -5,7 +5,11 @@ run) or produce no outputs; the response message must surface that instead
 of reading as success.
 """
 
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from backend.data.execution import (
     ExecutionStatus,
@@ -14,7 +18,7 @@ from backend.data.execution import (
     GraphExecutionWithNodes,
 )
 
-from .agent_output import AgentOutputTool
+from .agent_output import AgentOutputTool, check_back_seconds
 
 _MODULE = "backend.copilot.tools.agent_output"
 
@@ -74,6 +78,76 @@ def test_completed_with_failed_node_warns():
     assert "FAILED despite the COMPLETED" in response.message
     assert response.execution.nodes_failed is not None
     assert "show_execution_details" not in response.message
+
+
+_NOW = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+
+
+def _past_run(status: ExecutionStatus, seconds: float) -> SimpleNamespace:
+    started = _NOW - timedelta(hours=1)
+    return SimpleNamespace(
+        status=status,
+        started_at=started,
+        ended_at=started + timedelta(seconds=seconds),
+    )
+
+
+@pytest.mark.parametrize(
+    ("recent", "elapsed", "expected"),
+    [
+        # Nothing finished to go by.
+        ([], 0, 10),
+        ([_past_run(ExecutionStatus.FAILED, 30)], 0, 10),
+        # The median finished run, less what this one has had.
+        (
+            [
+                _past_run(ExecutionStatus.COMPLETED, 20),
+                _past_run(ExecutionStatus.COMPLETED, 30),
+                _past_run(ExecutionStatus.COMPLETED, 400),
+            ],
+            5,
+            25,
+        ),
+        # Never sooner than 5 s, nor later than a minute.
+        ([_past_run(ExecutionStatus.COMPLETED, 30)], 40, 5),
+        ([_past_run(ExecutionStatus.COMPLETED, 900)], 0, 60),
+    ],
+)
+def test_a_running_run_says_when_to_check_back(recent, elapsed, expected):
+    running = SimpleNamespace(started_at=_NOW - timedelta(seconds=elapsed))
+
+    assert check_back_seconds(running, recent, now=_NOW) == expected
+
+
+@pytest.mark.parametrize("external_caller", [True, False])
+def test_a_running_result_tells_an_mcp_client_when_to_look_again(
+    external_caller: bool,
+):
+    """An MCP client can't wait inside the call (it has no wait_if_running),
+    so it gets a time to come back instead of an argument it doesn't have."""
+    execution = _execution(with_nodes=False, outputs={}, node_executions=[])
+    execution.status = ExecutionStatus.RUNNING
+
+    response = AgentOutputTool()._build_response(
+        _agent(), execution, [], "sess-1", external_caller=external_caller
+    )
+
+    assert response.check_after_seconds == 10
+    if external_caller:
+        assert "Check back in about 10 seconds" in response.message
+        assert "wait_if_running" not in response.message
+    else:
+        assert "wait_if_running" in response.message
+
+
+def test_a_finished_result_carries_no_check_back():
+    execution = _execution(with_nodes=False, outputs={"r": ["ok"]}, node_executions=[])
+
+    response = AgentOutputTool()._build_response(
+        _agent(), execution, [], "sess-1", external_caller=True
+    )
+
+    assert response.check_after_seconds is None
 
 
 def test_failed_run_exposes_bounded_error_as_untrusted_detail():

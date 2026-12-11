@@ -2,6 +2,7 @@
 
 import logging
 import re
+import statistics
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -40,6 +41,35 @@ from .utils import fetch_graph_from_store_slug
 
 logger = logging.getLogger(__name__)
 _RUN_ERROR_MAX_CHARS = 500
+
+# When to look again at a run still going, in seconds.
+_CHECK_BACK_DEFAULT = 10
+_CHECK_BACK_MIN = 5
+_CHECK_BACK_MAX = 60
+
+
+def check_back_seconds(
+    execution: GraphExecutionMeta,
+    recent: list[GraphExecutionMeta],
+    now: datetime | None = None,
+) -> int:
+    """When a run still going is worth looking at again: its workflow's median
+    finished run time, less the time this run has had, within 5-60 s; 10 s
+    with no finished run to go by."""
+    durations = [
+        (run.ended_at - run.started_at).total_seconds()
+        for run in recent
+        if run.status == ExecutionStatus.COMPLETED and run.started_at and run.ended_at
+    ]
+    if not durations:
+        return _CHECK_BACK_DEFAULT
+    elapsed = (
+        ((now or datetime.now(timezone.utc)) - execution.started_at).total_seconds()
+        if execution.started_at
+        else 0.0
+    )
+    remaining = statistics.median(durations) - elapsed
+    return int(min(max(remaining, _CHECK_BACK_MIN), _CHECK_BACK_MAX))
 
 
 class AgentOutputInput(BaseModel):
@@ -371,9 +401,11 @@ class AgentOutputTool(BaseTool):
         card_chat: str | None = None,
         *,
         include_run_error: bool = False,
+        external_caller: bool = False,
     ) -> AgentOutputResponse:
         """Build the response based on execution data. ``card_chat``: the chat
-        whose approval card a parked run waits on."""
+        whose approval card a parked run waits on. An external caller can't
+        wait in the call, so a run still going tells it when to look again."""
         library_agent_link = f"/library/agents/{agent.id}"
 
         if not execution:
@@ -437,6 +469,7 @@ class AgentOutputTool(BaseTool):
             ]
 
         # Build appropriate message based on execution status
+        check_after_seconds: int | None = None
         if execution.status == ExecutionStatus.COMPLETED:
             message = f"Found execution outputs for workflow '{agent.name}'"
             health_warning = build_run_health_warning(
@@ -468,9 +501,16 @@ class AgentOutputTool(BaseTool):
             ExecutionStatus.QUEUED,
             ExecutionStatus.INCOMPLETE,
         ):
+            check_after_seconds = check_back_seconds(execution, available_executions)
+            then = (
+                f"Check back in about {check_after_seconds} seconds with "
+                "view_agent_output."
+                if external_caller
+                else "Use wait_if_running to wait for completion."
+            )
             message = (
-                f"Execution for workflow '{agent.name}' is still {execution.status.value}. "
-                "Results may be incomplete. Use wait_if_running to wait for completion."
+                f"Execution for workflow '{agent.name}' is still "
+                f"{execution.status.value}. Results may be incomplete. {then}"
             )
         else:
             message = f"Found execution for workflow '{agent.name}' (status: {execution.status.value})"
@@ -490,6 +530,7 @@ class AgentOutputTool(BaseTool):
             execution=execution_info,
             available_executions=available_list,
             total_executions=len(available_executions) if available_executions else 1,
+            check_after_seconds=check_after_seconds,
         ).from_outside(execution_info)
 
     async def _execute(
@@ -586,6 +627,7 @@ class AgentOutputTool(BaseTool):
                 include_run_error=(
                     input_data.show_execution_details and not session.external_caller
                 ),
+                external_caller=session.external_caller,
             )
 
         # Resolve agent from identifiers
@@ -655,6 +697,7 @@ class AgentOutputTool(BaseTool):
             include_run_error=(
                 input_data.show_execution_details and not session.external_caller
             ),
+            external_caller=session.external_caller,
         )
 
 
