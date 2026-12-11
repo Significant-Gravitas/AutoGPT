@@ -207,6 +207,16 @@ class ListSchedulesTool(BaseTool):
                     session_id=session_id,
                 )
             graph_id = lib_agent.graph_id
+        elif graph_id and not await library_db().get_library_agent_by_graph_id(
+            user_id, graph_id
+        ):
+            # Filtered by a workflow that isn't there, the list would read as
+            # one with no schedules.
+            return ErrorResponse(
+                message=f"No workflow with graph_id '{graph_id}' in your library",
+                error="graph_not_found",
+                session_id=session_id,
+            )
 
         # include_paused: a paused schedule must stay listable so its id can
         # be handed to resume_schedule or delete_schedule later.

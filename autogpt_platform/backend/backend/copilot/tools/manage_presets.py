@@ -219,6 +219,16 @@ class ListPresetsTool(BaseTool):
                     session_id=session_id,
                 )
             graph_id = lib_agent.graph_id
+        elif graph_id and not await ldb.get_library_agent_by_graph_id(
+            user_id, graph_id
+        ):
+            # Filtered by a workflow that isn't there, the list would read as
+            # one with no presets.
+            return ErrorResponse(
+                message=f"No workflow with graph_id '{graph_id}' in your library",
+                error="graph_not_found",
+                session_id=session_id,
+            )
 
         page_presets, total_count = await _list_scoped_presets(
             user_id, graph_id, session, page, page_size

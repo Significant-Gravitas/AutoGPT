@@ -14,9 +14,50 @@ from backend.data.execution import (
     GraphExecutionWithNodes,
 )
 
+from ._test_data import make_session
 from .agent_output import AgentMiss, AgentOutputTool
+from .models import ErrorResponse, NoResultsResponse
 
 _MODULE = "backend.copilot.tools.agent_output"
+
+
+async def test_an_unknown_workflow_id_is_an_error_but_an_unmatched_name_is_not():
+    """An id that names nothing is an error, as in every tool; a name search
+    that matched nothing is an answer."""
+    lib = MagicMock()
+    lib.get_library_agent = AsyncMock(return_value=None)
+    lib.list_library_agents = AsyncMock(return_value=MagicMock(agents=[]))
+    session = make_session("user-1")
+
+    with patch(f"{_MODULE}.library_db", return_value=lib):
+        by_id = await AgentOutputTool()._execute(
+            user_id="user-1", session=session, library_agent_id="lib-9"
+        )
+        by_name = await AgentOutputTool()._execute(
+            user_id="user-1", session=session, agent_name="Digest"
+        )
+
+    assert isinstance(by_id, ErrorResponse)
+    assert by_id.error == "agent_not_found"
+    assert isinstance(by_name, NoResultsResponse)
+
+
+async def test_a_run_whose_workflow_left_the_library_is_an_error():
+    run = MagicMock(graph_id="graph-7", expert_id=None, organization_id=None)
+    executions = MagicMock(get_graph_execution=AsyncMock(return_value=run))
+    lib = MagicMock(get_library_agent_by_graph_id=AsyncMock(return_value=None))
+
+    with (
+        patch(f"{_MODULE}.execution_db", return_value=executions),
+        patch(f"{_MODULE}.library_db", return_value=lib),
+    ):
+        result = await AgentOutputTool()._execute(
+            user_id="user-1", session=make_session("user-1"), execution_id="run-1"
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "agent_not_found"
+    assert "graph-7" in result.message
 
 
 def _agent() -> MagicMock:
