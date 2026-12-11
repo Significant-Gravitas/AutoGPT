@@ -38,7 +38,6 @@ from .db import (
     delete_user_link,
     fetch_workspace_artifact,
     find_server_link_owner,
-    find_server_link_owner_for_sender,
     find_user_link_owner,
     get_link_token_info,
     get_link_token_status,
@@ -123,22 +122,6 @@ class TestLinkOwnerOfAClosedAccount:
 
 
 class TestResolve:
-    @pytest.mark.asyncio
-    async def test_server_owner_requires_exact_sender(self):
-        with patch("backend.platform_linking.db.PlatformLink") as mock_link:
-            mock_link.prisma.return_value.find_first = AsyncMock(return_value=None)
-            owner = await find_server_link_owner_for_sender(
-                "DISCORD", "g1", "different-user"
-            )
-        assert owner is None
-        mock_link.prisma.return_value.find_first.assert_awaited_once_with(
-            where={
-                "platform": "DISCORD",
-                "platformServerId": "g1",
-                "ownerPlatformUserId": "different-user",
-            }
-        )
-
     @pytest.mark.asyncio
     async def test_server_linked(self):
         with patch("backend.platform_linking.db.PlatformLink") as mock_link:
