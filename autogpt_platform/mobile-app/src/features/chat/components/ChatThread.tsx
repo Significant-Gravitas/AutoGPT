@@ -18,6 +18,7 @@ import { useChatThread } from "../useChatThread";
 import { useMessageList } from "../useMessageList";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
+import { ApprovalQueue } from "./ApprovalQueue/ApprovalQueue";
 import { ScrollToEndButton } from "./ScrollToEndButton";
 
 interface Props {
@@ -46,6 +47,7 @@ export function ChatThread({
     hasEarlier,
     isLoadingEarlier,
     loadEarlier,
+    followServerTurn,
   } = useChatThread({
     sessionID,
     detail,
@@ -79,6 +81,10 @@ export function ChatThread({
     const isSent = sendAndAnchor(text, false);
     if (isSent) tapSend();
     return isSent;
+  }
+
+  function handleTurnFollows() {
+    void followServerTurn().catch(() => undefined);
   }
 
   function handleFirstSend() {
@@ -129,6 +135,13 @@ export function ChatThread({
           {!list.isAtEnd && messages.length > 0 ? (
             <ScrollToEndButton onPress={list.scrollToEnd} />
           ) : null}
+          <ApprovalQueue
+            sessionID={sessionID}
+            isBusy={isBusy}
+            recipientName={recipientName}
+            onTurnFollows={handleTurnFollows}
+            onToast={showToast}
+          />
           {line ? <Text style={styles.error}>{line}</Text> : null}
           <Composer
             placeholder={composerPlaceholder(recipientName)}

@@ -29,6 +29,21 @@ def client():
         yield client
 
 
+@pytest.fixture
+def stream_store():
+    """The real link cryptor, and the Redis that holds the stream's password."""
+    redis = MagicMock()
+    cryptor = JSONCryptor(Fernet.generate_key().decode())
+    with (
+        patch("backend.util.desktop_preview.JSONCryptor", return_value=cryptor),
+        patch(
+            "backend.util.desktop_preview.get_redis_async",
+            AsyncMock(return_value=redis),
+        ),
+    ):
+        yield redis
+
+
 def test_owner_redirect_is_private(client, configured_snapshot: Snapshot):
     with patch(
         "backend.api.features.desktop_preview.resolve_preview",
@@ -94,27 +109,61 @@ def test_unauthenticated_request_is_rejected(configured_snapshot: Snapshot):
         (None, 410),
     ],
 )
-def test_a_link_opens_only_the_stream_the_box_still_serves(client, stored, status):
-    redis = MagicMock()
-    redis.get = AsyncMock(return_value=stored)
-    cryptor = JSONCryptor(Fernet.generate_key().decode())
-    with (
-        patch("backend.util.desktop_preview.JSONCryptor", return_value=cryptor),
-        patch(
-            "backend.util.desktop_preview.get_redis_async",
-            AsyncMock(return_value=redis),
-        ),
-    ):
-        link = create_preview_link("owner", _LIVE_URL, stream_key="owner:stream")
-        token = parse_qs(urlsplit(link).query)["token"][0]
-        response = client.get(
-            f"/api/desktop-preview?token={token}", follow_redirects=False
-        )
-    redis.get.assert_awaited_once_with("owner:stream")
+def test_a_link_opens_only_the_stream_the_box_still_serves(
+    client, stream_store, stored, status
+):
+    stream_store.get = AsyncMock(return_value=stored)
+    response = client.get(
+        f"/api/desktop-preview?token={_issued_token()}", follow_redirects=False
+    )
+    stream_store.get.assert_awaited_once_with("owner:stream")
     assert response.status_code == status
     if status == 410:
         assert "location" not in response.headers
         assert "private" not in response.text
+
+
+def test_owner_reads_stream_url_privately(client):
+    with patch(
+        "backend.api.features.desktop_preview.resolve_preview",
+        return_value=DesktopPreview(
+            purpose="e2b-desktop-preview", user_id="owner", url=_LIVE_URL
+        ),
+    ) as resolve:
+        response = client.get("/api/desktop-preview/stream?token=encrypted")
+    resolve.assert_called_once_with("owner", "encrypted")
+    assert response.status_code == 200
+    assert response.json() == {"url": _LIVE_URL}
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["referrer-policy"] == "no-referrer"
+
+
+def test_the_stream_route_opens_a_link_as_issued(client, stream_store):
+    stream_store.get = AsyncMock(return_value="private")
+    response = client.get(f"/api/desktop-preview/stream?token={_issued_token()}")
+    assert response.status_code == 200
+    assert response.json() == {"url": _LIVE_URL}
+
+
+def test_stream_url_withheld_from_wrong_owner(client):
+    with patch(
+        "backend.api.features.desktop_preview.resolve_preview", return_value=None
+    ):
+        response = client.get("/api/desktop-preview/stream?token=encrypted")
+    assert response.status_code == 404
+    assert "private" not in response.text
+
+
+def test_stream_url_needs_authentication():
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    with (
+        TestClient(app) as client,
+        patch("backend.api.features.desktop_preview.resolve_preview") as resolve,
+    ):
+        response = client.get("/api/desktop-preview/stream?token=encrypted")
+    assert response.status_code == 401
+    resolve.assert_not_called()
 
 
 def _response_json(response: Response) -> str:
@@ -127,3 +176,8 @@ def _response_json(response: Response) -> str:
         indent=2,
         sort_keys=True,
     )
+
+
+def _issued_token() -> str:
+    link = create_preview_link("owner", _LIVE_URL, stream_key="owner:stream")
+    return parse_qs(urlsplit(link).query)["token"][0]

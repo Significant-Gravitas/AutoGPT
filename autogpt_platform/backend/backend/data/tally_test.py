@@ -5,6 +5,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from openai import omit
 
 import backend.data.tally as tally_module
 from backend.data.tally import (
@@ -433,6 +434,67 @@ async def test_extract_business_understanding_themed_prompts():
     assert result.suggested_prompts is not None
     assert len(result.suggested_prompts) == 4
     assert len(result.suggested_prompts["Learn"]) == 5
+
+
+def _extraction_client() -> AsyncMock:
+    mock_choice = MagicMock()
+    mock_choice.message.content = json.dumps({"user_name": "Alice"})
+    mock_response = MagicMock()
+    mock_response.choices = [mock_choice]
+    mock_client = AsyncMock()
+    mock_client.chat.completions.create.return_value = mock_response
+    return mock_client
+
+
+@pytest.mark.asyncio
+async def test_extraction_runs_on_gpt_6_luna_with_reasoning_off_in_the_cloud():
+    """OpenAI shuts gpt-4o-mini down on 2027-01-14. Its replacement reasons by
+    default, so the cloud call turns reasoning off and sends no temperature."""
+    from backend.copilot.config import ChatConfig
+
+    mock_client = _extraction_client()
+    cloud = ChatConfig(
+        use_local=False,
+        use_openrouter=True,
+        api_key="or-key",
+        base_url="https://openrouter.ai/api/v1",
+    )
+
+    with (
+        patch("backend.copilot.sdk.env.config", cloud),
+        patch("backend.data.tally.get_openai_client", return_value=mock_client),
+    ):
+        result = await extract_business_understanding("Q: Name?\nA: Alice")
+
+    assert result.user_name == "Alice"
+    kwargs = mock_client.chat.completions.create.call_args.kwargs
+    assert kwargs["model"] == "openai/gpt-6-luna"
+    assert kwargs["extra_body"] == {"reasoning": {"effort": "none"}}
+    assert kwargs["temperature"] is omit
+    assert "max_tokens" not in kwargs
+
+
+@pytest.mark.asyncio
+async def test_extraction_sends_a_local_model_temperature_and_no_reasoning_setting():
+    from backend.copilot.config import ChatConfig
+
+    mock_client = _extraction_client()
+    local = ChatConfig(
+        use_local=True,
+        api_key="ollama-placeholder",
+        base_url="http://localhost:11434/v1",
+    )
+
+    with (
+        patch("backend.copilot.sdk.env.config", local),
+        patch("backend.data.tally.get_openai_client", return_value=mock_client),
+    ):
+        await extract_business_understanding("Q: Name?\nA: Alice")
+
+    kwargs = mock_client.chat.completions.create.call_args.kwargs
+    assert kwargs["model"] == local.title_model
+    assert kwargs["temperature"] == 0.0
+    assert kwargs["extra_body"] is None
 
 
 @pytest.mark.asyncio

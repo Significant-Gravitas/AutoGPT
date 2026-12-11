@@ -15,7 +15,7 @@ import type {
   CompactionPhase,
   CompactionStats,
 } from "../../CompactionCard/helpers";
-import type { FeedbackCardTarget } from "../../../tools/FeedbackPrompts/helpers";
+import type { FeedbackCardTarget } from "../../FeedbackPrompts/helpers";
 import { InterviewLookupRow } from "./InterviewLookupRow";
 import { MessagePartRenderer } from "./MessagePartRenderer";
 

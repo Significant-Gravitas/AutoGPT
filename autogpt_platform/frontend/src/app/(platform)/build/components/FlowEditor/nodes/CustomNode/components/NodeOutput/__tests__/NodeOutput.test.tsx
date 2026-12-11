@@ -77,3 +77,21 @@ describe("NodeDataRenderer - session replay privacy", () => {
     expectHiddenFromReplay(within(dialog).getByText(EMAIL, { exact: false }));
   });
 });
+
+it("shows the files a block saved as images", () => {
+  const files = [
+    ["workspace://file-1#image/webp", "workspace://file-2#image/png"],
+  ];
+  useNodeStore.setState({ latestNodeOutputData: { "node-1": { files } } });
+
+  render(<NodeDataRenderer nodeId="node-1" />);
+
+  expect(
+    screen
+      .getAllByRole("img", { name: "Image" })
+      .map((image) => image.getAttribute("src")),
+  ).toEqual([
+    "/api/proxy/api/workspace/files/file-1/download",
+    "/api/proxy/api/workspace/files/file-2/download",
+  ]);
+});
