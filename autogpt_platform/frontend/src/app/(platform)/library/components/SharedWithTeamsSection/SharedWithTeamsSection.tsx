@@ -24,66 +24,68 @@ export function SharedWithTeamsSection() {
         Shared with your teams
       </Text>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {grants.map((grant) => (
-          <div
-            key={grant.id}
-            className="rounded-large border border-border-base bg-surface p-4"
-            data-testid="shared-with-teams-card"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <Text variant="body" weight="medium" className="min-w-0 truncate">
-                {grant.graph_name ?? "Shared workflow"}
-              </Text>
-              <TeamBadge teamId={grant.principal_id} />
-            </div>
-            {grant.graph_description ? (
+        {grants.map((grant) => {
+          const href = getBuilderHref({
+            graphId: grant.agent_graph_id,
+            // A share that follows the latest version opens whichever is
+            // active now; the version it stores is the one first shared.
+            graphVersion: grant.follow_latest
+              ? null
+              : grant.agent_graph_version,
+            organizationId,
+            teamId: grant.principal_id,
+          });
+          return (
+            <div
+              key={grant.id}
+              className="rounded-large border border-border-base bg-surface p-4"
+              data-testid="shared-with-teams-card"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <Text
+                  variant="body"
+                  weight="medium"
+                  className="min-w-0 truncate"
+                >
+                  {grant.graph_name ?? "Shared workflow"}
+                </Text>
+                <TeamBadge teamId={grant.principal_id} />
+              </div>
+              {grant.graph_description ? (
+                <Text
+                  variant="small"
+                  className="mt-1 line-clamp-2 text-foreground-tertiary"
+                >
+                  {grant.graph_description}
+                </Text>
+              ) : null}
               <Text
                 variant="small"
-                className="mt-1 line-clamp-2 text-foreground-tertiary"
+                className="mt-2 block text-foreground-tertiary"
               >
-                {grant.graph_description}
+                {capabilityLabel(grant.capability)} ·{" "}
+                {grant.follow_latest
+                  ? "latest version"
+                  : `v${grant.agent_graph_version}`}
               </Text>
-            ) : null}
-            <Text
-              variant="small"
-              className="mt-2 block text-foreground-tertiary"
-            >
-              {capabilityLabel(grant.capability)} ·{" "}
-              {grant.follow_latest
-                ? "latest version"
-                : `v${grant.agent_graph_version}`}
-            </Text>
-            <div className="mt-3 flex justify-end gap-2">
-              <Button
-                as="NextLink"
-                href={getBuilderHref({
-                  graphId: grant.agent_graph_id,
-                  graphVersion: grant.agent_graph_version,
-                  organizationId,
-                  teamId: grant.principal_id,
-                })}
-                variant="secondary"
-                size="small"
-              >
-                Open
-              </Button>
-              {grant.capability === "EXECUTE" ? (
+              <div className="mt-3 flex justify-end gap-2">
                 <Button
                   as="NextLink"
-                  href={getBuilderHref({
-                    graphId: grant.agent_graph_id,
-                    graphVersion: grant.agent_graph_version,
-                    organizationId,
-                    teamId: grant.principal_id,
-                  })}
+                  href={href}
+                  variant="secondary"
                   size="small"
                 >
-                  Run
+                  Open
                 </Button>
-              ) : null}
+                {grant.capability === "EXECUTE" ? (
+                  <Button as="NextLink" href={href} size="small">
+                    Run
+                  </Button>
+                ) : null}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </section>
   );

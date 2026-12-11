@@ -2,7 +2,12 @@ import { server } from "@/mocks/mock-server";
 import { getGetV2ListGrantsSharedWithMyTeamsQueryKey } from "@/app/api/__generated__/endpoints/grants/grants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SharedWithTeamsSection } from "./SharedWithTeamsSection";
@@ -104,6 +109,32 @@ describe("SharedWithTeamsSection", () => {
     ).toBeDefined();
     expect(screen.getByText("Ops Copilot")).toBeDefined();
     expect(screen.getByText(/Can run · latest version/)).toBeDefined();
+  });
+
+  it("opens a share that follows the latest version at whichever is active", async () => {
+    const pinned = {
+      ...RECEIVED_GRANT,
+      id: "grant-2",
+      agent_graph_id: "graph-10",
+      follow_latest: false,
+      graph_name: "Pinned Runbook",
+    };
+    server.use(
+      http.get(RECEIVED_URL, () =>
+        HttpResponse.json([RECEIVED_GRANT, pinned], { status: 200 }),
+      ),
+    );
+
+    render(<SharedWithTeamsSection />);
+
+    const cards = await screen.findAllByTestId("shared-with-teams-card");
+    const [latest, fixed] = cards.map((card) =>
+      within(card).getByRole("link", { name: "Open" }).getAttribute("href"),
+    );
+    expect(latest).toContain("flowID=graph-9");
+    expect(latest).not.toContain("flowVersion");
+    expect(fixed).toContain("flowID=graph-10");
+    expect(fixed).toContain("flowVersion=2");
   });
 
   it("renders nothing (and makes no request) in a personal workspace", () => {
