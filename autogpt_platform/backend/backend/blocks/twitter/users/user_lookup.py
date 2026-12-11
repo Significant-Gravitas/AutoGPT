@@ -157,11 +157,12 @@ class TwitterGetUserBlock(Block):
             username = ""
             id = ""
             name = ""
+            data = {}
 
             included = IncludesSerializer.serialize(response.includes)
-            data = ResponseDataSerializer.serialize_dict(response.data)
 
             if response.data:
+                data = ResponseDataSerializer.serialize_dict(response.data)
                 username = response.data.username
                 id = str(response.data.id)
                 name = response.data.name
