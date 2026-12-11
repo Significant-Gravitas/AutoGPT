@@ -1,7 +1,6 @@
 """Tests for grant CRUD validation (share-with-team, teams-only v1)."""
 
 import re
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
@@ -265,49 +264,12 @@ class TestListReceivedGrants:
 
 
 @pytest.mark.asyncio
-async def test_a_grant_cannot_hand_out_the_owners_credentials(mocker):
+async def test_a_grant_cannot_hand_out_the_owners_credentials(mock_prisma):
     """SECRT-3068 (2026-10-22): someone running a workflow they don't own
     brings their own credentials, or an org/team one they may use; never the
     owner's."""
-    graph = MagicMock(id="g1", version=3, userId="owner-1", Nodes=[])
-    prisma = MagicMock()
-    prisma.team.find_first = AsyncMock(return_value=MagicMock(id="team-1"))
-    prisma.agentgraph.find_first = AsyncMock(return_value=graph)
-    # A well-formed row, so building the response can't raise the ValueError.
-    prisma.agentgraphgrant.upsert = AsyncMock(
-        return_value=MagicMock(
-            id="grant-1",
-            agentGraphId="g1",
-            agentGraphVersion=3,
-            followLatest=False,
-            principalType="TEAM",
-            principalId="team-1",
-            capability="EXECUTE",
-            credentialMode="OWNER",
-            organizationId="org-1",
-            createdByUserId="owner-1",
-            createdAt=datetime.now(timezone.utc),
-        )
-    )
-    mocker.patch.object(grant_db, "prisma", prisma)
-    mocker.patch.object(grant_db, "agent_graph_attachment_mutation_barrier", _no_lock)
-
     with pytest.raises(ValueError, match=re.escape(grant_db.OWNER_CREDENTIALS_REFUSED)):
         await grant_db.upsert_grant(
-            "org-1",
-            "g1",
-            principal_type="TEAM",
-            principal_id="team-1",
-            graph_version=None,
-            capability="EXECUTE",
-            credential_mode="OWNER",
-            follow_latest=False,
-            created_by_user_id="owner-1",
-            sharer_is_org_admin=False,
+            "org-1", "g1", **_upsert_kwargs(credential_mode="OWNER")
         )
-    prisma.agentgraphgrant.upsert.assert_not_called()
-
-
-@asynccontextmanager
-async def _no_lock(*_args, **_kwargs):
-    yield
+    mock_prisma.agentgraphgrant.upsert.assert_not_called()

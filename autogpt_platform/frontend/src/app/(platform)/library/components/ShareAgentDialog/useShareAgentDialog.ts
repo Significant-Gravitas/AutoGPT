@@ -11,6 +11,7 @@ import type { GrantResponse } from "@/app/api/__generated__/models/grantResponse
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useQueryClient } from "@tanstack/react-query";
@@ -32,8 +33,14 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
     query: {
       enabled: isEnabled && Boolean(orgId) && isOpen,
       select: (res) => res.data as GrantResponse[],
+      retry: false,
     },
   });
+  // The server lets only the people who may share a workflow see its shares,
+  // so a refusal there means this person can't share it either.
+  const grantsError: unknown = grantsQuery.error;
+  const isNotAllowed =
+    grantsError instanceof ApiError && grantsError.status === 403;
   const teamsQuery = useGetV2ListWorkspaces(orgId ?? "", {
     query: {
       enabled: isEnabled && Boolean(orgId) && isOpen,
@@ -109,10 +116,12 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
     grants: grantsQuery.data ?? [],
     isLoadingGrants: grantsQuery.isLoading,
     isGrantsError: grantsQuery.isError,
+    isNotAllowed,
     isSharing,
     canShare:
       isEnabled &&
       isOpen &&
+      !isNotAllowed &&
       Boolean(orgId) &&
       Boolean(teamId) &&
       !teamsQuery.isLoading &&

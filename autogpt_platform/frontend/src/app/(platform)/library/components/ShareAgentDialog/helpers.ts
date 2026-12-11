@@ -58,6 +58,11 @@ export function sharingRestriction(
     : null;
 }
 
+// Shown instead of the sharing controls when the server says this person
+// may not share the workflow.
+export const SHARING_NOT_ALLOWED =
+  "Only this workflow's owner, or an organization owner or admin, can share it.";
+
 export function teamName(
   teams: { id: string; name: string }[],
   teamId: string,

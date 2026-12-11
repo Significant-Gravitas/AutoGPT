@@ -292,6 +292,32 @@ describe("ShareAgentDialog", () => {
     await waitFor(() => expect(screen.queryByText(note)).toBeNull());
   });
 
+  it("says who can share, and offers no sharing or revoking, to someone the server won't let share", async () => {
+    server.use(
+      http.get(GRANTS_URL, () =>
+        HttpResponse.json(
+          {
+            detail:
+              "Only the workflow's owner or an organization admin can see who it's shared with",
+          },
+          { status: 403 },
+        ),
+      ),
+    );
+
+    renderDialog();
+
+    expect(
+      await screen.findByText(
+        "Only this workflow's owner, or an organization owner or admin, can share it.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Revoke" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+    expect(screen.queryByText(/Couldn.t load existing shares/)).toBeNull();
+  });
+
   it("lists existing grants and revokes one", async () => {
     let deleted = false;
     server.use(

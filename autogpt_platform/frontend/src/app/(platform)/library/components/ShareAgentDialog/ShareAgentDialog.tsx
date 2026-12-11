@@ -13,6 +13,7 @@ import {
   capabilityLabel,
   capabilityOptions,
   GrantCapability,
+  SHARING_NOT_ALLOWED,
   sharingRestriction,
   teamName,
 } from "./helpers";
@@ -38,6 +39,7 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
     grants,
     isLoadingGrants,
     isGrantsError,
+    isNotAllowed,
     isSharing,
     canShare,
     handleShare,
@@ -49,6 +51,27 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
   }, [isEnabled, isOpen, setIsOpen]);
 
   if (!isEnabled) return null;
+
+  if (isNotAllowed) {
+    return (
+      <Dialog
+        controlled={{ isOpen, set: setIsOpen }}
+        styling={{ maxWidth: "34rem" }}
+        title="Share workflow"
+      >
+        <Dialog.Content>
+          <div className="flex flex-col gap-4" data-testid="share-agent-dialog">
+            <Text variant="body" tone="secondary">
+              Share “{agent.name}” with a team in your organization.
+            </Text>
+            <Text variant="small" tone="muted" data-testid="share-not-allowed">
+              {SHARING_NOT_ALLOWED}
+            </Text>
+          </div>
+        </Dialog.Content>
+      </Dialog>
+    );
+  }
 
   const restriction = sharingRestriction(agent.owner_type);
 
