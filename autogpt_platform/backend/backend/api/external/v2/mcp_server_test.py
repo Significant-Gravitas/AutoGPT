@@ -19,7 +19,7 @@ from mcp.types import CallToolRequest, CallToolRequestParams, ListToolsRequest
 from prisma.enums import APIKeyPermission
 from starlette.routing import Match
 
-from backend.api.external.v2.mcp_calls import TOOL_LIMITERS, _starts_a_paid_run
+from backend.api.external.v2.mcp_calls import TOOL_LIMITERS, starts_a_paid_run
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_server import (
     EXTERNAL_USE_EXCLUSIONS,
@@ -580,7 +580,7 @@ async def test_a_tool_that_spends_platform_money_checks_the_allowance_first(
 def test_a_run_agent_call_is_a_paid_run_as_the_tool_reads_it(
     args: dict[str, Any], paid_run: bool
 ):
-    assert _starts_a_paid_run(args) is paid_run
+    assert starts_a_paid_run(args) is paid_run
 
 
 @pytest.mark.parametrize(
