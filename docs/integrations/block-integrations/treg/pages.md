@@ -1,7 +1,16 @@
+---
+description: Read web pages, pull structured data out of them and map websites through Treg.
+layout:
+  description:
+    visible: false
+---
+
 # Treg Pages
 <!-- MANUAL: file_description -->
 Read web pages, pull structured data out of them and map websites through [Treg](https://treg.to), which picks the cheapest working extractor for each call. Needs a Treg API key from treg.to. Every paid call is billed by Treg from your team's prepaid balance at the provider's price, and the block reports the charge as `cost_usd`. Treg blocks run on your own Treg key, and the platform charges no credits for them.
 <!-- END MANUAL -->
+
+[Treg on AutoGPT](https://agpt.co/integrations/treg/)
 
 ## Treg Extract Structured Data
 

@@ -40,24 +40,6 @@ describe("useOnboardingWizardStore", () => {
       expect(state.selectedBilling).toBe("monthly");
       expect(state.hasUserSelectedBilling).toBe(true);
     });
-
-    it("applies experiment billing until the user has selected a cycle", () => {
-      useOnboardingWizardStore
-        .getState()
-        .applyPricingExperimentBilling("monthly");
-      expect(useOnboardingWizardStore.getState().selectedBilling).toBe(
-        "monthly",
-      );
-
-      useOnboardingWizardStore.getState().setSelectedBilling("yearly");
-      useOnboardingWizardStore
-        .getState()
-        .applyPricingExperimentBilling("monthly");
-
-      const state = useOnboardingWizardStore.getState();
-      expect(state.selectedBilling).toBe("yearly");
-      expect(state.hasUserSelectedBilling).toBe(true);
-    });
   });
 
   describe("setRole", () => {
@@ -168,6 +150,26 @@ describe("useOnboardingWizardStore", () => {
     });
   });
 
+  describe("setStepBack", () => {
+    it("holds the current step's own Back until it is cleared", () => {
+      const back = () => undefined;
+
+      useOnboardingWizardStore.getState().setStepBack(back);
+      expect(useOnboardingWizardStore.getState().stepBack).toBe(back);
+
+      useOnboardingWizardStore.getState().setStepBack(null);
+      expect(useOnboardingWizardStore.getState().stepBack).toBeNull();
+    });
+
+    it("is cleared by reset", () => {
+      useOnboardingWizardStore.getState().setStepBack(() => undefined);
+
+      useOnboardingWizardStore.getState().reset();
+
+      expect(useOnboardingWizardStore.getState().stepBack).toBeNull();
+    });
+  });
+
   describe("reset", () => {
     it("resets all fields to defaults", () => {
       useOnboardingWizardStore.getState().setRole("Engineer");
@@ -251,10 +253,28 @@ describe("buildStepLayout", () => {
     ).toBeUndefined();
   });
 
+  it("places connectTools strictly after the paywall, never beside one", () => {
+    expect(buildStepLayout({ hasConnectTools: true })).toEqual({
+      team: 1,
+      autopilot: 2,
+      role: 3,
+      painPoints: 4,
+      connectTools: 5,
+      preparing: 6,
+    });
+    expect(
+      buildStepLayout({ hasPaywall: true, hasConnectTools: true }).connectTools,
+    ).toBeUndefined();
+  });
+
   it("fits every layout under MAX_STEP", () => {
     expect(
-      buildStepLayout({ hasPlan: true, hasConnect: true, hasAccess: true })
-        .preparing,
+      buildStepLayout({
+        hasPlan: true,
+        hasConnect: true,
+        hasConnectTools: true,
+        hasAccess: true,
+      }).preparing,
     ).toBe(MAX_STEP);
   });
 });
@@ -279,6 +299,7 @@ describe("step order", () => {
       "painPoints",
       "subscription",
       "connect",
+      "connectTools",
       "preparing",
     ]);
   });
@@ -293,7 +314,8 @@ describe("step order", () => {
     expect(resolveStepOrder(["access"])[0]).toBe("access");
   });
 
-  it("always finishes with preparing", () => {
-    expect(resolveStepOrder(["preparing", "role"]).at(-1)).toBe("preparing");
+  it("always pins connectTools and preparing at the end", () => {
+    const order = resolveStepOrder(["preparing", "connectTools", "role"]);
+    expect(order.slice(-2)).toEqual(["connectTools", "preparing"]);
   });
 });

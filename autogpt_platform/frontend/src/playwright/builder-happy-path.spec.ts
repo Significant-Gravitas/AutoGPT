@@ -61,6 +61,39 @@ test("builder happy path: user can create a simple agent in builder with core bl
   ).toHaveValue(SIMPLE_AGENT.outputName);
 });
 
+test("builder clears an unsaved canvas when the browser changes account", async ({
+  browser,
+  context,
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const builder = new BuildPage(page);
+  await builder.open();
+  await builder.addBlockByClick("Store Value");
+  await expect(builder.getNodeLocatorByTitle("Store Value")).toBeVisible();
+
+  const otherAccount = await browser.newContext({
+    storageState: E2E_AUTH_STATES.parallelA,
+  });
+  try {
+    const authCookies = (await otherAccount.cookies()).filter((cookie) =>
+      cookie.name.includes("better-auth."),
+    );
+    expect(
+      authCookies.some((cookie) => cookie.name.includes("session_token")),
+    ).toBe(true);
+    await context.clearCookies({ name: /better-auth\./ });
+    await context.addCookies(authCookies);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+
+    await expect(builder.getNodeLocatorByTitle("Store Value")).toHaveCount(0);
+    await expect(page).toHaveURL(/\/build/);
+    await expect(page.locator(".react-flow")).toBeVisible();
+  } finally {
+    await otherAccount.close();
+  }
+});
+
 test("builder happy path: user can save the created agent", async ({
   page,
 }) => {

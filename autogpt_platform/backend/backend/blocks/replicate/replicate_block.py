@@ -4,6 +4,7 @@ from typing import Optional
 from pydantic import SecretStr
 
 from backend.blocks._base import (
+    DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
     Block,
     BlockCategory,
     BlockEffect,
@@ -51,6 +52,8 @@ class ReplicateModelBlock(Block):
     - Specify model versions
     - Get structured outputs with prediction metadata
     """
+
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 
     class Input(BlockSchemaInput):
         credentials: ReplicateCredentialsInput = CredentialsField(

@@ -38,6 +38,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
+from backend.copilot.context_blocks import ContextBlock
 from backend.copilot.learning.content_approvals import current_content_approvals
 from backend.copilot.learning.content_checks import (
     ContentCheckFailure,
@@ -59,7 +60,11 @@ from backend.copilot.learning.retrieval import (
     resolve_current_version,
 )
 from backend.copilot.model import ChatSession
-from backend.copilot.service import SKILLS_UPDATE_TAG, strip_server_injected_tags
+from backend.copilot.service import (
+    SKILLS_CONTEXT_TAG,
+    SKILLS_UPDATE_TAG,
+    strip_server_injected_tags,
+)
 from backend.data.db_accessors import (
     experts_db,
     skill_db,
@@ -103,7 +108,6 @@ from backend.data.workspace_scope import (
 )
 from backend.executor.cluster_lock import AsyncClusterLock
 from backend.util.exceptions import ConflictError
-from backend.util.feature_flag import Flag, is_feature_enabled
 from backend.util.settings import Config
 from backend.util.workspace import SkillPackageFile, WorkspaceManager
 from backend.util.workspace_storage import compute_file_checksum
@@ -3065,8 +3069,11 @@ def render_skills_index(skills: list[ParsedSkill]) -> str:
     plain substring scan of the directive line covers both the slug and
     its triggers.
     """
-    if not skills:
-        return ""
+    return "\n".join(skills_index_entries(skills))
+
+
+def skills_index_entries(skills: list[ParsedSkill]) -> list[str]:
+    """The index lines of :func:`render_skills_index`, one per skill."""
     lines = []
     for s in skills:
         trigger_text = ", ".join(s.triggers)
@@ -3077,7 +3084,7 @@ def render_skills_index(skills: list[ParsedSkill]) -> str:
             f" — note: {_UPDATE_HINTS[s.update]}" if s.update in _UPDATE_HINTS else ""
         )
         lines.append(f"- name: {s.name} — {s.description}{trigger_hint}{update_hint}")
-    return "\n".join(lines)
+    return lines
 
 
 _UPDATE_HINTS = {
@@ -3090,48 +3097,40 @@ _UPDATE_HINTS = {
 }
 
 
-async def is_skills_feature_enabled(user_id: str | None) -> bool:
-    """Per-user kill-switch for the skills feature (``COPILOT_SKILLS``
-    feature flag).  Default-on; the flag exists only so we can
-    disable the feature without a redeploy.  Anonymous calls
-    (no ``user_id``) treat as enabled so unauthenticated paths don't
-    surprise-break.
+async def skills_context_block(
+    user_id: str | None, expert_id: str | None = None
+) -> ContextBlock | None:
+    """The ``<available_skills>`` block for the first user message, one
+    item per skill.  ``None`` when there are no skills to show, so
+    sessions with no skill state don't pay the tag overhead.
+
+    ``expert_id`` is the session's persisted expert attribution; the index
+    then holds platform defaults plus that expert's own skills.
     """
-    if not user_id:
-        return True
-    return await is_feature_enabled(Flag.COPILOT_SKILLS, user_id, default=True)
+    entries = skills_index_entries(await list_all_skills(user_id, expert_id))
+    if not entries:
+        return None
+    return ContextBlock(
+        tag=SKILLS_CONTEXT_TAG,
+        head=(
+            "Skills are reusable procedures loaded with "
+            '`run_capability(id="tool:read_skill", input={"name": ...})`. '
+            "Match the user's request to a skill's triggers (substring or "
+            "close paraphrase) and load the "
+            "full body before acting; distill a new one with `tool:store_skill` "
+            "after you complete a non-trivial procedure worth reusing."
+        ),
+        items=tuple(entries),
+    )
 
 
 async def build_skills_context(
     user_id: str | None, expert_id: str | None = None
 ) -> str:
-    """Build the body of the ``<available_skills>`` block injected into
-    the first user message.  Returns ``""`` if there are no skills to
-    show — :func:`inject_user_context` then omits the block entirely so
-    sessions with no skill state don't pay the tag overhead.
-
-    Also returns ``""`` when the ``COPILOT_SKILLS`` LD flag is off for
-    this user, so the kill-switch fully suppresses the per-turn index
-    cost (no list query, no Redis hit, nothing to cache).
-
-    ``expert_id`` is the session's persisted expert attribution; the index
-    then holds platform defaults plus that expert's own skills.
-    """
-    if not await is_skills_feature_enabled(user_id):
-        return ""
-    skills = await list_all_skills(user_id, expert_id)
-    index = render_skills_index(skills)
-    if not index:
-        return ""
-    return (
-        "Skills are reusable procedures loaded with "
-        '`run_capability(id="tool:read_skill", input={"name": ...})`. '
-        "Match the user's request to a skill's triggers (substring or "
-        "close paraphrase) and load the "
-        "full body before acting; distill a new one with `tool:store_skill` "
-        "after you complete a non-trivial procedure worth reusing.\n"
-        f"{index}"
-    )
+    """The body of :func:`skills_context_block`, ``""`` without one: the
+    baseline engine wraps it in the tags itself."""
+    block = await skills_context_block(user_id, expert_id)
+    return block.body if block is not None else ""
 
 
 # Non-greedy: history holds at most one ``<available_skills>`` block (the
@@ -3179,14 +3178,12 @@ async def build_skills_update_notice(
     context the engines prepend to the current turn's model input without
     persisting, mirroring the builder-context pattern.
 
-    Never raises: a registry or flag lookup failure degrades to ``""`` so
-    a skills hiccup can't block the turn.
+    Never raises: a registry lookup failure degrades to ``""`` so a skills
+    hiccup can't block the turn.
     """
     if not user_id:
         return ""
     try:
-        if not await is_skills_feature_enabled(user_id):
-            return ""
         current = await list_all_skills(user_id, expert_id, require_complete=True)
     except Exception:
         logger.exception("[skills] failed to diff skills for update notice")
@@ -3444,17 +3441,6 @@ class StoreSkillTool(BaseTool):
             return ErrorResponse(
                 message=owner, error="access_denied", session_id=session_id
             )
-        if not await is_skills_feature_enabled(user_id):
-            return ErrorResponse(
-                message=(
-                    "Skill registry is currently disabled for this user. "
-                    "Re-enable the ``copilot-skills`` feature flag to "
-                    "use ``store_skill`` / ``read_skill`` / ``delete_skill`` "
-                    "/ ``list_skills``."
-                ),
-                error="feature_disabled",
-                session_id=session_id,
-            )
 
         try:
             parsed = await store_user_skill(
@@ -3702,12 +3688,6 @@ class ReadSkillTool(BaseTool):
         **kwargs,
     ) -> ToolResponseBase:
         session_id = session.session_id
-        if not await is_skills_feature_enabled(user_id):
-            return ErrorResponse(
-                message="Skill registry is currently disabled for this user.",
-                error="feature_disabled",
-                session_id=session_id,
-            )
         name = name.strip().lower()
         if not name:
             return ErrorResponse(message="name is required", session_id=session_id)
@@ -3902,12 +3882,6 @@ class DeleteSkillTool(BaseTool):
             return ErrorResponse(
                 message=owner, error="access_denied", session_id=session_id
             )
-        if not await is_skills_feature_enabled(user_id):
-            return ErrorResponse(
-                message="Skill registry is currently disabled for this user.",
-                error="feature_disabled",
-                session_id=session_id,
-            )
         try:
             slug = await delete_user_skill(
                 user_id, name, expert_id=owner.expert_id, scope=owner.scope
@@ -3974,12 +3948,6 @@ class ListSkillsTool(BaseTool):
         expert_id: str | None = None,
         **kwargs,
     ) -> ToolResponseBase:
-        if not await is_skills_feature_enabled(user_id):
-            return ErrorResponse(
-                message="Skill registry is currently disabled for this user.",
-                error="feature_disabled",
-                session_id=session.session_id,
-            )
         owner_id: str | None = None
         owner_scope: WorkspaceScope | None = None
         if user_id:
