@@ -1,10 +1,16 @@
+import io
 import logging
+import re
 from asyncio import sleep
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import feedparser
 import pydantic
+
+# Internal to feedparser, so re-check it on a version bump; the public
+# surface has no equivalent and the raw body is the wrong thing to measure.
+from feedparser.encodings import convert_to_utf8
 
 from backend.blocks._base import (
     Block,
@@ -18,6 +24,9 @@ from backend.data.model import SchemaField
 from backend.util.request import Requests
 
 MAX_FEED_SIZE = 10 * 1024 * 1024
+# feedparser scans the text before the first element with patterns that slow
+# down sharply as it grows; real feeds keep it to a declaration and a doctype.
+MAX_FEED_PREAMBLE_BYTES = 4096
 
 
 class RSSEntry(pydantic.BaseModel):
@@ -122,8 +131,16 @@ class ReadRSSFeedBlock(Block):
             response = await Requests(
                 raise_for_status=True, max_response_bytes=MAX_FEED_SIZE
             ).get(url)
-            # feedparser has built-in protection against XML attacks
-            return feedparser.parse(response.content)  # type: ignore
+            # Converted up front so the preamble is measured on the text the
+            # parser scans; no headers, as feedparser itself uses for a stream.
+            utf8 = convert_to_utf8({}, response.content, {})
+            if not _preamble_is_short(utf8):
+                raise ValueError(
+                    f"Feed has more than {MAX_FEED_PREAMBLE_BYTES} bytes "
+                    "before its first element"
+                )
+            # A stream, because feedparser opens a bytes or str value as a file
+            return feedparser.parse(io.BytesIO(utf8))
         except Exception as e:
             # Both are the feed server's to fill, so they go in as reprs:
             # plain-text logs take a line break in either as a new line.
@@ -184,3 +201,8 @@ class ReadRSSFeedBlock(Block):
             output = {key: date for key, date in output.items() if date >= cutoff}
             if input_data.run_continuously:
                 await sleep(max(input_data.polling_rate, self.MIN_POLLING_RATE_SECONDS))
+
+
+def _preamble_is_short(utf8: bytes) -> bool:
+    # An element starting at MAX_FEED_PREAMBLE_BYTES still fits: "<" and one more
+    return re.search(rb"<\w", utf8[: MAX_FEED_PREAMBLE_BYTES + 2]) is not None

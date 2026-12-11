@@ -103,7 +103,7 @@ def gate():
         discard=AsyncMock(),
     )
     with (
-        patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=True)),
+        patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=True)),
         patch(f"{_GATE}.reads.get_flag_variant", AsyncMock(return_value=True)),
         patch(f"{_GATE}.review_store.find_review", store.find_review),
         patch(f"{_GATE}.review_store.open_review", store.open_review),
@@ -404,46 +404,39 @@ def _block_run(hitl_answer):
     return prep, hitl, execute, patches
 
 
-def _flags(unified: bool, auto_mode: bool = True):
-    values = {
-        Flag.COPILOT_UNIFIED_APPROVALS: unified,
-        Flag.COPILOT_AUTO_MODE: auto_mode,
-    }
+def _flags(auto_mode: bool = True):
+    values = {Flag.COPILOT_AUTO_MODE: auto_mode}
 
     async def read(flag, user_id, default=False):
         return values[flag]
 
-    return patch(f"{_GATE}.is_feature_enabled", AsyncMock(side_effect=read))
+    return patch(f"{_GATE}.get_flag_variant", AsyncMock(side_effect=read))
 
 
 @pytest.mark.parametrize(
-    "mode, rule, unified, auto_mode, asks_again",
+    "mode, rule, auto_mode, asks_again",
     [
-        ("auto", "allow", True, True, False),
+        ("auto", "allow", True, False),
         # Decision 1: Unsupervised's run is final for an irreversible block.
-        ("unsupervised", None, True, True, False),
-        ("auto", "allow", False, True, True),
-        ("unsupervised", None, False, True, True),
+        ("unsupervised", None, True, False),
         # Nothing decided: an inactive gate's yes is no review.
-        ("auto", None, True, False, True),
+        ("auto", None, False, True),
     ],
     ids=[
-        "rule, unified on",
-        "unsupervised, unified on",
-        "rule, unified off",
-        "unsupervised, unified off",
+        "rule",
+        "unsupervised",
         "gate inactive",
     ],
 )
 async def test_a_gate_yes_is_the_irreversible_blocks_review(
-    gate, mode, rule, unified, auto_mode, asks_again
+    gate, mode, rule, auto_mode, asks_again
 ):
     """One layer: whatever the gate decided, the block's own review does not
-    ask after it, and with the flag off it does, as before."""
+    ask after it."""
     _, hitl, execute, patches = _block_run(None)
     hit = RuleHit(rule=rule) if rule else None
     with (
-        _flags(unified, auto_mode),
+        _flags(auto_mode),
         patch(f"{_GATE}.chat_rules.rule_for", AsyncMock(return_value=hit)),
         patches,
     ):
@@ -457,24 +450,9 @@ async def test_a_gate_yes_is_the_irreversible_blocks_review(
     gate.open_review.assert_not_awaited()
 
 
-async def test_a_card_approval_still_skips_the_blocks_review_with_unified_off(gate):
-    gate.find_review.return_value = SimpleNamespace(
-        status=ReviewStatus.APPROVED, payload={}
-    )
-    _, hitl, execute, patches = _block_run(None)
-    with _flags(unified=False), patches:
-        await _run_capability(
-            _session(),
-            SendDiscordMessageBlock().id,
-            {"channel_name": "general", "message_content": "hi"},
-        )
-    hitl.assert_not_awaited()
-    execute.assert_awaited_once()
-
-
 async def test_the_model_cannot_forge_a_decision(gate):
     _, hitl, _, patches = _block_run(None)
-    with _flags(unified=True, auto_mode=False), patches:
+    with _flags(auto_mode=False), patches:
         await _run_capability(
             _session(),
             SendDiscordMessageBlock().id,
@@ -523,7 +501,7 @@ async def test_the_gate_off_resolves_no_subject():
     """Flag off: no subject lookup, so no extra graph or registry work."""
     subject = AsyncMock()
     with (
-        patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)),
+        patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=False)),
         patch.object(RunAgentTool, "gate_subject", subject),
         patch.object(RunAgentTool, "_execute", AsyncMock(return_value=_answer())),
         patch(f"{_GATE}.reads.screen_read", AsyncMock(return_value=None)),
@@ -765,7 +743,7 @@ async def test_a_run_looks_its_graph_up_once(gate, gate_on):
     graph = _graph([_node("send", GmailSendBlock(), {})])
     lookup = AsyncMock(return_value=(graph, MagicMock(id="lib-1")))
     with (
-        patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=gate_on)),
+        patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=gate_on)),
         patch(_AGENT_GRAPH, lookup),
         patch.object(RunAgentTool, "_run_agent", AsyncMock(return_value=_answer())),
         patch.object(

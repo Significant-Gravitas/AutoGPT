@@ -49,6 +49,96 @@ describe("semantic progress", () => {
     const paywall = buildStepLayout({ hasPaywall: true });
     expect(resumeStep({ progress, steps: paywall })).toBe(paywall.subscription);
   });
+  it("resumes a draft saved on the interview where the layout has it, and at the brain dump where it does not", () => {
+    const progress = readProgress(
+      makeProgress({
+        currentStep: "interview",
+        completedSteps: ["team", "autopilot", "role"],
+      }),
+    );
+    expect(progress).not.toBeNull();
+
+    const withInterview = buildStepLayout({
+      hasPaywall: true,
+      hasInterview: true,
+    });
+    expect(resumeStep({ progress, steps: withInterview })).toBe(
+      withInterview.interview,
+    );
+    const withBrainDump = buildStepLayout({ hasPaywall: true });
+    expect(resumeStep({ progress, steps: withBrainDump })).toBe(
+      withBrainDump.painPoints,
+    );
+  });
+  it("resumes past the brain dump once the interview was done", () => {
+    const progress = readProgress(
+      makeProgress({
+        currentStep: "subscription",
+        completedSteps: ["team", "autopilot", "role", "interview"],
+      }),
+    );
+    const steps = buildStepLayout({ hasPaywall: true });
+
+    expect(resumeStep({ progress, steps })).toBe(steps.subscription);
+  });
+
+  it("resumes past the interview once the brain dump was done", () => {
+    const progress = readProgress(
+      makeProgress({
+        currentStep: "subscription",
+        completedSteps: ["team", "autopilot", "role", "painPoints"],
+      }),
+    );
+    const steps = buildStepLayout({ hasPaywall: true, hasInterview: true });
+
+    expect(resumeStep({ progress, steps })).toBe(steps.subscription);
+  });
+
+  it("resumes a draft saved on the interview on the brain dump when the layout has only that", () => {
+    const progress = readProgress(
+      makeProgress({
+        currentStep: "interview",
+        completedSteps: ["team", "autopilot", "role", "interview"],
+      }),
+    );
+    const steps = buildStepLayout({ hasPaywall: true });
+
+    expect(resumeStep({ progress, steps })).toBe(steps.painPoints);
+  });
+
+  it("resumes a draft saved on the brain dump on the interview when the layout has only that", () => {
+    const progress = readProgress(
+      makeProgress({
+        currentStep: "painPoints",
+        completedSteps: ["team", "autopilot", "role"],
+      }),
+    );
+    const steps = buildStepLayout({ hasPaywall: true, hasInterview: true });
+
+    expect(resumeStep({ progress, steps })).toBe(steps.interview);
+  });
+
+  it("resumes a draft saved on the brain dump on either reply step its layout holds", () => {
+    const onBrainDump = readProgress(
+      makeProgress({
+        currentStep: "painPoints",
+        completedSteps: ["team", "autopilot", "role"],
+      }),
+    );
+    const withoutInterview = buildStepLayout({ hasPaywall: true });
+    const withInterview = buildStepLayout({
+      hasPaywall: true,
+      hasInterview: true,
+    });
+
+    expect(resumeStep({ progress: onBrainDump, steps: withInterview })).toBe(
+      withInterview.interview,
+    );
+    expect(resumeStep({ progress: onBrainDump, steps: withoutInterview })).toBe(
+      withoutInterview.painPoints,
+    );
+  });
+
   it("honors a previous-step URL without allowing an incomplete step to be skipped", () => {
     const progress = makeProgress({
       currentStep: "subscription",

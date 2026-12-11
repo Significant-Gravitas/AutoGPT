@@ -102,7 +102,22 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for feature flag usage patterns, local 
 
 ## 🚚 Deploy
 
-TODO
+The frontend runs as the `frontend` service of the platform's Docker Compose stack, on port 3000. To rebuild and restart only the frontend:
+
+```bash
+# on `autogpt_platform`
+docker compose build frontend
+docker compose up -d --no-deps frontend
+```
+
+To build the image without Compose, run `docker build` from the repository root, because the Dockerfile copies files from `autogpt_platform/`:
+
+```bash
+# on the repository root
+docker build -f autogpt_platform/frontend/Dockerfile --target prod -t autogpt-frontend .
+```
+
+For the other Docker Compose commands, see the [platform README](../README.md#docker-compose-commands). To serve the platform to other machines, see [Deployment Environment Variables](https://agpt.co/docs/platform/self-hosting/deployment-environment-variables).
 
 ## 📙 Storybook
 

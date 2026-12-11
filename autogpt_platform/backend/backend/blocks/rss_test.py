@@ -7,7 +7,11 @@ import feedparser
 import pytest
 from aiohttp import web
 
-from backend.blocks.rss import ReadRSSFeedBlock, RSSEntry
+from backend.blocks.rss import (
+    MAX_FEED_PREAMBLE_BYTES,
+    ReadRSSFeedBlock,
+    RSSEntry,
+)
 from backend.util.request_test_helpers import serve, trust_endpoints
 
 RSS_WITH_MISSING_FIELDS = """<?xml version="1.0"?>
@@ -287,16 +291,34 @@ async def test_a_failed_feed_read_logs_one_line(monkeypatch, caplog):
     assert "\n" not in record.getMessage()
 
 
-async def test_a_continuous_read_outputs_new_entries_and_skips_a_feed_over_the_limit(
-    monkeypatch,
+@pytest.mark.parametrize(
+    "refused_answer, feed_limit, logged",
+    [
+        (
+            lambda old, unseen: _rss(old, unseen, padding=4096),
+            2048,
+            "larger than 2048 bytes",
+        ),
+        (
+            lambda old, unseen: b"x" * (MAX_FEED_PREAMBLE_BYTES + 1)
+            + _rss(old, unseen),
+            None,
+            f"more than {MAX_FEED_PREAMBLE_BYTES} bytes",
+        ),
+    ],
+    ids=["over the feed limit", "a long preamble"],
+)
+async def test_a_continuous_read_outputs_new_entries_and_skips_a_refused_feed(
+    monkeypatch, caplog, refused_answer, feed_limit, logged
 ):
-    """Three polls of a live feed server: the second answer is over the feed limit
-    and outputs nothing, and the third outputs only the entry the first did not."""
+    """Three polls of a live feed server: the second answer is refused, for its
+    size or for its preamble, and outputs nothing; the third outputs only the
+    entry the first did not. A poll the parser refuses must not make the next
+    one repeat an entry already output."""
     now = datetime.now(timezone.utc).replace(microsecond=0)
     old, new = ("old", now - timedelta(minutes=2)), ("new", now - timedelta(minutes=1))
-    answers = iter(
-        [_rss(old), _rss(old, ("unseen", new[1]), padding=4096), _rss(old, new)]
-    )
+    unseen = ("unseen", new[1])
+    answers = iter([_rss(old), refused_answer(old, unseen), _rss(old, new)])
 
     async def answer(_: web.Request) -> web.Response:
         return web.Response(body=next(answers))
@@ -305,7 +327,8 @@ async def test_a_continuous_read_outputs_new_entries_and_skips_a_feed_over_the_l
     app.router.add_get("/feed.xml", answer)
     runner, base = await serve(app)
     trust_endpoints(monkeypatch, "127.0.0.1")
-    monkeypatch.setattr("backend.blocks.rss.MAX_FEED_SIZE", 2048)
+    if feed_limit is not None:
+        monkeypatch.setattr("backend.blocks.rss.MAX_FEED_SIZE", feed_limit)
     monkeypatch.setattr(
         "backend.blocks.rss.sleep",
         AsyncMock(side_effect=[None, None, asyncio.CancelledError]),
@@ -319,7 +342,7 @@ async def test_a_continuous_read_outputs_new_entries_and_skips_a_feed_over_the_l
     polls: list[list[str]] = []
 
     try:
-        with pytest.raises(asyncio.CancelledError):
+        with caplog.at_level("WARNING"), pytest.raises(asyncio.CancelledError):
             async for name, value in ReadRSSFeedBlock().run(input_data):
                 if name == "entries":
                     polls.append([entry.title for entry in value])
@@ -327,6 +350,7 @@ async def test_a_continuous_read_outputs_new_entries_and_skips_a_feed_over_the_l
         await runner.cleanup()
 
     assert polls == [["old"], [], ["new"]]
+    assert logged in caplog.text
 
 
 async def serve_feed(status: int, body: bytes) -> tuple[web.AppRunner, str]:
