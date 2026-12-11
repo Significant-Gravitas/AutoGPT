@@ -6,7 +6,7 @@ import pydantic
 
 from backend.data.graph import Graph
 from backend.data.onboarding_steps import OnboardingStep
-from backend.util.timezone_name import TimeZoneName
+from backend.util.timezone_name import TimeZoneName, canonicalize_timezone_name
 
 
 class WSMethod(enum.Enum):
@@ -106,6 +106,11 @@ class TimezoneResponse(pydantic.BaseModel):
 
 class UpdateTimezoneRequest(pydantic.BaseModel):
     timezone: TimeZoneName
+
+    @pydantic.field_validator("timezone", mode="after")
+    @classmethod
+    def _canonicalize_legacy_alias(cls, value: TimeZoneName) -> TimeZoneName:
+        return TimeZoneName(canonicalize_timezone_name(str(value)))
 
 
 # Every terms and privacy policy version the signup page can show. Add a new
