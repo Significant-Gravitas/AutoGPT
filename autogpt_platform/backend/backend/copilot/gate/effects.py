@@ -31,7 +31,7 @@ def block_effect(
         return _STRUCTURAL[block.block_type]
     resolve = _INPUT_DECIDED.get(type(block).__name__)
     if resolve is not None:
-        return resolve(inputs, frozenset(linked_inputs))
+        return resolve(block, inputs, frozenset(linked_inputs))
     return block.effect
 
 
@@ -106,11 +106,11 @@ _SAFE_HTTP_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 def _web_request_effect(
-    inputs: BlockInputs, linked: frozenset[str]
+    block: Block, inputs: BlockInputs, linked: frozenset[str]
 ) -> BlockEffect | None:
     if "method" in linked:
         return None
-    method = inputs.get("method", "POST")  # SendWebRequestBlock.Input default
+    method = inputs.get("method", _schema_default(block, "method"))
     name = getattr(method, "value", method)
     if not isinstance(name, str):
         return None
@@ -120,18 +120,22 @@ def _web_request_effect(
 
 
 def _sql_query_effect(
-    inputs: BlockInputs, linked: frozenset[str]
+    block: Block, inputs: BlockInputs, linked: frozenset[str]
 ) -> BlockEffect | None:
     if "read_only" in linked:
         return None
-    read_only = inputs.get("read_only", True)  # SQLQueryBlock.Input default
+    read_only = inputs.get("read_only", _schema_default(block, "read_only"))
     if not isinstance(read_only, bool):
         return None
     return BlockEffect.READ if read_only else BlockEffect.EXTERNAL
 
 
+def _schema_default(block: Block, name: str) -> Any:
+    return block.input_schema.model_fields[name].default
+
+
 _INPUT_DECIDED: dict[
-    str, Callable[[BlockInputs, frozenset[str]], BlockEffect | None]
+    str, Callable[[Block, BlockInputs, frozenset[str]], BlockEffect | None]
 ] = {
     "SendWebRequestBlock": _web_request_effect,
     "SendAuthenticatedWebRequestBlock": _web_request_effect,
