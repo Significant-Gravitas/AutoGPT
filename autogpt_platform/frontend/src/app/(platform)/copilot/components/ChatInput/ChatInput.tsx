@@ -10,7 +10,11 @@ import {
   InputGroup,
   InputGroupAddon,
 } from "@/components/molecules/InputGroup/InputGroup";
-import { containsLikelySecret } from "@/lib/secret-detection";
+import {
+  containsLikelySecret,
+  findSaveableSecret,
+  type SaveableSecret,
+} from "@/lib/secret-detection";
 import { cn } from "@/lib/utils";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import {
@@ -21,6 +25,7 @@ import {
   useEffect,
   useState,
 } from "react";
+import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import {
   type Attachment,
@@ -48,10 +53,13 @@ import { ConnectionPickerDialog } from "./components/ConnectionPicker/Connection
 import { NoAIConnectionNotice } from "./components/NoAIConnectionNotice/NoAIConnectionNotice";
 import { RecordingButton } from "./components/RecordingButton";
 import { RecordingIndicator } from "./components/RecordingIndicator";
+import { SaveSecretDialog } from "./components/SaveSecretDialog/SaveSecretDialog";
+import { replaceSecret } from "./components/SaveSecretDialog/helpers";
 import { SecretPasteNotice } from "./components/SecretPasteNotice";
 import { StopButton } from "./components/StopButton";
 import { TranscriptionErrorBar } from "./components/TranscriptionErrorBar";
 import { WorkspaceFilePicker } from "./components/WorkspaceFilePicker/WorkspaceFilePicker";
+import { serializeCredentialMention } from "../CredentialMention/helpers";
 import { useCopilotUIStore } from "../../store";
 import { isTokenDevtoolEnabled } from "../../tokenDevtool/gate";
 import { TokenDevtoolDialog } from "../TokenDevtoolBadge/TokenDevtoolDialog";
@@ -199,6 +207,7 @@ export const ChatInput = memo(function ChatInput({
   const [refusedCount, setRefusedCount] = useState(0);
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [isMultiline, setIsMultiline] = useState(false);
+  const [secretToSave, setSecretToSave] = useState<SaveableSecret | null>(null);
 
   function handleToggleDryRun() {
     const next = !isDryRun;
@@ -352,6 +361,29 @@ export const ChatInput = memo(function ChatInput({
     if (files.length === 0) return;
     e.preventDefault();
     handleFilesSelected(files);
+  }
+
+  const saveableSecret = findSaveableSecret(value);
+
+  // The key leaves the message for a reference to the saved connection, which
+  // shows as a badge and names the exact account to Otto. A change from
+  // outside the box, so the caret is put back after it.
+  function handleSecretSaved(credential: CredentialsMetaResponse) {
+    const secret = secretToSave;
+    setSecretToSave(null);
+    if (!secret) return;
+    const next = replaceSecret(
+      value,
+      secret.value,
+      serializeCredentialMention({
+        credentialId: credential.id,
+        provider: credential.provider,
+        name: credential.title?.trim() || secret.service,
+      }),
+    );
+    if (!next) return;
+    setValue(next.value);
+    mentions.placeCaret(next.caret);
   }
 
   const resolvedPlaceholder = isRecording
@@ -512,6 +544,8 @@ export const ChatInput = memo(function ChatInput({
         <SecretPasteNotice
           visible={containsLikelySecret(value)}
           assistantName={assistantName ?? "Otto"}
+          saveable={saveableSecret}
+          onSave={() => setSecretToSave(saveableSecret)}
           className={stacked ? undefined : "mt-1.5"}
         />
         <FileChips
@@ -700,6 +734,16 @@ export const ChatInput = memo(function ChatInput({
           onConfirm={handlePickerConfirmed}
           expertId={expertId}
           expertName={expertName}
+        />
+      )}
+      {secretToSave && (
+        <SaveSecretDialog
+          secret={secretToSave}
+          assistantName={assistantName ?? "Otto"}
+          expertId={expertId}
+          expertName={expertName}
+          onCancel={() => setSecretToSave(null)}
+          onSaved={handleSecretSaved}
         />
       )}
       <MentionConnectDialog
