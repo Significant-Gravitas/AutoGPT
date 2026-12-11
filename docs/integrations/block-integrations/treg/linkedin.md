@@ -1,7 +1,16 @@
+---
+description: Read public LinkedIn profiles and company pages through Treg, without a LinkedIn account or your own scraper.
+layout:
+  description:
+    visible: false
+---
+
 # Treg LinkedIn
 <!-- MANUAL: file_description -->
 Read public LinkedIn profiles and company pages through [Treg](https://treg.to), without a LinkedIn account or your own scraper. Needs a Treg API key from treg.to. Every paid call is billed by Treg from your team's prepaid balance at the provider's price, and the block reports the charge as `cost_usd`. Treg blocks run on your own Treg key, and the platform charges no credits for them.
 <!-- END MANUAL -->
+
+[Treg on AutoGPT](https://agpt.co/integrations/treg/)
 
 ## Treg Get LinkedIn Company
 

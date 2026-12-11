@@ -1,16 +1,27 @@
+import time
 from datetime import datetime, timezone
 from typing import Optional, cast
 
 import pytest
 from prisma.enums import ReviewStatus
+from pydantic import SecretStr
 from pytest_mock import MockerFixture
 
 from backend.blocks import get_blocks
 from backend.blocks._base import BlockSchema
 from backend.blocks.agent import AgentExecutorBlock
+from backend.blocks.anysearch.extract import AnySearchExtractBlock
+from backend.blocks.autopilot import AutoPilotBlock
+from backend.blocks.basic import StoreValueBlock
+from backend.blocks.github.issues import GithubCommentBlock
 from backend.blocks.google._drive import GoogleDriveFile
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
+from backend.blocks.ideogram import IdeogramModelBlock
+from backend.blocks.io import AgentNumberInputBlock
+from backend.blocks.llm import AITextGeneratorBlock
 from backend.blocks.mcp.block import MCPToolBlock
+from backend.blocks.rss import ReadRSSFeedBlock
+from backend.data.block_cost_config import BLOCK_COSTS
 from backend.data.dynamic_fields import merge_execution_input, parse_execution_output
 from backend.data.execution import (
     ExecutionContext,
@@ -18,8 +29,8 @@ from backend.data.execution import (
     ExecutionTrigger,
     GraphExecutionWithNodes,
 )
-from backend.data.graph import GraphSettings, Node
-from backend.data.model import User
+from backend.data.graph import GraphSettings, Link, Node
+from backend.data.model import APIKeyCredentials, CredentialsMetaInput, User
 from backend.executor.utils import (
     CRED_ERR_INVALID_PREFIX,
     CRED_ERR_INVALID_TYPE_MISMATCH,
@@ -27,10 +38,19 @@ from backend.executor.utils import (
     CRED_ERR_REQUIRED,
     CRED_ERR_UNKNOWN_PREFIX,
     ExecutionNotRequeuedError,
+    _enforce_expert_credential_scope,
     _is_optional_picker,
+    _user_timezone,
+    _validate_node_input_credentials,
     add_graph_execution,
     is_credential_validation_error_message,
     validate_exec,
+)
+from backend.integrations.credentials_store import (
+    DEFAULT_CREDENTIALS,
+    RETIRED_SYSTEM_CREDENTIALS,
+    is_system_credential,
+    is_system_provider,
 )
 from backend.util.mock import MockObject
 
@@ -346,6 +366,32 @@ def test_merge_execution_input():
     result = merge_execution_input(data)
     assert "mixed" in result
     assert result["mixed"].attr[0]["key"] == "value3"
+
+
+@pytest.mark.parametrize(
+    "linked_pin,conflicting_default,expected",
+    [
+        ("input_#_a", "input_#_a_$_0", {"a": 42}),
+        ("input_#_a_$_0", "input_#_a", {"a": [42]}),
+        ("input_#_a", "input_#_a_#_b", {"a": 42}),
+        ("input_#_a_#_b", "input_#_a", {"a": {"b": 42}}),
+    ],
+)
+def test_validate_exec_applies_linked_pin_after_all_defaults(
+    linked_pin, conflicting_default, expected
+):
+    link = Link(
+        source_id="source", source_name="output", sink_id="sink", sink_name=linked_pin
+    )
+    node = Node(
+        id=link.sink_id,
+        block_id=StoreValueBlock().id,
+        input_default={linked_pin: 0, conflicting_default: 2},
+        input_links=[link],
+    )
+    data, message = validate_exec(node, {link.sink_name: 42})
+    assert data is not None, message
+    assert data["input"] == expected
 
 
 @pytest.mark.asyncio
@@ -4455,6 +4501,229 @@ async def test_a_resumed_sub_graph_whose_parent_is_gone_names_no_chat(
     assert context.sensitive_action_safe_mode is True
 
 
+# ============ validate_exec: optional credentials ============ #
+
+
+def _anysearch_node(input_default: dict) -> Node:
+    return Node(block_id=AnySearchExtractBlock().id, input_default=input_default)
+
+
+@pytest.mark.parametrize(
+    "input_default",
+    [
+        {"auth": "anonymous", "credentials": {}},
+        {"credentials": {}},
+        {"auth": "anonymous", "credentials": {"provider": "anysearch"}},
+    ],
+    ids=["anonymous", "default-auth", "id-less-meta"],
+)
+def test_validate_exec_treats_unset_optional_credentials_as_none(input_default):
+    """Graphs saved before #16193 store `{}` for a cleared optional credential.
+    It must validate like an absent field instead of failing the nested
+    credentials schema and leaving the node unqueued."""
+    data, msg = validate_exec(
+        _anysearch_node(input_default), {"url": "https://example.com"}
+    )
+
+    assert data is not None, msg
+    assert data["credentials"] is None
+
+
+def test_validate_exec_passes_api_key_mode_with_unset_credentials():
+    """In api_key mode an unset credential passes validation too; the block
+    then fails with a clear error (see manager_optional_credentials_test)."""
+    data, msg = validate_exec(
+        _anysearch_node({"auth": "api_key", "credentials": {}}),
+        {"url": "https://example.com"},
+    )
+
+    assert data is not None, msg
+    assert data["credentials"] is None
+
+
+def test_validate_exec_keeps_selected_optional_credentials():
+    meta = {"id": "cred-1", "provider": "anysearch", "type": "api_key"}
+    data, msg = validate_exec(
+        _anysearch_node({"auth": "api_key", "credentials": meta}),
+        {"url": "https://example.com"},
+    )
+
+    assert data is not None, msg
+    assert data["credentials"]["id"] == "cred-1"
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["llama3.2", "gpt-4o-mini", "claude-opus-4-5-20251101"],
+    ids=["ollama", "openai", "anthropic"],
+)
+def test_validate_exec_clears_unset_llm_credentials(model):
+    """LLM blocks declare `credentials` with `default=None`; a stored `{}`
+    must not fail the nested schema and leave the node unqueued."""
+    node = Node(
+        block_id=AITextGeneratorBlock().id,
+        input_default={"model": model, "credentials": {}},
+    )
+
+    data, msg = validate_exec(node, {"prompt": "hi"})
+
+    assert data is not None, msg
+    assert data["credentials"] is None
+
+
+def test_validate_exec_clears_unset_autopilot_codex_credentials():
+    """AutoPilot on the platform transport with a stored `{}` Codex
+    reference is queued instead of skipped."""
+    node = Node(
+        block_id=AutoPilotBlock().id,
+        input_default={"transport": "platform", "codex_credentials": {}},
+    )
+
+    data, msg = validate_exec(node, {"prompt": "hi"})
+
+    assert data is not None, msg
+    assert data["codex_credentials"] is None
+
+
+def test_validate_exec_rejects_unset_required_credentials():
+    """Required credential fields stay strict: `{}` is still a mismatch."""
+    node = Node(
+        block_id=GithubCommentBlock().id,
+        input_default={
+            "credentials": {},
+            "issue_url": "https://github.com/o/r/issues/1",
+            "comment": "hi",
+        },
+    )
+
+    data, msg = validate_exec(node, {})
+
+    assert data is None
+    assert "'id' is a required property" in msg
+
+
+# ============ validate_exec: null for a number left empty ============ #
+# The Library's run form sends an emptied number with no default as null where
+# its schema takes null, or where a template's stored value must be cleared.
+
+
+def test_validate_exec_takes_null_for_a_number_input_as_no_value():
+    """A Number input's value is Optional[int]; null is no value."""
+    node = Node(block_id=AgentNumberInputBlock().id, input_default={"name": "n"})
+
+    data, msg = validate_exec(node, {"value": None})
+
+    assert data is not None, msg
+    assert data["value"] is None
+
+
+def test_validate_exec_takes_null_for_an_optional_integer_as_not_given():
+    """A plain int field with a default takes null too: the schema check
+    leaves a null out, and `Block._execute` builds the block's input without
+    it, as here, so the default applies."""
+    node = Node(
+        block_id=ReadRSSFeedBlock().id,
+        input_default={"rss_url": "https://example.com/rss", "polling_rate": 60},
+    )
+
+    data, msg = validate_exec(node, {"time_period": None})
+
+    assert data is not None, msg
+    given = {k: v for k, v in data.items() if v is not None}
+    assert ReadRSSFeedBlock.Input(**given).time_period == 1440
+
+
+def test_validate_exec_refuses_null_for_a_required_integer():
+    node = Node(
+        block_id=ReadRSSFeedBlock().id,
+        input_default={"rss_url": "https://example.com/rss"},
+    )
+
+    data, msg = validate_exec(node, {"polling_rate": None})
+
+    assert data is None
+    assert "'polling_rate' is a required property" in msg
+
+
+# ============ _validate_node_input_credentials: API key expiry ============ #
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "offset, expired",
+    [(-60, True), (0, True), (86400, False), (None, False)],
+    ids=["past", "now", "future", "none"],
+)
+async def test_validate_node_input_credentials_rejects_expired_api_key(
+    mocker: MockerFixture, offset: int | None, expired: bool
+):
+    """#16234: a key past its expiry fails the pre-run check with a marker
+    Copilot reads as "reconnect"."""
+    now = int(time.time())
+    key = APIKeyCredentials(
+        id="cred-1",
+        provider="github",
+        api_key=SecretStr("k"),
+        title="GitHub key",
+        expires_at=None if offset is None else now + offset,
+    )
+    store = mocker.MagicMock()
+    store.get_all_creds = mocker.AsyncMock(return_value=[key])
+    mocker.patch(
+        "backend.executor.utils.get_integration_credentials_store",
+        return_value=store,
+    )
+    user_timezone = mocker.patch(
+        "backend.executor.utils._user_timezone",
+        new=mocker.AsyncMock(return_value="America/Chicago"),
+    )
+    node = Node(
+        block_id=GithubCommentBlock().id,
+        input_default={
+            "credentials": {"id": "cred-1", "provider": "github", "type": "api_key"}
+        },
+    )
+
+    errors, _ = await _validate_node_input_credentials(
+        graph=mocker.MagicMock(nodes=[node], links=[]),
+        user_id="user-1",
+        nodes_input_masks=None,
+    )
+
+    if expired:
+        message = errors[node.id]["credentials"]
+        assert message.startswith(CRED_ERR_NOT_AVAILABLE_PREFIX)
+        assert "API key 'GitHub key' expired on" in message
+        assert is_credential_validation_error_message(message)
+        # Dated in the user's own zone, so it names the day they picked.
+        assert message.endswith(str(key.expired_error("America/Chicago")))
+        user_timezone.assert_awaited_once_with("user-1")
+    else:
+        assert node.id not in errors
+        # Nothing to date, so the user isn't read.
+        user_timezone.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "lookup, zone",
+    [
+        ({"return_value": MockObject(timezone="Europe/Paris")}, "Europe/Paris"),
+        ({"side_effect": ValueError("User not found")}, "UTC"),
+    ],
+    ids=["set", "no-such-user"],
+)
+async def test_user_timezone_reads_the_users_setting(
+    mocker: MockerFixture, lookup: dict, zone: str
+):
+    mocker.patch("backend.executor.utils.prisma.is_connected", return_value=True)
+    mocker.patch(
+        "backend.executor.utils.user_db.get_user_by_id",
+        new=mocker.AsyncMock(**lookup),
+    )
+
+    assert await _user_timezone("user-1") == zone
+
+
 @pytest.mark.parametrize(
     "block_cls, schema_key, values_key",
     [
@@ -4490,6 +4759,103 @@ def test_only_reviewed_blocks_override_the_input_check():
     }
     assert overriders == {
         ("AgentExecutorBlock", "get_mismatch_error"),
+        # Read a saved retired Codex model as gpt-6.2-sol, on a copy (#17138).
+        ("CodeGenerationBlock", "validate_data"),
         ("MCPToolBlock", "get_mismatch_error"),
         ("PerplexityBlock", "validate_data"),
+        # Read a saved retired model as its replacement, on a copy (#17103).
+        ("StagehandActBlock", "validate_data"),
+        ("StagehandExtractBlock", "validate_data"),
+        ("StagehandObserveBlock", "validate_data"),
     }
+
+
+def test_validate_exec_keeps_an_mcp_tools_own_credentials_argument():
+    """An MCP tool's arguments stand in for the block's inputs, and a tool may
+    declare its own `credentials`: an object without an `id` there is the
+    tool's value, not an unset connection."""
+    tool_credentials = {"username": "bob"}
+    node = Node(
+        block_id=MCPToolBlock().id,
+        input_default={"tool_arguments": {"credentials": tool_credentials}},
+    )
+
+    data, msg = validate_exec(node, {})
+
+    assert data == {"credentials": tool_credentials}, msg
+
+
+# ============ retired platform keys ============ #
+
+
+@pytest.mark.asyncio
+async def test_a_saved_node_on_the_retired_ideogram_key_says_what_to_do(
+    mocker: MockerFixture,
+):
+    """The platform no longer supplies an Ideogram key. A saved Ideogram node
+    still naming it is refused before the store is read, with what to do
+    instead, and the refusal still reads as a credential error."""
+    retired_id = "760f84fc-b270-42de-91f6-08efe1b512d0"
+    assert retired_id in RETIRED_SYSTEM_CREDENTIALS
+    node = Node(
+        block_id=IdeogramModelBlock().id,
+        input_default={
+            "credentials": {
+                "id": retired_id,
+                "provider": "ideogram",
+                "type": "api_key",
+                "title": "Use Credits for Ideogram",
+            },
+            "prompt": "a cat",
+        },
+    )
+    graph = mocker.MagicMock()
+    graph.nodes = [node]
+    snapshot = mocker.MagicMock()
+    snapshot.get = mocker.AsyncMock(side_effect=AssertionError("store read"))
+
+    errors, nodes_to_skip = await _validate_node_input_credentials(
+        graph=graph, user_id="user-1", user_credentials=snapshot
+    )
+
+    message = errors[node.id]["credentials"]
+    assert message.startswith(CRED_ERR_NOT_AVAILABLE_PREFIX)
+    assert "your own Ideogram API key" in message
+    assert "AI Image Generator block" in message
+    assert is_credential_validation_error_message(message)
+    assert node.id not in nodes_to_skip
+    snapshot.get.assert_not_called()
+
+
+def test_the_retired_ideogram_key_is_not_offered_or_billed():
+    retired_id = "760f84fc-b270-42de-91f6-08efe1b512d0"
+    assert all(cred.provider != "ideogram" for cred in DEFAULT_CREDENTIALS)
+    assert not is_system_credential(retired_id)
+    assert not is_system_provider("ideogram")
+    assert IdeogramModelBlock not in BLOCK_COSTS
+
+
+@pytest.mark.asyncio
+async def test_an_expert_run_on_the_retired_ideogram_key_reaches_validation(
+    mocker: MockerFixture,
+):
+    """The retired key can't be granted to an expert, so the grant check lets
+    it through to validation, which says what to use instead."""
+    mocker.patch(
+        "backend.executor.utils.get_experts_db",
+        return_value=mocker.MagicMock(
+            expert_allowed_credential_ids=mocker.AsyncMock(return_value=[])
+        ),
+    )
+
+    await _enforce_expert_credential_scope(
+        "user-1",
+        "expert-1",
+        {
+            "credentials": CredentialsMetaInput(
+                id="760f84fc-b270-42de-91f6-08efe1b512d0",
+                provider="ideogram",
+                type="api_key",
+            )
+        },
+    )

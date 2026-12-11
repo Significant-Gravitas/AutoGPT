@@ -7,7 +7,7 @@ import { useContext } from "react";
 import { PendingQuestionsContext } from "../QuestionDock/PendingQuestionsContext";
 import { QuestionsForm } from "../QuestionDock/QuestionDock";
 import { SetupRequirementsCard } from "../SetupRequirementsCard/SetupRequirementsCard";
-import { MCPSetupCard } from "../../tools/RunMCPTool/components/MCPSetupCard/MCPSetupCard";
+import { MCPSetupCard } from "../MCPSetupCard/MCPSetupCard";
 import { desktopStreamRenderer } from "@/components/contextual/OutputRenderers/renderers/DesktopStreamRenderer";
 import { DesktopStreamCard } from "./DesktopStreamCard";
 import {
@@ -33,7 +33,7 @@ import {
   TriggerSetupCard,
   ValidationCard,
 } from "./InfoCards";
-import { extractClarifyingQuestions } from "../../tools/clarifying-questions";
+import { extractClarifyingQuestions } from "../../helpers/clarifying-questions";
 import {
   DocsList,
   FeatureRequestList,
@@ -102,7 +102,7 @@ function shapeCard(obj: Record<string, unknown>) {
   if (key === "status" && typeof value === "string")
     return (
       <div className={`${CARD} ${HALF} flex items-center gap-2 p-2.5`}>
-        <Text variant="small-tight" as="span" tone="subtle">
+        <Text variant="small" leading="4" as="span" tone="subtle">
           Status
         </Text>
         <span className="ml-auto">

@@ -2,6 +2,7 @@
 
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
+import { integrationIconSrc } from "@/components/molecules/IntegrationLogo/helpers";
 import { cn } from "@/lib/utils";
 import { Add01Icon, CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
 import Image from "next/image";
@@ -28,9 +29,9 @@ export function ConnectProviderRow({
   description,
   className,
 }: Props) {
-  const src = `/integrations/${provider.iconId ?? provider.id}.png`;
+  const src = integrationIconSrc(provider.iconId ?? provider.id);
   const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
-  const broken = brokenSrc === src;
+  const broken = !src || brokenSrc === src;
 
   return (
     <button
@@ -63,7 +64,8 @@ export function ConnectProviderRow({
         <span className="flex min-w-0 items-center gap-1.5">
           <Text
             tone="emphasis"
-            variant="body-medium"
+            variant="body"
+            weight="medium"
             as="span"
             className="truncate"
           >
@@ -82,7 +84,8 @@ export function ConnectProviderRow({
         </span>
         {description && (
           <Text
-            variant="small-tight"
+            variant="small"
+            leading="4"
             as="span"
             tone="muted"
             className="truncate"
