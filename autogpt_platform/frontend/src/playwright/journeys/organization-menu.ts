@@ -5,9 +5,11 @@ import type { Org } from "./organizations";
 // profile button, then their name at the top of the menu.
 
 // One try at opening a menu waits this long at each step, all of them within
-// OPEN_WITHIN_MS.
+// OPEN_WITHIN_MS. The organization list may wait for someone's first page to
+// settle, so it gets longer.
 const TRY_MS = 2_000;
 const OPEN_WITHIN_MS = 15_000;
+const ORG_LIST_WITHIN_MS = 30_000;
 
 export async function openAccountMenu(page: Page) {
   const accountMenu = page.getByTestId("account-menu-popover");
@@ -20,17 +22,16 @@ export async function openOrgMenu(page: Page) {
     .getByTestId("account-menu-popover")
     .getByTestId("account-menu-org-trigger");
   const orgMenu = page.getByTestId("account-menu-org-popover");
-  // On someone's first page the app renders its menus again once it has
-  // settled into their organization, closing an account menu opened before
-  // then, so each try first opens that again if it has closed.
+  const heading = orgMenu.getByText("Organizations", { exact: true });
+  // On someone's first page the app renders its pages again once it knows
+  // their organization, closing any menu opened before then. The list shows
+  // its heading only after that, so each try opens again whatever has closed
+  // and waits for the heading.
   await expect(async () => {
     await openOnce(profileButton(page));
     await openOnce(trigger);
-  }).toPass({ timeout: OPEN_WITHIN_MS });
-  await expect(orgMenu).toBeVisible();
-  await expect(
-    orgMenu.getByText("Organizations", { exact: true }),
-  ).toBeVisible();
+    await expect(heading).toBeVisible({ timeout: TRY_MS });
+  }).toPass({ timeout: ORG_LIST_WITHIN_MS });
   return orgMenu;
 }
 
