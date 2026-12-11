@@ -43,6 +43,8 @@ _COLLECTION_HELP = "The collection's name; one is made on the first write."
 
 
 class CollectionBlockBase(Block):
+    feature_flag = Flag.COLLECTIONS
+
     async def _guard(self, user_id: str, graph_id: str) -> None:
         if not await is_feature_enabled(Flag.COLLECTIONS, user_id, default=False):
             raise CollectionError("Collections are not available on your account yet")

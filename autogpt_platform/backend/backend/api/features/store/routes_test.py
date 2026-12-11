@@ -18,6 +18,8 @@ from pytest_snapshot.plugin import Snapshot
 
 from backend.api.features.store.db import StoreAgentsSortOptions
 from backend.api.utils.exceptions import add_exception_handlers
+from backend.blocks.basic import StoreValueBlock
+from backend.blocks.collections import AddToCollectionBlock
 from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data.graph import GraphModelWithoutNodes
 
@@ -493,6 +495,19 @@ def test_store_search_counts_against_the_public_embedding_budget(
     assert engine.await_args.kwargs["public_search"] is True
 
 
+def test_store_search_leaves_out_blocks_behind_a_feature_flag(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    flagged, plain = AddToCollectionBlock().id, StoreValueBlock().id
+    engine = _mock_search_backends(mocker)
+    engine.return_value = ([_block_row(flagged), _block_row(plain)], 2)
+
+    response = _a_new_caller().get("/search?query=collection")
+
+    assert response.status_code == 200
+    assert [r["content_id"] for r in response.json()["results"]] == [plain]
+
+
 def _a_new_caller() -> fastapi.testclient.TestClient:
     """A client with a socket address of its own, so no test shares its window."""
     return fastapi.testclient.TestClient(app, client=(f"caller-{uuid.uuid4().hex}", 1))
@@ -510,6 +525,17 @@ def _user_from_test_header(
 
 def _claimed_address(ip: str) -> dict[str, str]:
     return {"CF-Connecting-IP": ip, "X-Forwarded-For": ip, "X-Real-IP": ip}
+
+
+def _block_row(block_id: str) -> dict:
+    return {
+        "content_type": "BLOCK",
+        "content_id": block_id,
+        "searchable_text": "text",
+        "metadata": None,
+        "updated_at": None,
+        "combined_score": 1.0,
+    }
 
 
 def _mock_search_backends(mocker: pytest_mock.MockFixture):
