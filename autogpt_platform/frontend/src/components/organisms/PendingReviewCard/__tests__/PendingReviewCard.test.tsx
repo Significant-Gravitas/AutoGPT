@@ -314,6 +314,44 @@ test("a number field's edit reaches the payload as a number, and emptying it lea
   });
 });
 
+test("a date field's edit updates the payload, and emptying it leaves the field out", async () => {
+  const onReviewDataChange = vi.fn();
+  serveBlockSchema({
+    to: { title: "To", type: "string" },
+    due: {
+      title: "Due",
+      type: "string",
+      format: "date",
+      default: "2026-03-15",
+    },
+  });
+
+  render(
+    <PendingReviewCard
+      review={makeReview({
+        block_id: "block-1",
+        payload: { to: "x@y.com", due: "2026-03-15" },
+      })}
+      onReviewDataChange={onReviewDataChange}
+    />,
+  );
+  const due = (await screen.findByDisplayValue(
+    "2026-03-15",
+  )) as HTMLInputElement;
+
+  fireEvent.change(due, { target: { value: "2026-04-01" } });
+  expect(JSON.parse(onReviewDataChange.mock.lastCall?.[1])).toEqual({
+    to: "x@y.com",
+    due: "2026-04-01",
+  });
+
+  fireEvent.change(due, { target: { value: "" } });
+  expect(due.value).toBe("");
+  expect(JSON.parse(onReviewDataChange.mock.lastCall?.[1])).toEqual({
+    to: "x@y.com",
+  });
+});
+
 test("keeps half-typed JSON in a list payload and reports it once it parses", async () => {
   const onReviewDataChange = vi.fn();
   render(

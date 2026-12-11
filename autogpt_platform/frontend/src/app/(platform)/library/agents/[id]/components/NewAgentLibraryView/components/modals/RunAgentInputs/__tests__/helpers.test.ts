@@ -1,6 +1,7 @@
 import type { BlockIOSubSchema } from "@/lib/autogpt-server-api/types";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  emptyRequiredInputs,
   emptyRequiredNumbers,
   readFormValues,
   toCalendarDate,
@@ -159,8 +160,22 @@ const form = {
     needed: { type: "integer", title: "needed" },
     note: { type: "string", title: "note" },
     day: { type: "string", format: "date", title: "day" },
+    nullable_day: {
+      anyOf: [{ type: "string", format: "date" }, { type: "null" }],
+      title: "nullable_day",
+    },
+    defaulted_day: {
+      anyOf: [{ type: "string", format: "date" }, { type: "null" }],
+      title: "defaulted_day",
+      default: "2026-03-15",
+    },
+    required_day: {
+      type: "string",
+      format: "date",
+      title: "required_day",
+    },
   } as Record<string, BlockIOSubSchema>,
-  required: ["needed"],
+  required: ["needed", "required_day"],
 };
 
 describe("readFormValues", () => {
@@ -180,13 +195,21 @@ describe("readFormValues", () => {
     { key: "limit", text: "", sent: { limit: null } },
     { key: "ratio", text: "", sent: {} },
     { key: "ratio", text: "1e309", sent: {} },
+    { key: "defaulted_day", text: "", sent: { defaulted_day: "2026-03-15" } },
+    { key: "nullable_day", text: "", sent: { nullable_day: null } },
+    { key: "day", text: "", sent: {} },
   ])("sends $key typed as $text as $sent", ({ key, text, sent }) => {
     expect(readFormValues(form, { [key]: text })).toStrictEqual(sent);
   });
 
-  it("sends an emptied number as null where what it is merged over holds it", () => {
+  it("sends an emptied number or date as null where what it is merged over holds it", () => {
     expect(readFormValues(form, { ratio: "" }, { ratio: 3 })).toStrictEqual({
       ratio: null,
+    });
+    expect(
+      readFormValues(form, { day: "" }, { day: "2026-03-10" }),
+    ).toStrictEqual({
+      day: null,
     });
   });
 
@@ -219,7 +242,22 @@ describe("emptyRequiredNumbers", () => {
     { values: {}, empty: [] },
     // Optional: its default is sent.
     { values: { count: "" }, empty: [] },
+    // Dates are not checked here.
+    { values: { required_day: "" }, empty: [] },
   ])("finds $empty empty in $values", ({ values, empty }) => {
     expect(emptyRequiredNumbers(form, values)).toStrictEqual(empty);
+  });
+});
+
+describe("emptyRequiredInputs", () => {
+  it.each([
+    {
+      values: { needed: "", required_day: "" },
+      empty: ["needed", "required_day"],
+    },
+    { values: { needed: "7", required_day: "2026-03-15" }, empty: [] },
+    { values: { defaulted_day: "", nullable_day: "" }, empty: [] },
+  ])("finds $empty empty in $values", ({ values, empty }) => {
+    expect(emptyRequiredInputs(form, values)).toStrictEqual(empty);
   });
 });

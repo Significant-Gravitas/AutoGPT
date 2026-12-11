@@ -35,8 +35,8 @@ interface Props {
   schema: BlockIOSubSchema;
   value?: any;
   placeholder?: string;
-  /** A NUMBER field sends its text as typed, "" once emptied: read a form's
-   *  values with `readFormValues` before sending them. */
+  /** A NUMBER or DATE field sends its text as typed, "" once emptied: read a
+   *  form's values with `readFormValues` before sending them. */
   onChange: (value: any) => void;
   readOnly?: boolean;
 }
@@ -144,6 +144,8 @@ export function RunAgentInputs({
       // Keep the day picked as the field holds it, yyyy-MM-dd, never as a
       // timestamp: local midnight east of Greenwich is the day before in UTC,
       // and the Date input block refuses a timestamp that isn't midnight.
+      // Send "" unchanged when emptied so forms do not snap back to a schema
+      // default; `readFormValues` resolves the value at send time.
       innerInputElement = (
         <DSInput
           id={`${baseId}-date`}
@@ -151,9 +153,7 @@ export function RunAgentInputs({
           hideLabel
           type="date"
           value={toCalendarDate(value)}
-          onChange={(e) =>
-            onChange((e.target as HTMLInputElement).value || undefined)
-          }
+          onChange={(e) => onChange((e.target as HTMLInputElement).value)}
           placeholder={placeholder || "Pick a date"}
           {...props}
         />
