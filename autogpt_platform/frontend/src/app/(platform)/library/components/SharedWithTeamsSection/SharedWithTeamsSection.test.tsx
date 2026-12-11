@@ -108,6 +108,8 @@ describe("SharedWithTeamsSection", () => {
       await screen.findByTestId("shared-with-teams-section"),
     ).toBeDefined();
     expect(screen.getByText("Ops Copilot")).toBeDefined();
+    // The card names the team that received it.
+    expect(screen.getByText("Growth")).toBeDefined();
     expect(screen.getByText(/Can run · latest version/)).toBeDefined();
   });
 

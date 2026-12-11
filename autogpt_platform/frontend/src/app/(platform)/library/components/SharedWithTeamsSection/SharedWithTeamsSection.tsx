@@ -1,10 +1,10 @@
 "use client";
 
+import { Badge } from "@/components/atoms/Badge/Badge";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import { TeamBadge } from "@/components/contextual/TeamBadge/TeamBadge";
 
-import { capabilityLabel } from "../ShareAgentDialog/helpers";
+import { capabilityLabel, teamName } from "../ShareAgentDialog/helpers";
 import { useSharedWithTeamsSection } from "./useSharedWithTeamsSection";
 import { getBuilderHref } from "@/services/org-team/builder";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -14,9 +14,10 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 // it only appears as a distinct library section once there's content to show.
 export function SharedWithTeamsSection() {
   const organizationId = useOrgTeamStore((state) => state.activeOrgID);
-  const { hasTeams, grants, isLoading, isError } = useSharedWithTeamsSection();
+  const { isShown, teams, grants, isLoading, isError } =
+    useSharedWithTeamsSection();
 
-  if (!hasTeams || isLoading || isError || grants.length === 0) return null;
+  if (!isShown || isLoading || isError || grants.length === 0) return null;
 
   return (
     <section className="space-y-3" data-testid="shared-with-teams-section">
@@ -49,7 +50,9 @@ export function SharedWithTeamsSection() {
                 >
                   {grant.graph_name ?? "Shared workflow"}
                 </Text>
-                <TeamBadge teamId={grant.principal_id} />
+                <Badge variant="info" size="small">
+                  {teamName(teams, grant.principal_id)}
+                </Badge>
               </div>
               {grant.graph_description ? (
                 <Text

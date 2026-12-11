@@ -52,7 +52,7 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
 
   // Sharing targets a team, so it only shows in a team organization.
   // Ownership/admin rights are enforced by the backend (surfaced as a toast).
-  const hasTeams = useOrgTeamStore(canShareWithATeam);
+  const canShare = useOrgTeamStore(canShareWithATeam);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
 
   const tenantRequest = getTenantRequestInit(
@@ -214,7 +214,7 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
           >
             Duplicate workflow
           </DropdownMenuItem>
-          {showOrgSettings && hasTeams && (
+          {showOrgSettings && canShare && (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem
@@ -308,7 +308,7 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
         setIsOpen={setShowMoveDialog}
       />
 
-      {hasTeams && (
+      {canShare && (
         <ShareAgentDialog
           agent={agent}
           isOpen={showShareDialog}

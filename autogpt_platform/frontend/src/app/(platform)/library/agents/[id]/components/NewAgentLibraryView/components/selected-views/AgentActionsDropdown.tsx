@@ -81,7 +81,7 @@ export function AgentActionsDropdown({
 
   // Share only makes sense in a team organization; the backend enforces
   // owner/admin rights and the dialog's toast shows a refusal.
-  const hasTeams = useOrgTeamStore(canShareWithATeam);
+  const canShare = useOrgTeamStore(canShareWithATeam);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
 
   const { mutateAsync: deleteSchedule } = useDeleteV1DeleteExecutionSchedule({
@@ -245,7 +245,7 @@ export function AgentActionsDropdown({
           <DropdownMenuItem onClick={handleExport}>
             Export workflow to file
           </DropdownMenuItem>
-          {showOrgSettings && hasTeams ? (
+          {showOrgSettings && canShare ? (
             <DropdownMenuItem
               onClick={() => setShowShareDialog(true)}
               data-testid="agent-actions-share"
@@ -361,7 +361,7 @@ export function AgentActionsDropdown({
         </Dialog.Content>
       </Dialog>
 
-      {hasTeams ? (
+      {canShare ? (
         <ShareAgentDialog
           agent={agent}
           isOpen={showShareDialog}

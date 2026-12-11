@@ -1,5 +1,6 @@
 """Tests for grant CRUD validation (share-with-team, teams-only v1)."""
 
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
@@ -272,7 +273,9 @@ async def test_a_grant_cannot_hand_out_the_owners_credentials(mocker):
     mocker.patch.object(grant_db, "prisma", prisma)
     mocker.patch.object(grant_db, "agent_graph_attachment_mutation_barrier", _no_lock)
 
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError, match=re.escape(grant_db.OWNER_CREDENTIALS_REFUSED)
+    ):
         await grant_db.upsert_grant(
             "org-1",
             "g1",
