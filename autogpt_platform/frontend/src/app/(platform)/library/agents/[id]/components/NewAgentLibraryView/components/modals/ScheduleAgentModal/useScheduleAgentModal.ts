@@ -37,7 +37,6 @@ export function useScheduleAgentModal(
   const [cronExpression, setCronExpression] = useState(
     agent.recommended_schedule_cron || "0 9 * * 1",
   );
-  const isReady = true;
   // A schedule for a saved workflow belongs to that workflow's team.
   const teamRequestInit = getTenantRequestInit(
     agent.organization_id ?? null,
@@ -82,9 +81,6 @@ export function useScheduleAgentModal(
         });
         return Promise.reject(new Error("Schedule name required"));
       }
-      if (!isReady) {
-        return Promise.reject(new Error("Organization context is loading"));
-      }
 
       return new Promise<void>((resolve, reject) => {
         createScheduleMutation.mutate(
@@ -115,7 +111,6 @@ export function useScheduleAgentModal(
       inputCredentials,
       createScheduleMutation,
       toast,
-      isReady,
       userId,
     ],
   );
@@ -140,8 +135,6 @@ export function useScheduleAgentModal(
 
     // Loading state
     isCreatingSchedule: createScheduleMutation.isPending,
-
-    isReady,
 
     // Actions
     handleSchedule,

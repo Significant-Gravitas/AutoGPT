@@ -12,7 +12,7 @@ import {
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { isRosterHiddenError } from "../../helpers";
 
 interface Args {
   orgId: string;
@@ -54,9 +54,7 @@ export function useTeamManagePanel({
     members.find((m) => m.user_id === currentUserId) ?? null;
   // Organization owners and admins manage every team, as the routes allow.
   const canManage = Boolean(currentTeamMember?.is_admin) || orgIsAdmin;
-  const error: unknown = membersQuery.error;
-  const status = error instanceof ApiError ? error.status : undefined;
-  const isForbidden = status === 403 || status === 404;
+  const isRosterHidden = isRosterHiddenError(membersQuery.error);
 
   const { mutateAsync: addMember, isPending: isAdding } =
     usePostV2AddMemberToWorkspace({
@@ -162,7 +160,7 @@ export function useTeamManagePanel({
     members,
     isLoading: membersQuery.isLoading,
     isError: membersQuery.isError,
-    isForbidden,
+    isRosterHidden,
     canManage,
     currentTeamMember,
     memberToRemove,
