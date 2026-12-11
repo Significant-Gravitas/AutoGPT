@@ -25,9 +25,9 @@ interface OrgTeamState {
   orgs: Org[];
   teams: Team[];
   isLoaded: boolean;
-  // Goes up each time a loaded workspace gives way to another organization's,
-  // never on the first load: what rebuilds the parts of the app that belong
-  // to one organization.
+  // Goes up each time an organization gives way to another (or is closed),
+  // never as the first one opens: what rebuilds the parts of the app that
+  // belong to one organization.
   switchCount: number;
 
   setActiveOrg(orgID: string): void;
@@ -45,10 +45,11 @@ interface OrgTeamState {
   clearContext(): void;
 }
 
+// Whether it had loaded or not: a second switch before the first loaded still
+// leaves state behind that belongs to the organization in between.
 function countSwitch(state: OrgTeamState, orgID: string | null) {
-  const replacesLoadedOrg =
-    state.isLoaded && state.activeOrgID !== null && state.activeOrgID !== orgID;
-  return replacesLoadedOrg ? state.switchCount + 1 : state.switchCount;
+  const replacesOrg = state.activeOrgID !== null && state.activeOrgID !== orgID;
+  return replacesOrg ? state.switchCount + 1 : state.switchCount;
 }
 
 export const useOrgTeamStore = create<OrgTeamState>((set) => ({

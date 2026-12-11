@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { act, render, screen } from "@/tests/integrations/test-utils";
+import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
@@ -144,9 +144,11 @@ describe("LibraryPage empty state", () => {
     useOrgTeamStore.setState({ isLoaded: false });
 
     render(<LibraryPage />);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-slot="loading-spinner"]'),
+      ).not.toBeNull(),
+    );
 
     expect(screen.queryByText("Your library is empty")).toBeNull();
 

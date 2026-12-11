@@ -14,8 +14,17 @@ import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import { MainAgentPage } from "../MainAgentPage";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 
 const mockUseAuth = vi.hoisted(() => vi.fn());
 
@@ -217,8 +226,12 @@ describe("MainAgentPage", () => {
       const lookupAnswered = new Promise<void>((resolve) => {
         answerLookup = resolve;
       });
+      // Settled however the test ends, so no request outlives it.
+      onTestFinished(() => answerLookup());
       let lookupAsked = false;
-      let libraryListed = false;
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
       server.use(
         getGetV2GetSpecificAgentMockHandler(
           getGetV2GetSpecificAgentResponseMock({
@@ -238,14 +251,14 @@ describe("MainAgentPage", () => {
           return null;
         }),
         // The button's own check of the Library answers at once.
-        getGetV2ListLibraryAgentsMockHandler(() => {
-          libraryListed = true;
-          return getGetV2ListLibraryAgentsResponseMock({ agents: [] });
-        }),
+        getGetV2ListLibraryAgentsMockHandler(
+          getGetV2ListLibraryAgentsResponseMock({ agents: [] }),
+        ),
       );
 
       render(
         <MainAgentPage params={{ creator: "autogpt", slug: "listed-agent" }} />,
+        { queryClient },
       );
 
       expect((await screen.findByTestId("agent-title")).textContent).toContain(
@@ -284,14 +297,16 @@ describe("MainAgentPage", () => {
         );
       });
 
-      // The lookup is out (and the button's own check back): the listing stays
-      // on screen, and Add stays off.
+      // The lookup is out and the button's own check of the Library has come
+      // back: the listing stays on screen, and Add stays off.
       await waitFor(() => {
         expect(lookupAsked).toBe(true);
-        expect(libraryListed).toBe(checksLibrary);
-      });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        const ownCheck = queryClient
+          .getQueryCache()
+          .findAll({ queryKey: ["/api/library/agents"] });
+        expect(ownCheck.some((query) => query.state.status === "success")).toBe(
+          checksLibrary,
+        );
       });
       expect(screen.getByTestId("agent-title")).toBeDefined();
       expect(add().hasAttribute("disabled")).toBe(true);

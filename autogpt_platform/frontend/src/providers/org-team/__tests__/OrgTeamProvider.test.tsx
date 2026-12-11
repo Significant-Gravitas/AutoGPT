@@ -834,36 +834,70 @@ describe("OrgTeamProvider", () => {
     return readsAs;
   }
 
-  async function settle() {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
+  function spyOnResets() {
+    const resetQueries = vi.spyOn(getQueryClient(), "resetQueries");
+    onTestFinished(() => resetQueries.mockRestore());
+    return resetQueries;
   }
 
+  // Any reset an organization opening causes runs before its teams load, so
+  // once the workspace has loaded the count is final.
   it("refetches what loaded before a saved team organization opened, once, in that organization", async () => {
     window.localStorage.setItem("active-org-id", COMPANY_ORG.id);
     mockLoggedIn();
     mockOrgsResponse([PERSONAL_ORG_API, COMPANY_ORG_API]);
+    const resetQueries = spyOnResets();
 
     const readsAs = renderWithEarlyRead();
     await waitForOrgs();
-    await waitFor(() => expect(readsAs).toEqual([null, COMPANY_ORG.id]));
-    await settle();
 
-    expect(readsAs).toEqual([null, COMPANY_ORG.id]);
+    expect(resetQueries).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(readsAs).toEqual([null, COMPANY_ORG.id]));
     expect(useOrgTeamStore.getState().switchCount).toBe(0);
   });
 
   it("refetches nothing when the personal organization opens", async () => {
     mockLoggedIn();
     mockOrgsResponse([COMPANY_ORG_API, PERSONAL_ORG_API]);
+    const resetQueries = spyOnResets();
 
     const readsAs = renderWithEarlyRead();
     await waitForOrgs();
-    await settle();
 
     expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
-    expect(readsAs).toEqual([null]);
+    expect(resetQueries).not.toHaveBeenCalled();
+    await waitFor(() => expect(readsAs).toEqual([null]));
+  });
+
+  it("drops what loaded in one organization when another opens, and reads it again there", async () => {
+    mockLoggedIn();
+    mockOrgsResponse([COMPANY_ORG_API, PERSONAL_ORG_API]);
+    const readsAs = renderWithEarlyRead();
+    await waitForOrgs();
+    await waitFor(() => expect(readsAs).toEqual([null]));
+
+    act(() => useOrgTeamStore.getState().setActiveOrg(COMPANY_ORG.id));
+
+    await waitFor(() => expect(readsAs).toEqual([null, COMPANY_ORG.id]));
+    expect(useOrgTeamStore.getState().switchCount).toBe(1);
+  });
+
+  it("drops what loaded on a team change only once the workspace had loaded", () => {
+    mockSessionHydrating();
+    useOrgTeamStore.setState({
+      activeOrgID: COMPANY_ORG.id,
+      activeTeamID: null,
+      isLoaded: false,
+    });
+    const resetQueries = spyOnResets();
+    renderProvider();
+
+    act(() => useOrgTeamStore.getState().setActiveTeam("team-a"));
+    expect(resetQueries).not.toHaveBeenCalled();
+
+    act(() => useOrgTeamStore.getState().setLoaded(true));
+    act(() => useOrgTeamStore.getState().setActiveTeam("team-b"));
+    expect(resetQueries).toHaveBeenCalledTimes(1);
   });
 
   it("still marks the store loaded when the org fetch fails (UI must not hang)", async () => {

@@ -144,25 +144,23 @@ describe("useOrgTeamStore", () => {
       expect(useOrgTeamStore.getState().switchCount).toBe(0);
     });
 
-    it("goes up when a loaded workspace gives way to another organization", () => {
+    it("goes up each time an organization gives way to another, loaded or not", () => {
       useOrgTeamStore.getState().setPersonalScope(ORG, TEAM);
 
       useOrgTeamStore.getState().setActiveOrg("org-2");
       expect(useOrgTeamStore.getState().switchCount).toBe(1);
 
-      // Replaced again before it loaded: the parts of the app it rebuilt
-      // were still waiting for it.
+      // Replaced again before it loaded: what was rebuilt for org-2 holds
+      // org-2's state, so it is rebuilt again.
       useOrgTeamStore.getState().setActiveOrg("org-3");
-      expect(useOrgTeamStore.getState().switchCount).toBe(1);
-
-      useOrgTeamStore.getState().setLoaded(true);
-      useOrgTeamStore.getState().setPersonalScope(ORG, TEAM);
       expect(useOrgTeamStore.getState().switchCount).toBe(2);
+
+      useOrgTeamStore.getState().setPersonalScope(ORG, TEAM);
+      expect(useOrgTeamStore.getState().switchCount).toBe(3);
     });
 
-    it("goes up when dropScope closes a loaded workspace, which keeps the saved choice", () => {
+    it("goes up when dropScope closes a workspace, which keeps the saved choice", () => {
       useOrgTeamStore.getState().setActiveOrg("org-1");
-      useOrgTeamStore.getState().setLoaded(true);
 
       useOrgTeamStore.getState().dropScope();
 
@@ -174,7 +172,7 @@ describe("useOrgTeamStore", () => {
       });
       expect(storage.get(Key.ACTIVE_ORG)).toBe("org-1");
 
-      // Nothing loaded to close: not a switch.
+      // Nothing open to close: not a switch.
       useOrgTeamStore.getState().dropScope();
       expect(useOrgTeamStore.getState().switchCount).toBe(1);
     });

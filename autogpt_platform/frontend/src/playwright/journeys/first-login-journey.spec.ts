@@ -55,10 +55,8 @@ function isProfileRead(url: URL) {
 }
 
 // The flags and the workspace: the organization (the personal one, or the
-// list when organizations are on), then its teams. The page no longer waits
-// for them, so holding them would not stall the profile read either; they
-// create at most the personal organization, never the profile, so they need
-// not wait for it.
+// list when organizations are on), then its teams. They create at most the
+// personal organization, never the profile, so they go unheld.
 function isWorkspaceStartup(url: URL) {
   return (
     url.pathname === "/api/proxy/api/feature-flags" ||

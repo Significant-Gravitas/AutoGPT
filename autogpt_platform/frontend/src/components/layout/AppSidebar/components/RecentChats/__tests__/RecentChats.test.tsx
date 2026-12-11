@@ -106,9 +106,11 @@ describe("RecentChats — empty + loading", () => {
     serve(groupChats(2));
     useOrgTeamStore.setState({ isLoaded: false });
     renderRecentChats();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(50);
-    });
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-slot="loading-spinner"]'),
+      ).not.toBeNull(),
+    );
 
     expect(screen.queryByText(/no conversations yet/i)).toBeNull();
     expect(requests).toEqual([]);
