@@ -154,9 +154,9 @@ def coerce(field: CollectionField, value: Any) -> Any:
 
 
 def infer_type(value: Any) -> FieldType:
-    if _names_a_file(value) or (
-        isinstance(value, list) and value and all(_names_a_file(v) for v in value)
-    ):
+    # A file field skips empty entries, so inferring one does too.
+    named = [v for v in value if v is not None] if isinstance(value, list) else []
+    if _names_a_file(value) or (named and all(_names_a_file(v) for v in named)):
         return FieldType.FILE
     if isinstance(value, bool):
         return FieldType.CHECKBOX

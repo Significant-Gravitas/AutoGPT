@@ -71,6 +71,7 @@ def test_each_type_stores_converts_and_refuses(
         ("workspace://f-1", FieldType.FILE),
         ([{"file_id": "f-1", "name": "receipt.pdf"}], FieldType.FILE),
         ({"file_id": "f-1"}, FieldType.FILE),
+        ([None, "workspace://f-1"], FieldType.FILE),
     ],
 )
 def test_an_unknown_field_is_added_with_the_inferred_type(

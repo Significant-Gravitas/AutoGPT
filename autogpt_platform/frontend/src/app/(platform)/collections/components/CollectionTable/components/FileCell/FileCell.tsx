@@ -13,9 +13,9 @@ import {
   fileRefs,
   hasPicture,
   MAX_FILES_PER_CELL,
-  pictureURL,
   type FileRef,
 } from "./helpers";
+import { FilePicture } from "./FilePicture";
 import { useFileCell } from "./useFileCell";
 
 interface Props {
@@ -101,11 +101,9 @@ function FileChip({
   return (
     <div className="flex max-w-full flex-col gap-1">
       {hasPicture(fileRef) ? (
-        // eslint-disable-next-line @next/next/no-img-element -- the preview route sizes the picture
-        <img
-          src={pictureURL(fileRef, width)}
-          alt={fileRef.name}
-          loading="lazy"
+        <FilePicture
+          fileRef={fileRef}
+          width={width}
           className={cn(
             "rounded-md object-cover",
             large ? "max-h-64 w-full max-w-80" : "size-10",

@@ -25,7 +25,9 @@ export function fileRefs(value: unknown): FileRef[] {
  *  its size limit; an SVG is previewed as text, so it draws none. */
 export function hasPicture(ref: FileRef) {
   const kind = previewKind(ref);
-  return !ref.removed && (kind === "image" || kind === "pdf");
+  // The route draws a PDF by its MIME type; a ".pdf" name alone gets a 415.
+  const pdf = kind === "pdf" && ref.mime.toLowerCase() === "application/pdf";
+  return !ref.removed && (kind === "image" || pdf);
 }
 
 export function downloadURL(ref: FileRef) {

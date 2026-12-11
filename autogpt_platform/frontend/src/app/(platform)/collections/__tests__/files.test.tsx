@@ -1,6 +1,7 @@
 import { TEST_BACKEND_BASE_URL } from "@/app/(platform)/copilot/__tests__/sse-helpers";
 import { server } from "@/mocks/mock-server";
 import {
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -16,11 +17,13 @@ import {
 } from "../components/CollectionTable/components/FileCell/helpers";
 import { runInputs } from "../components/RowButtons/helpers";
 
+const toast = vi.hoisted(() => vi.fn());
+
 vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/components/molecules/Toast/use-toast")
   >()),
-  useToast: () => ({ toast: vi.fn(), dismiss: vi.fn() }),
+  useToast: () => ({ toast, dismiss: vi.fn() }),
 }));
 
 vi.mock("next/navigation", async (importOriginal) => ({
@@ -205,6 +208,7 @@ test("adding a file uploads it for the collection, and removing one keeps the re
     expect(screen.queryByRole("img", { name: "lunch.png" })).toBeNull(),
   );
   expect(screen.getByRole("link", { name: /taxi\.pdf/ })).toBeDefined();
+  expect(screen.getByText("old.pdf · file removed")).toBeDefined();
 });
 
 test("a file that lands after the row changed is saved against the row as it is now", async () => {
@@ -224,19 +228,22 @@ test("a file that lands after the row changed is saved against the row as it is 
   );
   render(<CollectionViewPage />);
 
-  await userEvent.upload(
-    await screen.findByLabelText("Choose a file for receipt of Lunch"),
-    new File(["%PDF-1.4"], "taxi.pdf", { type: "application/pdf" }),
-  );
-  await userEvent.click(
-    screen.getByRole("button", {
-      name: "Remove lunch.png from receipt of Lunch",
-    }),
-  );
-  await waitFor(() =>
-    expect(screen.queryByRole("img", { name: "lunch.png" })).toBeNull(),
-  );
-  release();
+  try {
+    await userEvent.upload(
+      await screen.findByLabelText("Choose a file for receipt of Lunch"),
+      new File(["%PDF-1.4"], "taxi.pdf", { type: "application/pdf" }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Remove lunch.png from receipt of Lunch",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("img", { name: "lunch.png" })).toBeNull(),
+    );
+  } finally {
+    release();
+  }
 
   await waitFor(() => expect(saved).toHaveLength(2));
   expect(saved[1]).toEqual({
@@ -259,14 +266,54 @@ test("only an image or PDF the preview route can draw gets a picture", () => {
     size: 11_000_000,
   };
   const live = { ...OLD, removed: false };
+  const renamed = { ...logo, file_id: "f-renamed", name: "logo.pdf" };
+  const untyped = { ...live, mime: "application/octet-stream" };
 
-  expect([logo, scan, live, LUNCH].map(hasPicture)).toEqual([
+  expect([logo, scan, live, LUNCH, renamed, untyped].map(hasPicture)).toEqual([
     false,
     false,
     true,
     true,
+    false,
+    false,
   ]);
   expect(firstImage([logo, scan, LUNCH])).toEqual(LUNCH);
+});
+
+test("a picture the preview route can't draw shows its file by name instead", async () => {
+  serve();
+  render(<CollectionViewPage />);
+
+  const table = within(await screen.findByRole("table"));
+  fireEvent.error(await table.findByRole("img", { name: "lunch.png" }));
+
+  await waitFor(() =>
+    expect(table.queryByRole("img", { name: "lunch.png" })).toBeNull(),
+  );
+  expect(table.getByRole("link", { name: /lunch\.png/ })).toBeDefined();
+});
+
+test("a file saved outside its collection's folder is attached, and says where it went", async () => {
+  const { saved } = serve();
+  const unfiled =
+    "Saved at the top of your files, as its collection's folder couldn't be made: a folder holds the most it takes";
+  server.use(
+    http.post(`${TEST_BACKEND_BASE_URL}/api/collections/expenses/files`, () =>
+      HttpResponse.json({ ...TAXI, unfiled }),
+    ),
+  );
+  render(<CollectionViewPage />);
+
+  await userEvent.upload(
+    await screen.findByLabelText("Choose a file for receipt of Lunch"),
+    new File(["%PDF-1.4"], "taxi.pdf", { type: "application/pdf" }),
+  );
+
+  await waitFor(() => expect(saved).toHaveLength(1));
+  expect(toast).toHaveBeenCalledWith({
+    title: "Added outside the collection's folder",
+    description: unfiled,
+  });
 });
 
 test("a row button passes a file field as its first file's reference", () => {
