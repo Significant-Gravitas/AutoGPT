@@ -9,7 +9,7 @@ import {
 import { expectTypingKept } from "@/tests/integrations/typing";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { delay, http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   renderHost,
@@ -213,14 +213,19 @@ describe("a key pasted into the chat box", () => {
     expect(requests.streamBodies[0]).not.toContain(OPENAI_KEY);
   });
 
-  it("leaves the box once saved, even when the list of connections never refreshes", async () => {
+  it("leaves the box once saved, before the list of connections has refreshed", async () => {
     const requests = arrange();
-    let refreshes = 0;
+    let heldRefreshes = 0;
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     server.use(
       http.get("*/api/integrations/credentials", async () => {
         if (requests.created.length > 0) {
-          refreshes += 1;
-          await delay("infinite");
+          heldRefreshes += 1;
+          await released;
+          heldRefreshes -= 1;
         }
         return HttpResponse.json([]);
       }),
@@ -238,7 +243,10 @@ describe("a key pasted into the chat box", () => {
     await waitFor(() =>
       expect(composer().textContent).toMatch(/^Use this key: OpenAI key \(/),
     );
-    await waitFor(() => expect(refreshes).toBeGreaterThan(0));
+    await waitFor(() => expect(heldRefreshes).toBeGreaterThan(0));
+
+    release();
+    await waitFor(() => expect(heldRefreshes).toBe(0));
   });
 
   it("is sent as typed, key included, when the offer is ignored", async () => {

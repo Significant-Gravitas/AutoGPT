@@ -8,7 +8,7 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
-import { delay, http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ChatContainer } from "../components/ChatContainer/ChatContainer";
 import { CopilotModals } from "../components/CopilotModals/CopilotModals";
@@ -188,14 +188,19 @@ describe("saving a pasted key", () => {
     );
   });
 
-  test("in an expert's chat leaves the box once shared, even when the expert's list never refreshes", async () => {
+  test("in an expert's chat leaves the box once shared, before the expert's list has refreshed", async () => {
     const requests = arrange();
-    let refreshes = 0;
+    let heldRefreshes = 0;
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     server.use(
       http.get("*/api/experts/:expertId/credentials", async () => {
         if (requests.grants.length > 0) {
-          refreshes += 1;
-          await delay("infinite");
+          heldRefreshes += 1;
+          await released;
+          heldRefreshes -= 1;
         }
         return HttpResponse.json([]);
       }),
@@ -215,7 +220,10 @@ describe("saving a pasted key", () => {
         /^Use this key: OpenAI key \(/,
       ),
     );
-    await waitFor(() => expect(refreshes).toBeGreaterThan(0));
+    await waitFor(() => expect(heldRefreshes).toBeGreaterThan(0));
+
+    release();
+    await waitFor(() => expect(heldRefreshes).toBe(0));
   });
 
   test("in Otto's chat names Otto and shares it with no expert", async () => {
