@@ -1896,7 +1896,7 @@ async def test_a_burst_answered_through_the_route_starts_one_turn_past_a_step_ca
     session = await _new_session(test_user_id)
     post = _Post()
     with (
-        patch("backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)),
+        patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True)),
         patch("backend.copilot.tools.get_tool", return_value=post),
     ):
         cards = [await _hold(session, test_user_id, text) for text in "abc"]
@@ -1934,7 +1934,7 @@ async def test_an_answer_from_outside_the_chat_starts_its_turn_at_once(
     """/home and the Expert page cannot continue a chat, so an answer there
     never waits for the chat's other cards."""
     session = await _new_session(test_user_id)
-    with patch("backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)):
+    with patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True)):
         answered, waiting = [await _hold(session, test_user_id, t) for t in "ab"]
         dispatch = AsyncMock()
         with patch("backend.copilot.executor.utils.dispatch_turn", dispatch):
@@ -1957,7 +1957,7 @@ async def test_a_chat_lists_its_answered_cards_until_their_calls_run(
     """What lets the chat's box show an answer it waits on after a reload."""
     session = await _new_session(test_user_id)
     with (
-        patch("backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)),
+        patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True)),
         patch("backend.copilot.tools.get_tool", return_value=_Post()),
     ):
         answered, waiting = [await _hold(session, test_user_id, t) for t in "ab"]

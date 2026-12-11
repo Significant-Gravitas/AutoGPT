@@ -25,6 +25,7 @@ from backend.data.llm_registry import llm_models
 from backend.data.llm_registry.catalog import get_catalog
 from backend.data.llm_registry.catalog_model import CATALOG_SCHEMA_VERSION, CatalogModel
 from backend.data.llm_registry.llm_models import retired_model_fallback
+from backend.util.llm.attachments import check_model_accepts
 
 CATALOG = get_catalog()
 
@@ -119,8 +120,10 @@ PROVIDER_SHUTDOWNS: dict[str, str] = {
     "unbiased/pareto": "google/gemini-4-hydrogen",
     "google/gemini-3.1-flash-lite-preview": "google/gemini-3.1-flash-lite",
     "google/gemini-3.5-flash": "google/gemini-3.8-flash",
-    # Dated: OpenRouter's expiration_date (Phi-4, Mistral Medium 3.5), OpenAI's
-    # and Anthropic's deprecation pages above. GPT-5.1 goes to gpt-6.1-sol, the
+    # Dated: OpenRouter's expiration_date (Phi-4), Mistral's models page
+    # (https://docs.mistral.ai/getting-started/models/, read 2026-12-09: Medium
+    # 3.5 and Large 3 retire 2027-04-30, alternative Large 4), OpenAI's and
+    # Anthropic's deprecation pages above. GPT-5.1 goes to gpt-6.1-sol, the
     # same price as the listed gpt-6.2-sol. gpt-5.3-codex (shut 2027-04-01)
     # stays on: it is the Codex block's own default, which moves with that block.
     "microsoft/phi-4": "xiaomi/mimo-v2.6-flash",
@@ -130,8 +133,15 @@ PROVIDER_SHUTDOWNS: dict[str, str] = {
     "gpt-4.1-mini-2025-04-14": "gpt-6-luna",
     "claude-opus-4-5-20251101": "claude-opus-5-5",
     "mistralai/mistral-medium-3-5": "mistralai/mistral-large-4-0",
+    "mistralai/mistral-large-2512": "mistralai/mistral-large-4-0",
     "gpt-5.1-2025-11-13": "gpt-6.1-sol",
     "gpt-5.4-nano-2026-03-17": "gpt-6-luna",
+    # Read 2026-12-10: Mistral's models page
+    # (https://docs.mistral.ai/getting-started/models/) and OpenRouter's
+    # expiration_date both retire Codestral 2508 on 2026-12-31. Mistral lists
+    # no alternative and no code model of its own stays on; Small 4 unifies
+    # instruct, reasoning and coding.
+    "mistralai/codestral-2508": "mistralai/mistral-small-2603",
 }
 # Still served when switched off: these run as themselves until shutdown_at.
 STILL_SERVED = frozenset(
@@ -152,8 +162,10 @@ STILL_SERVED = frozenset(
         "gpt-4.1-mini-2025-04-14",
         "claude-opus-4-5-20251101",
         "mistralai/mistral-medium-3-5",
+        "mistralai/mistral-large-2512",
         "gpt-5.1-2025-11-13",
         "gpt-5.4-nano-2026-03-17",
+        "mistralai/codestral-2508",
     }
 )
 
@@ -181,6 +193,33 @@ def test_models_their_provider_shuts_down_are_switched_off(
         assert retired_model_fallback(slug) is None
         monkeypatch.setattr(llm_models, "_today", lambda: shutdown_at)
     assert retired_model_fallback(slug) == LLMModel(replacement)
+
+
+def test_codestral_falls_back_to_a_cheaper_current_mistral_model():
+    """A saved Codestral node runs Mistral Small 4 from 2026-12-31, on the
+    same OpenRouter credentials, at a lower rate and with room for the same
+    prompts. Small 4 reads no PDF files, so a node that sends one fails
+    before any call, naming the model."""
+    by_slug = {m.slug: m for m in CATALOG.models}
+    codestral = by_slug["mistralai/codestral-2508"]
+    small = by_slug[codestral.fallback_model_slug or ""]
+
+    assert small.slug == "mistralai/mistral-small-2603"
+    assert small.is_enabled and small.shutdown_at is None
+    assert (small.provider, small.creator) == (codestral.provider, codestral.creator)
+    assert small.context_window >= codestral.context_window
+    assert small.cost and codestral.cost
+    assert small.cost.run_credits == codestral.cost.run_credits
+    assert (small.cost.input_credits_per_1m or 0) < (
+        codestral.cost.input_credits_per_1m or 0
+    )
+    assert (small.cost.output_credits_per_1m or 0) < (
+        codestral.cost.output_credits_per_1m or 0
+    )
+
+    check_model_accepts(LLMModel.CODESTRAL, {"pdf"})
+    with pytest.raises(ValueError, match="Mistral Small 4 can't read PDF files"):
+        check_model_accepts(LLMModel.MISTRAL_SMALL_4, {"pdf"})
 
 
 # Models shut down with their provider's whole service, or for every account
@@ -241,7 +280,7 @@ def test_models_shut_down_with_their_provider_are_switched_off(slug: str):
 SWITCHED_OFF_FOR_AGE: dict[str, str] = {
     "amazon/nova-micro-v1": "mistralai/ministral-8b-2512",
     "amazon/nova-lite-v1": "mistralai/ministral-14b-2512",
-    "amazon/nova-pro-v1": "mistralai/mistral-large-2512",
+    "amazon/nova-pro-v1": "mistralai/mistral-large-4-0",
     "gryphe/mythomax-l2-13b": "mistralai/ministral-8b-2512",
 }
 
