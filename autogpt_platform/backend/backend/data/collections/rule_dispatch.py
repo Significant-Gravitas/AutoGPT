@@ -244,7 +244,11 @@ async def _inputs(rule: CollectionRule, row: CollectionRow) -> dict[str, Any]:
     values: dict[str, Any] = {}
     for name, source in mapping.items():
         if source in paths:
-            values[name] = hops.get(row.id, {}).get(source)
+            value = hops.get(row.id, {}).get(source)
+            # A hop carries no field type; only a file cell holds file references.
+            values[name] = (
+                files.first_reference(value) if files.holds_files(value) else value
+            )
             continue
         field = fields.find(source)
         value = data.get(field.name) if field else None

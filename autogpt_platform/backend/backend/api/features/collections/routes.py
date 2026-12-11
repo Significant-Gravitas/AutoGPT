@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, ValidationError
 from backend.api.features.pages.resolve import owner_today
 from backend.api.features.workspace.service import store_workspace_upload
 from backend.copilot.rate_limit import enforce_payment_paywall
-from backend.data.collections import db
+from backend.data.collections import db, files
 from backend.data.collections.model import (
     MAX_COLLECTIONS_PER_USER,
     MAX_FIELD_NAME_CHARS,
@@ -110,6 +110,14 @@ class StaleRow(BaseModel):
 
 class NoteRequest(BaseModel):
     body: str = Field(min_length=1, max_length=MAX_NOTE_CHARS)
+
+
+class CollectionFileUpload(FileRef):
+    unfiled: str | None = Field(
+        default=None,
+        description="Why the file is at the top of the owner's files rather than in "
+        "its collection's folder.",
+    )
 
 
 class OwnedRows(BaseModel):
@@ -233,19 +241,20 @@ async def upload_file(
     collection_id: CollectionID,
     file: UploadFile,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
-) -> FileRef:
-    """A file for a row's file field, stored in the owner's files under a folder
-    named for the collection; the row holds a reference to it."""
+) -> CollectionFileUpload:
+    """A file for a row's file field, stored in the owner's files in the
+    collection's folder; the row holds a reference to it."""
     await _require_flag(user_id)
     owned = await _owned(user_id, collection_id)
     stored = await store_workspace_upload(
         user_id, file, folder=f"/Collections/{_file_name(owned.name)}"
     )
-    return FileRef(
+    return CollectionFileUpload(
         file_id=stored.id,
         name=stored.name,
         mime=stored.mime_type,
         size=stored.size_bytes,
+        unfiled=await files.file_upload(user_id, owned.id, stored.id),
     )
 
 

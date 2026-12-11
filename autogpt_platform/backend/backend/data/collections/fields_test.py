@@ -68,6 +68,9 @@ def test_each_type_stores_converts_and_refuses(
         (["Brightline", "Oko Studio"], FieldType.MULTI_SELECT),
         ("cohort retention chart", FieldType.TEXT),
         ("sam@example.com", FieldType.TEXT),
+        ("workspace://f-1", FieldType.FILE),
+        ([{"file_id": "f-1", "name": "receipt.pdf"}], FieldType.FILE),
+        ({"file_id": "f-1"}, FieldType.FILE),
     ],
 )
 def test_an_unknown_field_is_added_with_the_inferred_type(
@@ -79,6 +82,12 @@ def test_an_unknown_field_is_added_with_the_inferred_type(
 
     assert fields.require("new").type is inferred
     assert fields.changed is True
+
+
+def test_a_file_field_given_no_files_is_empty() -> None:
+    fields = FieldSet([CollectionField(name="receipt", type=FieldType.FILE)])
+
+    assert fields.coerce_row({"receipt": []}, grow=False) == {"receipt": None}
 
 
 def test_the_field_past_the_limit_is_refused() -> None:

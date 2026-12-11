@@ -145,7 +145,8 @@ def coerce(field: CollectionField, value: Any) -> Any:
     if field.type is FieldType.LINK:
         return _link_refs(field, value)
     if field.type is FieldType.FILE:
-        return _file_refs(value)
+        # No files is an empty cell, never [], which a workflow input reads as text.
+        return _file_refs(value) or None
     if field.type is FieldType.MULTI_SELECT:
         items = value if isinstance(value, list) else [value]
         return [_option(item) for item in items if item is not None]
@@ -153,8 +154,8 @@ def coerce(field: CollectionField, value: Any) -> Any:
 
 
 def infer_type(value: Any) -> FieldType:
-    if _is_file_ref(value) or (
-        isinstance(value, list) and value and all(_is_file_ref(v) for v in value)
+    if _names_a_file(value) or (
+        isinstance(value, list) and value and all(_names_a_file(v) for v in value)
     ):
         return FieldType.FILE
     if isinstance(value, bool):
@@ -334,6 +335,13 @@ def _file_refs(value: Any) -> list[dict[str, Any]]:
 
 def _is_file_ref(value: Any) -> bool:
     return isinstance(value, str) and value.strip().startswith("workspace://")
+
+
+def _names_a_file(value: Any) -> bool:
+    """A file as a file field takes it: workspace://<id>, or a reference read back."""
+    return _is_file_ref(value) or (
+        isinstance(value, dict) and isinstance(value.get("file_id"), str)
+    )
 
 
 _FILE_KEYS = ("file_id", "name", "mime", "size")

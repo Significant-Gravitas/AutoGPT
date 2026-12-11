@@ -6413,7 +6413,7 @@
       "post": {
         "tags": ["collections"],
         "summary": "Upload File",
-        "description": "A file for a row's file field, stored in the owner's files under a folder\nnamed for the collection; the row holds a reference to it.",
+        "description": "A file for a row's file field, stored in the owner's files in the\ncollection's folder; the row holds a reference to it.",
         "operationId": "upload_collection_file",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -6443,7 +6443,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/FileRef" }
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionFileUpload"
+                }
               }
             }
           },
@@ -26528,6 +26530,27 @@
         "required": ["name", "type"],
         "title": "CollectionField"
       },
+      "CollectionFileUpload": {
+        "properties": {
+          "file_id": { "type": "string", "title": "File Id" },
+          "name": { "type": "string", "title": "Name" },
+          "mime": { "type": "string", "title": "Mime" },
+          "size": { "type": "integer", "title": "Size" },
+          "removed": {
+            "type": "boolean",
+            "title": "Removed",
+            "default": false
+          },
+          "unfiled": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Unfiled",
+            "description": "Why the file is at the top of the owner's files rather than in its collection's folder."
+          }
+        },
+        "type": "object",
+        "required": ["file_id", "name", "mime", "size"],
+        "title": "CollectionFileUpload"
+      },
       "CollectionInfo": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -31916,19 +31939,6 @@
           "file"
         ],
         "title": "FieldType"
-      },
-      "FileRef": {
-        "properties": {
-          "file_id": { "type": "string", "title": "File Id" },
-          "name": { "type": "string", "title": "Name" },
-          "mime": { "type": "string", "title": "Mime" },
-          "size": { "type": "integer", "title": "Size" },
-          "removed": { "type": "boolean", "title": "Removed", "default": false }
-        },
-        "type": "object",
-        "required": ["file_id", "name", "mime", "size"],
-        "title": "FileRef",
-        "description": "One file in a file cell: a reference to the owner's workspace file."
       },
       "FinalizeRequest": {
         "properties": {
