@@ -36,10 +36,11 @@ from __future__ import annotations
 import logging
 import signal
 import subprocess
-import sys
 import time
 from collections.abc import Callable, Sequence
 from typing import Protocol
+
+from . import packaged
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,15 @@ SUPERVISE_OPTION = "--supervise"
 # Exit codes after which the daemon isn't started again, as in the systemd
 # unit (`Restart=on-failure` with `RestartPreventExitStatus=77 78`).
 STOP_CODES = frozenset({0, 77, 78})
+# What `start` ends with when it stopped because it was asked to if
+# nothing was using this computer, and nothing was
+# (local_state.ask_to_stop_if_idle). It is the daemon's yes, which its
+# asker reads here as well as in the daemon's last word: that word may not
+# get written (a home folder that stalls, a full disk), and a yes that was
+# only there left the asker with a daemon that had stopped, no word of
+# why, and nothing started in its place. Not a stop code: where nobody
+# waits for the answer, the daemon is started again.
+IDLE_STOP = 79
 # The pause before the first try, systemd's RestartSec. It doubles after
 # each run that ended sooner than SETTLED_SECONDS, up to the longest, so a
 # daemon that can't stay up isn't started in a tight loop; one that ran
@@ -134,7 +144,8 @@ def supervise(
 def daemon_command(arguments: Sequence[str]) -> list[str]:
     """The command that runs the daemon itself for a supervisor started with
     `arguments` (its own, without the program): the same ones without the
-    option that asked for the supervisor, run by this interpreter.
+    option that asked for the supervisor, run as this shim is
+    (packaged.shim_command).
 
     However the option was written. argparse takes any beginning of a long
     option that no other option shares, `--supervis` say, and a daemon
@@ -144,9 +155,7 @@ def daemon_command(arguments: Sequence[str]) -> list[str]:
     option is the option: argparse reads nothing that starts with `--` as
     another option's value."""
     return [
-        sys.executable,
-        "-m",
-        "autogpt_local_executor",
+        *packaged.shim_command(),
         *(argument for argument in arguments if not _is_the_option(argument)),
     ]
 
@@ -231,6 +240,7 @@ def run_supervised(arguments: Sequence[str]) -> int:
 
 __all__ = [
     "FIRST_PAUSE_SECONDS",
+    "IDLE_STOP",
     "LONGEST_PAUSE_SECONDS",
     "SETTLED_SECONDS",
     "STOP_CODES",

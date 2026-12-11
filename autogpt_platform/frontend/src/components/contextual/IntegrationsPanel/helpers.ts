@@ -51,6 +51,7 @@ const PROVIDER_DISPLAY_NAME_OVERRIDES: Record<string, string> = {
   e2b: "E2B",
   d_id: "D-ID",
   dataforseo: "DataForSEO",
+  heygen: "HeyGen",
   ideogram: "Ideogram",
   jina: "Jina",
   linkedin: "LinkedIn",

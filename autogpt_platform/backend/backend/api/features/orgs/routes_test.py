@@ -3347,7 +3347,7 @@ class TestPersonalOrgBootstrapOnDemand:
     async def test_lock_loser_waits_for_winner(self, mocker):
         from backend.api.features.orgs.db import get_user_default_team
 
-        mocker.patch("backend.api.features.orgs.db.asyncio.sleep", AsyncMock())
+        mocker.patch("backend.api.features.orgs.db.sleep", AsyncMock())
         self.redis.set = AsyncMock(return_value=None)  # lock not acquired
         member = MagicMock()
         member.orgId = "org-from-winner"

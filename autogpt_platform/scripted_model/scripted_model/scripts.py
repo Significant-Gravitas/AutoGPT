@@ -31,7 +31,13 @@ as a model reads an id out of what a tool returned: in place of the value,
 ``{"$from_tool_result": {"tool": "<tool>", "pattern": "<regex>"}}`` takes the
 first group the pattern matches in a result of that tool from the last turn:
 the last such result with a match whose first group took part (an optional
-group can match empty-handed).
+group can match empty-handed). With ``"any_turn": true`` it reads every turn's
+results, newest first, as a model does when it acts on an id once the user has
+answered: a review approved in a later message, say.
+
+``{"$from_user_text": {"pattern": "<regex>"}}`` reads the value from what the
+user said instead, as a model reads a URL out of the user's message: the
+first group of the pattern's last match in the user's own words.
 """
 
 import json
@@ -52,6 +58,7 @@ TAG = re.compile(r"<(/?)([A-Za-z][\w-]*)(?:\s[^>]*)?>")
 DEFAULT_TITLE = "Scripted chat"
 
 FROM_TOOL_RESULT = "$from_tool_result"
+FROM_USER_TEXT = "$from_user_text"
 
 
 class ScriptError(Exception):
@@ -69,10 +76,20 @@ class Usage:
 @dataclass(frozen=True)
 class Capture:
     """A tool call argument read from a result the platform sent back: the
-    first group ``pattern`` matches in the last turn's results of ``tool``, from
-    the last one with a match whose first group took part."""
+    first group ``pattern`` matches in the last turn's results of ``tool``
+    (every turn's, with ``any_turn``), from the last one with a match whose
+    first group took part."""
 
     tool: str
+    pattern: re.Pattern[str]
+    any_turn: bool = False
+
+
+@dataclass(frozen=True)
+class UserTextCapture:
+    """A tool call argument read from what the user said: the first group of
+    ``pattern``'s last match, in the user's own words, that has it."""
+
     pattern: re.Pattern[str]
 
 
@@ -264,10 +281,13 @@ def _tool_call(where: str, raw: Any) -> ToolCall:
 
 
 def _arguments(where: str, value: Any) -> Any:
-    """``value`` with each ``{"$from_tool_result": ...}`` read as a Capture."""
+    """``value`` with each ``{"$from_tool_result": ...}`` read as a Capture
+    and each ``{"$from_user_text": ...}`` as a UserTextCapture."""
     if isinstance(value, dict):
         if FROM_TOOL_RESULT in value:
             return _capture(where, value)
+        if FROM_USER_TEXT in value:
+            return _user_text_capture(where, value)
         return {key: _arguments(f"{where}.{key}", v) for key, v in value.items()}
     if isinstance(value, list):
         return [_arguments(f"{where}[{i}]", v) for i, v in enumerate(value)]
@@ -279,14 +299,33 @@ def _capture(where: str, raw: dict[str, Any]) -> Capture:
         _object(raw, where, required={FROM_TOOL_RESULT})[FROM_TOOL_RESULT],
         f"{where} {FROM_TOOL_RESULT}",
         required={"tool", "pattern"},
+        optional={"any_turn"},
     )
+    any_turn = spec.get("any_turn", False)
+    if not isinstance(any_turn, bool):
+        raise ScriptError(f"{where}: 'any_turn' must be true or false")
+    return Capture(
+        tool=str(spec["tool"]), pattern=_pattern(where, spec), any_turn=any_turn
+    )
+
+
+def _user_text_capture(where: str, raw: dict[str, Any]) -> UserTextCapture:
+    spec = _object(
+        _object(raw, where, required={FROM_USER_TEXT})[FROM_USER_TEXT],
+        f"{where} {FROM_USER_TEXT}",
+        required={"pattern"},
+    )
+    return UserTextCapture(pattern=_pattern(where, spec))
+
+
+def _pattern(where: str, spec: dict[str, Any]) -> re.Pattern[str]:
     try:
         pattern = re.compile(str(spec["pattern"]))
     except re.error as error:
         raise ScriptError(f"{where}: 'pattern' is not a regular expression: {error}")
     if pattern.groups < 1:
         raise ScriptError(f"{where}: 'pattern' needs a group to read the value from")
-    return Capture(tool=str(spec["tool"]), pattern=pattern)
+    return pattern
 
 
 def _usage(where: str, raw: Any) -> Usage:

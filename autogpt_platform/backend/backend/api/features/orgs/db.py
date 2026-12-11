@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from asyncio import sleep
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 
@@ -76,7 +77,7 @@ async def _bootstrap_personal_org(user_id: str) -> str | None:
         return None
     if not acquired:
         for _ in range(40):
-            await asyncio.sleep(0.25)
+            await sleep(0.25)
             member = await _find_personal_org_member(user_id)
             if member is not None:
                 return member.orgId
@@ -298,6 +299,10 @@ async def create_org(
     description: str | None = None,
 ) -> OrgResponse:
     """Create a team organization and make the user the owner.
+
+    The organizations journey makes its team organizations with the same rows
+    (``TEAM_ORG_INSERT`` in ``frontend/src/playwright/journeys/organizations.ts``)
+    while creating one is off in hosted CI; change both together.
 
     Raises:
         ValueError: If the slug is already taken by another org or alias.

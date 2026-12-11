@@ -41,6 +41,7 @@ export function DialogWrap({
   className,
   isForceOpen,
   handleClose,
+  handleCloseAutoFocus,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [hasVerticalScrollbar, setHasVerticalScrollbar] = useState(false);
@@ -113,6 +114,7 @@ export function DialogWrap({
         onPointerDownOutside={handlePointerDownOutside}
         onFocusOutside={handleFocusOutside}
         onEscapeKeyDown={handleEscapeKeyDown}
+        onCloseAutoFocus={handleCloseAutoFocus}
         data-slot="dialog-popup"
         className={cn(
           modalStyles.content,
