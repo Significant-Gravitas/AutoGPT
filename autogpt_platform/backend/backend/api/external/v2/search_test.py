@@ -6,6 +6,9 @@ import pytest_mock
 from fastapi import Response
 from prisma.enums import APIKeyPermission
 
+from backend.blocks.basic import StoreValueBlock
+from backend.blocks.collections import AddToCollectionBlock
+
 from .models import SearchContentType
 from .pagination import PageRequest
 from .search import search
@@ -65,3 +68,30 @@ async def test_library_agents_outside_the_organization_are_left_out(
     )
 
     assert [r.content_id for r in found.items] == ["mine-in-a", "untagged", "block-1"]
+
+
+async def test_blocks_behind_a_feature_flag_are_left_out_even_where_it_is_on(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    flagged, plain = AddToCollectionBlock().id, StoreValueBlock().id
+    mocker.patch("backend.api.external.v2.search.enforce", new_callable=AsyncMock)
+    mocker.patch(
+        "backend.api.external.v2.search.unified_hybrid_search",
+        new_callable=AsyncMock,
+        return_value=([_row("BLOCK", flagged), _row("BLOCK", plain)], 2),
+    )
+    mocker.patch(
+        "backend.util.feature_flag.is_feature_enabled",
+        AsyncMock(return_value=True),
+    )
+
+    found = await search(
+        response=Response(),
+        query="collection",
+        content_types=[SearchContentType.BLOCK],
+        category=None,
+        page=PageRequest(limit=25),
+        auth=_AUTH,
+    )
+
+    assert [r.content_id for r in found.items] == [plain]

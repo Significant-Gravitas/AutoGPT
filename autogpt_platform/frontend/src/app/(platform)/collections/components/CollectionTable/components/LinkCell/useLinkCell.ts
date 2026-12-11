@@ -51,5 +51,9 @@ export function useLinkCell({ column, row, onSave }: Args) {
     remove,
     options: (results.data ?? []).filter((ref) => !ids.includes(ref.id)),
     isSearching: results.isFetching,
+    isError: results.isError,
+    retry() {
+      void results.refetch();
+    },
   };
 }

@@ -33,6 +33,7 @@ from backend.api.features.search.embeddings import (
     embed_query,
     embedding_to_vector_string,
 )
+from backend.blocks import get_blocks
 from backend.data.db import query_raw_with_schema
 from backend.util.sql import escape_like
 
@@ -521,6 +522,22 @@ async def unified_hybrid_search(
     logger.info(f"Unified hybrid search: {len(results)} results, {total} total")
 
     return results, total
+
+
+def without_flagged_blocks(rows: list[HybridSearchRow]) -> list[HybridSearchRow]:
+    """*rows* without the blocks that declare a ``feature_flag``, hidden from
+    everyone: the public store search has no user to read the flag for."""
+    flagged = {
+        block_id
+        for block_id, block_cls in get_blocks().items()
+        if block_cls.feature_flag is not None
+    }
+    return [
+        row
+        for row in rows
+        if row["content_type"] != ContentType.BLOCK.value
+        or row["content_id"] not in flagged
+    ]
 
 
 # ============================================================================

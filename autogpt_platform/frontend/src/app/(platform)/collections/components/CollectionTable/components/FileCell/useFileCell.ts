@@ -1,7 +1,7 @@
-import type { FileRef } from "@/app/api/__generated__/models/fileRef";
+import type { FileRef } from "./helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { uploadCollectionFileDirect } from "@/lib/direct-upload";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 interface Args {
   collectionID?: string;
@@ -13,13 +13,25 @@ export function useFileCell({ collectionID, refs, onSave }: Args) {
   const { toast } = useToast();
   const picker = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  // An upload outlasts its render; save against the row as it is when it lands.
+  const latest = useRef({ refs, onSave });
+  useEffect(() => {
+    latest.current = { refs, onSave };
+  });
 
   async function add(files: FileList | null) {
     if (!collectionID || !files?.length) return;
     setUploading(true);
     try {
       const added = await uploadCollectionFileDirect(collectionID, files[0]);
-      await onSave([...refs, added].map(asWrite));
+      if (added.unfiled) {
+        toast({
+          title: "Added outside the collection's folder",
+          description: added.unfiled,
+        });
+      }
+      const now = latest.current;
+      await now.onSave([...now.refs, added].map(asWrite));
     } catch (error) {
       toast({
         title: "That file couldn't be added",

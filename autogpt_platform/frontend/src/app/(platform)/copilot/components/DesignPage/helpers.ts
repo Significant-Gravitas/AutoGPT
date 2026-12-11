@@ -18,6 +18,15 @@ export function parsePageOutput(part: ToolUIPart): PageOutput | null {
   return output as unknown as PageOutput;
 }
 
+/** What the card says when the backend cut a long table short, and where the
+ * whole of it is. */
+export function clippedNote(opensInPages: boolean, canApply: boolean) {
+  const lead = "Long tables are shortened in this card.";
+  if (opensInPages) return `${lead} Open it in Pages to see every row.`;
+  if (canApply) return `${lead} Apply it to see every row on the page.`;
+  return lead;
+}
+
 /** Whether the stored page moved on since this preview was drawn, or, for a
  * new page, whether this chat already saved one. */
 export function isOutdated(

@@ -28,7 +28,7 @@ from .model import (
     StoredChange,
     Writer,
 )
-from .rule_model import MAX_RULE_DEPTH, NO_CAUSE, RuleCause
+from .rule_model import MAX_RULE_DEPTH, TAKE_BACK, RuleCause
 from .writers import library_entries
 
 
@@ -67,7 +67,7 @@ async def saved(
     if kind != "changed":
         return
     was, held = _data(before.pending), _data(after.pending)
-    newly = {k: v for k, v in held.items() if was.get(k) != v}
+    newly = {k: v for k, v in held.items() if k not in was or was[k] != v}
     held_changes = await _diff(tx, {k: new.get(k) for k in newly}, newly, collection)
     if held_changes:
         await _record(
@@ -92,12 +92,14 @@ async def links_cleared(
             writer,
             "link_cleared",
             changes,
-            RuleCause(run_id=cause.run_id, session_id=cause.session_id),
+            RuleCause(
+                run_id=cause.run_id, session_id=cause.session_id, quiet=cause.quiet
+            ),
         )
 
 
 async def restored(tx: Any, row: CollectionRow, collection: Collection) -> None:
-    await _record(tx, row, collection, OWNER, "restored", {}, NO_CAUSE)
+    await _record(tx, row, collection, OWNER, "restored", {}, TAKE_BACK)
 
 
 async def relinked(
@@ -105,7 +107,7 @@ async def relinked(
 ) -> None:
     changes = await _diff(tx, _data(before.data), _data(after.data), collection)
     if changes:
-        await _record(tx, after, collection, OWNER, "relinked", changes, NO_CAUSE)
+        await _record(tx, after, collection, OWNER, "relinked", changes, TAKE_BACK)
 
 
 async def rule_ran(
@@ -194,7 +196,9 @@ async def _record(
     *,
     ran: RuleRan | None = None,
 ) -> None:
-    watched = collection.activeRules > 0 and cause.depth < MAX_RULE_DEPTH
+    watched = (
+        collection.activeRules > 0 and cause.depth < MAX_RULE_DEPTH and not cause.quiet
+    )
     await CollectionRowChange.prisma(tx).create(
         data={
             "rowId": row.id,
@@ -214,9 +218,12 @@ async def _record(
             **({"meta": SafeJson(ran.model_dump())} if ran else {}),
         }
     )
+    # A change still waiting for the rule dispatcher is its queue entry: kept
+    # until claimed, however many newer changes the row has.
     await execute_raw_with_schema(
-        'DELETE FROM {schema_prefix}"CollectionRowChange" WHERE "rowId" = $1 AND "id" '
-        'NOT IN (SELECT "id" FROM {schema_prefix}"CollectionRowChange" WHERE "rowId" = $1 '
+        'DELETE FROM {schema_prefix}"CollectionRowChange" WHERE "rowId" = $1 AND '
+        'NOT "ruleCheck" AND "id" NOT IN (SELECT "id" FROM '
+        '{schema_prefix}"CollectionRowChange" WHERE "rowId" = $1 '
         f'ORDER BY "at" DESC, "id" DESC LIMIT {MAX_CHANGES_PER_ROW})',
         row.id,
         client=tx,

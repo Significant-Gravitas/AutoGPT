@@ -14,9 +14,15 @@ from fastapi import HTTPException, UploadFile
 from fastapi.routing import APIRoute
 from pytest_snapshot.plugin import Snapshot
 
-from backend.api.features.blocks.routes import router, upload_file
+from backend.api.features.blocks.routes import (
+    _get_cached_blocks,
+    router,
+    upload_file,
+)
 from backend.api.rest_api import app as real_app
 from backend.blocks._base import DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
+from backend.blocks.basic import StoreValueBlock
+from backend.blocks.collections import AddToCollectionBlock
 from backend.util.exceptions import InsufficientBalanceError
 
 
@@ -160,6 +166,37 @@ def test_get_graph_blocks(
         json.dumps(response_data, indent=2, sort_keys=True),
         "blks_all",
     )
+
+
+@pytest.fixture
+def uncached_blocks():
+    _get_cached_blocks.cache_clear()
+    yield
+    _get_cached_blocks.cache_clear()
+
+
+@pytest.mark.usefixtures("uncached_blocks")
+@pytest.mark.parametrize("flag_on", [True, False])
+def test_get_graph_blocks_lists_a_flagged_block_only_while_its_flag_is_on(
+    mocker: pytest_mock.MockFixture, flag_on: bool
+) -> None:
+    flagged, plain = AddToCollectionBlock(), StoreValueBlock()
+    mocker.patch(
+        "backend.api.features.blocks.routes.get_blocks",
+        return_value={block.id: type(block) for block in (flagged, plain)},
+    )
+    mocker.patch("backend.data.credit.get_block_cost", return_value=[])
+    mocker.patch(
+        "backend.util.feature_flag.is_feature_enabled",
+        AsyncMock(return_value=flag_on),
+    )
+
+    response = client.get("/blocks")
+
+    assert response.status_code == 200
+    listed = {block["id"] for block in response.json()}
+    assert plain.id in listed
+    assert (flagged.id in listed) is flag_on
 
 
 def test_execute_graph_block(

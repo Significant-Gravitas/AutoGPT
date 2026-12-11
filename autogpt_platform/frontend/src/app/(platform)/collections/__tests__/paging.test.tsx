@@ -9,6 +9,8 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { expect, test, vi } from "vitest";
 import CollectionViewPage from "../[id]/page";
+import { CollectionTable } from "../components/CollectionTable/CollectionTable";
+import type { TableRow } from "../components/CollectionTable/helpers";
 
 vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
   ...(await importOriginal<
@@ -127,6 +129,48 @@ test("Load more follows the cursor until the last page", async () => {
   ]);
 });
 
+test("Load more after a cleared search shows none of the search's rows while it loads", async () => {
+  serve();
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.get(`${API}/rows`, async ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      if (params.get("search")) {
+        return HttpResponse.json({
+          rows: range(5, 7),
+          total: 2,
+          next_cursor: null,
+        });
+      }
+      const cursor = params.get("cursor");
+      if (cursor) await held;
+      const start = cursor ? Number(cursor.replace("after-", "")) : 0;
+      const end = Math.min(start + 3, 7);
+      return HttpResponse.json({
+        rows: range(start, end),
+        total: 7,
+        next_cursor: end < 7 ? `after-${end}` : null,
+      });
+    }),
+  );
+  render(<CollectionViewPage />);
+
+  expect(await screen.findByText("3 of 7 rows")).toBeDefined();
+  const search = screen.getByLabelText("Search rows");
+  await userEvent.type(search, "T-6");
+  expect(await screen.findByText("T-5")).toBeDefined();
+  await userEvent.clear(search);
+  expect(await screen.findByText("3 of 7 rows")).toBeDefined();
+  await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+
+  expect(screen.queryByText("T-5")).toBeNull();
+  release();
+  expect(await screen.findByText("T-5")).toBeDefined();
+});
+
 test("a header sorts the rows by its column, then the other way", async () => {
   const asked = serve();
   render(<CollectionViewPage />);
@@ -152,4 +196,34 @@ test("a header sorts the rows by its column, then the other way", async () => {
   const sorted = asked.filter((p) => p.get("sort") === "points");
   expect(sorted.map((p) => p.get("direction"))).toEqual(["asc", "desc"]);
   expect(sorted.every((p) => p.get("cursor") === null)).toBe(true);
+});
+
+test("Load more in a page section fetches what its buttons read through a link", async () => {
+  const asked = serve();
+  render(
+    <CollectionTable
+      collectionID="tickets"
+      columns={[{ field: "ticket", type: "text", options: [] }]}
+      rows={range(0, 3) as unknown as TableRow[]}
+      total={7}
+      nextCursor="after-3"
+      readOnly
+      buttons={[
+        {
+          label: "Ask the team",
+          library_agent_id: "lib-1",
+          graph_id: "graph-1",
+          graph_version: 1,
+          inputs: { ticket: "ticket", domain: "company.domain" },
+        },
+      ]}
+      onRunStarted={vi.fn()}
+    />,
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+
+  await waitFor(() => expect(asked).toHaveLength(1));
+  expect(asked[0].get("cursor")).toBe("after-3");
+  expect(asked[0].getAll("hops")).toEqual(["company.domain"]);
 });

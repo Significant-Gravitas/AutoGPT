@@ -13,6 +13,7 @@ import { useCopilotChatActions } from "../CopilotChatActionsProvider/useCopilotC
 import { GenericTool } from "../GenericTool/GenericTool";
 import {
   APPLY_MESSAGE,
+  clippedNote,
   DISCARD_MESSAGE,
   isOutdated,
   parsePageOutput,
@@ -25,7 +26,7 @@ interface Props {
 }
 
 export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
-  const { onSend } = useCopilotChatActions();
+  const { onSend, chatSurface } = useCopilotChatActions();
   const [isSent, setIsSent] = useState(false);
   const output = parsePageOutput(part);
   const stored = useListPages({
@@ -44,6 +45,9 @@ export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
   const outdated =
     !output.saved &&
     isOutdated(output.page, output.session_id, stored.data?.pages);
+  const opensInPages = Boolean(
+    output.saved && output.page.id && chatSurface !== "share",
+  );
 
   function send(message: string) {
     if (!canAct || isSent || outdated) return;
@@ -66,13 +70,18 @@ export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
         {output.saved ? "Page saved" : "Page preview"}
       </Text>
       <Page page={output.page} />
+      {output.clipped ? (
+        <Text variant="body" tone="secondary">
+          {clippedNote(opensInPages, !output.saved && !outdated)}
+        </Text>
+      ) : null}
       {outdated ? (
         <Text variant="body" tone="secondary" role="status">
           A newer version of this page exists, so this preview can&apos;t be
           applied.
         </Text>
       ) : null}
-      {output.saved && output.page.id ? (
+      {opensInPages ? (
         <NextLink href={`/pages/${output.page.id}`} className="w-fit underline">
           <Text as="span" variant="body" weight="medium">
             Open it in Pages

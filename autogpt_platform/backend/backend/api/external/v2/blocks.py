@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Security
 from fastapi.concurrency import run_in_threadpool
 from prisma.enums import APIKeyPermission
 
-from backend.blocks import get_blocks
+from backend.blocks import blocks_hidden_for, get_blocks
 from backend.util.cache import cached
 
 from .models import BlockInfo
@@ -64,4 +64,5 @@ async def list_available_blocks(
     auth: TenantContext = Security(require_permission(APIKeyPermission.READ_BLOCK)),
 ) -> Page[BlockInfo]:
     """List all available blocks with their input/output schemas and cost information."""
-    return page.slice(await _get_cached_blocks())
+    hidden = await blocks_hidden_for(auth.user_id)
+    return page.slice([b for b in await _get_cached_blocks() if b.id not in hidden])

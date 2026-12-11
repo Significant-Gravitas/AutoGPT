@@ -17,6 +17,7 @@ from .model import (
     FieldSpec,
     FieldType,
     RowQuery,
+    StaleRowError,
     workflow_writer,
 )
 from .schema import FieldRename, SchemaChange, TypeChange
@@ -124,6 +125,20 @@ async def test_a_relative_date_on_a_text_field_is_refused(user_id: str):
         )
 
 
+@pytest.mark.parametrize("days", ["inf", "1e309", "soon"])
+async def test_a_day_count_that_is_not_a_number_of_days_is_refused(
+    user_id: str, days: str
+):
+    await _follow_ups(user_id)
+
+    with pytest.raises(CollectionError, match="takes a number of days"):
+        await db.query_rows(
+            user_id,
+            "Follow-ups",
+            RowQuery(conditions=[Condition(field="due", op="last_days", value=days)]),
+        )
+
+
 async def test_rows_group_by_a_select_in_option_order_and_by_week_of_a_date(
     user_id: str,
 ):
@@ -184,6 +199,30 @@ async def test_a_renamed_field_keeps_its_rows_and_its_old_name_writes_to_it(
     assert after.pending == {"estimate": 4}
 
 
+async def test_a_choice_on_a_row_read_before_a_rename_is_refused_as_stale(
+    user_id: str,
+):
+    await _follow_ups(user_id)
+    found = await db.get_collection(user_id, "Follow-ups")
+    assert found is not None
+    row = (await db.query_rows(user_id, found.id, RowQuery(search="Kickoff"))).rows[0]
+    await db.edit_row(user_id, found.id, row.id, {"hours": 1.5}, based_on=row.revision)
+    held = await db.update_row(
+        user_id, found.id, {"hours": 4}, writer=NUDGE, row_id=row.id
+    )
+
+    await db.change_schema(
+        user_id,
+        found.id,
+        SchemaChange(rename_fields=[FieldRename(field="hours", to="estimate")]),
+    )
+
+    with pytest.raises(StaleRowError):
+        await db.accept_pending_values(
+            user_id, found.id, row.id, ["hours"], based_on=held.revision
+        )
+
+
 async def test_a_type_change_converts_every_value(user_id: str):
     await db.write_rows(
         user_id,
@@ -213,6 +252,56 @@ async def test_a_type_change_converts_every_value(user_id: str):
         )
 
 
+async def test_retyping_the_key_field_rekeys_its_rows(user_id: str):
+    await _stock(user_id, ["0104"])
+
+    await db.change_schema(
+        user_id,
+        "Stock",
+        SchemaChange(change_types=[TypeChange(field="sku", type=FieldType.NUMBER)]),
+    )
+    await db.write_rows(
+        user_id,
+        "Stock",
+        [{"sku": "104", "on_hand": 5}],
+        writer=NUDGE,
+        match_on_key=True,
+    )
+
+    page = await db.query_rows(user_id, "Stock", RowQuery())
+    assert [(r.key, r.values) for r in page.rows] == [
+        ("104", {"sku": 104, "on_hand": 5})
+    ]
+
+
+async def test_retyping_the_key_field_is_refused_when_two_keys_become_one(
+    user_id: str,
+):
+    await _stock(user_id, ["7", "07"])
+
+    with pytest.raises(CollectionError, match="sku cannot be the key"):
+        await db.change_schema(
+            user_id,
+            "Stock",
+            SchemaChange(change_types=[TypeChange(field="sku", type=FieldType.NUMBER)]),
+        )
+
+
+async def _stock(user_id: str, skus: list[str]) -> None:
+    await db.create_collection(
+        user_id,
+        "Stock",
+        [
+            FieldSpec(name="sku", type=FieldType.TEXT),
+            FieldSpec(name="on_hand", type=FieldType.NUMBER),
+        ],
+        key_field="sku",
+    )
+    await db.write_rows(
+        user_id, "Stock", [{"sku": sku, "on_hand": 3} for sku in skus], writer=NUDGE
+    )
+
+
 async def test_a_type_change_that_would_lose_a_value_is_refused(user_id: str):
     await db.write_rows(
         user_id,
@@ -232,3 +321,45 @@ async def test_a_type_change_that_would_lose_a_value_is_refused(user_id: str):
 
     page = await db.query_rows(user_id, "Notes", RowQuery())
     assert sorted(r.values["what"] for r in page.rows) == ["42", "carrier strike"]
+
+
+async def test_a_type_change_converts_a_value_held_over_a_hand_edit(user_id: str):
+    row_id = await _held_eta(user_id, "5")
+
+    await db.change_schema(
+        user_id,
+        "Deliveries",
+        SchemaChange(change_types=[TypeChange(field="eta", type=FieldType.NUMBER)]),
+    )
+
+    row = await db.get_row(user_id, "Deliveries", row_id=row_id)
+    assert row is not None
+    assert (row.values["eta"], row.pending) == (2, {"eta": 5})
+
+
+async def test_a_type_change_is_refused_while_a_held_value_would_not_fit(
+    user_id: str,
+):
+    await _held_eta(user_id, "later")
+
+    with pytest.raises(CollectionError, match="'later' among them"):
+        await db.change_schema(
+            user_id,
+            "Deliveries",
+            SchemaChange(change_types=[TypeChange(field="eta", type=FieldType.NUMBER)]),
+        )
+
+
+async def _held_eta(user_id: str, held: str) -> str:
+    # The owner set eta to "2"; the workflow's *held* waits behind their edit.
+    first = await db.write_rows(
+        user_id, "Deliveries", [{"what": "Pallets", "eta": "3"}], writer=NUDGE
+    )
+    row = first.rows[0]
+    await db.edit_row(
+        user_id, first.collection.id, row.id, {"eta": "2"}, based_on=row.revision
+    )
+    await db.update_row(
+        user_id, first.collection.id, {"eta": held}, writer=NUDGE, row_id=row.id
+    )
+    return row.id

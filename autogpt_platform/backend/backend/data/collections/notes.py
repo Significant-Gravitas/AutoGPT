@@ -16,6 +16,9 @@ async def add(tx: Any, row: CollectionRow, body: str, author: Writer) -> RowNote
         raise CollectionError("A note needs some text")
     if len(text) > MAX_NOTE_CHARS:
         raise CollectionError(f"A note is at most {MAX_NOTE_CHARS:,} characters")
+    # Postgres refuses NUL in text; refused here it is the writer's error, not a 500.
+    if "\x00" in text:
+        raise CollectionError("A note can't contain NUL characters")
     note = await CollectionRowNote.prisma(tx).create(
         data={
             "rowId": row.id,

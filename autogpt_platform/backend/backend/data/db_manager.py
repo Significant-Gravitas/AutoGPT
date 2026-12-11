@@ -170,6 +170,7 @@ from backend.data.collections.rule_store import (
     set_rule,
     update_rule,
 )
+from backend.data.collections.rule_sweep import restart_lost_rule_starts
 from backend.data.collections.trash import purge_collection_trash
 from backend.data.credit import (
     UsageTransactionMetadata,
@@ -698,6 +699,7 @@ class DatabaseManager(AppService):
     purge_collection_trash = _(purge_collection_trash)
     rule_started = _(rule_started)
     rule_start_failed = _(rule_start_failed)
+    restart_lost_rule_starts = _(restart_lost_rule_starts)
 
     # ============ Pages ============ #
     get_page = _(get_page)
@@ -1382,6 +1384,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     purge_collection_trash = d.purge_collection_trash
     rule_started = d.rule_started
     rule_start_failed = d.rule_start_failed
+    restart_lost_rule_starts = d.restart_lost_rule_starts
 
     # ============ Pages ============ #
     get_page = d.get_page

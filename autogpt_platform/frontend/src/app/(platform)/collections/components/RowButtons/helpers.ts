@@ -16,3 +16,10 @@ export function runInputs(button: PageButton, row: TableRow) {
     }),
   );
 }
+
+/** The inputs read one link away, which a searched or filtered table asks the
+ *  rows route to fill in. */
+export function hopPaths(buttons: PageButton[]) {
+  const fields = buttons.flatMap((button) => Object.values(button.inputs));
+  return [...new Set(fields.filter((field) => field.includes(".")))].sort();
+}

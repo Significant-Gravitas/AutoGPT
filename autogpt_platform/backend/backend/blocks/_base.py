@@ -69,6 +69,7 @@ RECORDED_MODEL_INPUT = "model"
 if TYPE_CHECKING:
     from backend.data.execution import ExecutionContext
     from backend.data.model import ContributorDetails
+    from backend.util.feature_flag import Flag
 
     from ..data.graph import Link
 
@@ -634,6 +635,9 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
     # A switched-off block's next step for the person who still has it in a
     # workflow, e.g. which block replaces it. Read by ``disabled_message``.
     disabled_hint: ClassVar[str | None] = None
+    # While this flag is off for a user, no list or search offers them the
+    # block (``blocks_hidden_for``); ``run`` must still refuse them itself.
+    feature_flag: ClassVar["Flag | None"] = None
 
     def __init__(
         self,

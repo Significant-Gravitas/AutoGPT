@@ -3,6 +3,7 @@ like any value, a parent's sum kept current by its children, a value read
 through a link following that row, a changed formula recomputed in batches,
 and the schema changes the formulas no longer fit refused."""
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -12,12 +13,16 @@ from prisma.models import (
     AgentGraphExecution,
     Collection,
     CollectionRowChange,
+    CollectionRule,
+    CollectionRuleFire,
 )
 
+from backend.data.db import query_raw_with_schema
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
 from . import computed, db
+from .fields import stored_fields
 from .model import (
     Aggregate,
     CollectionError,
@@ -235,6 +240,81 @@ async def test_a_runs_delete_names_the_run_on_the_parents_new_total(
     assert (latest.changes["total"].new, latest.run_id) == (0, run)
 
 
+async def test_a_rules_run_deleting_a_child_keeps_the_rule_on_the_parents_total(
+    user_id: str, crm: dict[str, str]
+):
+    """So that rule never fires on its own run's change, nor restarts the chain."""
+    await db.write_rows(user_id, "Deals", [{"deal": "Annual"}], writer=SYNC)
+    await db.write_rows(
+        user_id, "Lines", [{"line": "L1", "amount": 100, "deal": "Annual"}], writer=SYNC
+    )
+    fire, rule = await _fire(user_id, crm["deals"])
+    run = await _run(user_id, fire=fire)
+
+    await db.delete_rows(user_id, "Lines", keys=["L1"], writer=SYNC, run=run)
+
+    annual = await db.get_row(user_id, "Deals", key="Annual")
+    assert annual is not None
+    total = await CollectionRowChange.prisma().find_first(
+        where={"rowId": annual.id, "kind": "changed", "runId": run}
+    )
+    assert total is not None
+    assert (total.causeRuleId, total.depth) == (rule, 1)
+
+
+@pytest.mark.parametrize(
+    "edit, expected",
+    [
+        ({"memo": "Call Friday"}, {"memo": "Call Friday", "weighted": 250}),
+        ({"amount": 2000}, {"amount": 2000, "weighted": 500}),
+    ],
+    ids=["a field no formula reads", "a formula's input"],
+)
+async def test_an_edit_landing_under_a_refresh_keeps_its_values_and_their_formulas(
+    user_id: str,
+    crm: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    edit: dict[str, Any],
+    expected: dict[str, Any],
+):
+    """A line's delete refreshes Annual's total; the owner's edit of Annual
+    commits after that refresh read Annual and before it writes."""
+    await db.write_rows(
+        user_id,
+        "Deals",
+        [{"deal": "Annual", "amount": 1000, "probability": 0.25, "memo": "Draft"}],
+        writer=SYNC,
+    )
+    await db.write_rows(
+        user_id, "Lines", [{"line": "L1", "amount": 100, "deal": "Annual"}], writer=SYNC
+    )
+    met = asyncio.Barrier(2)
+    edited = asyncio.Event()
+    work_out = computed.work_out_rows
+    held: list[bool] = []
+
+    async def refresh_waits_for_the_edit(tx: Any, user: str, plan: Any, rows: Any):
+        # The first rows worked out are the refresh's, just read.
+        if not held:
+            held.append(True)
+            await asyncio.wait_for(met.wait(), timeout=10)
+            await asyncio.wait_for(edited.wait(), timeout=10)
+        return await work_out(tx, user, plan, rows)
+
+    async def edit_once_the_refresh_has_read() -> None:
+        await asyncio.wait_for(met.wait(), timeout=10)
+        await db.update_row(user_id, "Deals", edit, writer=SYNC, key="Annual")
+        edited.set()
+
+    monkeypatch.setattr(computed, "work_out_rows", refresh_waits_for_the_edit)
+    editing = asyncio.create_task(edit_once_the_refresh_has_read())
+    await db.delete_rows(user_id, "Lines", keys=["L1"], writer=SYNC)
+    await editing
+
+    annual = await _values(user_id, "Deals", "Annual")
+    assert {k: annual.get(k) for k in [*expected, "total"]} == {**expected, "total": 0}
+
+
 async def test_a_value_read_through_a_link_follows_the_linked_row(
     user_id: str, crm: dict[str, str]
 ):
@@ -309,6 +389,16 @@ async def test_a_schema_change_the_formulas_no_longer_fit_is_refused(
             ),
         ),
         (
+            "Formula 'weighted': A formula can't be empty",
+            db.change_schema(
+                user_id,
+                crm["deals"],
+                SchemaChange(
+                    change_formulas=[FormulaChange(field="weighted", formula=" ")]
+                ),
+            ),
+        ),
+        (
             "Formula 'weighted': '\\*' works on numbers",
             db.change_schema(
                 user_id,
@@ -335,6 +425,77 @@ async def test_a_schema_change_the_formulas_no_longer_fit_is_refused(
     for problem, change in refusals:
         with pytest.raises(CollectionError, match=problem):
             await change
+
+
+async def test_a_retype_moves_the_saved_type_of_a_formula_that_reads_it(
+    user_id: str, crm: dict[str, str]
+):
+    """Deals' size reads Companies' employees, so it turns text with them."""
+    before = await _collection(crm["deals"])
+
+    await db.change_schema(
+        user_id,
+        crm["companies"],
+        SchemaChange(change_types=[TypeChange(field="employees", type=TEXT)]),
+    )
+
+    after = await _collection(crm["deals"])
+    size = next(f for f in stored_fields(after.fields) if f.name == "size")
+    assert (size.type, after.revision) == (TEXT, before.revision + 1)
+
+
+async def test_changes_to_two_collections_that_read_each_other_both_land(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    """Each change moves a formula's type in the other collection, so each saves
+    the other's fields too."""
+    await db.create_collection(user_id, "Left", [FieldSpec(name="n", type=NUMBER)])
+    await db.create_collection(
+        user_id,
+        "Right",
+        [
+            FieldSpec(name="n", type=NUMBER),
+            FieldSpec(name="peer", type=LINK, target="Left"),
+            _formula("copy", "peer.n"),
+        ],
+    )
+    await db.change_schema(
+        user_id,
+        "Left",
+        SchemaChange(
+            add_fields=[
+                FieldSpec(name="peer", type=LINK, target="Right"),
+                _formula("copy", "peer.n"),
+            ]
+        ),
+    )
+    met = asyncio.Barrier(2)
+    passed: list[str] = []
+    check = computed.check_change
+
+    async def meet_then_check(tx: Any, user: str, collection_id: str, *rest: Any):
+        # Each change holds its locks here: it waits for the other to get here
+        # too, unless the other is already past or waits on these locks.
+        if not passed:
+            (me,) = await query_raw_with_schema(
+                "SELECT pg_backend_pid() AS pid", client=tx
+            )
+            await asyncio.wait_for(_met_or_waited_on(met, me["pid"]), timeout=10)
+        passed.append(collection_id)
+        await check(tx, user, collection_id, *rest)
+
+    monkeypatch.setattr(computed, "check_change", meet_then_check)
+    retype = SchemaChange(change_types=[TypeChange(field="n", type=TEXT)])
+    await asyncio.gather(
+        db.change_schema(user_id, "Left", retype),
+        db.change_schema(user_id, "Right", retype),
+    )
+
+    for name in ("Left", "Right"):
+        info = await db.get_collection(user_id, name)
+        assert info is not None
+        assert next(f for f in info.fields if f.name == "copy").type is TEXT
+    assert len(passed) == 2
 
 
 async def test_a_renamed_field_still_feeds_the_formulas_that_named_it(
@@ -365,14 +526,67 @@ async def test_a_formula_declared_with_a_new_collection_takes_its_type(user_id: 
         await db.create_collection(user_id, "Broken", [_formula("bad", "nope + 1")])
 
 
-async def _run(user_id: str) -> str:
+async def _run(user_id: str, *, fire: str | None = None) -> str:
+    """A run of a new workflow; with *fire*, the run that rule fire started."""
     graph = await AgentGraph.prisma().create(
         data={"id": str(uuid.uuid4()), "version": 1, "userId": user_id, "name": "Prune"}
     )
+    trigger = {"triggerSource": "collection", "triggerRef": fire} if fire else {}
     run = await AgentGraphExecution.prisma().create(
-        data={"agentGraphId": graph.id, "agentGraphVersion": 1, "userId": user_id}
+        data={
+            "agentGraphId": graph.id,
+            "agentGraphVersion": 1,
+            "userId": user_id,
+            **trigger,
+        }
     )
     return run.id
+
+
+async def _fire(user_id: str, collection_id: str) -> tuple[str, str]:
+    """A rule on *collection_id* and its fire one run deep; the fire and the rule."""
+    rule = await CollectionRule.prisma().create(
+        data={
+            "collectionId": collection_id,
+            "userId": user_id,
+            "name": "Chase",
+            "event": "field_changed",
+            "field": "total",
+            "libraryAgentId": str(uuid.uuid4()),
+        }
+    )
+    fire = await CollectionRuleFire.prisma().create(
+        data={
+            "ruleId": rule.id,
+            "userId": user_id,
+            "changeId": str(uuid.uuid4()),
+            "rowId": str(uuid.uuid4()),
+            "depth": 1,
+            "status": "started",
+        }
+    )
+    return fire.id, rule.id
+
+
+async def _met_or_waited_on(met: asyncio.Barrier, pid: int) -> None:
+    """Returns once the other party reached *met*, or some session waits on the
+    locks of the backend *pid*."""
+    arrived = asyncio.ensure_future(met.wait())
+    try:
+        while not arrived.done() and not await query_raw_with_schema(
+            "SELECT 1 FROM pg_stat_activity "
+            "WHERE $1::int = ANY(pg_blocking_pids(pid))",
+            pid,
+        ):
+            await asyncio.sleep(0.02)
+    finally:
+        arrived.cancel()
+
+
+async def _collection(collection_id: str) -> Collection:
+    found = await Collection.prisma().find_unique(where={"id": collection_id})
+    assert found is not None
+    return found
 
 
 def _formula(name: str, expression: str) -> FieldSpec:

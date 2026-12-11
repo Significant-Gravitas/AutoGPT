@@ -3,6 +3,7 @@ import type { RelatedRows } from "@/app/api/__generated__/models/relatedRows";
 import { okData } from "@/app/api/helpers";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import type { TableRow } from "../../CollectionTable/helpers";
 
 interface Props {
@@ -53,19 +54,26 @@ export function RelatedList({
           Add
         </Button>
       </div>
-      <ul className="flex flex-col gap-0.5">
-        {found.map((row) => (
-          <li key={row.id}>
-            <Button
-              size="inline"
-              variant="link"
-              onClick={() => onOpenRow(related.collection_id, row.id)}
-            >
-              {relatedTitle(related, row)}
-            </Button>
-          </li>
-        ))}
-      </ul>
+      {rows.isError ? (
+        <ErrorCard
+          context={`the ${related.collection_name} rows linking here`}
+          onRetry={() => void rows.refetch()}
+        />
+      ) : (
+        <ul className="flex flex-col gap-0.5">
+          {found.map((row) => (
+            <li key={row.id}>
+              <Button
+                size="inline"
+                variant="link"
+                onClick={() => onOpenRow(related.collection_id, row.id)}
+              >
+                {relatedTitle(related, row)}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
       {related.count > found.length && found.length ? (
         <Text variant="small" tone="secondary">
           {related.count - found.length} more
