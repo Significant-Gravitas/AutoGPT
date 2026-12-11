@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import {
   Card,
@@ -188,85 +188,32 @@ export function DiagnosticsContent() {
           <CardContent>
             {executionData ? (
               <div className="space-y-4">
-                <div className="flex items-center justify-between rounded-lg border p-4">
-                  <div>
-                    <Text
-                      variant="body"
-                      weight="medium"
-                      leading="5"
-                      tone="muted"
-                    >
-                      Running Executions
-                    </Text>
-                    <p className="text-heading font-bold">
-                      {executionData.running_executions}
-                    </p>
-                  </div>
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-success/30">
-                    <div className="h-6 w-6 rounded-full bg-success"></div>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between rounded-lg border p-4">
-                  <div>
-                    <Text
-                      variant="body"
-                      weight="medium"
-                      leading="5"
-                      tone="muted"
-                    >
-                      Queued in Database
-                    </Text>
-                    <p className="text-heading font-bold">
-                      {executionData.queued_executions_db}
-                    </p>
-                    {executionData.stuck_queued_1h > 0 && (
-                      <p className="text-caption text-orange-foreground">
+                <MetricRow
+                  label="Running Executions"
+                  value={executionData.running_executions}
+                  dot="success"
+                />
+                <MetricRow
+                  label="Queued in Database"
+                  value={executionData.queued_executions_db}
+                  warning={
+                    executionData.stuck_queued_1h > 0 && (
+                      <>
                         {executionData.stuck_queued_1h} stuck {">"}1h
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-info/20">
-                    <div className="h-6 w-6 rounded-full bg-info"></div>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between rounded-lg border p-4">
-                  <div>
-                    <Text
-                      variant="body"
-                      weight="medium"
-                      leading="5"
-                      tone="muted"
-                    >
-                      Queued in RabbitMQ
-                    </Text>
-                    <p className="text-heading font-bold">
-                      {executionData.queued_executions_rabbitmq === -1 ? (
-                        <span className="text-lead text-error">Error</span>
-                      ) : (
-                        executionData.queued_executions_rabbitmq
-                      )}
-                    </p>
-                  </div>
-                  <div
-                    className={cn(
-                      "flex h-12 w-12 items-center justify-center rounded-full",
-                      executionData.queued_executions_rabbitmq === -1
-                        ? "bg-error-surface"
-                        : "bg-yellow/30",
-                    )}
-                  >
-                    <div
-                      className={cn(
-                        "h-6 w-6 rounded-full",
-                        executionData.queued_executions_rabbitmq === -1
-                          ? "bg-error"
-                          : "bg-yellow",
-                      )}
-                    ></div>
-                  </div>
-                </div>
+                      </>
+                    )
+                  }
+                  dot="info"
+                />
+                <MetricRow
+                  label="Queued in RabbitMQ"
+                  value={queueDepth(executionData.queued_executions_rabbitmq)}
+                  dot={
+                    executionData.queued_executions_rabbitmq === -1
+                      ? "error"
+                      : "yellow"
+                  }
+                />
 
                 <div className="text-caption text-foreground-subtle">
                   Last updated:{" "}
@@ -289,72 +236,23 @@ export function DiagnosticsContent() {
           <CardContent>
             {executionData ? (
               <div className="space-y-4">
-                <div className="flex items-center justify-between rounded-lg border p-4">
-                  <div>
-                    <Text
-                      variant="body"
-                      weight="medium"
-                      leading="5"
-                      tone="muted"
-                    >
-                      Completed (24h)
-                    </Text>
-                    <p className="text-heading font-bold">
-                      {executionData.completed_24h}
-                    </p>
-                    <Text variant="small" leading="4" tone="secondary">
-                      {executionData.completed_1h} in last hour
-                    </Text>
-                  </div>
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-success/30">
-                    <div className="h-6 w-6 rounded-full bg-success"></div>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between rounded-lg border p-4">
-                  <div>
-                    <Text
-                      variant="body"
-                      weight="medium"
-                      leading="5"
-                      tone="muted"
-                    >
-                      Throughput Rate
-                    </Text>
-                    <p className="text-heading font-bold">
-                      {executionData.throughput_per_hour.toFixed(1)}
-                    </p>
-                    <Text variant="small" leading="4" tone="secondary">
-                      completions per hour
-                    </Text>
-                  </div>
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-info/20">
-                    <div className="h-6 w-6 rounded-full bg-info"></div>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between rounded-lg border p-4">
-                  <div>
-                    <Text
-                      variant="body"
-                      weight="medium"
-                      leading="5"
-                      tone="muted"
-                    >
-                      Cancel Queue Depth
-                    </Text>
-                    <p className="text-heading font-bold">
-                      {executionData.cancel_queue_depth === -1 ? (
-                        <span className="text-lead text-error">Error</span>
-                      ) : (
-                        executionData.cancel_queue_depth
-                      )}
-                    </p>
-                  </div>
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-accent-surface">
-                    <div className="h-6 w-6 rounded-full bg-brand"></div>
-                  </div>
-                </div>
+                <MetricRow
+                  label="Completed (24h)"
+                  value={executionData.completed_24h}
+                  note={<>{executionData.completed_1h} in last hour</>}
+                  dot="success"
+                />
+                <MetricRow
+                  label="Throughput Rate"
+                  value={executionData.throughput_per_hour.toFixed(1)}
+                  note="completions per hour"
+                  dot="info"
+                />
+                <MetricRow
+                  label="Cancel Queue Depth"
+                  value={queueDepth(executionData.cancel_queue_depth)}
+                  dot="brand"
+                />
 
                 <div className="text-caption text-foreground-subtle">
                   Last updated:{" "}
@@ -377,75 +275,38 @@ export function DiagnosticsContent() {
           <CardContent>
             {scheduleData ? (
               <div className="space-y-4">
-                <div className="flex items-center justify-between rounded-lg border p-4">
-                  <div>
-                    <Text
-                      variant="body"
-                      weight="medium"
-                      leading="5"
-                      tone="muted"
-                    >
-                      User Schedules
-                    </Text>
-                    <p className="text-heading font-bold">
-                      {scheduleData.user_schedules}
-                    </p>
-                    {scheduleData.total_orphaned > 0 && (
-                      <p className="text-caption text-orange-foreground">
-                        {scheduleData.total_orphaned} orphaned
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-accent-surface">
-                    <div className="h-6 w-6 rounded-full bg-brand"></div>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between rounded-lg border p-4">
-                  <div>
-                    <Text
-                      variant="body"
-                      weight="medium"
-                      leading="5"
-                      tone="muted"
-                    >
-                      Upcoming Runs (1h)
-                    </Text>
-                    <p className="text-heading font-bold">
-                      {scheduleData.total_runs_next_hour}
-                    </p>
-                    <Text variant="small" leading="4" tone="secondary">
+                <MetricRow
+                  label="User Schedules"
+                  value={scheduleData.user_schedules}
+                  warning={
+                    scheduleData.total_orphaned > 0 && (
+                      <>{scheduleData.total_orphaned} orphaned</>
+                    )
+                  }
+                  dot="brand"
+                />
+                <MetricRow
+                  label="Upcoming Runs (1h)"
+                  value={scheduleData.total_runs_next_hour}
+                  note={
+                    <>
                       from {scheduleData.schedules_next_hour} schedule
                       {scheduleData.schedules_next_hour !== 1 ? "s" : ""}
-                    </Text>
-                  </div>
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-info/20">
-                    <div className="h-6 w-6 rounded-full bg-info"></div>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between rounded-lg border p-4">
-                  <div>
-                    <Text
-                      variant="body"
-                      weight="medium"
-                      leading="5"
-                      tone="muted"
-                    >
-                      Upcoming Runs (24h)
-                    </Text>
-                    <p className="text-heading font-bold">
-                      {scheduleData.total_runs_next_24h}
-                    </p>
-                    <Text variant="small" leading="4" tone="secondary">
+                    </>
+                  }
+                  dot="info"
+                />
+                <MetricRow
+                  label="Upcoming Runs (24h)"
+                  value={scheduleData.total_runs_next_24h}
+                  note={
+                    <>
                       from {scheduleData.schedules_next_24h} schedule
                       {scheduleData.schedules_next_24h !== 1 ? "s" : ""}
-                    </Text>
-                  </div>
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-success/30">
-                    <div className="h-6 w-6 rounded-full bg-success"></div>
-                  </div>
-                </div>
+                    </>
+                  }
+                  dot="success"
+                />
 
                 <div className="text-caption text-foreground-subtle">
                   Last updated:{" "}
@@ -573,3 +434,56 @@ export function DiagnosticsContent() {
     </div>
   );
 }
+
+interface MetricRowProps {
+  label: string;
+  value: ReactNode;
+  warning?: ReactNode;
+  note?: ReactNode;
+  dot: keyof typeof dots;
+}
+
+function MetricRow({ label, value, warning, note, dot }: MetricRowProps) {
+  return (
+    <div className="flex items-center justify-between rounded-lg border p-4">
+      <div>
+        <Text variant="body" weight="medium" leading="5" tone="muted">
+          {label}
+        </Text>
+        <p className="text-heading font-bold">{value}</p>
+        {warning && (
+          <p className="text-caption text-orange-foreground">{warning}</p>
+        )}
+        {note && (
+          <Text variant="small" leading="4" tone="secondary">
+            {note}
+          </Text>
+        )}
+      </div>
+      <div
+        className={cn(
+          "flex h-12 w-12 items-center justify-center rounded-full",
+          dots[dot].ring,
+        )}
+      >
+        <div className={cn("h-6 w-6 rounded-full", dots[dot].fill)}></div>
+      </div>
+    </div>
+  );
+}
+
+function queueDepth(depth: number) {
+  return depth === -1 ? (
+    <span className="text-lead text-error">Error</span>
+  ) : (
+    depth
+  );
+}
+
+const dots = {
+  success: { ring: "bg-success/30", fill: "bg-success" },
+  info: { ring: "bg-info/20", fill: "bg-info" },
+  brand: { ring: "bg-accent-surface", fill: "bg-brand" },
+  yellow: { ring: "bg-yellow/30", fill: "bg-yellow" },
+  error: { ring: "bg-error-surface", fill: "bg-error" },
+} as const;
