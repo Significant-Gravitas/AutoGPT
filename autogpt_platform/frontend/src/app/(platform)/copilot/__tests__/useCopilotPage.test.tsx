@@ -166,9 +166,9 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-// The page hook reads three fields of the copilot UI store. A write to any
-// other field (a panel resize writes `contextPanelWidth` every frame of a
-// drag) must not re-render it, because it re-renders the whole chat host.
+// The page hook reads four UI store fields, newChatExecutionTarget among them.
+// A write to any other field (a panel drag writes `contextPanelWidth` every
+// frame) must not re-render it, because it re-renders the whole chat host.
 describe("useCopilotPage — copilot UI store reads", () => {
   beforeEach(() => {
     flags.localPC = false;
