@@ -5,6 +5,7 @@ import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
 import { normalizeOrg } from "@/services/org-team/normalize";
 import type { Org, Team } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
+import { handleIfAccountRefused } from "./helpers";
 
 interface TeamApiShape {
   id: string;
@@ -16,10 +17,11 @@ interface TeamApiShape {
   is_member: boolean;
 }
 
-// A lookup's answer, or the response that refused it (null when none came).
+// A lookup's answer, or that it failed, and whether because the API refused
+// the account itself (closed or banned), which has no workspace to load.
 export type Lookup<T> =
   | { ok: true; value: T }
-  | { ok: false; response: Response | null };
+  | { ok: false; refused: boolean };
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 
@@ -28,12 +30,20 @@ async function lookUp<T>(
   init: RequestInit,
   read: (data: unknown) => T,
 ): Promise<Lookup<T>> {
+  let res: Response;
   try {
-    const res = await fetch(url, init);
-    if (!res.ok) return { ok: false, response: res };
+    res = await fetch(url, init);
+  } catch {
+    return { ok: false, refused: false };
+  }
+  // A refusal gets the handling every request gets (the account-closed
+  // screen, or signing a banned account out), once: an answer can be read
+  // again by a later effect run, its body can't.
+  if (!res.ok) return { ok: false, refused: await handleIfAccountRefused(res) };
+  try {
     return { ok: true, value: read(await res.json()) };
   } catch {
-    return { ok: false, response: null };
+    return { ok: false, refused: false };
   }
 }
 

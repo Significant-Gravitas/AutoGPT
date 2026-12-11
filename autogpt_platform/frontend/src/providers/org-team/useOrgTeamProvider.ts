@@ -92,12 +92,14 @@ export function useOrgTeamProvider() {
 
     let cancelled = false;
 
-    function failWorkspace() {
+    function failWorkspace(accountRefused: boolean) {
       personalScope.current = null;
       const store = useOrgTeamStore.getState();
       if (collaborationAnswered) store.clearContext();
       store.setLoaded(true);
-      setFailedLookup(lookupKey);
+      // A closed or banned account has no workspace: its own page (the
+      // account-closed screen, or the sign-out) renders instead of the retry.
+      if (!accountRefused) setFailedLookup(lookupKey);
     }
 
     async function openPersonalScope(signedInID: string) {
@@ -109,7 +111,8 @@ export function useOrgTeamProvider() {
         ? teams.value.find((member) => member.isDefault)
         : undefined;
       if (!org.ok || !team) {
-        failWorkspace();
+        const failed = !org.ok ? org : teams && !teams.ok ? teams : null;
+        failWorkspace(failed?.refused ?? false);
         return;
       }
       // A timed-out flag may yet answer on: keep the choice for that.

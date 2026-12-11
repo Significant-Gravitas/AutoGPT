@@ -15,12 +15,16 @@ from backend.notifications.notifications import (
 )
 from backend.notifications.renderer import RenderedEmail, build_urls
 from backend.util.service import get_service_client
+from backend.util.settings import AppEnvironment, BehaveAs
+
+POSTMARK_EMAIL_API = "https://api.postmarkapp.com/email"
 
 
 def _sender(response: MagicMock) -> tuple[EmailSender, AsyncMock]:
     post = AsyncMock(return_value=response)
     sender = EmailSender.__new__(EmailSender)
     sender.server_token = "test-token"
+    sender._email_url = POSTMARK_EMAIL_API
     sender.postmark = MagicMock()
     sender._http_client = MagicMock(post=post)
     return sender, post
@@ -48,7 +52,7 @@ async def test_notification_send_uses_cancellable_postmark_api() -> None:
     )
 
     request = post.await_args
-    assert request.args == ("https://api.postmarkapp.com/email",)
+    assert request.args == (POSTMARK_EMAIL_API,)
     assert request.kwargs["headers"]["X-Postmark-Server-Token"] == "test-token"
     assert request.kwargs["json"]["Headers"] == [
         {
@@ -56,6 +60,42 @@ async def test_notification_send_uses_cancellable_postmark_api() -> None:
             "Value": "<https://example.com/unsubscribe>",
         }
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "api_url, posted_to",
+    [
+        pytest.param("https://api.postmarkapp.com/", POSTMARK_EMAIL_API, id="postmark"),
+        pytest.param(
+            "http://scripted_model:4010/",
+            "http://scripted_model:4010/email",
+            id="journeys-fake",
+        ),
+        pytest.param(
+            "https://relay.example.com/", "https://relay.example.com/email", id="relay"
+        ),
+    ],
+)
+async def test_a_notification_goes_to_the_configured_postmark_api(
+    api_url: str, posted_to: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POSTMARK_API_URL decides where a notification goes, as it does for the
+    auth mail postmarker sends: Postmark's own API unless it names a relay or
+    the journeys stack's fake."""
+    monkeypatch.setattr(delivery.settings.config, "app_env", AppEnvironment.LOCAL)
+    monkeypatch.setattr(delivery.settings.config, "behave_as", BehaveAs.LOCAL)
+    monkeypatch.setattr(
+        delivery.settings.secrets, "postmark_server_api_token", "server-token"
+    )
+    monkeypatch.setattr(delivery.settings.config, "postmark_api_url", api_url)
+    sender = EmailSender()
+    post = AsyncMock(return_value=_response())
+    sender._http_client = MagicMock(post=post)
+
+    await sender._send("to", "tag", "from", "subject", "html", "text", None)
+
+    assert post.await_args.args == (posted_to,)
 
 
 @pytest.mark.asyncio
@@ -71,7 +111,7 @@ async def test_http_failure_is_a_delivery_failure() -> None:
     response = _response()
     response.raise_for_status.side_effect = httpx.HTTPStatusError(
         "unavailable",
-        request=httpx.Request("POST", "https://api.postmarkapp.com/email"),
+        request=httpx.Request("POST", POSTMARK_EMAIL_API),
         response=httpx.Response(503),
     )
     sender, _ = _sender(response)
@@ -104,6 +144,7 @@ async def test_in_flight_send_observes_cancellation() -> None:
 
     sender = EmailSender.__new__(EmailSender)
     sender.server_token = "test-token"
+    sender._email_url = POSTMARK_EMAIL_API
     sender.postmark = MagicMock()
     sender._http_client = MagicMock(post=AsyncMock(side_effect=stalled_post))
 
@@ -129,6 +170,7 @@ def _api_sender() -> tuple[delivery.EmailSender, AsyncMock]:
     post = AsyncMock(return_value=response)
     sender = delivery.EmailSender.__new__(delivery.EmailSender)
     sender.server_token = "test-token"
+    sender._email_url = POSTMARK_EMAIL_API
     sender.postmark = MagicMock()
     sender._http_client = MagicMock(post=post)
     return sender, post
