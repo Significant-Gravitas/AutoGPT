@@ -207,6 +207,13 @@ async def test_org_billing_does_not_grant_private_names_or_links(mocker):
     where = actions["AgentGraphExecution"].find_many.call_args_list[0].kwargs["where"]
     assert where["isDeleted"] is False
     assert {"OR": [{"expertId": None}, {"userId": "user"}]} in where["AND"]
+    # A run is its own user's unless it was shared with a team or the org.
+    assert {
+        "OR": [
+            {"userId": "user"},
+            {"visibility": {"in": [ResourceVisibility.TEAM, ResourceVisibility.ORG]}},
+        ]
+    } in where["AND"]
     assert (
         actions["LibraryAgent"].find_many.call_args.kwargs["where"]["userId"] == "user"
     )

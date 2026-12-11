@@ -16,7 +16,7 @@ Two separate questions:
   (`visibility_filter`). Runs are narrower: a run is private to whoever
   started it, so a teammate who sees its workflow still can't list or open it.
   Only a run marked `TEAM` or `ORG` is read by everyone its placement lets see
-  it, and none are yet (`backend/data/run_visibility.py`).
+  it (`backend/data/run_visibility.py`).
 - **Who owns it**, its `ownerType`:
 
 | `ownerType` | Owner | `userId` | Placement |

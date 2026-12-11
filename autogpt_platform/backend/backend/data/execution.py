@@ -53,7 +53,7 @@ from backend.blocks import get_block, get_io_block_ids, get_webhook_block_ids
 from backend.blocks._base import BlockType
 from backend.data.alerts import resolve_alert_conditions_for_source_execution
 from backend.data.expert_run_output import reconstruct_run_outputs
-from backend.data.run_visibility import run_reader_filter
+from backend.data.run_visibility import run_access_filters
 from backend.data.sharing.execution_shares import (
     live_execution_share,
     soft_delete_and_unshare_execution,
@@ -892,21 +892,13 @@ def _execution_visibility_filters(
     organization_id: str,
     team_ids: list[str],
 ) -> list[AgentGraphExecutionWhereInput]:
-    """The runs *user_id* may read in an organization: of those placed where
-    they can see (``visibility_filter``), their own and those shared with their
-    team or organization (``run_reader_filter``).
-
-    Expert runs stay owner-only even when shared. Future shared expert
-    visibility must add an explicit access policy here before it is exposed.
-    """
+    """The runs *user_id* may read in an organization (``run_access_filters``),
+    of those placed where they can see (``visibility_filter``)."""
     placement = cast(
         AgentGraphExecutionWhereInput,
         visibility_filter(user_id, organization_id, team_ids),
     )
-    expert_visibility: AgentGraphExecutionWhereInput = {
-        "OR": [{"expertId": None}, {"userId": user_id}]
-    }
-    return [placement, run_reader_filter(user_id), expert_visibility]
+    return run_access_filters(user_id, placement)
 
 
 async def get_graph_executions_paginated(
