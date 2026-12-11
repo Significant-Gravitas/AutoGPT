@@ -601,7 +601,6 @@ async def execute_node(
         input_data, error = validate_exec(
             node,
             data.inputs,
-            resolve_input=False,
             dry_run=execution_context.dry_run,
             raise_on_mismatch=True,
         )
