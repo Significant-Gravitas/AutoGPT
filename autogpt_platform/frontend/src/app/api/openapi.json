@@ -4572,6 +4572,7 @@
                       "$ref": "#/components/schemas/SetupRequirementsResponse"
                     },
                     { "$ref": "#/components/schemas/ExecutionStartedResponse" },
+                    { "$ref": "#/components/schemas/ScheduleCreatedResponse" },
                     { "$ref": "#/components/schemas/NeedLoginResponse" },
                     { "$ref": "#/components/schemas/ErrorResponse" },
                     {
@@ -28371,7 +28372,7 @@
         "type": "object",
         "required": ["message", "execution_id", "graph_id", "graph_name"],
         "title": "ExecutionStartedResponse",
-        "description": "Response for run/schedule actions."
+        "description": "Response for a run that started.\n\nChats saved before schedules got their own reply also hold this shape with\n`status` \"SCHEDULED\" and the schedule's id in `execution_id`; readers of\nsaved messages still treat those as schedules."
       },
       "ExecutorMachine": {
         "properties": {
@@ -38241,6 +38242,63 @@
         "required": ["success", "message"],
         "title": "ScheduleCleanupResponse",
         "description": "Response model for schedule cleanup operations"
+      },
+      "ScheduleCreatedResponse": {
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/ResponseType",
+            "default": "schedule_created"
+          },
+          "message": { "type": "string", "title": "Message" },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id"
+          },
+          "schedule_id": { "type": "string", "title": "Schedule Id" },
+          "next_run_time": { "type": "string", "title": "Next Run Time" },
+          "is_recurring": { "type": "boolean", "title": "Is Recurring" },
+          "already_scheduled": {
+            "type": "boolean",
+            "title": "Already Scheduled",
+            "default": false
+          },
+          "name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Name"
+          },
+          "cron": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Cron"
+          },
+          "timezone": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Timezone"
+          },
+          "graph_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Graph Id"
+          },
+          "graph_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Graph Name"
+          },
+          "library_agent_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Library Agent Id"
+          },
+          "library_agent_link": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Library Agent Link"
+          },
+          "saved_preset_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Saved Preset Id"
+          }
+        },
+        "type": "object",
+        "required": ["message", "schedule_id", "next_run_time", "is_recurring"],
+        "title": "ScheduleCreatedResponse",
+        "description": "A schedule set up, or found already set up: a chat follow-up, or a\nworkflow's runs."
       },
       "ScheduleCreationRequest": {
         "properties": {
