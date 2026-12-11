@@ -8,7 +8,6 @@ must not lead an image search; a search naming Ideogram still finds it.
 import pytest
 
 from backend.copilot.tools import TOOL_GROUPS, TOOL_REGISTRY
-from backend.integrations.credentials_store import SYSTEM_PROVIDERS
 
 from .index import CapabilityIndex
 from .ranking import ConnectionState
@@ -32,9 +31,9 @@ def index() -> CapabilityIndex:
 
 @pytest.fixture
 def platform_keys_only() -> ConnectionState:
-    assert "ideogram" not in SYSTEM_PROVIDERS
-    assert "replicate" in SYSTEM_PROVIDERS
-    return ConnectionState(providers=frozenset(SYSTEM_PROVIDERS))
+    # Model Replicate being available and Ideogram not being connected,
+    # regardless of which keys the test runner has configured.
+    return ConnectionState(providers=frozenset({"replicate"}))
 
 
 @pytest.mark.parametrize("context", ["direct", "graph"])
