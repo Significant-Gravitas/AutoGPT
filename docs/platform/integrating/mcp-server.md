@@ -334,7 +334,7 @@ It prints `COMPLETED {'greeting': ['Hello, Ada!']}`. Change the name and inputs 
 * `execution.status` is the status when the call returned. While the run is still going, call `view_agent_output` again after a few seconds, backing off as it runs longer.
 * Without `execution_id`, `view_agent_output` reads the agent's latest run and also lists recent runs in `available_executions`. Their statuses can lag behind, so read the status from `execution`.
 * A call that fails or is refused has the result's `is_error` flag set. A refusal before the tool runs, such as an unknown tool or a missing permission, carries plain text. Anything the tool itself refuses carries its JSON, `{"type": "error", "message": "...", "error": "..."}`, where `error` is a stable code. The `payload` helper above handles both.
-* An ID that names nothing is always an error, whichever tool it's sent to, and its code ends in `_not_found`, such as `agent_not_found` or `folder_not_found`. An ID from another organization gets the same answer. A search or list that finds nothing is not an error: `find_library_agent` returns `{"type": "no_results"}`, and the list tools return an empty list.
+* An ID that names nothing is an error, and its code ends in `_not_found`, such as `agent_not_found`, `execution_not_found` or `folder_not_found`. `move_agents_to_folder` answers `not_found` when the folder or one of the workflows is missing. An ID from another organization gets a not-found error too. A search or list that finds nothing is not an error: `find_library_agent` returns `{"type": "no_results"}`, and the list tools return an empty list.
 
 ## Good to know
 

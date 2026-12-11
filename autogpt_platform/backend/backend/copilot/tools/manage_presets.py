@@ -26,7 +26,7 @@ from backend.util.exceptions import (
 )
 
 from .base import BaseTool
-from .external_scope import external_tenant
+from .external_scope import external_tenant, graph_in_reach
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 logger = logging.getLogger(__name__)
@@ -219,9 +219,7 @@ class ListPresetsTool(BaseTool):
                     session_id=session_id,
                 )
             graph_id = lib_agent.graph_id
-        elif graph_id and not await ldb.get_library_agent_by_graph_id(
-            user_id, graph_id
-        ):
+        elif graph_id and not await graph_in_reach(user_id, graph_id, session):
             # Filtered by a workflow that isn't there, the list would read as
             # one with no presets.
             return ErrorResponse(

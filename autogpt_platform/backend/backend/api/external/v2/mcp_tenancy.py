@@ -31,26 +31,29 @@ class IdKind(Enum):
     PRESET = "Preset"
 
 
-_NOT_FOUND_CODES = {
-    IdKind.LIBRARY_AGENT: "agent_not_found",
-    IdKind.FOLDER: "folder_not_found",
-    IdKind.RUN: "execution_not_found",
-    IdKind.PRESET: "preset_not_found",
+# Each kind's not-found message and code, as the tools word a miss: the
+# library's folder lookup ("Folder #x"), view_agent_output's run and workflow
+# lookups, and the preset tools.
+_NOT_FOUND = {
+    IdKind.LIBRARY_AGENT: ("Library workflow '{}' not found", "agent_not_found"),
+    IdKind.FOLDER: ("Folder #{} not found", "folder_not_found"),
+    IdKind.RUN: ("Execution '{}' not found", "execution_not_found"),
+    IdKind.PRESET: ("Preset '{}' not found.", "preset_not_found"),
 }
 
 
 class NotInTenant(Exception):
     """An id the call named belongs to another organization.
 
-    Answered as an id that names nothing is, a not-found error in the tool's
-    own JSON, so the reply doesn't tell the caller the id exists elsewhere.
+    Answered as an id that names nothing is, a not-found error worded as the
+    tools word a miss, so the reply doesn't tell the caller the id exists
+    elsewhere.
     """
 
     def __init__(self, kind: IdKind, value: str) -> None:
-        super().__init__(f"{kind.value} '{value}' not found")
-        self.reply = ErrorResponse(
-            message=str(self), error=_NOT_FOUND_CODES[kind], session_id=None
-        )
+        message, code = _NOT_FOUND[kind]
+        super().__init__(message.format(value))
+        self.reply = ErrorResponse(message=str(self), error=code, session_id=None)
 
 
 AGENT = IdKind.LIBRARY_AGENT

@@ -19,6 +19,7 @@ from backend.data.execution import (
     GraphExecutionMeta,
     GraphExecutionWithNodes,
 )
+from backend.util.exceptions import NotFoundError
 
 from .base import BaseTool, parameters_without
 from .execution_utils import (
@@ -231,10 +232,11 @@ class AgentOutputTool(BaseTool):
 
         # Priority 1: Exact library agent ID
         if library_agent_id:
+            # Only a miss is a miss: a read that fails for another reason goes
+            # to the tool's failure handling, not out as agent_not_found.
             try:
                 agent = await lib_db.get_library_agent(library_agent_id, user_id)
-            except Exception as e:
-                logger.warning(f"Failed to get library agent by ID: {e}")
+            except NotFoundError:
                 agent = None
             if agent is None or not in_tenant(agent.organization_id, tenant):
                 return None, AgentMiss(
@@ -555,6 +557,7 @@ class AgentOutputTool(BaseTool):
                     "Please specify at least one of: agent_name, "
                     "library_agent_id, store_slug, or execution_id"
                 ),
+                error="missing_identifier",
                 session_id=session_id,
             ).from_outside()
 
@@ -574,6 +577,7 @@ class AgentOutputTool(BaseTool):
             if not execution or not _run_visible(execution, session.expert_id, tenant):
                 return ErrorResponse(
                     message=f"Execution '{input_data.execution_id}' not found",
+                    error="execution_not_found",
                     session_id=session_id,
                 ).from_outside()
 
@@ -648,8 +652,10 @@ class AgentOutputTool(BaseTool):
         )
 
         if exec_error:
+            # The one error _get_execution gives: no such run in reach.
             return ErrorResponse(
                 message=exec_error,
+                error="execution_not_found",
                 session_id=session_id,
             )
 

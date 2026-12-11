@@ -238,7 +238,7 @@ async def test_list_schedules_by_a_graph_id_not_in_the_library_is_an_error(
     mock_client.get_execution_schedules = AsyncMock(return_value=[])
     with (
         patch(
-            f"{_SCHEDULES_PATH}.library_db",
+            "backend.copilot.tools.external_scope.library_db",
             return_value=MagicMock(
                 get_library_agent_by_graph_id=AsyncMock(
                     return_value=MagicMock() if in_library else None

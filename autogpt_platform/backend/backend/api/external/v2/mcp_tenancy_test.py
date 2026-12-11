@@ -92,7 +92,7 @@ def _row(organization_id: str | None, **fields) -> SimpleNamespace:
 async def test_a_folder_in_another_organization_is_not_found(library: MagicMock):
     library.get_folder = AsyncMock(return_value=_row("org-2"))
 
-    with pytest.raises(NotInTenant, match="Folder 'folder-1' not found"):
+    with pytest.raises(NotInTenant, match="^Folder #folder-1 not found$"):
         await check_ids_in_tenant("delete_folder", {"folder_id": "folder-1"}, USER, ORG)
 
 
@@ -111,7 +111,7 @@ async def test_a_preset_in_another_organization_is_not_found(
 ):
     library.get_preset = AsyncMock(return_value=_row("org-2"))
 
-    with pytest.raises(NotInTenant, match="Preset 'preset-1' not found"):
+    with pytest.raises(NotInTenant, match=r"^Preset 'preset-1' not found\.$"):
         await check_ids_in_tenant(tool, {"preset_id": "preset-1"}, USER, ORG)
     library.get_preset.assert_awaited_once_with(user_id=USER, preset_id="preset-1")
 
@@ -197,7 +197,7 @@ async def test_an_id_is_checked_the_way_the_tool_reads_it(library: MagicMock):
 async def test_a_run_in_another_organization_is_not_found(runs: MagicMock):
     runs.get_graph_execution_meta = AsyncMock(return_value=_row("org-2"))
 
-    with pytest.raises(NotInTenant, match="Run 'run-1' not found"):
+    with pytest.raises(NotInTenant, match="^Execution 'run-1' not found$"):
         await check_ids_in_tenant(
             "view_agent_output", {"execution_id": "run-1"}, USER, ORG
         )

@@ -596,7 +596,7 @@ async def test_move_agents_keeps_an_external_call_in_its_organization(
 async def test_a_folder_that_isnt_there_is_named_not_an_internal_error(
     tool, method, args, session
 ):
-    """An MCP caller got "an internal error" for an unknown folder."""
+    """A missing folder is named as folder_not_found, even to an MCP caller."""
     session.external_caller = True
     with patch("backend.copilot.tools.manage_folders.library_db") as mock_lib:
         setattr(

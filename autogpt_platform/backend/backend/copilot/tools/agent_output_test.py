@@ -7,12 +7,15 @@ of reading as success.
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from backend.data.execution import (
     ExecutionStatus,
     GraphExecution,
     GraphExecutionMeta,
     GraphExecutionWithNodes,
 )
+from backend.util.exceptions import NotFoundError
 
 from ._test_data import make_session
 from .agent_output import AgentMiss, AgentOutputTool
@@ -58,6 +61,31 @@ async def test_a_run_whose_workflow_left_the_library_is_an_error():
     assert isinstance(result, ErrorResponse)
     assert result.error == "agent_not_found"
     assert "graph-7" in result.message
+
+
+@pytest.mark.parametrize(
+    "arguments, error",
+    [
+        ({}, "missing_identifier"),
+        ({"execution_id": "run-9"}, "execution_not_found"),
+        ({"library_agent_id": "lib-1", "execution_id": "run-9"}, "execution_not_found"),
+    ],
+    ids=["no identifier", "an unknown run", "an unknown run of a workflow"],
+)
+async def test_a_call_naming_nothing_answers_with_its_code(arguments, error):
+    executions = MagicMock(get_graph_execution=AsyncMock(return_value=None))
+    lib = MagicMock(get_library_agent=AsyncMock(return_value=_agent()))
+
+    with (
+        patch(f"{_MODULE}.execution_db", return_value=executions),
+        patch(f"{_MODULE}.library_db", return_value=lib),
+    ):
+        result = await AgentOutputTool()._execute(
+            user_id="user-1", session=make_session("user-1"), **arguments
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == error
 
 
 def _agent() -> MagicMock:
@@ -194,12 +222,20 @@ async def _resolve(lib: MagicMock, **kwargs) -> tuple:
 
 
 async def test_resolve_unknown_library_id_names_the_workflow():
-    lib = _library(get_library_agent=AsyncMock(side_effect=ValueError("missing")))
+    lib = _library(get_library_agent=AsyncMock(side_effect=NotFoundError("missing")))
     agent, miss = await _resolve(lib, library_agent_id="lib-9")
     assert agent is None
     assert miss == AgentMiss(
         message="Library workflow 'lib-9' not found", error="agent_not_found"
     )
+
+
+async def test_resolve_a_failed_read_is_not_a_miss():
+    """A read that fails says nothing about whether the workflow exists, so it
+    goes to the tool's failure handling rather than out as agent_not_found."""
+    lib = _library(get_library_agent=AsyncMock(side_effect=RuntimeError("db down")))
+    with pytest.raises(RuntimeError, match="db down"):
+        await _resolve(lib, library_agent_id="lib-1")
 
 
 async def test_resolve_unknown_store_slug_names_the_workflow():

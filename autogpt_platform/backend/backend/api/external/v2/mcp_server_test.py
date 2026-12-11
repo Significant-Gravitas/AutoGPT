@@ -517,11 +517,12 @@ async def test_an_id_in_another_organization_stops_the_call_before_the_tool(
 
     run.assert_not_called()
     assert result.isError
-    # The answer to an id that names nothing, so it doesn't reveal the folder
-    # exists in another organization.
+    # The answer to an id that names nothing, worded as the library's own
+    # folder lookup words it, so it doesn't reveal the folder exists in
+    # another organization.
     assert json.loads(result.content[0].text) == {
         "type": "error",
-        "message": "Folder 'folder-1' not found",
+        "message": "Folder #folder-1 not found",
         "error": "folder_not_found",
     }
     library.return_value.get_folder.assert_awaited_once_with("folder-1", "user-1")

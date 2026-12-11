@@ -24,6 +24,7 @@ from ._test_data import make_session
 
 _USER = "test-user-presets"
 _PATH = "backend.copilot.tools.manage_presets"
+_SCOPE_PATH = "backend.copilot.tools.external_scope"
 
 
 @pytest.fixture
@@ -85,7 +86,10 @@ async def test_list_populated_with_graph_filter(session):
     ldb.list_presets = AsyncMock(
         return_value=MagicMock(presets=[_preset()], pagination=MagicMock(total_items=1))
     )
-    with patch(f"{_PATH}.library_db", return_value=ldb):
+    with (
+        patch(f"{_PATH}.library_db", return_value=ldb),
+        patch(f"{_SCOPE_PATH}.library_db", return_value=ldb),
+    ):
         result = await ListPresetsTool()._execute(
             user_id=_USER, session=session, graph_id="graph-1"
         )
@@ -103,7 +107,10 @@ async def test_list_by_a_graph_id_not_in_the_library_is_an_error(session):
     ldb = MagicMock()
     ldb.get_library_agent_by_graph_id = AsyncMock(return_value=None)
     ldb.list_presets = AsyncMock()
-    with patch(f"{_PATH}.library_db", return_value=ldb):
+    with (
+        patch(f"{_PATH}.library_db", return_value=ldb),
+        patch(f"{_SCOPE_PATH}.library_db", return_value=ldb),
+    ):
         result = await ListPresetsTool()._execute(
             user_id=_USER, session=session, graph_id="graph-9"
         )
