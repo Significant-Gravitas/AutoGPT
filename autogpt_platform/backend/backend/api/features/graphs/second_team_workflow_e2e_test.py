@@ -4,15 +4,19 @@ services.
 The owner creates a second team through the team routes and adds a member to
 it. The member picks that team and saves a workflow, as the builder's team
 picker sends it, and the workflow belongs to the team. Someone else in the
-organization, in its first team only, can neither list it nor open it: a team's
-rows are visible to that team's members, the organization's home rows to every
-member (`backend/data/tenancy.py` `visibility_filter`).
+organization, in its first team only, can neither list it nor open it, nor
+name the second team in a request: a team's rows are visible to that team's
+members, the organization's home rows to every member
+(`backend/data/tenancy.py` `visibility_filter`). Every request's context comes
+from the routes' own dependency, `get_request_context`, as its headers name it.
 """
 
 import uuid
 
+import fastapi
 import prisma.models
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException
 from prisma.enums import OwnerType
@@ -44,7 +48,7 @@ async def test_a_second_teams_workflow_is_its_members_and_hidden_from_the_first(
     first_team = await prisma.models.Team.prisma().find_first_or_raise(
         where={"orgId": org.id, "isDefault": True}
     )
-    as_owner = _ctx(owner, org.id, None, is_org_owner=True)
+    as_owner = await _resolve(owner, org.id, None)
 
     second_team = await team_routes.create_team(
         org.id, CreateTeamRequest(name="Research"), as_owner
@@ -59,7 +63,7 @@ async def test_a_second_teams_workflow_is_its_members_and_hidden_from_the_first(
     created = await graphs_routes.create_new_graph(
         CreateGraph(graph=create_test_graph()),
         member,
-        _ctx(member, org.id, second_team.id),
+        await _resolve(member, org.id, second_team.id),
     )
     stored = await prisma.models.AgentGraph.prisma().find_first_or_raise(
         where={"id": created.id}
@@ -75,12 +79,17 @@ async def test_a_second_teams_workflow_is_its_members_and_hidden_from_the_first(
     first_roster = await team_routes.list_members(org.id, first_team.id, as_owner)
     assert colleague in {row.user_id for row in first_roster}
     assert colleague not in {row.user_id for row in roster}
+    # Naming the second team doesn't get the colleague into it: the routes'
+    # dependency refuses a team they aren't in.
+    with pytest.raises(HTTPException) as refused:
+        await _resolve(colleague, org.id, second_team.id)
+    assert refused.value.status_code == 403
 
     # A workflow in the organization's home is every member's to see.
     home = await graphs_routes.create_new_graph(
         CreateGraph(graph=create_test_graph()),
         member,
-        _ctx(member, org.id, None),
+        await _resolve(member, org.id, None),
     )
 
     # Its team lists and opens it; the colleague lists and opens the home
@@ -89,7 +98,7 @@ async def test_a_second_teams_workflow_is_its_members_and_hidden_from_the_first(
     opened_in_team = await graphs_routes.get_graph(
         created.id,
         member,
-        _ctx(member, org.id, second_team.id),
+        await _resolve(member, org.id, second_team.id),
         version=None,
         for_export=False,
     )
@@ -100,7 +109,7 @@ async def test_a_second_teams_workflow_is_its_members_and_hidden_from_the_first(
     opened = await graphs_routes.get_graph(
         home.id,
         colleague,
-        _ctx(colleague, org.id, None),
+        await _resolve(colleague, org.id, None),
         version=None,
         for_export=False,
     )
@@ -109,7 +118,7 @@ async def test_a_second_teams_workflow_is_its_members_and_hidden_from_the_first(
         await graphs_routes.get_graph(
             created.id,
             colleague,
-            _ctx(colleague, org.id, None),
+            await _resolve(colleague, org.id, None),
             version=None,
             for_export=False,
         )
@@ -121,7 +130,7 @@ async def _library_graph_ids(user_id: str, organization_id: str) -> set[str]:
     with no team filter, as the page asks for them."""
     listed = await library_routes.list_library_agents(
         user_id=user_id,
-        ctx=_ctx(user_id, organization_id, None),
+        ctx=await _resolve(user_id, organization_id, None),
         search_term=None,
         sort_by=library_model.LibraryAgentSort.UPDATED_AT,
         page=1,
@@ -133,24 +142,18 @@ async def _library_graph_ids(user_id: str, organization_id: str) -> set[str]:
     return {agent.graph_id for agent in listed.agents}
 
 
-def _ctx(
-    user_id: str,
-    organization_id: str,
-    team_id: str | None,
-    *,
-    is_org_owner: bool = False,
+async def _resolve(
+    user_id: str, organization_id: str, team_id: str | None
 ) -> RequestContext:
-    return RequestContext(
-        user_id=user_id,
-        org_id=organization_id,
-        team_id=team_id,
-        is_org_owner=is_org_owner,
-        is_org_admin=False,
-        is_org_billing_manager=False,
-        is_team_admin=False,
-        is_team_billing_manager=False,
-        seat_status="ACTIVE",
+    """The context the routes' own dependency gives a request from *user_id*
+    naming the organization, and the team if any, in its headers."""
+    headers = [(b"x-org-id", organization_id.encode())]
+    if team_id is not None:
+        headers.append((b"x-team-id", team_id.encode()))
+    request = fastapi.Request(
+        {"type": "http", "method": "GET", "path": "/", "headers": headers}
     )
+    return await get_request_context(request, {"sub": user_id})
 
 
 async def _user() -> str:
