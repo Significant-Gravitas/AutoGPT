@@ -775,6 +775,8 @@ async def _one(
 def _row_where(
     user_id: str, collection_id: str, *, key: str | None, row_id: str | None
 ) -> Any:
+    # A blank id is an unset input (a cleared builder field), so the key names the row.
+    row_id = row_id or None
     if key is None and row_id is None:
         raise CollectionError("Name the row by its key or its id")
     where: dict[str, Any] = {"userId": user_id, "collectionId": collection_id}
@@ -826,11 +828,7 @@ async def _insert(
         }
     )
     await links.sync(tx, created, fields.fields)
-    # Fields this write inferred are stored on the collection only after the loop.
-    current = locked.model_copy(
-        update={"fields": [f.model_dump(mode="json") for f in fields.fields]}
-    )
-    await history.created(tx, created, current, cause)
+    await history.created(tx, created, _current(locked, fields), cause)
     return created
 
 
@@ -863,8 +861,17 @@ async def _save(
     )
     assert saved is not None
     await links.sync(tx, saved, fields.fields)
-    await history.saved(tx, row, saved, locked, cause, accepted=accepted, kept=kept)
+    await history.saved(
+        tx, row, saved, _current(locked, fields), cause, accepted=accepted, kept=kept
+    )
     return saved
+
+
+def _current(locked: Collection, fields: FieldSet) -> Collection:
+    # Fields a write inferred are stored on the collection only after its rows.
+    return locked.model_copy(
+        update={"fields": [f.model_dump(mode="json") for f in fields.fields]}
+    )
 
 
 async def _store_fields(tx: Any, locked: Collection, fields: FieldSet) -> Collection:

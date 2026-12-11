@@ -98,6 +98,19 @@ async def test_the_first_write_to_a_new_collection_names_its_rows_in_history(
     assert (created.kind, created.row_title) == ("created", "Acme")
 
 
+async def test_an_update_that_adds_the_first_text_field_names_its_row_in_history(
+    user_id: str,
+):
+    written = await db.write_rows(user_id, "Deals", [{"amount": 900}], writer=SYNC)
+    row_id = written.rows[0].id
+
+    await db.update_row(user_id, "Deals", {"name": "Acme"}, writer=SYNC, row_id=row_id)
+
+    changed, created = await db.row_history(user_id, written.collection.id, row_id)
+    assert (changed.kind, changed.row_title) == ("changed", "Acme")
+    assert created.row_title == "Untitled"
+
+
 async def test_keeping_my_value_records_kept_with_mine_and_the_declined_one(
     user_id: str, ledger: str
 ):

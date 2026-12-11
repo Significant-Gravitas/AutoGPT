@@ -9,6 +9,12 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { expect, test, vi } from "vitest";
 import CollectionViewPage from "../[id]/page";
+import type {
+  TableColumn,
+  TableRow,
+} from "../components/CollectionTable/helpers";
+import { useRowWrites } from "../components/CollectionTable/useRowWrites";
+import { RowFields } from "../components/RowView/components/RowFields";
 
 const toast = vi.hoisted(() => vi.fn());
 
@@ -455,7 +461,7 @@ test("notes are added and deleted, and a linking row is added already linked", a
   );
 });
 
-test("a text field edited in the row view saves when it loses focus", async () => {
+test("a text field edited in the row view takes the caret and saves when it loses focus", async () => {
   const writes: Write[] = [];
   serve(writes);
   server.use(
@@ -474,7 +480,7 @@ test("a text field edited in the row view saves when it loses focus", async () =
     await panel.findByRole("button", { name: "Edit memo of INV-7" }),
   );
   const memo = panel.getByRole("textbox", { name: "memo of INV-7" });
-  await userEvent.click(memo);
+  expect(document.activeElement).toBe(memo);
   await userEvent.clear(memo);
   await userEvent.type(memo, "Paid in full");
   await userEvent.tab();
@@ -484,6 +490,94 @@ test("a text field edited in the row view saves when it loses focus", async () =
       { values: { memo: "Paid in full" }, based_on: 4 },
     ]),
   );
+});
+
+test("a field edit begun before the row changed is sent on the version it began on", async () => {
+  const writes: Write[] = [];
+  serve(writes);
+  server.use(
+    http.patch(`${API}/invoices/rows/r1`, async ({ request }) => {
+      writes.push({
+        method: "PATCH",
+        url: request.url,
+        body: await request.json(),
+      });
+      return HttpResponse.json({ ...INV7, revision: 6 });
+    }),
+  );
+  const memo: TableColumn = { field: "memo", type: "text" };
+  function Fields({ revision }: { revision: number }) {
+    const rowWrites = useRowWrites("invoices");
+    return (
+      <RowFields
+        collectionID="invoices"
+        row={{ ...INV7, revision } as unknown as TableRow}
+        columns={[memo]}
+        title="INV-7"
+        writes={rowWrites}
+      />
+    );
+  }
+  const { rerender } = render(<Fields revision={4} />);
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Edit memo of INV-7" }),
+  );
+  // A workflow's write lands while the field is open, and the row refetches.
+  rerender(<Fields revision={5} />);
+  const box = screen.getByRole("textbox", { name: "memo of INV-7" });
+  await userEvent.clear(box);
+  await userEvent.type(box, "Paid in full");
+  await userEvent.tab();
+
+  await waitFor(() =>
+    expect(writes.map((w) => w.body)).toEqual([
+      { values: { memo: "Paid in full" }, based_on: 4 },
+    ]),
+  );
+});
+
+test("Add stays busy until the row it added opens, so a second click adds nothing", async () => {
+  const writes: Write[] = [];
+  serve(writes);
+  // The refresh after the add waits here until released, as a slow page would.
+  const held: (() => void)[] = [];
+  let released = false;
+  let refreshing = () => {};
+  const refreshStarted = new Promise<void>((started) => {
+    refreshing = started;
+  });
+  server.use(
+    http.get(`${API}/invoices/rows/r1/related`, async () => {
+      if (writes.length && !released) {
+        refreshing();
+        await new Promise<void>((resolve) => held.push(resolve));
+      }
+      return HttpResponse.json({
+        rows: [line("l1", "Customs fee")],
+        total: 1,
+      });
+    }),
+  );
+  const panel = within(await openInvoice());
+  const add = () => panel.getByRole("button", { name: "Add to Invoice lines" });
+
+  await userEvent.click(
+    await panel.findByRole("button", { name: "Add to Invoice lines" }),
+  );
+  await refreshStarted;
+  // A person's second click comes after the first one's answer has drawn.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await userEvent.click(add());
+  released = true;
+  held.forEach((release) => release());
+
+  await waitFor(() =>
+    expect(
+      panel.getByRole("link", { name: "Open as a page" }).getAttribute("href"),
+    ).toBe("/collections/lines/rows/l9"),
+  );
+  expect(writes.map((write) => write.method)).toEqual(["POST"]);
 });
 
 test("a failed lookup of the rows linking here says so and can be retried", async () => {

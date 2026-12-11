@@ -44,3 +44,16 @@ test("a long list of linked rows is shortened like any long value", () => {
     `You changed partners from nothing to ${titles.join(", ").slice(0, 200)}\u2026`,
   ]);
 });
+
+test("a value written before its field became a checkbox reads as it was written", () => {
+  const change = {
+    kind: "changed",
+    writer: "workflow:g1",
+    changes: { paid: { old: "no", new: true } },
+  } as unknown as RowChange;
+  const paid = { field: "paid", type: "checkbox" } as TableColumn;
+
+  expect(changeLines(change, [paid])).toEqual([
+    "A workflow changed paid from no to Yes",
+  ]);
+});

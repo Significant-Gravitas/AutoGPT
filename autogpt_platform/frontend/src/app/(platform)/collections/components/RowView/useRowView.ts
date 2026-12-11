@@ -7,6 +7,7 @@ import type { RelatedRows } from "@/app/api/__generated__/models/relatedRows";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { useState } from "react";
 import { useRowWrites } from "../CollectionTable/useRowWrites";
 import { columnsOf } from "./helpers";
 
@@ -31,6 +32,8 @@ export function useRowView({ collectionID, rowID, hops, onOpenRow }: Args) {
   );
   const writes = useRowWrites(collectionID);
   const add = useAddCollectionRow();
+  // Busy until the new row opens: the POST alone settles before the refresh.
+  const [isAdding, setIsAdding] = useState(false);
   const info = collection.data?.collection;
   const missing = [collection.error, detail.error].some(
     (error) => error instanceof ApiError && error.status === 404,
@@ -39,19 +42,24 @@ export function useRowView({ collectionID, rowID, hops, onOpenRow }: Args) {
 
   // A new row in the collection that links here, with the link to this row filled in.
   async function addRelated(related: RelatedRows) {
-    const target = await add
-      .mutateAsync({
-        collectionId: related.collection_id,
-        data: { values: { [related.field]: rowID } },
-      })
-      .catch(() => null);
-    const created = target ? okData(target) : undefined;
-    if (!created) {
-      toast({ title: "Couldn't add the row", variant: "destructive" });
-      return;
+    setIsAdding(true);
+    try {
+      const target = await add
+        .mutateAsync({
+          collectionId: related.collection_id,
+          data: { values: { [related.field]: rowID } },
+        })
+        .catch(() => null);
+      const created = target ? okData(target) : undefined;
+      if (!created) {
+        toast({ title: "Couldn't add the row", variant: "destructive" });
+        return;
+      }
+      await writes.refresh();
+      onOpenRow(related.collection_id, created.id);
+    } finally {
+      setIsAdding(false);
     }
-    await writes.refresh();
-    onOpenRow(related.collection_id, created.id);
   }
 
   return {
@@ -67,6 +75,6 @@ export function useRowView({ collectionID, rowID, hops, onOpenRow }: Args) {
     },
     writes,
     addRelated,
-    isAdding: add.isPending,
+    isAdding,
   };
 }

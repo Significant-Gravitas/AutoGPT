@@ -185,6 +185,7 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
           onChange={handleTextareaChange}
           onKeyDown={guardedOnKeyDown}
           onBlur={props.onBlur}
+          autoFocus={props.autoFocus}
           rows={props.rows || 3}
           aria-label={
             props["aria-label"] ?? (hideLabel && label ? label : undefined)
