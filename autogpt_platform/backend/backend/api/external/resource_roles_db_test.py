@@ -25,7 +25,6 @@ from backend.api.external.v2.mcp_server import (
     ExternalAPITokenVerifier,
     TenantedAccessToken,
 )
-from backend.api.features.library import db as library_db
 from backend.blocks.time_blocks import GetCurrentDateBlock
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
@@ -434,11 +433,15 @@ async def _team(world: World, *members: str) -> str:
 
 
 async def _folder(user_id: str, organization_id: str, team_id: str | None) -> str:
-    folder = await library_db.create_folder(
-        user_id,
-        f"Clients {uuid.uuid4().hex[:8]}",
-        organization_id=organization_id,
-        team_id=team_id,
+    """A parent folder, written straight to the database: the route under test
+    makes the child."""
+    folder = await prisma.libraryfolder.create(
+        data={
+            "name": f"Clients {uuid.uuid4().hex[:8]}",
+            "userId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
+        }
     )
     return folder.id
 
