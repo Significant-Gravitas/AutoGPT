@@ -102,6 +102,31 @@ async def test_an_unheld_resource_lease_is_never_renewed_or_released_by_call(
     assert lease_db.release_live_resource_lease.await_count == int(renewed)
 
 
+async def test_work_under_an_unheld_resource_lease_is_neither_checked_nor_watched(
+    monkeypatch,
+) -> None:
+    """Each run and each step goes straight to its action. That still runs in
+    a task of its own, as under a held lease, so it never shares a request
+    transaction its caller's task holds
+    (`backend.data.tenancy.live_request_transaction`)."""
+    lease_db = MagicMock(
+        is_live_resource_lease_active=AsyncMock(side_effect=AssertionError("checked"))
+    )
+    guard = LiveResourceLeaseGuard(lease_db, new_unheld_lease_id())
+    monkeypatch.setattr(
+        guard, "_wait_for_loss", AsyncMock(side_effect=AssertionError("watched"))
+    )
+
+    async def task_it_ran_in() -> asyncio.Task | None:
+        return asyncio.current_task()
+
+    for ran_in in [
+        await guard.run(task_it_ran_in()),
+        await guard.run_step(task_it_ran_in()),
+    ]:
+        assert ran_in is not None and ran_in is not asyncio.current_task()
+
+
 @pytest.mark.parametrize(
     ("lease_id", "called"), [(new_unheld_lease_id(), False), (HELD, True)]
 )

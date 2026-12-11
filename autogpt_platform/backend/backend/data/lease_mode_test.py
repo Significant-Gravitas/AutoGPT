@@ -20,6 +20,7 @@ from backend.data.lease_holder import (
 )
 from backend.data.lease_mode import is_unheld, new_unheld_lease_id, unheld_lease_id
 from backend.data.lease_policy import (
+    PERSONAL_ORG,
     TEAM_ORG,
     converting_to_team_org,
     holds_lease,
@@ -57,7 +58,10 @@ def test_a_value_it_doesnt_know_holds_no_lease(monkeypatch, caplog) -> None:
 
     with caplog.at_level(logging.WARNING):
         assert Config(_env_file=None).live_leases is OFF
-    assert "Unknown LIVE_LEASES 'sometimes'" in caplog.text
+    (record,) = [r for r in caplog.records if "Unknown LIVE_LEASES" in r.getMessage()]
+    # An error, not a warning: whoever set it meant leases to be held.
+    assert record.levelno == logging.ERROR
+    assert "Unknown LIVE_LEASES 'sometimes'" in record.getMessage()
 
 
 def test_an_unheld_lease_names_no_holder_so_any_replica_answers_it() -> None:
@@ -187,6 +191,32 @@ async def test_an_orgs_kind_is_read_once_for_every_process(
     assert find.await_count == 3
 
 
+async def test_team_orgs_asks_the_cache_about_every_org_of_a_lease_at_once(
+    monkeypatch, set_live_leases, org_rows
+) -> None:
+    """So a cache that doesn't answer costs a lease one timeout, not one for
+    each org it names."""
+    set_live_leases(TEAM_ORGS)
+    orgs = [f"org-{uuid4()}" for _ in range(3)]
+    kinds = {lease_policy._org_kind_key(org): PERSONAL_ORG for org in orgs}
+    kinds[lease_policy._org_kind_key(orgs[-1])] = TEAM_ORG
+    every_org_asked = asyncio.Barrier(len(orgs))
+
+    async def get(key: str) -> bytes:
+        await every_org_asked.wait()
+        return kinds[key]
+
+    redis = MagicMock(get=AsyncMock(side_effect=get))
+    monkeypatch.setattr(lease_policy, "get_async_redis", AsyncMock(return_value=redis))
+    # Longer than the test waits: one org at a time can't get past the barrier.
+    monkeypatch.setattr(lease_policy, "REDIS_OP_TIMEOUT_S", 60)
+
+    async with asyncio.timeout(10):
+        assert await holds_lease(named_lease(None), orgs)
+    _, find = org_rows
+    find.assert_not_awaited()
+
+
 async def test_a_conversion_makes_every_process_read_a_team_org_before_it_commits(
     org_rows, new_orgs: Callable[[int], list[str]]
 ) -> None:
@@ -218,13 +248,19 @@ async def test_an_answer_read_before_a_conversion_never_replaces_the_one_it_stor
 
     monkeypatch.setattr(lease_policy, "query_is_team_org", read_before_the_conversion)
     stale = asyncio.create_task(is_team_org(org))
-    async with asyncio.timeout(30):
-        await read.wait()
-    async with converting_to_team_org(org):
-        pass
-    converted.set()
+    try:
+        async with asyncio.timeout(30):
+            await read.wait()
+        async with converting_to_team_org(org):
+            pass
+        converted.set()
+        assert not await stale
+    finally:
+        # Should the wait time out, the stalled read ends with the test.
+        converted.set()
+        stale.cancel()
+        await asyncio.gather(stale, return_exceptions=True)
 
-    assert not await stale
     monkeypatch.setattr(
         lease_policy,
         "query_is_team_org",

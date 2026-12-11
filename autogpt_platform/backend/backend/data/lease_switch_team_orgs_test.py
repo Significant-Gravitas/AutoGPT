@@ -1,12 +1,18 @@
 """Under ``team_orgs``, each caller names the orgs its lease covers, so the
-lease on a team org's work is held (`backend.data.lease_policy`).
+lease on a team org's work is held and the lease on a personal org's isn't
+(`backend.data.lease_policy`).
 
-Each test runs one caller's work in a team org, on a replica that can route
-leases, and checks that the leases it took were held. A lease not held would
-let a member's removal from that team go ahead without waiting for the work.
-A caller that named the wrong org, or none, fails here. The leases are taken
-for real by the database manager code in this process, against the membership
-tables; what the work does besides is stood in for.
+Each test runs one caller's work on a replica that can route leases, in a team
+org and in a personal org, and checks which of the leases it took were held.
+A team org's lease not held would let a member's removal from that team go
+ahead without waiting for the work. A personal org's lease held would be
+refused by a replica with no address to route it by, the case ``team_orgs``
+exists for. So a caller that names the wrong org fails its team-org case, and
+one that names none, which holds the lease (`holds_lease`), fails its
+personal-org case. An OWNER grant's run names none on purpose and is held in
+both. The leases are taken for real by the database manager code in this
+process, against the membership tables; what the work does besides is stood in
+for.
 """
 
 from datetime import datetime, timezone
@@ -95,11 +101,14 @@ async def test_a_run_on_an_owner_grant_holds_its_attachment_lease(
     assert release.spy_return is True
 
 
-@pytest.mark.parametrize("team_org_is", ["workflow", "chat"])
-async def test_scheduling_a_workflow_holds_its_attachment_lease(
-    mocker, team_org_is: str
+@pytest.mark.parametrize(
+    ("team_org_is", "held"), [("workflow", True), ("chat", True), (None, False)]
+)
+async def test_scheduling_a_workflow_holds_its_attachment_lease_in_a_team_org(
+    mocker, team_org_is: str | None, held: bool
 ) -> None:
-    """Otto names the workflow's org and the chat's: either in a team org."""
+    """Otto names the workflow's org and the chat's: the lease is held when
+    either is a team org, and not when both are personal."""
     user_id, team_org_id, team_id = await _team_org("schedule")
     personal_org_id, personal_team_id = await get_user_default_team(user_id)
     workflow_org_id = team_org_id if team_org_is == "workflow" else personal_org_id
@@ -139,15 +148,18 @@ async def test_scheduling_a_workflow_holds_its_attachment_lease(
         )
 
     scheduler.add_execution_schedule.assert_awaited_once()
-    assert _held(acquire)
+    assert _held(acquire) is held
 
 
+@pytest.mark.parametrize("org_kind", ["team", "personal"])
 @pytest.mark.parametrize("send", ["briefing", "alert_email"])
-async def test_a_notification_in_a_team_org_holds_its_leases(mocker, send: str) -> None:
-    """A briefing, or an alert email, about a run and an alert condition in a
-    team org: its lease on the user's scopes, its source workflows and its
-    conditions."""
-    user_id, org_id, team_id = await _team_org(f"lease-{send}")
+async def test_a_notification_holds_its_leases_in_a_team_org(
+    mocker, send: str, org_kind: str
+) -> None:
+    """A briefing, or an alert email, about a run and an alert condition: its
+    lease on the user's scopes, its source workflows and its conditions, held
+    in a team org and not in a personal one."""
+    user_id, org_id, team_id = await _account(f"lease-{send}", org_kind)
     scope = NotificationScope(organization_id=org_id, team_id=team_id)
     scopes = mocker.spy(db_manager, "acquire_live_resource_scopes_lease")
     attachment = mocker.spy(db_manager, "acquire_agent_graph_attachment_lease")
@@ -204,15 +216,20 @@ async def test_a_notification_in_a_team_org_holds_its_leases(mocker, send: str) 
             )
 
     deliver.assert_awaited_once()
-    assert _scopes_held(scopes)
-    assert _held(attachment)
-    assert _held(conditions)
+    held = org_kind == "team"
+    assert _scopes_held(scopes) is held
+    assert _held(attachment) is held
+    assert _held(conditions) is held
 
 
-async def test_a_verdict_in_a_team_org_holds_its_leases(mocker, monkeypatch) -> None:
-    """A review verdict on a listing of a team org's workflow: its lease on
-    the user's scope, the workflow and the listing version."""
-    user_id, org_id, team_id = await _team_org("lease-verdict")
+@pytest.mark.parametrize("org_kind", ["team", "personal"])
+async def test_a_verdict_holds_its_leases_in_a_team_org(
+    mocker, monkeypatch, org_kind: str
+) -> None:
+    """A review verdict on a listing of an org's workflow: its lease on the
+    user's scope, the workflow and the listing version, held in a team org
+    and not in a personal one."""
+    user_id, org_id, team_id = await _account("lease-verdict", org_kind)
     graph_id, version_id = await _listing_version(user_id, org_id)
     scopes = mocker.spy(db_manager, "acquire_live_resource_scopes_lease")
     attachment = mocker.spy(db_manager, "acquire_agent_graph_attachment_lease")
@@ -252,9 +269,10 @@ async def test_a_verdict_in_a_team_org_holds_its_leases(mocker, monkeypatch) -> 
         assert await notification_manager._process_user_notification("verdict")
 
     deliver.assert_awaited_once()
-    assert _scopes_held(scopes)
-    assert _held(attachment)
-    assert _held(version)
+    held = org_kind == "team"
+    assert _scopes_held(scopes) is held
+    assert _held(attachment) is held
+    assert _held(version) is held
 
 
 class _Scheduled(Exception):
@@ -266,15 +284,29 @@ async def _one_output(*_args, **_kwargs):
 
 
 def _held(acquire: MagicMock) -> bool:
-    """Whether *acquire* was asked once, for a lease it then held."""
-    return acquire.call_count == 1 and not is_unheld(acquire.spy_return)
+    """Whether the one lease *acquire* was asked for is held."""
+    assert acquire.call_count == 1
+    return not is_unheld(acquire.spy_return)
 
 
 def _scopes_held(acquire: MagicMock) -> bool:
     """`_held` for the multi-scope acquire, which returns its lease's id with
     the scopes the lease covers."""
+    assert acquire.call_count == 1
     lease_id, _ = acquire.spy_return
-    return acquire.call_count == 1 and not is_unheld(lease_id)
+    return not is_unheld(lease_id)
+
+
+async def _account(prefix: str, org_kind: str) -> tuple[str, str, str]:
+    """A new user, the org their work is in and its default team: a team org
+    they own (*org_kind* "team"), or their personal org."""
+    if org_kind == "team":
+        return await _team_org(prefix)
+    user_id = f"{prefix}-{uuid4()}"
+    await prisma.user.create(data={"id": user_id, "email": f"{user_id}@example.com"})
+    org_id, team_id = await get_user_default_team(user_id)
+    assert org_id is not None and team_id is not None
+    return user_id, org_id, team_id
 
 
 async def _team_org(prefix: str) -> tuple[str, str, str]:

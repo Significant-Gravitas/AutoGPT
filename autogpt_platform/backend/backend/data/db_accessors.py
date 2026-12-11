@@ -238,13 +238,42 @@ class LiveResourceLeaseGuard(_LiveGuard):
         if not active:
             raise LiveResourceAccessRevoked("workspace_lease_lost")
 
+    async def _run(
+        self,
+        action: Awaitable[T],
+        context: Context | None,
+        *,
+        before: bool,
+        after: bool,
+    ) -> T:
+        if not is_unheld(self.lease_id):
+            return await super()._run(action, context, before=before, after=after)
+        # Nothing is held, so there is nothing to check or to watch for. The
+        # action still runs in a task of its own, as under a held lease: a
+        # request transaction is reused only by the task that opened it
+        # (`backend.data.tenancy.live_request_transaction`), so an action
+        # awaited here would take its locks in its caller's transaction, and
+        # only while its lease goes unheld.
+        action_started = False
+
+        async def run_action() -> T:
+            nonlocal action_started
+            action_started = True
+            return await action
+
+        try:
+            return await asyncio.create_task(run_action(), context=context)
+        finally:
+            if not action_started and inspect.iscoroutine(action):
+                action.close()
+
     async def _check_until_lost(self) -> None:
         if is_unheld(self.lease_id):
             # Nothing is held, so there is nothing to renew or to lose: this
             # waits until it is cancelled.
             await asyncio.Event().wait()
-            return
-        await super()._check_until_lost()
+        else:
+            await super()._check_until_lost()
 
 
 class LiveResourceAccessGuard(_LiveGuard):

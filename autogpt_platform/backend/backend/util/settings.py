@@ -809,13 +809,14 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     @classmethod
     def _default_unknown_live_leases(cls, v):
         """A typo holds no lease rather than stopping the process from
-        booting, or refusing every lease where no pod address is set."""
+        booting, or refusing every lease where no pod address is set. It is
+        logged as an error: whoever meant to turn leases on has them off."""
         if not isinstance(v, str):
             return v
         try:
             return LiveLeaseMode(v.strip().lower().replace("-", "_"))
         except ValueError:
-            logger.warning(
+            logger.error(
                 f"Unknown LIVE_LEASES {v!r}, falling back to {LiveLeaseMode.OFF.value}"
             )
             return LiveLeaseMode.OFF

@@ -232,13 +232,19 @@ async def test_a_lease_checked_as_an_org_converts_cant_make_it_personal_again(
     before = asyncio.create_task(
         acquire_live_resource_lease(user_id, org_id, team_id, "execute")
     )
-    async with asyncio.timeout(UNCONTENDED_SECONDS):
-        await read.wait()
-    monkeypatch.setattr(lease_policy, "query_is_team_org", query)
-    await convert_personal_org(org_id, user_id)
-    converted.set()
+    try:
+        async with asyncio.timeout(UNCONTENDED_SECONDS):
+            await read.wait()
+        monkeypatch.setattr(lease_policy, "query_is_team_org", query)
+        await convert_personal_org(org_id, user_id)
+        converted.set()
+        granted_before = await before
+    finally:
+        # Should the wait time out, the stalled lease ends with the test.
+        converted.set()
+        before.cancel()
+        await asyncio.gather(before, return_exceptions=True)
 
-    granted_before = await before
     after = await acquire_live_resource_lease(user_id, org_id, team_id, "execute")
 
     assert granted_before is not None and is_unheld(granted_before)

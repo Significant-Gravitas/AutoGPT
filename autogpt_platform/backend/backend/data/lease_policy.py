@@ -42,7 +42,9 @@ async def holds_lease(
     """Whether to hold the lease *lease_id*, on resources in
     *organization_ids*: never one its caller named unheld, else as this
     process's setting says. Under ``team_orgs`` a lease whose caller names no
-    orgs (None) is held; one in no org, or in personal orgs only, isn't."""
+    orgs (None) is held; one in no org, or in personal orgs only, isn't. Its
+    orgs are looked up together, so a cache that doesn't answer costs one
+    timeout, not one per org (`is_team_org`)."""
     if lease_id is not None and is_unheld(lease_id):
         return False
     mode = live_lease_mode()
@@ -50,10 +52,8 @@ async def holds_lease(
         return mode is LiveLeaseMode.ALL
     if organization_ids is None:
         return True
-    for organization_id in sorted({org for org in organization_ids if org}):
-        if await is_team_org(organization_id):
-            return True
-    return False
+    organizations = sorted({org for org in organization_ids if org})
+    return any(await asyncio.gather(*(is_team_org(org) for org in organizations)))
 
 
 def holds_platform_link_lease(lease_id: str | None) -> bool:
