@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from prisma.errors import ClientNotConnectedError
 
+from backend.copilot.model import ChatSession
 from backend.copilot.tools.manage_schedules import (
     DeleteScheduleTool,
     ListSchedulesTool,
@@ -480,6 +481,50 @@ async def test_expert_cannot_pause_another_experts_schedule():
 
     assert isinstance(result, ErrorResponse) and result.error == "schedule_not_found"
     mock_client.pause_schedule.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("tool", "method"),
+    [
+        (PauseScheduleTool(), "pause_schedule"),
+        (ResumeScheduleTool(), "resume_schedule"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("organization_id", "reached"), [("org-1", True), ("org-2", False)]
+)
+@pytest.mark.asyncio
+async def test_an_mcp_call_pauses_or_resumes_only_its_organizations_schedules(
+    tool, method, organization_id, reached
+):
+    """An MCP call is held to its credential's organization, as delete is."""
+    mcp_session = ChatSession.new(
+        _USER,
+        dry_run=False,
+        origin="automation",
+        organization_id="org-1",
+        team_id="team-1",
+    )
+    mcp_session.external_caller = True
+    job = _make_graph_info(schedule_id="org-job").model_copy(
+        update={"organization_id": organization_id}
+    )
+    mock_client = AsyncMock()
+    mock_client.get_execution_schedules = AsyncMock(return_value=[job])
+    setattr(mock_client, method, AsyncMock(return_value=True))
+
+    with patch(f"{_SCHEDULES_PATH}.get_scheduler_client", return_value=mock_client):
+        result = await tool._execute(
+            user_id=_USER, session=mcp_session, schedule_id="org-job"
+        )
+
+    if reached:
+        assert isinstance(result, ScheduleToggledResponse)
+        getattr(mock_client, method).assert_awaited_once_with("org-job", _USER)
+    else:
+        assert isinstance(result, ErrorResponse)
+        assert result.error == "schedule_not_found"
+        getattr(mock_client, method).assert_not_awaited()
 
 
 def _at_reset_info(kind: str) -> CopilotTurnJobInfo:

@@ -226,7 +226,7 @@ It asks for the client secret. Then run `/mcp` in Claude Code and pick the serve
 | `validate_agent_graph` | Check graph JSON for errors without saving it. | none |
 | `fix_agent_graph` | Repair common graph JSON mistakes without saving. | none |
 | `list_folders`, `create_folder`, `update_folder`, `move_folder`, `delete_folder`, `move_agents_to_folder` | Organize your library. | Read Library or Write Library |
-| `list_schedules`, `delete_schedule` | See and remove scheduled runs. | Read Schedule, Write Schedule |
+| `list_schedules`, `delete_schedule`, `pause_schedule`, `resume_schedule` | See, remove, pause and resume scheduled runs. Resuming one also requires the Run Agent permission, since its runs start again. | Read Schedule or Write Schedule |
 | `list_presets`, `update_preset`, `delete_preset` | See, change, pause and remove saved run settings and webhook triggers. Turning one back on, or supplying new inputs without also pausing it, also requires the Run Agent permission. | Read Library or Write Library |
 | `list_agent_triggers` | List an agent's webhook and scheduled triggers. | Read Library |
 | `setup_agent_webhook_trigger` | Set up a webhook trigger that runs an agent on each event. | Write Library, Run Agent |

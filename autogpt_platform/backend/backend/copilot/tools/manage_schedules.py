@@ -475,6 +475,10 @@ class PauseScheduleTool(_ToggleScheduleTool):
         return "pause_schedule"
 
     @property
+    def allow_external_use(self):
+        return True, [APIKeyPermission.WRITE_SCHEDULE]
+
+    @property
     def description(self) -> str:
         return "Pause a schedule without deleting it. Resume with tool:resume_schedule."
 
@@ -485,6 +489,12 @@ class ResumeScheduleTool(_ToggleScheduleTool):
     @property
     def name(self) -> str:
         return "resume_schedule"
+
+    @property
+    def allow_external_use(self):
+        # A resumed schedule starts runs again, so it needs what creating one
+        # does: REST's POST /schedules asks for RUN_AGENT on top.
+        return True, [APIKeyPermission.WRITE_SCHEDULE, APIKeyPermission.RUN_AGENT]
 
     @property
     def description(self) -> str:

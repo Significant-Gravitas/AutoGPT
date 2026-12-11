@@ -332,6 +332,8 @@ ROLE_CHECKED_TOOLS = {
     "delete_preset",
     "list_schedules",
     "delete_schedule",
+    "pause_schedule",
+    "resume_schedule",
     "run_agent",
     "setup_agent_webhook_trigger",
     "view_agent_output",
@@ -498,6 +500,47 @@ async def test_a_branch_needs_the_permission_for_what_it_does(
     run.assert_not_called()
     assert result.isError
     assert f"Missing required permission(s): {missing}" in result.content[0].text
+
+
+@pytest.mark.parametrize(
+    "tool_name, scopes, missing",
+    [
+        ("pause_schedule", [APIKeyPermission.WRITE_SCHEDULE], None),
+        ("pause_schedule", [APIKeyPermission.READ_SCHEDULE], "WRITE_SCHEDULE"),
+        (
+            "resume_schedule",
+            [APIKeyPermission.WRITE_SCHEDULE, APIKeyPermission.RUN_AGENT],
+            None,
+        ),
+        # A resumed schedule starts runs again, as a new one does.
+        ("resume_schedule", [APIKeyPermission.WRITE_SCHEDULE], "RUN_AGENT"),
+    ],
+)
+async def test_pausing_and_resuming_a_schedule_need_the_permissions_for_it(
+    mocker: pytest_mock.MockerFixture,
+    tool_name: str,
+    scopes: list[APIKeyPermission],
+    missing: str | None,
+):
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*scopes),
+    )
+    run = mocker.patch.object(
+        type(TOOL_REGISTRY[tool_name]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=ErrorResponse(message="stub", session_id=None),
+    )
+
+    result = await _call(tool_name, {"schedule_id": "sched-1"})
+
+    if missing is None:
+        run.assert_awaited_once()
+    else:
+        run.assert_not_called()
+        assert result.isError
+        assert f"Missing required permission(s): {missing}" in result.content[0].text
 
 
 async def test_an_id_in_another_organization_stops_the_call_before_the_tool(
