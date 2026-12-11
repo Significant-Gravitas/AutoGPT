@@ -710,9 +710,11 @@ async def call_lock(sandbox_id: str, hold_seconds: int) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        await stop_tasks([renewer])
-        with contextlib.suppress(Exception):
-            await redis.eval(_UNLOCK_SCRIPT, 1, key, token)
+        try:
+            await stop_tasks([renewer])
+        finally:
+            with contextlib.suppress(Exception):
+                await redis.eval(_UNLOCK_SCRIPT, 1, key, token)
 
 
 # ---------------------------------------------------------------- the box

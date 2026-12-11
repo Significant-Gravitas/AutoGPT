@@ -27,6 +27,7 @@ from backend.integrations.codex.models import (
     CodexLoginCompletion,
     CodexRateLimitsSnapshot,
 )
+from backend.util import tasks
 
 
 class FakeSession:
@@ -502,6 +503,49 @@ async def test_cancel_during_credential_upsert_finishes_state_commit():
     assert committed.status == "completed"
     assert committed.credential_id == "codex-credential"
     manager.upsert_single_provider_locked.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_cancelled_again_still_finishes_its_credential_commit(
+    monkeypatch,
+):
+    """On 3.11 a stop cancels again a task still running after its interval.
+    A sign-in canceled while its credential commits holds that cancel until
+    the commit ends, and a second cancel there would cut the commit."""
+    monkeypatch.setattr(tasks, "CANCELS_CAN_BE_LOST", True)
+    monkeypatch.setattr(tasks, "STOP_AGAIN_S", 0.05)
+    user_id = "user-123"
+    session = FakeSession()
+    state_store = MemoryStateStore()
+    upsert_started = asyncio.Event()
+    manager = MagicMock()
+    manager.locked_provider_credentials = MagicMock(
+        side_effect=lambda *_args: _provider_locks()
+    )
+
+    async def slow_upsert(*_args):
+        upsert_started.set()
+        await asyncio.sleep(0.3)
+        return _credentials()
+
+    manager.upsert_single_provider_locked = AsyncMock(side_effect=slow_upsert)
+    coordinator = CodexLoginCoordinator(
+        transport_factory=lambda: _transport(session),
+        state_store=state_store,
+        credentials_manager=manager,
+        state_poll_interval_seconds=60,
+    )
+
+    details = await coordinator.start(user_id)
+    login = coordinator._local_tasks[details.login_id]
+    session.result.set_result(_completion())
+    await asyncio.wait_for(upsert_started.wait(), timeout=5)
+    coordinator._local_cancel_events[details.login_id].set()
+    await asyncio.wait_for(login, timeout=30)
+
+    committed = await state_store.get(user_id, details.login_id)
+    assert committed is not None
+    assert committed.status == "completed"
 
 
 @pytest.mark.asyncio

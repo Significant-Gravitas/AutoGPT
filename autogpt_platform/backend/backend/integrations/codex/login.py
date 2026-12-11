@@ -26,6 +26,10 @@ logger = logging.getLogger(__name__)
 CodexDeviceLogin = CodexDeviceCodeDetails
 CodexLoginStatus = Literal["pending", "completed", "failed", "canceled"]
 
+# On 3.11 a sign-in still running this long after its cancel is cancelled
+# again; it must outlast the shielded credential commit, which that would cut.
+PERSIST_STOP_AGAIN_S = 30.0
+
 _COMPARE_DELETE_SCRIPT = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
   return redis.call('del', KEYS[1])
@@ -273,6 +277,10 @@ class CodexLoginCoordinator:
             raise
         finally:
             await stop_tasks([startup_lease])
+            if not startup_lease.cancelled() and (error := startup_lease.exception()):
+                logger.warning(
+                    f"Codex sign-in owner lease failed with {type(error).__name__}"
+                )
             self._startup_tasks.pop(login_id, None)
             self._startup_users.pop(login_id, None)
 
@@ -429,7 +437,7 @@ class CodexLoginCoordinator:
             child_tasks = [login_task, state_task]
             if persist_task is not None:
                 child_tasks.append(persist_task)
-            await stop_tasks(child_tasks)
+            await stop_tasks(child_tasks, again_after_s=PERSIST_STOP_AGAIN_S)
             try:
                 await session.close()
             finally:

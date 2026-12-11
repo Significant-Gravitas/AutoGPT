@@ -2267,9 +2267,11 @@ class LocalPCShim(LocalPCExecutorMarker):
             await self._ws.close()
         except Exception:
             pass
-        await stop_tasks([self._recv_task])
-        if self._manager is not None:
-            self._manager.remove_shim(self.sandbox_id, self)
+        try:
+            await stop_tasks([self._recv_task])
+        finally:
+            if self._manager is not None:
+                self._manager.remove_shim(self.sandbox_id, self)
 
 
 def _record_response_outcome(msg_type: str, response: dict) -> str:

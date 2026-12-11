@@ -20,7 +20,7 @@ import asyncio
 from collections.abc import Awaitable, Iterable
 from typing import TypeVar
 
-from backend.util.tasks import STOP_AGAIN_S, stop_tasks
+from backend.util.tasks import stop_tasks
 
 T = TypeVar("T")
 
@@ -33,7 +33,7 @@ async def bounded(operation: Awaitable[T], *, timeout: float | None) -> T:
 
 
 async def stop(
-    tasks: Iterable[asyncio.Task], *, again_after_s: float = STOP_AGAIN_S
+    tasks: Iterable[asyncio.Task], *, again_after_s: float | None = None
 ) -> None:
     """:func:`backend.util.tasks.stop_tasks`, cancelling again on every
     Python."""

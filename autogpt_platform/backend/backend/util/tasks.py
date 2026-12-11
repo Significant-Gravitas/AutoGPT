@@ -24,22 +24,55 @@ STOP_AGAIN_S = 1.0
 async def stop_tasks(
     tasks: Iterable[asyncio.Task],
     *,
-    again_after_s: float = STOP_AGAIN_S,
+    again_after_s: float | None = None,
     on_every_python: bool = False,
 ) -> None:
     """Cancel *tasks* and wait until each has ended. Where cancels can be
     lost, or with *on_every_python*, a task still running *again_after_s*
-    after its last cancellation is cancelled again, so *again_after_s* must
-    outlast the cleanup a task does as it stops. What a task ended with is
-    read here, so none is reported as never retrieved, and a task's own
-    ``CancelledError`` never reaches the caller: a cancellation of the caller
-    does. The task that calls this is never one it stops."""
+    (default :data:`STOP_AGAIN_S`) after its last cancellation is cancelled
+    again, so *again_after_s* must outlast the cleanup a task does as it
+    stops. What a task ended with is read here, so none is reported as never
+    retrieved, and a task's own ``CancelledError`` never reaches the caller.
+    A cancellation of the caller does, at once; the tasks still running then
+    go on being cancelled in the background. The task that calls this is
+    never one it stops."""
     current = asyncio.current_task()
     stopping = [task for task in tasks if task is not current]
+    again = None
+    if CANCELS_CAN_BE_LOST or on_every_python:
+        again = STOP_AGAIN_S if again_after_s is None else again_after_s
     pending = {task for task in stopping if not task.done()}
-    again = again_after_s if CANCELS_CAN_BE_LOST or on_every_python else None
+    for task in pending:
+        task.cancel()
+    try:
+        await _cancel_again_until_done(pending, again)
+    except asyncio.CancelledError:
+        for task in stopping:
+            task.add_done_callback(_retrieve_outcome)
+        unfinished = {task for task in pending if not task.done()}
+        if again is not None and unfinished:
+            reaper = asyncio.create_task(_cancel_again_until_done(unfinished, again))
+            _reapers.add(reaper)
+            reaper.add_done_callback(_reapers.discard)
+        raise
+    await asyncio.gather(*stopping, return_exceptions=True)
+
+
+# Strong references to the background re-cancels, which the loop holds weakly.
+_reapers: set[asyncio.Task] = set()
+
+
+async def _cancel_again_until_done(
+    pending: set[asyncio.Task], again: float | None
+) -> None:
+    # Waits before each cancel: every task here was cancelled already, and one
+    # still in its cleanup gets the whole interval, in the background too.
     while pending:
+        _, pending = await asyncio.wait(pending, timeout=again)
         for task in pending:
             task.cancel()
-        _, pending = await asyncio.wait(pending, timeout=again)
-    await asyncio.gather(*stopping, return_exceptions=True)
+
+
+def _retrieve_outcome(task: asyncio.Task) -> None:
+    if not task.cancelled():
+        task.exception()

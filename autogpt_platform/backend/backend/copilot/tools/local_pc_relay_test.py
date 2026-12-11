@@ -83,17 +83,6 @@ async def test_relay_rejects_uncorrelated_shim_response() -> None:
         await asyncio.wait_for(serve, _HANG_SECONDS)
 
 
-def _stray_result() -> str:
-    return json.dumps(
-        {
-            "type": "COMMAND_RESULT",
-            "id": "unknown-request",
-            "ts": 0,
-            "payload": {"stdout": "", "stderr": "", "exit_code": 0, "timed_out": False},
-        }
-    )
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ending", ["shim-gone", "stray-response"])
 async def test_a_connection_ends_though_its_heartbeat_lost_its_cancellation(
@@ -125,6 +114,17 @@ async def test_a_connection_ends_though_its_heartbeat_lost_its_cancellation(
         await websocket.inbound.put(_stray_result())
         with pytest.raises(ValueError, match="no outstanding request"):
             await asyncio.wait_for(serve, _HANG_SECONDS)
+
+
+def _stray_result() -> str:
+    return json.dumps(
+        {
+            "type": "COMMAND_RESULT",
+            "id": "unknown-request",
+            "ts": 0,
+            "payload": {"stdout": "", "stderr": "", "exit_code": 0, "timed_out": False},
+        }
+    )
 
 
 @pytest.mark.asyncio

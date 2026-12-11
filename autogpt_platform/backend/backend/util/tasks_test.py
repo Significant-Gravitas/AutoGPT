@@ -6,6 +6,7 @@ from typing import Any, TypeVar
 
 import pytest
 
+from backend.util import tasks
 from backend.util.tasks import stop_tasks
 
 T = TypeVar("T")
@@ -112,6 +113,41 @@ async def test_stopping_tasks_waits_for_them_and_retrieves_their_errors() -> Non
 
     assert failing.done() and finished.done()
     assert isinstance(failing.exception(), RuntimeError)
+
+
+async def test_a_stop_its_caller_cancels_leaves_a_task_its_whole_cleanup(
+    monkeypatch,
+):
+    """An outer stop that cancels again cuts short the inner stop it waits on.
+    What the inner stop was still waiting for goes on being stopped in the
+    background, at the inner interval, so a cleanup within it still ends."""
+    monkeypatch.setattr(tasks, "CANCELS_CAN_BE_LOST", True)
+    cleaned_up = asyncio.Event()
+
+    async def cleans_up_slowly() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.2)
+            cleaned_up.set()
+            raise
+
+    inner = asyncio.create_task(cleans_up_slowly())
+
+    async def outer() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await stop_tasks([inner], again_after_s=30)
+
+    outer_task = asyncio.create_task(outer())
+    await asyncio.sleep(0)
+    await stop_tasks([outer_task], again_after_s=0.01)
+    assert not inner.done()
+    await asyncio.wait({inner}, timeout=10)
+
+    assert cleaned_up.is_set()
+    assert inner.cancelled()
 
 
 def losing_the_first_cancel(
