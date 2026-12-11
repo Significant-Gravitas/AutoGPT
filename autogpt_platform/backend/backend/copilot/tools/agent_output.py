@@ -47,6 +47,13 @@ _CHECK_BACK_DEFAULT = 10
 _CHECK_BACK_MIN = 5
 _CHECK_BACK_MAX = 60
 
+# A run in one of these hasn't finished, so its outputs may be incomplete.
+_STILL_GOING = (
+    ExecutionStatus.RUNNING,
+    ExecutionStatus.QUEUED,
+    ExecutionStatus.INCOMPLETE,
+)
+
 
 def check_back_seconds(
     execution: GraphExecutionMeta,
@@ -54,8 +61,9 @@ def check_back_seconds(
     now: datetime | None = None,
 ) -> int:
     """When a run still going is worth looking at again: its workflow's median
-    finished run time, less the time this run has had, within 5-60 s; 10 s
-    with no finished run to go by."""
+    finished run time, less the time this run has had, kept between
+    _CHECK_BACK_MIN and _CHECK_BACK_MAX; _CHECK_BACK_DEFAULT with no finished
+    run to go by."""
     durations = [
         (run.ended_at - run.started_at).total_seconds()
         for run in recent
@@ -70,6 +78,30 @@ def check_back_seconds(
     )
     remaining = statistics.median(durations) - elapsed
     return int(min(max(remaining, _CHECK_BACK_MIN), _CHECK_BACK_MAX))
+
+
+async def _finished_runs(
+    execution: GraphExecution | GraphExecutionWithNodes | None,
+    held: list[GraphExecutionMeta],
+    user_id: str,
+    expert_id: str | None,
+    tenant: str | None,
+) -> list[GraphExecutionMeta]:
+    """The workflow's recent finished runs, for a run still going to time its
+    check-back by, when none came with it: a run read by its id comes alone,
+    and an MCP caller, which can't wait, lists only finished runs."""
+    if execution is None or execution.status not in _STILL_GOING:
+        return []
+    if any(run.status == ExecutionStatus.COMPLETED for run in held):
+        return []
+    runs = await execution_db().get_graph_executions(
+        graph_id=execution.graph_id,
+        user_id=user_id,
+        statuses=[ExecutionStatus.COMPLETED],
+        limit=10,
+        expert_id=expert_id,
+    )
+    return [run for run in runs if in_tenant(run.organization_id, tenant)]
 
 
 class AgentOutputInput(BaseModel):
@@ -402,10 +434,12 @@ class AgentOutputTool(BaseTool):
         *,
         include_run_error: bool = False,
         external_caller: bool = False,
+        finished_runs: list[GraphExecutionMeta] | None = None,
     ) -> AgentOutputResponse:
         """Build the response based on execution data. ``card_chat``: the chat
         whose approval card a parked run waits on. An external caller can't
-        wait in the call, so a run still going tells it when to look again."""
+        wait in the call, so a run still going tells it when to look again,
+        timed by the runs listed and ``finished_runs``."""
         library_agent_link = f"/library/agents/{agent.id}"
 
         if not execution:
@@ -496,15 +530,13 @@ class AgentOutputTool(BaseTool):
                 f"{awaiting_whom(card_chat, session_id)}. "
                 "The user needs to approve it before it can continue."
             )
-        elif execution.status in (
-            ExecutionStatus.RUNNING,
-            ExecutionStatus.QUEUED,
-            ExecutionStatus.INCOMPLETE,
-        ):
-            check_after_seconds = check_back_seconds(execution, available_executions)
+        elif execution.status in _STILL_GOING:
+            check_after_seconds = check_back_seconds(
+                execution, [*available_executions, *(finished_runs or [])]
+            )
             then = (
-                f"Check back in about {check_after_seconds} seconds with "
-                "view_agent_output."
+                f"Call this tool again with execution_id '{execution.id}' in "
+                f"about {check_after_seconds} seconds."
                 if external_caller
                 else "Use wait_if_running to wait for completion."
             )
@@ -628,6 +660,9 @@ class AgentOutputTool(BaseTool):
                     input_data.show_execution_details and not session.external_caller
                 ),
                 external_caller=session.external_caller,
+                finished_runs=await _finished_runs(
+                    execution, [], user_id, session.expert_id, tenant
+                ),
             )
 
         # Resolve agent from identifiers
@@ -698,6 +733,9 @@ class AgentOutputTool(BaseTool):
                 input_data.show_execution_details and not session.external_caller
             ),
             external_caller=session.external_caller,
+            finished_runs=await _finished_runs(
+                execution, available_executions, user_id, session.expert_id, tenant
+            ),
         )
 
 
