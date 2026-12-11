@@ -250,6 +250,7 @@ from backend.data.credit import UsageTransactionMetadata, get_user_credit_model
 from backend.data.db_accessors import background_task_db
 from backend.data.redis_client import get_redis_async
 from backend.data.understanding import get_business_understanding
+from backend.data.user import is_auto_routing_on, set_auto_routing
 from backend.data.workspace import build_files_block
 from backend.data.workspace_folder import resolve_attachable_workspace_folders
 from backend.integrations.codex.access import enforce_codex_access_http
@@ -1284,6 +1285,58 @@ async def set_default_chat_transport(
     return ChatTransportsResponse(transports=transports)
 
 
+class AutoRoutingSetting(BaseModel):
+    """Whether a person's first message to Otto may go to the expert it fits."""
+
+    # False while the feature is off for this person, so a client shows no
+    # switch for it at all.
+    available: bool
+    enabled: bool
+
+
+class SetAutoRoutingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
+@router.get("/auto-routing", dependencies=[Security(auth.requires_user)])
+async def get_auto_routing(
+    user_id: Annotated[str, Security(auth.get_user_id)],
+) -> AutoRoutingSetting:
+    """The person's automatic-routing switch."""
+    if not await is_feature_enabled(Flag.COPILOT_AUTO_ROUTING, user_id):
+        return AutoRoutingSetting(available=False, enabled=False)
+    return AutoRoutingSetting(available=True, enabled=await is_auto_routing_on(user_id))
+
+
+@router.put(
+    "/auto-routing",
+    dependencies=[Security(auth.requires_user)],
+    responses={404: {"description": "Automatic routing is not available"}},
+)
+async def set_auto_routing_setting(
+    user_id: Annotated[str, Security(auth.get_user_id)],
+    request: SetAutoRoutingRequest,
+) -> AutoRoutingSetting:
+    """Turn automatic routing on or off for every new chat with Otto."""
+    if not await is_feature_enabled(Flag.COPILOT_AUTO_ROUTING, user_id):
+        raise HTTPException(
+            status_code=404, detail="Automatic routing is not available"
+        )
+    await set_auto_routing(user_id, request.enabled)
+    return AutoRoutingSetting(available=True, enabled=request.enabled)
+
+
+async def _is_auto_routing_wanted(user_id: str) -> bool:
+    try:
+        return await is_auto_routing_on(user_id)
+    except Exception as e:
+        # A choice that can't be read may be a no.
+        logger.warning(f"Auto routing: choice unreadable ({type(e).__name__}); kept")
+        return False
+
+
 def _may_auto_route(request: CreateSessionRequest) -> bool:
     """Only a plain cloud chat with Otto, opened by its first message."""
     return bool(
@@ -1318,6 +1371,8 @@ async def _auto_routed_expert_id(
             if existing.expert_id is None or not existing.metadata.auto_routed:
                 return None
             return existing.expert_id, None
+    if not await _is_auto_routing_wanted(user_id):
+        return None
     expert = await auto_routing.pick_expert(user_id, message)
     return (expert.id, expert.autopilot_mode) if expert is not None else None
 

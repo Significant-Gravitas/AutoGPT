@@ -4482,6 +4482,65 @@
         "security": [{ "HTTPBearerJWT": [] }]
       }
     },
+    "/api/chat/auto-routing": {
+      "get": {
+        "tags": ["v2", "chat", "chat"],
+        "summary": "Get Auto Routing",
+        "description": "The person's automatic-routing switch.",
+        "operationId": "getV2GetAutoRouting",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AutoRoutingSetting" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      },
+      "put": {
+        "tags": ["v2", "chat", "chat"],
+        "summary": "Set Auto Routing Setting",
+        "description": "Turn automatic routing on or off for every new chat with Otto.",
+        "operationId": "putV2SetAutoRoutingSetting",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SetAutoRoutingRequest" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AutoRoutingSetting" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Automatic routing is not available" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
     "/api/chat/config/ttl": {
       "get": {
         "tags": ["v2", "chat", "chat"],
@@ -22981,6 +23040,16 @@
         "title": "AuthorizeResponse",
         "description": "OAuth 2.0 authorization response with redirect URL"
       },
+      "AutoRoutingSetting": {
+        "properties": {
+          "available": { "type": "boolean", "title": "Available" },
+          "enabled": { "type": "boolean", "title": "Enabled" }
+        },
+        "type": "object",
+        "required": ["available", "enabled"],
+        "title": "AutoRoutingSetting",
+        "description": "Whether a person's first message to Otto may go to the expert it fits."
+      },
       "AutoTopUpConfig": {
         "properties": {
           "amount": { "type": "integer", "title": "Amount" },
@@ -38876,6 +38945,13 @@
         "type": "object",
         "title": "SetActiveGraphVersionResponse",
         "description": "Response for activating an existing graph version.\n\nCarries any webhook presets that were left pinned to their old version\nbecause the newly activated version's trigger block is incompatible and\nneeds to be reconfigured."
+      },
+      "SetAutoRoutingRequest": {
+        "properties": { "enabled": { "type": "boolean", "title": "Enabled" } },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["enabled"],
+        "title": "SetAutoRoutingRequest"
       },
       "SetDefaultTransportRequest": {
         "properties": {

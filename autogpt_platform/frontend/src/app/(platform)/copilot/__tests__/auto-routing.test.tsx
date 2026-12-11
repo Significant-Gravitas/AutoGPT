@@ -94,6 +94,9 @@ interface Backend {
   sends: Record<string, string[]>;
   /** Chats whose running turn the user stopped. */
   cancels: string[];
+  /** The person's switch, and every change sent to it. */
+  routing: { available: boolean; enabled: boolean };
+  switches: boolean[];
 }
 
 /** A server that routes a create to Maria when asked to judge it, and opens
@@ -102,16 +105,20 @@ function renderOnRoutingBackend({
   holdExpertReply,
   openAt,
   hasMoreMessages = false,
+  isRoutingAvailable = true,
 }: {
   holdExpertReply?: StreamHold;
   /** Open an existing routed chat at this URL instead of a new chat. */
   openAt?: string;
   hasMoreMessages?: boolean;
+  isRoutingAvailable?: boolean;
 } = {}): Backend {
   const backend: Backend = {
     creates: [],
     sends: openAt ? { [EXPERT_CHAT]: [MESSAGE] } : {},
     cancels: [],
+    routing: { available: isRoutingAvailable, enabled: isRoutingAvailable },
+    switches: [],
   };
   const autoRouted = (id: string) => id === EXPERT_CHAT;
   server.use(
@@ -127,6 +134,15 @@ function renderOnRoutingBackend({
       ],
     }),
     getListExpertIdentitiesMockHandler([maria]),
+    http.get("*/api/chat/auto-routing", () =>
+      HttpResponse.json(backend.routing),
+    ),
+    http.put("*/api/chat/auto-routing", async ({ request }) => {
+      const { enabled } = (await request.json()) as { enabled: boolean };
+      backend.switches.push(enabled);
+      backend.routing = { ...backend.routing, enabled };
+      return HttpResponse.json(backend.routing);
+    }),
     // The new chat's empty state reads Home; nothing on it is under test.
     getGetHomeDashboardMockHandler200(
       getGetHomeDashboardResponseMock200({
@@ -288,6 +304,36 @@ describe("automatic routing from a new chat with Otto", () => {
     } finally {
       release();
     }
+  });
+
+  it("turns automatic routing off from the chat, and back on", async () => {
+    const backend = renderOnRoutingBackend();
+    await typeAndSend(MESSAGE);
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Turn off automatic routing",
+      }),
+    );
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Turn automatic routing back on",
+      }),
+    );
+
+    await screen.findByRole("button", { name: "Turn off automatic routing" });
+    expect(backend.switches).toEqual([false, true]);
+  });
+
+  it("offers no switch while automatic routing is not available", async () => {
+    renderOnRoutingBackend({ isRoutingAvailable: false });
+    await typeAndSend(MESSAGE);
+
+    await screen.findByRole("button", { name: "Keep it with Otto" });
+    expect(
+      screen.queryByRole("button", { name: "Turn off automatic routing" }),
+    ).toBeNull();
   });
 
   it("offers no way back while older messages are not loaded", async () => {

@@ -1566,6 +1566,36 @@ def _sign_preference_choice(user_id: str, choice: str) -> str:
     ).decode("utf-8")
 
 
+# The key under ``User.metadata`` holding a person's automatic-routing choice.
+AUTO_ROUTING_KEY = "auto_routing"
+
+
+async def is_auto_routing_on(user_id: str) -> bool:
+    """Whether this person lets automatic routing pick an expert for a message
+    to Otto. On until they turn it off. A failed read raises: the caller must
+    not mistake it for a yes."""
+    try:
+        user = await get_user_by_id(user_id)
+    except ValueError:
+        # Signed in, but no platform row yet, so nothing turned off.
+        return True
+    return (user.metadata or {}).get(AUTO_ROUTING_KEY) is not False
+
+
+async def set_auto_routing(user_id: str, enabled: bool) -> None:
+    """Save the choice in ``User.metadata``, beside whatever else is there."""
+    prisma_user = PrismaUser.prisma()
+    user = await prisma_user.find_unique(where={"id": user_id})
+    if user is None:
+        raise NotFoundError(f"User {user_id} not found")
+    metadata = dict(user.metadata) if isinstance(user.metadata, dict) else {}
+    metadata[AUTO_ROUTING_KEY] = enabled
+    await prisma_user.update(
+        where={"id": user_id}, data={"metadata": SafeJson(metadata)}
+    )
+    await _invalidate_user_caches(user_id, user.email)
+
+
 async def get_user_default_chat_route(
     user_id: str,
 ) -> tuple[Optional[str], Optional[str]]:

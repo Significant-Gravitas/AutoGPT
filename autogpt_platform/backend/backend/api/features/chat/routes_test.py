@@ -7389,9 +7389,23 @@ def test_a_refused_message_writes_nothing_first(
 
 
 def _auto_routing(
-    mocker: pytest_mock.MockerFixture, *, enabled: bool = True, picks=None
+    mocker: pytest_mock.MockerFixture,
+    *,
+    enabled: bool = True,
+    wanted: bool | Exception = True,
+    picks=None,
 ) -> AsyncMock:
-    """Switch the routing flag and stub Jev's pick; returns the pick mock."""
+    """Switch the routing flag and the person's own switch, and stub Jev's
+    pick; returns the pick mock."""
+    mocker.patch.object(
+        chat_routes,
+        "is_auto_routing_on",
+        new=(
+            AsyncMock(side_effect=wanted)
+            if isinstance(wanted, Exception)
+            else AsyncMock(return_value=wanted)
+        ),
+    )
 
     async def _flag(flag, *_args, **_kwargs):
         return enabled and flag == chat_routes.Flag.COPILOT_AUTO_ROUTING
@@ -8385,3 +8399,66 @@ def test_a_failed_retry_lookup_makes_no_fresh_pick(
     assert response.status_code == 200
     assert response.json()["expert_id"] is None
     pick.assert_not_awaited()
+
+
+# ─── The person's own switch for automatic routing ────────────────────────
+
+
+@pytest.mark.parametrize("wanted", [False, ConnectionError("db down")])
+def test_auto_routing_never_asks_jev_once_turned_off(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+    wanted: bool | Exception,
+) -> None:
+    """Turned off, or a choice that can't be read and may be a no."""
+    create = _mock_create_chat_session(mocker)
+    pick = _auto_routing(mocker, wanted=wanted, picks=_make_expert("expert-1"))
+
+    response = client.post(
+        "/sessions", json={"route_message": "Draft this week's newsletter"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["expert_id"] is None
+    assert response.json()["metadata"]["auto_routed"] is False
+    pick.assert_not_awaited()
+    assert create.call_args.kwargs["expert_id"] is None
+
+
+@pytest.mark.parametrize("wanted", [True, False])
+def test_the_auto_routing_switch_reads_as_the_person_left_it(
+    mocker: pytest_mock.MockerFixture, test_user_id: str, wanted: bool
+) -> None:
+    _auto_routing(mocker, wanted=wanted)
+
+    response = client.get("/auto-routing")
+
+    assert response.json() == {"available": True, "enabled": wanted}
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_auto_routing_switch_saves(
+    mocker: pytest_mock.MockerFixture, test_user_id: str, enabled: bool
+) -> None:
+    _auto_routing(mocker)
+    save = mocker.patch.object(chat_routes, "set_auto_routing", new=AsyncMock())
+
+    response = client.put("/auto-routing", json={"enabled": enabled})
+
+    assert response.status_code == 200
+    assert response.json() == {"available": True, "enabled": enabled}
+    save.assert_awaited_once_with(test_user_id, enabled)
+
+
+def test_the_auto_routing_switch_is_hidden_while_the_flag_is_off(
+    mocker: pytest_mock.MockerFixture, test_user_id: str
+) -> None:
+    _auto_routing(mocker, enabled=False)
+    save = mocker.patch.object(chat_routes, "set_auto_routing", new=AsyncMock())
+
+    read = client.get("/auto-routing")
+    write = client.put("/auto-routing", json={"enabled": False})
+
+    assert read.json() == {"available": False, "enabled": False}
+    assert write.status_code == 404
+    save.assert_not_awaited()

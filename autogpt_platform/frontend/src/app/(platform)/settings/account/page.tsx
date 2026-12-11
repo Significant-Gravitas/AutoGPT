@@ -6,6 +6,7 @@ import { isConsentManagerConfigured } from "@/services/consent/consent";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
 import { AccountCard } from "./components/AccountCard/AccountCard";
+import { AutoRoutingCard } from "./components/AutoRoutingCard/AutoRoutingCard";
 import { BrowserNotificationsCard } from "./components/BrowserNotificationsCard/BrowserNotificationsCard";
 import { NotificationsCard } from "./components/NotificationsCard/NotificationsCard";
 import { PreferencesHeader } from "./components/PreferencesHeader/PreferencesHeader";
@@ -69,6 +70,8 @@ export default function SettingsPreferencesPage() {
         onChange={setTimezone}
         index={1}
       />
+
+      <AutoRoutingCard index={2} />
 
       {showNotifications ? (
         <NotificationsCard

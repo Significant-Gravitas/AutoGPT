@@ -5,6 +5,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { ArrowTurnBackwardIcon } from "@hugeicons/core-free-icons";
 import type { UIMessage } from "ai";
 import { useAutoRoutedChip } from "./useAutoRoutedChip";
+import { useRoutingSwitch } from "./useRoutingSwitch";
 
 interface Props {
   expertName: string | null;
@@ -28,6 +29,9 @@ export function AutoRoutedChip({
     onStop,
   });
 
+  const { isAvailable, isEnabled, isSaving, toggleRouting } =
+    useRoutingSwitch();
+
   return (
     <div
       data-testid="auto-routed-chip"
@@ -45,6 +49,18 @@ export function AutoRoutedChip({
           onClick={keepWithOtto}
         >
           Keep it with Otto
+        </Button>
+      ) : null}
+      {isAvailable ? (
+        <Button
+          variant="ghost"
+          size="xs"
+          loading={isSaving}
+          onClick={toggleRouting}
+        >
+          {isEnabled
+            ? "Turn off automatic routing"
+            : "Turn automatic routing back on"}
         </Button>
       ) : null}
     </div>
