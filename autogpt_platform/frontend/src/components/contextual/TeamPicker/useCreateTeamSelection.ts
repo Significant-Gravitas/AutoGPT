@@ -60,6 +60,17 @@ export function useCreateTeamSelection(
     }
   }, [picksTeam, isStale, activeOrgID, surfaceKey]);
 
+  // After an organization switch, settle on the new organization's
+  // remembered team once its teams have loaded, so storage isn't read again
+  // on every render. Set while rendering, as React advises for state that
+  // follows an input, so the stale selection never commits.
+  if (isLoaded && activeOrgID && selection.orgId !== activeOrgID) {
+    setSelection({
+      orgId: activeOrgID,
+      teamId: getLastUsedTeam(activeOrgID, surfaceKey),
+    });
+  }
+
   function setTeamId(next: string | null) {
     if (!picksTeam) return;
     setSelection({ orgId: activeOrgID, teamId: next });

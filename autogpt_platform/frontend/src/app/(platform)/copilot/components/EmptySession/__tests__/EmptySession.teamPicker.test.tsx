@@ -102,4 +102,24 @@ describe("EmptySession team picker", () => {
 
     expect(await screen.findByRole("combobox", { name: "Team" })).toBeDefined();
   });
+
+  it("offers no team when something else decides where the chat goes", async () => {
+    render(
+      <NuqsTestingAdapter>
+        <EmptySession
+          createTeamId={null}
+          onCreateTeamChange={vi.fn()}
+          isTeamContextReady
+          canSelectCreateTeam={false}
+          isCreatingSession={false}
+          onCreateSession={vi.fn()}
+          onSend={vi.fn()}
+        />
+      </NuqsTestingAdapter>,
+    );
+
+    // The picker renders with the composer, once the greeting check is done.
+    expect(await screen.findByTestId("chat-input")).toBeDefined();
+    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+  });
 });

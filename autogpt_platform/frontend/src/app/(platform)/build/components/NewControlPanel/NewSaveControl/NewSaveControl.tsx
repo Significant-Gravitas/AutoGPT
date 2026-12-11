@@ -108,14 +108,13 @@ export const NewSaveControl = () => {
                     )}
                   />
 
-                  {showTeamPicker && (
-                    <TeamPicker
-                      surfaceKey={CreateSurface.BuilderSave}
-                      value={teamId}
-                      onChange={setTeamId}
-                      wrapperClassName="!mb-0"
-                    />
-                  )}
+                  <TeamPicker
+                    surfaceKey={CreateSurface.BuilderSave}
+                    hasTeams={showTeamPicker}
+                    value={teamId}
+                    onChange={setTeamId}
+                    wrapperClassName="!mb-0"
+                  />
 
                   {graphVersion && (
                     <Input

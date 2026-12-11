@@ -201,16 +201,13 @@ export function EmptySession({
               the greeting page instead of sitting under a bare hero. */}
           {!intro.isAwaitingGreeting && (
             <div className={cn("mb-6", intro.isVisible && "max-w-[48rem]")}>
-              {canSelectCreateTeam && (
-                <div className="mb-2 flex justify-end px-2">
-                  <TeamPicker
-                    surfaceKey={CreateSurface.Copilot}
-                    value={createTeamId}
-                    onChange={onCreateTeamChange}
-                    wrapperClassName="w-56 text-left"
-                  />
-                </div>
-              )}
+              <TeamPicker
+                surfaceKey={CreateSurface.Copilot}
+                hasTeams={canSelectCreateTeam}
+                value={createTeamId}
+                onChange={onCreateTeamChange}
+                wrapperClassName="mb-8 ml-auto mr-2 w-56 text-left"
+              />
               <div
                 {...tourTarget("composer")}
                 className={cn(
