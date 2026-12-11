@@ -79,6 +79,7 @@ __all__ = [
 ]
 
 USER = "user-1"
+RENEWAL_TASK_PREFIX = "voice-handoff-claim-"
 SAID = ["I run a bakery with five staff.", "Answering order emails, mostly."]
 LIVEKIT_SECRET = "r" * 48  # pragma: allowlist secret
 
@@ -654,6 +655,52 @@ async def test_a_long_hand_off_renews_its_claim(rig: Rig, mocker: MockerFixture)
     )
 
 
+async def test_a_hand_off_ends_when_its_renewal_loses_a_cancellation(
+    rig: Rig, mocker: MockerFixture
+):
+    """Python 3.11's ``wait_for``, which Redis's client sends every command
+    through, drops a cancellation that lands as the command finishes: the
+    renewal carries on past it, and the hand-off still ends."""
+    mocker.patch.object(voice_handoff, "HANDOFF_RENEW_S", 0.05)
+    hold = locks.hold_postcall
+    renewing = asyncio.Event()
+
+    async def hold_dropping_a_cancel(*args, **kwargs):
+        held = await hold(*args, **kwargs)
+        task = asyncio.current_task()
+        renewal = task is not None and task.get_name().startswith(RENEWAL_TASK_PREFIX)
+        if renewal and not renewing.is_set():
+            renewing.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                pass
+        return held
+
+    mocker.patch.object(locks, "hold_postcall", new=hold_dropping_a_cancel)
+    judge = voice_handoff.close_voice_interview
+
+    async def judged_while_renewing(*args, **kwargs):
+        await renewing.wait()
+        return await judge(*args, **kwargs)
+
+    mocker.patch.object(
+        voice_handoff, "close_voice_interview", new=judged_while_renewing
+    )
+    call_id = await rig.call()
+
+    outcome = await asyncio.wait_for(
+        voice_handoff.hand_off_owed(call_id, trigger="status"), timeout=10
+    )
+
+    assert outcome == locks.HANDED_OFF
+    assert not [
+        task
+        for task in asyncio.all_tasks()
+        if task.get_name().startswith(RENEWAL_TASK_PREFIX)
+    ]
+
+
 async def test_the_sweep_runs_only_where_the_relays_public_url_is_not_blank(
     mocker: MockerFixture, monkeypatch
 ):
@@ -712,6 +759,40 @@ async def test_shutdown_cancels_a_hand_off_that_outlasts_its_wait(
 
     assert running.cancelled()
     # It gave its claim up, for the next replica's read or sweep.
+    assert await rig.redis.get(locks.postcall_claim_key(call_id)) is None
+    assert await locks.postcall_pending(rig.redis) == [call_id]
+
+
+async def test_shutdown_ends_a_hand_off_whose_cancellation_was_lost(
+    rig: Rig, quality_gate: AsyncMock, monkeypatch
+):
+    """A hand-off cancelled at shutdown inside a library that drops the
+    cancellation, as Python 3.11's ``wait_for`` does, is cancelled again."""
+    monkeypatch.setattr(voice_handoff.settings.config, "voice_relay_public_url", "")
+    monkeypatch.setattr(voice_handoff, "HANDOFF_SHUTDOWN_S", 0.1)
+    judging = asyncio.Event()
+
+    async def rule_dropping_a_cancel(*args, **kwargs) -> None:
+        judging.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            pass
+        await asyncio.Event().wait()
+
+    quality_gate.side_effect = rule_dropping_a_cancel
+    call_id = await rig.call()
+
+    async def shut_down() -> asyncio.Task:
+        async with voice_handoff.sweeping():
+            running = voice_handoff.settle_if_owed(await rig.read(call_id))
+            assert running is not None
+            await asyncio.wait_for(judging.wait(), timeout=5)
+        return running
+
+    running = await asyncio.wait_for(shut_down(), timeout=10)
+
+    assert running.cancelled()
     assert await rig.redis.get(locks.postcall_claim_key(call_id)) is None
     assert await locks.postcall_pending(rig.redis) == [call_id]
 
