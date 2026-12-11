@@ -139,7 +139,7 @@ from .middleware.body_limit import RequestBodyLimitMiddleware
 from .middleware.compression import BoundedGZipMiddleware
 from .middleware.security import SecurityHeadersMiddleware
 from .utils.auth_before_body import check_token_before_body
-from .utils.cors import build_cors_params
+from .utils.cors import CORS_ALLOW_HEADERS, build_cors_params
 from .utils.openapi import sort_openapi
 
 settings = backend.util.settings.Settings()
@@ -800,7 +800,7 @@ class AgentServer(backend.util.service.AppProcess):
             **cors_params,
             allow_credentials=True,
             allow_methods=["*"],  # Allows all methods
-            allow_headers=["*"],  # Allows all headers
+            allow_headers=CORS_ALLOW_HEADERS,
             expose_headers=["X-Error-Code"],
         )
 

@@ -1,7 +1,35 @@
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from starlette.middleware.cors import CORSMiddleware
 
-from backend.api.utils.cors import build_cors_params
+from backend.api.utils.cors import CORS_ALLOW_HEADERS, build_cors_params
 from backend.util.settings import AppEnvironment
+
+
+def test_cors_preflight_names_authorization_header_explicitly() -> None:
+    app = CORSMiddleware(
+        app=FastAPI(),
+        allow_origins=["http://localhost:3000"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=CORS_ALLOW_HEADERS,
+    )
+
+    response = TestClient(app).options(
+        "/api/credits",
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "authorization, x-api-key",
+        },
+    )
+
+    assert response.status_code == 200
+    allowed = response.headers["access-control-allow-headers"].lower()
+    assert allowed != "*"
+    assert "authorization" in [h.strip() for h in allowed.split(",")]
+    assert "x-api-key" in [h.strip() for h in allowed.split(",")]
 
 
 def test_build_cors_params_splits_regex_patterns() -> None:

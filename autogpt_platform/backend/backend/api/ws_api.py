@@ -29,7 +29,7 @@ from backend.api.session_auth import (
     SESSION_TOKEN_RENEWAL_REQUIRED,
     require_active_auth_session,
 )
-from backend.api.utils.cors import build_cors_params
+from backend.api.utils.cors import CORS_ALLOW_HEADERS, build_cors_params
 from backend.api.utils.validation_errors import loggable_validation_errors
 from backend.data import redis_client
 from backend.data.db_accessors import auth_session_db, user_db
@@ -600,7 +600,7 @@ class WebsocketServer(AppProcess):
             **cors_params,
             allow_credentials=True,
             allow_methods=["*"],
-            allow_headers=["*"],
+            allow_headers=CORS_ALLOW_HEADERS,
         )
 
         start_metrics_server(Config().websocket_server_metrics_port)
