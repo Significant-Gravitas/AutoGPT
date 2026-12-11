@@ -893,6 +893,21 @@
     }
   },
   {
+    "name": "mcp_mimikflow",
+    "display_name": "MimikFlow",
+    "description": "Work hot B2B leads found by MimikFlow: dated buying signals, follow-ups across LinkedIn, email and WhatsApp, who to call first, AI-drafted replies to approve and booked meetings.",
+    "mcp_server": {
+      "server_url": "https://mimikflow.com/api/mcp",
+      "documentation_url": "https://mimikflow.com/features/mcp",
+      "setup_instructions": "Sign in with your MimikFlow account and approve access. Requires a MimikFlow subscription or its 14-day free trial. Tools can read your leads and conversations, and can send messages, approve AI-drafted replies and change campaign settings in your account.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "mimikflow"
+    }
+  },
+  {
     "name": "mcp_miro",
     "display_name": "Miro",
     "description": "Read board content and turn plans into diagrams, documents, and board items.",
