@@ -65,6 +65,7 @@ from backend.data.execution import (
     NodesInputMasks,
 )
 from backend.data.graph import Link, Node
+from backend.data.lease_mode import is_unheld
 from backend.data.model import (
     APIKeyCredentials,
     Credentials,
@@ -321,7 +322,9 @@ def _handle_completion_communications(
             graph_exec, execution_meta, execution_stats
         )
     finally:
-        released = db_client.release_live_resource_lease(lease_id)
+        released = is_unheld(lease_id) or db_client.release_live_resource_lease(
+            lease_id
+        )
         if not released:
             raise LiveResourceAccessRevoked("execution_lease_lost")
     return True
@@ -766,7 +769,9 @@ async def execute_node(
                 lease_id = await acquire_named_lease(
                     db_client,
                     lambda name: db_client.acquire_agent_graph_attachment_lease(
-                        [data.graph_id], lease_id=name
+                        [data.graph_id],
+                        lease_id=name,
+                        organization_ids=[data.execution_context.organization_id],
                     ),
                     db_client.release_agent_graph_attachment_lease,
                 )
@@ -801,9 +806,9 @@ async def execute_node(
                 await iterator.aclose()
         finally:
             if lease_id is not None:
-                released = await db_client.release_agent_graph_attachment_lease(
+                released = is_unheld(
                     lease_id
-                )
+                ) or await db_client.release_agent_graph_attachment_lease(lease_id)
                 if not released:
                     raise RuntimeError(
                         "OWNER grant authorization lease expired during execution"
@@ -2496,9 +2501,9 @@ class ExecutionProcessor:
                     break
                 finally:
                     if dispatch_lease_id is not None:
-                        released = db_client.release_live_resource_lease(
+                        released = is_unheld(
                             dispatch_lease_id
-                        )
+                        ) or db_client.release_live_resource_lease(dispatch_lease_id)
                         if not released:
                             raise LiveResourceAccessRevoked("execution_lease_lost")
 

@@ -43,6 +43,8 @@ from prisma.models import OrgMember, TeamMember
 
 from backend.data import live_leases
 from backend.data.db import DATABASE_URL, HTTP_TIMEOUT, add_param, prisma
+from backend.data.lease_mode import unheld_lease_id
+from backend.data.lease_policy import holds_lease
 from backend.data.live_leases import LiveLeases
 from backend.util.exceptions import NotAuthorizedError
 from backend.util.retry import conn_retry
@@ -606,7 +608,14 @@ async def acquire_live_resource_lease(
 ) -> str | None:
     """A lease on *user_id*'s live access, or None when they don't have it.
     A caller that names the lease (*lease_id*) and gives an *idle_seconds*
-    can't leave it held: see `backend.data.live_leases`."""
+    can't leave it held: see `backend.data.live_leases`. One this process
+    doesn't hold (`backend.data.lease_policy`) is only the access check."""
+    if not await holds_lease(lease_id, [organization_id]):
+        if not await has_live_resource_access(
+            user_id, organization_id, team_id, access
+        ):
+            return None
+        return unheld_lease_id(lease_id)
     granted_id, allowed = await _LIVE_RESOURCE_LEASES.acquire(
         lambda: _live_resource_lease_barrier(user_id, organization_id, team_id, access),
         timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
@@ -630,7 +639,17 @@ async def acquire_live_resource_scopes_lease(
     lease_id: str | None = None,
     idle_seconds: float | None = None,
 ) -> tuple[str, list[tuple[str, str | None]]]:
+    """A lease on *user_id*'s live access to every scope of *scopes* it may
+    *access*, and those scopes. Held, all together, when any is in a team org
+    under ``team_orgs``; one this process doesn't hold is only the checks."""
     normalized = sorted(set(scopes), key=lambda scope: (scope[0], scope[1] or ""))
+    if not await holds_lease(lease_id, [org_id for org_id, _ in normalized]):
+        authorized = [
+            (org_id, team_id)
+            for org_id, team_id in normalized
+            if await has_live_resource_access(user_id, org_id, team_id, access)
+        ]
+        return unheld_lease_id(lease_id), authorized
     return await _LIVE_RESOURCE_LEASES.acquire(
         lambda: _live_resource_scopes_lease_barrier(user_id, normalized, access),
         timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
@@ -684,8 +703,15 @@ async def release_all_live_resource_leases() -> None:
 
 
 async def acquire_agent_graph_attachment_lease(
-    graph_ids: list[str], *, lease_id: str | None = None
+    graph_ids: list[str],
+    *,
+    lease_id: str | None = None,
+    organization_ids: list[str | None] | None = None,
 ) -> str:
+    """A lease on *graph_ids*' attachments, run or scheduled from
+    *organization_ids*, the orgs that decide it under ``team_orgs``."""
+    if not await holds_lease(lease_id, organization_ids):
+        return unheld_lease_id(lease_id)
     lease_id, _ = await _GRAPH_ATTACHMENT_LEASES.acquire(
         lambda: _graph_attachment_lease_barrier(graph_ids),
         timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
@@ -718,8 +744,15 @@ async def release_all_agent_graph_attachment_leases() -> None:
 
 
 async def acquire_alert_condition_delivery_lease(
-    condition_ids: list[str], *, lease_id: str | None = None
+    condition_ids: list[str],
+    *,
+    lease_id: str | None = None,
+    organization_ids: list[str | None] | None = None,
 ) -> str:
+    """A lease on *condition_ids*, delivered in *organization_ids*, the orgs
+    that decide it under ``team_orgs``."""
+    if not await holds_lease(lease_id, organization_ids):
+        return unheld_lease_id(lease_id)
     lease_id, _ = await _ALERT_CONDITION_LEASES.acquire(
         lambda: _alert_condition_lease_barrier(condition_ids),
         timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,
@@ -748,8 +781,15 @@ async def is_alert_condition_delivery_lease_active(lease_id: str) -> bool:
 
 
 async def acquire_store_listing_version_delivery_lease(
-    version_id: str, *, lease_id: str | None = None
+    version_id: str,
+    *,
+    lease_id: str | None = None,
+    organization_ids: list[str | None] | None = None,
 ) -> str:
+    """A lease on the listing version *version_id*, its verdict delivered in
+    *organization_ids*, the orgs that decide it under ``team_orgs``."""
+    if not await holds_lease(lease_id, organization_ids):
+        return unheld_lease_id(lease_id)
     lease_id, _ = await _STORE_LISTING_VERSION_LEASES.acquire(
         lambda: _store_listing_version_lease_barrier(version_id),
         timeout=LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS,

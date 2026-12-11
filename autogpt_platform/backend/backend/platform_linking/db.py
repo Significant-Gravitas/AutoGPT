@@ -24,6 +24,8 @@ from backend.data.lease_holder import (
     require_held_here,
     require_routable,
 )
+from backend.data.lease_mode import is_unheld, unheld_lease_id
+from backend.data.lease_policy import holds_platform_link_lease
 from backend.data.workspace import get_workspace, get_workspace_file
 from backend.data.workspace_scope import (
     WorkspaceAccessDeniedError,
@@ -102,7 +104,10 @@ async def acquire_platform_link_lease(
 ) -> str:
     """A lease on the platform link's scope, under *lease_id* when the caller
     names it after the database manager holding it
-    (`backend.data.lease_holder`)."""
+    (`backend.data.lease_holder`). Held only when every lease is
+    (`backend.data.lease_policy.holds_platform_link_lease`)."""
+    if not holds_platform_link_lease(lease_id):
+        return unheld_lease_id(lease_id)
     require_routable()
     if lease_id is None:
         lease_id = str(uuid4())
@@ -160,6 +165,8 @@ async def live_lease_holder() -> LeaseHolder | None:
 
 
 async def release_platform_link_lease(lease_id: str) -> bool:
+    if is_unheld(lease_id):
+        return True
     require_held_here(lease_id)
     lease = _platform_link_leases.get(lease_id)
     if lease is None:
@@ -171,6 +178,8 @@ async def release_platform_link_lease(lease_id: str) -> bool:
 
 
 async def is_platform_link_lease_active(lease_id: str) -> bool:
+    if is_unheld(lease_id):
+        return True
     require_held_here(lease_id)
     lease = _platform_link_leases.get(lease_id)
     return lease is not None and not lease[1].done()

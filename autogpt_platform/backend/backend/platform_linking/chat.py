@@ -45,6 +45,7 @@ from backend.data.db_accessors import (
 )
 from backend.data.entitlement import is_user_paywalled
 from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
+from backend.data.lease_mode import is_unheld
 from backend.data.tenancy import has_live_resource_access, live_resource_access_barrier
 from backend.data.user import is_user_banned
 from backend.util.exceptions import DuplicateChatMessageError, NotFoundError
@@ -96,6 +97,9 @@ class PlatformLinkLeaseGuard:
             await self.validate()
 
     async def run(self, action: Awaitable[T]) -> T:
+        if is_unheld(self.lease_id):
+            # Nothing is held, so there is nothing to lose while it runs.
+            return await action
         action_task = asyncio.ensure_future(action)
         loss_task = asyncio.create_task(self._wait_for_loss())
         try:
@@ -348,7 +352,7 @@ async def _live_platform_link(
             raise NotFoundError("The platform link is no longer active.")
         yield PlatformLinkLeaseGuard(db, lease_id)
     finally:
-        released = await db.release_platform_link_lease(lease_id)
+        released = is_unheld(lease_id) or await db.release_platform_link_lease(lease_id)
         if not released:
             raise NotFoundError("The platform link is no longer active.")
 

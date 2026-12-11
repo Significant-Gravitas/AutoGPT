@@ -153,6 +153,19 @@ class FlagDefinitionCacheBackend(str, Enum):
     NONE = "none"
 
 
+class LiveLeaseMode(str, Enum):
+    """Which live leases are held (docs/engineering/live-leases.md).
+
+    ``OFF`` holds none: taking, renewing and releasing one succeed, and the
+    access check a lease makes as it is taken still runs. ``TEAM_ORGS`` holds
+    only those on resources in a team org. ``ALL`` holds every one.
+    """
+
+    OFF = "off"
+    TEAM_ORGS = "team_orgs"
+    ALL = "all"
+
+
 class UpdateTrackingModel(BaseModel, Generic[T]):
     _updated_fields: Set[str] = PrivateAttr(default_factory=set)
 
@@ -779,6 +792,33 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default=8005,
         description="The port for database server API to run on",
     )
+
+    live_leases: LiveLeaseMode = Field(
+        default=LiveLeaseMode.OFF,
+        description=(
+            "Which live leases are held: off (none; each is only checked as "
+            "it is taken), team_orgs (those on resources in a team org) or "
+            "all. Set it the same on the database manager and on every "
+            "service that takes leases. team_orgs and all need "
+            "DATABASEMANAGER_LEASE_HOST wherever the database manager runs as "
+            "several replicas."
+        ),
+    )
+
+    @field_validator("live_leases", mode="before")
+    @classmethod
+    def _default_unknown_live_leases(cls, v):
+        """A typo holds no lease rather than stopping the process from
+        booting, or refusing every lease where no pod address is set."""
+        if not isinstance(v, str):
+            return v
+        try:
+            return LiveLeaseMode(v.strip().lower().replace("-", "_"))
+        except ValueError:
+            logger.warning(
+                f"Unknown LIVE_LEASES {v!r}, falling back to {LiveLeaseMode.OFF.value}"
+            )
+            return LiveLeaseMode.OFF
 
     swap_credential_service_port: int = Field(
         default=8012,

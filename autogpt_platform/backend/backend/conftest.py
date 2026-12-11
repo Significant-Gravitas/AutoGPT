@@ -20,7 +20,7 @@ from dotenv import load_dotenv
 from sentry_sdk.envelope import Envelope
 from sentry_sdk.transport import Transport
 
-from backend.data import lease_holder, redis_client, versioned_cache
+from backend.data import lease_holder, lease_mode, redis_client, versioned_cache
 from backend.data.subscription_lookup_cache import ACTIVE_SUBSCRIPTIONS
 from backend.data.subscription_lookup_unconfirmed import UnconfirmedInvalidations
 from backend.data.subscription_pending_cache import PENDING_CHANGES
@@ -31,7 +31,7 @@ from backend.util.logging import configure_logging
 from backend.util.platform_payment import settings as platform_payment_settings
 from backend.util.redis_client_guard import RedisClientGuard
 from backend.util.redis_client_guard import left_open_report as redis_left_open_report
-from backend.util.settings import Settings
+from backend.util.settings import LiveLeaseMode, Settings
 from backend.util.testing import unreachable_tcp_endpoints
 from backend.util.tracing import traces_sampler
 
@@ -54,6 +54,10 @@ os.environ["DATABASE_URL"] = _with_query_param(
     "application_name",
     f"autogpt-tests-{uuid4().hex[:8]}",
 )
+# The server fixture's service processes hold every lease, as the lease suites
+# expect (see every_lease_held); a test that starts a process of its own with
+# another setting passes it in that process's environment.
+os.environ["LIVE_LEASES"] = LiveLeaseMode.ALL.value
 
 #  NOTE: You can run tests like with the --log-cli-level=INFO to see the logs
 # Set up logging
@@ -315,6 +319,38 @@ def leases_name_no_holder(monkeypatch: pytest.MonkeyPatch):
     the database manager advertises no address. Tests of the routing pin a
     holder themselves."""
     monkeypatch.setattr(lease_holder, "_pins", _NoHolderPins())
+
+
+@pytest.fixture
+def set_live_leases(monkeypatch: pytest.MonkeyPatch):
+    """Set ``LIVE_LEASES`` for one test (`backend.data.lease_mode`): for this
+    process's lease clients and the database manager code it runs in-process
+    alike."""
+
+    def set_mode(mode: LiveLeaseMode) -> None:
+        monkeypatch.setattr(lease_mode.settings.config, "live_leases", mode)
+
+    return set_mode
+
+
+@pytest.fixture(autouse=True)
+def every_lease_held(set_live_leases):
+    """The lease suites were written for leases that are held, so tests run
+    with ``all``, as everything did before the switch. Tests of ``off`` and
+    ``team_orgs`` set their own."""
+    set_live_leases(LiveLeaseMode.ALL)
+
+
+@pytest.fixture
+def kubernetes_replica_without_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This process starts as a database manager replica does in Kubernetes
+    when its deployment gives it no pod address: it refuses every lease it
+    would hold (`lease_holder.refuse_unroutable_leases`)."""
+    monkeypatch.setattr(lease_holder, "_refusing_leases", False)
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+    monkeypatch.delenv(lease_holder.LEASE_HOST_ENV, raising=False)
+    lease_holder.refuse_unroutable_leases()
+    assert lease_holder._refusing_leases
 
 
 @pytest.fixture(autouse=True)
