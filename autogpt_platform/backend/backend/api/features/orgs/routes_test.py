@@ -1432,6 +1432,25 @@ class TestWorkspaceDbCreate:
         assert wsm_data["userId"] == USER_ID
         assert wsm_data["status"] == "ACTIVE"
 
+    @pytest.mark.asyncio
+    async def test_a_billing_manager_may_not_create_a_team(self):
+        from backend.api.features.orgs.team_db import create_team
+
+        self.prisma.orgmember.find_first = AsyncMock(
+            return_value=_make_member(isBillingManager=True)
+        )
+        self.prisma.team.create = AsyncMock()
+
+        with pytest.raises(NotAuthorizedError):
+            await create_team(
+                org_id=ORG_ID,
+                name="Finance",
+                user_id=USER_ID,
+                require_live_permission=True,
+            )
+
+        self.prisma.team.create.assert_not_awaited()
+
 
 class TestWorkspaceDbJoinLeave:
     @pytest.fixture(autouse=True)
@@ -5185,6 +5204,26 @@ class TestTeamManagementByTeamIdScope:
         assert resp.status_code == 200
         self.prisma.teammember.update.assert_awaited_once()
         self.prisma.teammember.find_unique.assert_awaited_once()
+
+    def test_demoting_a_teams_last_admin_is_refused_with_a_400(self, _app_and_client):
+        _, client = _app_and_client
+        self._stub_member_update()
+        self.prisma.teammember.find_unique = AsyncMock(
+            return_value=_make_ws_member(
+                workspaceId=WS_ID, userId=OTHER_USER_ID, isAdmin=True
+            )
+        )
+        self.prisma.teammember.count = AsyncMock(return_value=1)
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
+
+        resp = client.patch(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members/{OTHER_USER_ID}",
+            json={"is_admin": False},
+        )
+
+        assert resp.status_code == 400
+        assert "last workspace admin" in resp.json()["detail"]
+        self.prisma.teammember.update.assert_not_awaited()
 
     def test_plain_org_member_cannot_update_member(self, _app_and_client):
         _, client = _app_and_client

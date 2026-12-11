@@ -1,0 +1,135 @@
+"""A team made in an organization, end to end, against the real schema and
+services.
+
+The owner creates a second team through the team routes and adds a member to
+it. The member picks that team and saves a workflow, as the builder's team
+picker sends it, and the workflow belongs to the team. Someone else in the
+organization, in its first team only, can neither list it nor open it: a team's
+rows are visible to that team's members, the organization's home rows to every
+member (`backend/data/tenancy.py` `visibility_filter`).
+"""
+
+import uuid
+
+import prisma.models
+import pytest
+from autogpt_libs.auth.models import RequestContext
+from fastapi import HTTPException
+from prisma.enums import OwnerType
+
+from backend.api.features.graphs import routes as graphs_routes
+from backend.api.features.library import model as library_model
+from backend.api.features.library.routes import agents as library_routes
+from backend.api.features.orgs import db as orgs_db
+from backend.api.features.orgs import team_routes
+from backend.api.features.orgs.team_model import (
+    AddTeamMemberRequest,
+    CreateTeamRequest,
+)
+from backend.api.model import CreateGraph
+from backend.data.user import get_or_create_user
+from backend.usecases.sample import create_test_graph
+from backend.util.test import SpinTestServer
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_second_teams_workflow_is_its_members_and_hidden_from_the_first(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    owner, member, colleague = [await _user() for _ in range(3)]
+    org = await orgs_db.create_org("Second team org", f"second-team-{_hex()}", owner)
+    for user_id in (member, colleague):
+        await orgs_db.add_org_member(org.id, user_id)
+    first_team = await prisma.models.Team.prisma().find_first_or_raise(
+        where={"orgId": org.id, "isDefault": True}
+    )
+    as_owner = _ctx(owner, org.id, None, is_org_owner=True)
+
+    second_team = await team_routes.create_team(
+        org.id, CreateTeamRequest(name="Research"), as_owner
+    )
+    await team_routes.add_member(
+        org.id, second_team.id, AddTeamMemberRequest(user_id=member), as_owner
+    )
+    roster = await team_routes.list_members(org.id, second_team.id, as_owner)
+    assert {row.user_id for row in roster} == {owner, member}
+
+    # The member picks the second team and saves a workflow there.
+    created = await graphs_routes.create_new_graph(
+        CreateGraph(graph=create_test_graph()),
+        member,
+        _ctx(member, org.id, second_team.id),
+    )
+    stored = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+        where={"id": created.id}
+    )
+    assert (stored.organizationId, stored.teamId, stored.ownerType) == (
+        org.id,
+        second_team.id,
+        OwnerType.TEAM,
+    )
+    assert (stored.userId, stored.createdByUserId) == (None, member)
+
+    # Its team lists it; the colleague, in the first team only, doesn't see it.
+    assert created.id in await _library_graph_ids(member, org.id)
+    assert colleague not in {row.user_id for row in roster}
+    assert first_team.id != second_team.id
+    assert created.id not in await _library_graph_ids(colleague, org.id)
+    with pytest.raises(HTTPException) as hidden:
+        await graphs_routes.get_graph(
+            created.id,
+            colleague,
+            _ctx(colleague, org.id, None),
+            version=None,
+            for_export=False,
+        )
+    assert hidden.value.status_code == 404
+
+
+async def _library_graph_ids(user_id: str, organization_id: str) -> set[str]:
+    """The workflows the library page lists for *user_id* in the organization,
+    with no team filter, as the page asks for them."""
+    listed = await library_routes.list_library_agents(
+        user_id=user_id,
+        ctx=_ctx(user_id, organization_id, None),
+        search_term=None,
+        sort_by=library_model.LibraryAgentSort.UPDATED_AT,
+        page=1,
+        page_size=50,
+        folder_id=None,
+        include_root_only=False,
+        is_hidden=None,
+    )
+    return {agent.graph_id for agent in listed.agents}
+
+
+def _ctx(
+    user_id: str,
+    organization_id: str,
+    team_id: str | None,
+    *,
+    is_org_owner: bool = False,
+) -> RequestContext:
+    return RequestContext(
+        user_id=user_id,
+        org_id=organization_id,
+        team_id=team_id,
+        is_org_owner=is_org_owner,
+        is_org_admin=False,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+
+async def _user() -> str:
+    user = await get_or_create_user(
+        {"sub": str(uuid.uuid4()), "email": f"second-team-{_hex()}@example.com"}
+    )
+    return user.id
+
+
+def _hex() -> str:
+    return uuid.uuid4().hex[:12]

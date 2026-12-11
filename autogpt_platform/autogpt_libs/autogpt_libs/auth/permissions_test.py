@@ -10,6 +10,7 @@ import pytest
 
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import (
+    _ORG_PERMISSIONS,
     OrgAction,
     TeamAction,
     check_org_permission,
@@ -90,7 +91,7 @@ _ORG_EXPECTED: dict[OrgAction, dict[str, bool]] = {
     OrgAction.CREATE_WORKSPACES: {
         "owner": True,
         "admin": True,
-        "billing_manager": True,
+        "billing_manager": False,
         "member": False,
     },
     OrgAction.MANAGE_BILLING: {
@@ -312,3 +313,7 @@ class TestTeamPermissions:
         )
         assert check_team_permission(ctx, TeamAction.VIEW_EXECUTIONS) is True
         assert check_team_permission(ctx, TeamAction.CREATE_AGENTS) is True
+
+
+def test_a_billing_manager_cannot_create_teams():
+    assert "billing_manager" not in _ORG_PERMISSIONS[OrgAction.CREATE_WORKSPACES]

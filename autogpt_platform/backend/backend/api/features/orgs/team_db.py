@@ -80,8 +80,7 @@ async def create_team(
             }
         )
         if member is None or (
-            require_live_permission
-            and not (member.isOwner or member.isAdmin or member.isBillingManager)
+            require_live_permission and not (member.isOwner or member.isAdmin)
         ):
             raise NotAuthorizedError("Workspace creation access was revoked")
         ws = await tx.team.create(
