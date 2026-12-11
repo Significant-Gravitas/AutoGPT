@@ -102,7 +102,10 @@ export function useSchedulesPanel() {
   const copilotOut = useSchedulerOutage(copilotQuery);
   const graphOut = useSchedulerOutage(graphQuery);
   const outage = copilotOut || graphOut;
+  // The lists wait for the workspace, and a query that waits reports it
+  // isn't loading: "no schedules" would show before they were asked for.
   const isLoading =
+    !isReady ||
     (copilotQuery.isLoading && !copilotOut) ||
     (graphQuery.isLoading && !graphOut) ||
     pausedQuery.isLoading;

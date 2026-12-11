@@ -117,7 +117,9 @@ export function useExpertDetailPage({ expertId }: Args) {
 
   return {
     expert,
-    isLoading: expertQuery.isLoading || schedulesQuery.isLoading,
+    // Pending, not loading: the expert waits for the workspace, and a query
+    // that waits reports it isn't loading, which read as "not found".
+    isLoading: expertQuery.isPending || schedulesQuery.isLoading,
     isError:
       expertQuery.isError ||
       schedulesQuery.isError ||
@@ -125,7 +127,7 @@ export function useExpertDetailPage({ expertId }: Args) {
     refetch,
     schedules,
     activity: activityQuery.data ?? null,
-    isActivityLoading: activityQuery.isLoading,
+    isActivityLoading: activityQuery.isPending,
     isActivityError: activityQuery.isError,
     isPickerOpen,
     openPicker: () => setIsPickerOpen(true),

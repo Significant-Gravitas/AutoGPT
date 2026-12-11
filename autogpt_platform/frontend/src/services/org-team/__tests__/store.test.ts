@@ -1,6 +1,6 @@
 import type { Org } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useOrgTeamStore } from "../store";
 
@@ -11,6 +11,7 @@ function seedStore() {
     orgs: [],
     teams: [],
     isLoaded: false,
+    switchCount: 0,
   });
 }
 
@@ -94,5 +95,96 @@ describe("useOrgTeamStore", () => {
     expect(state.isLoaded).toBe(false);
     expect(storage.get(Key.ACTIVE_ORG)).toBeNull();
     expect(storage.get(Key.ACTIVE_TEAM)).toBeNull();
+  });
+
+  it("starts empty even with an organization saved, and leaves the saved one alone", async () => {
+    storage.set(Key.ACTIVE_ORG, "org-saved");
+    storage.set(Key.ACTIVE_TEAM, "team-saved");
+    vi.resetModules();
+
+    const { useOrgTeamStore: freshStore } = await import("../store");
+
+    expect(freshStore.getState()).toMatchObject({
+      activeOrgID: null,
+      activeTeamID: null,
+      isLoaded: false,
+      switchCount: 0,
+    });
+    expect(storage.get(Key.ACTIVE_ORG)).toBe("org-saved");
+    expect(storage.get(Key.ACTIVE_TEAM)).toBe("team-saved");
+  });
+
+  it("setPersonalScope opens the personal organization and its default team in one update, saving nothing", () => {
+    const updates = vi.fn();
+    const unsubscribe = useOrgTeamStore.subscribe(updates);
+
+    useOrgTeamStore.getState().setPersonalScope(ORG, TEAM);
+    unsubscribe();
+
+    expect(updates).toHaveBeenCalledTimes(1);
+    expect(useOrgTeamStore.getState()).toMatchObject({
+      activeOrgID: "org-1",
+      activeTeamID: "team-1",
+      orgs: [ORG],
+      teams: [TEAM],
+      isLoaded: true,
+    });
+    expect(storage.get(Key.ACTIVE_ORG)).toBeNull();
+    expect(storage.get(Key.ACTIVE_TEAM)).toBeNull();
+  });
+
+  describe("switchCount", () => {
+    it("stays put as the first workspace opens", () => {
+      useOrgTeamStore.getState().setActiveOrg("org-1");
+      useOrgTeamStore.getState().setLoaded(true);
+      expect(useOrgTeamStore.getState().switchCount).toBe(0);
+
+      seedStore();
+      useOrgTeamStore.getState().setPersonalScope(ORG, TEAM);
+      expect(useOrgTeamStore.getState().switchCount).toBe(0);
+    });
+
+    it("goes up each time an organization gives way to another, loaded or not", () => {
+      useOrgTeamStore.getState().setPersonalScope(ORG, TEAM);
+
+      useOrgTeamStore.getState().setActiveOrg("org-2");
+      expect(useOrgTeamStore.getState().switchCount).toBe(1);
+
+      // Replaced again before it loaded: what was rebuilt for org-2 holds
+      // org-2's state, so it is rebuilt again.
+      useOrgTeamStore.getState().setActiveOrg("org-3");
+      expect(useOrgTeamStore.getState().switchCount).toBe(2);
+
+      useOrgTeamStore.getState().setPersonalScope(ORG, TEAM);
+      expect(useOrgTeamStore.getState().switchCount).toBe(3);
+    });
+
+    it("goes up when dropScope closes a workspace, which keeps the saved choice", () => {
+      useOrgTeamStore.getState().setActiveOrg("org-1");
+
+      useOrgTeamStore.getState().dropScope();
+
+      expect(useOrgTeamStore.getState()).toMatchObject({
+        activeOrgID: null,
+        activeTeamID: null,
+        isLoaded: false,
+        switchCount: 1,
+      });
+      expect(storage.get(Key.ACTIVE_ORG)).toBe("org-1");
+
+      // Nothing open to close: not a switch.
+      useOrgTeamStore.getState().dropScope();
+      expect(useOrgTeamStore.getState().switchCount).toBe(1);
+    });
+
+    it("stays put when the loaded organization is chosen again, or only its team changes", () => {
+      useOrgTeamStore.getState().setPersonalScope(ORG, TEAM);
+
+      useOrgTeamStore.getState().setPersonalScope(ORG, TEAM);
+      useOrgTeamStore.getState().setActiveTeam("team-2");
+      useOrgTeamStore.getState().setActiveOrg("org-1");
+
+      expect(useOrgTeamStore.getState().switchCount).toBe(0);
+    });
   });
 });
