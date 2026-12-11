@@ -57,6 +57,7 @@ from backend.copilot.model import (
     ChatSession,
 )
 from backend.copilot.onboarding_interview import INTERVIEW_CLOSED
+from backend.util import tasks
 from backend.util.settings import BehaveAs
 from backend.voice_relay import locks, tokens
 from backend.voice_relay.conftest import MemoryRecordings, ScriptedTranscriber
@@ -639,20 +640,42 @@ async def test_a_hand_off_whose_claim_was_lost_writes_nothing(
 
 
 async def test_a_long_hand_off_renews_its_claim(rig: Rig, mocker: MockerFixture):
-    mocker.patch.object(voice_handoff, "HANDOFF_CLAIM_TTL_S", 1)
-    mocker.patch.object(voice_handoff, "HANDOFF_RENEW_S", 0.2)
+    """The claim's lifetime runs down while the hand-off works, and a renewal
+    gives it back in full before the hand-off goes on."""
+    mocker.patch.object(voice_handoff, "HANDOFF_RENEW_S", 0.01)
     call_id = await rig.call()
+    claim = locks.postcall_claim_key(call_id)
+    hold = locks.hold_postcall
+    renewals: list[bool] = []
+    renewed = asyncio.Event()
+
+    async def hold_noted(*args, **kwargs):
+        held = await hold(*args, **kwargs)
+        task = asyncio.current_task()
+        if task is not None and task.get_name().startswith(RENEWAL_TASK_PREFIX):
+            renewals.append(held)
+            renewed.set()
+        return held
+
+    mocker.patch.object(locks, "hold_postcall", new=hold_noted)
     judge = voice_handoff.close_voice_interview
 
-    async def slow(*args, **kwargs):
-        await asyncio.sleep(1.6)
+    async def judged_once_renewed(*args, **kwargs):
+        await rig.redis.expire(claim, 60)
+        # The second renewal from here began after the lifetime was cut.
+        after = len(renewals) + 2
+        while len(renewals) < after:
+            renewed.clear()
+            await asyncio.wait_for(renewed.wait(), timeout=60)
+        assert await rig.redis.ttl(claim) > 60
         return await judge(*args, **kwargs)
 
-    mocker.patch.object(voice_handoff, "close_voice_interview", new=slow)
+    mocker.patch.object(voice_handoff, "close_voice_interview", new=judged_once_renewed)
 
     assert await voice_handoff.hand_off_owed(call_id, trigger="status") == (
         locks.HANDED_OFF
     )
+    assert all(renewals)
 
 
 async def test_a_hand_off_ends_when_its_renewal_loses_a_cancellation(
@@ -661,6 +684,7 @@ async def test_a_hand_off_ends_when_its_renewal_loses_a_cancellation(
     """Python 3.11's ``wait_for``, which Redis's client sends every command
     through, drops a cancellation that lands as the command finishes: the
     renewal carries on past it, and the hand-off still ends."""
+    mocker.patch.object(tasks, "CANCELS_CAN_BE_LOST", True)
     mocker.patch.object(voice_handoff, "HANDOFF_RENEW_S", 0.05)
     hold = locks.hold_postcall
     renewing = asyncio.Event()
@@ -768,6 +792,7 @@ async def test_shutdown_ends_a_hand_off_whose_cancellation_was_lost(
 ):
     """A hand-off cancelled at shutdown inside a library that drops the
     cancellation, as Python 3.11's ``wait_for`` does, is cancelled again."""
+    monkeypatch.setattr(tasks, "CANCELS_CAN_BE_LOST", True)
     monkeypatch.setattr(voice_handoff.settings.config, "voice_relay_public_url", "")
     monkeypatch.setattr(voice_handoff, "HANDOFF_SHUTDOWN_S", 0.1)
     judging = asyncio.Event()

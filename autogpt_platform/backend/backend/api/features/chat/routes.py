@@ -259,6 +259,7 @@ from backend.util.exceptions import InsufficientBalanceError, NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
 from backend.util.sandbox_limits import SandboxLimitError
 from backend.util.settings import Settings
+from backend.util.tasks import stop_tasks
 from backend.util.text_limits import MAX_TITLE_LENGTH, MAX_URL_LENGTH, IDText
 
 settings = Settings()
@@ -2671,15 +2672,7 @@ async def stream_chat_post(
             ) from exc
 
     finally:
-        for read in early_reads:
-            if not read.done():
-                read.cancel()
-        if turn_in_flight_read is None:
-            await asyncio.gather(paywall_reads, return_exceptions=True)
-        else:
-            await asyncio.gather(
-                paywall_reads, turn_in_flight_read, return_exceptions=True
-            )
+        await stop_tasks(early_reads)
 
     if (
         turn_in_flight

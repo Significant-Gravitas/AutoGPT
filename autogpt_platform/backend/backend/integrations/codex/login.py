@@ -19,6 +19,7 @@ from backend.integrations.codex.models import (
     CodexLoginCompletion,
 )
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.util.tasks import stop_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -271,9 +272,7 @@ class CodexLoginCoordinator:
                 self._local_users.pop(login_id, None)
             raise
         finally:
-            startup_lease.cancel()
-            with suppress(asyncio.CancelledError):
-                await startup_lease
+            await stop_tasks([startup_lease])
             self._startup_tasks.pop(login_id, None)
             self._startup_users.pop(login_id, None)
 
@@ -326,16 +325,7 @@ class CodexLoginCoordinator:
                 login_id,
                 "ChatGPT sign-in was interrupted by service shutdown",
             )
-            if task is not asyncio.current_task():
-                task.cancel()
-        await asyncio.gather(
-            *(
-                task
-                for _, _, task in starting_logins
-                if task is not asyncio.current_task()
-            ),
-            return_exceptions=True,
-        )
+            await stop_tasks([task])
 
         local_logins = [
             (login_id, user_id, session)
@@ -439,10 +429,7 @@ class CodexLoginCoordinator:
             child_tasks = [login_task, state_task]
             if persist_task is not None:
                 child_tasks.append(persist_task)
-            for child_task in child_tasks:
-                if not child_task.done():
-                    child_task.cancel()
-            await asyncio.gather(*child_tasks, return_exceptions=True)
+            await stop_tasks(child_tasks)
             try:
                 await session.close()
             finally:

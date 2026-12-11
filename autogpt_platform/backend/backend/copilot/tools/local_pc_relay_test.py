@@ -7,7 +7,7 @@ from contextlib import aclosing
 
 import pytest
 
-from backend.copilot.tools import local_pc_machine
+from backend.copilot.tools import local_pc_machine, local_pc_relay
 from backend.copilot.tools import local_pc_relay_routing as relay_routing
 from backend.copilot.tools.local_pc_relay import RedisShimRelay
 from backend.copilot.tools.local_pc_relay_backlog import (
@@ -28,6 +28,8 @@ from backend.copilot.tools.local_pc_shim import (
     ShimConnectionManager,
     ShimHello,
 )
+from backend.util import tasks
+from backend.util.tasks_test import losing_the_first_cancel
 
 # Each wait below ends as soon as what it waits for happens, so the bound only
 # stops a hung test. A CI shard runs its tests one after another on one event
@@ -79,6 +81,50 @@ async def test_relay_rejects_uncorrelated_shim_response() -> None:
 
     with pytest.raises(ValueError, match="no outstanding request"):
         await asyncio.wait_for(serve, _HANG_SECONDS)
+
+
+def _stray_result() -> str:
+    return json.dumps(
+        {
+            "type": "COMMAND_RESULT",
+            "id": "unknown-request",
+            "ts": 0,
+            "payload": {"stdout": "", "stderr": "", "exit_code": 0, "timed_out": False},
+        }
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["shim-gone", "stray-response"])
+async def test_a_connection_ends_though_its_heartbeat_lost_its_cancellation(
+    monkeypatch, ending: str
+) -> None:
+    """On Python 3.11 a library can drop the heartbeat's cancellation: the
+    connection still ends, whether the shim went away or broke the protocol."""
+    monkeypatch.setattr(tasks, "CANCELS_CAN_BE_LOST", True)
+    monkeypatch.setattr(local_pc_relay, "_HEARTBEAT_SECONDS", 0.01)
+    relay = RedisShimRelay(FakeRedis())
+    refresh, refreshing = losing_the_first_cancel(relay._refresh_presence)
+    monkeypatch.setattr(relay, "_refresh_presence", refresh)
+    websocket = FakeWebSocket()
+    serve = asyncio.create_task(
+        ShimConnectionManager(relay=relay).serve_websocket(
+            "session-1",
+            websocket,
+            _hello(),
+            user_id="user-1",
+            client_id="autogpt-local-executor",
+        )
+    )
+    await asyncio.wait_for(refreshing.wait(), _HANG_SECONDS)
+
+    if ending == "shim-gone":
+        await websocket.inbound.put(None)
+        await asyncio.wait_for(serve, _HANG_SECONDS)
+    else:
+        await websocket.inbound.put(_stray_result())
+        with pytest.raises(ValueError, match="no outstanding request"):
+            await asyncio.wait_for(serve, _HANG_SECONDS)
 
 
 @pytest.mark.asyncio
