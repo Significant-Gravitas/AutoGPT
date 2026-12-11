@@ -255,7 +255,9 @@ export const useBlockMenuSearchContent = () => {
     isFetchingNextPage,
     fetchNextPage,
     hasNextPage,
-    searchLoading,
+    // The search waits for the workspace, and a query that waits reports it
+    // isn't loading: "No match found" would show before it was asked.
+    searchLoading: searchLoading || !tenantScope.isReady,
     handleAddLibraryAgent,
     handleAddMarketplaceAgent,
     addingLibraryAgentId,
