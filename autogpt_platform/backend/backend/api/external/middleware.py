@@ -36,6 +36,7 @@ from backend.data.auth.oauth import (
     validate_access_token,
 )
 from backend.data.db import prisma
+from backend.data.request_slots import completion_check
 from backend.data.tenancy import (
     ResourceAccess,
     has_live_resource_access,
@@ -155,9 +156,12 @@ async def _live_authorization_principal(
             return
     # Not held: the lock is released before the handler runs, so a long call
     # doesn't hold it, and access is checked again once the handler returns.
+    # The handler has acted by then, so that check waits for a slot as long
+    # as it takes rather than asking the caller to retry.
     yield
-    async with _live_authorization_principal(auth, permissions):
-        pass
+    with completion_check():
+        async with _live_authorization_principal(auth, permissions):
+            pass
 
 
 async def _scope_api_key(api_key: APIAuthorizationInfo) -> APIAuthorizationInfo:

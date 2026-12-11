@@ -35,6 +35,7 @@ from backend.blocks._base import AnyBlockSchema
 from backend.data.block import BlockInput, CompletedBlockOutput
 from backend.data.entitlement import enforce_payment_paywall
 from backend.data.execution import ExecutionContext
+from backend.data.request_slots import completion_check
 from backend.data.tenancy import live_resource_permission_barrier
 from backend.data.user import get_user_by_id
 from backend.executor import utils as execution_utils
@@ -236,10 +237,13 @@ async def _run_direct_block(
             block_type=block_type, status="success", duration=duration
         )
 
-        async with _live_resource_action(
-            user_id, ctx, OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS
-        ):
-            return json_body_response(output, response)
+        # The block has run and been charged: wait for a slot rather than ask
+        # the caller to run it again.
+        with completion_check():
+            async with _live_resource_action(
+                user_id, ctx, OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS
+            ):
+                return json_body_response(output, response)
     except DirectBlockExecutionTimeoutError as e:
         duration = time.time() - start_time
         block_type = obj.__class__.__name__
@@ -346,16 +350,19 @@ async def upload_file(
         user_id=user_id,
     )
 
-    async with _live_resource_action(
-        user_id, ctx, OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS
-    ):
-        return CloudStorageUploadResponse(
-            file_uri=storage_path,
-            file_name=file_name,
-            size=content_size,
-            content_type=content_type,
-            expires_in_hours=expiration_hours,
-        )
+    # The file is stored: wait for a slot rather than ask the caller to upload
+    # it again.
+    with completion_check():
+        async with _live_resource_action(
+            user_id, ctx, OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS
+        ):
+            return CloudStorageUploadResponse(
+                file_uri=storage_path,
+                file_name=file_name,
+                size=content_size,
+                content_type=content_type,
+                expires_in_hours=expiration_hours,
+            )
 
 
 def _create_file_size_error(size_bytes: int, max_size_mb: int) -> HTTPException:

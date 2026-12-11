@@ -1,11 +1,11 @@
 """How many database round trips the hot reads of a personal account make, end
-to end through the real app (``conftest.py``).
+to end through the real app (``conftest.py``), and how a request waits for a
+request-transaction slot.
 
-Each round trip costs the REST process about a millisecond of CPU, and these
-reads made 3-6 times the round trips on the organizations branch that they make
-on ``dev``. A count doesn't flake on a slow runner the way a time does, so the
-budgets are counts: a change that adds a round trip to one of these reads fails
-here, and a change that removes some lowers its budget.
+Each round trip costs the REST process about a millisecond of CPU. A count
+doesn't flake on a slow runner the way a time does, so these reads' counts are
+pinned: a change that adds a round trip to one of them fails here, and so does
+one that removes some until it lowers the count.
 
 The token is stubbed, so the counts leave out the session check, one round
 trip that every signed-in request makes.
@@ -13,14 +13,18 @@ trip that every signed-in request makes.
 
 import asyncio
 from collections.abc import Callable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from pydantic import BaseModel
+from pytest_mock import MockerFixture
 
+from backend.api.features.blocks import routes as block_routes
 from backend.api.request_path.conftest import Accounts
 from backend.api.utils.exceptions import REQUEST_SLOT_RETRY_AFTER_SECONDS
+from backend.blocks.basic import StoreValueBlock
 from backend.data import request_slots
 from backend.data.round_trip_count import RoundTrips
 
@@ -30,8 +34,8 @@ CountRoundTrips = Callable[[], AbstractContextManager[RoundTrips]]
 
 
 class Budget(BaseModel):
-    """The most round trips one read may make, and how many of them may be
-    transactions and advisory-lock statements."""
+    """The round trips one read makes, and how many of them are transactions
+    and advisory-lock statements."""
 
     path: str
     scoped: bool
@@ -87,7 +91,7 @@ BUDGETS = [
 
 
 @pytest.mark.parametrize("budget", BUDGETS, ids=lambda budget: budget.path)
-async def test_a_personal_read_stays_within_its_round_trip_budget(
+async def test_a_personal_read_makes_its_round_trips(
     api: httpx.AsyncClient,
     accounts: Accounts,
     round_trips: CountRoundTrips,
@@ -105,10 +109,11 @@ async def test_a_personal_read_stays_within_its_round_trip_budget(
         response = await api.get(path, headers=headers)
 
     assert response.status_code == 200, response.text
+    # Pinned, not capped: a counter that stopped counting would read 0.
     made = f"{path} made {counted.total} round trips:\n{counted}"
-    assert counted.total <= budget.round_trips, made
-    assert counted.transactions <= budget.transactions, made
-    assert counted.lock_statements <= budget.lock_statements, made
+    assert counted.total == budget.round_trips, made
+    assert counted.transactions == budget.transactions, made
+    assert counted.lock_statements == budget.lock_statements, made
 
 
 async def test_a_request_refused_a_slot_answers_503_and_the_next_one_is_served(
@@ -138,3 +143,58 @@ async def test_a_request_refused_a_slot_answers_503_and_the_next_one_is_served(
     assert refused.headers["Retry-After"] == str(REQUEST_SLOT_RETRY_AFTER_SECONDS)
     served = await api.get("/api/library/agents", headers=me.headers())
     assert served.status_code == 200, served.text
+
+
+async def test_a_block_that_has_run_waits_for_its_access_check_instead_of_a_503(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+):
+    """While the block runs, every slot is taken and stays taken past the
+    wait's bound. The block has run and been charged by then, so the access
+    check before its output is returned waits for a slot, and the caller gets
+    the output rather than a 503 asking them to run it again."""
+    me = await accounts.personal()
+    monkeypatch.setattr(request_slots, "LIVE_REQUEST_SLOT_WAIT_SECONDS", 0.05)
+    # No run parent here; the block's own run is stubbed below.
+    mocker.patch.object(
+        block_routes,
+        "claim_direct_block_execution_slot",
+        lambda _user_id: nullcontext(),
+    )
+    mocker.patch.object(
+        block_routes.execution_utils,
+        "charge_for_direct_block_execution",
+        AsyncMock(),
+    )
+    slots = request_slots.loop_request_slots()
+    releases: list[asyncio.Task] = []
+
+    async def release_after_the_bound() -> None:
+        await asyncio.sleep(0.3)
+        for _ in range(request_slots.LIVE_REQUEST_TRANSACTION_LIMIT):
+            slots.release()
+
+    async def run_while_every_slot_is_taken(*_args, **_kwargs) -> bytes:
+        for _ in range(request_slots.LIVE_REQUEST_TRANSACTION_LIMIT):
+            await slots.acquire()
+        releases.append(asyncio.create_task(release_after_the_bound()))
+        return b'{"output": ["ran"]}'
+
+    mocker.patch.object(
+        block_routes, "run_block_in_child", run_while_every_slot_is_taken
+    )
+
+    response = await asyncio.wait_for(
+        api.post(
+            f"/api/blocks/{StoreValueBlock().id}/execute",
+            headers=me.headers(),
+            json={},
+        ),
+        timeout=30,
+    )
+    await asyncio.gather(*releases)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"output": ["ran"]}
