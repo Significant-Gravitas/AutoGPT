@@ -52,12 +52,10 @@ from backend.blocks.mcp.protocol import (
     name_header_for,
     negotiate_version,
 )
+from backend.blocks.mcp.tool_pages import ToolPagingError, collect_tool_pages
 from backend.util.request import HTTPClientError, Requests, Response
 
 logger = logging.getLogger(__name__)
-
-# Cap tools/list paging so a server that keeps sending cursors cannot hang discovery.
-_MAX_TOOL_PAGES = 100
 
 # HTTP statuses on which we must *not* guess the server's era: they say
 # something about our credentials or rate, not about the protocol.
@@ -833,32 +831,13 @@ class MCPClient:
         are dropped (and logged), as the transport spec requires.
         Follows ``nextCursor`` across pages.
         """
-        tools = []
-        params: dict[str, Any] | None = None
-        seen_cursors: set[str] = set()
-        for _ in range(_MAX_TOOL_PAGES):
-            result = await self._send_request("tools/list", params)
-            if not result or "tools" not in result:
-                return tools
-            tools.extend(self._tools_from_page(result["tools"]))
-            cursor = result.get("nextCursor")
-            if cursor is None:  # an empty string is still an opaque cursor
-                return tools
-            if cursor in seen_cursors:
-                raise MCPClientError(
-                    f"MCP server {self.server_url} returned tools/list cursor "
-                    f"{cursor!r} twice"
-                )
-            seen_cursors.add(cursor)
-            params = {"cursor": cursor}
-        raise MCPClientError(
-            f"MCP server {self.server_url} tools/list did not finish after "
-            f"{_MAX_TOOL_PAGES} pages"
-        )
+        try:
+            pages = await collect_tool_pages(self._send_request)
+        except ToolPagingError as e:
+            raise MCPClientError(f"MCP server {self.server_url} {e}") from e
 
-    def _tools_from_page(self, page: list[dict[str, Any]]) -> list[MCPTool]:
         tools = []
-        for tool_data in page:
+        for tool_data in pages:
             name = tool_data.get("name", "")
             input_schema = tool_data.get("inputSchema", {})
             if self.era is MCPProtocolEra.MODERN:

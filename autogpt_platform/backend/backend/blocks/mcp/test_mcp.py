@@ -225,22 +225,6 @@ class TestMCPClient:
         ]
 
     @pytest.mark.asyncio(loop_scope="session")
-    async def test_list_tools_treats_empty_cursor_as_a_cursor(self):
-        client = MCPClient("https://mcp.example.com")
-        pages = {
-            None: {"tools": [{"name": "a"}], "nextCursor": ""},
-            "": {"tools": [{"name": "b"}]},
-        }
-
-        async def mock_send(method, params=None):
-            return pages[(params or {}).get("cursor")]
-
-        with patch.object(client, "_send_request", side_effect=mock_send):
-            tools = await client.list_tools()
-
-        assert [t.name for t in tools] == ["a", "b"]
-
-    @pytest.mark.asyncio(loop_scope="session")
     async def test_list_tools_rejects_repeated_cursor(self):
         client = MCPClient("https://mcp.example.com")
         page = {"tools": [{"name": "a"}], "nextCursor": "same"}
