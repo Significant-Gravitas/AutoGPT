@@ -95,7 +95,7 @@ export function useTeamsSection({ orgId }: Args) {
       return next;
     });
     setTeamToDelete(null);
-    refreshTeams();
+    void refreshTeams();
   }
 
   function toggleExpanded(teamId: string) {

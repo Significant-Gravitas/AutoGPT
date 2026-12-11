@@ -207,7 +207,6 @@ export function EmptySession({
                     surfaceKey={CreateSurface.Copilot}
                     value={createTeamId}
                     onChange={onCreateTeamChange}
-                    label="Workspace"
                     wrapperClassName="w-56 text-left"
                   />
                 </div>

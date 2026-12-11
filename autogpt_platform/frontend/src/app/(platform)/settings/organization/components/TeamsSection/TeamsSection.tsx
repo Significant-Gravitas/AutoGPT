@@ -185,7 +185,7 @@ export function TeamsSection({ orgId, orgMembers, currentMember }: Props) {
                     onDone={() => setExpandedTeamId(null)}
                     onLeft={() => {
                       setExpandedTeamId(null);
-                      refreshTeams();
+                      void refreshTeams();
                     }}
                   />
                 ) : null}

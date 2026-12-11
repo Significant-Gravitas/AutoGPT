@@ -52,7 +52,8 @@ export function useCreateTeamSelection(
       : (orgTeams.find((team) => team.isDefault)?.id ?? null);
   const teamId = picksTeam ? (isStale ? null : chosenTeamId) : unpickedTeamId;
 
-  // ...and stops being remembered, so a remount can't bring it back.
+  // A stale remembered team is cleared from storage, so a remount doesn't
+  // restore it.
   useEffect(() => {
     if (picksTeam && isStale && activeOrgID) {
       setLastUsedTeam(activeOrgID, surfaceKey, null);
