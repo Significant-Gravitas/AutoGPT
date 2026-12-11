@@ -76,6 +76,14 @@ vi.mock("next/navigation", async (importOriginal) => {
 
 const toastSpy = vi.hoisted(() => vi.fn());
 
+const dangerZoneToggle = vi.hoisted(() => ({ showDelete: false }));
+
+vi.mock("../components/DangerZoneSection/helpers", () => ({
+  get SHOW_DELETE_ORGANIZATION() {
+    return dangerZoneToggle.showDelete;
+  },
+}));
+
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({
     user: { id: "user-owner" },
@@ -109,6 +117,7 @@ describe("OrganizationSettingsPage", () => {
   beforeEach(() => {
     window.localStorage.clear();
     toastSpy.mockClear();
+    dangerZoneToggle.showDelete = false;
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
     mockSearchParams.current = new URLSearchParams();
     seedActiveOrg(TEAM_ORG);
@@ -594,7 +603,27 @@ describe("OrganizationSettingsPage", () => {
     });
   });
 
+  it("keeps transfer ownership in the danger zone and hides deleting the organization", async () => {
+    mockOrg();
+    render(<OrganizationSettingsPage />);
+
+    const dangerZone = await screen.findByTestId("org-danger-zone");
+    expect(
+      within(dangerZone).getByRole("combobox", { name: "New owner" }),
+    ).toBeDefined();
+    expect(
+      within(dangerZone).getByRole("button", { name: "Transfer" }),
+    ).toBeDefined();
+    expect(
+      within(dangerZone).queryByRole("button", { name: "Delete organization" }),
+    ).toBeNull();
+    expect(
+      within(dangerZone).queryByText("Delete this organization"),
+    ).toBeNull();
+  });
+
   it("deletes the organization and falls back to the personal org", async () => {
+    dangerZoneToggle.showDelete = true;
     let deleteRequested = false;
     useOrgTeamStore.setState({
       orgs: [storeOrg(TEAM_ORG), storeOrg(PERSONAL_ORG)],
@@ -631,6 +660,7 @@ describe("OrganizationSettingsPage", () => {
   });
 
   it("shows an error toast when deleting the organization fails", async () => {
+    dangerZoneToggle.showDelete = true;
     mockOrg();
     server.use(getDeleteV2DeleteOrganizationMockHandler422());
     render(<OrganizationSettingsPage />);
@@ -682,12 +712,22 @@ describe("OrganizationSettingsPage", () => {
   });
 
   it("hides the transfer control when the owner is the only member", async () => {
+    dangerZoneToggle.showDelete = true;
     mockOrg({ members: [OWNER_MEMBER] });
     render(<OrganizationSettingsPage />);
 
     await screen.findByTestId("org-danger-zone");
     expect(screen.queryByRole("combobox", { name: "New owner" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Transfer" })).toBeNull();
+  });
+
+  it("leaves the danger zone out when the owner is the only member and deleting is hidden", async () => {
+    mockOrg({ members: [OWNER_MEMBER] });
+    render(<OrganizationSettingsPage />);
+
+    // The Invitations tab needs the caller's role, so the members have loaded.
+    await screen.findByRole("tab", { name: "Invitations" });
+    expect(screen.queryByTestId("org-danger-zone")).toBeNull();
   });
 
   it("updates the org profile", async () => {

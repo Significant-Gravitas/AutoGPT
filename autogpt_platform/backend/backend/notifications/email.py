@@ -69,8 +69,11 @@ class EmailSender:
     def __init__(self):
         self._http_client: httpx.AsyncClient | None = None
         self.server_token = settings.secrets.postmark_server_api_token
+        # Where `_send` posts a notification: the API both clients below use.
+        self._email_url = ""
         if self.server_token:
             api_url = _postmark_api_url()
+            self._email_url = f"{api_url}email"
             self.postmark = TypedPostmarkClient(
                 server_token=self.server_token,
                 # postmarker defaults to no timeout, which hands `requests` an
@@ -275,7 +278,7 @@ class EmailSender:
             client = httpx.AsyncClient(timeout=POSTMARK_TIMEOUT_SECONDS)
             self._http_client = client
         response = await client.post(
-            "https://api.postmarkapp.com/email",
+            self._email_url,
             headers={
                 "Accept": "application/json",
                 "Content-Type": "application/json",
@@ -305,10 +308,11 @@ def _is_hosted_production() -> bool:
 
 
 def _postmark_api_url() -> str:
-    """Where both Postmark clients send. Hosted production sends only to
-    Postmark itself: any other root, https or not, would be handed the server
-    token and every reset and verification link, so the notification service
-    refuses to start. Other installs may name a relay or a fake."""
+    """Where every Postmark request goes: both clients, and the notifications
+    `_send` posts itself. Hosted production sends only to Postmark itself: any
+    other root, https or not, would be handed the server token and every reset
+    and verification link, so the notification service refuses to start. Other
+    installs may name a relay or a fake."""
     api_url = settings.config.postmark_api_url
     if api_url == POSTMARK_DEFAULT_API_URL:
         return api_url
