@@ -303,8 +303,9 @@ async def test_a_teammates_run_cannot_be_saved_as_a_preset(world: World):
 async def test_the_credit_history_links_only_to_runs_its_reader_can_open(
     world: World,
 ):
-    """The organization's ledger still lists every member's charge; the link
-    to the run, its status and start time are for those who can open it."""
+    """The organization's ledger still lists every member's charge, named
+    after the workflow everyone opens; the link to the run, its status and
+    start time are for those who can open it."""
     charge = CreditTransactionItem(
         user_id=world.runner,
         usage_graph_id=world.graph_id,
@@ -315,6 +316,7 @@ async def test_the_credit_history_links_only_to_runs_its_reader_can_open(
         (item,) = await enrich_credit_history([charge], user_id, world.org)
         ran = user_id == world.runner
         assert item.usage_execution_id == world.run
+        assert item.agent_name == "Weekly notes"
         assert item.execution_available is ran
         assert item.execution_status == (
             AgentExecutionStatus.COMPLETED if ran else None

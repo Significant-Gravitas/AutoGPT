@@ -176,12 +176,44 @@ async def _load_agent_refs(
     fallback = {
         graph_id: _library_ref(library) for graph_id, library in current.items()
     }
+    # A charge whose run the reader can't open, another member's, keeps the
+    # name of a workflow the reader sees where it is placed.
+    loaded = {execution.id for execution in executions}
+    unnamed = sorted(
+        {
+            item.usage_graph_id
+            for item in items
+            if item.usage_graph_id
+            and item.usage_execution_id not in loaded
+            and item.usage_graph_id not in fallback
+        }
+    )
+    for graph_id, name in (await _placed_graph_names(unnamed, scope)).items():
+        fallback[graph_id] = _AgentRef(name=name)
     return {
         (execution.agentGraphId, execution.agentGraphVersion): _execution_ref(
             execution, graphs, exact, current
         )
         for execution in executions
     }, fallback
+
+
+async def _placed_graph_names(
+    graph_ids: list[str], scope: AgentGraphWhereInput
+) -> dict[str, str]:
+    """The name of each workflow the reader sees by placement: its active
+    version's, else its latest's."""
+    if not graph_ids:
+        return {}
+    graphs = await AgentGraph.prisma().find_many(
+        where={"AND": [scope, {"id": {"in": graph_ids}}]},
+        order=[{"isActive": "desc"}, {"version": "desc"}],
+    )
+    names: dict[str, str] = {}
+    for graph in graphs:
+        if graph.name:
+            names.setdefault(graph.id, graph.name)
+    return names
 
 
 async def _load_accessible_graphs(
