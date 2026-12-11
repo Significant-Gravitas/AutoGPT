@@ -14,6 +14,7 @@ from backend.data.collections.model import (
     MAX_ROW_BYTES,
     MAX_ROWS,
     OTTO,
+    OWNER,
     CollectionError,
     CollectionInfo,
     CollectionRowRecord,
@@ -289,7 +290,7 @@ async def _describe_row(
         message=f"The row, {len(detail.notes)} notes and its newest changes.",
         session_id=session_id,
         row=detail,
-    ).from_outside()
+    ).from_outside(*_detail_outside(detail))
 
 
 async def _add_note(
@@ -468,6 +469,17 @@ def _rows_response(
         rows=rows,
         total=total,
     ).from_outside(*_outside(rows, sent or []), *_options(collection))
+
+
+def _detail_outside(detail: RowDetail) -> list[Any]:
+    """The row as a read declares it, the notes others wrote, and its whole
+    history: an owner's accept records a workflow's value under the owner."""
+    parts: list[Any] = [*_outside([detail.row], [])]
+    parts += [note.body for note in detail.notes if note.author != OWNER]
+    for change in detail.history:
+        parts.append(change.row_title)
+        parts += [v for c in change.changes.values() for v in (c.old, c.new)]
+    return parts
 
 
 def _outside(rows: list[CollectionRowRecord], sent: list[Any]) -> list[dict[str, Any]]:

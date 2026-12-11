@@ -554,6 +554,7 @@ test("the activity section lists who changed what and opens a changed row", asyn
 test("a button in the row panel reads its field one link away", async () => {
   serve();
   const started: unknown[] = [];
+  let finished = false;
   server.use(
     http.get("/api/proxy/api/collections/ideas", () =>
       HttpResponse.json({
@@ -590,9 +591,10 @@ test("a button in the row panel reads its field one link away", async () => {
         return HttpResponse.json({ id: "run-1", graph_id: "graph-draft" });
       },
     ),
-    http.get("/api/proxy/api/graphs/graph-draft/executions/run-1", () =>
-      HttpResponse.json({ id: "run-1", status: "COMPLETED" }),
-    ),
+    http.get("/api/proxy/api/graphs/graph-draft/executions/run-1", () => {
+      finished = true;
+      return HttpResponse.json({ id: "run-1", status: "COMPLETED" });
+    }),
   );
   render(<PageViewPage />);
 
@@ -612,5 +614,14 @@ test("a button in the row panel reads its field one link away", async () => {
     expect(started).toEqual([
       { inputs: { keyword: "cohort retention chart", site: "tidewell.com" } },
     ]),
+  );
+  // Follow the run to its end, so its two-second poll isn't left for teardown.
+  await waitFor(() => expect(finished).toBe(true), { timeout: 8_000 });
+  await waitFor(() =>
+    expect(
+      panel
+        .getByRole("button", { name: "Draft: cohort retention chart" })
+        .hasAttribute("disabled"),
+    ).toBe(false),
   );
 });

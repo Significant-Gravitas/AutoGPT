@@ -789,11 +789,7 @@ async def _insert(
         }
     )
     await links.sync(tx, created, fields.fields)
-    # Fields this write inferred are stored on the collection only after the loop.
-    current = locked.model_copy(
-        update={"fields": [f.model_dump(mode="json") for f in fields.fields]}
-    )
-    await history.created(tx, created, current)
+    await history.created(tx, created, _current(locked, fields))
     return created
 
 
@@ -825,8 +821,17 @@ async def _save(
     )
     assert saved is not None
     await links.sync(tx, saved, fields.fields)
-    await history.saved(tx, row, saved, locked, accepted=accepted, kept=kept)
+    await history.saved(
+        tx, row, saved, _current(locked, fields), accepted=accepted, kept=kept
+    )
     return saved
+
+
+def _current(locked: Collection, fields: FieldSet) -> Collection:
+    # Fields a write inferred are stored on the collection only after its rows.
+    return locked.model_copy(
+        update={"fields": [f.model_dump(mode="json") for f in fields.fields]}
+    )
 
 
 async def _store_fields(tx: Any, locked: Collection, fields: FieldSet) -> Collection:
