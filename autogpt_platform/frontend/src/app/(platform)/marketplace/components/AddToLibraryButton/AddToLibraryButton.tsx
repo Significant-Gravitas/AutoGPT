@@ -24,7 +24,7 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { getLibraryAgentHref } from "@/services/org-team/builder";
 import * as Sentry from "@sentry/nextjs";
@@ -110,10 +110,16 @@ export function AddToLibraryButton({
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const isLoaded = useOrgTeamStore((s) => s.isLoaded);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
-  const currentTeams = showOrgSettings
+  const isTeamOrg = useOrgTeamStore(isTeamOrgActive);
+  // Only a team organization has teams to pick between; a personal workspace
+  // offers one Add, like its other create screens.
+  const picksTeam = showOrgSettings && isTeamOrg;
+  const currentTeams = picksTeam
     ? teams.filter((team) => team.orgId === activeOrgID)
     : [];
-  const personalTeamId = showOrgSettings
+  // That one Add names the default team, where the server files the row
+  // anyway, so a workflow already added there is seen and Add hides.
+  const personalTeamId = picksTeam
     ? null
     : (teams.find((team) => team.orgId === activeOrgID && team.isDefault)?.id ??
       null);
@@ -189,7 +195,7 @@ export function AddToLibraryButton({
       // Only remember this target once the add actually succeeds, so a failed
       // request can't leave the split button defaulting to a team/Organization
       // that never received the agent.
-      if (showOrgSettings && activeOrgID) {
+      if (picksTeam && activeOrgID) {
         setLastUsedTeam(activeOrgID, CreateSurface.MarketplaceAdd, teamId);
       }
 
