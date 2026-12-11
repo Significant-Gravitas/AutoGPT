@@ -9,12 +9,20 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { expect, test, vi } from "vitest";
 import CollectionViewPage from "../[id]/page";
+import type {
+  TableColumn,
+  TableRow,
+} from "../components/CollectionTable/helpers";
+import { useRowWrites } from "../components/CollectionTable/useRowWrites";
+import { RowFields } from "../components/RowView/components/RowFields";
+
+const toast = vi.hoisted(() => vi.fn());
 
 vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/components/molecules/Toast/use-toast")
   >()),
-  useToast: () => ({ toast: vi.fn(), dismiss: vi.fn() }),
+  useToast: () => ({ toast, dismiss: vi.fn() }),
 }));
 
 vi.mock("next/navigation", async (importOriginal) => ({
@@ -127,6 +135,26 @@ const HISTORY = [
       library_agent_id: "lib-remind",
       run_id: "run-9",
     },
+    run_id: "run-9",
+    library_agent_id: "lib-remind",
+  },
+  {
+    id: "h4a",
+    at: "2026-11-21T14:05:30Z",
+    row_id: "r1",
+    row_title: "INV-7",
+    writer: "rule:rule-2",
+    kind: "rule_ran",
+    changes: {},
+    // Its workflow was deleted since, so the read resolved no library entry.
+    ran: {
+      rule: "Escalate",
+      workflow: "Notify finance",
+      library_agent_id: "lib-gone",
+      run_id: "run-8",
+    },
+    run_id: "run-8",
+    library_agent_id: null,
   },
   {
     id: "h3",
@@ -191,6 +219,7 @@ interface Write {
 
 function serve(writes: Write[]) {
   const notes = [NOTE];
+  let row: Record<string, unknown> = INV7;
   async function record(method: string, request: Request) {
     const text = await request.text();
     writes.push({
@@ -211,7 +240,7 @@ function serve(writes: Write[]) {
     ),
     http.get(`${API}/invoices/rows/r1`, () =>
       HttpResponse.json({
-        row: INV7,
+        row,
         related: [RELATED],
         notes,
         history: HISTORY,
@@ -236,11 +265,20 @@ function serve(writes: Write[]) {
     }),
     http.post(`${API}/invoices/rows/r1/accept`, async ({ request }) => {
       await record("POST", request);
-      return HttpResponse.json({ ...INV7, pending: {}, revision: 5 });
+      row = {
+        ...INV7,
+        values: { ...INV7.values, amount: 3500 },
+        pending: {},
+        pending_from: {},
+        manual_fields: [],
+        revision: 5,
+      };
+      return HttpResponse.json(row);
     }),
     http.post(`${API}/invoices/rows/r1/keep`, async ({ request }) => {
       await record("POST", request);
-      return HttpResponse.json({ ...INV7, pending: {}, revision: 5 });
+      row = { ...INV7, pending: {}, pending_from: {}, revision: 5 };
+      return HttpResponse.json(row);
     }),
     http.post(`${API}/invoices/rows/r1/notes`, async ({ request }) => {
       await record("POST", request);
@@ -255,8 +293,10 @@ function serve(writes: Write[]) {
     }),
     http.delete(
       `${API}/invoices/rows/r1/notes/:noteID`,
-      async ({ request }) => {
+      async ({ request, params }) => {
         await record("DELETE", request);
+        const at = notes.findIndex((note) => note.id === params.noteID);
+        if (at !== -1) notes.splice(at, 1);
         return new HttpResponse(null, { status: 204 });
       },
     ),
@@ -299,6 +339,9 @@ test("a row opens with every field, its held value and who changed what", async 
     panel.getByText("The rule \u201cChase overdue\u201d ran Send a reminder"),
   ).toBeDefined();
   expect(
+    panel.getByText("The rule \u201cEscalate\u201d ran Notify finance"),
+  ).toBeDefined();
+  expect(
     panel
       .getAllByRole("link", { name: "See the run" })
       .map((link) => link.getAttribute("href")),
@@ -319,7 +362,7 @@ test("a row opens with every field, its held value and who changed what", async 
   ).toBe("/collections/invoices/rows/r1");
 
   const marker = panel.getByRole("button", {
-    name: "Invoice intake wrote a newer amount of INV-7",
+    name: "Newer value for amount of INV-7, from Invoice intake",
   });
   expect(marker.textContent).toBe("Newer value");
   await userEvent.click(marker);
@@ -329,6 +372,12 @@ test("a row opens with every field, its held value and who changed what", async 
   await waitFor(() => expect(writes).toHaveLength(1));
   expect(writes[0].url).toContain("/invoices/rows/r1/accept");
   expect(writes[0].body).toEqual({ fields: ["amount"], based_on: 4 });
+  await waitFor(() =>
+    expect(
+      panel.queryByRole("button", { name: /^Newer value for amount/ }),
+    ).toBeNull(),
+  );
+  expect(panel.getByText("$3,500")).toBeDefined();
 });
 
 test("keeping my value from the row view declines the newer one", async () => {
@@ -338,7 +387,7 @@ test("keeping my value from the row view declines the newer one", async () => {
 
   await userEvent.click(
     await panel.findByRole("button", {
-      name: "Invoice intake wrote a newer amount of INV-7",
+      name: "Newer value for amount of INV-7, from Invoice intake",
     }),
   );
   await userEvent.click(
@@ -350,6 +399,11 @@ test("keeping my value from the row view declines the newer one", async () => {
   expect(
     await screen.findByText("Kept $340 for amount of INV-7"),
   ).toBeDefined();
+  await waitFor(() =>
+    expect(
+      panel.queryByRole("button", { name: /^Newer value for amount/ }),
+    ).toBeNull(),
+  );
 });
 
 test("notes are added and deleted, and a linking row is added already linked", async () => {
@@ -381,6 +435,11 @@ test("notes are added and deleted, and a linking row is added already linked", a
   );
   await waitFor(() => expect(writes).toHaveLength(2));
   expect(writes[1].url).toContain("/invoices/rows/r1/notes/n1");
+  await waitFor(() =>
+    expect(
+      panel.queryByText("Asked the supplier for a credit note."),
+    ).toBeNull(),
+  );
 
   expect(
     await panel.findByRole("button", { name: "Customs fee" }),
@@ -400,4 +459,228 @@ test("notes are added and deleted, and a linking row is added already linked", a
       panel.getByRole("link", { name: "Open as a page" }).getAttribute("href"),
     ).toBe("/collections/lines/rows/l9"),
   );
+});
+
+test("a text field edited in the row view takes the caret and saves when it loses focus", async () => {
+  const writes: Write[] = [];
+  serve(writes);
+  server.use(
+    http.patch(`${API}/invoices/rows/r1`, async ({ request }) => {
+      writes.push({
+        method: "PATCH",
+        url: request.url,
+        body: await request.json(),
+      });
+      return HttpResponse.json({ ...INV7, revision: 5 });
+    }),
+  );
+  const panel = within(await openInvoice());
+
+  await userEvent.click(
+    await panel.findByRole("button", { name: "Edit memo of INV-7" }),
+  );
+  const memo = panel.getByRole("textbox", { name: "memo of INV-7" });
+  expect(document.activeElement).toBe(memo);
+  await userEvent.clear(memo);
+  await userEvent.type(memo, "Paid in full");
+  await userEvent.tab();
+
+  await waitFor(() =>
+    expect(writes.map((w) => w.body)).toEqual([
+      { values: { memo: "Paid in full" }, based_on: 4 },
+    ]),
+  );
+});
+
+test("a field edit begun before the row changed is sent on the version it began on", async () => {
+  const writes: Write[] = [];
+  serve(writes);
+  server.use(
+    http.patch(`${API}/invoices/rows/r1`, async ({ request }) => {
+      writes.push({
+        method: "PATCH",
+        url: request.url,
+        body: await request.json(),
+      });
+      return HttpResponse.json({ ...INV7, revision: 6 });
+    }),
+  );
+  const memo: TableColumn = { field: "memo", type: "text" };
+  function Fields({ revision }: { revision: number }) {
+    const rowWrites = useRowWrites("invoices");
+    return (
+      <RowFields
+        collectionID="invoices"
+        row={{ ...INV7, revision } as unknown as TableRow}
+        columns={[memo]}
+        title="INV-7"
+        writes={rowWrites}
+      />
+    );
+  }
+  const { rerender } = render(<Fields revision={4} />);
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Edit memo of INV-7" }),
+  );
+  // A workflow's write lands while the field is open, and the row refetches.
+  rerender(<Fields revision={5} />);
+  const box = screen.getByRole("textbox", { name: "memo of INV-7" });
+  await userEvent.clear(box);
+  await userEvent.type(box, "Paid in full");
+  await userEvent.tab();
+
+  await waitFor(() =>
+    expect(writes.map((w) => w.body)).toEqual([
+      { values: { memo: "Paid in full" }, based_on: 4 },
+    ]),
+  );
+});
+
+test("Add stays busy until the row it added opens, so a second click adds nothing", async () => {
+  const writes: Write[] = [];
+  serve(writes);
+  // The refresh after the add waits here until released, as a slow page would.
+  const held: (() => void)[] = [];
+  let released = false;
+  let refreshing = () => {};
+  const refreshStarted = new Promise<void>((started) => {
+    refreshing = started;
+  });
+  server.use(
+    http.get(`${API}/invoices/rows/r1/related`, async () => {
+      if (writes.length && !released) {
+        refreshing();
+        await new Promise<void>((resolve) => held.push(resolve));
+      }
+      return HttpResponse.json({
+        rows: [line("l1", "Customs fee")],
+        total: 1,
+      });
+    }),
+  );
+  const panel = within(await openInvoice());
+  const add = () => panel.getByRole("button", { name: "Add to Invoice lines" });
+
+  try {
+    await userEvent.click(
+      await panel.findByRole("button", { name: "Add to Invoice lines" }),
+    );
+    await refreshStarted;
+    // A person's second click comes after the first one's answer has drawn.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await userEvent.click(add());
+  } finally {
+    released = true;
+    held.forEach((release) => release());
+  }
+
+  await waitFor(() =>
+    expect(
+      panel.getByRole("link", { name: "Open as a page" }).getAttribute("href"),
+    ).toBe("/collections/lines/rows/l9"),
+  );
+  expect(writes.map((write) => write.method)).toEqual(["POST"]);
+});
+
+test("a failed lookup of the rows linking here says so and can be retried", async () => {
+  serve([]);
+  let failing = true;
+  server.use(
+    http.get(`${API}/invoices/rows/r1/related`, () =>
+      failing
+        ? HttpResponse.json({ detail: "Lookup is down" }, { status: 500 })
+        : HttpResponse.json({ rows: [line("l1", "Customs fee")], total: 1 }),
+    ),
+  );
+  const panel = within(await openInvoice());
+
+  const retry = await panel.findByRole("button", { name: /try again/i });
+  failing = false;
+  await userEvent.click(retry);
+
+  expect(
+    await panel.findByRole("button", { name: "Customs fee" }),
+  ).toBeDefined();
+});
+
+test("a note that fails to delete says the delete failed", async () => {
+  serve([]);
+  server.use(
+    http.delete(`${API}/invoices/rows/r1/notes/:noteID`, () =>
+      HttpResponse.json({ detail: "Notes are down" }, { status: 500 }),
+    ),
+  );
+  const panel = within(await openInvoice());
+
+  await userEvent.click(
+    await panel.findByRole("button", { name: "Delete note" }),
+  );
+
+  await waitFor(() =>
+    expect(toast).toHaveBeenCalledWith({
+      title: "Couldn't delete the note",
+      variant: "destructive",
+    }),
+  );
+});
+
+test("text typed while a note saves stays in the box", async () => {
+  serve([]);
+  let release = () => {};
+  let done = false;
+  const arrived = new Promise<void>((landed) => {
+    server.use(
+      http.post(`${API}/invoices/rows/r1/notes`, async () => {
+        landed();
+        if (!done) {
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+        return HttpResponse.json({ ...NOTE, id: "n2", author: "user" });
+      }),
+    );
+  });
+  const panel = within(await openInvoice());
+  const box = await panel.findByRole("textbox", { name: "New note" });
+
+  try {
+    await userEvent.type(box, "Paid.");
+    await userEvent.click(panel.getByRole("button", { name: "Add note" }));
+    await arrived;
+    await userEvent.type(box, " Refund due.");
+  } finally {
+    done = true;
+    release();
+  }
+
+  await waitFor(() =>
+    expect(
+      panel.getByRole("button", { name: "Add note" }).hasAttribute("disabled"),
+    ).toBe(false),
+  );
+  expect((box as HTMLTextAreaElement).value).toBe("Paid. Refund due.");
+});
+
+test("a row that fails to load says so and can be retried, not that it is gone", async () => {
+  serve([]);
+  let failing = true;
+  server.use(
+    http.get(`${API}/invoices/rows/r1`, () =>
+      failing
+        ? HttpResponse.json({ detail: "Rows are down" }, { status: 500 })
+        : HttpResponse.json({ row: INV7, related: [], notes: [], history: [] }),
+    ),
+  );
+  const panel = within(await openInvoice());
+
+  const retry = await panel.findByRole("button", { name: /try again/i });
+  expect(
+    panel.queryByText("This row is no longer in the collection."),
+  ).toBeNull();
+  failing = false;
+  await userEvent.click(retry);
+
+  expect(await panel.findByRole("heading", { name: "INV-7" })).toBeDefined();
 });

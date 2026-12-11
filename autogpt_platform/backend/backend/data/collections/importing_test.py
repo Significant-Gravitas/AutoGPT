@@ -38,6 +38,7 @@ def test_short_rows_are_padded_and_blank_rows_dropped() -> None:
     parsed = importing.parse_csv(b"a,b,c\n1\n,,\n4,5,6,7\n")
 
     assert parsed.rows == [["1", "", ""], ["4", "5", "6"]]
+    assert parsed.lines == [2, 4]
 
 
 def test_the_exports_formula_guard_comes_off_again() -> None:
@@ -98,6 +99,8 @@ def test_few_repeated_values_make_a_choice_and_many_make_text() -> None:
     [
         (FieldType.NUMBER, "$1,200", 1200),
         (FieldType.NUMBER, "7.5%", 7.5),
+        (FieldType.NUMBER, "9007199254740993", 9007199254740993),
+        (FieldType.NUMBER, "-12.0", -12),
         (FieldType.CHECKBOX, "Yes", True),
         (FieldType.CHECKBOX, "no", False),
         (FieldType.TEXT, "  Oko  ", "Oko"),

@@ -23,6 +23,7 @@ interface Args {
   waiting: number;
   filter: Condition[];
   sort: Sort | null;
+  hops: string[];
 }
 
 export function useCollectionTable({
@@ -34,6 +35,7 @@ export function useCollectionTable({
   waiting,
   filter,
   sort,
+  hops,
 }: Args) {
   const [search, setSearch] = useState("");
   const [chips, setChips] = useState<string[]>([]);
@@ -46,10 +48,11 @@ export function useCollectionTable({
   const chipField = chipColumn(columns);
   const activeSort = picked === undefined ? sort : picked;
   const narrowed = Boolean(search.trim()) || chips.length > 0 || waitingOnly;
+  const custom = narrowed || picked !== undefined;
 
   const pages = useRowPages({
     collectionID,
-    custom: narrowed || picked !== undefined,
+    custom,
     rows,
     total,
     nextCursor,
@@ -60,6 +63,7 @@ export function useCollectionTable({
       sort: activeSort?.field,
       direction: activeSort?.direction ?? "asc",
       waiting: waitingOnly || undefined,
+      hops: hops.length ? hops : undefined,
     },
   });
 
@@ -110,6 +114,8 @@ export function useCollectionTable({
     hasMore: pages.hasMore,
     loadMore: pages.loadMore,
     isNarrowing: pages.isLoading,
+    narrowFailed: custom && pages.failed,
+    retryNarrow: pages.retry,
     acceptPending(row: TableRow, column: TableColumn) {
       return choose(row, column, true);
     },

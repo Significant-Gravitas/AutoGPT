@@ -2,6 +2,7 @@ import type { ResolvedPage } from "@/app/api/__generated__/models/resolvedPage";
 import { server } from "@/mocks/mock-server";
 import { COPILOT_PROMPT_KEYS } from "@/services/copilot/prompt-handoff";
 import {
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -394,4 +395,173 @@ test("a run that won't start says so, and empty sections say what they wait for"
     }),
   );
   expect(useFollowedRunStore.getState().runs["page-1"]).toBeUndefined();
+});
+
+const SERVER_ERROR = () =>
+  HttpResponse.json({ detail: "Database unavailable" }, { status: 500 });
+
+test("a list that can't be read says so, not that there are no pages", async () => {
+  server.use(http.get("/api/proxy/api/pages", SERVER_ERROR));
+
+  render(<PagesListPage />);
+
+  expect(await screen.findByText(/retrieving your pages/)).toBeDefined();
+  expect(screen.queryByText("No pages yet")).toBeNull();
+});
+
+test("a page that fails to load offers a retry instead of calling it deleted", async () => {
+  let fail = true;
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      fail ? SERVER_ERROR() : HttpResponse.json(page()),
+    ),
+  );
+
+  render(<PageViewPage />);
+
+  expect(await screen.findByText(/retrieving this page/)).toBeDefined();
+  expect(screen.queryByText(/This page isn.t available/)).toBeNull();
+  fail = false;
+  await userEvent.click(screen.getByRole("button", { name: /Try Again/ }));
+  expect(await screen.findByText("Running Competitor watch")).toBeDefined();
+});
+
+test("a deleted page is gone from the list it returns to", async () => {
+  const listed = {
+    id: "page-1",
+    title: "Competitors",
+    revision: 2,
+    workflow_count: 0,
+    expert_count: 1,
+    updated_at: "2026-11-21T12:00:00Z",
+  };
+  let deleted = false;
+  server.use(
+    http.get("/api/proxy/api/pages", () =>
+      HttpResponse.json({ pages: deleted ? [] : [listed] }),
+    ),
+    http.get("/api/proxy/api/pages/:pageID", () => HttpResponse.json(page())),
+    http.delete("/api/proxy/api/pages/:pageID", () => {
+      deleted = true;
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+  // The app's staleTime: a list read a moment ago is not read again by itself.
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+  });
+  const list = render(<PagesListPage />, { queryClient });
+  expect(
+    await screen.findByRole("link", { name: /Competitors/ }),
+  ).toBeDefined();
+  list.unmount();
+
+  const view = render(<PageViewPage />, { queryClient });
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Page actions" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Delete page" }),
+  );
+  await waitFor(() => expect(router.push).toHaveBeenCalledWith("/pages"));
+  view.unmount();
+
+  render(<PagesListPage />, { queryClient });
+  expect(await screen.findByText("No pages yet")).toBeDefined();
+});
+
+test("a form whose workflow can't be read says so and offers a retry", async () => {
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json(
+        page({
+          sections: [
+            {
+              kind: "run_form",
+              index: 0,
+              ...WORKFLOW,
+              fields: [],
+              button_label: "Check rivals",
+            },
+          ],
+        }),
+      ),
+    ),
+    http.get("/api/proxy/api/library/agents/:libraryAgentID", SERVER_ERROR),
+  );
+
+  render(<PageViewPage />);
+
+  expect(await screen.findByText(/retrieving this workflow/)).toBeDefined();
+  expect(screen.getByRole("button", { name: /Try Again/ })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Check rivals" })).toBeNull();
+});
+
+test("a column mixing numbers and text sorts one way, whatever order the runs came in", async () => {
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json(
+        page({
+          sections: [
+            {
+              kind: "run_history",
+              index: 0,
+              ...WORKFLOW,
+              columns: ["Score"],
+              rows: ["2", "1a", "10"].map((score, i) => ({
+                run_id: `run-${i}`,
+                status: "COMPLETED" as const,
+                started_at: new Date(`2026-11-0${i + 1}T09:00:00Z`),
+                cells: [score],
+              })),
+            },
+          ],
+        }),
+      ),
+    ),
+  );
+
+  render(<PageViewPage />);
+
+  expect(await screen.findByText("1a")).toBeDefined();
+  await userEvent.click(screen.getByRole("button", { name: "Score" }));
+  expect(historyRows()).toEqual(["2", "10", "1a"]);
+});
+
+test("an edit to a waiting approval survives another one arriving", async () => {
+  let reads = 0;
+  function approval(id: string, to: string) {
+    return {
+      node_exec_id: id,
+      node_id: "node-1",
+      user_id: "user-1",
+      graph_exec_id: `exec-${id}`,
+      graph_id: "graph-1",
+      graph_version: 1,
+      payload: { to },
+      editable: true,
+      status: "WAITING",
+    };
+  }
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () => {
+      reads += 1;
+      const reviews = [approval("a", "first@example.com")];
+      if (reads > 1) reviews.push(approval("b", "second@example.com"));
+      const sections = [
+        { kind: "waiting", index: 0, scope_name: null, reviews },
+      ] as unknown as ResolvedPage["sections"];
+      return HttpResponse.json(page({ sections }));
+    }),
+  );
+
+  render(<PageViewPage />);
+  const draft = await screen.findByDisplayValue(/first@example.com/);
+  fireEvent.change(draft, {
+    target: { value: '{"to": "edited@example.com"}' },
+  });
+  window.dispatchEvent(new Event("visibilitychange"));
+
+  expect(await screen.findByDisplayValue(/second@example.com/)).toBeDefined();
+  expect(screen.getByDisplayValue(/edited@example.com/)).toBeDefined();
 });

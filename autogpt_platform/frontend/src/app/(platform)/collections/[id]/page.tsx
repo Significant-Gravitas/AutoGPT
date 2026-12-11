@@ -4,6 +4,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { Flag } from "@/services/feature-flags/use-get-flag";
 import { withFeatureFlag } from "@/services/feature-flags/with-feature-flag";
 import NextLink from "next/link";
@@ -124,8 +125,8 @@ function CollectionView() {
         <Dialog.Content>
           <div className="flex flex-col gap-3">
             <Text variant="body">
-              Its {collection.row_count} rows go with it, and workflows that
-              write to it will start a new, empty one.
+              Its {collection.row_count} rows go with it, and workflows that add
+              rows to it will start a new, empty one.
             </Text>
             <Button
               variant="destructive"
@@ -173,7 +174,15 @@ function CollectionRows({
         spec={query.spec}
         onChange={query.update}
       />
-      {kind === "table" ? (
+      {kind !== "table" ? (
+        <ViewSection collectionID={collection.id} spec={query.spec} />
+      ) : view.rowsError ? (
+        <ErrorCard
+          responseError={view.rowsError}
+          context="this collection's rows"
+          onRetry={view.retryRows}
+        />
+      ) : (
         <CollectionTable
           key={query.key}
           collectionID={collection.id}
@@ -188,8 +197,6 @@ function CollectionRows({
           selectable
           keyField={collection.key_field}
         />
-      ) : (
-        <ViewSection collectionID={collection.id} spec={query.spec} />
       )}
     </section>
   );

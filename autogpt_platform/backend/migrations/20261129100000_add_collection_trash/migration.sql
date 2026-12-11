@@ -80,3 +80,7 @@ CREATE TRIGGER "collection_trash_removed"
 AFTER DELETE ON "CollectionDeletedRow"
 REFERENCING OLD TABLE AS removed
 FOR EACH STATEMENT EXECUTE FUNCTION collection_trash_removed();
+
+-- Write order for history records, which "at" can't give two records written in
+-- one millisecond; undo reads a run's changes in this order.
+ALTER TABLE "CollectionRowChange" ADD COLUMN "seq" BIGSERIAL NOT NULL;

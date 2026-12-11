@@ -50,6 +50,21 @@ describe("transformDates", () => {
     }
   });
 
+  it("keeps a collection row's cells as stored and converts its timestamps", () => {
+    const row = {
+      updated_at: "2026-12-10T09:00:00Z",
+      values: { due: "2026-12-10T14:00:00Z", note: "2026-12-11T08:00:00Z" },
+      pending: { due: "2026-12-12T14:00:00Z" },
+      pending_from: { due: { writer: "otto", at: "2026-12-10T10:00:00Z" } },
+    };
+    const out = transformDates(row);
+
+    expect(out.values).toEqual(row.values);
+    expect(out.pending).toEqual(row.pending);
+    expect(out.updated_at).toBeInstanceOf(Date);
+    expect(out.pending_from.due.at).toBeInstanceOf(Date);
+  });
+
   it("skips user payloads nested inside lists of executions", () => {
     const out = transformDates([
       {

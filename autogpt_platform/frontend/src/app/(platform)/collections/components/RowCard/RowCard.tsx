@@ -3,11 +3,10 @@ import type { PageTableColumn } from "@/app/api/__generated__/models/pageTableCo
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import type { ReactNode } from "react";
-import {
-  firstImage,
-  pictureURL,
-} from "../CollectionTable/components/FileCell/helpers";
-import { rowText, type TableRow } from "../CollectionTable/helpers";
+import { FilePicture } from "../CollectionTable/components/FileCell/FilePicture";
+import { firstImage } from "../CollectionTable/components/FileCell/helpers";
+import { LinkChip } from "../CollectionTable/components/LinkCell/LinkCell";
+import { linkedRows, rowText, type TableRow } from "../CollectionTable/helpers";
 import { RowButtons } from "../RowButtons/RowButtons";
 import type { useRowButtons } from "../RowButtons/useRowButtons";
 
@@ -41,11 +40,9 @@ export function RowCard({
   return (
     <div className="flex flex-col gap-2 rounded-xl bg-surface p-3 smooth-shadow-ring-sm">
       {picture ? (
-        // eslint-disable-next-line @next/next/no-img-element -- the preview route sizes the picture
-        <img
-          src={pictureURL(picture, 400)}
-          alt={picture.name}
-          loading="lazy"
+        <FilePicture
+          fileRef={picture}
+          width={400}
           className="aspect-video w-full rounded-lg object-cover"
         />
       ) : null}
@@ -74,13 +71,7 @@ export function RowCard({
                 </Text>
               </dt>
               <dd>
-                <Text
-                  as="span"
-                  variant="small"
-                  tabular={field.type === "number"}
-                >
-                  {rowText(field, row) || "–"}
-                </Text>
+                <FieldValue field={field} row={row} />
               </dd>
             </div>
           ))}
@@ -96,5 +87,23 @@ export function RowCard({
       ) : null}
       {footer}
     </div>
+  );
+}
+
+function FieldValue({ field, row }: { field: PageTableColumn; row: TableRow }) {
+  const linked = field.type === "link" ? linkedRows(row, field.field) : [];
+  if (linked.length) {
+    return (
+      <span className="flex flex-wrap justify-end gap-1">
+        {linked.map((ref) => (
+          <LinkChip key={ref.id} linked={ref} target={field.target} />
+        ))}
+      </span>
+    );
+  }
+  return (
+    <Text as="span" variant="small" tabular={field.type === "number"}>
+      {rowText(field, row) || "–"}
+    </Text>
   );
 }

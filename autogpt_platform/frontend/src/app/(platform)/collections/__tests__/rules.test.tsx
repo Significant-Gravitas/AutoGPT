@@ -90,6 +90,8 @@ interface Write {
 }
 
 function serve(writes: Write[]) {
+  // The list answers what the switches and deletes did, as the server's does.
+  let listed: Array<Record<string, unknown>> = [WON, ADDED];
   server.use(
     http.get(`${API}/deals`, () =>
       HttpResponse.json({
@@ -100,17 +102,21 @@ function serve(writes: Write[]) {
     http.get(`${API}/deals/rows`, () =>
       HttpResponse.json({ rows: [], total: 0 }),
     ),
-    http.get(`${API}/deals/rules`, () => HttpResponse.json([WON, ADDED])),
-    http.patch(`${API}/deals/rules/:ruleID`, async ({ request }) => {
+    http.get(`${API}/deals/rules`, () => HttpResponse.json(listed)),
+    http.patch(`${API}/deals/rules/:ruleID`, async ({ request, params }) => {
       writes.push({
         method: "PATCH",
         url: request.url,
         body: await request.json(),
       });
+      listed = listed.map((rule) =>
+        rule.id === params.ruleID ? { ...rule, paused_reason: null } : rule,
+      );
       return HttpResponse.json({ ...ADDED, paused_reason: null });
     }),
-    http.delete(`${API}/deals/rules/:ruleID`, ({ request }) => {
+    http.delete(`${API}/deals/rules/:ruleID`, ({ request, params }) => {
       writes.push({ method: "DELETE", url: request.url, body: null });
+      listed = listed.filter((rule) => rule.id !== params.ruleID);
       return new HttpResponse(null, { status: 204 });
     }),
   );
@@ -149,6 +155,20 @@ test("each rule says what runs it, how often it ran, and why it paused", async (
   ).toBe("false");
 });
 
+test("rules that fail to load say so rather than that there are none", async () => {
+  serve([]);
+  server.use(
+    http.get(`${API}/deals/rules`, () =>
+      HttpResponse.json({ detail: "Rules are unavailable" }, { status: 500 }),
+    ),
+  );
+  render(<CollectionViewPage />);
+
+  const rules = within(await screen.findByRole("region", { name: "Rules" }));
+  expect(await rules.findByText("Rules are unavailable")).toBeDefined();
+  expect(rules.queryByText("No rules yet.")).toBeNull();
+});
+
 test("switching a paused rule on unpauses it, and a rule can be deleted", async () => {
   const writes: Write[] = [];
   serve(writes);
@@ -161,6 +181,13 @@ test("switching a paused rule on unpauses it, and a rule can be deleted", async 
   await waitFor(() => expect(writes).toHaveLength(1));
   expect(writes[0].url).toContain("/collections/deals/rules/rule-added");
   expect(writes[0].body).toEqual({ enabled: true });
+  await waitFor(() =>
+    expect(
+      rules
+        .getByRole("switch", { name: "Rule Score new deals" })
+        .getAttribute("aria-checked"),
+    ).toBe("true"),
+  );
 
   await userEvent.click(
     rules.getByRole("button", { name: "Delete rule Welcome new customers" }),
@@ -168,4 +195,7 @@ test("switching a paused rule on unpauses it, and a rule can be deleted", async 
   await waitFor(() => expect(writes).toHaveLength(2));
   expect(writes[1]).toMatchObject({ method: "DELETE" });
   expect(writes[1].url).toContain("/collections/deals/rules/rule-won");
+  await waitFor(() =>
+    expect(rules.queryByText("Welcome new customers")).toBeNull(),
+  );
 });

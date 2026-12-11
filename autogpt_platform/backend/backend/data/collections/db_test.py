@@ -162,6 +162,16 @@ async def test_a_first_write_creates_the_collection_with_inferred_fields(user_id
     assert result.collection.row_count == 1
 
 
+async def test_a_name_with_doubled_spaces_finds_the_collection_it_made(user_id: str):
+    for supplier in ("Brightline", "Oko Studio"):
+        await db.write_rows(
+            user_id, "Invoice  ledger", [{"supplier": supplier}], writer=INTAKE
+        )
+
+    assert [c.name for c in await db.list_collections(user_id)] == ["Invoice ledger"]
+    assert (await db.query_rows(user_id, "invoice   LEDGER", RowQuery())).total == 2
+
+
 async def test_a_retried_keyless_add_writes_once(user_id: str):
     for _ in range(2):
         await db.write_rows(
@@ -184,13 +194,14 @@ async def test_two_upserts_of_one_key_at_once_make_one_row_with_both_fields(
     real = db._existing
 
     async def both_look_first(*args: Any, **kwargs: Any):
-        # With the collection lock the second writer never gets here first,
-        # so the barrier gives up and the first goes on alone.
+        # Each looks before either inserts. With the collection lock the second
+        # writer never gets here first, so the barrier gives up.
+        found = await real(*args, **kwargs)
         try:
             await asyncio.wait_for(barrier.wait(), timeout=3)
         except (TimeoutError, asyncio.BrokenBarrierError):
             pass
-        return await real(*args, **kwargs)
+        return found
 
     monkeypatch.setattr(db, "_existing", both_look_first)
     await asyncio.wait_for(
@@ -243,6 +254,35 @@ async def test_parallel_adds_at_the_row_limit_do_not_pass_it(
     assert (await db.query_rows(user_id, "Invoices", RowQuery())).total == 2
 
 
+async def test_two_first_writes_at_once_make_one_collection_with_both_rows(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    barrier = asyncio.Barrier(2)
+    real = db._create
+
+    async def both_found_none(*args: Any, **kwargs: Any):
+        # Once the miss is rechecked under the owner lock, the second writer
+        # waits there for the first's commit, so the barrier gives up.
+        try:
+            await asyncio.wait_for(barrier.wait(), timeout=3)
+        except (TimeoutError, asyncio.BrokenBarrierError):
+            pass
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(db, "_create", both_found_none)
+    await asyncio.wait_for(
+        asyncio.gather(
+            db.write_rows(user_id, "Leads", [{"name": "Brightline"}], writer=INTAKE),
+            db.write_rows(user_id, "Leads", [{"name": "Oko Studio"}], writer=INTAKE),
+        ),
+        timeout=60,
+    )
+
+    page = await db.query_rows(user_id, "Leads", RowQuery())
+    assert sorted(r.values["name"] for r in page.rows) == ["Brightline", "Oko Studio"]
+    assert [c.name for c in await db.list_collections(user_id)] == ["Leads"]
+
+
 @pytest.mark.parametrize(
     "module, limit, collection, refusal",
     [
@@ -268,6 +308,41 @@ async def test_a_write_past_a_limit_names_it(
         await db.write_rows(
             user_id, collection, [{"invoice_no": "INV-2"}], writer=INTAKE
         )
+
+
+@pytest.mark.parametrize(
+    "limit, refusal",
+    [
+        ("MAX_ROWS", "most rows a collection takes"),
+        ("MAX_ROWS_PER_USER", "most rows they take together"),
+    ],
+    ids=["rows", "rows per user"],
+)
+async def test_a_row_a_missing_link_adds_counts_toward_the_limits(
+    user_id: str, monkeypatch: pytest.MonkeyPatch, limit: str, refusal: str
+):
+    monkeypatch.setattr(limits, limit, 2)
+    await db.create_collection(
+        user_id,
+        "Tasks",
+        [
+            FieldSpec(name="task", type=FieldType.TEXT),
+            FieldSpec(name="after", type=FieldType.LINK, target="Tasks"),
+        ],
+        key_field="task",
+    )
+    await db.write_rows(user_id, "Tasks", [{"task": "Plan"}], writer=INTAKE)
+
+    # "Build" fits as the second row, so "Ship" would be a third.
+    with pytest.raises(CollectionError, match=refusal):
+        await db.write_rows(
+            user_id,
+            "Tasks",
+            [{"task": "Ship", "after": "Build"}],
+            writer=INTAKE,
+            create_missing_links=True,
+        )
+    assert (await db.query_rows(user_id, "Tasks", RowQuery())).total == 1
 
 
 async def test_an_oversized_row_is_refused(user_id: str):
@@ -421,6 +496,35 @@ async def test_the_owner_changes_the_key_fields_and_name(user_id: str):
     ]
     row = await db.get_row(user_id, "supplier invoices", key="6")
     assert row is not None and "supplier" not in row.values
+
+
+async def test_a_key_field_removed_and_added_back_drops_the_old_keys(user_id: str):
+    await _invoices(user_id)
+    await _upsert(user_id, {"invoice_no": "INV-1", "amount": 5})
+
+    await db.change_schema(
+        user_id,
+        "Invoices",
+        SchemaChange(
+            remove_fields=["invoice_no"],
+            add_fields=[FieldSpec(name="invoice_no", type=FieldType.TEXT)],
+            key_field="invoice_no",
+        ),
+    )
+    added = await _upsert(user_id, {"invoice_no": "INV-1", "amount": 7})
+
+    assert added.added == 1
+    page = await db.query_rows(user_id, "Invoices", RowQuery())
+    assert sorted(r.key or "" for r in page.rows) == ["", "INV-1"]
+
+
+async def test_a_rename_to_only_spaces_is_refused(user_id: str):
+    await _invoices(user_id)
+
+    with pytest.raises(CollectionError, match="1 to 80 characters"):
+        await db.change_schema(user_id, "Invoices", SchemaChange(rename="   "))
+
+    assert await db.get_collection(user_id, "Invoices") is not None
 
 
 async def test_only_the_users_own_workflows_count_as_made_by_them(

@@ -129,6 +129,7 @@ async def unified_search(
         page_size=page_size,
         public_search=True,
     )
+    results = search_engine.without_flagged_blocks(results)
 
     # Convert results to response model
     search_results = [

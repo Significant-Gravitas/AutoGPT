@@ -12,7 +12,7 @@ from prisma.models import Collection
 
 from backend.data.db import query_raw_with_schema
 
-from .model import MAX_ROWS, MAX_ROWS_PER_USER, CollectionError
+from .model import MAX_ROWS, MAX_ROWS_PER_USER, CollectionFullError
 
 
 async def user_rows(tx: Any, user_id: str) -> int:
@@ -34,13 +34,13 @@ def held(collection: Collection) -> int:
 
 def refuse_when_full(name: str, in_collection: int, for_user: int) -> None:
     if in_collection >= MAX_ROWS:
-        raise CollectionError(
+        raise CollectionFullError(
             f"'{name}' holds the most rows a collection takes ({MAX_ROWS:,}), "
             "counting the rows deleted in the last 30 days; delete some of those "
             "for good to add more"
         )
     if for_user >= MAX_ROWS_PER_USER:
-        raise CollectionError(
+        raise CollectionFullError(
             f"Your collections hold the most rows they take together "
             f"({MAX_ROWS_PER_USER:,}), counting the rows deleted in the last 30 "
             "days; delete some for good to add more"

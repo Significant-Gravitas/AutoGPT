@@ -81,13 +81,14 @@ async def apply_schema_change(
     key_field = locked.keyField
     title_field = locked.titleField
     renames: dict[str, str] = {}
+    key_removed = False
     for name in change.remove_fields:
         removed = fields.require(name)
         fields.fields.remove(removed)
         fields.changed = True
         await _strip_field(tx, locked.id, removed.name)
         if key_field == removed.name:
-            key_field = None
+            key_field, key_removed = None, True
         if title_field == removed.name:
             title_field = None
     for rename in change.rename_fields:
@@ -109,8 +110,11 @@ async def apply_schema_change(
             title_field = new
         old.name = new
         fields.changed = True
+    key_retyped = False
     for retype in change.change_types:
-        await _retype(tx, locked.id, fields, fields.require(retype.field), retype.type)
+        field = fields.require(retype.field)
+        key_retyped |= field.name == key_field and field.type is not retype.type
+        await _retype(tx, locked.id, fields, field, retype.type)
     for spec in change.add_fields:
         fields.add(
             await links.link_field(
@@ -123,7 +127,10 @@ async def apply_schema_change(
             raise CollectionError(
                 f"'{field.name}' isn't a formula field; add a formula field instead"
             )
-        field.formula = edit.formula.strip()
+        formula = edit.formula.strip()
+        if not formula:
+            raise CollectionError(f"Formula '{field.name}': A formula can't be empty")
+        field.formula = formula
         fields.changed = True
     if change.clear_key:
         key_field = None
@@ -140,7 +147,9 @@ async def apply_schema_change(
                 f"'{titled.name}' holds files; rows can't be titled by it"
             )
         title_field = titled.name
-    if key_field != locked.keyField:
+    # A key field removed and added back under its name leaves the old keys
+    # behind, and a retyped key reads "0104" as 104: either way every key is rebuilt.
+    if key_field != locked.keyField or key_removed or key_retyped:
         await _rekey(tx, locked, key_field)
     data: dict[str, Any] = {
         "fields": SafeJson([f.model_dump(mode="json") for f in fields.fields]),
@@ -150,6 +159,10 @@ async def apply_schema_change(
     }
     if change.rename:
         clean = " ".join(change.rename.split())
+        if not clean:
+            raise CollectionError(
+                f"A collection name is 1 to {MAX_NAME_CHARS} characters"
+            )
         data |= {"name": clean, "nameKey": clean.casefold()}
     if (
         fields.changed
@@ -172,9 +185,11 @@ async def _rename_in_rows(tx: Any, collection_id: str, old: str, new: str) -> No
         f'"{c}" = {moved.replace("{column}", c)}'
         for c in ("data", "sourceData", "pending", "pendingFrom")
     )
+    # A new revision makes a Use or Keep chosen on the old field name answer as stale.
     await execute_raw_with_schema(
         f'UPDATE {{schema_prefix}}"CollectionRow" SET {columns}, '
-        '"manualFields" = array_replace("manualFields", $2, $3) '
+        '"manualFields" = array_replace("manualFields", $2, $3), '
+        '"revision" = "revision" + 1 '
         'WHERE "collectionId" = $1',
         collection_id,
         old,
@@ -193,7 +208,8 @@ async def _retype(
     field: CollectionField,
     to: FieldType,
 ) -> None:
-    """Every row's value converted to *to*, refused while any would lose data."""
+    """Every row's value, and every value held back on it, converted to *to*,
+    refused while any would lose data."""
     if field.formula:
         raise CollectionError(
             f"'{field.name}' takes its type from its formula; change the formula instead"
@@ -213,24 +229,28 @@ async def _retype(
     updates: list[tuple[str, dict[str, Any]]] = []
     failed: list[str] = []
     for row in rows:
-        data = row.data if isinstance(row.data, dict) else {}
-        if data.get(field.name) is None:
-            continue
-        try:
-            converted = staged.coerce_row({field.name: data[field.name]}, grow=False)
-        except CollectionError:
-            failed.append(str(data[field.name]))
-            continue
-        updates.append((row.id, {**data, **converted}))
+        update: dict[str, Any] = {}
+        for column, raw in (("data", row.data), ("pending", row.pending)):
+            values = raw if isinstance(raw, dict) else {}
+            if values.get(field.name) is None:
+                continue
+            try:
+                converted = staged.coerce_row(
+                    {field.name: values[field.name]}, grow=False
+                )
+            except CollectionError:
+                failed.append(str(values[field.name]))
+                continue
+            update[column] = SafeJson({**values, **converted})
+        if update:
+            updates.append((row.id, update))
     if failed:
         raise CollectionError(
             f"{len(failed)} values in '{field.name}' are not {to.value}, "
             f"'{failed[0][:40]}' among them"
         )
-    for row_id, data in updates:
-        await CollectionRow.prisma(tx).update(
-            where={"id": row_id}, data={"data": SafeJson(data)}
-        )
+    for row_id, update in updates:
+        await CollectionRow.prisma(tx).update(where={"id": row_id}, data=update)
     field.type = to
     field.options = staged.require(field.name).options
     fields.changed = True

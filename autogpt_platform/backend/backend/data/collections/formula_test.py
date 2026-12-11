@@ -247,6 +247,12 @@ def test_another_row_reads_only_a_formula_that_row_works_out_from_itself():
             "2026-11-01",
         ),
         ("amount * amount * amount", {"amount": 1e200}, None),
+        # Two finite inputs can divide past a float; round()'s places can't take it.
+        (
+            "round(1, amount / probability)",
+            {"amount": 1e300, "probability": 1e-300},
+            None,
+        ),
     ],
 )
 def test_a_value_is_worked_out_and_a_missing_input_leaves_it_empty(
