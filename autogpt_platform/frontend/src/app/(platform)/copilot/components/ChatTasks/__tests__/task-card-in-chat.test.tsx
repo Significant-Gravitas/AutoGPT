@@ -1,5 +1,7 @@
 import { getMarkTaskSeenMockHandler } from "@/app/api/__generated__/endpoints/tasks/tasks.msw";
 import { server } from "@/mocks/mock-server";
+import { QueryClient } from "@tanstack/react-query";
+import { http, HttpResponse } from "msw";
 import {
   cleanup,
   screen,
@@ -63,6 +65,17 @@ afterEach(() => {
 
 async function findCard() {
   return screen.findByRole("article", { name: "Follow up on 10 open quotes" });
+}
+
+/** A client that sends a failed report again at once, not after the
+ *  backoff a browser waits. */
+function retryAtOnce() {
+  return new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retryDelay: 0 },
+    },
+  });
 }
 
 describe("the task card in its chat", () => {
@@ -168,6 +181,29 @@ describe("the task card in its chat", () => {
     renderChat(ROWS);
     await findCard();
     await waitFor(() => expect(seen).toEqual(["task-1"]));
+  });
+
+  test("a finished task is still marked seen when the first report fails", async () => {
+    const seen: string[] = [];
+    vi.stubGlobal("IntersectionObserver", ShownAtOnce);
+    serveChat({
+      tasks: chatTasks([taskView({ status: "DONE", live_status: "DONE" })]),
+    });
+    server.use(
+      http.post("/api/proxy/api/tasks/:taskId/seen", ({ params }) => {
+        seen.push(String(params.taskId));
+        return seen.length === 1
+          ? HttpResponse.json({ detail: "Boom" }, { status: 503 })
+          : HttpResponse.json(
+              taskView({ status: "DONE", live_status: "DONE", seen: true }),
+            );
+      }),
+    );
+    renderChat(ROWS, {}, { queryClient: retryAtOnce() });
+    await findCard();
+    await waitFor(() => expect(seen).toEqual(["task-1", "task-1"]));
+    // The second report landed: the chat reads its tasks again.
+    await waitFor(() => expect(tasksRequests).toHaveLength(2));
   });
 
   test("while a turn runs, the turn's ticks move the steps forward only", async () => {

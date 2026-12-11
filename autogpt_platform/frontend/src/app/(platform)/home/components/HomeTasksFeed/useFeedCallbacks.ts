@@ -1,7 +1,7 @@
 import { useRouter } from "next/navigation";
 import {
-  markTaskSeen,
   skipTask,
+  useMarkTaskSeen,
 } from "@/app/api/__generated__/endpoints/tasks/tasks";
 import type { HomeFeed } from "@/app/api/__generated__/models/homeFeed";
 import type { HomeTaskCard } from "@/app/api/__generated__/models/homeTaskCard";
@@ -40,6 +40,9 @@ export function useFeedCallbacks({
   const router = useRouter();
   const answers = useFeedAnswers({ sticky, reread, refreshSoon });
   const events = useCardEvents(feed?.tasks_group);
+  // The card counts as seen here at once; a failed report to the server is
+  // sent again, twice at most, so one blip does not bring it back as New.
+  const seen = useMarkTaskSeen({ mutation: { retry: 2 } });
 
   // The task's chat, opened at the task's card.
   function openChat(task: Pick<TaskView, "id" | "session_id">) {
@@ -52,7 +55,7 @@ export function useFeedCallbacks({
     const card = cards.get(id);
     if (card?.kind !== "result" || sticky.wasSeenHere(id)) return;
     sticky.markSeenHere(id);
-    void markTaskSeen(card.task.id).catch(() => undefined);
+    seen.mutate({ taskId: card.task.id });
   }
 
   // Starts a suggested task the way the suggestions list does: to its

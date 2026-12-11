@@ -21,7 +21,9 @@ export function useTaskResultActions() {
   const here = useChatTasks()?.sessionId;
   const settle = useSettleTasks();
   const nextStep = useAnswerNextStep();
-  const seen = useMarkTaskSeen();
+  // One blip must not leave the result New on Home: a failed report is
+  // sent again, twice at most.
+  const seen = useMarkTaskSeen({ mutation: { retry: 2 } });
   // The composer's model choice, as a message sent now would carry it.
   const model = useCopilotUIStore((state) => state.copilotLlmModel);
   const [isRetrying, setIsRetrying] = useState(false);

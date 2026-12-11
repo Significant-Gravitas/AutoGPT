@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { vi } from "vitest";
 import type { SuggestedTask } from "@/app/api/__generated__/models/suggestedTask";
 import type { useSuggestedTasks } from "@/app/(platform)/copilot/components/SuggestedTasks/useSuggestedTasks";
@@ -25,7 +26,10 @@ export function fakeSuggestions(
 }
 
 /** Home's tasks section alone, reading the feed the test serves. */
-export function renderTasksFeed(suggestions = fakeSuggestions()) {
+export function renderTasksFeed(
+  suggestions = fakeSuggestions(),
+  { queryClient }: { queryClient?: QueryClient } = {},
+) {
   const onMessageExpert = vi.fn();
   const result = render(
     <HomeTasksFeed
@@ -33,6 +37,7 @@ export function renderTasksFeed(suggestions = fakeSuggestions()) {
       canStartIdeas
       onMessageExpert={onMessageExpert}
     />,
+    { queryClient },
   );
   return { ...result, suggestions, onMessageExpert };
 }

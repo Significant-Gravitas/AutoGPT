@@ -1,5 +1,7 @@
-import { focusManager } from "@tanstack/react-query";
+import { focusManager, QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { server } from "@/mocks/mock-server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
 import { renderTasksFeed } from "./renderTasksFeed";
@@ -71,6 +73,17 @@ const withResult = homeFeed({
   team: [member(max, "new_result", { new_results: 1 }), member(null, "ready")],
 });
 
+/** A client that sends a failed report again at once, not after the
+ *  backoff a browser waits. */
+function retryAtOnce() {
+  return new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retryDelay: 0 },
+    },
+  });
+}
+
 async function refocus() {
   await act(async () => {
     focusManager.setFocused(false);
@@ -110,6 +123,31 @@ describe("A finished task's result on Home", () => {
     expect(
       within(team).getByRole("button", { name: "Max, New result" }),
     ).toBeDefined();
+  });
+
+  test("is still marked seen when the first report fails", async () => {
+    serveFeeds(withResult);
+    const seen: string[] = [];
+    server.use(
+      http.post(/\/api\/tasks\/[^/]+\/seen$/, ({ request }) => {
+        seen.push(request.url);
+        return seen.length === 1
+          ? HttpResponse.json({ detail: "boom" }, { status: 503 })
+          : HttpResponse.json({ ...agencies, seen: true });
+      }),
+    );
+    renderTasksFeed(undefined, { queryClient: retryAtOnce() });
+
+    await screen.findByRole("article", {
+      name: "I found 20 design agencies in Berlin, each with a contact.",
+    });
+    await waitFor(() => expect(seen).toHaveLength(2));
+    expect(seen[1]).toMatch(/t-agencies\/seen$/);
+    // Once one lands, it is not sent again.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(seen).toHaveLength(2);
   });
 
   test("offers its one next step, and a yes sets up the repeat", async () => {
