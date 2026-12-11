@@ -45,6 +45,7 @@ from backend.blocks._base import Block, BlockType, EmptySchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, LLMModel
+from backend.blocks.own_model_lists import own_model_replacements
 from backend.data.llm_registry.llm_models import is_llm_model_field
 from backend.data.tenancy import get_user_team_ids, visibility_filter
 from backend.integrations.providers import ProviderName
@@ -233,10 +234,15 @@ class NodeModel(Node):
 
     @staticmethod
     def from_db(node: AgentNode, for_export: bool = False) -> "NodeModel":
+        input_default = type_utils.convert(node.constantInput, BlockInput)
+        # A node saved on a model its block's own list no longer offers reads
+        # as the model it runs, so the builder shows, and saves, that one.
+        if moved := own_model_replacements(node.agentBlockId, input_default):
+            input_default = {**input_default, **moved}
         obj = NodeModel(
             id=node.id,
             block_id=node.agentBlockId,
-            input_default=type_utils.convert(node.constantInput, BlockInput),
+            input_default=input_default,
             metadata=type_utils.convert(node.metadata, dict[str, Any]),
             graph_id=node.agentGraphId,
             graph_version=node.agentGraphVersion,
@@ -2563,7 +2569,9 @@ async def validate_graph_execution_permissions(
        SECRT-1125 and the INVARIANT comment in the body below.
 
     A sub-agent named by a graph someone else owns must also be one that
-    owner could use: see `_validate_sub_graph_of_other_owner()`.
+    owner could use: see `_validate_sub_graph_of_other_owner()`. A sub-agent of
+    the user's own must be in the organization its parent run belongs to, unless
+    it is published in the marketplace, which no organization scopes.
 
     Args:
         graph_id: The ID of the graph to check
@@ -2583,7 +2591,7 @@ async def validate_graph_execution_permissions(
         NotAuthorizedError: If the user lacks execution permissions for other reasons
     """
     is_sub_graph = is_sub_graph or parent_graph_exec_id is not None
-    graph, library_agent, any_live_library_entry, parent_graph_owner_id = (
+    graph, library_agent, any_live_library_entry, parent_run_scope = (
         await asyncio.gather(
             AgentGraph.prisma().find_unique(
                 where={"graphVersionId": {"id": graph_id, "version": graph_version}}
@@ -2603,32 +2611,48 @@ async def validate_graph_execution_permissions(
                     "isDeleted": False,
                 }
             ),
-            _graph_owner_of_run(user_id, parent_graph_exec_id),
+            _parent_run_scope(user_id, parent_graph_exec_id),
         )
     )
+    parent_graph_owner_id, parent_run_org_id = parent_run_scope
 
     # Step 1: Check if user owns this graph
-    user_owns_graph = graph and graph.userId == user_id
+    owned_graph = graph if graph is not None and graph.userId == user_id else None
+    user_owns_graph = owned_graph is not None
+    # A sub-graph runs and bills in its parent run's organization, so ownership
+    # grants access only there.
+    owner_grants_access = owned_graph is not None and (
+        parent_run_org_id is None
+        or owned_graph.organizationId in (parent_run_org_id, None)
+    )
 
     # Step 2: Check if the exact graph version is readable from the library.
     version_readable_from_library = library_agent is not None
     # Owners may execute a new version while some live entry for the graph
     # remains; non-owners stay version-specific.
     owner_has_live_library_entry = version_readable_from_library or (
-        bool(user_owns_graph) and any_live_library_entry is not None
+        user_owns_graph and any_live_library_entry is not None
     )
 
     # Step 3: Apply permission logic
     # INVARIANT: execution must never be more permissive than read access
     # (`get_graph()` / `graph_in_library_filter()`). The one sanctioned
-    # exception is SECRT-1125: a non-owner may EXECUTE a marketplace-listed
-    # graph they are denied read of, because the graph -- and its run's
-    # intermediate outputs -- would let them reconstruct a non-public graph.
+    # exception is SECRT-1125: a marketplace-listed graph may be EXECUTED by
+    # someone denied read of it -- a non-owner, or its owner from another
+    # organization -- because the graph and its run's intermediate outputs
+    # would let them reconstruct a non-public graph.
     if not (
-        user_owns_graph
-        or version_readable_from_library
+        owner_grants_access
+        # The owner's own library entry is scoped the same way, because the read
+        # path scopes it too (`get_graph()`); a non-owner's stands on its own.
+        or (version_readable_from_library and not user_owns_graph)
         or await is_graph_published_in_marketplace(graph_id, graph_version)
     ):
+        if user_owns_graph:
+            raise GraphNotAccessibleError(
+                f"Workflow #{graph_id} is in another of your organizations, so a "
+                "workflow running in this one can't run it"
+            )
         raise GraphNotAccessibleError(
             f"You do not have access to workflow #{graph_id} v{graph_version}: "
             "it is not owned by you, not in your library as a submitted "
@@ -2656,18 +2680,20 @@ async def validate_graph_execution_permissions(
     # When adding new checks, raise NotAuthorizedError for non-library issues.
 
 
-async def _graph_owner_of_run(user_id: str, graph_exec_id: str | None) -> str | None:
-    """The owner of the graph that the user's run *graph_exec_id* runs, or None
-    when there is no run."""
+async def _parent_run_scope(
+    user_id: str, graph_exec_id: str | None
+) -> tuple[str | None, str | None]:
+    """The owner of the graph that the user's run *graph_exec_id* runs, and the
+    organization the run belongs to; (None, None) when there is no run."""
     if graph_exec_id is None:
-        return None
+        return None, None
     graph_exec = await AgentGraphExecution.prisma().find_first(
         where={"id": graph_exec_id, "userId": user_id},
         include={"AgentGraph": True},
     )
     if graph_exec is None or graph_exec.AgentGraph is None:
         raise GraphNotAccessibleError(f"Workflow run #{graph_exec_id} not found")
-    return graph_exec.AgentGraph.userId
+    return graph_exec.AgentGraph.userId, graph_exec.organizationId
 
 
 async def _validate_sub_graph_of_other_owner(

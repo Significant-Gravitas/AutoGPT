@@ -2,9 +2,9 @@ import logging
 from typing import Optional
 
 from pydantic import SecretStr
-from replicate.client import Client as ReplicateClient
 
 from backend.blocks._base import (
+    DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
     Block,
     BlockCategory,
     BlockEffect,
@@ -19,8 +19,9 @@ from backend.blocks.replicate._auth import (
 )
 from backend.blocks.replicate._helper import (
     ReplicateModelNotRunnableError,
-    create_unpinned_prediction,
     extract_result,
+    run_prediction,
+    save_output_files,
 )
 from backend.data.execution import ExecutionContext
 from backend.data.model import (
@@ -52,6 +53,8 @@ class ReplicateModelBlock(Block):
     - Specify model versions
     - Get structured outputs with prediction metadata
     """
+
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 
     class Input(BlockSchemaInput):
         credentials: ReplicateCredentialsInput = CredentialsField(
@@ -110,7 +113,21 @@ class ReplicateModelBlock(Block):
         )
 
     class Output(BlockSchemaOutput):
-        result: str = SchemaField(description="The output from the Replicate model")
+        result: str = SchemaField(
+            description=(
+                "The output from the Replicate model. A file comes as a link "
+                "that stops working after an hour; use `files` for the copy "
+                "that lasts"
+            )
+        )
+        files: list[MediaFileType] = SchemaField(
+            description=(
+                "The files the model made (images, videos, audio), saved to "
+                "your Files so they last. A file that couldn't be saved is "
+                "left out; `result` still has its link. Not given for a model "
+                "that only answers with text"
+            )
+        )
         status: str = SchemaField(description="Status of the prediction")
         model_name: str = SchemaField(description="Name of the model used")
 
@@ -118,7 +135,11 @@ class ReplicateModelBlock(Block):
         super().__init__(
             id="c40d75a2-d0ea-44c9-a4f6-634bb3bdab1a",
             capability_kind="primitive",
-            description="Run Replicate models synchronously",
+            description=(
+                "Run Replicate models synchronously. Files a model makes are "
+                "saved to your Files and given in `files`, which lasts; a file "
+                "link in `result` stops working after an hour."
+            ),
             categories={BlockCategory.AI},
             input_schema=ReplicateModelBlock.Input,
             output_schema=ReplicateModelBlock.Output,
@@ -143,7 +164,7 @@ class ReplicateModelBlock(Block):
                     "Mock response from Replicate model"
                 )
             },
-            effect=BlockEffect.READ,
+            effect=BlockEffect.WORKSPACE,
         )
 
     async def run(
@@ -161,6 +182,7 @@ class ReplicateModelBlock(Block):
             input_data: The input data containing model name and inputs
             credentials: The API credentials
             execution_context: Context used to resolve uploaded file references
+                and to save the files the model makes
 
         Yields:
             BlockOutput containing the model results and metadata
@@ -172,8 +194,11 @@ class ReplicateModelBlock(Block):
                 model_ref = input_data.model_name
             logger.debug(f"Running Replicate model: {model_ref}")
             model_inputs = await self._build_model_inputs(input_data, execution_context)
-            result = await self.run_model(model_ref, model_inputs, credentials.api_key)
-            yield "result", result
+            output = await self.run_model(model_ref, model_inputs, credentials.api_key)
+            files = await save_output_files(output, execution_context)
+            yield "result", extract_result(output)
+            if files:
+                yield "files", files
             yield "status", "succeeded"
             yield "model_name", input_data.model_name
         except ReplicateModelNotRunnableError as e:
@@ -240,9 +265,10 @@ class ReplicateModelBlock(Block):
         """
         Run the Replicate model. This method can be mocked for testing.
 
-        Uses predictions.async_create + async_wait instead of async_run so
-        we can read ``prediction.metrics.predict_time`` after completion
-        and emit it as ``provider_cost`` for the COST_USD resolver.
+        Waits for the prediction to finish so we can read
+        ``metrics.predict_time`` and emit it as ``provider_cost`` for the
+        COST_USD resolver. A failed or canceled prediction raises before
+        anything is billed.
 
         Args:
             model_ref: The model reference (e.g., "owner/model-name:version")
@@ -250,45 +276,22 @@ class ReplicateModelBlock(Block):
             api_key: The Replicate API key as SecretStr
 
         Returns:
-            Model output (same shape as previous async_run path)
+            The model's output as Replicate sent it
         """
-        api_key_str = api_key.get_secret_value()
-        client = ReplicateClient(api_token=api_key_str)
+        model_name, _, version = model_ref.partition(":")
+        prediction = await run_prediction(
+            api_key, model_name, model_inputs, version=version or None
+        )
 
-        # Replicate SDK: version-pinned refs use `version=`; unpinned refs
-        # try `model=` and fall back to the latest version (see _helper).
-        # Matches the `owner/name[:version]` contract above.
-        if ":" in model_ref:
-            model_name, version = model_ref.split(":", 1)
-            prediction = await client.predictions.async_create(
-                version=version, input=model_inputs
-            )
-        else:
-            prediction = await create_unpinned_prediction(
-                client, model_ref, model_inputs
-            )
-
-        await prediction.async_wait()
-
-        # async_wait returns normally on "failed"/"canceled" — only async_run
-        # raises. Without this check we'd bill partial compute time on a
-        # failed run and silently yield empty output.
-        if prediction.status == "failed":
-            raise RuntimeError(
-                f"Replicate prediction failed: {prediction.error or 'unknown error'}"
-            )
-        if prediction.status == "canceled":
-            raise RuntimeError("Replicate prediction was canceled")
-
-        if prediction.metrics and prediction.metrics.get("predict_time"):
-            predict_time = float(prediction.metrics["predict_time"])
+        predict_time = prediction.metrics.get("predict_time")
+        if predict_time:
             self.merge_stats(
                 NodeExecutionStats(
-                    provider_cost=predict_time * _REPLICATE_USD_PER_SEC,
+                    provider_cost=float(predict_time) * _REPLICATE_USD_PER_SEC,
                     provider_cost_type="cost_usd",
                 )
             )
 
         if prediction.output is None:
             raise RuntimeError("Replicate prediction returned no output")
-        return extract_result(prediction.output)
+        return prediction.output

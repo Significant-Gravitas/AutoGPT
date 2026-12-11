@@ -11,7 +11,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
@@ -349,6 +349,7 @@ async def queue_pending_for_http(
     folder_ids: list[str] | None,
     expert_id: str | None,
     client_message_id: str | None = None,
+    on_queued: Callable[[], Awaitable[None]] | None = None,
 ) -> QueuePendingMessageResponse:
     """HTTP-facing wrapper around :func:`queue_user_message`.
 
@@ -370,6 +371,10 @@ async def queue_pending_for_http(
     the key back so a genuine retry can.  A copy that arrives while another
     is still being pushed waits for its outcome, and gets a 503 if that
     outlasts the wait.
+
+    ``on_queued`` runs once the message is in the queue, whatever the answer
+    then is: the rate cap's 429 keeps the message, and so does a request
+    cancelled after its push landed.
 
     Raises :class:`HTTPException` with status 429 if the rate cap is hit,
     400 if an expert session attaches a file outside its scope, or 422 if the
@@ -440,7 +445,7 @@ async def queue_pending_for_http(
             await finish_despite_cancellation(
                 asyncio.ensure_future(
                     _settle_claim_of_cancelled_push(
-                        push, session_id, client_message_id, claim_owner
+                        push, session_id, client_message_id, claim_owner, on_queued
                     )
                 )
             )
@@ -468,6 +473,8 @@ async def queue_pending_for_http(
         await accept_client_message(
             session_id, client_message_id, claim_owner, pending=True
         )
+    if on_queued is not None:
+        await on_queued()
 
     # Push landed — now charge the rate counter.  If this tick crosses the
     # limit we still keep the queued message (next drain will pick it up)
@@ -498,6 +505,7 @@ async def _settle_claim_of_cancelled_push(
     session_id: str,
     client_message_id: str,
     owner: str,
+    on_queued: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     try:
         response = await push
@@ -506,6 +514,8 @@ async def _settle_claim_of_cancelled_push(
         return
     if response.turn_in_flight:
         await accept_client_message(session_id, client_message_id, owner, pending=True)
+        if on_queued is not None:
+            await on_queued()
     else:
         await release_client_message(session_id, client_message_id, owner)
 

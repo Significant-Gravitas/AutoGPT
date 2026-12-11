@@ -750,6 +750,21 @@
     }
   },
   {
+    "name": "mcp_higgsfield",
+    "display_name": "Higgsfield",
+    "description": "Generate images and videos with Higgsfield's AI models.",
+    "mcp_server": {
+      "server_url": "https://mcp.higgsfield.ai/mcp",
+      "documentation_url": "https://higgsfield.ai/creator-hub/help-center/integrations/what-is-higgsfield-mcp",
+      "setup_instructions": "Sign in with your Higgsfield account. Every generation spends credits from your Higgsfield plan at standard rates, including on Unlimited plans.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "higgsfield"
+    }
+  },
+  {
     "name": "mcp_hubspot",
     "display_name": "HubSpot",
     "description": "Search and manage CRM records, activities, and marketing content.",
@@ -875,6 +890,21 @@
       ],
       "icon_id": "linear",
       "provider": "linear"
+    }
+  },
+  {
+    "name": "mcp_mercury",
+    "display_name": "Mercury",
+    "description": "Review Mercury accounts, transactions, recipients, cards, budgets, reimbursements and Books reports, and request payments and transfers that you approve in Mercury.",
+    "mcp_server": {
+      "server_url": "https://mcp.mercury.com/mcp",
+      "documentation_url": "https://docs.mercury.com/docs/what-is-mercury-mcp",
+      "setup_instructions": "Sign in with your Mercury account and review the permissions on the consent screen. Payments and transfers still need approval in Mercury. Books tools need an active Books subscription and a role that can manage Books.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "mercury"
     }
   },
   {
@@ -1076,6 +1106,21 @@
         "bearer"
       ],
       "icon_id": "posthog"
+    }
+  },
+  {
+    "name": "mcp_ramp",
+    "display_name": "Ramp",
+    "description": "Look up and manage transactions, cards, bills, reimbursements and vendors in your Ramp account, with read-only or full access.",
+    "mcp_server": {
+      "server_url": "https://mcp.ramp.com/mcp",
+      "documentation_url": "https://docs.ramp.com/developer-api/v1/ramp-mcp",
+      "setup_instructions": "Sign in with your Ramp account and choose Read-only or Full access. Otto acts as you, with your Ramp permissions. Connections expire after 30 days, so reconnect to renew.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "ramp"
     }
   },
   {

@@ -3,12 +3,20 @@
 from typing import Annotated
 
 from autogpt_libs.auth import get_user_id
-from fastapi import APIRouter, HTTPException, Query, Security
+from fastapi import APIRouter, HTTPException, Query, Response, Security
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
 
 from backend.util.desktop_preview import resolve_preview_link
 
 router = APIRouter()
+
+# The stream URL carries the desktop's password: no cache or referrer keeps it.
+_PRIVATE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+
+class DesktopPreviewStream(BaseModel):
+    url: str
 
 
 @router.get(
@@ -26,11 +34,34 @@ async def open_desktop_preview(
     disclosed here, to the user the token was issued to, and marked
     ``no-store`` so no cache or referrer keeps a copy.
     """
+    return RedirectResponse(
+        _owned_stream_url(user_id, token), status_code=307, headers=_PRIVATE_HEADERS
+    )
+
+
+@router.get(
+    "/desktop-preview/stream",
+    responses={404: {"description": "Preview unavailable"}},
+)
+async def get_desktop_preview_stream(
+    token: Annotated[str, Query(max_length=8192)],
+    user_id: Annotated[str, Security(get_user_id)],
+    response: Response,
+) -> DesktopPreviewStream:
+    """Hand the desktop's owner its live stream URL, for a client that opens it.
+
+    The mobile app shows the stream in a web view. Opening
+    ``/desktop-preview`` there would carry the app's bearer through the
+    redirect to the stream's host, so the app reads the URL here instead
+    and opens it without one.
+    """
+    url = _owned_stream_url(user_id, token)
+    response.headers.update(_PRIVATE_HEADERS)
+    return DesktopPreviewStream(url=url)
+
+
+def _owned_stream_url(user_id: str, token: str) -> str:
     url = resolve_preview_link(user_id, token)
     if not url:
         raise HTTPException(status_code=404, detail="Preview unavailable")
-    return RedirectResponse(
-        url,
-        status_code=307,
-        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
-    )
+    return url
