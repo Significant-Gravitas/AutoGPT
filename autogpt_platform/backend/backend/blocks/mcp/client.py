@@ -56,6 +56,9 @@ from backend.util.request import HTTPClientError, Requests, Response
 
 logger = logging.getLogger(__name__)
 
+# Cap tools/list paging so a server that keeps sending cursors cannot hang discovery.
+_MAX_TOOL_PAGES = 100
+
 # HTTP statuses on which we must *not* guess the server's era: they say
 # something about our credentials or rate, not about the protocol.
 _NO_FALLBACK_STATUSES = frozenset({401, 403, 407, 429})
@@ -828,13 +831,34 @@ class MCPClient:
         Returns a list of MCPTool objects with name, description, and input schema.
         On modern servers, tools whose ``x-mcp-header`` annotations are invalid
         are dropped (and logged), as the transport spec requires.
+        Follows ``nextCursor`` across pages.
         """
-        result = await self._send_request("tools/list")
-        if not result or "tools" not in result:
-            return []
-
         tools = []
-        for tool_data in result["tools"]:
+        params: dict[str, Any] | None = None
+        seen_cursors: set[str] = set()
+        for _ in range(_MAX_TOOL_PAGES):
+            result = await self._send_request("tools/list", params)
+            if not result or "tools" not in result:
+                return tools
+            tools.extend(self._tools_from_page(result["tools"]))
+            cursor = result.get("nextCursor")
+            if not cursor:
+                return tools
+            if cursor in seen_cursors:
+                raise MCPClientError(
+                    f"MCP server {self.server_url} returned tools/list cursor "
+                    f"{cursor!r} twice"
+                )
+            seen_cursors.add(cursor)
+            params = {"cursor": cursor}
+        raise MCPClientError(
+            f"MCP server {self.server_url} tools/list did not finish after "
+            f"{_MAX_TOOL_PAGES} pages"
+        )
+
+    def _tools_from_page(self, page: list[dict[str, Any]]) -> list[MCPTool]:
+        tools = []
+        for tool_data in page:
             name = tool_data.get("name", "")
             input_schema = tool_data.get("inputSchema", {})
             if self.era is MCPProtocolEra.MODERN:
