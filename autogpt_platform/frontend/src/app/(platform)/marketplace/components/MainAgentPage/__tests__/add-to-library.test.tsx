@@ -11,6 +11,7 @@ import {
 } from "@/app/api/__generated__/endpoints/library/library.msw";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { http, HttpResponse } from "msw";
 import {
   fireEvent,
   render,
@@ -126,7 +127,52 @@ test("without organizations, Add to library adds the listed version and opens it
   expect(mockToast).toHaveBeenCalledWith(
     expect.objectContaining({ description: "Redirecting to your library..." }),
   );
+  // No workspace picker: with a team in the store, the picker would be named
+  // after the team or the org.
   expect(
-    screen.queryByRole("button", { name: "Add Listed Agent to library" }),
+    screen.queryByRole("button", { name: "Choose where to add Listed Agent" }),
   ).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: /^Add Listed Agent to / }),
+  ).toBeNull();
+});
+
+test("without organizations, a failed add shows an error and stays on the listing", async () => {
+  server.use(
+    getGetV2GetSpecificAgentMockHandler(
+      getGetV2GetSpecificAgentResponseMock({
+        agent_name: "Listed Agent",
+        creator: "AutoGPT",
+        graph_id: "graph-1",
+        active_version_id: "store-version-1",
+        store_listing_version_id: "listing-1",
+      }),
+    ),
+    getGetV2ListStoreAgentsMockHandler(
+      getGetV2ListStoreAgentsResponseMock({ agents: [] }),
+    ),
+    getGetV2GetAgentByStoreIdMockHandler(null),
+    http.post("/api/proxy/api/library/agents", () =>
+      HttpResponse.json({ detail: "Something went wrong" }, { status: 500 }),
+    ),
+  );
+
+  render(
+    <MainAgentPage params={{ creator: "autogpt", slug: "listed-agent" }} />,
+  );
+
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Add to library" }),
+  );
+
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ variant: "destructive" }),
+    ),
+  );
+  expect(mockPush).not.toHaveBeenCalled();
+  const addAgain = await screen.findByRole("button", {
+    name: "Add to library",
+  });
+  await waitFor(() => expect(addAgain.hasAttribute("disabled")).toBe(false));
 });

@@ -60,6 +60,7 @@ export const AgentInfo = ({
 }: AgentInfoProps) => {
   const {
     organizationsOn,
+    organizationsKnown,
     isAddingAgentToLibrary,
     handleAddToLibrary,
     handleOpenLibraryAgent,
@@ -182,49 +183,54 @@ export const AgentInfo = ({
 
           {/* Buttons */}
           <div className="mt-6 flex w-full items-center gap-2 lg:mt-8">
-            {user && (libraryAgent || !organizationsOn) && (
-              <Button
-                variant="primary"
-                /* oxlint-disable design-system/no-restyle -- the purple add button; no Button variant is brand */
-                className="group/add min-w-36 border-brand bg-brand transition-shadow duration-300 hover:border-brand/90 hover:bg-brand/90 hover:shadow-glow hover:shadow-brand/40"
-                /* oxlint-enable design-system/no-restyle */
-                data-testid="agent-add-library-button"
-                disabled={isAddingAgentToLibrary}
-                loading={isAddingAgentToLibrary}
-                leftIcon={
-                  !isAddingAgentToLibrary && !libraryAgent ? (
-                    <Icon
-                      icon={PlusSignIcon}
-                      size={16}
-                      motion="transform"
-                      className="group-hover/add:scale-125 group-hover/add:rotate-90"
-                    />
-                  ) : undefined
-                }
-                onClick={
-                  libraryAgent ? handleOpenLibraryAgent : handleAddToLibrary
-                }
-              >
-                {isAddingAgentToLibrary
-                  ? "Adding..."
-                  : libraryAgent
-                    ? "See runs"
-                    : "Add to library"}
-              </Button>
-            )}
-            {user && organizationsOn && creatorSlug && agentSlug && (
-              <AddToLibraryButton
-                creatorSlug={creatorSlug}
-                agentSlug={agentSlug}
-                agentName={name}
-                agentGraphID={agentGraphID}
-                variant="primary"
-                size="large"
-                /* oxlint-disable design-system/no-arbitrary-values -- the hover glow has no shadow token */
-                className="group/add min-w-36 border-brand bg-brand transition-shadow duration-300 hover:border-brand/90 hover:bg-brand/90 hover:shadow-[0_0_20px_rgba(139,92,246,0.4)]"
-                /* oxlint-enable design-system/no-arbitrary-values */
-              />
-            )}
+            {user &&
+              (libraryAgent || (organizationsKnown && !organizationsOn)) && (
+                <Button
+                  variant="primary"
+                  /* oxlint-disable design-system/no-restyle -- the purple add button; no Button variant is brand */
+                  className="group/add min-w-36 border-brand bg-brand transition-shadow duration-300 hover:border-brand/90 hover:bg-brand/90 hover:shadow-glow hover:shadow-brand/40"
+                  /* oxlint-enable design-system/no-restyle */
+                  data-testid="agent-add-library-button"
+                  disabled={isAddingAgentToLibrary}
+                  loading={isAddingAgentToLibrary}
+                  leftIcon={
+                    !isAddingAgentToLibrary && !libraryAgent ? (
+                      <Icon
+                        icon={PlusSignIcon}
+                        size={16}
+                        motion="transform"
+                        className="group-hover/add:scale-125 group-hover/add:rotate-90"
+                      />
+                    ) : undefined
+                  }
+                  onClick={
+                    libraryAgent ? handleOpenLibraryAgent : handleAddToLibrary
+                  }
+                >
+                  {isAddingAgentToLibrary
+                    ? "Adding..."
+                    : libraryAgent
+                      ? "See runs"
+                      : "Add to library"}
+                </Button>
+              )}
+            {user &&
+              organizationsKnown &&
+              organizationsOn &&
+              creatorSlug &&
+              agentSlug && (
+                <AddToLibraryButton
+                  creatorSlug={creatorSlug}
+                  agentSlug={agentSlug}
+                  agentName={name}
+                  agentGraphID={agentGraphID}
+                  variant="primary"
+                  size="large"
+                  /* oxlint-disable design-system/no-arbitrary-values -- the hover glow has no shadow token */
+                  className="group/add min-w-36 border-brand bg-brand transition-shadow duration-300 hover:border-brand/90 hover:bg-brand/90 hover:shadow-[0_0_20px_rgba(139,92,246,0.4)]"
+                  /* oxlint-enable design-system/no-arbitrary-values */
+                />
+              )}
             <InstallOnExpertButton
               storeListingVersionId={storeListingVersionId}
             />
