@@ -457,7 +457,7 @@ async def test_image_customizer_block_runs_official_model(fake_api, monkeypatch)
     assert outputs == {"image_url": IMAGE_URL}
     assert fake.requests[0] == (
         "POST",
-        "/v1/models/google/nano-banana-2/predictions",
+        "/v1/models/google/nano-banana-3/predictions",
     )
 
 
