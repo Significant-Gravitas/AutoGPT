@@ -16,7 +16,7 @@ import {
   userRow,
 } from "./fixtures";
 import { flags, renderChat, serveChat, tasksRequests } from "./chatHarness";
-import { ShownAtOnce } from "./chatMocks";
+import { ShownAtOnce, ShownInLaterReport } from "./chatMocks";
 
 vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) =>
   (await import("./chatMocks")).flagMock(importOriginal as never),
@@ -149,6 +149,24 @@ describe("the task card in its chat", () => {
     const card = await findCard();
     expect(within(card).getByText("10 follow-ups sent.")).toBeDefined();
     expect(within(card).getByText("follow-ups.csv")).toBeDefined();
+    await waitFor(() => expect(seen).toEqual(["task-1"]));
+    vi.unstubAllGlobals();
+  });
+
+  test("a finished task is marked seen when a later report in the same call shows it", async () => {
+    const seen: string[] = [];
+    vi.stubGlobal("IntersectionObserver", ShownInLaterReport);
+    serveChat({
+      tasks: chatTasks([taskView({ status: "DONE", live_status: "DONE" })]),
+    });
+    server.use(
+      getMarkTaskSeenMockHandler(({ params }) => {
+        seen.push(String(params.taskId));
+        return taskView({ status: "DONE", live_status: "DONE", seen: true });
+      }),
+    );
+    renderChat(ROWS);
+    await findCard();
     await waitFor(() => expect(seen).toEqual(["task-1"]));
     vi.unstubAllGlobals();
   });

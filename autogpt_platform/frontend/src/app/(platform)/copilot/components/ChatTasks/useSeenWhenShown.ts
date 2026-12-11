@@ -24,9 +24,11 @@ export function useSeenWhenShown(enabled: boolean, onSeen: () => void) {
       see();
       return;
     }
+    // A busy page can hand over several reports at once, oldest first: any
+    // of them on screen counts, as no later report repeats it.
     const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry?.isIntersecting) return;
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
         observer.disconnect();
         see();
       },

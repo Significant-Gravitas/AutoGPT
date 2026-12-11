@@ -69,3 +69,22 @@ export class ShownAtOnce {
   disconnect() {}
   unobserve() {}
 }
+
+/** An observer that reports twice in one call, off screen and then on, as
+ *  a browser busy drawing the chat hands over both of its reports at once
+ *  when the chat scrolls a card into view. Stub it with
+ *  `vi.stubGlobal("IntersectionObserver", ShownInLaterReport)`. */
+export class ShownInLaterReport {
+  constructor(private callback: IntersectionObserverCallback) {}
+  observe(element: Element) {
+    this.callback(
+      [
+        { isIntersecting: false, intersectionRatio: 0.14, target: element },
+        { isIntersecting: true, intersectionRatio: 0.93, target: element },
+      ] as IntersectionObserverEntry[],
+      this as unknown as IntersectionObserver,
+    );
+  }
+  disconnect() {}
+  unobserve() {}
+}
