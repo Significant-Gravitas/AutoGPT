@@ -16,6 +16,7 @@ from backend.api import ws_api
 from backend.api.conn_manager import ConnectionManager, _StreamCapacityError
 from backend.api.model import WSRequestFailed
 from backend.api.test_helpers import override_config
+from backend.api.utils.cors import CORS_ALLOW_HEADERS
 from backend.api.ws_api import (
     AppEnvironment,
     WebsocketServer,
@@ -94,7 +95,7 @@ def test_websocket_server_uses_cors_helper(mocker) -> None:
         allow_origin_regex=cors_params["allow_origin_regex"],
         allow_credentials=True,
         allow_methods=["*"],
-        allow_headers=["*"],
+        allow_headers=CORS_ALLOW_HEADERS,
     )
 
 
