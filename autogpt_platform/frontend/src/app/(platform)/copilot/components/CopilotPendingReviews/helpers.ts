@@ -1,4 +1,29 @@
 import type { GroupDecision } from "@/components/organisms/PendingReviewsList/PendingReviewsList";
+import { SessionKey, sessionStorage } from "@/services/storage/session-storage";
+
+// Chats with answers their expert has not heard of, which wait for the chat's
+// other reviews. Kept across a reload: an approval among them is still to run.
+export function hasUnheardAnswers(chatSessionId: string | null) {
+  return !!chatSessionId && unheardChats().includes(chatSessionId);
+}
+
+export function setUnheardAnswers(
+  chatSessionId: string | null,
+  unheard: boolean,
+) {
+  if (!chatSessionId) return;
+  const others = unheardChats().filter((id) => id !== chatSessionId);
+  sessionStorage.set(
+    SessionKey.CHAT_UNHEARD_ANSWERS,
+    (unheard ? [...others, chatSessionId] : others).join(","),
+  );
+}
+
+function unheardChats() {
+  return (sessionStorage.get(SessionKey.CHAT_UNHEARD_ANSWERS) ?? "")
+    .split(",")
+    .filter(Boolean);
+}
 
 // What the chat says once every review is answered, as it always has.
 export function answeredMessage(decidedRuns: string[] | null) {

@@ -1,6 +1,5 @@
 "use client";
 
-import { useRef } from "react";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import {
@@ -14,7 +13,12 @@ import type { ExpertIdentity } from "../../useExpertMap";
 import type { RunReviewTarget } from "../ChatMessagesContainer/helpers";
 import { ApprovalQueue } from "../ApprovalQueue/ApprovalQueue";
 import { isGateReview, toApprovalItem } from "../ApprovalQueue/helpers";
-import { answeredMessage, notedMessage } from "./helpers";
+import {
+  answeredMessage,
+  hasUnheardAnswers,
+  notedMessage,
+  setUnheardAnswers,
+} from "./helpers";
 import { useCopilotPendingReviews } from "./useCopilotPendingReviews";
 
 type Props =
@@ -36,6 +40,7 @@ type Props =
 export function CopilotPendingReviews(props: Props) {
   const { onSend, onBackendTurn, assistantName } = useCopilotChatActions();
   const runs = "runs" in props ? props.runs : null;
+  const chatSessionId = "chatSessionId" in props ? props.chatSessionId : null;
   const expertName = "expertName" in props ? props.expertName : null;
   const expert = ("expert" in props ? props.expert : null) ?? null;
   const { pendingReviews, answeredReviews, refetch } =
@@ -47,9 +52,6 @@ export function CopilotPendingReviews(props: Props) {
   const otherReviews = pendingReviews.filter(
     (r) => !r.node_exec_id.startsWith(COPILOT_GATE_NODE_PREFIX),
   );
-
-  // Answers the chat has not heard of: they wait for its other reviews.
-  const unheard = useRef(false);
 
   // The answer is already in, so a send that fails hands the note back.
   async function say(message: string) {
@@ -85,10 +87,10 @@ export function CopilotPendingReviews(props: Props) {
     );
 
     const left = remaining.length > 0;
-    const othersAnswered = unheard.current;
+    const othersAnswered = hasUnheardAnswers(chatSessionId);
     // A note is never held back: kept only here, leaving the chat would lose it.
     if (decision?.note) {
-      unheard.current = left && othersAnswered;
+      setUnheardAnswers(chatSessionId, left && othersAnswered);
       await say(
         notedMessage(decision, {
           left,
@@ -98,7 +100,7 @@ export function CopilotPendingReviews(props: Props) {
       );
       return;
     }
-    unheard.current = left && (othersAnswered || !!decision);
+    setUnheardAnswers(chatSessionId, left && (othersAnswered || !!decision));
     if (!left) onSend(answeredMessage(runs ? decidedRuns : null));
   }
 

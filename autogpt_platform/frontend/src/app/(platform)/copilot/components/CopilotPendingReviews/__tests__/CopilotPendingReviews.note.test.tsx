@@ -1,9 +1,14 @@
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { expect, test, vi } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { server } from "@/mocks/mock-server";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+} from "@/tests/integrations/test-utils";
 import { expectTypingKept } from "@/tests/integrations/typing";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import type { RunReviewTarget } from "../../ChatMessagesContainer/helpers";
@@ -14,6 +19,8 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
   toast: toastSpy,
   useToast: () => ({ toast: toastSpy, dismiss: vi.fn() }),
 }));
+
+beforeEach(() => sessionStorage.clear());
 
 // The yellow "Your review is needed" card, as an MCP call raises it.
 function mcpReview(
@@ -175,28 +182,42 @@ test("a note is sent at once while other reviews wait, so leaving the chat can't
   );
 });
 
-test("a last rejection's note still has an earlier approval resumed", async () => {
-  serve([mcpReview(), slackReview]);
-  const onSend = renderChat();
+test.each([
+  ["", false],
+  [", after a reload", true],
+])(
+  "a last rejection's note still has an earlier approval resumed%s",
+  async (_when, reload) => {
+    serve([mcpReview(), slackReview]);
+    let onSend = renderChat();
 
-  await userEvent.click(
-    (await screen.findAllByRole("button", { name: "Approve" }))[0],
-  );
-  await waitFor(() =>
-    expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(1),
-  );
-  // The first answer settles for half a second before it looks at what is left.
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-  expect(onSend).not.toHaveBeenCalled();
-  const field = screen.getByRole("textbox", { name: "Note for Otto" });
-  await waitFor(() => expect((field as HTMLInputElement).disabled).toBe(false));
-  await userEvent.type(field, "Email them instead");
-  await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await userEvent.click(
+      (await screen.findAllByRole("button", { name: "Approve" }))[0],
+    );
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(
+        1,
+      ),
+    );
+    // The first answer settles for half a second before it looks at what is left.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(onSend).not.toHaveBeenCalled();
+    if (reload) {
+      cleanup();
+      onSend = renderChat();
+    }
+    const field = await screen.findByRole("textbox", { name: "Note for Otto" });
+    await waitFor(() =>
+      expect((field as HTMLInputElement).disabled).toBe(false),
+    );
+    await userEvent.type(field, "Email them instead");
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
 
-  expect(await sentMessage(onSend)).toMatch(
-    /^Rejected “send_message on mcp\.slack\.com”: Email them instead\n\n.*resume_capability/,
-  );
-});
+    expect(await sentMessage(onSend)).toMatch(
+      /^Rejected “send_message on mcp\.slack\.com”: Email them instead\n\n.*resume_capability/,
+    );
+  },
+);
 
 test("a note the chat fails to send is handed back to the person", async () => {
   serve([mcpReview()]);
