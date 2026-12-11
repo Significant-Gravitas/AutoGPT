@@ -24,6 +24,12 @@ export function useFileCell({ collectionID, refs, onSave }: Args) {
     setUploading(true);
     try {
       const added = await uploadCollectionFileDirect(collectionID, files[0]);
+      if (added.unfiled) {
+        toast({
+          title: "Added outside the collection's folder",
+          description: added.unfiled,
+        });
+      }
       const now = latest.current;
       await now.onSave([...now.refs, added].map(asWrite));
     } catch (error) {

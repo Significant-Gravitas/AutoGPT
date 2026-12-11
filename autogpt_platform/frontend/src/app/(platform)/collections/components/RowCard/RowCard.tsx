@@ -3,10 +3,8 @@ import type { PageTableColumn } from "@/app/api/__generated__/models/pageTableCo
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import type { ReactNode } from "react";
-import {
-  firstImage,
-  pictureURL,
-} from "../CollectionTable/components/FileCell/helpers";
+import { FilePicture } from "../CollectionTable/components/FileCell/FilePicture";
+import { firstImage } from "../CollectionTable/components/FileCell/helpers";
 import { LinkChip } from "../CollectionTable/components/LinkCell/LinkCell";
 import { linkedRows, rowText, type TableRow } from "../CollectionTable/helpers";
 import { RowButtons } from "../RowButtons/RowButtons";
@@ -42,11 +40,9 @@ export function RowCard({
   return (
     <div className="flex flex-col gap-2 rounded-xl bg-surface p-3 smooth-shadow-ring-sm">
       {picture ? (
-        // eslint-disable-next-line @next/next/no-img-element -- the preview route sizes the picture
-        <img
-          src={pictureURL(picture, 400)}
-          alt={picture.name}
-          loading="lazy"
+        <FilePicture
+          fileRef={picture}
+          width={400}
           className="aspect-video w-full rounded-lg object-cover"
         />
       ) : null}
