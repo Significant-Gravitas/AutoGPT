@@ -31,6 +31,12 @@ def scope_keys(scopes: list[NotificationScope]) -> set[tuple[str | None, str | N
     return {(scope.organization_id, scope.team_id) for scope in scopes}
 
 
+def scope_org_ids(scopes: list[NotificationScope]) -> list[str | None]:
+    """The orgs a notification is delivered in, which decide whether the
+    leases on its sources are held (`backend.data.lease_policy`)."""
+    return sorted({scope.organization_id for scope in scopes}, key=lambda o: o or "")
+
+
 @asynccontextmanager
 async def authorized_notification_scopes(
     user_id: str,

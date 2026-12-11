@@ -50,6 +50,7 @@ from backend.notifications.tenancy import (
     normalize_scopes,
     run_with_notification_guards,
     scope_keys,
+    scope_org_ids,
 )
 from backend.util.clients import get_database_manager_async_client
 from backend.util.logging import TruncatedLogger
@@ -198,14 +199,19 @@ async def _flush_user_alerts(
         )
         delivered = False
         stale_ids: list[str] = []
+        delivered_in = scope_org_ids(built.authorization_scopes)
         async with AsyncExitStack() as stack:
             source_guard = None
             if source_graph_ids:
                 source_guard = await stack.enter_async_context(
-                    agent_graph_attachment_lease(source_graph_ids)
+                    agent_graph_attachment_lease(
+                        source_graph_ids, organization_ids=delivered_in
+                    )
                 )
             condition_guard = await stack.enter_async_context(
-                alert_condition_delivery_lease(built.condition_ids)
+                alert_condition_delivery_lease(
+                    built.condition_ids, organization_ids=delivered_in
+                )
             )
             stale_ids = await _db().get_stale_alert_condition_ids(
                 user_id,
@@ -285,16 +291,21 @@ async def _build_and_send_briefing(
         )
         delivered = False
         stale_ids: list[str] = []
+        delivered_in = scope_org_ids(built.authorization_scopes)
         async with AsyncExitStack() as stack:
             source_guard = None
             if source_graph_ids:
                 source_guard = await stack.enter_async_context(
-                    agent_graph_attachment_lease(source_graph_ids)
+                    agent_graph_attachment_lease(
+                        source_graph_ids, organization_ids=delivered_in
+                    )
                 )
             condition_guard = None
             if built.attention_condition_ids:
                 condition_guard = await stack.enter_async_context(
-                    alert_condition_delivery_lease(built.attention_condition_ids)
+                    alert_condition_delivery_lease(
+                        built.attention_condition_ids, organization_ids=delivered_in
+                    )
                 )
                 stale_ids = await _db().get_stale_alert_condition_ids(
                     user_id,

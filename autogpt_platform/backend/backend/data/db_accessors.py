@@ -13,13 +13,13 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.data import db
 from backend.data.lease_holder import (
-    LeaseHolder,
     WrongLeaseHolder,
     drop_pin,
     named_lease,
     pinned_holder,
     pinned_holder_sync,
 )
+from backend.data.lease_mode import is_unheld, leases_off, new_unheld_lease_id
 from backend.data.tenancy import ResourceAccess, context_without_live_tenancy_scopes
 from backend.util.exceptions import NotFoundError
 
@@ -229,12 +229,51 @@ class LiveResourceLeaseGuard(_LiveGuard):
         return True
 
     async def validate(self) -> None:
+        if is_unheld(self.lease_id):
+            return
         try:
             active = await self._lease_db.is_live_resource_lease_active(self.lease_id)
         except Exception as exc:
             raise LiveResourceAccessUnconfirmed(self.unanswered_reason) from exc
         if not active:
             raise LiveResourceAccessRevoked("workspace_lease_lost")
+
+    async def _run(
+        self,
+        action: Awaitable[T],
+        context: Context | None,
+        *,
+        before: bool,
+        after: bool,
+    ) -> T:
+        if not is_unheld(self.lease_id):
+            return await super()._run(action, context, before=before, after=after)
+        # Nothing is held, so there is nothing to check or to watch for. The
+        # action still runs in a task of its own, as under a held lease: a
+        # request transaction is reused only by the task that opened it
+        # (`backend.data.tenancy.live_request_transaction`), so an action
+        # awaited here would take its locks in its caller's transaction, and
+        # only while its lease goes unheld.
+        action_started = False
+
+        async def run_action() -> T:
+            nonlocal action_started
+            action_started = True
+            return await action
+
+        try:
+            return await asyncio.create_task(run_action(), context=context)
+        finally:
+            if not action_started and inspect.iscoroutine(action):
+                action.close()
+
+    async def _check_until_lost(self) -> None:
+        if is_unheld(self.lease_id):
+            # Nothing is held, so there is nothing to renew or to lose: this
+            # waits until it is cancelled.
+            await asyncio.Event().wait()
+        else:
+            await super()._check_until_lost()
 
 
 class LiveResourceAccessGuard(_LiveGuard):
@@ -373,6 +412,9 @@ class AgentGraphAttachmentLeaseGuard:
             await self.validate()
 
     async def run(self, action: Awaitable[T]) -> T:
+        if is_unheld(self.lease_id):
+            # Nothing is held, so there is nothing to lose while it runs.
+            return await action
         start = asyncio.Event()
         action_started = False
 
@@ -595,14 +637,17 @@ async def acquire_named_lease(
     cancelled, the name is released in a task of its own, so a lease granted
     anyway doesn't stay held. A holder that can't be reached, or turns out to
     be another, is dropped, and the acquire is tried once more with a fresh
-    one."""
+    one. With leases off the name says the lease isn't to be held
+    (`backend.data.lease_mode`), and no holder is asked for."""
+    if leases_off():
+        return await _acquire_under_name(acquire, release, new_unheld_lease_id())
     holder = await pinned_holder(lease_db)
     try:
-        return await _acquire_under_a_new_name(acquire, release, holder)
+        return await _acquire_under_name(acquire, release, named_lease(holder))
     except (WrongLeaseHolder, httpx.TransportError):
         drop_pin(holder)
-    return await _acquire_under_a_new_name(
-        acquire, release, await pinned_holder(lease_db)
+    return await _acquire_under_name(
+        acquire, release, named_lease(await pinned_holder(lease_db))
     )
 
 
@@ -613,22 +658,23 @@ def acquire_named_lease_sync(
 ) -> T:
     """`acquire_named_lease` for synchronous code. If the acquire fails, the
     name is released before the error goes on."""
+    if leases_off():
+        return _acquire_under_name_sync(acquire, release, new_unheld_lease_id())
     holder = pinned_holder_sync(lease_db)
     try:
-        return _acquire_under_a_new_name_sync(acquire, release, holder)
+        return _acquire_under_name_sync(acquire, release, named_lease(holder))
     except (WrongLeaseHolder, httpx.TransportError):
         drop_pin(holder)
-    return _acquire_under_a_new_name_sync(
-        acquire, release, pinned_holder_sync(lease_db)
+    return _acquire_under_name_sync(
+        acquire, release, named_lease(pinned_holder_sync(lease_db))
     )
 
 
-async def _acquire_under_a_new_name(
+async def _acquire_under_name(
     acquire: Callable[[str], Awaitable[T]],
     release: Callable[[str], Awaitable[bool]],
-    holder: LeaseHolder | None,
+    lease_id: str,
 ) -> T:
-    lease_id = named_lease(holder)
     try:
         return await acquire(lease_id)
     except BaseException:
@@ -636,17 +682,16 @@ async def _acquire_under_a_new_name(
         raise
 
 
-def _acquire_under_a_new_name_sync(
+def _acquire_under_name_sync(
     acquire: Callable[[str], T],
     release: Callable[[str], bool],
-    holder: LeaseHolder | None,
+    lease_id: str,
 ) -> T:
-    lease_id = named_lease(holder)
     try:
         return acquire(lease_id)
     except BaseException:
         try:
-            release(lease_id)
+            release_live_lease_sync(release, lease_id)
         except Exception as error:
             logger.warning("Releasing live lease %s failed: %s", lease_id, error)
         raise
@@ -656,8 +701,16 @@ async def release_live_lease(
     release: Callable[[str], Awaitable[bool]], lease_id: str
 ) -> bool:
     """*release* of *lease_id*, which a cancel of the caller doesn't stop:
-    the caller stops waiting, and the release still runs to its end."""
+    the caller stops waiting, and the release still runs to its end. A lease
+    granted unheld (`backend.data.lease_mode`) has nothing to release, so it
+    takes no call. Every release of a lease goes through here or
+    `release_live_lease_sync`."""
     return await asyncio.shield(release_live_lease_in_background(release, lease_id))
+
+
+def release_live_lease_sync(release: Callable[[str], bool], lease_id: str) -> bool:
+    """`release_live_lease` for synchronous code."""
+    return is_unheld(lease_id) or release(lease_id)
 
 
 def release_live_lease_in_background(
@@ -674,6 +727,8 @@ def release_live_lease_in_background(
 async def _release_live_lease(
     release: Callable[[str], Awaitable[bool]], lease_id: str
 ) -> bool:
+    if is_unheld(lease_id):
+        return True
     return await release(lease_id)
 
 
@@ -735,13 +790,15 @@ async def live_resource_scopes_lease(
 
 @asynccontextmanager
 async def agent_graph_attachment_lease(
-    graph_ids: list[str],
+    graph_ids: list[str], *, organization_ids: list[str | None]
 ) -> AsyncIterator[AgentGraphAttachmentLeaseGuard]:
+    """A lease on *graph_ids*' attachments, for work in *organization_ids*:
+    the orgs that decide whether it is held (`backend.data.lease_policy`)."""
     lease_db = credit_db()
     lease_id = await acquire_named_lease(
         lease_db,
         lambda name: lease_db.acquire_agent_graph_attachment_lease(
-            graph_ids, lease_id=name
+            graph_ids, lease_id=name, organization_ids=organization_ids
         ),
         lease_db.release_agent_graph_attachment_lease,
     )
@@ -749,20 +806,23 @@ async def agent_graph_attachment_lease(
     try:
         yield guard
     finally:
-        released = await lease_db.release_agent_graph_attachment_lease(lease_id)
-        if not released:
+        if not await release_live_lease(
+            lease_db.release_agent_graph_attachment_lease, lease_id
+        ):
             raise LiveResourceAccessRevoked("graph_attachment_lease_lost")
 
 
 @asynccontextmanager
 async def alert_condition_delivery_lease(
-    condition_ids: list[str],
+    condition_ids: list[str], *, organization_ids: list[str | None]
 ) -> AsyncIterator[AlertConditionDeliveryLeaseGuard]:
+    """A lease on *condition_ids*, delivered in *organization_ids*: the orgs
+    that decide whether it is held (`backend.data.lease_policy`)."""
     lease_db = credit_db()
     lease_id = await acquire_named_lease(
         lease_db,
         lambda name: lease_db.acquire_alert_condition_delivery_lease(
-            condition_ids, lease_id=name
+            condition_ids, lease_id=name, organization_ids=organization_ids
         ),
         lease_db.release_alert_condition_delivery_lease,
     )
@@ -770,20 +830,24 @@ async def alert_condition_delivery_lease(
     try:
         yield guard
     finally:
-        released = await lease_db.release_alert_condition_delivery_lease(lease_id)
-        if not released:
+        if not await release_live_lease(
+            lease_db.release_alert_condition_delivery_lease, lease_id
+        ):
             raise LiveResourceAccessRevoked("alert_condition_lease_lost")
 
 
 @asynccontextmanager
 async def store_listing_version_delivery_lease(
-    version_id: str,
+    version_id: str, *, organization_ids: list[str | None]
 ) -> AsyncIterator[StoreListingVersionDeliveryLeaseGuard]:
+    """A lease on the listing version *version_id*, its verdict delivered in
+    *organization_ids*: the orgs that decide whether it is held
+    (`backend.data.lease_policy`)."""
     lease_db = credit_db()
     lease_id = await acquire_named_lease(
         lease_db,
         lambda name: lease_db.acquire_store_listing_version_delivery_lease(
-            version_id, lease_id=name
+            version_id, lease_id=name, organization_ids=organization_ids
         ),
         lease_db.release_store_listing_version_delivery_lease,
     )
@@ -791,8 +855,9 @@ async def store_listing_version_delivery_lease(
     try:
         yield guard
     finally:
-        released = await lease_db.release_store_listing_version_delivery_lease(lease_id)
-        if not released:
+        if not await release_live_lease(
+            lease_db.release_store_listing_version_delivery_lease, lease_id
+        ):
             raise LiveResourceAccessRevoked("store_listing_version_lease_lost")
 
 

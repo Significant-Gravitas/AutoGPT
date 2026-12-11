@@ -28,7 +28,7 @@ def condition_delivery_lease():
             return await action
 
     @asynccontextmanager
-    async def lease(_condition_ids):
+    async def lease(_condition_ids, *, organization_ids):
         yield Guard()
 
     with patch.object(briefing_runner, "alert_condition_delivery_lease", lease):
@@ -366,7 +366,7 @@ async def test_alert_finalizes_before_condition_lease_is_released():
             return await action
 
     @asynccontextmanager
-    async def lease(_condition_ids):
+    async def lease(_condition_ids, *, organization_ids):
         order.append("lease-enter")
         try:
             yield Guard()
@@ -570,7 +570,7 @@ async def test_briefing_finalizes_before_condition_lease_is_released():
             return await action
 
     @asynccontextmanager
-    async def lease(_condition_ids):
+    async def lease(_condition_ids, *, organization_ids):
         order.append("lease-enter")
         try:
             yield Guard()

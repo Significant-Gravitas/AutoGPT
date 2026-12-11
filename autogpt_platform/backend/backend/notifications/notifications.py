@@ -64,6 +64,7 @@ from backend.notifications.tenancy import (
     authorized_notification_scopes,
     run_with_notification_guards,
     scope_keys,
+    scope_org_ids,
 )
 from backend.notifications.trial import trial_notice_disposition
 from backend.util.clients import get_database_manager_async_client
@@ -418,9 +419,12 @@ class NotificationManager(AppService):
                     logger.info("Dropping verdict whose reviewed version was removed")
                     return True
                 scope = event.authorization_scopes[0]
-                async with agent_graph_attachment_lease([graph_id]) as source_guard:
+                delivered_in = scope_org_ids(event.authorization_scopes)
+                async with agent_graph_attachment_lease(
+                    [graph_id], organization_ids=delivered_in
+                ) as source_guard:
                     async with store_listing_version_delivery_lease(
-                        source_id
+                        source_id, organization_ids=delivered_in
                     ) as version_guard:
                         expected_status = event.expected_store_listing_status
                         expected_reviewed_at = event.expected_store_listing_reviewed_at
