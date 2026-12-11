@@ -39,7 +39,8 @@ async function answerTheProfileReadFirst(page: Page) {
     (url) =>
       url.pathname.startsWith("/api/") &&
       !url.pathname.startsWith("/api/auth/") &&
-      !isProfileRead(url),
+      !isProfileRead(url) &&
+      !isWorkspaceStartup(url),
     async (route) => {
       await profileAnswered;
       // Not continue(): that skips the shared fixture's /api/changelog route.
@@ -50,6 +51,17 @@ async function answerTheProfileReadFirst(page: Page) {
 
 function isProfileRead(url: URL) {
   return url.pathname === "/api/proxy/api/store/profile";
+}
+
+// No page mounts, so nothing asks for the profile, until the app has its
+// flags and the personal workspace: the organization, then its teams. None
+// of the three sets up the account, so they are not held.
+function isWorkspaceStartup(url: URL) {
+  return (
+    url.pathname === "/api/proxy/api/feature-flags" ||
+    url.pathname === "/api/proxy/api/orgs/default" ||
+    /^\/api\/proxy\/api\/orgs\/[^/]+\/workspaces$/.test(url.pathname)
+  );
 }
 
 // Until the profile loads, the menu shows placeholders instead of who you are.
