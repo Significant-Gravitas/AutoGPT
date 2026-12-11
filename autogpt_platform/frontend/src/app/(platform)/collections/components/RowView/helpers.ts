@@ -54,7 +54,8 @@ export function writerLabel(writer: string) {
 export function changeSource(change: RowChange) {
   return sourceLink({
     run_id: change.ran?.run_id ?? change.run_id,
-    library_agent_id: change.ran?.library_agent_id ?? change.library_agent_id,
+    // Resolved when read: a run whose workflow left the library has no page.
+    library_agent_id: change.library_agent_id,
     session_id: change.session_id,
   });
 }

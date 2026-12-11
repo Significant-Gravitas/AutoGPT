@@ -15,6 +15,7 @@ from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from httpx import ASGITransport, AsyncClient
 from prisma.models import (
     AgentGraphExecution,
+    ChatMessage,
     CollectionRowChange,
     CollectionRule,
     LibraryAgent,
@@ -44,6 +45,8 @@ from backend.copilot.constants import COPILOT_SESSION_PREFIX
 from backend.copilot.gate.content import ContentVerdict
 from backend.copilot.gate.policy import Effect, effect_for, is_irreversible
 from backend.copilot.model import ChatSession, create_chat_session
+from backend.copilot.tools import collection_rule_prep
+from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.collections_tool import CollectionTool
 from backend.data.collections import db as collections_db
 from backend.data.collections import rule_dispatch, rule_store
@@ -54,9 +57,11 @@ from backend.data.collections.model import (
     RowQuery,
     workflow_writer,
 )
+from backend.data.collections.rules import TURN_RUN_KEY
 from backend.data.execution import ExecutionContext
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
+from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
 from . import routes, rule_routes
@@ -1049,6 +1054,43 @@ async def test_a_rule_through_the_routes_the_tool_a_block_and_a_page(
     assert (written.causeRuleId, written.depth) == (created.json()["id"], 1)
     assert await rule_dispatch.claim_rule_starts() == []
 
+    # Otto in that run's AutoPilot turn runs the block itself: its chat, no run.
+    turn = await create_chat_session(user_id, dry_run=False)
+    await ChatMessage.prisma().create(
+        data={
+            "sessionId": turn.session_id,
+            "role": "user",
+            "sequence": 0,
+            "content": "Book INV-3 again.",
+            "metadata": SafeJson({TURN_RUN_KEY: run.id}),
+        }
+    )
+    with patch(
+        "backend.blocks.collections.is_feature_enabled", AsyncMock(return_value=True)
+    ):
+        [
+            output
+            async for output in block.run(
+                block.input_schema(
+                    collection="Invoices", key="INV-3", values={"status": "Booked"}
+                ),
+                user_id=user_id,
+                graph_id=f"{COPILOT_SESSION_PREFIX}{turn.session_id}",
+                execution_context=ExecutionContext(
+                    user_id=user_id, session_id=turn.session_id
+                ),
+            )
+        ]
+    by_otto = await CollectionRowChange.prisma().find_first(
+        where={"collectionId": collection, "kind": "changed"}, order={"at": "desc"}
+    )
+    assert by_otto is not None
+    assert (by_otto.causeRuleId, by_otto.sessionId) == (
+        created.json()["id"],
+        turn.session_id,
+    )
+    assert await rule_dispatch.claim_rule_starts() == []
+
     tool = CollectionTool()
     session = await create_chat_session(user_id, dry_run=False)
     with patch(
@@ -1076,6 +1118,47 @@ async def test_a_rule_through_the_routes_the_tool_a_block_and_a_page(
     ]
     assert "Deleted the rule" in str(removed.output)
     assert await rule_store.list_rules(user_id, collection) == []
+
+
+async def test_an_experts_rule_is_matched_only_to_the_credentials_granted_to_it(
+    server: SpinTestServer, ledger
+):
+    """A rule runs later with nobody watching, so an expert's rule gets what its
+    runs and schedules get: the credentials granted to the expert."""
+    user_id, _ = ledger
+    graph = await server.agent_server.test_create_graph(
+        CreateGraph(graph=create_test_graph()), user_id
+    )
+    entry = await LibraryAgent.prisma().find_first(
+        where={"userId": user_id, "agentGraphId": graph.id}
+    )
+    assert entry is not None
+    scoped: list[str | None] = []
+
+    async def granted(_user_id: str, _graph: Any, expert_id: str | None = None):
+        scoped.append(expert_id)
+        return {}, ["Gmail"] if expert_id else []
+
+    session = make_session(
+        user_id, guide_read=False, library_check=False, expert_id="expert-ledger"
+    )
+    with (
+        patch(
+            f"{CollectionTool.__module__}.is_feature_enabled",
+            AsyncMock(return_value=True),
+        ),
+        patch.object(collection_rule_prep, "match_user_credentials_to_graph", granted),
+    ):
+        refused = await CollectionTool()._execute(
+            user_id,
+            session,
+            action="set_rule",
+            collection="Invoices",
+            rule={"name": "Chase", "event": "row_added", "workflow": entry.id},
+        )
+
+    assert scoped == ["expert-ledger"]
+    assert "needs Gmail connected" in refused.message
 
 
 async def _resolved_table(user_id: str, collection: str) -> PageCollectionTable:

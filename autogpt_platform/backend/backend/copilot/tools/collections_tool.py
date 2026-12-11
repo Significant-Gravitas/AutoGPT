@@ -24,6 +24,7 @@ from backend.data.collections.model import (
     RowNote,
     RowQuery,
     Sort,
+    expert_of,
     expert_writer,
 )
 from backend.data.collections.rule_model import (
@@ -339,10 +340,10 @@ async def _rules(
 
 
 async def _set_rule(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, writer: str, session_id: str
 ) -> ToolResponseBase:
     spec = RuleSpec.model_validate(args.get("rule") or {})
-    workflow = await rule_workflow(user_id, spec.workflow)
+    workflow = await rule_workflow(user_id, spec.workflow, expert_of(writer))
     rule = await collection_rules_db().set_rule(
         user_id, _required(args, "collection"), spec, workflow
     )

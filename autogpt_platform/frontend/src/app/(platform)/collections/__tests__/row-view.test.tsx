@@ -129,6 +129,26 @@ const HISTORY = [
       library_agent_id: "lib-remind",
       run_id: "run-9",
     },
+    run_id: "run-9",
+    library_agent_id: "lib-remind",
+  },
+  {
+    id: "h4a",
+    at: "2026-11-21T14:05:30Z",
+    row_id: "r1",
+    row_title: "INV-7",
+    writer: "rule:rule-2",
+    kind: "rule_ran",
+    changes: {},
+    // Its workflow was deleted since, so the read resolved no library entry.
+    ran: {
+      rule: "Escalate",
+      workflow: "Notify finance",
+      library_agent_id: "lib-gone",
+      run_id: "run-8",
+    },
+    run_id: "run-8",
+    library_agent_id: null,
   },
   {
     id: "h3",
@@ -311,6 +331,9 @@ test("a row opens with every field, its held value and who changed what", async 
   expect(panel.getByText("A workflow added INV-7")).toBeDefined();
   expect(
     panel.getByText("The rule \u201cChase overdue\u201d ran Send a reminder"),
+  ).toBeDefined();
+  expect(
+    panel.getByText("The rule \u201cEscalate\u201d ran Notify finance"),
   ).toBeDefined();
   expect(
     panel

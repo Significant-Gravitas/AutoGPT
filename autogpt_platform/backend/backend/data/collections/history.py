@@ -200,9 +200,12 @@ async def _record(
             **({"meta": SafeJson(ran.model_dump())} if ran else {}),
         }
     )
+    # A change still waiting for the rule dispatcher is its queue entry: kept
+    # until claimed, however many newer changes the row has.
     await execute_raw_with_schema(
-        'DELETE FROM {schema_prefix}"CollectionRowChange" WHERE "rowId" = $1 AND "id" '
-        'NOT IN (SELECT "id" FROM {schema_prefix}"CollectionRowChange" WHERE "rowId" = $1 '
+        'DELETE FROM {schema_prefix}"CollectionRowChange" WHERE "rowId" = $1 AND '
+        'NOT "ruleCheck" AND "id" NOT IN (SELECT "id" FROM '
+        '{schema_prefix}"CollectionRowChange" WHERE "rowId" = $1 '
         f'ORDER BY "at" DESC, "id" DESC LIMIT {MAX_CHANGES_PER_ROW})',
         row.id,
         client=tx,

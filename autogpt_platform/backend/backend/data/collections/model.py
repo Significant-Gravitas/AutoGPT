@@ -100,6 +100,11 @@ def expert_writer(expert_id: str) -> Writer:
     return f"expert:{expert_id}"
 
 
+def expert_of(writer: Writer) -> str | None:
+    """The expert an expert writer names."""
+    return writer.removeprefix("expert:") if writer.startswith("expert:") else None
+
+
 def rule_writer(rule_id: str) -> Writer:
     return f"rule:{rule_id}"
 
