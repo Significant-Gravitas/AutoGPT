@@ -99,6 +99,25 @@ async def test_expert_search_reports_false_for_a_provider_the_account_lacks():
     assert NEEDS_EXPERT_GRANT not in result.message
 
 
+@pytest.mark.parametrize("flag_on", [True, False])
+async def test_search_offers_a_flagged_block_only_while_its_flag_is_on(flag_on: bool):
+    with (
+        patch(
+            "backend.copilot.tools.find_capability.load_connection_state",
+            AsyncMock(return_value=ConnectionState()),
+        ),
+        patch(
+            "backend.util.feature_flag.is_feature_enabled",
+            AsyncMock(return_value=flag_on),
+        ),
+    ):
+        result = await FindCapabilityTool()._execute(
+            USER, make_session(USER), query="AddToCollectionBlock"
+        )
+    listed = getattr(result, "capabilities", []) + getattr(result, "fallback", [])
+    assert ("AddToCollectionBlock" in [c["name"] for c in listed]) is flag_on
+
+
 async def test_personal_session_is_not_narrowed():
     with patch(
         "backend.copilot.tools.find_capability.load_connection_state",

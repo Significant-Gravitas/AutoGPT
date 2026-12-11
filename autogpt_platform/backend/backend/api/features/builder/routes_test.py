@@ -15,6 +15,8 @@ from autogpt_libs.auth.models import RequestContext
 from backend.api.features.builder import model as builder_model
 from backend.api.features.builder import routes as builder_routes
 from backend.blocks import load_all_blocks
+from backend.blocks.basic import StoreValueBlock
+from backend.blocks.collections import AddToCollectionBlock
 from backend.util.models import Pagination
 
 app = fastapi.FastAPI()
@@ -124,3 +126,42 @@ def test_blocks_batch_answers_in_request_order():
         registry[block_id]().get_info().model_dump(mode="json")
         for block_id in [last, first, middle, last]
     ]
+
+
+@pytest.mark.parametrize("flag_on", [True, False])
+def test_the_block_menu_offers_a_flagged_block_only_while_its_flag_is_on(
+    mocker, flag_on: bool
+):
+    flagged, plain = AddToCollectionBlock(), StoreValueBlock()
+    builder_db = builder_routes.builder_db
+    mocker.patch.object(
+        builder_db,
+        "load_all_blocks",
+        return_value={block.id: type(block) for block in (flagged, plain)},
+    )
+    mocker.patch.object(
+        builder_db,
+        "get_suggested_blocks",
+        AsyncMock(return_value=[flagged.get_info(), plain.get_info()]),
+    )
+    mocker.patch.object(builder_db, "get_recent_searches", AsyncMock(return_value=[]))
+    mocker.patch(
+        "backend.util.feature_flag.is_feature_enabled",
+        AsyncMock(return_value=flag_on),
+    )
+
+    offered = {
+        "categories": [
+            block["id"]
+            for category in client.get("/categories").json()
+            for block in category["blocks"]
+        ],
+        "blocks": [block["id"] for block in client.get("/blocks").json()["blocks"]],
+        "suggestions": [
+            block["id"] for block in client.get("/suggestions").json()["top_blocks"]
+        ],
+    }
+
+    for surface, ids in offered.items():
+        assert plain.id in ids, surface
+        assert (flagged.id in ids) is flag_on, surface

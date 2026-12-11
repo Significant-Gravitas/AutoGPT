@@ -5,6 +5,7 @@ import asyncio
 import logging
 from typing import Any
 
+from backend.blocks import blocks_hidden_for
 from backend.copilot.capabilities.index import SearchHit
 from backend.copilot.capabilities.mcp_connections import connected_mcp_entries
 from backend.copilot.capabilities.models import CapabilityKindName
@@ -142,9 +143,10 @@ class FindCapabilityTool(BaseTool):
         if interview and not await take_interview_lookup(session, self.name):
             return lookup_refused(session)
 
-        connections, index = await asyncio.gather(
+        connections, index, hidden_blocks = await asyncio.gather(
             load_connection_state(user_id, session.expert_id),
             session_registry(user_id, session),
+            blocks_hidden_for(user_id),
         )
         index = layered_index(index, connected_mcp_entries(index, connections))
         result = index.search(
@@ -154,6 +156,7 @@ class FindCapabilityTool(BaseTool):
             connections=connections,
             permissions=get_current_permissions(),
             prefer_mcp=session.expert_id is not None and context != "graph",
+            hidden_blocks=hidden_blocks,
         )
         if interview:
             return _interview_answer(query, result.service, result.hits, session_id)
