@@ -50,6 +50,9 @@ async def tenancy_for_new_row(
     The given ones, or without an org the user's personal org and its default
     team: the tenancy the org bootstrap gave every row written before tagging.
     A team given without its org is dropped, with a warning.
+
+    It may write: without an org, a user who has no personal org yet gets one
+    here, as at sign-up. So a read-only path or a dry run must not call it.
     """
     if organization_id:
         return organization_id, team_id

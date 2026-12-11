@@ -1866,8 +1866,10 @@ async def _assert_can_act_in(
     team *team_id* in it when one is given, with a role there that covers the
     library: the check a request naming them gets."""
     if not await is_active_member(user_id, organization_id, team_id):
-        where = f"team {team_id}" if team_id else f"organization {organization_id}"
-        raise NotAuthorizedError(f"You are not an active member of {where}")
+        where = "team" if team_id else "organization"
+        raise NotAuthorizedError(
+            f"You're no longer a member of the {where} this folder is in"
+        )
     if reason := await resource_role_refusal(user_id, organization_id, team_id):
         raise NotAuthorizedError(reason)
 

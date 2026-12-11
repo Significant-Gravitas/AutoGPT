@@ -134,6 +134,33 @@ async def test_add_graph_to_library_unique_violation_updates_existing() -> None:
     assert "Team" not in update_data
 
 
+@pytest.mark.asyncio
+async def test_a_transactional_add_without_an_org_is_refused_before_any_write() -> None:
+    """Inside a transaction the org can't be looked up, since its queries would
+    leave the transaction's client, so a caller naming none is refused rather
+    than given no org, and nothing is written."""
+    with (
+        patch(
+            "backend.api.features.library._add_to_library.tenancy_for_new_row",
+            new_callable=AsyncMock,
+        ) as tenancy,
+        patch(
+            "backend.api.features.library._add_to_library._upsert_library_agent",
+            new_callable=AsyncMock,
+        ) as upsert,
+    ):
+        with pytest.raises(ValueError, match="resolved before the transaction"):
+            await add_graph_to_library(
+                MagicMock(id="graph-id", version=2, nodes=[]),
+                "user-id",
+                _make_slv(),
+                tx=MagicMock(),
+            )
+
+    tenancy.assert_not_awaited()
+    upsert.assert_not_awaited()
+
+
 def test_marketplace_metadata_returns_first_image() -> None:
     """Pulls name/description and the first image URL from the listing version."""
     slv = _make_slv(

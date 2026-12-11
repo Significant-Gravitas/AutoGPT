@@ -415,7 +415,7 @@ async def test_an_org_keys_folder_joins_its_parents_team_only_where_the_user_wor
     assert created.status_code == 201, created.text
     assert created.json()["team_id"] == world.team
     assert not_a_member.status_code == 403, not_a_member.text
-    assert "not an active member" in not_a_member.text
+    assert "no longer a member of the team this folder is in" in not_a_member.text
     assert billing.status_code == 403, billing.text
     assert BILLING_ONLY_TEAM_ROLE.format(team_id=world.team) in billing.text
     assert await _folders(world.member) == 3
