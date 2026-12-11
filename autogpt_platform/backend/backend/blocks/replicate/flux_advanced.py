@@ -16,8 +16,14 @@ from backend.blocks.replicate._auth import (
     TEST_CREDENTIALS_INPUT,
     ReplicateCredentialsInput,
 )
-from backend.blocks.replicate._helper import extract_result, run_prediction
+from backend.blocks.replicate._helper import (
+    extract_result,
+    run_prediction,
+    save_output_files,
+)
+from backend.data.execution import ExecutionContext
 from backend.data.model import APIKeyCredentials, CredentialsField, SchemaField
+from backend.util.type import MediaFileType
 
 
 # Model name enum
@@ -112,12 +118,27 @@ class ReplicateFluxAdvancedModelBlock(Block):
         )
 
     class Output(BlockSchemaOutput):
-        result: str = SchemaField(description="Generated output")
+        result: str = SchemaField(
+            description=(
+                "Link to the image on Replicate. It stops working after an "
+                "hour; use `files` for the copy that lasts"
+            )
+        )
+        files: list[MediaFileType] = SchemaField(
+            description=(
+                "The image, saved to your Files so it lasts. Not given if it "
+                "couldn't be saved; `result` still has the link"
+            )
+        )
 
     def __init__(self):
         super().__init__(
             id="90f8c45e-e983-4644-aa0b-b4ebe2f531bc",
-            description="This block runs Flux models on Replicate with advanced settings.",
+            description=(
+                "This block runs Flux models on Replicate with advanced settings. "
+                "`files` is the copy saved to your Files, which lasts; the "
+                "`result` link stops working after an hour."
+            ),
             categories={BlockCategory.AI, BlockCategory.MULTIMEDIA},
             input_schema=ReplicateFluxAdvancedModelBlock.Input,
             output_schema=ReplicateFluxAdvancedModelBlock.Output,
@@ -146,11 +167,16 @@ class ReplicateFluxAdvancedModelBlock(Block):
                 ),
             },
             test_credentials=TEST_CREDENTIALS,
-            effect=BlockEffect.READ,
+            effect=BlockEffect.WORKSPACE,
         )
 
     async def run(
-        self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
+        self,
+        input_data: Input,
+        *,
+        credentials: APIKeyCredentials,
+        execution_context: ExecutionContext,
+        **kwargs,
     ) -> BlockOutput:
         # If the seed is not provided, generate a random seed
         seed = input_data.seed
@@ -171,7 +197,10 @@ class ReplicateFluxAdvancedModelBlock(Block):
             output_quality=input_data.output_quality,
             safety_tolerance=input_data.safety_tolerance,
         )
+        files = await save_output_files(result, execution_context)
         yield "result", result
+        if files:
+            yield "files", files
 
     async def run_model(
         self,
