@@ -34,23 +34,30 @@ export function useCreateTeamSelection(
   }));
   const orgTeams = teams.filter((team) => team.orgId === activeOrgID);
   const isReady = isLoaded && activeOrgID !== null;
-  const chosenTeamId = chosenTeam({
-    selection,
-    activeOrgID,
-    isLoaded,
-    surfaceKey,
-  });
+  // The team picked for the active organization. Between a switch and its
+  // teams loading there is none, so the previous organization's never shows.
+  const chosenTeamId =
+    selection.orgId === activeOrgID ? selection.teamId : null;
+  // Every member of a team organization is in its default team, so a loaded
+  // workspace with no teams means their request failed. A remembered team is
+  // then neither used nor forgotten.
+  const teamsFailed = isLoaded && orgTeams.length === 0;
   // A team the person left, or that went away, reads as the organization's
   // home once the teams have loaded.
   const isStale =
     isLoaded &&
+    !teamsFailed &&
     chosenTeamId !== null &&
     !orgTeams.some((team) => team.id === chosenTeamId);
   const unpickedTeamId =
     enabled || orgId !== activeOrgID
       ? null
       : (orgTeams.find((team) => team.isDefault)?.id ?? null);
-  const teamId = picksTeam ? (isStale ? null : chosenTeamId) : unpickedTeamId;
+  const teamId = picksTeam
+    ? isStale || teamsFailed
+      ? null
+      : chosenTeamId
+    : unpickedTeamId;
 
   // A stale remembered team is cleared from storage, so a remount doesn't
   // restore it.
@@ -84,25 +91,4 @@ export function useCreateTeamSelection(
     isReady,
     teamRequestInit: getTenantRequestInit(orgId, teamId, isReady),
   };
-}
-
-interface ChosenTeamArgs {
-  selection: { orgId: string | null; teamId: string | null };
-  activeOrgID: string | null;
-  isLoaded: boolean;
-  surfaceKey: string;
-}
-
-// The team picked for the active organization. After a switch it is that
-// organization's last-used team for the surface, once its teams have loaded,
-// so the previous organization's team is never shown in between.
-function chosenTeam({
-  selection,
-  activeOrgID,
-  isLoaded,
-  surfaceKey,
-}: ChosenTeamArgs): string | null {
-  if (selection.orgId === activeOrgID) return selection.teamId;
-  if (!isLoaded || !activeOrgID) return null;
-  return getLastUsedTeam(activeOrgID, surfaceKey);
 }

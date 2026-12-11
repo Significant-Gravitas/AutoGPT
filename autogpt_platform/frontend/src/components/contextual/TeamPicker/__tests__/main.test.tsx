@@ -230,6 +230,19 @@ describe("TeamPicker", () => {
     ).toMatchObject({ [`org-2:${CreateSurface.BuilderDuplicate}`]: "team-c" });
   });
 
+  it("keeps a remembered team when the teams fail to load, creating in the organization's home meanwhile", () => {
+    remember({ [`org-1:${CreateSurface.BuilderSave}`]: "team-a" });
+    // As after a failed team request: the workspace loaded, with no teams.
+    seedTeams([]);
+    render(<Harness surfaceKey={CreateSurface.BuilderSave} />);
+
+    expect(currentValue()).toBe("org-home");
+    expect(screen.getByTestId("team-header").textContent).toBe("");
+    expect(
+      JSON.parse(window.localStorage.getItem("create-surface-teams") ?? "{}"),
+    ).toMatchObject({ [`org-1:${CreateSurface.BuilderSave}`]: "team-a" });
+  });
+
   it("does not clamp before the store has loaded", () => {
     remember({ [`org-1:${CreateSurface.BuilderSave}`]: "team-a" });
     useOrgTeamStore.setState({
