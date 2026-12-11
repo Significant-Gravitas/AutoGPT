@@ -167,9 +167,12 @@ export default function CredentialsProvider({
   children: React.ReactNode;
 }) {
   const organizationID = useOrgTeamStore((state) => state.activeOrgID);
+  // Rebuilt on an organization switch only: as the workspace first loads, or
+  // on sign-in, the app around it must keep its state.
+  const switchCount = useOrgTeamStore((state) => state.switchCount);
   return (
     <ScopedCredentialsProvider
-      key={organizationID ?? "personal"}
+      key={switchCount}
       organizationID={organizationID}
     >
       {children}
@@ -195,6 +198,9 @@ function ScopedCredentialsProvider({
   const [providerNamesAttempt, setProviderNamesAttempt] = useState(0);
   const providerNamesFailedRef = useRef(false);
   const { isLoggedIn, isUserLoading } = useAuth();
+  // Credentials belong to a workspace, so a signed-in user's are read once it
+  // has loaded: read earlier, an organization would show personal ones first.
+  const isWorkspaceLoaded = useOrgTeamStore((state) => state.isLoaded);
   const api = useBackendAPI({ organizationId: organizationID, teamId: null });
   const onFailToast = useToastOnFail();
   const queryClient = useQueryClient();
@@ -489,7 +495,7 @@ function ScopedCredentialsProvider({
       // logged-out state.
       loadGenerationRef.current += 1;
     }
-    if (!isLoggedIn || providerNames.length === 0) {
+    if (!isLoggedIn || !isWorkspaceLoaded || providerNames.length === 0) {
       // null is the sole "still loading" sentinel; an empty object means
       // "loaded, and this user has no providers". Keeping those distinct
       // matters because consumers render an unavailable state from the
@@ -502,9 +508,10 @@ function ScopedCredentialsProvider({
         setProviders({});
         return;
       }
-      // Logged in but provider names haven't arrived yet. If a previous
-      // logout left the empty map published, clear it back to null so this
-      // reads as loading rather than "nothing is available to you".
+      // Logged in but the workspace or the provider names haven't arrived
+      // yet. If a previous logout left the empty map published, clear it back
+      // to null so this reads as loading rather than "nothing is available to
+      // you".
       if (isLoggedIn) setProviders(null);
       return;
     }
@@ -626,6 +633,7 @@ function ScopedCredentialsProvider({
     api,
     isLoggedIn,
     isUserLoading,
+    isWorkspaceLoaded,
     providerNames,
     systemProviders,
     createAPIKeyCredentials,
@@ -648,6 +656,7 @@ function ScopedCredentialsProvider({
       setLoadFailed(false);
       return;
     }
+    if (!isWorkspaceLoaded) return;
 
     let isCurrent = true;
     providerNamesFailedRef.current = false;
@@ -668,7 +677,7 @@ function ScopedCredentialsProvider({
     return () => {
       isCurrent = false;
     };
-  }, [api, isLoggedIn, onFailToast, providerNamesAttempt]);
+  }, [api, isLoggedIn, isWorkspaceLoaded, onFailToast, providerNamesAttempt]);
 
   useEffect(() => {
     loadCredentials();

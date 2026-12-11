@@ -10,7 +10,7 @@ export interface Org {
   memberCount: number;
 }
 
-interface Team {
+export interface Team {
   id: string;
   name: string;
   slug: string | null;
@@ -25,30 +25,49 @@ interface OrgTeamState {
   orgs: Org[];
   teams: Team[];
   isLoaded: boolean;
+  // Goes up each time a loaded workspace gives way to another organization's,
+  // never on the first load: what rebuilds the parts of the app that belong
+  // to one organization.
+  switchCount: number;
 
   setActiveOrg(orgID: string): void;
   setActiveTeam(teamID: string | null): void;
   setOrgs(orgs: Org[]): void;
   setTeams(teams: Team[]): void;
   setLoaded(loaded: boolean): void;
+  // The caller's own personal organization and its default team, as the server
+  // gave them, in one update. Saves nothing: without organizations there is no
+  // choice to remember.
+  setPersonalScope(org: Org, team: Team): void;
   clearContext(): void;
 }
 
+function countSwitch(state: OrgTeamState, orgID: string) {
+  const replacesLoadedOrg =
+    state.isLoaded && state.activeOrgID !== null && state.activeOrgID !== orgID;
+  return replacesLoadedOrg ? state.switchCount + 1 : state.switchCount;
+}
+
 export const useOrgTeamStore = create<OrgTeamState>((set) => ({
-  activeOrgID: storage.get(Key.ACTIVE_ORG) || null,
+  // Empty until the server confirms a workspace for this user, on the server
+  // and in the browser alike. OrgTeamProvider reads the saved organization
+  // only once the server has listed it.
+  activeOrgID: null,
   activeTeamID: null,
   orgs: [],
   teams: [],
   isLoaded: false,
+  switchCount: 0,
 
   setActiveOrg(orgID: string) {
     storage.set(Key.ACTIVE_ORG, orgID);
-    set({
+    set((state) => ({
       activeOrgID: orgID,
       activeTeamID: null,
       teams: [],
       isLoaded: false,
-    });
+      switchCount: countSwitch(state, orgID),
+    }));
     storage.clean(Key.ACTIVE_TEAM);
   },
 
@@ -71,6 +90,17 @@ export const useOrgTeamStore = create<OrgTeamState>((set) => ({
 
   setLoaded(loaded: boolean) {
     set({ isLoaded: loaded });
+  },
+
+  setPersonalScope(org: Org, team: Team) {
+    set((state) => ({
+      activeOrgID: org.id,
+      activeTeamID: team.id,
+      orgs: [org],
+      teams: [team],
+      isLoaded: true,
+      switchCount: countSwitch(state, org.id),
+    }));
   },
 
   clearContext() {

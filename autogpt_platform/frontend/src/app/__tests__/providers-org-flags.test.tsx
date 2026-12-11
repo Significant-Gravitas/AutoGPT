@@ -55,12 +55,13 @@ afterEach(() => {
 });
 
 it.each(["enabled", "disabled", "timeout"])(
-  "preserves saved shared scope while the flag service is pending, then resolves %s",
+  "renders the page and leaves the saved shared scope unread while the flag service is pending, then resolves %s",
   async (resolution) => {
     servedFlags.value = {};
     if (resolution === "timeout") vi.useFakeTimers();
-    useOrgTeamStore.getState().setActiveOrg("shared-org");
-    useOrgTeamStore.getState().setActiveTeam("shared-team");
+    // Saved by an earlier visit; this page load's store starts empty.
+    window.localStorage.setItem("active-org-id", "shared-org");
+    window.localStorage.setItem("active-team-id", "shared-team");
     const fetchMock = vi.fn().mockImplementation((url: string) => {
       const personal = url.includes("personal-org") || url.endsWith("/default");
       const org = {
@@ -99,14 +100,17 @@ it.each(["enabled", "disabled", "timeout"])(
       </Providers>,
     );
 
-    expect(screen.queryByText("resource actions")).toBeNull();
-    expect(screen.getByRole("status").textContent).toContain(
-      "Loading your workspace",
-    );
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getByText("resource actions")).toBeDefined();
+    expect(screen.queryByText("Loading your workspace…")).toBeNull();
+    // Only the personal lookup, asked for beside the flag request in case
+    // the flag answers off.
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/proxy/api/orgs/default",
+    ]);
     expect(useOrgTeamStore.getState()).toMatchObject({
-      activeOrgID: "shared-org",
-      activeTeamID: "shared-team",
+      activeOrgID: null,
+      activeTeamID: null,
+      isLoaded: false,
     });
     expect(window.localStorage.getItem("active-org-id")).toBe("shared-org");
     expect(window.localStorage.getItem("active-team-id")).toBe("shared-team");
@@ -123,31 +127,29 @@ it.each(["enabled", "disabled", "timeout"])(
       );
     }
     await waitFor(() => expect(useOrgTeamStore.getState().isLoaded).toBe(true));
-    await screen.findByText("resource actions");
+    expect(screen.getByText("resource actions")).toBeDefined();
 
     const enabled = resolution === "enabled";
-    // The restored team remains selected after live membership is confirmed.
+    // On: the saved organization, once the server's list holds it. Off or
+    // unknown: the server's personal organization and its default team.
     expect(useOrgTeamStore.getState()).toMatchObject({
       activeOrgID: enabled ? "shared-org" : "personal-org",
-      activeTeamID: enabled ? "shared-team" : "default-team",
+      activeTeamID: enabled ? null : "default-team",
+      switchCount: 0,
     });
-    expect(fetchMock.mock.calls.map(([url]) => url)).toContain(
-      enabled ? "/api/proxy/api/orgs" : "/api/proxy/api/orgs/default",
-    );
-    expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain(
-      enabled ? "/api/proxy/api/orgs/default" : "/api/proxy/api/orgs",
+    const urls = fetchMock.mock.calls.map(([url]) => url);
+    if (enabled) expect(urls).toContain("/api/proxy/api/orgs");
+    else expect(urls).not.toContain("/api/proxy/api/orgs");
+    // Deleted only on a real answer of off: a timed-out flag may yet be on.
+    expect(window.localStorage.getItem("active-org-id")).toBe(
+      resolution === "disabled" ? null : "shared-org",
     );
   },
 );
 
 it("lets organization initialization observe the enabled flag in the real provider tree", async () => {
   delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
-  useOrgTeamStore.setState({
-    activeOrgID: "shared-org",
-    orgs: [],
-    teams: [],
-    isLoaded: false,
-  });
+  window.localStorage.setItem("active-org-id", "shared-org");
   const fetchMock = vi.fn().mockImplementation((url: string) =>
     Promise.resolve({
       ok: true,

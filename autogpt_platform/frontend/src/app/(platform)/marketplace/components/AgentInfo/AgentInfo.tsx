@@ -35,6 +35,9 @@ interface AgentInfoProps {
   version: string;
   storeListingVersionId: string;
   libraryAgent?: LibraryAgent;
+  // Whether the lookup of this listing in the Library is still to answer:
+  // until it has, adding could make a second copy.
+  libraryAgentPending?: boolean;
   creatorSlug?: string;
   agentSlug?: string;
 }
@@ -53,6 +56,7 @@ export const AgentInfo = ({
   version,
   storeListingVersionId,
   libraryAgent,
+  libraryAgentPending = false,
   creatorSlug,
   agentSlug,
 }: AgentInfoProps) => {
@@ -192,6 +196,7 @@ export const AgentInfo = ({
                 agentSlug={agentSlug}
                 agentName={name}
                 agentGraphID={agentGraphID}
+                libraryLookupPending={libraryAgentPending}
                 variant="primary"
                 size="large"
                 /* oxlint-disable design-system/no-arbitrary-values -- the hover glow has no shadow token */

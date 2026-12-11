@@ -26,6 +26,7 @@ export function MainAgentPage({ params }: Props) {
     similarAgents,
     otherAgents,
     libraryAgent,
+    isLibraryAgentPending,
   } = useMainAgentPage({ params });
 
   if (isLoading) {
@@ -120,6 +121,7 @@ export function MainAgentPage({ params }: Props) {
               }
               storeListingVersionId={agentData.store_listing_version_id ?? ""}
               libraryAgent={libraryAgent}
+              libraryAgentPending={isLibraryAgentPending}
               creatorSlug={params.creator}
               agentSlug={params.slug}
             />

@@ -6,6 +6,10 @@ import { resetClientRequestFailureLog } from "@/app/api/mutators/request-failure
 import { AccountMenuOrgList } from "@/components/layout/Navbar/components/AccountMenu/components/AccountMenuOrgList";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import {
+  getOrgContextHeaders,
+  ORG_HEADER_NAME,
+} from "@/services/org-team/headers";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import {
   act,
@@ -14,7 +18,16 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useQuery } from "@tanstack/react-query";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 const { useAuthMock } = vi.hoisted(() => ({
   useAuthMock: vi.fn(),
@@ -155,7 +168,7 @@ describe("OrgTeamProvider", () => {
   });
 
   it.each(["false", undefined])(
-    "uses the server's own personal workspace and clears a saved shared scope when the flag is %s",
+    "renders at once, uses the server's own personal workspace and deletes a saved shared scope unread when the flag is %s",
     async (flagValue) => {
       if (flagValue === undefined) {
         delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
@@ -163,12 +176,8 @@ describe("OrgTeamProvider", () => {
         process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = flagValue;
       }
       mockLoggedIn();
-      useOrgTeamStore.setState({
-        activeOrgID: COMPANY_ORG.id,
-        activeTeamID: "team-company",
-        orgs: [COMPANY_ORG, { ...PERSONAL_ORG, id: "somebody-elses-personal" }],
-        isLoaded: true,
-      });
+      window.localStorage.setItem("active-org-id", COMPANY_ORG.id);
+      window.localStorage.setItem("active-team-id", "team-company");
       window.localStorage.setItem("unrelated-preference", "preserved");
       const resetQueries = vi.spyOn(getQueryClient(), "resetQueries");
       const fetchMock = vi.fn().mockImplementation((url: string) =>
@@ -198,8 +207,9 @@ describe("OrgTeamProvider", () => {
           <span>personal content</span>
         </OrgTeamProvider>,
       );
-      expect(screen.queryByText("personal content")).toBeNull();
-      await screen.findByText("personal content");
+      expect(screen.getByText("personal content")).toBeDefined();
+      expect(useOrgTeamStore.getState().activeOrgID).toBeNull();
+      await waitForOrgs();
 
       expect(useOrgTeamStore.getState()).toMatchObject({
         activeOrgID: PERSONAL_ORG.id,
@@ -215,10 +225,14 @@ describe("OrgTeamProvider", () => {
         "/api/proxy/api/orgs/default",
         `/api/proxy/api/orgs/${PERSONAL_ORG.id}/workspaces`,
       ]);
-      expect(resetQueries).toHaveBeenCalled();
+      // Nothing was scoped before the first load, so nothing is refetched.
+      expect(resetQueries).not.toHaveBeenCalled();
+      expect(window.localStorage.getItem("active-org-id")).toBeNull();
+      expect(window.localStorage.getItem("active-team-id")).toBeNull();
       expect(window.localStorage.getItem("unrelated-preference")).toBe(
         "preserved",
       );
+      expect(screen.getByText("personal content")).toBeDefined();
       resetQueries.mockRestore();
     },
   );
@@ -366,8 +380,9 @@ describe("OrgTeamProvider", () => {
     act(() => useOrgTeamStore.getState().setActiveTeam("stale-shared-team"));
     await screen.findByText("resource actions");
     expect(useOrgTeamStore.getState().activeTeamID).toBe("team-default");
-    expect(window.localStorage.getItem("active-org-id")).toBe(PERSONAL_ORG.id);
-    expect(window.localStorage.getItem("active-team-id")).toBe("team-default");
+    // Without organizations nothing is saved: the late selections go too.
+    expect(window.localStorage.getItem("active-org-id")).toBeNull();
+    expect(window.localStorage.getItem("active-team-id")).toBeNull();
   });
 
   it("renders children, normalizes the snake_case response, and defaults the active org to the personal org on login", async () => {
@@ -514,21 +529,22 @@ describe("OrgTeamProvider", () => {
     });
   });
 
-  it("keeps a previously selected org instead of overriding with the default", async () => {
+  it("opens the saved organization once the server's list holds it", async () => {
     window.localStorage.setItem("active-org-id", COMPANY_ORG.id);
-    useOrgTeamStore.setState({ activeOrgID: COMPANY_ORG.id });
     mockLoggedIn();
     mockOrgsResponse([COMPANY_ORG_API, PERSONAL_ORG_API]);
 
     renderProvider();
+    // Read only after the list answers.
+    expect(useOrgTeamStore.getState().activeOrgID).toBeNull();
 
     await waitForOrgs();
     expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
+    expect(useOrgTeamStore.getState().switchCount).toBe(0);
   });
 
   it("replaces a stored organization the user can no longer access", async () => {
     window.localStorage.setItem("active-org-id", "org-stale");
-    useOrgTeamStore.setState({ activeOrgID: "org-stale" });
     mockLoggedIn();
     mockOrgsResponse([COMPANY_ORG_API, PERSONAL_ORG_API]);
 
@@ -542,6 +558,64 @@ describe("OrgTeamProvider", () => {
       expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
       expect(useOrgTeamStore.getState().isLoaded).toBe(true);
     });
+    expect(window.localStorage.getItem("active-org-id")).toBe(PERSONAL_ORG.id);
+  });
+
+  // A read the page makes as it mounts, before any workspace opens, and the
+  // organization each fetch of it went out as.
+  function renderWithEarlyRead() {
+    const readsAs: (string | null)[] = [];
+    function Page() {
+      useQuery({
+        queryKey: ["early-read"],
+        queryFn: async () => {
+          readsAs.push(getOrgContextHeaders()[ORG_HEADER_NAME] ?? null);
+          return readsAs.length;
+        },
+      });
+      return <span>app content</span>;
+    }
+    const queryClient = getQueryClient();
+    onTestFinished(() => queryClient.clear());
+    render(
+      <OrgTeamProvider>
+        <Page />
+      </OrgTeamProvider>,
+      { queryClient },
+    );
+    return readsAs;
+  }
+
+  async function settle() {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+  }
+
+  it("refetches what loaded before a saved team organization opened, once, in that organization", async () => {
+    window.localStorage.setItem("active-org-id", COMPANY_ORG.id);
+    mockLoggedIn();
+    mockOrgsResponse([PERSONAL_ORG_API, COMPANY_ORG_API]);
+
+    const readsAs = renderWithEarlyRead();
+    await waitForOrgs();
+    await waitFor(() => expect(readsAs).toEqual([null, COMPANY_ORG.id]));
+    await settle();
+
+    expect(readsAs).toEqual([null, COMPANY_ORG.id]);
+    expect(useOrgTeamStore.getState().switchCount).toBe(0);
+  });
+
+  it("refetches nothing when the personal organization opens", async () => {
+    mockLoggedIn();
+    mockOrgsResponse([COMPANY_ORG_API, PERSONAL_ORG_API]);
+
+    const readsAs = renderWithEarlyRead();
+    await waitForOrgs();
+    await settle();
+
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
+    expect(readsAs).toEqual([null]);
   });
 
   it("still marks the store loaded when the org fetch fails (UI must not hang)", async () => {
