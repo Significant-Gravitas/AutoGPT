@@ -842,7 +842,7 @@ class MCPClient:
                 return tools
             tools.extend(self._tools_from_page(result["tools"]))
             cursor = result.get("nextCursor")
-            if not cursor:
+            if cursor is None:  # an empty string is still an opaque cursor
                 return tools
             if cursor in seen_cursors:
                 raise MCPClientError(
