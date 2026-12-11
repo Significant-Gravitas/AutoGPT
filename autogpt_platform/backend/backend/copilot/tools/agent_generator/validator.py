@@ -1103,6 +1103,44 @@ class AgentValidator:
 
         return valid
 
+    def validate(
+        self,
+        agent: AgentDict,
+        blocks: list[dict[str, Any]],
+        library_agents: list[dict[str, Any]] | None = None,
+    ) -> tuple[bool, str | None]:
+        """
+        Comprehensive validation of an agent against available blocks.
+
+        Returns:
+            Tuple[bool, Optional[str]]: (is_valid, error_message)
+            - is_valid: True if agent passes all validations, False otherwise
+            - error_message: Detailed error message if validation fails, None
+              if successful
+        """
+        logger.info("Validating agent...")
+        self.errors = []
+
+        try:
+            all_passed = self._run_checks(agent, blocks, library_agents)
+        except _TooManyErrors:
+            all_passed = False
+            self.errors.append(
+                f"More than {self.MAX_ERRORS} errors found; the rest are not "
+                f"listed. Fix the errors above and validate again."
+            )
+
+        if all_passed:
+            logger.info("Agent validation successful.")
+            return True, None
+        else:
+            error_message = "Workflow validation failed with the following errors:\n\n"
+            for i, error in enumerate(self.errors, 1):
+                error_message += f"{i}. {error}\n"
+
+            logger.warning(f"Agent validation failed: {error_message}")
+            return False, error_message
+
     def _run_checks(
         self,
         agent: AgentDict,
@@ -1173,44 +1211,6 @@ class AgentValidator:
             )
 
         return all(check[1] for check in checks)
-
-    def validate(
-        self,
-        agent: AgentDict,
-        blocks: list[dict[str, Any]],
-        library_agents: list[dict[str, Any]] | None = None,
-    ) -> tuple[bool, str | None]:
-        """
-        Comprehensive validation of an agent against available blocks.
-
-        Returns:
-            Tuple[bool, Optional[str]]: (is_valid, error_message)
-            - is_valid: True if agent passes all validations, False otherwise
-            - error_message: Detailed error message if validation fails, None
-              if successful
-        """
-        logger.info("Validating agent...")
-        self.errors = []
-
-        try:
-            all_passed = self._run_checks(agent, blocks, library_agents)
-        except _TooManyErrors:
-            all_passed = False
-            self.errors.append(
-                f"More than {self.MAX_ERRORS} errors found; the rest are not "
-                f"listed. Fix the errors above and validate again."
-            )
-
-        if all_passed:
-            logger.info("Agent validation successful.")
-            return True, None
-        else:
-            error_message = "Workflow validation failed with the following errors:\n\n"
-            for i, error in enumerate(self.errors, 1):
-                error_message += f"{i}. {error}\n"
-
-            logger.warning(f"Agent validation failed: {error_message}")
-            return False, error_message
 
 
 def _check_nested_chain(

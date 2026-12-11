@@ -938,6 +938,9 @@ class TestApplyAllFixes:
         assert len(result["nodes"][0]["input_default"]["tool_arguments"]) == 5_000
         assert len(fixer.fixes_applied) == AgentFixer.MAX_FIXES_LOGGED + 1
         assert "more fix(es) not listed" in fixer.fixes_applied[-1]
+        # Every fix, not the list's length: 5,000 link ids, 5,000 tool
+        # arguments and the node's id, against 201 entries listed.
+        assert fixer.fixes_count == 10_001
         assert all(
             len(fix) <= AgentFixer.MAX_FIX_LOG_LENGTH + 3 for fix in fixer.fixes_applied
         )

@@ -9,7 +9,6 @@ from prisma.enums import APIKeyPermission
 
 from backend.copilot.model import ChatSession
 
-from .agent_generator.pipeline import agent_json_too_large
 from .agent_generator.validation import AgentFixer, AgentValidator, get_blocks_as_dicts
 from .agent_json_input import (
     AGENT_JSON_REF_SCHEMA,
@@ -121,9 +120,6 @@ class FixAgentGraphTool(BaseTool):
                 session_id=session_id,
             )
 
-        if (too_large := agent_json_too_large(agent_json, session_id)) is not None:
-            return too_large
-
         try:
             blocks = get_blocks_as_dicts()
             fixer = AgentFixer()
@@ -154,10 +150,10 @@ class FixAgentGraphTool(BaseTool):
             is_valid = False
 
         if is_valid:
-            message = f"Applied {len(fixes_applied)} fix(es). Workflow is now valid!"
+            message = f"Applied {fixer.fixes_count} fix(es). Workflow is now valid!"
         else:
             message = (
-                f"Applied {len(fixes_applied)} fix(es), but "
+                f"Applied {fixer.fixes_count} fix(es), but "
                 f"{len(remaining_errors)} issue(s) remain. "
                 "Review the remaining errors and fix manually."
             )
@@ -184,7 +180,7 @@ class FixAgentGraphTool(BaseTool):
             fixed_agent_ref=fixed_ref,
             fix_diff=fix_diff,
             fixes_applied=fixes_applied,
-            fix_count=len(fixes_applied),
+            fix_count=fixer.fixes_count,
             valid_after_fix=is_valid,
             remaining_errors=remaining_errors if not is_valid else [],
             session_id=session_id,

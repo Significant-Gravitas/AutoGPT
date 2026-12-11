@@ -80,6 +80,9 @@ class AgentFixer:
     def __init__(self):
         self.fixes_applied: list[str] = []
         self._fixes_omitted = 0
+        # Fixes applied, listed or not, and not the length of fixes_applied,
+        # which the cap's own summary line is appended to.
+        self.fixes_count = 0
         # Each AI node the last fix moved off a switched-off model, for the
         # note that tells Otto the model the workflow uses now.
         self.retired_models_replaced: list[SwitchedOffMove] = []
@@ -100,6 +103,7 @@ class AgentFixer:
         Past ``MAX_FIXES_LOGGED`` the fix is only counted; ``apply_all_fixes``
         reports how many were left out.
         """
+        self.fixes_count += 1
         if len(self.fixes_applied) >= self.MAX_FIXES_LOGGED:
             self._fixes_omitted += 1
             return
@@ -1883,6 +1887,7 @@ class AgentFixer:
         """
         self.fixes_applied = []
         self._fixes_omitted = 0
+        self.fixes_count = 0
         self.retired_models_replaced = []
         # Read once before any fix runs, for the pipeline to run the model fix
         # with if a fix before it raises, and again just before the model fix.
@@ -1948,7 +1953,7 @@ class AgentFixer:
                 f"... and {self._fixes_omitted} more fix(es) not listed."
             )
 
-        logger.debug(f"Applied {len(self.fixes_applied)} fixes to agent")
+        logger.debug("Applied %s fixes to agent", self.fixes_count)
         for fix in self.fixes_applied:
             logger.debug(f"  - {fix}")
 

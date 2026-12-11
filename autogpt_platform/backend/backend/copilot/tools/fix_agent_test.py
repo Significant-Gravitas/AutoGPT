@@ -8,6 +8,7 @@ from backend.copilot.tools.agent_generator.pipeline import (
     MAX_AGENT_JSON_SIZE,
     fix_validate_and_save,
 )
+from backend.copilot.tools.agent_generator.validation import AgentFixer
 from backend.copilot.tools.fix_agent import FixAgentGraphTool
 from backend.copilot.tools.models import ErrorResponse, FixResultResponse
 
@@ -67,6 +68,7 @@ async def test_fix_and_validate_success(tool, session):
     mock_fixer = MagicMock()
     mock_fixer.apply_all_fixes = MagicMock(return_value=fixed_agent)
     mock_fixer.get_fixes_applied.return_value = ["Fixed node UUID format"]
+    mock_fixer.fixes_count = 1
 
     mock_validator = MagicMock()
     mock_validator.validate.return_value = (True, None)
@@ -127,6 +129,7 @@ async def test_fix_with_remaining_errors(tool, session):
     mock_fixer = MagicMock()
     mock_fixer.apply_all_fixes = MagicMock(return_value=fixed_agent)
     mock_fixer.get_fixes_applied.return_value = ["Fixed UUID"]
+    mock_fixer.fixes_count = 1
 
     mock_validator = MagicMock()
     mock_validator.validate.return_value = (
@@ -236,6 +239,7 @@ def _fix_patches(fixed_agent: dict, fixes: list[str]):
     mock_fixer = MagicMock()
     mock_fixer.apply_all_fixes = MagicMock(return_value=fixed_agent)
     mock_fixer.get_fixes_applied.return_value = fixes
+    mock_fixer.fixes_count = len(fixes)
 
     mock_validator = MagicMock()
     mock_validator.validate.return_value = (True, None)
@@ -397,3 +401,51 @@ async def test_the_save_path_refuses_an_oversized_workflow_before_the_fixer_runs
     assert result.session_id == "session-1"
     fixer.assert_not_called()
     save.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_fix_count_past_the_log_cap_is_every_fix_not_the_listed_ones(
+    tool, session
+):
+    """The fixer lists at most MAX_FIXES_LOGGED fixes and appends one summary
+    line, so a run past the cap would otherwise report 201 of 10,001."""
+    agent_json = {
+        "nodes": [{"id": "node-1", "block_id": "block-1", "input_default": {}}],
+        "links": [],
+    }
+    listed = [f"Fixed thing {i}" for i in range(AgentFixer.MAX_FIXES_LOGGED)]
+    listed.append("... and 9801 more fix(es) not listed.")
+
+    mock_fixer = MagicMock()
+    mock_fixer.apply_all_fixes = MagicMock(return_value=dict(agent_json))
+    mock_fixer.get_fixes_applied.return_value = listed
+    mock_fixer.fixes_count = 10_001
+
+    mock_validator = MagicMock()
+    mock_validator.validate.return_value = (True, None)
+    mock_validator.errors = []
+
+    with (
+        patch(
+            "backend.copilot.tools.fix_agent.get_blocks_as_dicts",
+            return_value=[],
+        ),
+        patch(
+            "backend.copilot.tools.fix_agent.AgentFixer",
+            return_value=mock_fixer,
+        ),
+        patch(
+            "backend.copilot.tools.fix_agent.AgentValidator",
+            return_value=mock_validator,
+        ),
+    ):
+        result = await tool._execute(
+            user_id=_TEST_USER_ID,
+            session=session,
+            agent_json=agent_json,
+        )
+
+    assert isinstance(result, FixResultResponse)
+    assert result.fix_count == 10_001
+    assert "Applied 10001 fix(es)" in result.message
+    assert len(result.fixes_applied) == AgentFixer.MAX_FIXES_LOGGED + 1

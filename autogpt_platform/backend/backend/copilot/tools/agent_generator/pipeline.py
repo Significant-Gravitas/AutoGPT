@@ -145,7 +145,7 @@ async def fix_validate_and_save(
         )
         fixes = fixer.get_fixes_applied()
         if fixes:
-            logger.info(f"Applied {len(fixes)} auto-fixes to agent JSON")
+            logger.info(f"Applied {fixer.fixes_count} auto-fixes to agent JSON")
     except Exception as e:
         logger.warning(f"Auto-fix failed: {e}")
         # The fixes run in order, so one that raised before the model fix
