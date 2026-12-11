@@ -638,6 +638,8 @@ async def _one(
 def _row_where(
     user_id: str, collection_id: str, *, key: str | None, row_id: str | None
 ) -> Any:
+    # A blank id is an unset input (a cleared builder field), so the key names the row.
+    row_id = row_id or None
     if key is None and row_id is None:
         raise CollectionError("Name the row by its key or its id")
     where: dict[str, Any] = {"userId": user_id, "collectionId": collection_id}

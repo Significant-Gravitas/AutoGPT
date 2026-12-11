@@ -614,6 +614,37 @@ async def test_a_delete_block_given_a_key_and_an_id_deletes_only_the_id(ledger):
     assert sorted(r.key or "" for r in left.rows) == ["INV-1", "INV-3"]
 
 
+async def test_the_get_and_update_blocks_given_a_blank_id_find_the_row_by_its_key(
+    ledger,
+):
+    user_id, _ = ledger
+
+    async def run(block: Any, **inputs: Any) -> dict[str, Any]:
+        data = block.input_schema(
+            collection="Invoices", key="INV-2", row_id="", **inputs
+        )
+        return dict(
+            [
+                output
+                async for output in block.run(
+                    data,
+                    user_id=user_id,
+                    graph_id=f"{COPILOT_SESSION_PREFIX}blank-id",
+                    execution_context=ExecutionContext(user_id=user_id),
+                )
+            ]
+        )
+
+    with patch(
+        "backend.blocks.collections.is_feature_enabled", AsyncMock(return_value=True)
+    ):
+        await run(UpdateCollectionRowBlock(), values={"supplier": "Nordkai Freight"})
+        read = await run(GetCollectionRowBlock())
+
+    assert read["row"]["invoice_no"] == "INV-2"
+    assert read["row"]["supplier"] == "Nordkai Freight"
+
+
 async def test_page_sections_read_the_collection_for_its_owner(ledger):
     user_id, collection = ledger
     source = {"type": "collection", "id": collection}
