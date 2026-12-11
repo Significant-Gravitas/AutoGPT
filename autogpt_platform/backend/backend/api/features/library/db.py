@@ -1662,8 +1662,8 @@ async def _fetch_user_folders(
     if extra_where:
         where_clause.update(extra_where)
     if organization_id is not None:
-        # Orgless rows show under every org of their owner only (userId is always
-        # in the where); create_folder still writes them, so they are not just legacy.
+        # Orgless rows, written before folders carried an org, show under every
+        # org of their owner only (userId is always in the where).
         where_clause["AND"] = [
             {"OR": [{"organizationId": organization_id}, {"organizationId": None}]}
         ]
@@ -1730,14 +1730,16 @@ async def create_folder(
         icon: Optional icon identifier.
         color: Optional hex color code.
         organization_id, team_id: Tenancy to tag the folder with; without
-            them the user's personal org and its default team.
+            them the user's personal org and its default team. A folder in a
+            parent that has an org takes the parent's org and team instead.
 
     Returns:
         The created LibraryFolder.
 
     Raises:
         FolderAlreadyExistsError: If a folder with this name already exists.
-        NotFoundError: If the parent folder doesn't exist.
+        NotFoundError: If the parent folder doesn't exist, or is in another
+            org than the one given.
     """
     _check_folder_write(
         library_model.FolderCreateRequest,
@@ -1751,7 +1753,13 @@ async def create_folder(
     # Authorization: FK only checks existence, not ownership.
     # Verify the parent belongs to this user to prevent cross-user nesting.
     if parent_id:
-        await get_folder(parent_id, user_id)
+        parent = await get_folder(parent_id, user_id)
+        if parent.organization_id:
+            # Folder trees are read per org, so a folder in another org than
+            # its parent's would drop out of the parent's tree.
+            if organization_id and organization_id != parent.organization_id:
+                raise NotFoundError(f"Folder #{parent_id} not found")
+            organization_id, team_id = parent.organization_id, parent.team_id
 
     organization_id, team_id = await tenancy_for_new_row(
         user_id, organization_id, team_id

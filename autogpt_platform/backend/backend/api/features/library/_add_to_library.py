@@ -222,6 +222,11 @@ async def add_graph_to_library(
         organization_id, team_id = await tenancy_for_new_row(
             user_id, organization_id, team_id
         )
+    elif organization_id is None:
+        raise ValueError(
+            "A library entry added in a transaction needs its organization "
+            "resolved before the transaction"
+        )
     create_data, update_data = await _library_agent_payloads(
         graph_model, user_id, settings_json, marketplace, organization_id, team_id
     )
@@ -252,7 +257,7 @@ async def _library_agent_payloads(
     user_id: str,
     settings_json: SafeJson,
     marketplace: dict[str, str | None],
-    organization_id: str | None,
+    organization_id: str,
     team_id: str | None = None,
 ) -> tuple[dict, dict]:
     create_data = {

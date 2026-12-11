@@ -14,6 +14,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from prisma.enums import AgentExecutionStatus, APIKeyPermission, SubmissionStatus
 from prisma.models import (
+    AgentGraph,
     AgentGraphExecution,
     APIKey,
     LibraryAgent,
@@ -38,11 +39,12 @@ from backend.data.auth import api_key
 
 class Setup(BaseModel):
     """A user in two organizations. In ``home`` they keep a workflow, one they
-    submitted to the marketplace (so also in their library), and a run of each and
-    of another creator's marketplace workflow they keep in their library; one run
-    of their ``home`` workflow was recorded in ``elsewhere``. In ``elsewhere`` they
-    keep a workflow and a run of it too, and a teammate keeps a workflow and a run,
-    visible to all its members."""
+    submitted to the marketplace (so also in their library), and a run of each, of
+    a workflow from before organizations, which has none, and of another creator's
+    marketplace workflow they keep in their library; one run of their ``home``
+    workflow was recorded in ``elsewhere``. In ``elsewhere`` they keep a workflow
+    and a run of it too, and a teammate keeps a workflow and a run, visible to all
+    its members."""
 
     user: str
     home: str
@@ -69,6 +71,7 @@ async def setup() -> AsyncIterator[Setup]:
     )
     runs = {
         "workflow": await _workflow_with_run(user, home, home),
+        "untagged workflow": await _workflow_with_run(user, None, home),
         "library workflow": await _library_workflow_with_run(
             user, creator, creators_org, home
         ),
@@ -130,7 +133,9 @@ ELSEWHERE_KEYS_AND_STATUSES = [
 
 
 @pytest.mark.parametrize("key, status", KEYS_AND_STATUSES)
-@pytest.mark.parametrize("workflow", ["workflow", "library workflow"])
+@pytest.mark.parametrize(
+    "workflow", ["workflow", "untagged workflow", "library workflow"]
+)
 async def test_run_results_are_found_only_through_a_key_for_their_organization(
     setup: Setup, client: AsyncClient, workflow: str, key: str, status: int
 ):
@@ -221,13 +226,18 @@ async def test_a_workflow_is_run_only_through_a_key_for_its_organization(
 
 
 async def _workflow_with_run(
-    user_id: str, graph_org: str, run_org: str
+    user_id: str, graph_org: str | None, run_org: str
 ) -> tuple[str, str]:
     graph = await graph_db.create_graph(
         graph_db.Graph(name="Weekly report", description=""),
         user_id,
         organization_id=graph_org,
     )
+    if graph_org is None:
+        # Stands in for a workflow from before organizations, which has none.
+        await AgentGraph.prisma().update_many(
+            where={"id": graph.id}, data={"organizationId": None}
+        )
     return graph.id, await _run(user_id, graph, run_org)
 
 

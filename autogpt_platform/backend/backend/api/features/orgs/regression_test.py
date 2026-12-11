@@ -1855,6 +1855,7 @@ class TestPR10WebhookTenancy:
         mock_review.editable = True
 
         mock_actions = AsyncMock()
+        mock_actions.find_unique = AsyncMock(return_value=None)
         mock_actions.upsert = AsyncMock(return_value=mock_review)
 
         with patch(

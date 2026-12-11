@@ -40,6 +40,7 @@ from backend.integrations.providers import ProviderName
 from backend.integrations.webhooks import _base as webhooks_base
 from backend.integrations.webhooks import utils as webhooks_utils
 from backend.integrations.webhooks.github import GithubWebhooksManager
+from backend.util.exceptions import NotFoundError
 
 
 class Tenancy(BaseModel):
@@ -154,11 +155,12 @@ async def test_an_org_only_writer_given_no_org_tags_the_personal_org(user_id, wr
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_an_auto_approval_record_takes_its_runs_org(user_id):
+async def test_an_auto_approval_record_takes_its_runs_org_and_team(user_id):
     org = await prisma.organization.create(
         data={"name": "Shared", "slug": f"shared-{uuid.uuid4().hex[:8]}"}
     )
     try:
+        team_id = await _team(org.id, user_id)
         graph = await _graph(user_id)
         run = await execution_db.create_graph_execution(
             graph_id=graph.id,
@@ -167,6 +169,7 @@ async def test_an_auto_approval_record_takes_its_runs_org(user_id):
             inputs={},
             user_id=user_id,
             organization_id=org.id,
+            team_id=team_id,
         )
         node_id = str(uuid.uuid4())
         await human_review.create_auto_approval_record(
@@ -180,9 +183,44 @@ async def test_an_auto_approval_record_takes_its_runs_org(user_id):
         record = await prisma.pendinghumanreview.find_unique_or_raise(
             where={"nodeExecId": human_review.get_auto_approve_key(run.id, node_id)}
         )
-        assert (record.organizationId, record.teamId) == (org.id, None)
+        assert (record.organizationId, record.teamId) == (org.id, team_id)
     finally:
         await prisma.organization.delete_many(where={"id": org.id})
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_folder_made_in_a_parent_joins_the_parents_org_and_team(user_id):
+    """A folder made inside another by a caller that names no org, as the web
+    app's folder route does, goes where its parent is, so it shows under its
+    parent in that org's folder tree."""
+    team_org_id = await _team_org(user_id)
+    team_id = await _team(team_org_id, user_id)
+    parent = await library_db.create_folder(
+        user_id, "Clients", organization_id=team_org_id, team_id=team_id
+    )
+
+    child = await library_db.create_folder(user_id, "Acme", parent_id=parent.id)
+
+    row = await prisma.libraryfolder.find_unique_or_raise(where={"id": child.id})
+    assert (row.organizationId, row.teamId) == (team_org_id, team_id)
+    [root] = await library_db.get_folder_tree(user_id, organization_id=team_org_id)
+    assert [folder.id for folder in root.children] == [child.id]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_folder_is_not_made_in_a_parent_in_another_org(user_id):
+    team_org_id = await _team_org(user_id)
+    parent = await library_db.create_folder(
+        user_id, "Clients", organization_id=team_org_id
+    )
+    personal_org_id, _ = await tenancy_for_new_row(user_id, None)
+
+    with pytest.raises(NotFoundError):
+        await library_db.create_folder(
+            user_id, "Acme", parent_id=parent.id, organization_id=personal_org_id
+        )
+
+    assert await prisma.libraryfolder.count(where={"userId": user_id}) == 1
 
 
 @pytest.mark.asyncio(loop_scope="session")
