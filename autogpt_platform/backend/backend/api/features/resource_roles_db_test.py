@@ -5,7 +5,9 @@ rows in Postgres.
 A membership whose only role is billing manager covers spend, not workflows.
 Such a member must not see the team's workflows or runs, nor create, run,
 change, delete, publish or share workflows and runs there, whichever org or
-team a request names. Ordinary members, admins and owners keep what they had.
+team a request names. Ordinary members, admins and owners keep what they had:
+the team's workflows, and their own runs, since a run is private to whoever
+started it.
 
 Lives outside ``orgs/``, whose conftest stubs the ``server`` fixture; these
 tests need only Postgres, so they connect Prisma themselves.
@@ -413,11 +415,18 @@ async def test_a_team_billing_manager_does_not_see_the_teams_runs(api, world):
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_team_members_and_admins_still_see_the_teams_runs(api, world):
+async def test_team_members_and_admins_see_their_own_runs_in_the_team(api, world):
+    """A run is private to whoever started it: the owner, an org admin, sees
+    none of the member's runs, and the member none of the owner's."""
     w = world
-    for user in (w.member, w.owner):
+    for user, own, theirs in (
+        (w.member, w.member_run, w.owner_run),
+        (w.owner, w.owner_run, w.member_run),
+    ):
         for team in (None, w.team):
-            assert {w.owner_run, w.member_run} <= await _run_ids(api, user, w.org, team)
+            listed = await _run_ids(api, user, w.org, team)
+            assert own in listed
+            assert theirs not in listed
     detail = await _call(
         api,
         "GET",
@@ -426,8 +435,18 @@ async def test_team_members_and_admins_still_see_the_teams_runs(api, world):
         w.org,
         w.team,
     )
-    assert detail.status_code == 200, detail.text
-    assert detail.json()["inputs"] == {"brief": f"confidential notes of {w.owner}"}
+    assert detail.status_code == 404, detail.text
+    assert "confidential" not in detail.text
+    own_detail = await _call(
+        api,
+        "GET",
+        f"/graphs/{w.owner_graph}/executions/{w.owner_run}",
+        w.owner,
+        w.org,
+        w.team,
+    )
+    assert own_detail.status_code == 200, own_detail.text
+    assert own_detail.json()["inputs"] == {"brief": f"confidential notes of {w.owner}"}
 
 
 @pytest.mark.asyncio(loop_scope="session")

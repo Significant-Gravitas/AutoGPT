@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from prisma import Prisma
-from prisma.enums import APIKeyPermission
+from prisma.enums import APIKeyPermission, ResourceVisibility
 
 from backend.data import execution
 from backend.data.auth import api_key
@@ -39,7 +39,11 @@ async def owners():
         await prisma.disconnect()
 
 
-async def test_team_filter_preserves_private_run_visibility_in_postgres(owners):
+async def test_team_filter_keeps_runs_to_their_owner_unless_shared_in_postgres(
+    owners,
+):
+    """A teammate reads only the owner's run shared with the team; an expert
+    run stays the owner's even when shared."""
     owner, reader = owners
     org = await prisma.organization.create(
         data={"name": "Fixture", "slug": str(uuid4())}
@@ -70,41 +74,48 @@ async def test_team_filter_preserves_private_run_visibility_in_postgres(owners):
                 "teamId": team.id,
             }
         )
-        runs = []
-        for expert_id in (expert.id, None):
-            runs.append(
-                await prisma.agentgraphexecution.create(
-                    data={
-                        "userId": owner.id,
-                        "organizationId": org.id,
-                        "teamId": team.id,
-                        "agentGraphId": graph.id,
-                        "agentGraphVersion": graph.version,
-                        "expertId": expert_id,
-                    }
-                )
+        runs = {}
+        for name, expert_id, visibility in (
+            ("expert", expert.id, ResourceVisibility.PRIVATE),
+            ("private", None, ResourceVisibility.PRIVATE),
+            ("shared expert", expert.id, ResourceVisibility.TEAM),
+            ("shared", None, ResourceVisibility.TEAM),
+        ):
+            runs[name] = await prisma.agentgraphexecution.create(
+                data={
+                    "userId": owner.id,
+                    "organizationId": org.id,
+                    "teamId": team.id,
+                    "agentGraphId": graph.id,
+                    "agentGraphVersion": graph.version,
+                    "expertId": expert_id,
+                    "visibility": visibility,
+                }
             )
-        private, shared = runs
         scope = {"organization_id": org.id, "team_id_restriction": team.id}
         page = await execution.get_graph_executions_paginated(
             reader.id, statuses=[execution.ExecutionStatus.COMPLETED], **scope
         )
-        assert [item.id for item in page.executions] == [shared.id]
+        assert [item.id for item in page.executions] == [runs["shared"].id]
         assert page.pagination.total_items == 1
+        for name in ("expert", "private", "shared expert"):
+            run_id = runs[name].id
+            assert (
+                await execution.get_graph_execution_meta(reader.id, run_id, **scope)
+                is None
+            ), name
+            assert (
+                await execution.get_graph_execution(reader.id, run_id, True, **scope)
+                is None
+            ), name
+            assert (
+                await execution.get_graph_execution(owner.id, run_id, True, **scope)
+                is not None
+            ), name
         assert (
-            await execution.get_graph_execution_meta(reader.id, private.id, **scope)
-            is None
-        )
-        assert (
-            await execution.get_graph_execution(reader.id, private.id, True, **scope)
-            is None
-        )
-        assert (
-            await execution.get_graph_execution(owner.id, private.id, True, **scope)
-            is not None
-        )
-        assert (
-            await execution.get_graph_execution(reader.id, shared.id, True, **scope)
+            await execution.get_graph_execution(
+                reader.id, runs["shared"].id, True, **scope
+            )
             is not None
         )
     finally:
