@@ -48,8 +48,10 @@ export function ActivityTab({ expertID, expertName, isOpen }: Props) {
       {computer.isLoading || computer.isShown ? (
         <ComputerSection
           isLoading={computer.isLoading}
+          expertID={expertID}
           expertName={expertName}
           state={computer.state}
+          canWatch={computer.canWatch}
         />
       ) : null}
       {hasFailed ? (

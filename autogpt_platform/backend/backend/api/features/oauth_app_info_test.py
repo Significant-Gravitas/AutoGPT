@@ -48,6 +48,21 @@ async def test_app_info_refuses_a_redirect_uri_the_app_did_not_register(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("client_id", "local_pc"),
+    [("autogpt-local-executor", True), ("client-123", False)],
+)
+async def test_app_info_says_which_app_is_the_instances_own_for_a_computer(
+    client_id: str, local_pc: bool
+):
+    """The consent page asks about the computer for that app alone, and goes
+    by this answer: an app's name is whatever it was registered with."""
+    info = await _get_app_info(REGISTERED, client_id=client_id)
+
+    assert info.local_pc is local_pc
+
+
+@pytest.mark.asyncio
 async def test_a_self_registered_app_is_not_found_while_registration_is_off(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -250,12 +265,13 @@ async def _get_app_info(
     owner_id: str | None = "owner",
     registered: str = REGISTERED,
     also: str | None = None,
+    client_id: str = "client-123",
 ):
     now = datetime.now(UTC)
     app = OAuthApplicationInfo(
         id="app-123",
         name="Test app",
-        client_id="client-123",
+        client_id=client_id,
         redirect_uris=[registered, *([also] if also else [])],
         grant_types=["authorization_code"],
         scopes=[APIKeyPermission.READ_GRAPH],
@@ -266,5 +282,5 @@ async def _get_app_info(
     )
     with patch.object(oauth, "get_oauth_application", AsyncMock(return_value=app)):
         return await oauth.get_oauth_app_info(
-            "client-123", redirect_uri=redirect_uri, user_id="user"
+            client_id, redirect_uri=redirect_uri, user_id="user"
         )

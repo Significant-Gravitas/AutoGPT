@@ -20,7 +20,13 @@ from backend.api.features.library.exceptions import (
 )
 from backend.data import workspace_folder
 from backend.data.user import get_or_create_user
-from backend.data.workspace import create_workspace_file, get_or_create_workspace
+from backend.data.workspace import (
+    count_workspace_files,
+    create_workspace_file,
+    get_or_create_workspace,
+    list_workspace_files,
+    soft_delete_workspace_file,
+)
 from backend.data.workspace_folder import (
     apply_folder_update,
     bulk_move_files_to_folder,
@@ -328,3 +334,51 @@ async def test_attaching_folders_drops_foreign_and_deleted_ones_and_gates_on_sco
         owner.userId, ids, expert_id="exp-1"
     )
     assert [f.id for f in resolved] == [mine.id]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_file_count_answers_each_folder_filter_as_the_listing_does(
+    server: SpinTestServer,
+):
+    """The count is the total a paged listing reports, so every filter has to
+    pick the same files in both, and the right ones."""
+    workspace = await _workspace()
+    invoices = await create_folder(workspace, "Invoices")
+    receipts = await create_folder(workspace, "Receipts")
+    await _file(workspace)
+    await _file(workspace, invoices.id)
+    await _file(workspace, receipts.id)
+    await _file(workspace, receipts.id)
+    await create_workspace_file(
+        workspace_id=workspace,
+        file_id=str(uuid.uuid4()),
+        name="notes.md",
+        path=f"/notes-{uuid.uuid4().hex[:8]}.md",
+        storage_path=f"{workspace}/notes.md",
+        mime_type="text/markdown",
+        size_bytes=3,
+        is_internal=True,
+    )
+    await soft_delete_workspace_file(await _file(workspace), workspace)
+
+    expected = {
+        "everything": ({}, 5),
+        "deleted too": ({"include_deleted": True}, 6),
+        "not Otto's own": ({"include_internal": False}, 4),
+        "the root": ({"root_only": True}, 2),
+        "one folder": ({"folder_id": invoices.id}, 1),
+        "one folder over the root": ({"folder_id": invoices.id, "root_only": True}, 1),
+        "two folders": ({"folder_ids": [invoices.id, receipts.id]}, 3),
+        "two folders over the root": (
+            {"folder_ids": [invoices.id, receipts.id], "root_only": True},
+            3,
+        ),
+        "no folders": ({"folder_ids": []}, 0),
+    }
+    found = {}
+    for case, (filters, _) in expected.items():
+        listed = await list_workspace_files(workspace, **filters)
+        found[case] = (filters, len(listed))
+        assert await count_workspace_files(workspace, **filters) == len(listed), case
+
+    assert found == expected

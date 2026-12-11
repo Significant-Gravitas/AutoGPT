@@ -2,19 +2,25 @@
 `autogpt-shim doctor` — preflight checks for the shim.
 
 Probes the keychain and the directory browser (or a legacy allowed_root).
-With computer use on, it runs cua-driver's own `doctor`, starts the driver
-the way the daemon does, and on macOS reports the Accessibility and Screen
+With computer use on, which it is unless the config or the environment
+turns it off, it runs cua-driver's own `doctor`, starts the driver the way
+the daemon does, and on macOS reports the Accessibility and Screen
 Recording grants of the app that runs the shim, asking macOS to show its
 prompts when they are missing. See docs/CUA_DRIVER.md.
 
 Returns exit 0 when everything required is healthy, 78 (EX_CONFIG) when
-computer use is requested but a prerequisite is missing.
+computer use is requested but a prerequisite is missing. Requested is
+`enable_computer_use = true` in the config or the environment. Where it is
+on only because nothing turned it off, what keeps it from working is
+reported as a warning and the exit is 0: the daemon connects there, for
+files and commands, without it.
 
 Output has no emoji. A character stdout's encoding can't carry (a legacy
 Windows code page has no em dash, nor most of a path's characters) prints
 as an escape. The markers are:
   OK    everything good
-  WARN  degraded but won't block (e.g. computer-use not requested)
+  WARN  degraded but won't block (e.g. computer use that is on by default
+        and can't work on this computer)
   FAIL  required and missing
   INFO  context-only
 """
@@ -29,7 +35,7 @@ import re
 import subprocess
 import sys
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import packaged, platform_info
@@ -38,6 +44,7 @@ from .computer_use.catalog import REVIEWED_DRIVER_VERSION, same_minor
 from .computer_use.driver import (
     COMPUTER_USE_INSTALL,
     driver_environment,
+    driver_path_problem,
     ensure_executable,
     without_the_driver,
 )
@@ -67,14 +74,38 @@ def run_doctor(config: ShimConfig) -> int:
         checks.append(_check_directory_browser())
     checks.append(_check_keychain())
     plat = platform_info.detect_platform()
-    if config.enable_computer_use:
+    if not config.enable_computer_use:
+        checks.append(CheckResult("INFO", "computer_use", "turned off in config"))
+    elif "enable_computer_use" in config.model_fields_set:
         checks.extend(_check_computer_use(config, plat))
     else:
-        checks.append(CheckResult("INFO", "computer_use", "not requested in config"))
+        checks.extend(_on_by_default(_check_computer_use(config, plat)))
     _print_checks(checks)
     if any(c.blocking for c in checks):
         return EX_CONFIG
     return 0
+
+
+def _on_by_default(found: list[CheckResult]) -> list[CheckResult]:
+    """What the computer-use checks found, for a computer that has computer
+    use on only because nothing turned it off: what keeps it from working
+    is a warning, and stops nothing. The daemon connects there without it
+    (daemon.ShimDaemon._preflight_computer_use), so a computer with no
+    desktop, or an install without the driver, is not one doctor fails."""
+    if not any(check.blocking for check in found):
+        return found
+    return [
+        *(
+            replace(check, marker="WARN", blocking=False) if check.blocking else check
+            for check in found
+        ),
+        CheckResult(
+            "INFO",
+            "computer_use",
+            "on by default, and not working here (above). This computer still connects, "
+            "for files and commands. To turn it off: enable_computer_use = false in config",
+        ),
+    ]
 
 
 def _which_shim() -> CheckResult:
@@ -232,6 +263,11 @@ def _check_computer_use(config: ShimConfig, plat: str) -> list[CheckResult]:
         ]
     binary = find_driver_binary(config.cua_driver_path)
     if binary is None:
+        # A driver the config names that can't be found is not one to add:
+        # what is wrong with the path is what there is to say.
+        why = driver_path_problem(config.cua_driver_path)
+        if why is not None:
+            return [CheckResult("FAIL", "cua-driver", f"not found: {why}", blocking=True)]
         return [
             CheckResult(
                 "FAIL",
