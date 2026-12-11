@@ -8,7 +8,7 @@ import {
 import { expectTypingKept } from "@/tests/integrations/typing";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   renderHost,
@@ -204,6 +204,34 @@ describe("a key pasted into the chat box", () => {
       `Please Use this key: [${savedName}](credential://openai/${CREDENTIAL_ID}) now for invoices`,
     ]);
     expect(requests.streamBodies[0]).not.toContain(OPENAI_KEY);
+  });
+
+  it("leaves the box once saved, even when the list of connections never refreshes", async () => {
+    const requests = arrange();
+    let refreshes = 0;
+    server.use(
+      http.get("*/api/integrations/credentials", async () => {
+        if (requests.created.length > 0) {
+          refreshes += 1;
+          await delay("infinite");
+        }
+        return HttpResponse.json([]);
+      }),
+    );
+    renderHost();
+    const user = await pasteIntoComposer(`Use this key: ${OPENAI_KEY}`);
+    await user.click(
+      await screen.findByRole("button", { name: "Save as a connection" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Save connection" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(composer().textContent).toMatch(/^Use this key: OpenAI key \(/),
+    );
+    await waitFor(() => expect(refreshes).toBeGreaterThan(0));
   });
 
   it("is sent as typed, key included, when the offer is ignored", async () => {

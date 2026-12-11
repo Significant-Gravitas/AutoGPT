@@ -1,4 +1,7 @@
-import type { SaveableSecret } from "@/lib/secret-detection";
+import {
+  findSaveableSecrets,
+  type SaveableSecret,
+} from "@/lib/secret-detection";
 
 /** "OpenAI key (from chat, 10 Dec)": says where the connection came from, so
  *  it can be told apart from one added under Integrations. */
@@ -15,18 +18,27 @@ export function maskSecret(value: string) {
   return `${value.slice(0, 8)}…${value.slice(-4)}`;
 }
 
-/** Puts `replacement` wherever `secret` appears in `text`, and says where the
- *  caret belongs: just after the first one. */
+/** Puts `replacement` wherever the key `secret` appears in `text`, and says
+ *  where the caret belongs: just after the first one. A longer key that only
+ *  starts with `secret` is another key, and stays. */
 export function replaceSecret(
   text: string,
   secret: string,
   replacement: string,
 ): { value: string; caret: number } | null {
-  const first = text.indexOf(secret);
-  if (first < 0) return null;
+  const starts = findSaveableSecrets(text)
+    .filter((found) => found.secret.value === secret)
+    .map((found) => found.index);
+  if (starts.length === 0) return null;
+  let value = "";
+  let end = 0;
+  for (const start of starts) {
+    value += text.slice(end, start) + replacement;
+    end = start + secret.length;
+  }
   return {
-    value: text.split(secret).join(replacement),
-    caret: first + replacement.length,
+    value: value + text.slice(end),
+    caret: starts[0] + replacement.length,
   };
 }
 

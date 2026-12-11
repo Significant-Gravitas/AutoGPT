@@ -8,7 +8,7 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ChatContainer } from "../components/ChatContainer/ChatContainer";
 import { CopilotModals } from "../components/CopilotModals/CopilotModals";
@@ -186,6 +186,36 @@ describe("saving a pasted key", () => {
         }),
       ),
     );
+  });
+
+  test("in an expert's chat leaves the box once shared, even when the expert's list never refreshes", async () => {
+    const requests = arrange();
+    let refreshes = 0;
+    server.use(
+      http.get("*/api/experts/:expertId/credentials", async () => {
+        if (requests.grants.length > 0) {
+          refreshes += 1;
+          await delay("infinite");
+        }
+        return HttpResponse.json([]);
+      }),
+    );
+    renderChat(maria);
+    const user = await pasteKey();
+    await user.click(
+      await screen.findByRole("button", { name: "Save as a connection" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Save connection" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(screen.getByLabelText(/chat message input/i).textContent).toMatch(
+        /^Use this key: OpenAI key \(/,
+      ),
+    );
+    await waitFor(() => expect(refreshes).toBeGreaterThan(0));
   });
 
   test("in Otto's chat names Otto and shares it with no expert", async () => {
