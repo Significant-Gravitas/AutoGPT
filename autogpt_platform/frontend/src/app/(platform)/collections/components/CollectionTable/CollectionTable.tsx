@@ -7,6 +7,7 @@ import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import { useState } from "react";
 import type { PageButton } from "@/app/api/__generated__/models/pageButton";
+import { hopPaths } from "../RowButtons/helpers";
 import { useRowButtons } from "../RowButtons/useRowButtons";
 import { RowSheet } from "../RowSheet/RowSheet";
 import { useRowSheet } from "../RowSheet/useRowSheet";
@@ -31,6 +32,8 @@ interface Props {
   waiting?: number;
   filter?: Condition[];
   sort?: Sort | null;
+  /** Where a header click's sort goes when the page keeps it, as a saved view does. */
+  onSort?(sort: Sort): void;
   readOnly: boolean;
   /** A tick per row, and actions on the ticked rows together. */
   selectable?: boolean;
@@ -50,6 +53,7 @@ export function CollectionTable({
   waiting = 0,
   filter = [],
   sort = null,
+  onSort,
   readOnly,
   selectable = false,
   keyField = null,
@@ -65,6 +69,8 @@ export function CollectionTable({
     waiting,
     filter,
     sort,
+    onSort,
+    hops: hopPaths(buttons),
   });
   const [adding, setAdding] = useState(false);
   const runs = useRowButtons({
@@ -196,11 +202,18 @@ export function CollectionTable({
             <Text variant="body" tone="secondary">
               {table.isNarrowing
                 ? "Looking…"
-                : table.waitingOnly
-                  ? "No updates waiting."
-                  : "No rows."}
+                : table.narrowFailed
+                  ? "Couldn't load the matching rows."
+                  : table.waitingOnly
+                    ? "No updates waiting."
+                    : "No rows."}
             </Text>
-            {table.waitingOnly && !table.isNarrowing ? (
+            {table.narrowFailed && !table.isNarrowing ? (
+              <Button size="xs" variant="outline" onClick={table.retryNarrow}>
+                Try again
+              </Button>
+            ) : null}
+            {table.waitingOnly && !table.isNarrowing && !table.narrowFailed ? (
               <Button size="xs" variant="outline" onClick={table.toggleWaiting}>
                 Show all rows
               </Button>

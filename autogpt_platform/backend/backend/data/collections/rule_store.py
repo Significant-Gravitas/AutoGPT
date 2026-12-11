@@ -174,7 +174,10 @@ def _event_value(spec: RuleSpec, field: CollectionField | None) -> RuleValue | N
         )
     if spec.value is None:
         raise CollectionError(f"Say which value of '{field.name}' runs the rule")
-    value = coerce(field, spec.value)
+    try:
+        value = coerce(field, spec.value)
+    except (TypeError, ValueError) as e:
+        raise CollectionError(f"Field '{field.name}': {e}") from e
     value = value[0] if isinstance(value, list) and value else value
     if isinstance(value, str):
         same = [o for o in field.options if o.casefold() == value.strip().casefold()]
@@ -210,11 +213,13 @@ async def _inputs(
         )
     out: dict[str, str] = {}
     for name, source in mapping.items():
+        # A field's whole name wins over a link path, so "Company.Name" is a field.
+        whole = fields.find(source)
         link_name, _, hop = source.partition(".")
-        field = fields.require(link_name if hop else source)
-        if not hop:
-            out[name] = field.name
+        if whole is not None or not hop:
+            out[name] = (whole or fields.require(source)).name
             continue
+        field = fields.require(link_name)
         if field.type is not FieldType.LINK or field.target is None:
             raise CollectionError(f"'{field.name}' is not a link field")
         target = await Collection.prisma(tx).find_first(

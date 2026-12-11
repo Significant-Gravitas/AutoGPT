@@ -15,10 +15,12 @@ from backend.data.collections.model import (
     MAX_FILES_PER_CELL,
     MAX_FORMULA_CHARS,
     MAX_FORMULAS,
+    MAX_GROUPS,
     MAX_ROW_BYTES,
     MAX_ROWS,
     MAX_ROWS_PER_USER,
     OTTO,
+    OWNER,
     Aggregate,
     AggregateOp,
     Bucket,
@@ -33,6 +35,7 @@ from backend.data.collections.model import (
     RowNote,
     RowQuery,
     Sort,
+    expert_of,
     expert_writer,
 )
 from backend.data.collections.rule_model import (
@@ -224,7 +227,7 @@ async def _list(user_id: str, _a: dict, _w: str, session_id: str) -> ToolRespons
     found = await collections_db().list_collections(user_id)
     return CollectionsResponse(
         message=f"{len(found)} collections.", session_id=session_id, collections=found
-    ).from_outside()
+    ).from_outside(*_options(*found))
 
 
 async def _describe_one(
@@ -280,16 +283,18 @@ async def _add(
         result.collection,
         result.rows,
         result.collection.row_count,
+        sent=rows,
     )
 
 
 async def _update(
     user_id: str, args: dict, writer: str, session_id: str
 ) -> ToolResponseBase:
+    values = args.get("values") or {}
     row = await collections_db().update_row(
         user_id,
         _required(args, "collection"),
-        args.get("values") or {},
+        values,
         writer=writer,
         key=args.get("key") or None,
         row_id=args.get("row_id") or None,
@@ -298,7 +303,9 @@ async def _update(
     held = (
         f" Kept the person's value in: {', '.join(row.pending)}." if row.pending else ""
     )
-    return _rows_response(f"Updated the row.{held}", session_id, None, [row], None)
+    return _rows_response(
+        f"Updated the row.{held}", session_id, None, [row], None, sent=[values]
+    )
 
 
 async def _describe_row(
@@ -318,7 +325,7 @@ async def _describe_row(
         message=f"The row, {len(detail.notes)} notes and its newest changes.",
         session_id=session_id,
         row=detail,
-    ).from_outside()
+    ).from_outside(*_detail_outside(detail))
 
 
 async def _add_note(
@@ -349,10 +356,10 @@ async def _rules(
 
 
 async def _set_rule(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, writer: str, session_id: str
 ) -> ToolResponseBase:
     spec = RuleSpec.model_validate(args.get("rule") or {})
-    workflow = await rule_workflow(user_id, spec.workflow)
+    workflow = await rule_workflow(user_id, spec.workflow, expert_of(writer))
     rule = await collection_rules_db().set_rule(
         user_id, _required(args, "collection"), spec, workflow
     )
@@ -413,8 +420,15 @@ async def _summarize(
             bucket=summary.bucket,
             conditions=summary.conditions,
         )
+        cut = (
+            f" A summary returns at most {MAX_GROUPS} groups, the first in label "
+            "order, so later ones may be missing; narrow the conditions or use a "
+            "wider bucket."
+            if len(groups) >= MAX_GROUPS
+            else ""
+        )
         return CollectionsResponse(
-            message=f"{summary.op} by {summary.group_by}, {len(groups)} groups.",
+            message=f"{summary.op} by {summary.group_by}, {len(groups)} groups.{cut}",
             session_id=session_id,
             collection=collection,
             groups=groups,
@@ -463,7 +477,7 @@ async def _change_schema(
     )
     return CollectionsResponse(
         message=f"Changed '{changed.name}'.", session_id=session_id, collection=changed
-    ).from_outside()
+    ).from_outside(*_options(changed))
 
 
 async def _delete_collection(
@@ -609,14 +623,71 @@ def _rows_response(
     collection: CollectionInfo | None,
     rows: list[CollectionRowRecord],
     total: int | None,
+    sent: list[Any] | None = None,
 ) -> ToolResponseBase:
+    """*sent*: the rows this call wrote, in order, as Otto passed them."""
     return CollectionsResponse(
         message=message,
         session_id=session_id,
         collection=collection,
         rows=rows,
         total=total,
-    ).from_outside([row.values for row in rows], [row.pending for row in rows])
+    ).from_outside(*_outside(rows, sent or []), *_options(collection))
+
+
+def _detail_outside(detail: RowDetail) -> list[Any]:
+    """The row as a read declares it, the notes others wrote, and its history
+    but for fields only the owner ever wrote: an owner's accept records a
+    workflow's value under the owner, so the record's writer can't tell."""
+    typed = set(detail.row.typed_fields)
+    owner_text = {str(v) for f, v in detail.row.values.items() if f in typed}
+    for change in detail.history:
+        for name, c in change.changes.items():
+            if name in typed:
+                owner_text |= {str(v) for v in (c.old, c.new) if v is not None}
+    parts: list[Any] = [*_outside([detail.row], [])]
+    parts += [note.body for note in detail.notes if note.author != OWNER]
+    for change in detail.history:
+        if change.row_title not in owner_text:
+            parts.append(change.row_title)
+        parts += [
+            v
+            for name, c in change.changes.items()
+            if name not in typed
+            for v in (c.old, c.new)
+        ]
+    return parts
+
+
+def _outside(rows: list[CollectionRowRecord], sent: list[Any]) -> list[Any]:
+    """What of *rows* is outside content: every value but those the owner typed
+    in the app, and those this call sent, which Otto already holds; and the
+    title of every row they link to, which is that row's value."""
+    parts: list[Any] = []
+    for i, row in enumerate(rows):
+        own = _by_name(sent[i]) if i < len(sent) else {}
+        values = {k: v for k, v in row.outside_values().items() if not _sent(own, k, v)}
+        pending = {k: v for k, v in row.pending.items() if not _sent(own, k, v)}
+        titles = [ref.title for refs in row.links.values() for ref in refs]
+        parts += [part for part in (values, pending, titles) if part]
+    return parts
+
+
+def _by_name(values: Any) -> dict[str, Any]:
+    if not isinstance(values, dict):
+        return {}
+    return {str(k).strip().casefold(): v for k, v in values.items()}
+
+
+def _sent(own: dict[str, Any], name: str, value: Any) -> bool:
+    key = name.strip().casefold()
+    return key in own and own[key] == value
+
+
+def _options(*collections: CollectionInfo | None) -> list[list[str]]:
+    """Each field's select options, which a workflow's values add to as it
+    writes; none for a field without, so a list of plain fields is not judged."""
+    return [f.options for c in collections if c for f in c.fields if f.options]
 
 
 def _required(args: dict, name: str) -> str:

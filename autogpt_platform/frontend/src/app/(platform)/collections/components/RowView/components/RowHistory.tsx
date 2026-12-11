@@ -11,9 +11,11 @@ interface Props {
   columns: TableColumn[];
   /** Absent where the row is only shown, not edited. */
   onPutBack?(changeID: string): void;
+  /** A put back is on its way, so another click would only be refused. */
+  busy?: boolean;
 }
 
-export function RowHistory({ changes, columns, onPutBack }: Props) {
+export function RowHistory({ changes, columns, onPutBack, busy }: Props) {
   return (
     <section aria-label="History" className="flex flex-col gap-2">
       <Text variant="body" weight="medium">
@@ -37,6 +39,7 @@ export function RowHistory({ changes, columns, onPutBack }: Props) {
                   <Button
                     size="inline"
                     variant="link"
+                    disabled={busy}
                     onClick={() => onPutBack(change.id)}
                   >
                     Put it back

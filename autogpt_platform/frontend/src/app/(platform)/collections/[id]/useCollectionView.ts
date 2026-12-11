@@ -63,6 +63,8 @@ export function useCollectionView(collectionID: string, spec: ViewSpec) {
     total: rows.data?.total ?? 0,
     nextCursor: rows.data?.next_cursor ?? null,
     waiting: rows.data?.waiting ?? 0,
+    rowsError: rows.error,
+    retryRows: () => rows.refetch(),
     isLoading: collection.isLoading || rows.isLoading,
     isMissing: collection.isError,
     confirmingDelete,

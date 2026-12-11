@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { beforeEach, expect, test, vi } from "vitest";
@@ -198,6 +199,67 @@ test("a filter built with + Filter reads as a sentence and narrows the rows", as
   );
 });
 
+test("a file field's filter starts on a condition a file field takes", async () => {
+  serve();
+  server.use(
+    http.get(BASE, () =>
+      HttpResponse.json({
+        collection: {
+          ...COLLECTION,
+          fields: [...COLLECTION.fields, { name: "receipt", type: "file" }],
+        },
+        limits: null,
+      }),
+    ),
+  );
+  render(<CollectionViewPage />);
+  await screen.findByText("INV-1");
+
+  await userEvent.click(screen.getByRole("button", { name: "+ Filter" }));
+  await choose("Field", "receipt");
+  await userEvent.click(screen.getByRole("button", { name: "Add filter" }));
+
+  expect(
+    await screen.findByRole("button", {
+      name: "Remove filter: receipt is empty",
+    }),
+  ).toBeDefined();
+  await waitFor(() =>
+    expect(lastRowsWhere()?.conditions).toEqual([
+      { field: "receipt", op: "empty", value: null },
+    ]),
+  );
+});
+
+test("a day count outside 1 to 366 can't be added", async () => {
+  serve();
+  server.use(
+    http.get(BASE, () =>
+      HttpResponse.json({
+        collection: {
+          ...COLLECTION,
+          fields: [...COLLECTION.fields, { name: "due", type: "date" }],
+        },
+        limits: null,
+      }),
+    ),
+  );
+  render(<CollectionViewPage />);
+  await screen.findByText("INV-1");
+
+  await userEvent.click(screen.getByRole("button", { name: "+ Filter" }));
+  await choose("Field", "due");
+  await choose("Condition", "is in the last");
+  const add = screen.getByRole("button", { name: "Add filter" });
+  await userEvent.type(screen.getByLabelText("Days"), "0");
+  expect(add).toHaveProperty("disabled", true);
+  expect(screen.getByText("1 to 366 days")).toBeDefined();
+  await userEvent.clear(screen.getByLabelText("Days"));
+  await userEvent.type(screen.getByLabelText("Days"), "7");
+
+  expect(add).toHaveProperty("disabled", false);
+});
+
 test("written by is offered with who wrote the rows", async () => {
   serve();
   render(<CollectionViewPage />);
@@ -248,9 +310,10 @@ test("Otto fills the chips from a sentence and says what it left out", async () 
 });
 
 test("a fill Otto can't answer says so and leaves the filters alone", async () => {
-  serve();
+  serve({ views: [UNPAID] });
   render(<CollectionViewPage />);
   await screen.findByText("INV-1");
+  await userEvent.click(await screen.findByRole("button", { name: "Unpaid" }));
 
   await userEvent.type(
     screen.getByLabelText("Describe the rows you want"),
@@ -265,7 +328,35 @@ test("a fill Otto can't answer says so and leaves the filters alone", async () =
       }),
     ),
   );
-  expect(screen.queryByRole("button", { name: /^Remove filter/ })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Remove filter: status is Open" }),
+  ).toBeDefined();
+  expect(lastRowsWhere()?.conditions).toEqual(UNPAID.conditions);
+});
+
+test("a fill past the hourly limit says it's the limit", async () => {
+  serve();
+  server.use(
+    http.post(`${BASE}/filter-from-text`, () =>
+      HttpResponse.json({ detail: "Rate limit exceeded" }, { status: 429 }),
+    ),
+  );
+  render(<CollectionViewPage />);
+  await screen.findByText("INV-1");
+
+  await userEvent.type(
+    screen.getByLabelText("Describe the rows you want"),
+    "open ones",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Fill" }));
+
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "You've reached this hour's limit on filling filters",
+      }),
+    ),
+  );
 });
 
 test("hidden fields leave the table and are saved with the view", async () => {
@@ -288,6 +379,38 @@ test("hidden fields leave the table and are saved with the view", async () => {
       name: "No amounts",
       hidden: ["amount"],
     }),
+  );
+});
+
+test("hiding a field keeps what the rows were searched for", async () => {
+  serve();
+  render(<CollectionViewPage />);
+  await screen.findByText("INV-1");
+
+  await userEvent.type(screen.getByLabelText("Search rows"), "INV-2");
+  await userEvent.click(screen.getByRole("button", { name: "Fields" }));
+  await userEvent.click(screen.getByRole("checkbox", { name: "amount" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("columnheader", { name: /^amount/ })).toBeNull(),
+  );
+
+  expect(screen.getByLabelText("Search rows")).toHaveProperty("value", "INV-2");
+});
+
+test("a hidden name the collection no longer has doesn't lock the fields shown", async () => {
+  // As the page holds a view after its hidden field was renamed in the field editor.
+  serve({
+    views: [{ ...UNPAID, conditions: [], hidden: ["Supplier", "amount"] }],
+  });
+  render(<CollectionViewPage />);
+  await screen.findByText("INV-1");
+
+  await userEvent.click(await screen.findByRole("button", { name: "Unpaid" }));
+  await userEvent.click(screen.getByRole("button", { name: "Fields: 2 of 3" }));
+
+  expect(screen.getByRole("checkbox", { name: "status" })).toHaveProperty(
+    "disabled",
+    false,
   );
 });
 
@@ -337,6 +460,74 @@ test("ticked rows get one field set, then are deleted after asking", async () =>
       row_ids: ["r1"],
     }),
   );
+  // The server deleted a row INV-1 owns with it, and the message counts both.
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Deleted 2 rows; restore them from Deleted rows",
+      }),
+    ),
+  );
+});
+
+test("a field set from a picker waits for a value to be picked", async () => {
+  serve();
+  render(<CollectionViewPage />);
+  await screen.findByText("INV-1");
+
+  await userEvent.click(
+    screen.getByRole("checkbox", { name: "Select all rows shown" }),
+  );
+  const bar = within(
+    await screen.findByRole("region", { name: "Selected rows" }),
+  );
+  await userEvent.click(bar.getByRole("button", { name: "Set a field…" }));
+  fireEvent.click(screen.getByRole("combobox", { name: "Field" }));
+  fireEvent.click(await screen.findByRole("option", { name: "status" }));
+
+  const set = screen.getByRole("button", { name: "Set on 2 rows" });
+  expect(set).toHaveProperty("disabled", true);
+  await choose("Value", "Paid");
+  expect(set).toHaveProperty("disabled", false);
+});
+
+test("an option with a comma in it is set as one option", async () => {
+  serve();
+  server.use(
+    http.get(BASE, () =>
+      HttpResponse.json({
+        collection: {
+          ...COLLECTION,
+          fields: [
+            ...COLLECTION.fields,
+            { name: "teams", type: "multi_select", options: ["Sales, North"] },
+          ],
+        },
+        limits: null,
+      }),
+    ),
+  );
+  render(<CollectionViewPage />);
+  await screen.findByText("INV-1");
+
+  await userEvent.click(
+    screen.getByRole("checkbox", { name: "Select all rows shown" }),
+  );
+  const bar = within(
+    await screen.findByRole("region", { name: "Selected rows" }),
+  );
+  await userEvent.click(bar.getByRole("button", { name: "Set a field…" }));
+  fireEvent.click(screen.getByRole("combobox", { name: "Field" }));
+  fireEvent.click(await screen.findByRole("option", { name: "teams" }));
+  await choose("Value", "Sales, North");
+  await userEvent.click(screen.getByRole("button", { name: "Set on 2 rows" }));
+
+  await waitFor(() =>
+    expect(sent.find((s) => s.path === "/rows/set")?.body).toMatchObject({
+      field: "teams",
+      value: ["Sales, North"],
+    }),
+  );
 });
 
 test("a board view is drawn from the page's own board", async () => {
@@ -353,6 +544,59 @@ test("a board view is drawn from the page's own board", async () => {
   );
   expect(await screen.findByText("INV-2")).toBeDefined();
   expect(screen.queryByRole("columnheader", { name: /^invoice/ })).toBeNull();
+});
+
+test("a chart totals a number field with a colon in its name", async () => {
+  serve();
+  server.use(
+    http.get(BASE, () =>
+      HttpResponse.json({
+        collection: {
+          ...COLLECTION,
+          fields: [
+            ...COLLECTION.fields,
+            { name: "amount:net", type: "number" },
+          ],
+        },
+        limits: null,
+      }),
+    ),
+  );
+  render(<CollectionViewPage />);
+  await screen.findByText("INV-1");
+
+  await userEvent.click(screen.getByRole("button", { name: "Chart" }));
+  await choose("Value", "Total amount:net");
+
+  await waitFor(() =>
+    expect(
+      sent.filter((s) => s.path === "/views/resolve").at(-1)?.body,
+    ).toMatchObject({
+      view: { kind: "chart", value: "sum", value_field: "amount:net" },
+    }),
+  );
+});
+
+test("a view that couldn't be drawn can be tried again", async () => {
+  serve();
+  server.use(
+    http.post(
+      `${BASE}/views/resolve`,
+      () => HttpResponse.json({ detail: "Busy" }, { status: 503 }),
+      { once: true },
+    ),
+  );
+  render(<CollectionViewPage />);
+  await screen.findByText("INV-1");
+
+  await userEvent.click(screen.getByRole("button", { name: "Board" }));
+  const rows = within(screen.getByRole("region", { name: "Rows" }));
+  await userEvent.click(await rows.findByRole("button", { name: "Try Again" }));
+
+  await waitFor(() =>
+    expect(rows.queryByRole("button", { name: "Try Again" })).toBeNull(),
+  );
+  expect(await rows.findByText("INV-2")).toBeDefined();
 });
 
 test("the view goes on a new page, with a link to it", async () => {
@@ -413,6 +657,58 @@ test("a saved view opens with its filters, and Update saves what changed", async
   );
 });
 
+test("a header sort is kept in the view it's saved as", async () => {
+  serve();
+  render(<CollectionViewPage />);
+  await screen.findByText("INV-1");
+
+  await userEvent.click(screen.getByRole("button", { name: "Sort by amount" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Save as view" }),
+  );
+  await userEvent.type(screen.getByLabelText("View name"), "By amount");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+  await waitFor(() =>
+    expect(sent.find((s) => s.path === "/views")?.body).toMatchObject({
+      name: "By amount",
+      sort: { field: "amount", direction: "asc" },
+    }),
+  );
+});
+
+test("a view that couldn't be deleted stays open with its changes", async () => {
+  serve({ views: [UNPAID] });
+  server.use(
+    http.delete(`${BASE}/views/:viewID`, () =>
+      HttpResponse.json({ detail: "down" }, { status: 503 }),
+    ),
+  );
+  render(<CollectionViewPage />);
+  await screen.findByText("INV-1");
+
+  await userEvent.click(await screen.findByRole("button", { name: "Unpaid" }));
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "Remove filter: status is Open",
+    }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Unpaid actions" }));
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Delete view" }),
+  );
+
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ variant: "destructive" }),
+    ),
+  );
+  expect(
+    screen.getByRole("button", { name: "Unpaid" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+  expect(screen.getByRole("button", { name: "Update Unpaid" })).toBeDefined();
+});
+
 test("ticked rows are let go when the filter changes", async () => {
   serve({
     fill: {
@@ -438,6 +734,112 @@ test("ticked rows are let go when the filter changes", async () => {
   await waitFor(() =>
     expect(screen.queryByRole("region", { name: "Selected rows" })).toBeNull(),
   );
+});
+
+test("a row ticked before a new filter's rows arrive is let go when they do", async () => {
+  serve({
+    fill: {
+      conditions: [{ field: "status", op: "is", value: "Paid" }],
+      sort: null,
+      left_out: [],
+    },
+  });
+  let arrive!: () => void;
+  const narrowed = new Promise<void>((resolve) => {
+    arrive = () => resolve();
+  });
+  server.use(
+    http.get(`${BASE}/rows`, async ({ request }) => {
+      await note(request);
+      if (!new URL(request.url).searchParams.get("where")) {
+        return HttpResponse.json({ rows: [OKO, LUMEN], total: 2, waiting: 0 });
+      }
+      await narrowed;
+      return HttpResponse.json({ rows: [LUMEN], total: 1, waiting: 0 });
+    }),
+  );
+  render(<CollectionViewPage />);
+  await screen.findByText("INV-1");
+
+  await userEvent.type(
+    screen.getByLabelText("Describe the rows you want"),
+    "paid ones",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Fill" }));
+  await screen.findByRole("button", { name: "Remove filter: status is Paid" });
+  // The paid rows are still on their way, so INV-1 still shows and can be ticked.
+  await userEvent.click(screen.getByRole("checkbox", { name: "Select INV-1" }));
+  expect(
+    await screen.findByRole("region", { name: "Selected rows" }),
+  ).toBeDefined();
+  arrive();
+
+  await waitFor(() => expect(screen.queryByText("INV-1")).toBeNull());
+  expect(screen.queryByRole("region", { name: "Selected rows" })).toBeNull();
+});
+
+test("the page choices are one tab stop, moved through with the arrow keys", async () => {
+  serve({ pages: [{ id: "page-3", title: "Month end" }] });
+  render(<CollectionViewPage />);
+  await screen.findByText("INV-1");
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "All rows actions" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Add to a page" }),
+  );
+  const monthEnd = await screen.findByRole("radio", { name: "Month end" });
+  expect(monthEnd.getAttribute("tabindex")).toBe("-1");
+  screen.getByRole("radio", { name: "A new page" }).focus();
+  await userEvent.keyboard("{ArrowDown}");
+
+  expect(monthEnd.getAttribute("aria-checked")).toBe("true");
+  expect(document.activeElement).toBe(monthEnd);
+});
+
+test("an add that answers after Cancel isn't shown the next time", async () => {
+  serve();
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => {
+    answer = () => resolve();
+  });
+  server.use(
+    http.post(`${BASE}/views/add-to-page`, async ({ request }) => {
+      await note(request);
+      await answered;
+      return HttpResponse.json({
+        id: "page-9",
+        title: "Invoices",
+        sections: [],
+      });
+    }),
+  );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(<CollectionViewPage />, { queryClient });
+  await screen.findByText("INV-1");
+  async function openAdd() {
+    await userEvent.click(
+      screen.getByRole("button", { name: "All rows actions" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Add to a page" }),
+    );
+  }
+
+  await openAdd();
+  await userEvent.click(await screen.findByRole("button", { name: "Add" }));
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  answer();
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  await openAdd();
+
+  expect(
+    await screen.findByRole("radio", { name: "A new page" }),
+  ).toBeDefined();
+  expect(screen.queryByRole("link", { name: "Open the page" })).toBeNull();
 });
 
 test("the view goes on a page you already have", async () => {

@@ -117,12 +117,15 @@ export function ViewTabs(props: Props) {
           if (saved) setNaming(null);
         }}
       />
-      <AddToPageDialog
-        open={adding}
-        collectionID={collectionID}
-        spec={{ ...spec, name: view?.name ?? props.collectionName }}
-        onClose={() => setAdding(false)}
-      />
+      {/* Mounted only while open, so an add answering after Cancel can't show next time. */}
+      {adding ? (
+        <AddToPageDialog
+          open={adding}
+          collectionID={collectionID}
+          spec={{ ...spec, name: view?.name ?? props.collectionName }}
+          onClose={() => setAdding(false)}
+        />
+      ) : null}
     </div>
   );
 }

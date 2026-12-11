@@ -107,7 +107,7 @@ _RECENT_FETCHED = 30
 _ACTIVITY_DAYS = 30
 _MAX_TABLE_ROWS = 20
 _MAX_CHART_POINTS = 50
-_MAX_ROW_VALUE = 500
+_NON_TEXT = frozenset({"array", "boolean", "integer", "number", "object"})
 _PERIODS = {"today": None, "7d": 7, "30d": 30}
 
 
@@ -237,6 +237,10 @@ async def _resolve(
     return await _EXPERT_KINDS[type(section)](index, section, found, reader)
 
 
+_LATEST_PAGE = 10
+_LATEST_SCANNED = 100
+
+
 class _Reader:
     """Reads shared by a page's sections, each fetched once per page read."""
 
@@ -253,8 +257,6 @@ class _Reader:
         return self._once(("recent", graph_id), lambda: self._recent(graph_id))
 
     def latest(self, graph_id: str) -> Awaitable[GraphExecution | None]:
-        if graph_id in self._followed:
-            return _done(self._followed[graph_id])
         return self._once(("latest", graph_id), lambda: self._latest(graph_id))
 
     def full(self, run_id: str) -> Awaitable[GraphExecution | None]:
@@ -277,14 +279,29 @@ class _Reader:
         return [run for run in runs if not run.is_dry_run]
 
     async def _latest(self, graph_id: str) -> GraphExecution | None:
-        finished = await execution_db().get_graph_executions(
-            graph_id=graph_id,
-            user_id=self.user_id,
-            statuses=[ExecutionStatus.COMPLETED],
-            limit=5,
-        )
-        run_id = next((run.id for run in finished if not run.is_dry_run), None)
-        return await self.full(run_id) if run_id else None
+        followed = self._followed.get(graph_id)
+        if followed is not None and followed.status not in _FINISHED:
+            return followed
+        newest = await self._newest_finished(graph_id)
+        # A run started from the page shows until a later one finishes.
+        if followed is not None and (newest is None or not _later(newest, followed)):
+            return followed
+        return await self.full(newest.id) if newest else None
+
+    async def _newest_finished(self, graph_id: str) -> GraphExecutionMeta | None:
+        # The query can't filter dry runs (a stats flag), so page past a streak of them.
+        for offset in range(0, _LATEST_SCANNED, _LATEST_PAGE):
+            finished = await execution_db().get_graph_executions(
+                graph_id=graph_id,
+                user_id=self.user_id,
+                statuses=[ExecutionStatus.COMPLETED],
+                limit=_LATEST_PAGE,
+                offset=offset,
+            )
+            newest = next((run for run in finished if not run.is_dry_run), None)
+            if newest is not None or len(finished) < _LATEST_PAGE:
+                return newest
+        return None
 
 
 async def _run_form(
@@ -301,7 +318,7 @@ async def _run_form(
     fields = []
     for f in section.fields:
         bound = (
-            await _bound_value(f.from_output, sources, reader)
+            await _bound_value(f.from_output, inputs[f.input], sources, reader)
             if f.from_output
             else None
         )
@@ -496,6 +513,9 @@ async def _run_history(
     )
 
 
+_MAX_COUNTED_RUNS = 1000
+
+
 async def _run_numbers(
     index: int,
     section: RunNumbersSection,
@@ -510,13 +530,15 @@ async def _run_numbers(
         if days
         else now.replace(hour=0, minute=0, second=0, microsecond=0)
     )
-    runs = await execution_db().get_graph_executions(
+    fetched = await execution_db().get_graph_executions(
         graph_id=agent.graph_id,
         user_id=reader.user_id,
         created_time_gte=since,
-        limit=1000,
+        limit=_MAX_COUNTED_RUNS,
     )
-    runs = [run for run in runs if not run.is_dry_run]
+    # At the cap the counts are a floor, and say so.
+    more = "+" if len(fetched) >= _MAX_COUNTED_RUNS else ""
+    runs = [run for run in fetched if not run.is_dry_run]
     finished = [r for r in runs if r.status in _FINISHED]
     succeeded = sum(r.status == ExecutionStatus.COMPLETED for r in finished)
     spent = sum(r.stats.cost for r in runs if r.stats)
@@ -524,9 +546,9 @@ async def _run_numbers(
     block = StatsBlock(
         type="stats",
         items=[
-            StatItem(label="Runs", value=f"{len(runs):,}"),
+            StatItem(label="Runs", value=f"{len(runs):,}{more}"),
             StatItem(label="Succeeded", value=rate),
-            StatItem(label="Spent", value=f"${spent / 100:,.2f}"),
+            StatItem(label="Spent", value=f"${spent / 100:,.2f}{more}"),
         ],
     )
     return PageRunNumbers(
@@ -729,13 +751,11 @@ _EXPERT_KINDS: dict[type, Callable[..., Awaitable[PageSection]]] = {
 async def _waiting(
     index: int, section: WaitingSection, sources: PageSources, reader: _Reader
 ) -> PageWaiting:
-    reviews = await review_db().get_pending_reviews_for_user(reader.user_id, 1, 50)
-    scope_name = None
+    scope_name = graph_id = run_ids = expert_id = None
     if section.workflow:
         agent = sources.workflows[section.workflow]
         assert agent is not None
-        reviews = [r for r in reviews if r.graph_id == agent.graph_id]
-        scope_name = agent.name
+        scope_name, graph_id = agent.name, agent.graph_id
     elif section.expert:
         expert = sources.experts[section.expert]
         assert expert is not None
@@ -743,11 +763,18 @@ async def _waiting(
             user_id=reader.user_id,
             expert_id=expert.id,
             statuses=[ExecutionStatus.REVIEW],
-            limit=50,
         )
-        ids = {run.id for run in paused}
-        reviews = [r for r in reviews if r.graph_exec_id in ids]
-        scope_name = expert.name
+        scope_name, run_ids = expert.name, [run.id for run in paused]
+        expert_id = expert.id
+    # Scoped in the query: filtered after it, newer approvals elsewhere fill the page.
+    reviews = await review_db().get_pending_reviews_for_user(
+        reader.user_id,
+        1,
+        50,
+        graph_id=graph_id,
+        graph_exec_ids=run_ids,
+        chat_expert_id=expert_id,
+    )
     return PageWaiting(
         kind="waiting", index=index, scope_name=scope_name, reviews=reviews
     )
@@ -772,7 +799,9 @@ def _notice(
     )
 
 
-async def _bound_value(ref: Any, sources: PageSources, reader: _Reader) -> str | None:
+async def _bound_value(
+    ref: Any, schema: dict[str, Any], sources: PageSources, reader: _Reader
+) -> Any:
     target = sources.workflows.get(ref.workflow)
     if target is None:
         return None
@@ -780,8 +809,7 @@ async def _bound_value(ref: Any, sources: PageSources, reader: _Reader) -> str |
     values = run.outputs.get(ref.output) if run else None
     if not values:
         return None
-    value = values[-1]
-    return value if isinstance(value, str) else json.dumps(value, default=str)
+    return _as_input(values[-1], schema)
 
 
 def _row_run(
@@ -789,6 +817,7 @@ def _row_run(
 ) -> RowRun:
     action = card.row_action
     assert action is not None
+    schema = (target.input_schema.get("properties") or {}).get(action.input) or {}
     return RowRun(
         block_index=block_index,
         label=action.label,
@@ -796,10 +825,20 @@ def _row_run(
         graph_id=target.graph_id,
         graph_version=target.graph_version,
         input=action.input,
-        values=[
-            _clip(_format(_cell(row, action.column)), _MAX_ROW_VALUE) for row in rows
-        ],
+        values=[_as_input(_cell(row, action.column), schema) for row in rows],
     )
+
+
+def _as_input(value: Any, schema: dict[str, Any]) -> Any:
+    # A text input takes any other value as JSON; every other input keeps its type.
+    if isinstance(value, str) or not _takes_text(schema):
+        return value
+    return json.dumps(value, default=str)
+
+
+def _takes_text(schema: dict[str, Any]) -> bool:
+    types = {schema.get("type"), *(s.get("type") for s in schema.get("anyOf") or [])}
+    return "string" in types and not types & _NON_TEXT
 
 
 def _page_run(run: GraphExecutionMeta) -> PageRun:
@@ -996,10 +1035,9 @@ def _first(*values: Any) -> Any:
     return next((v for v in values if v is not None and v != ""), None)
 
 
-def _done(value: Any) -> "asyncio.Future[Any]":
-    future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-    future.set_result(value)
-    return future
+def _later(run: GraphExecutionMeta, than: GraphExecutionMeta) -> bool:
+    never = datetime.min.replace(tzinfo=UTC)
+    return (run.started_at or never) > (than.started_at or never)
 
 
 async def owner_today(user_id: str) -> date:

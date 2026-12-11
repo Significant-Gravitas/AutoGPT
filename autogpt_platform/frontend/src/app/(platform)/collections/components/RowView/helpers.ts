@@ -34,9 +34,9 @@ export function rowTitle(
   columns: TableColumn[],
   row: TableRow,
 ) {
-  const names = [info.title_field, info.key_field];
   const column =
-    columns.find((c) => names.includes(c.field)) ??
+    columns.find((c) => c.field === info.title_field) ??
+    columns.find((c) => c.field === info.key_field) ??
     columns.find((c) => c.type === "text");
   return (column ? rowText(column, row) : "") || row.key || "Untitled";
 }
@@ -56,7 +56,8 @@ export function writerLabel(writer: string) {
 export function changeSource(change: RowChange) {
   return sourceLink({
     run_id: change.ran?.run_id ?? change.run_id,
-    library_agent_id: change.ran?.library_agent_id ?? change.library_agent_id,
+    // Resolved when read: a run whose workflow left the library has no page.
+    library_agent_id: change.library_agent_id,
     session_id: change.session_id,
   });
 }
@@ -88,7 +89,9 @@ export function changeLines(
     if (change.kind === "accepted")
       return `You used the newer ${field}: ${now}`;
     if (change.kind === "link_cleared") {
-      return `${field} no longer links to ${was}, which was deleted`;
+      const gone = removedLinks(values.old, values.new);
+      const verb = gone.length === 1 ? "was" : "were";
+      return `${field} no longer links to ${shown(column, gone)}, which ${verb} deleted`;
     }
     if (change.kind === "relinked") {
       return `${field} links to ${now} again, which was restored`;
@@ -98,12 +101,34 @@ export function changeLines(
   });
 }
 
+/** The linked rows in *old* that *now* no longer has, each counted once. */
+function removedLinks(old: unknown, now: unknown) {
+  const kept = asList(now);
+  return asList(old).filter((title) => {
+    const at = kept.indexOf(title);
+    if (at === -1) return true;
+    kept.splice(at, 1);
+    return false;
+  });
+}
+
+function asList(value: unknown): unknown[] {
+  if (value === null || value === undefined) return [];
+  return Array.isArray(value) ? [...value] : [value];
+}
+
 function shown(column: TableColumn | undefined, value: unknown) {
   if (value === null || value === undefined || value === "") return "nothing";
-  if (column?.type === "link" || column?.type === "file") {
-    return Array.isArray(value) ? value.map(String).join(", ") : String(value);
-  }
-  const text = column ? cellText(column, value) : String(value);
+  // History keeps a value as written: "no", from before the field was a
+  // checkbox, and a whole address, where a table cell shows only its host.
+  const text =
+    column?.type === "link" || column?.type === "file"
+      ? asList(value).map(String).join(", ")
+      : column &&
+          column.type !== "url" &&
+          (column.type !== "checkbox" || typeof value === "boolean")
+        ? cellText(column, value)
+        : String(value);
   if (text.length > SHOWN_CHARS) return `${text.slice(0, SHOWN_CHARS)}\u2026`;
   return text || "nothing";
 }

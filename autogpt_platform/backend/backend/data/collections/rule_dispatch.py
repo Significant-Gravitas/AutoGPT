@@ -60,6 +60,13 @@ async def claim_rule_starts(
         changes = await CollectionRowChange.prisma(tx).find_many(
             where={"id": {"in": ids}}, order=[{"at": "asc"}, {"id": "asc"}]
         )
+        # Owners locked in order: a second dispatcher (a pod beside its replacement)
+        # counts their fires only after this commits. execute_raw: the lock is void.
+        for owner in sorted({c.userId for c in changes}):
+            await tx.execute_raw(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                f"collection-rules:{owner}",
+            )
         listening = await CollectionRule.prisma(tx).find_many(
             where={
                 "collectionId": {"in": list({c.collectionId for c in changes})},
@@ -148,10 +155,13 @@ async def rule_started(fire_id: str, run_id: str) -> None:
 async def rule_start_failed(fire_id: str, reason: str) -> None:
     """Record why the run didn't start; the fifth failure in a row pauses the rule."""
     async with transaction() as tx:
-        fire = await CollectionRuleFire.prisma(tx).update(
-            where={"id": fire_id}, data={"status": "failed", "error": reason[:500]}
+        # Only from claimed: a call retried after its first try committed counts once.
+        failed = await CollectionRuleFire.prisma(tx).update_many(
+            where={"id": fire_id, "status": "claimed"},
+            data={"status": "failed", "error": reason[:500]},
         )
-        if fire is not None:
+        fire = await CollectionRuleFire.prisma(tx).find_unique(where={"id": fire_id})
+        if failed and fire is not None:
             await _count_failure(tx, fire.ruleId, reason)
 
 
@@ -336,14 +346,18 @@ async def _inputs(rule: CollectionRule, row: CollectionRow) -> dict[str, Any]:
     assert rule.Collection is not None
     fields = FieldSet(stored_fields(rule.Collection.fields))
     mapping = {k: str(v) for k, v in _as_dict(rule.inputs).items()}
-    hops = await links.hop_values(
-        rule.userId, [row], fields, [s for s in mapping.values() if "." in s]
-    )
+    # As the rule was checked: a field's whole name wins over a link path.
+    paths = [s for s in mapping.values() if "." in s and fields.find(s) is None]
+    hops = await links.hop_values(rule.userId, [row], fields, paths)
     data = _as_dict(row.data)
     values: dict[str, Any] = {}
     for name, source in mapping.items():
-        if "." in source:
-            values[name] = hops.get(row.id, {}).get(source)
+        if source in paths:
+            value = hops.get(row.id, {}).get(source)
+            # A hop carries no field type; only a file cell holds file references.
+            values[name] = (
+                files.first_reference(value) if files.holds_files(value) else value
+            )
             continue
         field = fields.find(source)
         value = data.get(field.name) if field else None

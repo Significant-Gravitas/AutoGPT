@@ -3,6 +3,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Switch } from "@/components/atoms/Switch/Switch";
 import { Text } from "@/components/atoms/Text/Text";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { Delete02Icon } from "@hugeicons/core-free-icons";
 import { ruleSentence, runsLine } from "./helpers";
 import { useRulesPanel } from "./useRulesPanel";
@@ -24,7 +25,17 @@ export function RulesPanel({ collectionID }: Props) {
         &ldquo;When a deal moves to Closed won, run Send welcome pack.&rdquo; or
         &ldquo;Three days before an invoice is due, run Send reminder.&rdquo;
       </Text>
-      {!panel.isLoading && panel.rules.length === 0 ? (
+      {panel.error ? (
+        <ErrorCard
+          context="your rules"
+          httpError={{
+            message:
+              panel.error instanceof Error ? panel.error.message : undefined,
+          }}
+          onRetry={panel.retry}
+        />
+      ) : null}
+      {!panel.isLoading && !panel.error && panel.rules.length === 0 ? (
         <Text variant="small" tone="secondary">
           No rules yet.
         </Text>

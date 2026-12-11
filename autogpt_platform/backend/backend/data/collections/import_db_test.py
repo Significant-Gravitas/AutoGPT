@@ -78,12 +78,17 @@ async def test_a_file_becomes_a_new_collection_with_the_chosen_types_and_key(
     assert "paid" not in by_key["INV-3"]
 
 
+@pytest.mark.parametrize(
+    "file, key",
+    [(INVOICES, "supplier"), (b"id,name\n01,Oko\n1,Lumen\n", "id")],
+    ids=["same text", "same number"],
+)
 async def test_a_key_with_a_repeated_value_is_refused_before_anything_is_made(
-    user_id: str,
+    user_id: str, file: bytes, key: str
 ) -> None:
     with pytest.raises(CollectionError, match="empty or repeated"):
         await importing.import_csv(
-            user_id, INVOICES, ImportSettings(name="Invoices", key="supplier")
+            user_id, file, ImportSettings(name="Invoices", key=key)
         )
 
     assert await db.get_collection(user_id, "Invoices") is None
@@ -116,7 +121,8 @@ async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
     await db.edit_row(
         user_id, created.id, second.id, {"amount": 222}, based_on=second.revision
     )
-    file = b"invoice,amount,note,city\nINV-1,10,,Leiden\nINV-2,20,,\nINV-9,90,new,Delft\n,5,no key,\n"
+    # The blank line before the keyless row still counts toward its number.
+    file = b"invoice,amount,note,city\nINV-1,10,,Leiden\nINV-2,20,,\nINV-9,90,new,Delft\n\n,5,no key,\n"
 
     preview = await importing.preview(user_id, file, created.id)
     assert preview.key_field == "invoice"
@@ -128,7 +134,7 @@ async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
 
     assert (result.added, result.updated, result.held) == (1, 2, 1)
     assert result.skipped == 1
-    assert result.skipped_rows[0].line == 5
+    assert result.skipped_rows[0].line == 6
     assert "invoice" in result.skipped_rows[0].reason
     rows = await db.query_rows(user_id, created.id, RowQuery(limit=10))
     by_key = {r.values["invoice"]: r for r in rows.rows}
@@ -162,6 +168,51 @@ async def test_a_full_collection_stops_the_import_and_keeps_the_batches_before_i
     assert result.stopped is not None and "holds the most rows" in result.stopped
     rows = await db.query_rows(user_id, result.collection.id, RowQuery(limit=10))
     assert len(rows.rows) == 2
+
+
+async def test_a_row_naming_a_missing_row_is_skipped_and_every_other_row_lands(
+    user_id: str,
+) -> None:
+    await db.create_collection(
+        user_id,
+        "Companies",
+        [FieldSpec(name="domain", type=FieldType.TEXT)],
+        key_field="domain",
+    )
+    await db.write_rows(
+        user_id,
+        "Companies",
+        [{"domain": "oko.studio"}, {"domain": "lumen.io"}],
+        writer=OTTO,
+    )
+    deals = await db.create_collection(
+        user_id,
+        "Deals",
+        [
+            FieldSpec(name="deal", type=FieldType.TEXT),
+            FieldSpec(name="company", type=FieldType.LINK, target="Companies"),
+        ],
+    )
+    # Batches of 3: the bad reference is mid-batch, and two rows follow in the next.
+    file = (
+        b"deal,company\nPilot,oko.studio\nRenewal,acme.example\nAudit,lumen.io\n"
+        b"Training,oko.studio\nSupport,lumen.io\n"
+    )
+    with patch.object(importing, "IMPORT_BATCH", 3):
+        result = await importing.import_csv(
+            user_id, file, ImportSettings(collection_id=deals.id)
+        )
+
+    assert (result.added, result.skipped, result.stopped) == (4, 1, None)
+    assert result.skipped_rows[0].line == 3
+    assert "acme.example" in result.skipped_rows[0].reason
+    rows = await db.query_rows(user_id, deals.id, RowQuery(limit=10))
+    assert {r.values["deal"] for r in rows.rows} == {
+        "Pilot",
+        "Audit",
+        "Training",
+        "Support",
+    }
 
 
 async def test_a_table_otto_showed_is_kept_with_its_types_guessed(

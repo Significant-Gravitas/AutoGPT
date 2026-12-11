@@ -85,12 +85,73 @@ async def test_a_date_rules_runs_start_like_any_rules(
     db.claim_rule_starts.assert_not_awaited()
 
 
+# A run claimed this pass, or one whose start an earlier pass lost.
+@pytest.mark.parametrize("found", ["claimed", "lost"])
+async def test_a_start_that_could_not_be_recorded_leaves_the_rest_starting(
+    monkeypatch: pytest.MonkeyPatch, found: str
+):
+    starts = [_start("fire-1"), _start("fire-2")]
+    db = _db(starts) if found == "claimed" else _db([], lost=starts)
+    db.rule_started = AsyncMock(side_effect=[ConnectionError("lost"), None])
+    monkeypatch.setattr(
+        collection_rules, "get_database_manager_async_client", lambda: db
+    )
+    monkeypatch.setattr(collection_rules, "_next_sweep", 0.0)
+    add = AsyncMock(
+        side_effect=[SimpleNamespace(id="run-1"), SimpleNamespace(id="run-2")]
+    )
+    monkeypatch.setattr(collection_rules.execution_utils, "add_graph_execution", add)
+
+    claimed = await collection_rules.start_rule_runs()
+
+    assert claimed == (2 if found == "claimed" else 0)
+    started = [c.kwargs["trigger_ref"] for c in add.await_args_list]
+    assert started == ["fire-1", "fire-2"]
+    db.rule_started.assert_awaited_with("fire-2", "run-2")
+    db.rule_start_failed.assert_not_awaited()
+
+
+async def test_a_pass_looks_for_lost_starts_every_few_minutes_not_every_pass(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    db = _db([])
+    monkeypatch.setattr(
+        collection_rules, "get_database_manager_async_client", lambda: db
+    )
+    monkeypatch.setattr(collection_rules, "_next_sweep", 0.0)
+
+    await collection_rules.start_rule_runs()
+    await collection_rules.start_rule_runs()
+
+    db.restart_lost_rule_starts.assert_awaited_once()
+
+
+async def test_a_failed_look_for_lost_starts_leaves_the_pass_starting_its_claims(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    db = _db([_start("fire-1")])
+    db.restart_lost_rule_starts = AsyncMock(side_effect=ConnectionError("lost"))
+    monkeypatch.setattr(
+        collection_rules, "get_database_manager_async_client", lambda: db
+    )
+    monkeypatch.setattr(collection_rules, "_next_sweep", 0.0)
+    add = AsyncMock(return_value=SimpleNamespace(id="run-1"))
+    monkeypatch.setattr(collection_rules.execution_utils, "add_graph_execution", add)
+
+    assert await collection_rules.start_rule_runs() == 1
+
+    db.rule_started.assert_awaited_once_with("fire-1", "run-1")
+
+
 def _db(
-    starts: list[RuleStart], dated: list[RuleStart] | None = None
+    starts: list[RuleStart],
+    dated: list[RuleStart] | None = None,
+    lost: list[RuleStart] | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         claim_rule_starts=AsyncMock(return_value=starts),
         claim_date_rule_starts=AsyncMock(return_value=dated or []),
+        restart_lost_rule_starts=AsyncMock(return_value=lost or []),
         rule_started=AsyncMock(),
         rule_start_failed=AsyncMock(),
     )

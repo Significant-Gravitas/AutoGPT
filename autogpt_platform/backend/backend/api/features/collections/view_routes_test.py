@@ -17,6 +17,7 @@ from backend.api.features.pages import sources as page_sources
 from backend.api.rest_api import app as rest_app
 from backend.data.collections import db
 from backend.data.collections.model import FieldSpec, FieldType, workflow_writer
+from backend.data.collections.schema import SchemaChange
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
@@ -126,6 +127,25 @@ async def test_a_board_view_is_drawn_as_a_page_draws_it(
     columns = {c["option"]: c for c in drawn.json()["columns"]}
     assert [r["values"]["deal"] for r in columns["Open"]["rows"]] == ["Brightline"]
     assert [r["values"]["deal"] for r in columns["Won"]["rows"]] == ["Kestrel"]
+
+
+async def test_a_collection_with_no_fields_left_answers_400_not_500(
+    client: AsyncClient, deals: tuple[str, str, list[str]]
+) -> None:
+    user_id, collection_id, _ = deals
+    await db.change_schema(
+        user_id,
+        collection_id,
+        SchemaChange(remove_fields=["deal", "stage", "amount"]),
+    )
+    base = f"/api/collections/{collection_id}/views"
+    cards = {"name": "Cards", "kind": "cards"}
+
+    drawn = await client.post(f"{base}/resolve", json={"view": cards})
+    added = await client.post(f"{base}/add-to-page", json={"view": cards})
+
+    assert (drawn.status_code, added.status_code) == (400, 400)
+    assert "no fields" in drawn.json()["detail"]
 
 
 async def test_chosen_rows_are_set_then_deleted(

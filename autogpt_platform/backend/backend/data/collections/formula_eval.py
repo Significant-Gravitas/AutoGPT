@@ -107,8 +107,13 @@ class Evaluator:
 
 def _arithmetic(op: str, left: float, right: float) -> float | None:
     if op == "/":
-        return None if right == 0 else left / right
-    result = left + right if op == "+" else left - right if op == "-" else left * right
+        if right == 0:
+            return None
+        result = left / right
+    else:
+        result = (
+            left + right if op == "+" else left - right if op == "-" else left * right
+        )
     return result if math.isfinite(result) else None
 
 

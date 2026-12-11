@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 
 from backend.api.features.pages.db import RepeatedWorkflow
+from backend.copilot.expert_context import escape_prompt_xml_tags
 from backend.copilot.model import ChatSession
 from backend.copilot.service import PAGE_SUGGESTION_TAG
 from backend.data.db_accessors import pages_db
@@ -48,8 +49,10 @@ async def build_page_suggestion_notice(
 def render_page_suggestion(workflows: list[RepeatedWorkflow]) -> str:
     if not workflows:
         return ""
+    # A name is the user's text: a tag in it would cut the block short.
     lines = [
-        f"- {w.name} (library workflow {w.library_agent_id}): {_uses(w)}"
+        f"- {escape_prompt_xml_tags(w.name)} (library workflow "
+        f"{w.library_agent_id}): {_uses(w)}"
         for w in workflows
     ]
     body = "\n".join(
