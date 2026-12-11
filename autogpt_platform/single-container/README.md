@@ -47,7 +47,10 @@ below). Wait until Docker reports the container as `healthy`, then open
 [http://localhost:3000](http://localhost:3000).
 Registration starts open; the loopback-only port binding above keeps it local.
 If you expose the app to a network, anyone who can reach it can register until
-you close signup.
+you close signup. To let only your own address create an account from the first
+boot, add `-e AUTH_SIGNUP_ALLOWLIST=you@example.com` to the quick-start command.
+The address isn't verified, so keep the port private until you've signed up and
+promoted your account.
 
 After creating your account, promote it to administrator:
 

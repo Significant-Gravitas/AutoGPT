@@ -1,3 +1,10 @@
+---
+description: Start on the hosted AutoGPT Platform at platform.agpt.co with nothing to install, then chat with AutoPilot, add a Marketplace agent or build your own.
+layout:
+  description:
+    visible: false
+---
+
 # Getting Started with AutoGPT (Cloud)
 
 ## Introduction

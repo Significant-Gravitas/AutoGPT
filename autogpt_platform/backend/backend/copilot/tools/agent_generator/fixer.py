@@ -5,7 +5,7 @@ import re
 from typing import Any, Literal
 
 from backend.data.dynamic_fields import DICT_SPLIT
-from backend.data.llm_registry.llm_models import is_switched_off
+from backend.data.llm_registry.llm_models import is_switched_off, llm_model_named
 
 from .helpers import (
     AGENT_EXECUTOR_BLOCK_ID,
@@ -19,6 +19,7 @@ from .helpers import (
 )
 from .switched_off_models import (
     SwitchedOffMove,
+    block_replacement,
     canonical,
     kept_model,
     live_default,
@@ -82,7 +83,8 @@ class AgentFixer:
         # Each AI node the last fix moved off a switched-off model, for the
         # note that tells Otto the model the workflow uses now.
         self.retired_models_replaced: list[SwitchedOffMove] = []
-        # Each node's saved model, as apply_all_fixes read it before any fix.
+        # Each node's saved model as apply_all_fixes last read it, which the
+        # pipeline's retry of the model fix runs with.
         self.saved_models: dict[str, Any] = {}
 
     @staticmethod
@@ -847,7 +849,7 @@ class AgentFixer:
         self,
         agent: AgentDict,
         blocks: list[dict[str, Any]],
-        default_model: str = "gpt-4o",
+        default_model: str = "gpt-6-luna",
         saved_models: dict[str, Any] | None = None,
     ) -> AgentDict:
         """
@@ -860,7 +862,12 @@ class AgentFixer:
 
         Blocks that define their own ``enum`` constraint on the ``model`` field
         in their inputSchema (e.g. PerplexityBlock) are validated against that
-        enum instead of the generic allowed set.
+        enum instead of the generic allowed set. A ``model`` field that is
+        neither an enum nor an LLM model field (``llm_model``) is free text
+        naming a model of the block's own service, such as Jina's embedding
+        models: it keeps what was written, and a node that names none gets the
+        block's default. Another spelling the enum takes of a model the block
+        offers (a provider prefix, say) is written as the block lists it.
 
         A model the catalog has switched off is unsupported too, though the
         enum still lists it so stored workflows keep validating. It is
@@ -872,7 +879,7 @@ class AgentFixer:
         Args:
             agent: The agent dictionary to fix
             blocks: List of available blocks with their schemas
-            default_model: The fallback model to use (default "gpt-4o")
+            default_model: The fallback model to use (default "gpt-6-luna")
             saved_models: Each node's model, by node id, in the stored
                 version an edit starts from; None for new work
 
@@ -881,7 +888,7 @@ class AgentFixer:
         """
         saved_models = saved_models or {}
         generic_allowed_models = {
-            "gpt-4o",
+            "gpt-6-luna",
             "claude-opus-4-6",
             "claude-opus-5",
             "claude-opus-5-5",
@@ -932,11 +939,35 @@ class AgentFixer:
                         model_schema.get("default", block_model_enum[0]),
                         block_model_enum,
                     )
-                else:
+                elif model_schema.get("llm_model"):
+                    # Every LLM model field the platform ships has an enum of
+                    # its own. This serves a field marked llm_model without one.
                     allowed_models = generic_allowed_models
                     fallback_model = live_default(
                         default_model, sorted(generic_allowed_models)
                     )
+                else:
+                    # A free-form model field names a model of the block's own
+                    # service (a Jina embedding model, say), which no LLM list
+                    # knows: keep what the generator wrote, and give a node
+                    # that names none (no text, or blank text) the default.
+                    block_default = model_schema.get("default")
+                    names_one = isinstance(current_model, str) and bool(
+                        current_model.strip()
+                    )
+                    if not names_one and isinstance(block_default, str):
+                        # Blank text is logged as no model, not as one.
+                        self._log_model_fix(
+                            node_id,
+                            block,
+                            None if isinstance(current_model, str) else current_model,
+                            block_default,
+                            "unsupported",
+                        )
+                        input_default["model"] = block_default
+                        node["input_default"] = input_default
+                        fixed_count += 1
+                    continue
 
                 kept = kept_model(
                     current_model, saved_models.get(node_id), allowed_models
@@ -944,6 +975,13 @@ class AgentFixer:
                 fix: _ModelFix
                 if kept is not None:
                     new_model, fix = kept, "respelled"
+                # A block with a model list of its own runs a retired value it
+                # no longer lists on the replacement it names, which keeps the
+                # node's provider key: never on the default, which may not.
+                elif (
+                    moved := block_replacement(block_id, current_model, allowed_models)
+                ) is not None:
+                    new_model, fix = moved, "switched_off"
                 # Switched off means the catalog's is_enabled=False only. The
                 # block details Otto reads (run_block._offered_models_only)
                 # also hide models that aren't generally available yet; the
@@ -955,6 +993,15 @@ class AgentFixer:
                         or fallback_model
                     )
                     fix = "switched_off"
+                elif (
+                    isinstance(current_model, str)
+                    and current_model not in allowed_models
+                    and (named := llm_model_named(current_model)) is not None
+                    and named.value in allowed_models
+                ):
+                    # Another spelling the enum takes (a provider prefix, say)
+                    # of a model the block offers: written as the block lists it.
+                    new_model, fix = named.value, "respelled"
                 elif (
                     not isinstance(current_model, str)
                     or current_model not in allowed_models
@@ -1862,7 +1909,7 @@ class AgentFixer:
         # Apply OrchestratorBlock defaults BEFORE fix_ai_model_parameter so that
         # the orchestrator-specific model (claude-opus-5-5) is set first and
         # fix_ai_model_parameter sees it as a valid allowed model instead of
-        # overwriting it with the generic default (gpt-4o).
+        # overwriting it with the generic default (gpt-6-luna).
         agent = self.fix_orchestrator_blocks(agent)
 
         # Apply fixes that require blocks information

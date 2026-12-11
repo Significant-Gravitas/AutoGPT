@@ -317,33 +317,25 @@ async def test_an_approved_email_step_in_a_workflow_runs_with_its_login(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-@pytest.mark.parametrize(
-    "gate_decided", [False, True], ids=["no_gate_verdict", "unified_approvals_off"]
-)
 async def test_an_approved_email_from_a_chat_is_sent_once_with_the_users_login(
-    server: SpinTestServer, gate_decided: bool
+    server: SpinTestServer,
 ):
     """Otto asks to send an email; the chat's approval gate gives no verdict
-    (auto mode off, its default), or unified approvals are off, so the user
-    gets a card. The user approves it and Otto resumes it with no input
-    overrides. The stored payload has no login, since a chat adds the login
-    when the call runs: the email goes out once, logged in with the user's
-    SMTP login, and the approval is spent, so resuming again sends nothing."""
+    (auto mode off, its default), so the user gets a card. The user approves
+    it and Otto resumes it with no input overrides. The stored payload has no
+    login, since a chat adds the login when the call runs: the email goes out
+    once, logged in with the user's SMTP login, and the approval is spent, so
+    resuming again sends nothing."""
     user = await create_test_user()
     scope = f"smtp://{SENT_EMAIL['config']['smtp_server']}:25"
     async with _an_smtp_login(user, scope=scope) as login:
         session = make_session(user_id=user.id)
-        with patch(
-            "backend.copilot.tools.run_block.unified_approvals",
-            AsyncMock(return_value=False),
-        ):
-            asked = await RunBlockTool()._execute(
-                user_id=user.id,
-                session=session,
-                block_id=SendEmailBlock().id,
-                input_data=dict(SENT_EMAIL),
-                gate_decided=gate_decided,
-            )
+        asked = await RunBlockTool()._execute(
+            user_id=user.id,
+            session=session,
+            block_id=SendEmailBlock().id,
+            input_data=dict(SENT_EMAIL),
+        )
         assert isinstance(asked, ReviewRequiredResponse), asked
         await process_all_reviews_for_execution(
             user.id, {asked.review_id: (ReviewStatus.APPROVED, None, None)}

@@ -35,8 +35,10 @@ from backend.copilot.sdk.env import config as copilot_config
 from backend.copilot.sdk.env import without_url_credentials
 from backend.copilot.sdk.launch_env import launch_options
 from backend.data.dynamic_fields import (
+    apply_input_defaults,
     extract_base_field_name,
     get_dynamic_field_description,
+    get_dynamic_field_schema,
     is_dynamic_field,
     is_tool_pin,
 )
@@ -679,6 +681,26 @@ class OrchestratorBlock(Block):
         )
 
     @staticmethod
+    def _dynamic_pin_schema(input_schema: Any, field_name: str) -> dict[str, Any]:
+        """Tool parameter schema for a dynamic (`_#_`/`_$_`/`_@_`) sink pin."""
+        description = get_dynamic_field_description(field_name)
+        base_name = extract_base_field_name(field_name)
+        try:
+            base_schema = input_schema.jsonschema().get("properties", {}).get(base_name)
+        except (KeyError, AttributeError, ValueError):
+            base_schema = None
+        leaf = (
+            get_dynamic_field_schema(base_schema, field_name)
+            if isinstance(base_schema, dict)
+            else None
+        )
+        if leaf is None:
+            return {"type": "string", "description": description}
+        if leaf_description := leaf.get("description"):
+            description = f"{description}: {leaf_description}"
+        return {**leaf, "description": description}
+
+    @staticmethod
     async def _create_block_function_signature(
         sink_node: "Node", links: list["Link"]
     ) -> dict[str, Any]:
@@ -717,11 +739,12 @@ class OrchestratorBlock(Block):
             field_mapping[clean_field_name] = field_name
 
             if is_dynamic:
-                # For dynamic fields, use cleaned name but preserve original in description
-                properties[clean_field_name] = {
-                    "type": "string",
-                    "description": get_dynamic_field_description(field_name),
-                }
+                # For dynamic fields, use cleaned name but preserve original in
+                # description, and take the type from the base field's schema
+                # so the sink block gets the value type it expects.
+                properties[clean_field_name] = OrchestratorBlock._dynamic_pin_schema(
+                    sink_block_input_schema, field_name
+                )
             else:
                 # For regular fields, use the block's schema directly
                 try:
@@ -1173,7 +1196,9 @@ class OrchestratorBlock(Block):
         # The LLM only passes values it decides to fill (e.g., "value"), but
         # static defaults like "name" on Agent Output Blocks must be included
         # so the execution record is complete for from_db() reconstruction.
-        merged_input_data = {**target_node.input_default, **raw_input_data}
+        merged_input_data = apply_input_defaults(
+            raw_input_data, target_node.input_default
+        )
 
         # Add all inputs to the execution
         if not merged_input_data:
@@ -1797,7 +1822,16 @@ class OrchestratorBlock(Block):
 
         sdk_error: Exception | None = None
         try:
-            sdk_env = await key_relay.start()
+            # As the copilot's ``build_sdk_env`` does: the CLI's experimental
+            # betas hide MCP tools behind its ToolSearch (the model then sees
+            # none of the graph's tools until it searches) and send the
+            # context-management beta OpenRouter refuses, and its nonessential
+            # traffic turns on built-ins such as DesignSync.
+            sdk_env = {
+                **await key_relay.start(),
+                "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            }
             # Build SDK options
             options = ClaudeAgentOptions(
                 system_prompt=input_data.sys_prompt or "",

@@ -6,12 +6,14 @@ on:
     paths:
       - ".github/workflows/platform-swap-proxy-ci.yml"
       - ".github/scripts/validate_junit.py"
+      - ".github/workflows/scripts/install_poetry.sh"
       - "autogpt_platform/swap_proxy/**"
   pull_request:
     branches: [master, dev, release-*]
     paths:
       - ".github/workflows/platform-swap-proxy-ci.yml"
       - ".github/scripts/validate_junit.py"
+      - ".github/workflows/scripts/install_poetry.sh"
       - "autogpt_platform/swap_proxy/**"
   merge_group:
   # On-demand run for a branch whose base is not master/dev (a stacked PR), where the
@@ -65,7 +67,7 @@ jobs:
             exit 1
           fi
           echo "Using Poetry version ${HEAD_POETRY_VERSION}"
-          curl -sSL https://install.python-poetry.org | POETRY_VERSION=$HEAD_POETRY_VERSION python3 -
+          bash "$GITHUB_WORKSPACE/.github/workflows/scripts/install_poetry.sh" "$HEAD_POETRY_VERSION"
 
       - name: Check poetry.lock
         run: |

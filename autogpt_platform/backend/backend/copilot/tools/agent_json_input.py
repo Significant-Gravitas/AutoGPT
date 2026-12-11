@@ -35,7 +35,7 @@ from backend.copilot.sdk.file_ref import (
 )
 from backend.data.workspace_internal import WORKING_FILE_METADATA
 
-from .agent_generator.pipeline import MAX_AGENT_JSON_SIZE
+from .agent_generator.pipeline import agent_json_too_large
 from .models import ErrorResponse
 
 logger = logging.getLogger(__name__)
@@ -152,17 +152,10 @@ async def resolve_agent_json_or_error(
         return None, ErrorResponse(
             message=missing_message, error=missing_error, session_id=session_id
         )
-    # Every graph tool takes no more than the save pipeline accepts.
-    json_size = len(json.dumps(graph))
-    if json_size > MAX_AGENT_JSON_SIZE:
-        return None, ErrorResponse(
-            message=(
-                f"Agent JSON is too large ({json_size:,} bytes, "
-                f"max {MAX_AGENT_JSON_SIZE:,}). Reduce the number of nodes."
-            ),
-            error="agent_json_too_large",
-            session_id=session_id,
-        )
+    # Every graph tool takes no more than the save pipeline accepts, refused
+    # in the one place the save path and fix_agent_graph read it from.
+    if (too_large := agent_json_too_large(graph, session_id)) is not None:
+        return None, too_large
     if shape_error := _shape_error(graph):
         return None, ErrorResponse(
             message=shape_error, error=invalid_error, session_id=session_id
