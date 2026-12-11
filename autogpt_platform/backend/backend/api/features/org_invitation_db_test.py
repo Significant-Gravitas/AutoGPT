@@ -155,6 +155,15 @@ async def _signed_in_without_organizations(client, account: _Account) -> None:
     assert flags.json()["flags"].get("SHOW_ORG_SETTINGS") is not True
 
 
+async def _flags_open_organizations(client, account: _Account) -> None:
+    """The account's next flags request turns organizations on. The flags read
+    the cached answer without asking the database again, so this holds within
+    the minute only once the invitation has dropped the cached "no"."""
+    flags = await _as(client, account, "GET", "/api/feature-flags")
+    assert flags.status_code == 200, flags.text
+    assert flags.json()["flags"].get("SHOW_ORG_SETTINGS") is True
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_person_without_an_account_joins_from_the_emailed_link_and_runs_a_workflow(
     server: SpinTestServer, client: httpx.AsyncClient, outbox: _Outbox
@@ -288,6 +297,7 @@ async def test_a_signed_in_invitee_answers_at_once_when_invited_and_when_revived
 
     # Invited while signed in, Sam's link opens at once, not a minute later.
     invited = await _invite(client, owner, org_id, sam.email)
+    await _flags_open_organizations(client, sam)
     first_token = _link_token(outbox.to(sam.email)[0])
     details = await _as(client, sam, "GET", f"/api/invitations/{first_token}/details")
     assert details.status_code == 200, details.text
@@ -310,6 +320,7 @@ async def test_a_signed_in_invitee_answers_at_once_when_invited_and_when_revived
         org_id,
     )
     assert resent.status_code == 200, resent.text
+    await _flags_open_organizations(client, sam)
     new_token = _link_token(outbox.to(sam.email)[-1])
     accepted = await _as(client, sam, "POST", f"/api/invitations/{new_token}/accept")
     assert accepted.status_code == 200, accepted.text

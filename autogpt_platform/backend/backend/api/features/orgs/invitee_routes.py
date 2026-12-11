@@ -2,11 +2,12 @@
 through its link, and accept or decline it by id from their own list, so a
 lost email isn't the end of it. Accepting itself is invitation_routes.py's."""
 
+import asyncio
 from typing import Annotated
 
 from autogpt_libs.auth import get_user_id, requires_user
 from fastapi import APIRouter, HTTPException, Security
-from prisma.models import OrgInvitation
+from prisma.models import OrgInvitation, User
 
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.data.db import prisma
@@ -73,14 +74,16 @@ async def get_invitation_details(
         and not await org_collaboration_enabled(user_id, recheck_refusal=True)
     ):
         raise HTTPException(403, detail=ORG_CLOSED_TO_INVITEES)
-    member = await prisma.orgmember.find_unique(
-        where={"orgId_userId": {"orgId": invitation.orgId, "userId": user_id}}
+    member, inviter = await asyncio.gather(
+        prisma.orgmember.find_unique(
+            where={"orgId_userId": {"orgId": invitation.orgId, "userId": user_id}}
+        ),
+        prisma.user.find_unique(where={"id": invitation.invitedByUserId}),
     )
-    inviter = await prisma.user.find_unique(where={"id": invitation.invitedByUserId})
     return InvitationDetailsResponse(
         org_id=invitation.orgId,
         org_name=invitation.Org.name,
-        invited_by=(inviter.name or inviter.email) if inviter else None,
+        invited_by=_inviter_label(inviter, matches),
         email=invitation.email if matches else _partly_hidden(invitation.email),
         email_matches=matches,
         status=status,
@@ -156,6 +159,17 @@ def _status(invitation: OrgInvitation) -> InvitationStatus:
     if invitation_expired(invitation):
         return "expired"
     return "pending"
+
+
+def _inviter_label(inviter: User | None, matches: bool) -> str | None:
+    """Who sent the invitation: their name, or else their address, which an
+    account the invitation wasn't sent to sees only partly, as it does the
+    invitee's."""
+    if inviter is None:
+        return None
+    if inviter.name:
+        return inviter.name
+    return inviter.email if matches else _partly_hidden(inviter.email)
 
 
 def _partly_hidden(email: str) -> str:

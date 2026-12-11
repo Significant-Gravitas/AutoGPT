@@ -163,6 +163,21 @@ class TestDetails:
         assert response.status_code == 403
         assert response.json()["detail"] == ORG_CLOSED_TO_INVITEES
 
+    @pytest.mark.parametrize(
+        "viewer, invited_by",
+        [("Sam@Example.com", "jane@acme.test"), ("bob@other.test", "j•••@acme.test")],
+        ids=["the invitee", "another account"],
+    )
+    def test_an_inviter_without_a_name_is_shown_by_address_hidden_from_others(
+        self, db, client, org_gate, test_user_id, viewer, invited_by
+    ):
+        db.people["user-owner"] = _person("jane@acme.test")
+        db.people[test_user_id] = _person(viewer)
+
+        assert client.get("/invitations/tok-1/details").json()["invited_by"] == (
+            invited_by
+        )
+
     def test_an_inviter_whose_account_is_gone_is_left_unnamed(
         self, db, client, org_gate
     ):

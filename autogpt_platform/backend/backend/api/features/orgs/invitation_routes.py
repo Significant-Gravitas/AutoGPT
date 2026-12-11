@@ -455,7 +455,6 @@ async def join_from_invitation(
     """Make *user_id* a member through *invitation*, found by its link's token
     or by its id in the invitee's own list. The only way into an
     organization: the signed-in account's email must be the invitation's."""
-    token = invitation.token
     if invitation.acceptedAt is not None:
         raise HTTPException(400, detail="Invitation already accepted")
     if invitation.revokedAt is not None:
@@ -507,7 +506,7 @@ async def join_from_invitation(
             revoked = await tx.orginvitation.update_many(
                 where={
                     "id": invitation.id,
-                    "token": token,
+                    "token": invitation.token,
                     "acceptedAt": None,
                     "revokedAt": None,
                 },
@@ -570,7 +569,7 @@ async def join_from_invitation(
             await tx.orginvitation.update_many(
                 where={
                     "id": invitation.id,
-                    "token": token,
+                    "token": invitation.token,
                     "acceptedAt": None,
                     "revokedAt": None,
                     "expiresAt": {"gt": accepted_at},
@@ -672,7 +671,6 @@ async def decline_invitation(
 
 async def decline_loaded_invitation(invitation: OrgInvitation, user_id: str) -> None:
     """Turn *invitation* down for *user_id*, whose email must be its own."""
-    token = invitation.token
     # State checks — same as join_from_invitation
     if invitation.acceptedAt is not None:
         raise HTTPException(400, detail="Invitation already accepted")
@@ -696,7 +694,7 @@ async def decline_loaded_invitation(invitation: OrgInvitation, user_id: str) -> 
     changed = await prisma.orginvitation.update_many(
         where={
             "id": invitation.id,
-            "token": token,
+            "token": invitation.token,
             "acceptedAt": None,
             "revokedAt": None,
             "expiresAt": {"gt": datetime.now(timezone.utc)},
