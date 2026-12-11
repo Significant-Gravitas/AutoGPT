@@ -118,6 +118,9 @@ export const useOrgTeamStore = create<OrgTeamState>((set) => ({
     }));
   },
 
+  // Signing out isn't a switch: switchCount stays, so the subtrees keyed on it
+  // aren't rebuilt, and each provider under them drops a signed-out user's
+  // state itself, as CredentialsProvider's logged-out branch does.
   clearContext() {
     storage.clean(Key.ACTIVE_ORG);
     storage.clean(Key.ACTIVE_TEAM);

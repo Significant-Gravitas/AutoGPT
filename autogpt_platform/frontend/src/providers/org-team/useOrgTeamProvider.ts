@@ -61,6 +61,8 @@ export function useOrgTeamProvider() {
   const personalScope = useRef<PersonalScope | null>(null);
   // One lookup of the personal organization per user and retry, asked for as
   // soon as the user is known so it runs beside the flag request, not after.
+  // With organizations on its answer goes unused: one spare request per cold
+  // load, on purpose, so organizations off never waits for the flag first.
   const personalLookup = useRef<{
     key: string;
     answer: Promise<Lookup<Org>>;
@@ -115,7 +117,9 @@ export function useOrgTeamProvider() {
         failWorkspace(failed?.refused ?? false);
         return;
       }
-      // A timed-out flag may yet answer on: keep the choice for that.
+      // A timed-out flag may yet answer on, so the saved choice is kept, but
+      // for the next page load: this one stays in the personal scope it opens
+      // here, since chooseOrg prefers the organization already open.
       if (collaborationAnswered) forgetSavedScope();
       personalScope.current = { userID: signedInID, org: org.value, team };
       useOrgTeamStore.getState().setPersonalScope(org.value, team);

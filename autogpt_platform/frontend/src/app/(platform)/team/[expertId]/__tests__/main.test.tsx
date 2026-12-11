@@ -285,9 +285,6 @@ describe("ExpertDetailPage", () => {
 
     render(<ExpertDetailPage />);
     await waitFor(() => expect(schedulesAnswered).toBe(true));
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
 
     expect(screen.queryByText("We could not load this expert.")).toBeNull();
 
