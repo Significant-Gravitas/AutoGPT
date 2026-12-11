@@ -6,6 +6,7 @@ import { resetClientRequestFailureLog } from "@/app/api/mutators/request-failure
 import { AccountMenuOrgList } from "@/components/layout/Navbar/components/AccountMenu/components/AccountMenuOrgList";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import {
   act,
@@ -321,6 +322,8 @@ describe("OrgTeamProvider", () => {
         await waitFor(() => {
           const urls = replace.mock.calls.map(([url]) => url);
           if (goesTo === null) {
+            // Meaningful at once: the page rendered only after the refusal
+            // was handled, so any redirect it caused has already happened.
             expect(urls).toEqual([]);
           } else {
             expect(urls).toContain(goesTo);
@@ -376,6 +379,11 @@ describe("OrgTeamProvider", () => {
     mockLoggedIn();
     const replace = spyOnRedirects("/home");
     refuseEveryRequest(401, { detail: { code: "session_revoked" } });
+    // An ended session is checked with the auth backend, as any refused
+    // request's is; a stand-in answers so nothing is left running.
+    const realValidateSession = useAuthStore.getState().validateSession;
+    const validateSession = vi.fn().mockResolvedValue(true);
+    useAuthStore.setState({ validateSession });
 
     try {
       render(
@@ -386,7 +394,11 @@ describe("OrgTeamProvider", () => {
 
       await screen.findByText("We couldn't load your workspace.");
       expect(screen.queryByText("account page")).toBeNull();
+      await waitFor(() =>
+        expect(validateSession).toHaveBeenCalledWith({ force: true }),
+      );
     } finally {
+      useAuthStore.setState({ validateSession: realValidateSession });
       replace.mockRestore();
       window.history.replaceState({}, "", "/");
     }
