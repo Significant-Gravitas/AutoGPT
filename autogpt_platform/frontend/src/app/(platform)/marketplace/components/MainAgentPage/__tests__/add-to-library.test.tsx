@@ -127,6 +127,10 @@ test("without organizations, Add to library adds the listed version and opens it
   expect(mockToast).toHaveBeenCalledWith(
     expect.objectContaining({ description: "Redirecting to your library..." }),
   );
+  // While the page navigates away, the button can't send a second add.
+  expect(
+    screen.getByTestId("agent-add-library-button").hasAttribute("disabled"),
+  ).toBe(true);
   // No workspace picker: with a team in the store, the picker would be named
   // after the team or the org.
   expect(
@@ -134,6 +138,52 @@ test("without organizations, Add to library adds the listed version and opens it
   ).toBeNull();
   expect(
     screen.queryByRole("button", { name: /^Add Listed Agent to / }),
+  ).toBeNull();
+});
+
+test("without organizations, a workflow already in the Library shows See runs and opens it", async () => {
+  const addRequests: unknown[] = [];
+  server.use(
+    getGetV2GetSpecificAgentMockHandler(
+      getGetV2GetSpecificAgentResponseMock({
+        agent_name: "Listed Agent",
+        creator: "AutoGPT",
+        graph_id: "graph-1",
+        active_version_id: "store-version-1",
+        store_listing_version_id: "listing-1",
+      }),
+    ),
+    getGetV2ListStoreAgentsMockHandler(
+      getGetV2ListStoreAgentsResponseMock({ agents: [] }),
+    ),
+    getGetV2GetAgentByStoreIdMockHandler({
+      ...getPostV2AddMarketplaceAgentResponseMock(),
+      id: "library-agent-1",
+      graph_id: "graph-1",
+      organization_id: "org-personal",
+      team_id: "team-default",
+    }),
+    getPostV2AddMarketplaceAgentMockHandler(async ({ request }) => {
+      addRequests.push(await request.json());
+      return getPostV2AddMarketplaceAgentResponseMock();
+    }),
+  );
+
+  render(
+    <MainAgentPage params={{ creator: "autogpt", slug: "listed-agent" }} />,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "See runs" }));
+
+  await waitFor(() =>
+    expect(mockPush).toHaveBeenCalledWith(
+      "/library/agents/library-agent-1?organizationId=org-personal&teamId=team-default",
+    ),
+  );
+  expect(addRequests).toEqual([]);
+  expect(screen.queryByRole("button", { name: "Add to library" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Choose where to add Listed Agent" }),
   ).toBeNull();
 });
 

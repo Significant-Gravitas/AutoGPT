@@ -13,6 +13,7 @@ import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { getLibraryAgentHref } from "@/services/org-team/builder";
 import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 
 interface UseAgentInfoProps {
   storeListingVersionId: string;
@@ -34,10 +35,12 @@ export const useAgentInfo = ({
     Flag.SHOW_ORG_SETTINGS,
   );
 
-  const {
-    mutateAsync: addMarketplaceAgentToLibrary,
-    isPending: isAddingAgentToLibrary,
-  } = usePostV2AddMarketplaceAgent();
+  const { mutateAsync: addMarketplaceAgentToLibrary, isPending: isPosting } =
+    usePostV2AddMarketplaceAgent();
+  // Stays set after a successful add, so the button can't send a second one
+  // while the page navigates away.
+  const [hasAdded, setHasAdded] = useState(false);
+  const isAddingAgentToLibrary = isPosting || hasAdded;
 
   const { refetch: downloadAgent, isFetching: isDownloadingAgent } =
     useGetV2DownloadAgentFile(storeListingVersionId, {
@@ -67,27 +70,12 @@ export const useAgentInfo = ({
   // Without organizations there is no workspace to pick: the workflow goes to
   // the personal workspace and its Library page opens.
   const handleAddToLibrary = async () => {
+    let added: LibraryAgent;
     try {
-      const { data } = await addMarketplaceAgentToLibrary({
+      // The endpoint answers 201, and the mutator throws on any failure.
+      ({ data: added } = (await addMarketplaceAgentToLibrary({
         data: { store_listing_version_id: storeListingVersionId },
-      });
-      await queryClient.invalidateQueries({
-        queryKey: getGetV2ListLibraryAgentsQueryKey(),
-      });
-      // The listing page asks whether the workflow is in the Library by the
-      // listing's version, so going back shows See runs, not Add again.
-      const byStoreVersion = getGetV2GetAgentByStoreIdQueryKey("")[0];
-      await queryClient.invalidateQueries({
-        predicate: ({ queryKey }) =>
-          typeof queryKey[0] === "string" &&
-          queryKey[0].startsWith(byStoreVersion),
-      });
-      openLibraryAgent(data as LibraryAgent);
-      toast({
-        title: "Workflow Added",
-        description: "Redirecting to your library...",
-        duration: 2000,
-      });
+      })) as { data: LibraryAgent });
     } catch (error) {
       Sentry.captureException(error);
       toast({
@@ -95,7 +83,28 @@ export const useAgentInfo = ({
         description: "Failed to add workflow to library. Please try again.",
         variant: "destructive",
       });
+      return;
     }
+    // The button is clickable again once the add returns, so leave at once
+    // and refresh the caches without waiting.
+    setHasAdded(true);
+    openLibraryAgent(added);
+    toast({
+      title: "Workflow Added",
+      description: "Redirecting to your library...",
+      duration: 2000,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: getGetV2ListLibraryAgentsQueryKey(),
+    });
+    // The listing page asks whether the workflow is in the Library by the
+    // listing's version, so going back shows See runs, not Add again.
+    const byStoreVersion = getGetV2GetAgentByStoreIdQueryKey("")[0];
+    void queryClient.invalidateQueries({
+      predicate: ({ queryKey }) =>
+        typeof queryKey[0] === "string" &&
+        queryKey[0].startsWith(byStoreVersion),
+    });
   };
 
   const handleDownload = async (agentName: string) => {
