@@ -222,8 +222,10 @@ async def test_a_link_from_a_model_without_files_is_logged(run_generic, store, c
     assert await run_generic([C, A]) == _generic_outputs(C + A, [SAVED[A]])
 
     [record] = [r for r in caplog.records if r.name == _helper.__name__]
-    assert "outputs.acct.r2.example.com" in record.message
-    assert "X-Amz" not in record.message
+    assert record.getMessage() == (
+        "Not saving links on outputs.acct.r2.example.com: "
+        "the Replicate model declares no files"
+    )
 
 
 @pytest.mark.asyncio
