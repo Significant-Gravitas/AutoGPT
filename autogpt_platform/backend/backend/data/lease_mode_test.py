@@ -2,8 +2,8 @@
 those it lets go unheld (`backend.data.lease_mode`, `backend.data.lease_policy`)."""
 
 import logging
-from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import pytest
 
@@ -17,7 +17,11 @@ from backend.data.lease_holder import (
     require_held_here,
 )
 from backend.data.lease_mode import is_unheld, new_unheld_lease_id, unheld_lease_id
-from backend.data.lease_policy import holds_lease, holds_platform_link_lease
+from backend.data.lease_policy import (
+    forget_org_kind,
+    holds_lease,
+    holds_platform_link_lease,
+)
 from backend.util.settings import Config, LiveLeaseMode
 
 OFF, TEAM_ORGS, ALL = LiveLeaseMode.OFF, LiveLeaseMode.TEAM_ORGS, LiveLeaseMode.ALL
@@ -124,37 +128,41 @@ def test_only_all_holds_a_platform_link_lease(
     assert holds_platform_link_lease(None) is held
 
 
-@pytest.fixture
-def fresh_org_kinds() -> Iterator[None]:
-    lease_policy.is_team_org.cache_clear()
-    yield
-    lease_policy.is_team_org.cache_clear()
-
-
-@pytest.mark.usefixtures("fresh_org_kinds")
-async def test_an_orgs_kind_is_read_once_not_for_every_lease(monkeypatch) -> None:
-    personal = {"team-1": False, "personal-1": True}
+async def test_an_orgs_kind_is_read_once_until_it_is_converted(monkeypatch) -> None:
+    """Every process shares the answer, so a lease reads no row to find it;
+    converting an org drops it, so the next lease reads the org again."""
+    team, personal, deleted = (f"org-{uuid4()}" for _ in range(3))
+    is_personal = {team: False, personal: True}
 
     async def find_unique(where: dict) -> MagicMock | None:
-        if where["id"] not in personal:
+        if where["id"] not in is_personal:
             return None
-        return MagicMock(isPersonal=personal[where["id"]])
+        return MagicMock(isPersonal=is_personal[where["id"]])
 
     find = AsyncMock(side_effect=find_unique)
     monkeypatch.setattr(
         lease_policy, "prisma", MagicMock(organization=MagicMock(find_unique=find))
     )
-    asked = ["team-1", "team-1", "personal-1", "personal-1", "deleted", "deleted"]
+    asked = [team, team, personal, personal, deleted, deleted]
+    try:
+        assert [await lease_policy.is_team_org(org) for org in asked] == [
+            True,
+            True,
+            False,
+            False,
+            False,
+            False,
+        ]
+        assert find.await_count == 3
 
-    assert [await lease_policy.is_team_org(org) for org in asked] == [
-        True,
-        True,
-        False,
-        False,
-        False,
-        False,
-    ]
-    assert find.await_count == 3
+        is_personal[personal] = False
+        forget_org_kind(personal)
+
+        assert await lease_policy.is_team_org(personal)
+        assert find.await_count == 4
+    finally:
+        for org in (team, personal, deleted):
+            forget_org_kind(org)
 
 
 @pytest.mark.parametrize(

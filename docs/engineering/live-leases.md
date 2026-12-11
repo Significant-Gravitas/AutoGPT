@@ -40,7 +40,7 @@ An unheld lease's id says so (`unheld:<uuid>`). It names no holder, so it is nev
 - a platform link belongs to a person, and bot chats run in the owner's personal org, so `team_orgs` never holds its lease;
 - a caller that names no orgs gets its lease held, as before the switch.
 
-Whether an org is a team org is read from `Organization.isPersonal` at most once a minute per process (`lease_policy.is_team_org`), not for each lease. An org only ever turns from personal to team (conversion), and a converted org starts with its owner as its only member, so the minute in which a process may still treat it as personal has no membership change for a lease to wait for.
+Whether an org is a team org is read from `Organization.isPersonal` into the shared cache (Redis) for a minute (`lease_policy.is_team_org`), so a lease reads no database row to find out, only that cache. An org only ever turns from personal to team, by conversion, and converting one drops its entry at once (`forget_org_kind`, beside the billing and plan caches' own), since a member could join it straight away.
 
 **Both sides read it.** The database manager decides whether to hold a lease, by its own setting and the lease's orgs. Every service that takes leases reads it too: set to `off`, it asks no database manager which replica to name its leases after, and names each lease unheld, so no database manager holds it. A process holding its own leases (the API server) does both. Set the same value everywhere. While they disagree, as during a rollout, no work fails; only which leases are held changes:
 

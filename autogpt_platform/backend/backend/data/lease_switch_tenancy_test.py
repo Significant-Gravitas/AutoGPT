@@ -7,7 +7,11 @@ from uuid import uuid4
 
 import pytest
 
-from backend.api.features.orgs.db import create_org, get_user_default_team
+from backend.api.features.orgs.db import (
+    convert_personal_org,
+    create_org,
+    get_user_default_team,
+)
 from backend.data import lease_holder, tenancy
 from backend.data.db import prisma
 from backend.data.lease_holder import LeaseRoutingUnavailable
@@ -188,6 +192,28 @@ async def test_team_orgs_holds_team_org_leases_where_they_can_be_routed(
         assert lease_id in tenancy._live_resource_leases
     finally:
         assert await release_live_resource_lease(lease_id)
+
+
+async def test_team_orgs_holds_a_converted_orgs_leases_at_once(
+    monkeypatch, set_live_leases
+) -> None:
+    """Whether an org is a team org is cached for every process, and
+    converting one drops the entry: a member could join it straight away, so
+    its next lease is held, not granted on the cached answer."""
+    monkeypatch.setattr(lease_holder, "_refusing_leases", False)
+    set_live_leases(LiveLeaseMode.TEAM_ORGS)
+    user_id, org_id, team_id = await _personal_account("tos-convert")
+
+    personal = await acquire_live_resource_lease(user_id, org_id, team_id, "execute")
+    await convert_personal_org(org_id, user_id)
+    converted = await acquire_live_resource_lease(user_id, org_id, team_id, "execute")
+
+    assert personal is not None and is_unheld(personal)
+    assert converted is not None and not is_unheld(converted)
+    try:
+        assert converted in tenancy._live_resource_leases
+    finally:
+        assert await release_live_resource_lease(converted)
 
 
 @pytest.mark.usefixtures("kubernetes_replica_without_address")

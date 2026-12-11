@@ -19,6 +19,7 @@ from backend.data.db import (
     prisma,
     transaction,
 )
+from backend.data.lease_policy import forget_org_kind
 from backend.data.org_credit import forget_personal_org_owner
 from backend.data.org_migration import (
     _sanitize_slug,
@@ -691,8 +692,10 @@ async def convert_personal_org(org_id: str, user_id: str) -> OrgResponse:
     )
     # New runs bill the team org's balance now, not after the cached minute,
     # and its own plan, not its owner's, decides what its members may use.
+    # Its leases are held under team_orgs from now on, too.
     forget_personal_org_owner(org_id)
     forget_org_plan(org_id)
+    forget_org_kind(org_id)
 
     return await get_org(org_id)
 
