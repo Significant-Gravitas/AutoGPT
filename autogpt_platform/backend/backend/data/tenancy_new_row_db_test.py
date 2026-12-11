@@ -508,6 +508,42 @@ async def test_a_version_saved_after_leaving_the_team_takes_its_entry_along(
     assert [agent.id for agent in listed.agents] == [entry.id]
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_stale_save_leaves_an_entry_a_newer_save_has_moved_on(user_id):
+    """Two saves of one workflow can overlap, and the older one's move of the
+    entry can come last, when the entry already runs the newer version. It
+    then changes nothing: the entry keeps the newer version's org and team."""
+    team_org_id = await _team_org(user_id)
+    team_id = await _team(team_org_id, user_id)
+    with _no_library_background_work():
+        graph, entry = await library_db.create_graph_in_library(
+            graph_db.Graph(name="Briefing", description="Summarises the week"),
+            user_id,
+            organization_id=team_org_id,
+            team_id=team_id,
+        )
+        newer, current = await library_db.update_graph_in_library(
+            graph_db.Graph(
+                id=graph.id, name="Briefing", description="Summarises the month"
+            ),
+            user_id,
+        )
+    personal_org_id, default_team_id = await org_migration.personal_org_tenancy(user_id)
+    stale = graph.model_copy(
+        update={"organization_id": personal_org_id, "team_id": default_team_id}
+    )
+
+    kept = await library_db._move_entry_to_version_tenancy(current, stale)
+
+    row = await prisma.libraryagent.find_unique_or_raise(where={"id": entry.id})
+    assert (row.agentGraphVersion, row.organizationId, row.teamId) == (
+        newer.version,
+        team_org_id,
+        team_id,
+    )
+    assert (kept.organization_id, kept.team_id) == (team_org_id, team_id)
+
+
 @pytest.fixture
 def github_trigger(monkeypatch) -> tuple[APIKeyCredentials, dict]:
     """GitHub credentials, and the config of a pull-request trigger on

@@ -1043,7 +1043,8 @@ async def _move_entry_to_version_tenancy(
     """Give a library entry the org and team of the version it now runs.
 
     Moving to another org also takes it out of a folder of the old one, whose
-    folder tree the new org doesn't show.
+    folder tree the new org doesn't show. Only while the entry still runs
+    *version*: a newer save that moved it on has tagged it for its own.
     """
     organization_id, team_id = version.organization_id, version.team_id
     if not organization_id or (entry.organization_id, entry.team_id) == (
@@ -1060,14 +1061,16 @@ async def _move_entry_to_version_tenancy(
             None,
             organization_id,
         )
-    await prisma.models.LibraryAgent.prisma().update(
-        where={"id": entry.id},
+    moved = await prisma.models.LibraryAgent.prisma().update_many(
+        where={"id": entry.id, "agentGraphVersion": version.version},
         data={
             "organizationId": organization_id,
             "teamId": team_id,
             **({"folderId": None} if leaves_folder else {}),
         },
     )
+    if not moved:
+        return entry
     return entry.model_copy(
         update={
             "organization_id": organization_id,
