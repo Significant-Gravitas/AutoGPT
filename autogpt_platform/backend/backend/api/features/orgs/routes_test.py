@@ -1923,9 +1923,7 @@ class TestWorkspaceRouteValueErrorsBecome400:
             await remove_member(org_id=ORG_ID, ws_id=WS_ID, uid=OTHER_USER_ID, ctx=ctx)
 
         assert exc_info.value.status_code == 400
-        assert exc_info.value.detail.startswith(
-            "Cannot remove the last workspace admin"
-        )
+        assert exc_info.value.detail.startswith("Cannot remove the team's last admin")
 
     @pytest.mark.asyncio
     async def test_leave_default_team_returns_400(self):
@@ -3452,7 +3450,7 @@ class TestDefaultWorkspaceProtection:
 
 
 class TestLastAdminGuard:
-    """Tests for preventing removal of the last workspace admin."""
+    """Tests for preventing removal of the team's last admin."""
 
     @pytest.fixture(autouse=True)
     def setup(self, mocker):
@@ -3472,7 +3470,7 @@ class TestLastAdminGuard:
         # Only 1 admin exists
         self.prisma.teammember.count = AsyncMock(return_value=1)
 
-        with pytest.raises(ValueError, match="last workspace admin"):
+        with pytest.raises(ValueError, match="team's last admin"):
             await remove_team_member(WS_ID, "admin-1")
 
     @pytest.mark.asyncio
@@ -5222,7 +5220,7 @@ class TestTeamManagementByTeamIdScope:
         )
 
         assert resp.status_code == 400
-        assert "last workspace admin" in resp.json()["detail"]
+        assert "team's last admin" in resp.json()["detail"]
         self.prisma.teammember.update.assert_not_awaited()
 
     def test_plain_org_member_cannot_update_member(self, _app_and_client):

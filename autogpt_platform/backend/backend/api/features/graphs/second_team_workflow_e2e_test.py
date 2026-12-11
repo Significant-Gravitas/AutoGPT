@@ -71,11 +71,32 @@ async def test_a_second_teams_workflow_is_its_members_and_hidden_from_the_first(
     )
     assert (stored.userId, stored.createdByUserId) == (None, member)
 
-    # Its team lists it; the colleague, in the first team only, doesn't see it.
-    assert created.id in await _library_graph_ids(member, org.id)
+    # The colleague is in the first team only.
+    first_roster = await team_routes.list_members(org.id, first_team.id, as_owner)
+    assert colleague in {row.user_id for row in first_roster}
     assert colleague not in {row.user_id for row in roster}
-    assert first_team.id != second_team.id
-    assert created.id not in await _library_graph_ids(colleague, org.id)
+
+    # A workflow in the organization's home is every member's to see.
+    home = await graphs_routes.create_new_graph(
+        CreateGraph(graph=create_test_graph()),
+        member,
+        _ctx(member, org.id, None),
+    )
+
+    # Its team lists it; the colleague lists and opens the home workflow but
+    # neither lists nor opens the second team's.
+    assert created.id in await _library_graph_ids(member, org.id)
+    colleague_lists = await _library_graph_ids(colleague, org.id)
+    assert home.id in colleague_lists
+    assert created.id not in colleague_lists
+    opened = await graphs_routes.get_graph(
+        home.id,
+        colleague,
+        _ctx(colleague, org.id, None),
+        version=None,
+        for_export=False,
+    )
+    assert opened.id == home.id
     with pytest.raises(HTTPException) as hidden:
         await graphs_routes.get_graph(
             created.id,

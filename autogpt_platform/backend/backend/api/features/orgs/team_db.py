@@ -638,7 +638,7 @@ async def update_team_member(
                 tx,
                 ws_id,
                 member,
-                "Cannot demote the last workspace admin. "
+                "Cannot demote the team's last admin. "
                 "Promote another member to admin first.",
             )
         if update_data:

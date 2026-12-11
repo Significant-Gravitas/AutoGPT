@@ -160,11 +160,11 @@ async def test_the_sole_admin_cannot_leave_or_be_demoted(server: SpinTestServer)
     admin, member = _user(), _user()
     _, team = await _team(admin, members=(member,))
 
-    with pytest.raises(ValueError, match="last workspace admin"):
+    with pytest.raises(ValueError, match="team's last admin"):
         await member_removal.leave_team(team, admin)
-    with pytest.raises(ValueError, match="last workspace admin"):
+    with pytest.raises(ValueError, match="team's last admin"):
         await team_db.update_team_member(team, admin, False, None)
-    with pytest.raises(ValueError, match="last workspace admin"):
+    with pytest.raises(ValueError, match="team's last admin"):
         await member_removal.remove_team_member(team, admin)
 
     promoted = await team_db.update_team_member(team, member, True, None)
