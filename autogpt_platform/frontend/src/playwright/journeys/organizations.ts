@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type Request } from "@playwright/test";
 import { backendURL } from "./backend";
 import type { Person } from "./fixtures";
 import { authHeaders, type JourneyUser } from "./journey-user";
@@ -239,6 +239,57 @@ export async function addMember(owner: OrgAPI, member: Person) {
     accepted.ok(),
     `accepting the invitation: ${accepted.status()} ${await accepted.text()}`,
   ).toBe(true);
+}
+
+// How long no request to the organization has been out before its page counts
+// as settled.
+const ORG_REQUESTS_QUIET_MS = 750;
+
+/**
+ * Tracks a page's requests scoped to one organization (its X-Org-Id), so a
+ * test can let them finish before it changes that organization under the
+ * page. Removing a member suspends their membership first, so a request of
+ * theirs still being answered then is refused, as it should be; the test has
+ * to wait for its own requests, not the other way round.
+ */
+export function trackOrgRequests(page: Page, org: Org) {
+  let inFlight = 0;
+  let lastChange = Date.now();
+
+  function isScoped(request: Request) {
+    return (
+      request.url().includes("/api/") &&
+      request.headers()["x-org-id"] === org.id
+    );
+  }
+  function finished(request: Request) {
+    if (!isScoped(request)) return;
+    inFlight -= 1;
+    lastChange = Date.now();
+  }
+  page.on("request", (request) => {
+    if (!isScoped(request)) return;
+    inFlight += 1;
+    lastChange = Date.now();
+  });
+  page.on("requestfinished", finished);
+  page.on("requestfailed", finished);
+
+  return {
+    /** Waits until none of the page's requests to the organization is out. */
+    async settled() {
+      await expect
+        .poll(
+          () =>
+            inFlight === 0 && Date.now() - lastChange > ORG_REQUESTS_QUIET_MS,
+          {
+            message: `the page's requests to ${org.name} should settle`,
+            timeout: 30_000,
+          },
+        )
+        .toBe(true);
+    },
+  };
 }
 
 export async function removeMember(owner: OrgAPI, member: Person) {
