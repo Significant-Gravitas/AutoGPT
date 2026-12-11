@@ -7,6 +7,7 @@ import { Select } from "@/components/atoms/Select/Select";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
+import { SHOW_DELETE_ORGANIZATION } from "./helpers";
 import { useDangerZoneSection } from "./useDangerZoneSection";
 
 interface Props {
@@ -37,7 +38,11 @@ export function DangerZoneSection({
     handleTransferConfirmed,
   } = useDangerZoneSection({ org, members, onTransferred });
 
-  if (!currentMember?.is_owner) {
+  const showDelete = SHOW_DELETE_ORGANIZATION && !org.is_personal;
+  const isEmpty =
+    !org.is_personal && transferableMembers.length === 0 && !showDelete;
+
+  if (!currentMember?.is_owner || isEmpty) {
     return null;
   }
 
@@ -87,7 +92,7 @@ export function DangerZoneSection({
         </div>
       ) : null}
 
-      {!org.is_personal ? (
+      {showDelete ? (
         <div className="flex items-center gap-3">
           <div className="flex flex-1 flex-col">
             <Text variant="body">Delete this organization</Text>
