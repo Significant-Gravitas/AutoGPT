@@ -13,7 +13,10 @@ Two separate questions:
 
 - **Where a row lives**, its placement: `organizationId` and `teamId`.
   `teamId` null is the org's home. Placement decides who sees a row
-  (`visibility_filter`).
+  (`visibility_filter`). Runs are narrower: a run is private to whoever
+  started it, so a teammate who sees its workflow still can't list or open it.
+  Only a run marked `TEAM` or `ORG` is read by everyone its placement lets see
+  it, and none are yet (`backend/data/run_visibility.py`).
 - **Who owns it**, its `ownerType`:
 
 | `ownerType` | Owner | `userId` | Placement |

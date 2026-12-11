@@ -17,6 +17,7 @@ from prisma.types import (
 from pydantic import BaseModel
 
 from backend.data.model import CreditHistoryRelatedExecution, CreditTransactionItem
+from backend.data.run_visibility import run_reader_filter
 from backend.data.tenancy import get_user_team_ids, visibility_filter
 
 
@@ -63,10 +64,16 @@ async def _load_executions(
     ids = sorted({item.usage_execution_id for item in items if item.usage_execution_id})
     if not ids:
         return [], {}
-    # Match execution detail's expert guard as well as its org/team predicate.
+    # Match execution detail: its org/team predicate, its run rule (a run is
+    # its own user's unless shared) and its expert guard. A run the viewer
+    # can't open gets no link, status or related runs; the ledger row stays.
     access: AgentGraphExecutionWhereInput = {
         "isDeleted": False,
-        "AND": [scope, {"OR": [{"expertId": None}, {"userId": user_id}]}],
+        "AND": [
+            scope,
+            run_reader_filter(user_id),
+            {"OR": [{"expertId": None}, {"userId": user_id}]},
+        ],
     }
     executions = await AgentGraphExecution.prisma().find_many(
         where={**access, "id": {"in": ids}},

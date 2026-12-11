@@ -1,6 +1,7 @@
 """
-A member sees a colleague's org-home runs and graphs through v2, but the writes
-beneath these routes are the owner's, so each refuses a colleague before acting.
+A member sees a colleague's org-home graphs through v2, but the writes beneath
+these routes are the owner's, so each refuses a colleague before acting. A
+colleague's run isn't found at all: a run is private to whoever started it.
 A graph the organization itself owns is its members' to change by their role.
 
 These drive the real data layer: the defect sits between an org-visible read and
@@ -79,7 +80,8 @@ async def colleagues(server: SpinTestServer) -> Colleagues:
 async def test_a_colleagues_run_is_not_deleted(colleagues: Colleagues) -> None:
     refused = await _call("DELETE", f"/runs/{colleagues.run_id}", colleagues.mate)
 
-    assert refused.status_code == 403, refused.text
+    # Not found: a run is private to whoever started it.
+    assert refused.status_code == 404, refused.text
     assert not (await _run_row(colleagues.run_id)).isDeleted
 
     deleted = await _call("DELETE", f"/runs/{colleagues.run_id}", colleagues.owner)
@@ -101,7 +103,7 @@ async def test_a_colleagues_run_is_not_cancelled(
 
     refused = await _call("POST", f"/runs/{colleagues.run_id}/stop", colleagues.mate)
 
-    assert refused.status_code == 403, refused.text
+    assert refused.status_code == 404, refused.text
     queue.publish_message.assert_not_awaited()
 
     stopped = await _call("POST", f"/runs/{colleagues.run_id}/stop", colleagues.owner)

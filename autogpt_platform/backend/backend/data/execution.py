@@ -53,6 +53,7 @@ from backend.blocks import get_block, get_io_block_ids, get_webhook_block_ids
 from backend.blocks._base import BlockType
 from backend.data.alerts import resolve_alert_conditions_for_source_execution
 from backend.data.expert_run_output import reconstruct_run_outputs
+from backend.data.run_visibility import run_reader_filter
 from backend.data.sharing.execution_shares import (
     live_execution_share,
     soft_delete_and_unshare_execution,
@@ -696,7 +697,7 @@ async def get_graph_executions(
         order_direction: Sort direction. Defaults to "desc"
         organization_id: Only executions stored in this org. An exact match,
             unlike in `get_graph_executions_paginated`, where it also lists the
-            org's executions the user can see
+            runs other members shared with the user's team or organization
         deleted: List the executions deleted from history instead of the
             visible ones
     """
@@ -891,19 +892,21 @@ def _execution_visibility_filters(
     organization_id: str,
     team_ids: list[str],
 ) -> list[AgentGraphExecutionWhereInput]:
-    """Keep current PRIVATE expert runs owner-only.
+    """The runs *user_id* may read in an organization: of those placed where
+    they can see (``visibility_filter``), their own and those shared with their
+    team or organization (``run_reader_filter``).
 
-    Non-expert runs retain existing org/team visibility. Future shared expert
+    Expert runs stay owner-only even when shared. Future shared expert
     visibility must add an explicit access policy here before it is exposed.
     """
-    shared_visibility = cast(
+    placement = cast(
         AgentGraphExecutionWhereInput,
         visibility_filter(user_id, organization_id, team_ids),
     )
     expert_visibility: AgentGraphExecutionWhereInput = {
         "OR": [{"expertId": None}, {"userId": user_id}]
     }
-    return [shared_visibility, expert_visibility]
+    return [placement, run_reader_filter(user_id), expert_visibility]
 
 
 async def get_graph_executions_paginated(
@@ -919,8 +922,9 @@ async def get_graph_executions_paginated(
 ) -> GraphExecutionsPaginated:
     """Get paginated graph executions for a specific graph.
 
-    With ``organization_id`` (from a membership-verified RequestContext),
-    org/team visibility rules apply: own + org-home + member-team runs.
+    With ``organization_id`` (from a membership-verified RequestContext), the
+    run rules apply (``_execution_visibility_filters``): the user's own runs,
+    and runs shared with a team or the organization where they can see them.
     Nested in ``AND`` so it can't collide with the ``statuses`` OR-clause.
     """
     where_filter: AgentGraphExecutionWhereInput = {
