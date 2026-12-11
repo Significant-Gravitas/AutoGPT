@@ -192,4 +192,4 @@ curl -s -X PATCH "$AUTOGPT_API_URL/graphs/$GRAPH_ID/settings" \
 
 ## Let an AI build it
 
-The [MCP server](mcp-server.md) has tools that turn a plain-language description into a working agent. `get_agent_building_guide` returns the building guide, `create_agent` and `edit_agent` validate, fix and save graph JSON, and `validate_agent_graph` and `fix_agent_graph` check graph JSON without saving it.
+The [MCP server](mcp-server.md) has tools that turn a plain-language description into a working agent. `get_agent_building_guide` returns the building guide, `create_agent` and `edit_agent` validate, fix and save graph JSON, and `validate_agent_graph` checks graph JSON without saving it.

@@ -32,7 +32,6 @@ from typing import Any
 from openai import AsyncOpenAI
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletion
-from prisma.enums import APIKeyPermission
 
 from backend.copilot.config import ChatConfig
 from backend.copilot.credit_billing import tool_spend_refusal
@@ -76,11 +75,6 @@ class WebSearchTool(BaseTool):
     @property
     def name(self) -> str:
         return "web_search"
-
-    @property
-    def allow_external_use(self):
-        # Each call bills the platform's OpenRouter account.
-        return True, [APIKeyPermission.USE_TOOLS]
 
     @property
     def spends_platform_money(self) -> bool:
