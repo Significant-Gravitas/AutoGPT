@@ -5,9 +5,11 @@ pass the access on to their active members and to the people they have invited,
 so a customer's whole team can join without an admin enabling each person.
 A grant or revoke reaches the account itself at once and its organizations'
 members and invitees within ``ACCESS_CACHE_SECONDS``; it never removes
-memberships, invitations or data.
+memberships, invitations or data. An invitation reaches the account it is
+sent to at once.
 """
 
+import asyncio
 import logging
 from datetime import datetime
 from typing import Literal
@@ -101,6 +103,31 @@ def forget_org_access(user_id: str) -> None:
     """Drop both cached answers for *user_id* after its grant changed."""
     has_org_access.cache_delete(user_id)
     has_own_org_access.cache_delete(user_id)
+
+
+async def forget_org_access_best_effort(*user_ids: str) -> bool:
+    """:func:`forget_org_access` for each of *user_ids*, off the event loop,
+    after a change that may have moved their answers, such as an invitation
+    they can now accept. False when the shared cache couldn't be reached: the
+    answers then catch up within ``ACCESS_CACHE_SECONDS``."""
+    try:
+        for user_id in dict.fromkeys(user_ids):
+            await asyncio.to_thread(forget_org_access, user_id)
+    except Exception as e:
+        logger.warning(f"Org access cache not refreshed: {type(e).__name__}")
+        return False
+    return True
+
+
+async def has_org_access_now(user_id: str) -> bool:
+    """:func:`has_org_access` read from the database, for a caller whose cached
+    answer may be older than what it acts on: an invitee answering an
+    invitation sent after their last request. A yes replaces the cached no,
+    so the requests that follow agree with it."""
+    if not await org_access_db().query_org_access(user_id):
+        return False
+    await forget_org_access_best_effort(user_id)
+    return True
 
 
 async def get_org_access_status(user_id: str) -> OrgAccessStatus:

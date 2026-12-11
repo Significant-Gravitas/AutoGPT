@@ -418,6 +418,11 @@ export const DYNAMIC_ROUTES: Record<string, DynamicRoute> = {
     sample:
       "an unknown setup link, which shows the page's own failure state: only a chat bot makes real ones",
   },
+  "/org/invite/[token]": {
+    sampledIn: "own data",
+    sample:
+      "an unknown invitation link, which shows the page's own not-found state: a real one needs a team organization, which the stack's organizations-off flags can't make",
+  },
   "/share/[token]": { sampledIn: "shared", sample: "a run the journey shares" },
   "/share/chat/[token]": {
     sampledIn: "shared",

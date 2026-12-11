@@ -1,5 +1,6 @@
 {
   "email": "alice@example.com",
+  "email_sent": false,
   "id": "inv-1",
   "is_admin": false,
   "is_billing_manager": false,
