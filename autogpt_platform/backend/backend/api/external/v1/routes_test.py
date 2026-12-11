@@ -14,6 +14,7 @@ from backend.api.external.middleware import require_auth
 from backend.api.external.v1.routes import v1_router
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.blocks._base import DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
+from backend.blocks.collections import AddToCollectionBlock
 from backend.blocks.time_blocks import GetCurrentDateBlock
 from backend.copilot.capabilities.block_meta import is_graph_only_block
 from backend.copilot.rate_limit import UserPaywalledError
@@ -97,6 +98,23 @@ def stub_user_lookup(monkeypatch: pytest.MonkeyPatch, test_user_id: str):
         "backend.api.external.v1.routes.user_db.get_user_by_id",
         AsyncMock(return_value=user),
     )
+
+
+@pytest.mark.parametrize("flag_on", [True, False])
+def test_block_list_shows_a_flagged_block_only_while_its_flag_is_on(
+    monkeypatch: pytest.MonkeyPatch, flag_on: bool
+):
+    monkeypatch.setattr(
+        "backend.util.feature_flag.is_feature_enabled",
+        AsyncMock(return_value=flag_on),
+    )
+
+    response = client.get("/blocks")
+
+    assert response.status_code == 200, response.text
+    listed = {block["id"] for block in response.json()}
+    assert GetCurrentDateBlock().id in listed
+    assert (AddToCollectionBlock().id in listed) is flag_on
 
 
 def test_zero_balance_returns_402_on_paid_block(monkeypatch: pytest.MonkeyPatch):

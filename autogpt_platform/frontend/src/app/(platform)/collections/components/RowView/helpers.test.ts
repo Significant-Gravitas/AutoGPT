@@ -1,0 +1,46 @@
+import type { CollectionInfo } from "@/app/api/__generated__/models/collectionInfo";
+import type { RowChange } from "@/app/api/__generated__/models/rowChange";
+import { expect, test } from "vitest";
+import type { TableColumn, TableRow } from "../CollectionTable/helpers";
+import { changeLines, rowTitle } from "./helpers";
+
+const PARTNERS = { field: "partners", type: "link", many: true } as TableColumn;
+
+test("a row is named by its title field before its key, whatever the field order", () => {
+  const info = { title_field: "name", key_field: "code" } as CollectionInfo;
+  const columns = [
+    { field: "code", type: "text" },
+    { field: "name", type: "text" },
+  ] as TableColumn[];
+  const row = {
+    key: "C-7",
+    values: { code: "C-7", name: "Acme" },
+  } as unknown as TableRow;
+
+  expect(rowTitle(info, columns, row)).toBe("Acme");
+});
+
+test("a cleared link names only the rows that were deleted", () => {
+  const change = {
+    kind: "link_cleared",
+    writer: "user",
+    changes: { partners: { old: ["Acme", "Beta"], new: ["Beta"] } },
+  } as unknown as RowChange;
+
+  expect(changeLines(change, [PARTNERS])).toEqual([
+    "partners no longer links to Acme, which was deleted",
+  ]);
+});
+
+test("a long list of linked rows is shortened like any long value", () => {
+  const titles = ["a".repeat(150), "b".repeat(150)];
+  const change = {
+    kind: "changed",
+    writer: "user",
+    changes: { partners: { old: null, new: titles } },
+  } as unknown as RowChange;
+
+  expect(changeLines(change, [PARTNERS])).toEqual([
+    `You changed partners from nothing to ${titles.join(", ").slice(0, 200)}\u2026`,
+  ]);
+});

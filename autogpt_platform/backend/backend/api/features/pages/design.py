@@ -440,6 +440,13 @@ def _row_action_problems(
         problems.append(
             f"the row button's workflow has no input named '{action.input}'"
         )
+    # A row gives one value; another required input would refuse every run.
+    elif target is not None:
+        problems += [
+            f"the row button's workflow also needs '{name}', which a row can't give"
+            for name in target.input_schema.get("required") or []
+            if name != action.input
+        ]
     return problems
 
 
@@ -450,11 +457,19 @@ def _button_problems(
     for button in buttons:
         problems += _ref_problems(button.workflow, on_page, sources)
         target = sources.workflows.get(button.workflow)
-        inputs = (target.input_schema.get("properties") or {}) if target else {}
+        if target is None:
+            continue
+        inputs = target.input_schema.get("properties") or {}
         problems += [
             f"the '{button.label}' button's workflow has no input named '{name}'"
             for name in button.inputs
-            if target is not None and name not in inputs
+            if name not in inputs
+        ]
+        # A button runs at once with the row's values; nothing asks for the rest.
+        problems += [
+            f"the '{button.label}' button leaves out required input '{name}'"
+            for name in target.input_schema.get("required") or []
+            if name not in button.inputs
         ]
     return problems
 
@@ -477,7 +492,9 @@ def _outputs_missing(names: list[str], output_schema: dict[str, Any]) -> list[st
 
 
 def _default_fits(value: str | float | bool, schema: dict[str, Any]) -> bool:
-    kind = schema.get("type")
+    kind = _input_type(schema)
+    if kind is None:
+        return True
     if kind == "boolean":
         return isinstance(value, bool)
     if kind in ("number", "integer"):
@@ -487,6 +504,14 @@ def _default_fits(value: str | float | bool, schema: dict[str, Any]) -> bool:
     if kind == "string" and isinstance(value, str):
         return value in schema["enum"] if "enum" in schema else True
     return False
+
+
+def _input_type(schema: dict[str, Any]) -> str | None:
+    # An optional input declares its type as anyOf [<type>, null]; an untyped one takes anything.
+    if "type" in schema:
+        return schema["type"]
+    kinds = {s.get("type") for s in schema.get("anyOf") or []} - {"null", None}
+    return kinds.pop() if len(kinds) == 1 else None
 
 
 def _type_fits(card: Any, declared: str | None) -> bool:

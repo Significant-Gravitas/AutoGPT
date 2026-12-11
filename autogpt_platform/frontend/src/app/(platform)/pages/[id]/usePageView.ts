@@ -3,6 +3,7 @@ import {
   useGetPage,
 } from "@/app/api/__generated__/endpoints/pages/pages";
 import { okData } from "@/app/api/helpers";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { trackPageOpened } from "@/services/pages/pages-analytics";
 import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
@@ -59,6 +60,13 @@ export function usePageView(pageID: string) {
     page,
     isLoading: query.isLoading,
     isMissing: !query.isLoading && !page,
+    // A 404 is a page that is gone; any other failure is worth a retry.
+    loadError:
+      query.isError &&
+      !(query.error instanceof ApiError && query.error.status === 404)
+        ? query.error
+        : null,
+    retry: () => void query.refetch(),
     live,
     actions,
   };

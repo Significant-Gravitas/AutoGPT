@@ -1,6 +1,7 @@
 import type { CollectionRowRecord } from "@/app/api/__generated__/models/collectionRowRecord";
 import { server } from "@/mocks/mock-server";
 import {
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -11,6 +12,7 @@ import { http, HttpResponse } from "msw";
 import { expect, test, vi } from "vitest";
 import CollectionViewPage from "../[id]/page";
 import { CollectionTable } from "../components/CollectionTable/CollectionTable";
+import { CollectionsList } from "../components/CollectionsList/CollectionsList";
 
 const mockToast = vi.hoisted(() => vi.fn());
 
@@ -208,6 +210,126 @@ test("editing a cell sends the value and the version it was edited on", async ()
   );
 });
 
+test("opening a cell and leaving it unchanged saves nothing", async () => {
+  const writes: { method: string; url: string; body: unknown }[] = [];
+  serve(writes);
+  render(<CollectionViewPage />);
+  const name = "Edit what of Send Brightline the revised quote";
+
+  await userEvent.click(await screen.findByRole("button", { name }));
+  await userEvent.tab();
+
+  expect(await screen.findByRole("button", { name })).toBeDefined();
+  expect(writes).toEqual([]);
+});
+
+test("an option holding a comma or a quote survives an edit of its cell", async () => {
+  const writes: { method: string; url: string; body: unknown }[] = [];
+  serve(writes);
+  const clients = ["Acme, Inc", 'Pipe 5" wide'];
+  render(
+    <CollectionTable
+      collectionID="col-1"
+      columns={[
+        { field: "what", type: "text" },
+        { field: "clients", type: "multi_select", options: clients },
+      ]}
+      rows={[row("r4", { what: "Quote the pipe order", clients })]}
+      total={1}
+      readOnly={false}
+    />,
+  );
+
+  await userEvent.click(
+    screen.getByRole("button", {
+      name: "Edit clients of Quote the pipe order",
+    }),
+  );
+  const box = screen.getByLabelText("clients of Quote the pipe order");
+  expect((box as HTMLInputElement).value).toBe('"Acme, Inc", "Pipe 5"" wide"');
+  await userEvent.type(box, ", Brightline{Enter}");
+
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0].body).toEqual({
+    values: { clients: [...clients, "Brightline"] },
+    based_on: 3,
+  });
+});
+
+test("leaving a cell with Escape or Enter puts focus back on it", async () => {
+  serve([]);
+  render(<CollectionViewPage />);
+  const name = "Edit what of Send Brightline the revised quote";
+
+  for (const key of ["{Escape}", "{Enter}"]) {
+    await userEvent.click(await screen.findByRole("button", { name }));
+    await userEvent.keyboard(key);
+
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("button", { name })),
+    );
+  }
+});
+
+test("an edit begun before the row changed is sent on the version it began on", async () => {
+  const writes: { method: string; url: string; body: unknown }[] = [];
+  serve(writes);
+  function table(revision: number) {
+    return (
+      <CollectionTable
+        collectionID="col-1"
+        columns={[
+          { field: "label", type: "text" },
+          { field: "what", type: "text" },
+        ]}
+        rows={[row("r6", { label: "Oko", what: "Call" }, { revision })]}
+        total={1}
+        readOnly={false}
+      />
+    );
+  }
+  const { rerender } = render(table(3));
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Edit what of Oko" }),
+  );
+  rerender(table(4));
+  const box = screen.getByLabelText("what of Oko");
+  await userEvent.clear(box);
+  await userEvent.type(box, "Call back{Enter}");
+
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0].body).toEqual({
+    values: { what: "Call back" },
+    based_on: 3,
+  });
+});
+
+test("a select cell can be emptied once it holds an option", async () => {
+  const writes: { method: string; url: string; body: unknown }[] = [];
+  serve(writes);
+  render(
+    <CollectionTable
+      collectionID="col-1"
+      columns={[
+        { field: "what", type: "text" },
+        { field: "status", type: "select", options: ["Booked", "Paid"] },
+      ]}
+      rows={[row("r5", { what: "Pay the Nordkai invoice", status: "Booked" })]}
+      total={1}
+      readOnly={false}
+    />,
+  );
+
+  fireEvent.click(
+    screen.getByRole("combobox", { name: "status of Pay the Nordkai invoice" }),
+  );
+  fireEvent.click(await screen.findByRole("option", { name: "No value" }));
+
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0].body).toEqual({ values: { status: null }, based_on: 3 });
+});
+
 test("ticking a box, adding, deleting and accepting each reach their route", async () => {
   const writes: { method: string; url: string; body: unknown }[] = [];
   serve(writes);
@@ -248,6 +370,55 @@ test("ticking a box, adding, deleting and accepting each reach their route", asy
     ["POST", { values: { what: "Chase the Nordkai invoice" } }],
   ]);
   expect(writes[1].url).toMatch(/\/rows\/r2\/accept$/);
+});
+
+test("a list that fails to load says so instead of offering a first collection", async () => {
+  server.use(
+    http.get("/api/proxy/api/collections", () =>
+      HttpResponse.json({ detail: "Database busy" }, { status: 500 }),
+    ),
+  );
+  render(<CollectionsList />);
+
+  expect(
+    await screen.findByText(/error when retrieving your collections/),
+  ).toBeDefined();
+  expect(screen.queryByText("No collections yet")).toBeNull();
+});
+
+test("rows that fail to load say so instead of reporting an empty table", async () => {
+  serve([]);
+  server.use(
+    http.get(`${BASE}/rows`, () =>
+      HttpResponse.json({ detail: "Database busy" }, { status: 500 }),
+    ),
+  );
+  render(<CollectionViewPage />);
+
+  expect(
+    await screen.findByText(/error when retrieving this collection's rows/),
+  ).toBeDefined();
+  expect(screen.queryByText("No rows.")).toBeNull();
+});
+
+test("a search that fails says so instead of reporting no rows", async () => {
+  serve([]);
+  server.use(
+    http.get(`${BASE}/rows`, ({ request }) =>
+      new URL(request.url).searchParams.get("search")
+        ? HttpResponse.json({ detail: "Database busy" }, { status: 500 })
+        : HttpResponse.json({ rows: [QUOTE], total: 1, waiting: 0 }),
+    ),
+  );
+  render(<CollectionViewPage />);
+
+  await userEvent.type(await screen.findByLabelText("Search rows"), "quote");
+
+  expect(
+    await screen.findByText("Couldn't load the matching rows."),
+  ).toBeDefined();
+  expect(screen.queryByText("No rows.")).toBeNull();
+  expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
 });
 
 test("a newer value waits behind a dot, and keeping mine says so and returns focus", async () => {
@@ -399,7 +570,7 @@ test("deleting a collection asks first, then returns to the list", async () => {
   );
   expect(
     await screen.findByText(
-      /Its 2 rows go with it, and workflows that write to it will start a new, empty one./,
+      /Its 2 rows go with it, and workflows that add rows to it will start a new, empty one./,
     ),
   ).toBeDefined();
   expect(deleted).not.toHaveBeenCalled();
