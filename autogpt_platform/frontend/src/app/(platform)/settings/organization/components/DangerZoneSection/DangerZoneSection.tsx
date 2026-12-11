@@ -39,10 +39,10 @@ export function DangerZoneSection({
   } = useDangerZoneSection({ org, members, onTransferred });
 
   const showDelete = SHOW_DELETE_ORGANIZATION && !org.is_personal;
-  const isEmpty =
-    !org.is_personal && transferableMembers.length === 0 && !showDelete;
+  const hasContent =
+    org.is_personal || transferableMembers.length > 0 || showDelete;
 
-  if (!currentMember?.is_owner || isEmpty) {
+  if (!currentMember?.is_owner || !hasContent) {
     return null;
   }
 
