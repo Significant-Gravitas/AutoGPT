@@ -31,7 +31,7 @@ _DEFAULT_TIMEOUT_S = 60.0
 _TIMEOUT_S_PER_MIB = 1.0
 # What clamd, with AlertExceedsMax on, names a file it stopped scanning at one
 # of its limits, e.g. Heuristics.Limits.Exceeded.MaxScanTime.
-_LIMITS_EXCEEDED = "Heuristics.Limits.Exceeded."
+LIMITS_EXCEEDED = "Heuristics.Limits.Exceeded."
 
 T = TypeVar("T")
 
@@ -244,8 +244,8 @@ async def scan_content_safe(content: bytes, *, filename: str = "unknown") -> Non
         result = await get_virus_scanner().scan_file(content, filename=filename)
         if not result.is_clean:
             threat_name = result.threat_name or "Unknown threat"
-            if threat_name.startswith(_LIMITS_EXCEEDED):
-                limit = threat_name.removeprefix(_LIMITS_EXCEEDED)
+            if threat_name.startswith(LIMITS_EXCEEDED):
+                limit = threat_name.removeprefix(LIMITS_EXCEEDED)
                 logger.warning(f"File {filename} stopped at ClamAV's {limit} limit")
                 raise VirusDetectedError(
                     threat_name,

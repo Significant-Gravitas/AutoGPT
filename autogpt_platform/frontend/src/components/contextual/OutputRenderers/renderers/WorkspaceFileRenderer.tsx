@@ -6,7 +6,7 @@ import {
   DownloadContent,
   CopyContent,
 } from "../types";
-import { parseWorkspaceURI, isWorkspaceURI } from "@/lib/workspace-uri";
+import { listWorkspaceURIs, parseWorkspaceURI } from "@/lib/workspace-uri";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Download04Icon, File02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -47,7 +47,7 @@ function buildDownloadURL(fileID: string, shareToken?: string): string {
 }
 
 function canRenderWorkspaceFile(value: unknown): boolean {
-  return isWorkspaceURI(value);
+  return listWorkspaceURIs(value).length > 0;
 }
 
 function getFileTypeLabel(mimeType: string | null): string {
@@ -122,11 +122,27 @@ function WorkspaceAudio({ src, mimeType }: { src: string; mimeType: string }) {
   );
 }
 
-function renderWorkspaceFile(
+function renderWorkspaceFiles(
   value: unknown,
   metadata?: OutputMetadata,
 ): ReactNode {
-  const uri = parseWorkspaceURI(String(value));
+  const uris = listWorkspaceURIs(value);
+  if (uris.length === 1) return renderWorkspaceFile(uris[0], metadata);
+
+  return (
+    <div className="flex flex-col gap-3">
+      {uris.map((uri, index) => (
+        <div key={index}>{renderWorkspaceFile(uri, metadata)}</div>
+      ))}
+    </div>
+  );
+}
+
+function renderWorkspaceFile(
+  value: string,
+  metadata?: OutputMetadata,
+): ReactNode {
+  const uri = parseWorkspaceURI(value);
   if (!uri) return null;
 
   const downloadURL = buildDownloadURL(uri.fileID, metadata?.shareToken);
@@ -181,6 +197,9 @@ function getCopyContentWorkspaceFile(
   value: unknown,
   metadata?: OutputMetadata,
 ): CopyContent | null {
+  const uris = listWorkspaceURIs(value);
+  if (uris.length > 1) return { mimeType: "text/plain", data: uris.join("\n") };
+
   const uri = parseWorkspaceURI(String(value));
   if (!uri) return null;
 
@@ -229,7 +248,7 @@ export const workspaceFileRenderer: OutputRenderer = {
   name: "WorkspaceFileRenderer",
   priority: 50, // Higher than video (45) and image (40) so it matches first
   canRender: canRenderWorkspaceFile,
-  render: renderWorkspaceFile,
+  render: renderWorkspaceFiles,
   getCopyContent: getCopyContentWorkspaceFile,
   getDownloadContent: getDownloadContentWorkspaceFile,
   isConcatenable: isConcatenableWorkspaceFile,

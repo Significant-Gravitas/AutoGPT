@@ -4,10 +4,17 @@ import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, Field, SecretStr
 from replicate.helpers import FileOutput
+
+from backend.api.features.store.exceptions import VirusDetectedError
+from backend.data.execution import ExecutionContext
+from backend.util.file import store_media_file
+from backend.util.type import MediaFileType
+from backend.util.virus_scanner import LIMITS_EXCEEDED
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +33,8 @@ _RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 _RETRY_MAX_ATTEMPTS = 5
 _RETRY_BACKOFF_SECONDS = 0.5
 _RETRY_MAX_WAIT_SECONDS = 30
+_FILE_HOST = "replicate.delivery"
+_SAVE_TIMEOUT_SECONDS = 120
 _MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
@@ -276,6 +285,64 @@ async def _cancel(headers: dict[str, str], prediction_id: str) -> None:
         logger.warning(
             "Could not cancel Replicate prediction %s", prediction_id, exc_info=True
         )
+
+
+async def save_output_files(
+    output: Any, execution_context: ExecutionContext
+) -> list[MediaFileType]:
+    """Save the files in a prediction's output to the user's workspace, since
+    Replicate deletes its own copies after 24 hours.
+
+    The prediction is already paid for by now, and the block still gives
+    Replicate's URLs, so a file that can't be saved is left out rather than
+    failing the run. Only a file the virus scanner flags fails it.
+    """
+    saved: list[MediaFileType] = []
+    if not execution_context.workspace_id:
+        return saved
+    try:
+        async with asyncio.timeout(_SAVE_TIMEOUT_SECONDS):
+            for url in _file_urls(output):
+                try:
+                    file = await store_media_file(
+                        file=MediaFileType(url),
+                        execution_context=execution_context,
+                        return_format="for_block_output",
+                    )
+                except VirusDetectedError as e:
+                    if e.threat_name.startswith(LIMITS_EXCEEDED):
+                        logger.warning("Could not save a Replicate file: %s", e)
+                        continue
+                    raise ValueError(str(e)) from e
+                except Exception:
+                    logger.warning("Could not save a Replicate file", exc_info=True)
+                    continue
+                saved.append(file)
+    except TimeoutError:
+        logger.warning("Saving Replicate files took over %ds", _SAVE_TIMEOUT_SECONDS)
+    return saved
+
+
+def _file_urls(output: Any) -> list[str]:
+    """The URLs of the files in a prediction's output: text, JSON, one file
+    or a list of files."""
+    if isinstance(output, str):
+        return [output] if _is_file_url(output) else []
+    if isinstance(output, dict):
+        output = list(output.values())
+    if not isinstance(output, list):
+        return []
+    return list(dict.fromkeys(url for item in output for url in _file_urls(item)))
+
+
+def _is_file_url(text: str) -> bool:
+    if not text.startswith("https://") or any(c.isspace() for c in text):
+        return False
+    try:
+        host = urlsplit(text).hostname or ""
+    except ValueError:
+        return False
+    return host == _FILE_HOST or host.endswith(f".{_FILE_HOST}")
 
 
 def extract_result(output: ReplicateOutputs) -> str:

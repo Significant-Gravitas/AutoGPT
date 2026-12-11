@@ -45,6 +45,15 @@ export function isWorkspaceURI(value: unknown): value is string {
 }
 
 /**
+ * The workspace:// URIs in a value that is one, or a list of nothing else.
+ * Any other value gives none.
+ */
+export function listWorkspaceURIs(value: unknown): string[] {
+  const values = Array.isArray(value) ? value.flat(Infinity) : [value];
+  return values.every(isWorkspaceURI) ? values : [];
+}
+
+/**
  * Build a workspace:// URI from a file ID and optional MIME type.
  */
 export function buildWorkspaceURI(fileID: string, mimeType?: string): string {

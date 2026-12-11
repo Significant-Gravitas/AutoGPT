@@ -21,6 +21,7 @@ from backend.blocks.replicate._helper import (
     ReplicateModelNotRunnableError,
     extract_result,
     run_prediction,
+    save_output_files,
 )
 from backend.data.execution import ExecutionContext
 from backend.data.model import (
@@ -112,7 +113,20 @@ class ReplicateModelBlock(Block):
         )
 
     class Output(BlockSchemaOutput):
-        result: str = SchemaField(description="The output from the Replicate model")
+        result: str = SchemaField(
+            description=(
+                "The output from the Replicate model. A file comes as a link "
+                "that stops working after 24 hours; use `files` for the copy "
+                "that lasts"
+            )
+        )
+        files: list[MediaFileType] = SchemaField(
+            description=(
+                "The files the model made (images, videos, audio), saved to "
+                "your Files. These copies last. Not given for a model that "
+                "only answers with text"
+            )
+        )
         status: str = SchemaField(description="Status of the prediction")
         model_name: str = SchemaField(description="Name of the model used")
 
@@ -120,7 +134,11 @@ class ReplicateModelBlock(Block):
         super().__init__(
             id="c40d75a2-d0ea-44c9-a4f6-634bb3bdab1a",
             capability_kind="primitive",
-            description="Run Replicate models synchronously",
+            description=(
+                "Run Replicate models synchronously. Files a model makes are "
+                "saved to your Files and given in `files`, which lasts; a file "
+                "link in `result` stops working after 24 hours."
+            ),
             categories={BlockCategory.AI},
             input_schema=ReplicateModelBlock.Input,
             output_schema=ReplicateModelBlock.Output,
@@ -145,7 +163,7 @@ class ReplicateModelBlock(Block):
                     "Mock response from Replicate model"
                 )
             },
-            effect=BlockEffect.READ,
+            effect=BlockEffect.WORKSPACE,
         )
 
     async def run(
@@ -163,6 +181,7 @@ class ReplicateModelBlock(Block):
             input_data: The input data containing model name and inputs
             credentials: The API credentials
             execution_context: Context used to resolve uploaded file references
+                and to save the files the model makes
 
         Yields:
             BlockOutput containing the model results and metadata
@@ -174,8 +193,11 @@ class ReplicateModelBlock(Block):
                 model_ref = input_data.model_name
             logger.debug(f"Running Replicate model: {model_ref}")
             model_inputs = await self._build_model_inputs(input_data, execution_context)
-            result = await self.run_model(model_ref, model_inputs, credentials.api_key)
-            yield "result", result
+            output = await self.run_model(model_ref, model_inputs, credentials.api_key)
+            files = await save_output_files(output, execution_context)
+            yield "result", extract_result(output)
+            if files:
+                yield "files", files
             yield "status", "succeeded"
             yield "model_name", input_data.model_name
         except ReplicateModelNotRunnableError as e:
@@ -253,7 +275,7 @@ class ReplicateModelBlock(Block):
             api_key: The Replicate API key as SecretStr
 
         Returns:
-            Model output (same shape as previous async_run path)
+            The model's output as Replicate sent it
         """
         model_name, _, version = model_ref.partition(":")
         prediction = await run_prediction(
@@ -271,4 +293,4 @@ class ReplicateModelBlock(Block):
 
         if prediction.output is None:
             raise RuntimeError("Replicate prediction returned no output")
-        return extract_result(prediction.output)
+        return prediction.output
