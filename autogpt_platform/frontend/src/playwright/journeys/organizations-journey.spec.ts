@@ -75,6 +75,10 @@ import {
 
 // The browser's half of turning organizations on: a Playwright build reads
 // its flags from the journey, not from the backend's answer for the account.
+// The backend's half is the grant, so `hosted-flags.json` must never set
+// SHOW_ORG_SETTINGS: any value forced there, false included, decides for
+// every account and switches the grants off (README, "Hosted vs self-hosted
+// configuration").
 const ORGANIZATIONS_ON = { SHOW_ORG_SETTINGS: true };
 // Granting takes an admin, which takes the stack's database.
 const noAdmin = adminGrantUnavailable();
@@ -100,7 +104,9 @@ const REFUSED_WORKFLOW_OR_ENTRY: ExpectedResponse = {
 };
 // A plain member's wallet in a team organization: only its owner and billing
 // managers may read the balance. The member's app asks, is refused by design,
-// and says who manages the credits instead (billing/credits/routes.py).
+// and says who manages the credits instead (billing/credits/routes.py). The
+// guard can't tell which organization a read was made in, so this allows the
+// 403 for the member's whole session, their personal organization included.
 const PLAIN_MEMBERS_WALLET: ExpectedResponse = {
   status: 403,
   method: "GET",
