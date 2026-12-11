@@ -14,7 +14,7 @@ from backend.data.execution import (
     GraphExecutionWithNodes,
 )
 
-from .agent_output import AgentOutputTool
+from .agent_output import AgentMiss, AgentOutputTool
 
 _MODULE = "backend.copilot.tools.agent_output"
 
@@ -154,9 +154,11 @@ async def _resolve(lib: MagicMock, **kwargs) -> tuple:
 
 async def test_resolve_unknown_library_id_names_the_workflow():
     lib = _library(get_library_agent=AsyncMock(side_effect=ValueError("missing")))
-    agent, error = await _resolve(lib, library_agent_id="lib-9")
+    agent, miss = await _resolve(lib, library_agent_id="lib-9")
     assert agent is None
-    assert error == "Library workflow 'lib-9' not found"
+    assert miss == AgentMiss(
+        message="Library workflow 'lib-9' not found", error="agent_not_found"
+    )
 
 
 async def test_resolve_unknown_store_slug_names_the_workflow():
@@ -164,9 +166,12 @@ async def test_resolve_unknown_store_slug_names_the_workflow():
         f"{_MODULE}.fetch_graph_from_store_slug",
         AsyncMock(return_value=(None, None)),
     ):
-        agent, error = await _resolve(_library(), store_slug="alice/digest")
+        agent, miss = await _resolve(_library(), store_slug="alice/digest")
     assert agent is None
-    assert error == "Workflow 'alice/digest' not found in marketplace"
+    assert miss == AgentMiss(
+        message="Workflow 'alice/digest' not found in marketplace",
+        error="agent_not_found",
+    )
 
 
 async def test_resolve_store_workflow_missing_from_library_says_add_it():
@@ -177,29 +182,38 @@ async def test_resolve_store_workflow_missing_from_library_says_add_it():
         f"{_MODULE}.fetch_graph_from_store_slug",
         AsyncMock(return_value=(graph, None)),
     ):
-        agent, error = await _resolve(lib, store_slug="alice/digest")
+        agent, miss = await _resolve(lib, store_slug="alice/digest")
     assert agent is None
-    assert error == (
-        "Workflow 'alice/digest' is not in your library. "
-        "Add it first to see outputs."
+    assert miss == AgentMiss(
+        message="Workflow 'alice/digest' is not in your library. "
+        "Add it first to see outputs.",
+        error="agent_not_found",
     )
 
 
 async def test_resolve_name_with_no_match_names_workflows():
+    """A name search that matched nothing is an answer, not an error."""
     lib = _library(list_library_agents=AsyncMock(return_value=MagicMock(agents=[])))
-    agent, error = await _resolve(lib, agent_name="Digest")
+    agent, miss = await _resolve(lib, agent_name="Digest")
     assert agent is None
-    assert error == "No workflows matching 'Digest' found in your library"
+    assert miss == AgentMiss(
+        message="No workflows matching 'Digest' found in your library", error=None
+    )
 
 
 async def test_resolve_name_search_failure_names_the_workflow():
     lib = _library(list_library_agents=AsyncMock(side_effect=RuntimeError("db down")))
-    agent, error = await _resolve(lib, agent_name="Digest")
+    agent, miss = await _resolve(lib, agent_name="Digest")
     assert agent is None
-    assert error == "Error searching for workflow: db down"
+    assert miss == AgentMiss(
+        message="Error searching for workflow: db down", error="agent_search_failed"
+    )
 
 
 async def test_resolve_with_no_identifier_asks_for_a_workflow_name():
-    agent, error = await _resolve(_library())
+    agent, miss = await _resolve(_library())
     assert agent is None
-    assert error == "Please specify a workflow name, library_agent_id, or store_slug"
+    assert miss == AgentMiss(
+        message="Please specify a workflow name, library_agent_id, or store_slug",
+        error="missing_identifier",
+    )

@@ -560,8 +560,9 @@ async def lookup_library_agent_by_id(
     """Strict direct resolution of one library agent by id.
 
     Resolves an exact ``library_agent_id`` or ``graph_id`` and never falls back
-    to a fuzzy name search — returns ``NoResultsResponse`` when the id doesn't
-    resolve. Backs ``find_library_agent``'s ``agent_id`` parameter.
+    to a fuzzy name search — an id that doesn't resolve is an error, as an
+    unknown id is in every tool, where an empty search is not. Backs
+    ``find_library_agent``'s ``agent_id`` parameter.
     """
     if not user_id:
         return ErrorResponse(
@@ -580,16 +581,13 @@ async def lookup_library_agent_by_id(
         )
 
     if agent is None:
-        return NoResultsResponse(
+        return ErrorResponse(
             message=(
                 f"No library workflow found with id '{agent_id}'. It may have been "
                 "deleted or you may not have access. Retry find_library_agent "
                 "with a name query, or create a custom workflow."
             ),
-            suggestions=[
-                "Retry find_library_agent with a name/description query",
-                "Check your library at /library",
-            ],
+            error="agent_not_found",
             session_id=session_id,
         )
 
