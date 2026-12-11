@@ -955,13 +955,12 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         resumed_from_review: bool = False,
         **kwargs,
     ) -> tuple[bool, BlockInput]:
-        """Hold a step to the review it was already given.
-
-        No step asks for a review here any more: the Human In The Loop block
-        asks in its own run. A step that paused for one before that keeps its
-        answer, read when its run resumes from the pause: a review still
-        waiting holds it, a rejection stops it, and an approval runs it with
-        the input the reviewer approved.
+        """Hold a step dispatched again after a review pause to the review
+        stored for it: a review still waiting holds it, a rejection stops it,
+        and an approval runs it with the input the reviewer approved. A step
+        with no stored review runs on its own input, and this never opens a
+        review. Human In The Loop blocks are left alone: they read and open
+        their own review in ``run``.
 
         Returns:
             Tuple of (should_pause, input_data_to_use)
@@ -1113,9 +1112,9 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         execution_context: "ExecutionContext",
         **kwargs,
     ) -> BlockOutput:
-        # Only a workflow step resumed from a review pause has one to honour.
-        # Direct block execution (e.g. from the /blocks/{id}/execute API) has
-        # no graph context and never paused.
+        # Only a workflow step dispatched again after a pause can have a stored
+        # review to honour. Direct block execution (e.g. from the
+        # /blocks/{id}/execute API) has no graph context and never paused.
         resumed_from_review = kwargs.pop("resumed_from_review", False)
         if resumed_from_review and execution_context.graph_exec_id is not None:
             should_pause, input_data = await self.is_block_exec_need_review(

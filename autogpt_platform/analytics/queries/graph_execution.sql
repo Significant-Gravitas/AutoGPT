@@ -31,10 +31,6 @@
 --   nodes_walltime    DECIMAL      Wall time across all nodes
 --   execution_cost    DECIMAL      Credit cost of this execution
 --   correctness_score FLOAT        AI correctness score (if available)
---   possibly_ai       BOOLEAN      True if the library entry still has the retired
---                                  sensitive_action_safe_mode setting on: Otto's builder
---                                  turned it on for every workflow it saved until the
---                                  setting was removed, so newer workflows read FALSE
 --   groupedErrorMessage TEXT       Scrubbed error string (IDs/URLs replaced with wildcards)
 --   expertId          TEXT         Hired expert the run is attributed to (nullable)
 --   triggerSource     TEXT         How the run started: manual | api | schedule | webhook |
@@ -104,7 +100,6 @@ SELECT
     (ge."stats"::jsonb->>'nodes_walltime')::decimal                AS nodes_walltime,
     (ge."stats"::jsonb->>'cost')::decimal                          AS execution_cost,
     (ge."stats"::jsonb->>'correctness_score')::float               AS correctness_score,
-    COALESCE(la.possibly_ai, FALSE)                                AS possibly_ai,
     REGEXP_REPLACE(
         REGEXP_REPLACE(
             TRIM(BOTH '"' FROM ge."stats"::jsonb->>'error'),
@@ -129,13 +124,4 @@ FROM platform."AgentGraphExecution" ge
 LEFT JOIN platform."AgentGraph" g
        ON ge."agentGraphId" = g."id"
       AND ge."agentGraphVersion" = g."version"
-LEFT JOIN (
-    SELECT DISTINCT ON ("userId", "agentGraphId")
-           "userId", "agentGraphId",
-           ("settings"::jsonb->>'sensitive_action_safe_mode')::boolean AS possibly_ai
-    FROM platform."LibraryAgent"
-    WHERE "isDeleted"  = FALSE
-      AND "isArchived" = FALSE
-    ORDER BY "userId", "agentGraphId", "agentGraphVersion" DESC
-) la ON la."userId" = ge."userId" AND la."agentGraphId" = ge."agentGraphId"
 WHERE ge."createdAt" > CURRENT_DATE - INTERVAL '90 days'

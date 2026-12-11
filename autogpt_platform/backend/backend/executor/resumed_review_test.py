@@ -52,11 +52,11 @@ class _StepRun(BaseModel):
     [
         pytest.param(None, False, id="first dispatch"),
         pytest.param(ExecutionStatus.QUEUED, False, id="from QUEUED"),
-        pytest.param(ExecutionStatus.RUNNING, False, id="from RUNNING"),
+        pytest.param(ExecutionStatus.RUNNING, True, id="from RUNNING"),
         pytest.param(ExecutionStatus.REVIEW, True, id="from REVIEW"),
     ],
 )
-async def test_only_a_step_resumed_from_a_review_pause_is_marked_resumed(
+async def test_a_step_dispatched_again_from_review_or_running_reads_its_review(
     redispatched_from: ExecutionStatus | None, resumed: bool
 ):
     block = StoreValueBlock()
@@ -86,12 +86,22 @@ async def test_a_resumed_step_whose_review_still_waits_holds_without_running():
     assert run.outputs == []
 
 
-async def test_a_resumed_step_whose_review_was_rejected_fails_without_running():
+# RUNNING: the worker died after marking the resumed step RUNNING and before
+# the block read its review, so recovery dispatches it again from RUNNING.
+_RESUMED = pytest.mark.parametrize(
+    "redispatched_from",
+    [ExecutionStatus.REVIEW, ExecutionStatus.RUNNING],
+    ids=["from REVIEW", "from RUNNING after a crash"],
+)
+
+
+@_RESUMED
+async def test_a_resumed_step_whose_review_was_rejected_fails_without_running(
+    redispatched_from: ExecutionStatus,
+):
     review = AsyncMock(return_value=_decided(ReviewStatus.REJECTED, STORE_INPUT))
 
-    run = await _dispatch(
-        StoreValueBlock(), STORE_INPUT, ExecutionStatus.REVIEW, review
-    )
+    run = await _dispatch(StoreValueBlock(), STORE_INPUT, redispatched_from, review)
 
     assert run.status == ExecutionStatus.FAILED
     ((name, error),) = run.outputs
@@ -99,14 +109,17 @@ async def test_a_resumed_step_whose_review_was_rejected_fails_without_running():
     assert "rejected by reviewer" in error and REJECTION in error
 
 
-async def test_a_resumed_step_whose_review_was_approved_runs_the_reviewed_input():
+@_RESUMED
+async def test_a_resumed_step_whose_review_was_approved_runs_the_reviewed_input(
+    redispatched_from: ExecutionStatus,
+):
+    # The approval was already processed when the step first resumed; its
+    # edited input still applies.
     review = AsyncMock(
         return_value=_decided(ReviewStatus.APPROVED, {"input": "edited"})
     )
 
-    run = await _dispatch(
-        StoreValueBlock(), STORE_INPUT, ExecutionStatus.REVIEW, review
-    )
+    run = await _dispatch(StoreValueBlock(), STORE_INPUT, redispatched_from, review)
 
     assert run.status == ExecutionStatus.COMPLETED
     assert run.outputs == [("output", "edited")]
@@ -114,8 +127,8 @@ async def test_a_resumed_step_whose_review_was_approved_runs_the_reviewed_input(
 
 @pytest.mark.parametrize(
     "redispatched_from",
-    [None, ExecutionStatus.QUEUED, ExecutionStatus.RUNNING],
-    ids=["first dispatch", "from QUEUED", "from RUNNING"],
+    [None, ExecutionStatus.QUEUED],
+    ids=["first dispatch", "from QUEUED"],
 )
 async def test_a_step_not_resumed_from_a_review_never_reads_or_asks_for_one(
     redispatched_from: ExecutionStatus | None,

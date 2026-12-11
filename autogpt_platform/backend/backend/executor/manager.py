@@ -678,8 +678,11 @@ async def execute_node(
         "execution_processor": execution_processor,
         "nodes_to_skip": nodes_to_skip or set(),
         # Read and removed by Block._execute before the block runs: a step
-        # resumed from a review pause is held to that review's answer.
-        "resumed_from_review": data.redispatched_from == ExecutionStatus.REVIEW,
+        # dispatched again from REVIEW is held to its stored review, and so is
+        # one dispatched again from RUNNING, since the step is marked RUNNING
+        # before the block reads that review and a crash can fall in between.
+        "resumed_from_review": data.redispatched_from
+        in (ExecutionStatus.REVIEW, ExecutionStatus.RUNNING),
     }
 
     # For special blocks in dry-run, prepare_dry_run returns a (possibly
