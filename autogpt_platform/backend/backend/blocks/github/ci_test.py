@@ -200,7 +200,7 @@ def _run(conclusion: str | None, status: str = "completed") -> dict:
     return {"id": 1, "name": "check", "status": status, "conclusion": conclusion}
 
 
-async def _outputs(check_runs: list[dict]) -> dict:
+async def _outputs(check_runs: list[dict], search_pattern: str = "") -> dict:
     block = GithubGetCIResultsBlock()
     with mock.patch.object(
         GithubGetCIResultsBlock,
@@ -210,7 +210,10 @@ async def _outputs(check_runs: list[dict]) -> dict:
         ),
     ):
         input_data = block.Input(
-            repo="owner/repo", target="abc123def", credentials=TEST_CREDENTIALS_INPUT
+            repo="owner/repo",
+            target="abc123def",
+            credentials=TEST_CREDENTIALS_INPUT,
+            search_pattern=search_pattern,
         )
         return {
             name: value
@@ -259,3 +262,9 @@ async def test_in_progress_run_is_pending_and_not_counted_as_failed():
     assert out["overall_conclusion"] == "pending"
     assert out["failed_checks"] == 0
     assert out["passed_checks"] == 1
+
+
+@pytest.mark.asyncio
+async def test_run_reports_a_deeply_nested_log_search_as_an_input_error():
+    with pytest.raises(ValueError, match="Invalid search pattern: .*nested too deeply"):
+        await _outputs([], "(" * 3000)

@@ -7,16 +7,14 @@ body:
       value: |
         ### ⚠️ Before you continue
         * Check out our [backlog], [roadmap] and join our [discord] to discuss what's going on
-        * If you need help, you can ask in the [discussions] section or in [#tech-support]
+        * If you need help, ask in #help on our [discord]
         * **Thoroughly search the [existing issues] before creating a new one**
-        * Read our [wiki page on Contributing]
+        * Read our [contributing guide]
         [backlog]: https://github.com/orgs/Significant-Gravitas/projects/1
         [roadmap]: https://github.com/orgs/Significant-Gravitas/projects/2  
         [discord]: https://discord.gg/autogpt
-        [discussions]: https://github.com/Significant-Gravitas/AutoGPT/discussions
-        [#tech-support]: https://discord.com/channels/1092243196446249134/1092275629602394184
         [existing issues]: https://github.com/Significant-Gravitas/AutoGPT/issues?q=is%3Aissue
-        [wiki page on Contributing]: https://github.com/Significant-Gravitas/AutoGPT/wiki/Contributing
+        [contributing guide]: https://github.com/Significant-Gravitas/AutoGPT/blob/master/CONTRIBUTING.md
 
   - type: checkboxes
     attributes:

@@ -13,18 +13,24 @@ from fastapi import HTTPException
 
 from backend.api.features import oauth_client_metadata, oauth_registration
 from backend.api.features.oauth_client_metadata import (
+    ClientMetadataDocument,
     client_host,
     is_metadata_document_client_id,
     is_verified_client_host,
     open_client_refusal,
 )
 from backend.api.features.oauth_client_metadata_test_helpers import (
+    CHATGPT_CLIENT_ID,
+    CHATGPT_DOCUMENT,
     CLIENT_ID,
     USER,
+    VERIFIED_CLIENT_ID,
     metadata_document,
     oauth_app,
 )
 from backend.util.settings import Config
+
+JWT_BEARER = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 
 
 @pytest.mark.parametrize(
@@ -75,10 +81,21 @@ def test_anything_else_is_not_a_metadata_document_client_id(client_id: str):
     assert not is_metadata_document_client_id(client_id)
 
 
-def test_a_document_that_describes_a_public_client_is_used():
-    assert (
-        oauth_client_metadata._document_problem(metadata_document(), CLIENT_ID) is None
-    )
+@pytest.mark.parametrize(
+    "document, client_id",
+    [
+        (metadata_document(), CLIENT_ID),
+        # It prefers private_key_jwt, which this server doesn't advertise, and
+        # can also sign in with none.
+        (ClientMetadataDocument(**CHATGPT_DOCUMENT), CHATGPT_CLIENT_ID),
+        (metadata_document(grant_types=["authorization_code", JWT_BEARER]), CLIENT_ID),
+    ],
+    ids=["a public client", "ChatGPT's", "an unsupported grant type alongside"],
+)
+def test_a_document_that_describes_a_public_client_is_used(
+    document: ClientMetadataDocument, client_id: str
+):
+    assert oauth_client_metadata._document_problem(document, client_id) is None
 
 
 @pytest.mark.parametrize(
@@ -86,8 +103,14 @@ def test_a_document_that_describes_a_public_client_is_used():
     [
         # Fetched from one URL, it can't name another client.
         {"client_id": "https://agents.example/other.json"},
+        # A client that can't sign in without a secret.
         {"token_endpoint_auth_method": "private_key_jwt"},
+        {
+            "token_endpoint_auth_method": "private_key_jwt",
+            "token_endpoint_auth_methods_supported": ["private_key_jwt"],
+        },
         {"grant_types": ["client_credentials"]},
+        {"grant_types": ["refresh_token", JWT_BEARER]},
         {"response_types": ["token"]},
         {"redirect_uris": ["javascript:alert(document.domain)"]},
         {"redirect_uris": ["http://evil.example/callback"]},
@@ -130,26 +153,71 @@ async def test_a_new_client_counts_against_the_user_and_everyone(
     monkeypatch.setattr(oauth_client_metadata, "_per_user_limiter", per_user)
     monkeypatch.setattr(oauth_client_metadata, "_overall_limiter", overall)
 
-    await oauth_client_metadata._count_new_client(USER)
+    await oauth_client_metadata._count_new_client(USER, CLIENT_ID)
 
     per_user.check.assert_awaited_once_with(USER)
     overall.check.assert_awaited_once_with("all")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("uncounted", ["_per_user_limiter", "_overall_limiter"])
+@pytest.mark.parametrize(
+    "client_id, verified",
+    [
+        (VERIFIED_CLIENT_ID, True),
+        ("https://api.claude.ai/oauth/client.json", True),
+        # Names that only look like a verified host.
+        ("https://claude.ai.attacker.example/oauth/client.json", False),
+        ("https://notclaude.ai/oauth/client.json", False),
+    ],
+)
+async def test_a_new_client_on_a_verified_host_counts_only_against_its_user(
+    monkeypatch: pytest.MonkeyPatch, client_id: str, verified: bool
+):
+    """Only that host can publish a document there, so the shared limit isn't
+    needed to bound the rows its clients leave, and accounts working together
+    can't use it up to keep Claude or ChatGPT out."""
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_verified_client_hosts",
+        ["claude.ai", "chatgpt.com"],
+    )
+    per_user = SimpleNamespace(check=AsyncMock(return_value=object()))
+    overall = SimpleNamespace(check=AsyncMock(return_value=object()))
+    monkeypatch.setattr(oauth_client_metadata, "_per_user_limiter", per_user)
+    monkeypatch.setattr(oauth_client_metadata, "_overall_limiter", overall)
+
+    await oauth_client_metadata._count_new_client(USER, client_id)
+
+    per_user.check.assert_awaited_once_with(USER)
+    assert overall.check.await_args_list == ([] if verified else [(("all",),)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "client_id, uncounted",
+    [
+        (CLIENT_ID, "_per_user_limiter"),
+        (CLIENT_ID, "_overall_limiter"),
+        (VERIFIED_CLIENT_ID, "_per_user_limiter"),
+    ],
+)
 async def test_a_new_client_that_cant_be_counted_is_refused(
-    monkeypatch: pytest.MonkeyPatch, uncounted: str
+    monkeypatch: pytest.MonkeyPatch, client_id: str, uncounted: str
 ):
     """The limiter lets a request through when Redis fails, and here each one
     costs a fetch and can leave a row behind."""
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_verified_client_hosts",
+        ["claude.ai", "chatgpt.com"],
+    )
     for name in ("_per_user_limiter", "_overall_limiter"):
         state = None if name == uncounted else object()
         limiter = SimpleNamespace(check=AsyncMock(return_value=state))
         monkeypatch.setattr(oauth_client_metadata, name, limiter)
 
     with pytest.raises(HTTPException) as error:
-        await oauth_client_metadata._count_new_client(USER)
+        await oauth_client_metadata._count_new_client(USER, client_id)
 
     assert error.value.status_code == 503
 

@@ -13,6 +13,28 @@ from backend.data.auth.oauth import OAuthApplicationInfo
 CLIENT_ID = "https://agents.example/oauth/client.json"
 USER = "user-1"
 CALLBACK = "https://agents.example/oauth/callback"
+# Claude Code's client ID, on a host OAUTH_VERIFIED_CLIENT_HOSTS lists.
+VERIFIED_CLIENT_ID = "https://claude.ai/oauth/claude-code-client-metadata"
+CHATGPT_CLIENT_ID = "https://chatgpt.com/oauth/client.json"
+# ChatGPT's document as served on 2026-12-07. It prefers private_key_jwt, can
+# also sign in with none, and lists a grant type this server doesn't support.
+CHATGPT_DOCUMENT: dict[str, Any] = {
+    "client_id": CHATGPT_CLIENT_ID,
+    "client_uri": "https://chatgpt.com/",
+    "redirect_uris": ["https://chatgpt.com/connector_platform_oauth_redirect"],
+    "token_endpoint_auth_method": "private_key_jwt",
+    "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+    "grant_types": [
+        "authorization_code",
+        "refresh_token",
+        "urn:ietf:params:oauth:grant-type:jwt-bearer",
+    ],
+    "response_types": ["code"],
+    "client_name": "ChatGPT",
+    "logo_uri": "https://persistent.oaistatic.com/sonic/misc/openai-logo.png",
+    "token_endpoint_auth_signing_alg": "RS256",
+    "jwks_uri": "https://chatgpt.com/oauth/jwks.json",
+}
 
 
 def metadata_document(**members: Any) -> ClientMetadataDocument:

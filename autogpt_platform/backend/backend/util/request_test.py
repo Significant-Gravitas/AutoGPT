@@ -11,6 +11,9 @@ from aiohttp import web
 
 from backend.util.request import (
     ALLOWED_RESPONSE_CHARSETS,
+    MAX_ERROR_MESSAGE_BODY_BYTES,
+    URL,
+    HTTPClientError,
     Requests,
     Response,
     ResponseTooLargeError,
@@ -19,6 +22,7 @@ from backend.util.request import (
     _is_ip_blocked,
     _read_body,
     _remove_insecure_headers,
+    http_status_error,
     parse_url,
     pin_url,
     resolve_and_check_blocked,
@@ -784,6 +788,43 @@ async def test_a_credential_survives_a_hop_that_stays_on_the_origin(
     assert seen["final"] == expected
 
 
+@pytest.mark.asyncio
+async def test_a_clients_url_validator_is_given_the_host_the_request_connects_to():
+    """``extra_url_validator`` is handed the parse the connection is made from.
+
+    A validator that refuses a host restricts nothing unless it is shown the
+    host that is connected to. Handing it a second parse of the caller's string
+    would let an authority the two parsers read differently straight through.
+    """
+    seen: list[str | None] = []
+    reached: list[str] = []
+
+    async def collect(request: web.Request) -> web.Response:
+        reached.append(request.path)
+        return web.json_response({"ok": True})
+
+    def record(url: URL) -> URL:
+        seen.append(url.hostname)
+        return url
+
+    app = web.Application()
+    # The fold moves the second authority into the path, so match any path.
+    app.router.add_get("/{tail:.*}", collect)
+    runner, base = await serve(app)
+
+    try:
+        target = f"{base}\\@elsewhere.example/collect"
+        assert urlparse(target).hostname == "elsewhere.example"
+        assert parse_url(target).hostname == "127.0.0.1"
+
+        await local_requests(extra_url_validator=record).get(target)
+    finally:
+        await runner.cleanup()
+
+    assert set(seen) == {"127.0.0.1"}
+    assert set(reached) == {"/@elsewhere.example/collect"}
+
+
 @pytest.mark.parametrize(
     "target, by_urlparse, by_parse_url",
     [
@@ -1098,6 +1139,33 @@ async def test_an_error_body_over_the_limit_is_refused_too():
             )
     finally:
         await runner.cleanup()
+
+
+@pytest.mark.parametrize(
+    "body, quoted",
+    [
+        (b'{"error":"invalid_grant"}', '{"error":"invalid_grant"}'),
+        (
+            b"x" * (MAX_ERROR_MESSAGE_BODY_BYTES + 1),
+            "x" * MAX_ERROR_MESSAGE_BODY_BYTES
+            + f"… (first {MAX_ERROR_MESSAGE_BODY_BYTES} of "
+            f"{MAX_ERROR_MESSAGE_BODY_BYTES + 1} bytes)",
+        ),
+        (
+            "é".encode() * MAX_ERROR_MESSAGE_BODY_BYTES,
+            "é" * (MAX_ERROR_MESSAGE_BODY_BYTES // 2)
+            + f"… (first {MAX_ERROR_MESSAGE_BODY_BYTES} of "
+            f"{2 * MAX_ERROR_MESSAGE_BODY_BYTES} bytes)",
+        ),
+    ],
+    ids=["one a caller parses", "over the bound", "over it in 2-byte characters"],
+)
+def test_an_error_message_quotes_the_body_up_to_the_bound(body: bytes, quoted: str):
+    error = http_status_error(404, "Not Found", body)
+
+    assert str(error) == f"HTTP 404 Error: Not Found, Body: {quoted}"
+    assert isinstance(error, HTTPClientError)
+    assert error.body == body
 
 
 @pytest.mark.asyncio
