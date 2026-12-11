@@ -3831,6 +3831,36 @@ async def test_hire_skips_the_schedule_when_the_graph_needs_user_input(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_setup_asks_for_the_inputs_a_hired_marketplace_workflow_needs(
+    server: SpinTestServer, test_user
+):
+    """...and the Team page's Setup needed asks for them. It reads the
+    workflow's graph in the expert's organization, where the hire installed
+    it: read outside it, the marketplace graph isn't found, and the row hands
+    over the bare workflow instead of the inputs it needs."""
+    slv_id = await _seed_store_listing(server, input_value=None)
+    template = await _seed_template(
+        name="Frankie",
+        preload_listings=[slv_id],
+        preload_crons={slv_id: "40 7 * * *"},
+    )
+    with patch.object(scheduling, "get_scheduler_client", return_value=AsyncMock()):
+        hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    [workflow] = hired.expert.workflows
+
+    items = [
+        item
+        for item in await expert_setup.list_setup_items(test_user.id)
+        if item.expert_id == hired.expert.id
+    ]
+
+    assert [(item.workflow_id, item.resolution) for item in items] == [
+        (workflow.id, "inputs")
+    ]
+    assert items[0].missing_inputs
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_the_scheduler_accepts_a_schedule_missing_a_required_input(
     server: SpinTestServer, test_user
 ):
