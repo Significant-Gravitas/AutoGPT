@@ -26,6 +26,13 @@ VISIBILITY_AND = [
             {"organizationId": "org-1", "teamId": {"in": ["team-a"]}},
         ]
     },
+    # A run is its own user's unless it was shared with a team or the org.
+    {
+        "OR": [
+            {"userId": "u-1"},
+            {"visibility": {"in": [ResourceVisibility.TEAM, ResourceVisibility.ORG]}},
+        ]
+    },
     {"OR": [{"expertId": None}, {"userId": "u-1"}]},
 ]
 
@@ -48,7 +55,8 @@ def mock_exec_client(mocker):
 
 @pytest.mark.asyncio
 async def test_execution_meta_org_visibility(mock_exec_client):
-    """A member can fetch run details the list endpoints show them."""
+    """A member can fetch the details of the runs the list endpoints show
+    them: their own, and those shared with their team or the org."""
     await get_graph_execution_meta("u-1", "exec-1", organization_id="org-1")
 
     where = mock_exec_client.find_first.call_args.kwargs["where"]

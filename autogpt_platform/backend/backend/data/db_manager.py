@@ -814,9 +814,6 @@ class DatabaseManager(AppService):
     resolve_member_tenancy = _(resolve_member_tenancy)
 
     find_server_link_owner = _(platform_linking_db.find_server_link_owner)
-    find_server_link_owner_for_sender = _(
-        platform_linking_db.find_server_link_owner_for_sender
-    )
     find_user_link_owner = _(platform_linking_db.find_user_link_owner)
     acquire_platform_link_lease = _(platform_linking_db.acquire_platform_link_lease)
     release_platform_link_lease = _(platform_linking_db.release_platform_link_lease)
@@ -1534,7 +1531,6 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     # ============ Platform Linking ============ #
     find_server_link_owner = d.find_server_link_owner
-    find_server_link_owner_for_sender = d.find_server_link_owner_for_sender
     get_user_default_team = d.get_user_default_team
     get_personal_memory_organization = d.get_personal_memory_organization
     register_memory_scope = d.register_memory_scope

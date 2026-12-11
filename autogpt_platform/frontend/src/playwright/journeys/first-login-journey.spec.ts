@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { type JourneyUser, signUpBeforeAccountSetup } from "./journey-user";
+import { openWith } from "./organization-menu";
 
 test.describe("first login journey", () => {
   // The user's first page asks for their marketplace profile straight away,
@@ -39,7 +40,8 @@ async function answerTheProfileReadFirst(page: Page) {
     (url) =>
       url.pathname.startsWith("/api/") &&
       !url.pathname.startsWith("/api/auth/") &&
-      !isProfileRead(url),
+      !isProfileRead(url) &&
+      !isWorkspaceStartup(url),
     async (route) => {
       await profileAnswered;
       // Not continue(): that skips the shared fixture's /api/changelog route.
@@ -52,11 +54,25 @@ function isProfileRead(url: URL) {
   return url.pathname === "/api/proxy/api/store/profile";
 }
 
+// No page mounts, so nothing asks for the profile, until the app has its
+// flags and the workspace: the organization (the personal one, or the list
+// when organizations are on), then its teams. They create at most the
+// personal organization, never the profile, so they are not held.
+function isWorkspaceStartup(url: URL) {
+  return (
+    url.pathname === "/api/proxy/api/feature-flags" ||
+    url.pathname === "/api/proxy/api/orgs/default" ||
+    url.pathname === "/api/proxy/api/orgs" ||
+    /^\/api\/proxy\/api\/orgs\/[^/]+\/workspaces$/.test(url.pathname)
+  );
+}
+
 // Until the profile loads, the menu shows placeholders instead of who you are.
 async function expectAccountMenuToName(page: Page, user: JourneyUser) {
   const trigger = page.getByTestId("profile-popout-menu-trigger");
   const menu = page.getByTestId("account-menu-popover");
-  await trigger.click();
+  // A click before hydration does nothing; click until the menu says it's open.
+  await openWith(trigger, menu);
   const profileName = user.email.split("@")[0];
   await expect(menu.getByText(profileName, { exact: true })).toBeVisible();
   await expect(menu.getByText(user.email, { exact: true })).toBeVisible();

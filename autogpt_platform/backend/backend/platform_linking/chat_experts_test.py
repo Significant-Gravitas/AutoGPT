@@ -195,9 +195,7 @@ class TestListUserExperts:
 
     @pytest.mark.asyncio
     async def test_server_lists_none_but_still_needs_a_link(self):
-        link_db = MagicMock(
-            find_server_link_owner_for_sender=AsyncMock(return_value="owner-1")
-        )
+        link_db = MagicMock(find_server_link_owner=AsyncMock(return_value="owner-1"))
         db = _experts_db(identities=[_identity("e1", "Bolt")])
         with (
             patch(f"{CHAT}.platform_linking_db", return_value=link_db),
@@ -217,7 +215,7 @@ class TestListUserExperts:
 def _turn_patches(stack: ExitStack, *, cached, created, experts_db, entitled=True):
     link_db = MagicMock(
         find_user_link_owner=AsyncMock(return_value="owner-1"),
-        find_server_link_owner_for_sender=AsyncMock(return_value="owner-1"),
+        find_server_link_owner=AsyncMock(return_value="owner-1"),
     )
     orgs = MagicMock(get_user_default_team=AsyncMock(return_value=("org", "team")))
     stack.enter_context(

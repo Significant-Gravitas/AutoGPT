@@ -26,7 +26,7 @@ export async function openOrgMenu(page: Page) {
 // A click that lands before the sidebar has hydrated does nothing, so the
 // trigger is clicked until it says its menu is open. Asking the trigger, not
 // the menu, never clicks shut a menu that is still opening.
-async function openWith(trigger: Locator, menu: Locator) {
+export async function openWith(trigger: Locator, menu: Locator) {
   await expect(async () => {
     if ((await trigger.getAttribute("aria-expanded")) !== "true") {
       await trigger.click();

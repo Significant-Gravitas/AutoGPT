@@ -4,7 +4,8 @@ real API keys, and membership rows in Postgres.
 A membership whose only role is billing manager covers spend, not workflows,
 runs and the library. An API key acting in such an organization or team is
 refused those, as the web app refuses its owner, and still reads its owner's
-identity and the organization's credits. Ordinary members' keys are unchanged.
+identity and the organization's credits. Ordinary members' keys keep the
+team's workflows; runs stay private to whoever started them.
 
 These tests need only Postgres, so they connect Prisma themselves.
 """
@@ -296,6 +297,8 @@ async def test_a_team_billing_managers_key_is_kept_out_of_the_team(
 async def test_a_plain_members_key_keeps_what_it_had(
     v2: httpx.AsyncClient, world: World
 ):
+    """Its workflows, in the team and at the org's home. The owner's run in
+    the team stays the owner's: a run is private to whoever started it."""
     key = {"X-API-Key": world.keys["member"]}
     in_team = {**key, "X-Team-Id": world.team}
 
@@ -305,8 +308,10 @@ async def test_a_plain_members_key_keeps_what_it_had(
     created_at_home = await v2.post("/graphs", headers=key, json=GRAPH)
     created_in_team = await v2.post("/graphs", headers=in_team, json=GRAPH)
 
-    assert listed.status_code == 200 and world.owner_team_run in listed.text
-    assert read.status_code == 200 and SECRET in read.text
+    assert listed.status_code == 200, listed.text
+    assert world.owner_team_run not in listed.text
+    assert read.status_code == 404, read.text
+    assert SECRET not in read.text
     assert workflows.status_code == 200, workflows.text
     assert created_at_home.status_code == 201, created_at_home.text
     assert created_in_team.status_code == 201, created_in_team.text
