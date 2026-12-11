@@ -50,7 +50,10 @@ export function useCronSchedulerDialog({
   const userTimezone = useUserTimezone();
   const timezoneDisplay = getTimezoneDisplayName(userTimezone || "UTC");
   const { teamId, setTeamId, hasTeams, teamRequestInit, isReady } =
-    useCreateTeamSelection(CreateSurface.BuilderSchedule);
+    useCreateTeamSelection(
+      CreateSurface.BuilderSchedule,
+      tenantScope.organizationId,
+    );
 
   const { mutateAsync: createSchedule, isPending: isCreatingSchedule } =
     usePostV1CreateExecutionSchedule({

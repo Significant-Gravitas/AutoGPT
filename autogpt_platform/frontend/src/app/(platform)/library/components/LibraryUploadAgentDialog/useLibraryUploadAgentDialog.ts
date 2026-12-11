@@ -18,7 +18,7 @@ export function useLibraryUploadAgentDialog(options?: {
   const [isOpen, setIsOpen] = useState(false);
   const { toast } = useToast();
   const [agentObject, setAgentObject] = useState<Graph | null>(null);
-  const { teamId, setTeamId, teamRequestInit, isReady } =
+  const { teamId, setTeamId, hasTeams, teamRequestInit, isReady } =
     useCreateTeamSelection(CreateSurface.LibraryUpload);
 
   const { mutateAsync: createGraph, isPending: isUploading } =
@@ -159,6 +159,7 @@ export function useLibraryUploadAgentDialog(options?: {
     agentObject,
     teamId,
     setTeamId,
+    hasTeams,
     isReady,
   };
 }

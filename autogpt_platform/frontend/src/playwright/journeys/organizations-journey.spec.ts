@@ -57,6 +57,7 @@ import {
   removeMember,
   revokeOrgAccess,
   setTeamPlan,
+  trackOrgRequests,
   type Org,
 } from "./organizations";
 
@@ -426,8 +427,13 @@ test.describe("organizations journey: members", () => {
     ).toBe(200);
 
     await openLibrary(member.page);
+    const teamRequests = trackOrgRequests(member.page, team);
     const menu = await openOrgMenu(member.page);
     await switchOrganization(member.page, menu, team);
+    // The page the switch leaves loads its lists in the organization too.
+    // Removing them suspends the membership first, so a request still being
+    // answered then is refused; let theirs finish before the owner acts.
+    await teamRequests.settled();
 
     await removeMember(owner, member);
     expect(

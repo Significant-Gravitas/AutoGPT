@@ -1,5 +1,6 @@
 "use client";
 
+import { setMemberTeams } from "@/services/org-team/member-teams";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useEffect } from "react";
 import { fetchMemberTeams } from "./workspace-lookup";
@@ -29,15 +30,8 @@ export function useMemberTeams({ enabled }: Args) {
 
     void fetchMemberTeams(activeOrgID).then((teams) => {
       if (cancelled) return;
-      const current = useOrgTeamStore.getState();
-      if (teams.ok) {
-        current.setTeams(teams.value);
-        const teamID = current.activeTeamID;
-        if (teamID && !teams.value.some((team) => team.id === teamID)) {
-          current.setActiveTeam(null);
-        }
-      }
-      current.setLoaded(true);
+      if (teams.ok) setMemberTeams(activeOrgID, teams.value);
+      useOrgTeamStore.getState().setLoaded(true);
     });
 
     return () => {

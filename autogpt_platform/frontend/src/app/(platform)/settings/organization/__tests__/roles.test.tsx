@@ -84,25 +84,35 @@ describe("Organization settings by role", () => {
     seedActiveOrg(TEAM_ORG);
   });
 
-  it("gives a plain member only General and Members", async () => {
+  it("gives a plain member General, Members and Teams", async () => {
     mockOrg({ members: membersViewedAs(PLAIN_MEMBER) });
     render(<OrganizationSettingsPage />);
 
-    expect(await tabNames()).toEqual(["General", "Members"]);
+    expect(await tabNames()).toEqual(["General", "Members", "Teams"]);
   });
 
   it("hides Billing from an admin, who has no billing rights", async () => {
     mockOrg({ members: membersViewedAs(ADMIN_MEMBER) });
     render(<OrganizationSettingsPage />);
 
-    expect(await tabNames()).toEqual(["General", "Members", "Invitations"]);
+    expect(await tabNames()).toEqual([
+      "General",
+      "Members",
+      "Invitations",
+      "Teams",
+    ]);
   });
 
   it("gives a billing manager Billing but not Invitations", async () => {
     mockOrg({ members: membersViewedAs(BILLING_MEMBER) });
     render(<OrganizationSettingsPage />);
 
-    expect(await tabNames()).toEqual(["General", "Members", "Billing"]);
+    expect(await tabNames()).toEqual([
+      "General",
+      "Members",
+      "Teams",
+      "Billing",
+    ]);
     await userEvent.click(screen.getByRole("tab", { name: "Billing" }));
     expect(await screen.findByTestId("org-team-spend-section")).toBeDefined();
   });

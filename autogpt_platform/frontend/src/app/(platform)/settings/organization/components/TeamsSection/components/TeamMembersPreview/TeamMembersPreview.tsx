@@ -16,6 +16,7 @@ import {
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 
+import { rosterUnavailableHint } from "../../helpers";
 import { useTeamMembersPreview } from "./useTeamMembersPreview";
 
 interface Props {
@@ -35,7 +36,7 @@ export function TeamMembersPreview({
     members,
     isLoading,
     isError,
-    isPrivate,
+    isRosterHidden,
     currentUserId,
     canManage,
     memberToRemove,
@@ -77,11 +78,7 @@ export function TeamMembersPreview({
           className="text-foreground-tertiary"
           data-testid="team-members-hint"
         >
-          {isPrivate
-            ? team.join_policy === "PRIVATE"
-              ? "Private — ask a team admin to add you to see its members."
-              : "Join this team to see its members."
-            : "Couldn't load members."}
+          {rosterUnavailableHint(team, isRosterHidden)}
         </Text>
       ) : members.length === 0 ? (
         <Text variant="small" className="text-foreground-tertiary">

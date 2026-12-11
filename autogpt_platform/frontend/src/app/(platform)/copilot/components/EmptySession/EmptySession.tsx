@@ -205,9 +205,9 @@ export function EmptySession({
                 <div className="mb-2 flex justify-end px-2">
                   <TeamPicker
                     surfaceKey={CreateSurface.Copilot}
+                    hasTeams={canSelectCreateTeam}
                     value={createTeamId}
                     onChange={onCreateTeamChange}
-                    label="Workspace"
                     wrapperClassName="w-56 text-left"
                   />
                 </div>

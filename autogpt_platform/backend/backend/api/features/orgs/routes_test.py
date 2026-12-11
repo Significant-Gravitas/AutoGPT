@@ -1432,6 +1432,27 @@ class TestWorkspaceDbCreate:
         assert wsm_data["userId"] == USER_ID
         assert wsm_data["status"] == "ACTIVE"
 
+    @pytest.mark.asyncio
+    async def test_a_billing_manager_may_not_create_a_team(self):
+        from backend.api.features.orgs.team_db import create_team
+
+        self.prisma.orgmember.find_first = AsyncMock(
+            return_value=_make_member(isBillingManager=True)
+        )
+        self.prisma.team.create = AsyncMock()
+
+        with pytest.raises(
+            NotAuthorizedError, match="^Team creation access was revoked$"
+        ):
+            await create_team(
+                org_id=ORG_ID,
+                name="Finance",
+                user_id=USER_ID,
+                require_live_permission=True,
+            )
+
+        self.prisma.team.create.assert_not_awaited()
+
 
 class TestWorkspaceDbJoinLeave:
     @pytest.fixture(autouse=True)
@@ -1904,9 +1925,7 @@ class TestWorkspaceRouteValueErrorsBecome400:
             await remove_member(org_id=ORG_ID, ws_id=WS_ID, uid=OTHER_USER_ID, ctx=ctx)
 
         assert exc_info.value.status_code == 400
-        assert exc_info.value.detail.startswith(
-            "Cannot remove the last workspace admin"
-        )
+        assert exc_info.value.detail.startswith("Cannot remove the team's last admin")
 
     @pytest.mark.asyncio
     async def test_leave_default_team_returns_400(self):
@@ -3465,7 +3484,7 @@ class TestDefaultWorkspaceProtection:
 
 
 class TestLastAdminGuard:
-    """Tests for preventing removal of the last workspace admin."""
+    """Tests for preventing removal of the team's last admin."""
 
     @pytest.fixture(autouse=True)
     def setup(self, mocker):
@@ -3485,7 +3504,7 @@ class TestLastAdminGuard:
         # Only 1 admin exists
         self.prisma.teammember.count = AsyncMock(return_value=1)
 
-        with pytest.raises(ValueError, match="last workspace admin"):
+        with pytest.raises(ValueError, match="team's last admin"):
             await remove_team_member(WS_ID, "admin-1")
 
     @pytest.mark.asyncio
@@ -5217,6 +5236,26 @@ class TestTeamManagementByTeamIdScope:
         assert resp.status_code == 200
         self.prisma.teammember.update.assert_awaited_once()
         self.prisma.teammember.find_unique.assert_awaited_once()
+
+    def test_demoting_a_teams_last_admin_is_refused_with_a_400(self, _app_and_client):
+        _, client = _app_and_client
+        self._stub_member_update()
+        self.prisma.teammember.find_unique = AsyncMock(
+            return_value=_make_ws_member(
+                workspaceId=WS_ID, userId=OTHER_USER_ID, isAdmin=True
+            )
+        )
+        self.prisma.teammember.count = AsyncMock(return_value=1)
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
+
+        resp = client.patch(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members/{OTHER_USER_ID}",
+            json={"is_admin": False},
+        )
+
+        assert resp.status_code == 400
+        assert "team's last admin" in resp.json()["detail"]
+        self.prisma.teammember.update.assert_not_awaited()
 
     def test_plain_org_member_cannot_update_member(self, _app_and_client):
         _, client = _app_and_client

@@ -332,6 +332,7 @@ async def add_member(
     summary="Update workspace member role",
     tags=["orgs", "workspaces"],
 )
+@_rejects_as_400
 async def update_member(
     org_id: str,
     ws_id: str,

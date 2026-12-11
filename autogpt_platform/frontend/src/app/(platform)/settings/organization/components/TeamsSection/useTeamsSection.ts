@@ -10,6 +10,7 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { useQueryClient } from "@tanstack/react-query";
 
 interface Args {
@@ -64,11 +65,16 @@ export function useTeamsSection({ orgId }: Args) {
       },
     });
 
+  async function refreshTeams() {
+    const result = await teamsQuery.refetch();
+    if (result.data) syncMemberTeams(orgId, result.data);
+  }
+
   async function handleJoin(team: TeamResponse) {
     await joinTeam({ orgId, wsId: team.id });
     toast({ title: `Joined ${team.name}`, variant: "success" });
     await Promise.all([
-      teamsQuery.refetch(),
+      refreshTeams(),
       queryClient.invalidateQueries({
         queryKey: getGetV2ListWorkspaceMembersQueryKey(orgId, team.id),
       }),
@@ -89,7 +95,7 @@ export function useTeamsSection({ orgId }: Args) {
       return next;
     });
     setTeamToDelete(null);
-    teamsQuery.refetch();
+    void refreshTeams();
   }
 
   function toggleExpanded(teamId: string) {
@@ -112,7 +118,7 @@ export function useTeamsSection({ orgId }: Args) {
     teams,
     isLoading: teamsQuery.isLoading,
     isError: teamsQuery.isError,
-    refetch: teamsQuery.refetch,
+    refreshTeams,
     expandedTeamId,
     toggleExpanded,
     setExpandedTeamId,
