@@ -49,7 +49,8 @@ SCHEDULER_RETRY_AFTER_SECONDS = 15
 SCHEDULER_UNAVAILABLE_DETAIL = (
     "Schedules are temporarily unavailable. Try again in a moment."
 )
-# A request refused a slot has already waited 10 s on a process that is busy.
+# A request refused a slot has already waited out
+# request_slots.LIVE_REQUEST_SLOT_WAIT_SECONDS on a process that is busy.
 REQUEST_SLOT_RETRY_AFTER_SECONDS = 5
 REQUEST_SLOT_UNAVAILABLE_DETAIL = "The server is busy. Try again in a moment."
 

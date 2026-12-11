@@ -45,7 +45,7 @@ from backend.data.db import DATABASE_URL, HTTP_TIMEOUT, add_param, prisma
 from backend.data.lease_mode import unheld_lease_id
 from backend.data.lease_policy import holds_lease
 from backend.data.live_leases import LiveLeases
-from backend.data.request_slots import request_slot
+from backend.data.request_slots import forget_wait_bound, request_slot
 from backend.util.exceptions import NotAuthorizedError
 from backend.util.retry import conn_retry
 
@@ -250,6 +250,7 @@ def context_without_live_tenancy_scopes() -> Context:
         _active_live_scopes.set(frozenset())
         _active_actor_scopes.set(frozenset())
         _active_graph_scopes.set(frozenset())
+        forget_wait_bound()
 
     context.run(clear)
     return context

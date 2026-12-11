@@ -31,6 +31,7 @@ from backend.data.block import BlockInput, CompletedBlockOutput
 from backend.data.entitlement import enforce_entitlement
 from backend.data.execution import ExecutionContext, ExecutionTrigger
 from backend.data.grants import resolve_graph_grant
+from backend.data.request_slots import completion_check
 from backend.data.tenancy import (
     agent_graph_attachment_barrier,
     live_resource_access_barrier,
@@ -139,12 +140,15 @@ async def execute_graph_block(
         if not allowed:
             raise HTTPException(403, detail="Execution access was revoked")
     output = await _execute_graph_block_live(block_id, data, auth, response)
-    async with live_resource_access_barrier(
-        auth.user_id, auth.organization_id, auth.team_id_restriction, "execute"
-    ) as allowed:
-        if not allowed:
-            raise HTTPException(403, detail="Execution access was revoked")
-        return output
+    # The block has run and been charged: wait for a slot rather than ask the
+    # caller to run it again.
+    with completion_check():
+        async with live_resource_access_barrier(
+            auth.user_id, auth.organization_id, auth.team_id_restriction, "execute"
+        ) as allowed:
+            if not allowed:
+                raise HTTPException(403, detail="Execution access was revoked")
+            return output
 
 
 async def _execute_graph_block_live(
