@@ -332,7 +332,12 @@ class CapabilityIndex:
                 continue
             if kind is not None and entry.kind != kind:
                 continue
-            if entry.kind == "block" and entry.implementations[0].ref in hidden_blocks:
+            # A catalog entry can carry no implementation, so only check when hiding.
+            if (
+                hidden_blocks
+                and entry.kind == "block"
+                and any(i.ref in hidden_blocks for i in entry.implementations)
+            ):
                 continue
             if permissions is not None:
                 if entry.kind == "block" and not permissions.is_block_allowed(
