@@ -295,7 +295,7 @@ class AddNoteToCollectionRowBlock(CollectionBlockBase):
             input_data.note,
             author=workflow_writer(graph_id),
             key=input_data.key,
-            row_id=input_data.row_id or None,
+            row_id=input_data.row_id,
         )
 
 
