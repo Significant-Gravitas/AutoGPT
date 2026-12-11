@@ -5,6 +5,7 @@ or deleted meanwhile never repeat a row or skip one that was already there."""
 import base64
 import binascii
 import json
+from datetime import date
 
 from pydantic import BaseModel, ValidationError
 
@@ -19,6 +20,8 @@ class Mark(BaseModel):
     value: str | None
     created: str
     id: str
+    # The date "today" was read as, so every page matches the same rows.
+    today: date | None = None
 
 
 def encode(mark: Mark) -> str:

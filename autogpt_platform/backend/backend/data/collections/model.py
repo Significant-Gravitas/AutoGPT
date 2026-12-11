@@ -15,11 +15,17 @@ MAX_ROWS_PER_USER = 200_000
 MAX_FIELDS = 30
 MAX_ROW_BYTES = 8_192
 MAX_TEXT_CHARS = 2_000
+# Text sorts by its first this many characters, so a page's cursor stays small.
+SORT_PREFIX_CHARS = 200
+# A cursor holding the longest sort value, every character escaped, fits well inside.
+MAX_CURSOR_CHARS = 4_096
 MAX_OPTIONS = 20
 MAX_NAME_CHARS = 80
 MAX_FIELD_NAME_CHARS = 60
 MAX_CONDITIONS = 3
 MAX_QUERY_LIMIT = 200
+# Groups a chart or a summary reads, the first in label order.
+MAX_GROUPS = 100
 # Fields one link away a query fills in: two row buttons of six inputs each.
 MAX_HOPS = 12
 MAX_LINK_FIELDS = 5
@@ -317,7 +323,7 @@ class RowQuery(BaseModel):
     offset: int = Field(default=0, ge=0, le=MAX_ROWS)
     cursor: str | None = Field(
         default=None,
-        max_length=1024,
+        max_length=MAX_CURSOR_CHARS,
         description="Where the previous page ended, from its next_cursor.",
     )
     today: date | None = Field(

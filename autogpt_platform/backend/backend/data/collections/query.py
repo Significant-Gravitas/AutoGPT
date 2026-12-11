@@ -11,6 +11,7 @@ from typing import Any
 
 from .fields import FieldSet, coerce
 from .model import (
+    SORT_PREFIX_CHARS,
     Aggregate,
     CollectionError,
     CollectionField,
@@ -298,7 +299,7 @@ def _sortable(field: CollectionField, params: Params) -> str:
         return _bool(name)
     if field.type is FieldType.DATE:
         return _text(name)
-    return f"lower({_text(name)})"
+    return f"lower(left({_text(name)}, {SORT_PREFIX_CHARS}))"
 
 
 def _value(field: CollectionField, value: Any) -> Any:

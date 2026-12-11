@@ -17,6 +17,7 @@ from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data.collections import db, files
 from backend.data.collections.model import (
     MAX_COLLECTIONS_PER_USER,
+    MAX_CURSOR_CHARS,
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
     MAX_HOPS,
@@ -157,7 +158,10 @@ async def list_rows(
     offset: Annotated[int, Query(ge=0, le=MAX_ROWS)] = 0,
     cursor: Annotated[
         str | None,
-        Query(max_length=1024, description="The previous page's next_cursor."),
+        Query(
+            max_length=MAX_CURSOR_CHARS,
+            description="The previous page's next_cursor.",
+        ),
     ] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     links_to: Annotated[

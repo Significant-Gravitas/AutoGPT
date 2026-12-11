@@ -13,7 +13,7 @@ from backend.data.db import query_raw_with_schema
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
-from . import db, links
+from . import db, limits, links
 from .model import (
     CollectionError,
     Condition,
@@ -349,8 +349,7 @@ async def test_an_ownership_chain_deeper_than_fifty_rows_is_walked_to_its_end(
 async def test_a_row_a_missing_self_link_adds_counts_toward_the_row_limit(
     user_id: str, monkeypatch: pytest.MonkeyPatch
 ):
-    monkeypatch.setattr(db, "MAX_ROWS", 2)
-    monkeypatch.setattr(links, "MAX_ROWS", 2)
+    monkeypatch.setattr(limits, "MAX_ROWS", 2)
     await db.create_collection(
         user_id,
         "Tasks",

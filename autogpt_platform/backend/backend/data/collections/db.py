@@ -38,6 +38,7 @@ from .merge import (
 from .model import (
     MAX_CHANGES_PER_ROW,
     MAX_COLLECTIONS_PER_USER,
+    MAX_GROUPS,
     MAX_NAME_CHARS,
     MAX_NOTES_PER_ROW,
     OWNER,
@@ -77,7 +78,6 @@ from .rule_model import NO_CAUSE, RuleCause
 from .schema import SchemaChange, apply_schema_change
 from .writers import name_held
 
-MAX_GROUPS = 100
 TITLE_RESULTS = 10
 # Rows listed per collection that links to a row.
 RELATED_ROWS = 20
@@ -164,13 +164,6 @@ async def write_rows(
                 create_missing=create_missing_links,
                 cause=cause,
             )
-            if create_missing_links and any(
-                f.target == locked.id for f in fields.links()
-            ):
-                # A missing row a self-link named was just added to this collection.
-                count = await CollectionRow.prisma(tx).count(
-                    where={"collectionId": locked.id}
-                )
             values = await files.resolve(
                 tx,
                 user_id,
@@ -204,6 +197,11 @@ async def write_rows(
                 result.updated += int(merged.changed)
                 written.append(saved)
                 continue
+            if create_missing_links and fields.links():
+                # A row a missing link added above counts too, here or elsewhere.
+                now = await Collection.prisma(tx).find_unique(where={"id": locked.id})
+                count = now.rowCount if now else count
+                total = await limits.user_rows(tx, user_id)
             limits.refuse_when_full(locked.name, count, total)
             created = await _insert(
                 tx,
@@ -417,18 +415,21 @@ async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection}'")
     fields = FieldSet(_fields(found))
-    params = await _params(user_id, found.id, fields, query.today)
-    where = where_clause(fields, query, params)
-    order = order_clause(fields, query.sort, params)
-    sortable = sort_expr(fields, query.sort, params) if query.sort else None
     descending = bool(query.sort and query.sort.direction == "desc")
     order_key = paging.order_key(
         query.sort.field if query.sort else None, "desc" if descending else "asc"
     )
-    if query.cursor:
-        if query.offset:
-            raise CollectionError("Page by cursor or by offset, not both")
-        mark = paging.decode(query.cursor, order_key)
+    if query.cursor and query.offset:
+        raise CollectionError("Page by cursor or by offset, not both")
+    mark = paging.decode(query.cursor, order_key) if query.cursor else None
+    if mark is not None and mark.today:
+        # A later page reads "today" as its first page did, or rows are skipped.
+        query = query.model_copy(update={"today": mark.today})
+    params = await _params(user_id, found.id, fields, query.today)
+    where = where_clause(fields, query, params)
+    order = order_clause(fields, query.sort, params)
+    sortable = sort_expr(fields, query.sort, params) if query.sort else None
+    if mark is not None:
         where += " AND " + paging.after(mark, sortable, descending, params)
     value = f"({sortable[0]})::text" if sortable else "NULL"
     limit, offset = params.add(query.limit + 1), params.add(query.offset)
@@ -457,6 +458,7 @@ async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
                 value=ids[-1]["value"],
                 created=ids[-1]["created"],
                 id=ids[-1]["id"],
+                today=params.today,
             )
         )
         if len(found_ids) > query.limit

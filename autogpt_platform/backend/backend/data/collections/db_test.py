@@ -310,6 +310,41 @@ async def test_a_write_past_a_limit_names_it(
         )
 
 
+@pytest.mark.parametrize(
+    "limit, refusal",
+    [
+        ("MAX_ROWS", "most rows a collection takes"),
+        ("MAX_ROWS_PER_USER", "most rows they take together"),
+    ],
+    ids=["rows", "rows per user"],
+)
+async def test_a_row_a_missing_link_adds_counts_toward_the_limits(
+    user_id: str, monkeypatch: pytest.MonkeyPatch, limit: str, refusal: str
+):
+    monkeypatch.setattr(limits, limit, 2)
+    await db.create_collection(
+        user_id,
+        "Tasks",
+        [
+            FieldSpec(name="task", type=FieldType.TEXT),
+            FieldSpec(name="after", type=FieldType.LINK, target="Tasks"),
+        ],
+        key_field="task",
+    )
+    await db.write_rows(user_id, "Tasks", [{"task": "Plan"}], writer=INTAKE)
+
+    # "Build" fits as the second row, so "Ship" would be a third.
+    with pytest.raises(CollectionError, match=refusal):
+        await db.write_rows(
+            user_id,
+            "Tasks",
+            [{"task": "Ship", "after": "Build"}],
+            writer=INTAKE,
+            create_missing_links=True,
+        )
+    assert (await db.query_rows(user_id, "Tasks", RowQuery())).total == 1
+
+
 async def test_an_oversized_row_is_refused(user_id: str):
     with pytest.raises(CollectionError, match="at most 8 KB"):
         await db.write_rows(

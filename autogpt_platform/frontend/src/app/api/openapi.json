@@ -6547,7 +6547,7 @@
             "required": false,
             "schema": {
               "anyOf": [
-                { "type": "string", "maxLength": 1024 },
+                { "type": "string", "maxLength": 4096 },
                 { "type": "null" }
               ],
               "description": "The previous page's next_cursor.",

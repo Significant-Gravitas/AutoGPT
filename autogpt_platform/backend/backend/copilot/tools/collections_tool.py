@@ -15,6 +15,7 @@ from backend.data.collections.model import (
     MAX_FILES_PER_CELL,
     MAX_FORMULA_CHARS,
     MAX_FORMULAS,
+    MAX_GROUPS,
     MAX_ROW_BYTES,
     MAX_ROWS,
     MAX_ROWS_PER_USER,
@@ -419,8 +420,15 @@ async def _summarize(
             bucket=summary.bucket,
             conditions=summary.conditions,
         )
+        cut = (
+            f" A summary returns at most {MAX_GROUPS} groups, the first in label "
+            "order, so later ones may be missing; narrow the conditions or use a "
+            "wider bucket."
+            if len(groups) >= MAX_GROUPS
+            else ""
+        )
         return CollectionsResponse(
-            message=f"{summary.op} by {summary.group_by}, {len(groups)} groups.",
+            message=f"{summary.op} by {summary.group_by}, {len(groups)} groups.{cut}",
             session_id=session_id,
             collection=collection,
             groups=groups,
