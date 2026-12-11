@@ -33,6 +33,8 @@ Modifications:
 
 from __future__ import annotations
 
+import functools
+import importlib.resources
 from typing import Any, Callable, cast
 
 import pytz
@@ -41,6 +43,55 @@ from pydantic_core import PydanticCustomError, core_schema
 
 # Cache the timezones at module level to avoid repeated computation
 ALL_TIMEZONES: set[str] = set(pytz.all_timezones)
+
+_FALLBACK_TIMEZONE_LINKS: dict[str, str] = {
+    "America/Buenos_Aires": "America/Argentina/Buenos_Aires",
+    "Asia/Calcutta": "Asia/Kolkata",
+    "Asia/Katmandu": "Asia/Kathmandu",
+    "Asia/Rangoon": "Asia/Yangon",
+    "Asia/Saigon": "Asia/Ho_Chi_Minh",
+    "Europe/Kiev": "Europe/Kyiv",
+    "US/Central": "America/Chicago",
+    "US/Eastern": "America/New_York",
+    "US/Mountain": "America/Denver",
+    "US/Pacific": "America/Los_Angeles",
+}
+
+
+@functools.cache
+def _load_timezone_links() -> dict[str, str]:
+    """Return a mapping of legacy/alias IANA names to their canonical target zone."""
+    links: dict[str, str] = dict(_FALLBACK_TIMEZONE_LINKS)
+    try:
+        tzdata_zi = (
+            importlib.resources.files("tzdata")
+            .joinpath("zoneinfo")
+            .joinpath("tzdata.zi")
+            .read_text(encoding="utf-8")
+        )
+    except (FileNotFoundError, ImportError, ModuleNotFoundError, OSError):
+        return links
+    for line in tzdata_zi.splitlines():
+        if line.startswith("L "):
+            parts = line.split()
+            if len(parts) >= 3:
+                links[parts[2]] = parts[1]
+    return links
+
+
+def canonicalize_timezone_name(name: str) -> str:
+    """Resolve legacy IANA aliases to their canonical timezone identifier."""
+    if name in {"UTC", "GMT"}:
+        return name
+    links = _load_timezone_links()
+    current = name
+    seen: set[str] = set()
+    while current in links and current not in seen:
+        seen.add(current)
+        current = links[current]
+    if current != name and current in ALL_TIMEZONES:
+        return current
+    return name
 
 
 def get_timezones() -> set[str]:
