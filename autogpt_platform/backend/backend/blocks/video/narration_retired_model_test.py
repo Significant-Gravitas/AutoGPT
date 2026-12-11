@@ -10,9 +10,9 @@ import pytest
 from backend.blocks.elevenlabs._auth import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.blocks.video.narration import VideoNarrationBlock
 from backend.data.execution import ExecutionContext
-from backend.data.graph import NodeModel
+from backend.data.graph import Node, NodeModel
 from backend.executor.billing import usage_hold
-from backend.executor.utils import block_usage_cost
+from backend.executor.utils import block_usage_cost, validate_exec
 from backend.integrations.credentials_store import elevenlabs_credentials
 
 # Each retired model, what it runs on, and the credits 1,000 characters of
@@ -93,7 +93,13 @@ async def test_a_node_saved_on_a_turbo_model_runs_on_flash_at_the_same_price(
     block = VideoNarrationBlock()
     inputs = saved_inputs(saved, credentials=PLATFORM_KEY)
 
-    assert usage_hold(block, inputs) == credits
+    queued, error = validate_exec(
+        Node(block_id=block.id, input_default=inputs), {}, resolve_input=False
+    )
+
+    assert queued is not None, error
+    assert queued["model_id"] == runs_on
+    assert usage_hold(block, inputs) == usage_hold(block, queued) == credits
 
     convert = await narrate(block, inputs, tmp_path)
 

@@ -1,6 +1,7 @@
-"""ElevenLabs' Default voices, which it switches off on 2026-12-31, and the
-replacement it suggests for each (elevenlabs.io/docs/help-center/product/
-voices/my-voices/what-are-default-voices, read 2026-12-11)."""
+"""The Default voices ElevenLabs switches off on 2026-12-31, and the replacement
+it suggests for each (elevenlabs.io/docs/help-center/product/voices/my-voices/
+what-are-default-voices, read 2026-12-11). Its API lists two more, Adam and
+Bella, which that page doesn't name."""
 
 from datetime import date, datetime, timezone
 
