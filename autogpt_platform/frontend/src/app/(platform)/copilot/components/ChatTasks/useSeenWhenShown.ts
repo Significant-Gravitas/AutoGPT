@@ -1,6 +1,9 @@
 import { useEffect, useRef } from "react";
 
-/** Calls `onSeen` once, the first time the element is at least partly on
+/** How much of the element must be on screen for it to count as shown. */
+const SHOWN_RATIO = 0.3;
+
+/** Calls `onSeen` once, the first time at least 30% of the element is on
  *  screen while `enabled`: a finished task's result has been shown. The
  *  latest `onSeen` is called, so a new one each render does not start the
  *  watch over. */
@@ -25,18 +28,24 @@ export function useSeenWhenShown(enabled: boolean, onSeen: () => void) {
       return;
     }
     // A busy page can hand over several reports at once, oldest first: any
-    // of them on screen counts, as no later report repeats it.
+    // of them on screen counts, as no later report repeats it. Firefox and
+    // Safari say an element is intersecting at any overlap, whatever the
+    // threshold, so the ratio is checked too.
     const observer = new IntersectionObserver(
       (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
+        if (!entries.some(isShown)) return;
         observer.disconnect();
         see();
       },
-      { threshold: 0.3 },
+      { threshold: SHOWN_RATIO },
     );
     observer.observe(element);
     return () => observer.disconnect();
   }, [enabled]);
 
   return ref;
+}
+
+function isShown(entry: IntersectionObserverEntry) {
+  return entry.isIntersecting && entry.intersectionRatio >= SHOWN_RATIO;
 }

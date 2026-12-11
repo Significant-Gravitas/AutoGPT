@@ -62,7 +62,13 @@ export class ShownAtOnce {
   constructor(private callback: IntersectionObserverCallback) {}
   observe(element: Element) {
     this.callback(
-      [{ isIntersecting: true, target: element } as IntersectionObserverEntry],
+      [
+        {
+          isIntersecting: true,
+          intersectionRatio: 1,
+          target: element,
+        } as IntersectionObserverEntry,
+      ],
       this as unknown as IntersectionObserver,
     );
   }

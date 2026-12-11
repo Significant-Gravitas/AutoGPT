@@ -397,6 +397,25 @@ describe("Ready for you: a result card", () => {
     expect(seen.urls).toHaveLength(2);
   });
 
+  test("a result is not marked seen while only a sliver of it shows", async () => {
+    vi.stubGlobal("IntersectionObserver", ShownOnCue);
+    const task = finished("t-tools", { found: FOUND, files: [] }, FOUND);
+    serveFeeds(homeFeed({ cards: [resultCardFor(task)] }));
+    const seen = capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
+    renderTasksFeed();
+
+    const card = await readyCard(FOUND);
+    await act(async () => scrollIntoView(card, 0.1));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(seen.urls).toEqual([]);
+
+    await act(async () => scrollIntoView(card, 0.5));
+    await waitFor(() => expect(seen.urls).toHaveLength(1));
+    expect(seen.urls[0]).toMatch(/\/api\/tasks\/t-tools\/seen$/);
+  });
+
   test("a result shows New as a dot and a grey word", async () => {
     const task = finished("t-tools", { found: FOUND, files: [] }, FOUND);
     serveFeeds(homeFeed({ cards: [resultCardFor(task)] }));

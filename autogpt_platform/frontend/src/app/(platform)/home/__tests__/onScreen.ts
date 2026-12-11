@@ -5,7 +5,13 @@ export class ShownAtOnce {
   constructor(private callback: IntersectionObserverCallback) {}
   observe(element: Element) {
     this.callback(
-      [{ isIntersecting: true, target: element } as IntersectionObserverEntry],
+      [
+        {
+          isIntersecting: true,
+          intersectionRatio: 1,
+          target: element,
+        } as IntersectionObserverEntry,
+      ],
       this as unknown as IntersectionObserver,
     );
   }
@@ -48,14 +54,17 @@ export class ShownOnCue {
 }
 
 /** Brings `element` on screen: every observer watching it, or a box around
- *  it, is told it is now in view. Wrap the call in `act`. */
-export function scrollIntoView(element: Element) {
+ *  it, is told it is now in view, `ratio` of it (all by default). Firefox
+ *  and Safari say a box is in view at any overlap, so a sliver reports
+ *  `isIntersecting` too. Wrap the call in `act`. */
+export function scrollIntoView(element: Element, ratio = 1) {
   for (const watch of [...watched]) {
     if (!watch.element.contains(element)) continue;
     watch.observer.callback(
       [
         {
-          isIntersecting: true,
+          isIntersecting: ratio > 0,
+          intersectionRatio: ratio,
           target: watch.element,
         } as IntersectionObserverEntry,
       ],
