@@ -34,11 +34,14 @@ export function useRowWrites(collectionID: string) {
     });
   }
 
-  function onWriteError(error: unknown) {
+  function onWriteError(
+    error: unknown,
+    onConflict = "It shows the new values now.",
+  ) {
     if (error instanceof ApiError && error.status === 409) {
       toast({
         title: "This row changed since you opened it",
-        description: "It shows the new values now.",
+        description: onConflict,
       });
     } else {
       toast({
@@ -55,8 +58,18 @@ export function useRowWrites(collectionID: string) {
     if (ownedCount(error) === null) onWriteError(error);
   }
 
-  const mutation = { onSuccess: refresh, onError: onWriteError };
-  const edit = useEditCollectionRow({ mutation });
+  const mutation = {
+    onSuccess: refresh,
+    onError: (e: unknown) => onWriteError(e),
+  };
+  // A refused edit keeps its text open, and a second save replaces the row.
+  const edit = useEditCollectionRow({
+    mutation: {
+      onSuccess: refresh,
+      onError: (e: unknown) =>
+        onWriteError(e, "Save again to replace it with yours."),
+    },
+  });
   const add = useAddCollectionRow({ mutation });
   const remove = useDeleteCollectionRow({
     mutation: { onSuccess: refresh, onError: onDeleteError },
