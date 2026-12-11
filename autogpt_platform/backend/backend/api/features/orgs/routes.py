@@ -25,6 +25,7 @@ from .model import (
     UpdateOrgData,
     UpdateOrgRequest,
 )
+from .rollout import require_org_creation
 
 router = APIRouter()
 
@@ -49,6 +50,9 @@ async def create_org(
     request: CreateOrgRequest,
     user_id: Annotated[str, Security(get_user_id)],
 ) -> OrgResponse:
+    """Create a team organization owned by the caller. Needs organizations
+    turned on for the caller's own account."""
+    await require_org_creation(user_id)
     return await org_db.create_org(
         name=request.name,
         slug=request.slug,
@@ -138,6 +142,7 @@ async def convert_org(
     ],
 ) -> OrgResponse:
     _verify_org_path(ctx, org_id)
+    await require_org_creation(ctx.user_id)
     return await org_db.convert_personal_org(org_id, ctx.user_id)
 
 

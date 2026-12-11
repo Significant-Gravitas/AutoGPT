@@ -307,6 +307,8 @@ async def test_retired_pin_runs_on_jev_latest_and_reports_it(
         assert result.error == ""
         assert result.answers == json.loads(RESPONSE)["answers"]
         assert json.loads(result.request)["model"] == "jev-latest"
+        # The result names the model that answered, not the retired pin.
+        assert result.model == "jev-latest"
     errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
     assert len(errors) == 1 and "jev-1.13.0" in errors[0]
 

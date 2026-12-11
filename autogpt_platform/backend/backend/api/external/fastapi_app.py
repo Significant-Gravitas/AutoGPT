@@ -33,6 +33,16 @@ async def v1_spec_redirect(request: Request) -> RedirectResponse:
     )
 
 
+@external_api.get("/docs", include_in_schema=False)
+@external_api.get("/redoc", include_in_schema=False)
+async def v1_docs_redirect(request: Request) -> RedirectResponse:
+    """v1's docs, at the addresses they had before the API was versioned, where
+    other sites still link to them."""
+    page = request.url.path.rsplit("/", 1)[-1]
+    # Relative, so it keeps a proxy prefix, as the root redirect does.
+    return RedirectResponse(url=f"v1/{page}", status_code=308)
+
+
 external_api.mount("/v1", v1_app)
 
 # A mounted app does not inherit its parent's handlers. These keep a future route
