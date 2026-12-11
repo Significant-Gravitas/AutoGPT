@@ -1,10 +1,9 @@
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useEffect, useState } from "react";
 import {
   getLastUsedTeam,
   getTenantRequestInit,
-  isTeamOrgActive,
   setLastUsedTeam,
 } from "./helpers";
 

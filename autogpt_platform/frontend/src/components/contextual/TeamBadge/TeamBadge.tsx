@@ -1,9 +1,8 @@
 "use client";
 
 import { Badge } from "@/components/atoms/Badge/Badge";
-import { isTeamOrgActive } from "@/components/contextual/TeamPicker/helpers";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isTeamOrgActive, useOrgTeamStore } from "@/services/org-team/store";
 
 interface Props {
   teamId: string | null | undefined;
