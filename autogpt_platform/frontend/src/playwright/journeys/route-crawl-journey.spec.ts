@@ -66,6 +66,7 @@ const PAGES_PER_TEST = 8;
 const ISSUES = "https://github.com/Significant-Gravitas/AutoGPT/issues";
 // No setup link looks like this: the page's state for a lapsed one.
 const UNKNOWN_LINK_TOKEN = "route-crawl-unknown-link";
+const UNKNOWN_INVITATION_TOKEN = "route-crawl-unknown-invitation";
 
 const ROUTES = listAppRoutes();
 const STATIC_ROUTES = ROUTES.filter((route) => !isDynamic(route));
@@ -244,7 +245,7 @@ test.describe("route crawl journey", () => {
   });
 
   test(
-    "the user's own workflow, hired expert and a lapsed setup link load",
+    "the user's own workflow, hired expert, a lapsed setup link and an unknown invitation link load",
     {
       annotation: NO_SAMPLE.map((route) => ({
         type: "unsampled route",
@@ -283,6 +284,18 @@ test.describe("route crawl journey", () => {
                 status: 404,
                 method: "GET",
                 url: `/api/platform-linking/tokens/${UNKNOWN_LINK_TOKEN}/info`,
+              },
+            ],
+          },
+          {
+            route: "/org/invite/[token]",
+            path: `/org/invite/${UNKNOWN_INVITATION_TOKEN}`,
+            shows: "This invitation link doesn't work",
+            expectedResponses: [
+              {
+                status: 404,
+                method: "GET",
+                url: `/api/invitations/${UNKNOWN_INVITATION_TOKEN}/details`,
               },
             ],
           },

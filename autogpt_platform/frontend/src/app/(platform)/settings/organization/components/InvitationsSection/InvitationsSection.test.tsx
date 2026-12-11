@@ -8,9 +8,25 @@ import type { InvitationResponse } from "@/app/api/__generated__/models/invitati
 import { server } from "@/mocks/mock-server";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
-import { delay } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { InvitationsSection } from "./InvitationsSection";
+
+const toastSpy = vi.hoisted(() => vi.fn());
+
+vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/components/molecules/Toast/use-toast")
+    >();
+  return {
+    ...actual,
+    toast: (...args: Parameters<typeof actual.toast>) => toastSpy(...args),
+  };
+});
+
+const NO_FREE_SEATS =
+  "All 3 seats on this organization's plan are taken by members and pending invitations. Ask AutoGPT to add seats, or revoke a pending invitation.";
 
 const PENDING_INVITE: InvitationResponse = {
   id: "inv-1",
@@ -97,6 +113,28 @@ describe("InvitationsSection", () => {
       }) as HTMLButtonElement;
       expect(revoke.disabled).toBe(false);
     });
+  });
+
+  it("keeps a resend refused for want of a seat on the section, not in a toast", async () => {
+    server.use(
+      getGetV2ListWorkspacesMockHandler([]),
+      getGetV2ListPendingInvitationsMockHandler(() => [PENDING_INVITE]),
+      http.post("*/api/orgs/:orgId/invitations/:invitationId/resend", () =>
+        HttpResponse.json({ detail: NO_FREE_SEATS }, { status: 409 }),
+      ),
+    );
+    toastSpy.mockClear();
+
+    render(<InvitationsSection orgId="org-1" isAdmin />);
+    await screen.findByText("pending@acme.test");
+
+    await userEvent.click(screen.getByRole("button", { name: "Resend" }));
+
+    const refusal = await screen.findByText(NO_FREE_SEATS);
+    expect(refusal.getAttribute("role")).toBe("alert");
+    expect(toastSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ variant: "destructive" }),
+    );
   });
 
   it("renders nothing for non-admins", () => {

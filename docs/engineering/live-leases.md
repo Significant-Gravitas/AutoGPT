@@ -19,6 +19,55 @@ There are six kinds:
 
 A lease holds one of a few transaction slots in its process (three per kind for resource leases) and makes changes wait. So it is for short work bounded by database round trips. Long work, such as Otto's tool calls, replies and memory reads, and workflow steps, runs under **access checks** instead (`LiveResourceAccessGuard` in `backend/data/db_accessors.py`): the access is checked at the start and every second after, and the work stops at the first check that says no. What that work writes takes a short lease of its own.
 
+## The switch: `LIVE_LEASES`
+
+One setting says which leases are held (`backend/data/lease_mode.py`, `backend/data/lease_policy.py`):
+
+| Value | Held | Without a pod address in Kubernetes |
+|---|---|---|
+| `off` (the default) | none | nothing is refused |
+| `team_orgs` | leases on resources in a team org | team-org leases are refused; the rest go on |
+| `all` | every lease | every lease is refused |
+
+A lease that isn't held is still taken, renewed and released, and each succeeds; nothing waits on it. Taking it makes the check taking it always made: a resource lease, or a lease over several scopes, is refused to someone without access to it. The access checks long work runs under (`LiveResourceAccessGuard`) run whatever the setting. What `off` gives up is the wait: a removal, a transfer or an unlink no longer waits for a write already under way, so a write can land just after the change, as on `dev` today.
+
+An unheld lease's id says so (`unheld:<uuid>`). It names no holder, so it is never routed. Whoever took it doesn't renew it and doesn't call to release it, and every database manager answers a renewal or release of one as granted, whatever its own setting.
+
+Whoever takes a lease names it, so any caller can name its lease unheld, and no database manager holds a lease so named, even one set to `all`. The database manager's acquire calls must therefore stay internal, reachable only by the backend's own services, as all its calls are today. A caller from outside could otherwise take every lease unheld.
+
+**Which org a lease is in.** Under `team_orgs`, a lease is held when any org it covers is a team org. Its caller names the orgs, so no lease reads its resource to find them:
+
+- resource leases and multi-scope leases already name their org and team;
+- graph attachment, alert condition and store listing version leases take `organization_ids` from their callers: the chat's org and the workflow's own (Otto scheduling), the notification's scopes (briefings, alerts, verdicts);
+- the executor takes a graph attachment lease only for a run on an OWNER grant, which runs one member's workflow for another. The workflow's org then has two members, so it is a team org (a personal org has one), whatever org the run is in. That lease names no orgs, so `team_orgs` holds it;
+- a platform link belongs to a person, and bot chats run in the owner's personal org, so `team_orgs` never holds its lease;
+- under `team_orgs`, a caller that names no orgs gets its lease held.
+
+Whether an org is a team org is read from `Organization.isPersonal` into the shared cache (Redis) for a minute (`lease_policy.is_team_org`), so a lease reads no database row to find out, only that cache. An org only ever turns from personal to team, by conversion, and a member could join it straight after, so the conversion makes every process read it as a team org before it commits (`converting_to_team_org`):
+
+- it stores "team" over whatever the cache holds, just before the transaction that flips the org. If Redis doesn't take it, the conversion fails and nothing is converted;
+- a process that read the org's row stores its answer only where none is stored yet (`SET NX`), so an answer read just before the flip can't replace "team";
+- it stores "team" again after the commit. If that fails, it is only logged: the first entry lasts a minute, twice the 30 s bound on the conversion's transaction, so it outlasts the commit.
+
+Nothing ever turns an org back, so a "team" entry is never withdrawn. A conversion that fails after the first write leaves its org reading as a team org for that minute, its leases held as under `all`.
+
+**Both sides read it.** The database manager decides whether to hold a lease, by its own setting and the lease's orgs. Every service that takes leases reads it too: set to `off`, it asks no database manager which replica to name its leases after, and names each lease unheld, so no database manager holds it. A process holding its own leases (the API server) does both. Set the same value everywhere. While they disagree, as during a rollout, no work fails; only which leases are held changes:
+
+| Taker | Database manager | What happens |
+|---|---|---|
+| `off` | any | Nothing is held: the taker names its leases unheld, and every database manager grants them so. |
+| `team_orgs` or `all` | `off` | Nothing is held: the database manager grants each lease unheld, and the taker stops renewing it. |
+| `team_orgs` or `all` | `team_orgs` | Team-org leases are held; the rest are granted unheld. |
+| `team_orgs` or `all` | `all` | Every lease is held. Without a pod address, every one is refused. |
+
+A taker doesn't tell `team_orgs` from `all`: it asks, and the database manager decides. So services can be switched in any order. The one thing that must come first is `DATABASEMANAGER_LEASE_HOST` on the database manager, before it is set to `team_orgs` or `all`.
+
+**Turning leases on.** Nothing fails when a service misses the setting: it just takes no part in holding leases. So every service logs its value as it starts (`lease_mode.log_live_lease_mode`): `[ExecutionManager] Live leases: team_orgs (LIVE_LEASES)`, or `[ExecutionManager] Live leases: off; LIVE_LEASES is not set` where nothing set it. To turn leases on:
+
+1. Set `DATABASEMANAGER_LEASE_HOST` on the database manager (the infra chart sets it from the pod's IP).
+2. Set `LIVE_LEASES` on every service, not only on the database manager.
+3. Check that each service's start-up line names the value you set, and that none says `LIVE_LEASES is not set`.
+
 ## Names, renewal and release
 
 A caller names its lease (`lease_id`) and gives it an idle window (`backend/data/live_leases.py`):
@@ -42,7 +91,7 @@ The database manager runs as a Kubernetes deployment of several replicas (4-25 i
 
 An id that names no holder comes from a caller in the same process as its leases (the API server holds its own) or from a stack whose database manager advertises no address, as in docker compose, which runs one replica.
 
-**`DATABASEMANAGER_LEASE_HOST` is required wherever the database manager runs as more than one replica.** A database manager in Kubernetes without it logs an error at start and refuses every lease with `LeaseRoutingUnavailable`, rather than grant leases that later calls would reach only by chance. The infra chart sets it from the pod's `status.podIP`.
+**`DATABASEMANAGER_LEASE_HOST` is required wherever the database manager runs as more than one replica and holds leases.** A database manager in Kubernetes without it logs an error at start and refuses every lease it would hold with `LeaseRoutingUnavailable`, rather than grant leases that later calls would reach only by chance: every lease under `all`, team-org leases under `team_orgs`. Under `off` it holds none, so it refuses none and logs only a note. The infra chart sets it from the pod's `status.podIP`.
 
 ## Failure modes
 
@@ -51,4 +100,7 @@ An id that names no holder comes from a caller in the same process as its leases
 | A replica crashes | Its transactions end and the locks drop. Renewals can't connect, and the work under each lease stops after its 5 s grace. |
 | A replica is stopped in a rollout | The same, for the leases it held: their work fails and its caller retries. Draining a replica before it stops is still to come. |
 | A call reaches the wrong replica | `WrongLeaseHolder`; the work fails closed, and the client re-pins on its next acquire. |
-| No address in Kubernetes | Every lease is refused with `LeaseRoutingUnavailable`, and the database manager logs why at start. |
+| No address in Kubernetes | Every lease the database manager would hold is refused with `LeaseRoutingUnavailable` (none under `off`), and it logs why at start. |
+| Services disagree about `LIVE_LEASES` | Fewer leases are held for a while; nothing fails (see the table under "The switch"). Each service's start-up log says its value. |
+
+Under `off`, a database manager's log shows acquires, each one an access check, and no renewals or releases: an acquire count with no matching releases is not a leak there.

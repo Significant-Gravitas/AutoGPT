@@ -109,7 +109,7 @@ export function WorkOutputSheet({
           outputType={outputType}
           title={title}
           primary={primary}
-          isLoading={shouldFetch && detailsQuery.isLoading}
+          isLoading={shouldFetch && (detailsQuery.isLoading || !isTenantReady)}
           isError={detailsQuery.isError}
           runLink={runLink}
         />

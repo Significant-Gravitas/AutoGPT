@@ -703,7 +703,10 @@ export function useChatSession({
     // data yet). Background refetches keep the input enabled — otherwise a
     // fill+Enter race can trigger handleSend while ``disabled`` briefly
     // flips back to ``true`` mid-refetch, silently dropping the message.
-    isLoadingSession: sessionQuery.isLoading,
+    // A chat opened without its organization in the link waits for the
+    // workspace first, which the query reports as not loading.
+    isLoadingSession:
+      sessionQuery.isLoading || (!!sessionId && !isRequestScopeReady),
     isChatTransportPending: !sessionId && transportQuery.isPending,
     isSessionError: sessionQuery.isError,
     // Another account's session and a missing one are the same 404 by design.

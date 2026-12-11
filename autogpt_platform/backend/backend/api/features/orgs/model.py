@@ -1,6 +1,7 @@
 """Pydantic request/response models for organization management."""
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -229,12 +230,29 @@ class InvitationResponse(BaseModel):
 
 
 class InvitationCreateResponse(InvitationResponse):
-    """Extended response returned only from POST /invitations -- includes the token."""
+    """Returned only by create and resend: includes the token, which the
+    invitation's link carries."""
 
     token: str
+    email_sent: bool = Field(
+        default=False,
+        description=(
+            "Whether the invitation's link was emailed to its address. When it "
+            "wasn't, the link can be shared by hand."
+        ),
+    )
+    join_url: str | None = Field(
+        default=None,
+        description=(
+            "The invitation's link, as its email carries it. None when the "
+            "server has no frontend address (FRONTEND_BASE_URL) to build it on."
+        ),
+    )
 
     @staticmethod
-    def from_db(inv) -> "InvitationCreateResponse":
+    def from_db(
+        inv, email_sent: bool = False, join_url: str | None = None
+    ) -> "InvitationCreateResponse":
         return InvitationCreateResponse(
             id=inv.id,
             email=inv.email,
@@ -244,14 +262,52 @@ class InvitationCreateResponse(InvitationResponse):
             expires_at=inv.expiresAt,
             created_at=inv.createdAt,
             team_ids=inv.teamIds,
+            email_sent=email_sent,
+            join_url=join_url,
         )
+
+
+class InvitationAcceptResponse(BaseModel):
+    orgId: str
+    message: str
+
+
+InvitationStatus = Literal["pending", "accepted", "revoked", "expired"]
+
+
+class InvitationDetailsResponse(BaseModel):
+    """An invitation as its link shows it to a signed-in account."""
+
+    org_id: str
+    org_name: str
+    invited_by: str | None = Field(
+        description=(
+            "Who sent it, as the members list shows them: name, else email. "
+            "None once their account is gone."
+        )
+    )
+    email: str = Field(
+        description=(
+            "The address it was sent to; partly hidden unless it is the "
+            "signed-in account's."
+        )
+    )
+    email_matches: bool
+    status: InvitationStatus
+    is_member: bool = Field(
+        description="Whether the signed-in account is already a member of the org."
+    )
+    is_admin: bool
+    is_billing_manager: bool
+    expires_at: datetime
 
 
 class UserInvitationResponse(BaseModel):
     """Invitation as seen by the INVITEE (GET /invitations/pending).
 
-    Includes the inviting organization's display information. The acceptance
-    token is delivered separately through the invitation email.
+    Includes the inviting organization's display information. The token stays
+    in the invitation's email; the invitee accepts or declines from this list
+    by id instead.
     """
 
     id: str

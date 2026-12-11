@@ -85,6 +85,7 @@ beforeEach(async () => {
     orgs: [],
     teams: [],
     isLoaded: true,
+    switchCount: 0,
   });
 });
 afterEach(async () => {

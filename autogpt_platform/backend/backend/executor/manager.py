@@ -46,6 +46,7 @@ from backend.data.db_accessors import (
     acquire_named_live_resource_lease_sync,
     experts_db,
     release_live_lease,
+    release_live_lease_sync,
 )
 from backend.data.dynamic_fields import parse_execution_output, sanitize_pin_name
 from backend.data.entitlement_limits import platform_spend_refusal
@@ -318,8 +319,7 @@ def _handle_completion_communications(
             graph_exec, execution_meta, execution_stats
         )
     finally:
-        released = db_client.release_live_resource_lease(lease_id)
-        if not released:
+        if not release_live_lease_sync(db_client.release_live_resource_lease, lease_id):
             raise LiveResourceAccessRevoked("execution_lease_lost")
     return True
 
@@ -2334,12 +2334,10 @@ class ExecutionProcessor:
                     )
                     break
                 finally:
-                    if dispatch_lease_id is not None:
-                        released = db_client.release_live_resource_lease(
-                            dispatch_lease_id
-                        )
-                        if not released:
-                            raise LiveResourceAccessRevoked("execution_lease_lost")
+                    if dispatch_lease_id is not None and not release_live_lease_sync(
+                        db_client.release_live_resource_lease, dispatch_lease_id
+                    ):
+                        raise LiveResourceAccessRevoked("execution_lease_lost")
 
                 # Poll until queue refills or all inflight work done ----
                 while execution_queue.empty() and (

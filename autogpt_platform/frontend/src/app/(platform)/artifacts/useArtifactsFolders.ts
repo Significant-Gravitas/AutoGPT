@@ -136,7 +136,9 @@ export function useArtifactsFolders(requestedScope?: TenantScope) {
 
   return {
     folders: foldersQuery.data?.folders ?? [],
-    isLoading: foldersQuery.isLoading,
+    // The query waits for the workspace, and a query that waits reports it
+    // isn't loading: the folders are unknown until it has run.
+    isLoading: foldersQuery.isLoading || !isTenantReady,
     isError: foldersQuery.isError,
     error: foldersQuery.error,
     createFolder: (args: { name: string; parentId?: string | null }) =>

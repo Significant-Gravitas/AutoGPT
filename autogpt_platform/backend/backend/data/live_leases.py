@@ -18,6 +18,8 @@ can't stay held:
 
 A name can say which database manager holds the lease
 (`backend.data.lease_holder`), and a call about one held elsewhere is refused.
+A lease granted without being held (`backend.data.lease_mode`) is never in
+here: renewing or releasing one is answered as granted, by any replica.
 """
 
 import asyncio
@@ -28,6 +30,7 @@ from typing import Any, Callable, TypeVar
 from uuid import uuid4
 
 from backend.data.lease_holder import require_held_here, require_routable
+from backend.data.lease_mode import is_unheld
 from backend.util.exceptions import ConflictError
 
 logger = logging.getLogger(__name__)
@@ -142,9 +145,12 @@ class LiveLeases:
 
     async def release(self, lease_id: str, *, remember: bool = True) -> bool:
         """Release *lease_id* and wait for its body to close; False when no
-        such lease is held. A lease still being acquired is ended instead, and
+        such lease is held, and True at once for one granted unheld. A lease
+        still being acquired is ended instead, and
         its acquire raises LeaseReleased. Unless *remember* is False, the name
         is remembered, so a later acquire of it is refused."""
+        if is_unheld(lease_id):
+            return True
         require_held_here(lease_id)
         if remember:
             self._remember_released(lease_id)
@@ -165,7 +171,10 @@ class LiveLeases:
         return True
 
     def is_active(self, lease_id: str) -> bool:
-        """Whether *lease_id* is held; asking renews it."""
+        """Whether *lease_id* is held, or was granted unheld; asking renews
+        it."""
+        if is_unheld(lease_id):
+            return True
         require_held_here(lease_id)
         lease = self.held.get(lease_id)
         active = lease is not None and not lease[1].done()
