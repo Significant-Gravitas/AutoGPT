@@ -40,7 +40,7 @@ from backend.integrations.providers import ProviderName
 from backend.integrations.webhooks import _base as webhooks_base
 from backend.integrations.webhooks import utils as webhooks_utils
 from backend.integrations.webhooks.github import GithubWebhooksManager
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
 
 class Tenancy(BaseModel):
@@ -219,6 +219,38 @@ async def test_a_folder_is_not_made_in_a_parent_in_another_org(user_id):
         await library_db.create_folder(
             user_id, "Acme", parent_id=parent.id, organization_id=personal_org_id
         )
+
+    assert await prisma.libraryfolder.count(where={"userId": user_id}) == 1
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("left", ["team", "org"])
+async def test_a_folder_is_not_made_in_a_parent_where_the_user_no_longer_works(
+    user_id, left
+):
+    """Taking the parent's org and team is acting there: someone who has left
+    the parent's team, or the whole org its home folder is in, can't add a
+    folder to it without naming an org, as a request naming them couldn't."""
+    team_org_id = await _team_org(user_id)
+    team_id = await _team(team_org_id, user_id)
+    parent = await library_db.create_folder(
+        user_id,
+        "Clients",
+        organization_id=team_org_id,
+        team_id=team_id if left == "team" else None,
+    )
+    if left == "team":
+        await prisma.teammember.update_many(
+            where={"teamId": team_id, "userId": user_id}, data={"status": "REMOVED"}
+        )
+    else:
+        await prisma.orgmember.update_many(
+            where={"orgId": team_org_id, "userId": user_id},
+            data={"status": "REMOVED"},
+        )
+
+    with pytest.raises(NotAuthorizedError):
+        await library_db.create_folder(user_id, "Acme", parent_id=parent.id)
 
     assert await prisma.libraryfolder.count(where={"userId": user_id}) == 1
 
@@ -445,6 +477,47 @@ async def test_a_version_saved_without_an_org_stays_in_the_workflows_org(user_id
         2,
         team_org_id,
         team_id,
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_version_of_a_workflow_from_before_orgs_goes_to_the_personal_org(
+    user_id,
+):
+    """A workflow made before orgs has no org on any version, so an edit that
+    names none, as a chat in the web app does, has none to stay in: the new
+    version and its library entry go to the owner's personal org and default
+    team."""
+    with _no_library_background_work():
+        graph, entry = await library_db.create_graph_in_library(
+            graph_db.Graph(name="Briefing", description="Summarises the week"),
+            user_id,
+        )
+        await prisma.agentgraph.update_many(
+            where={"id": graph.id}, data={"organizationId": None, "teamId": None}
+        )
+        await prisma.libraryagent.update_many(
+            where={"id": entry.id}, data={"organizationId": None, "teamId": None}
+        )
+
+        edited, _ = await library_db.update_graph_in_library(
+            graph_db.Graph(
+                id=graph.id, name="Briefing", description="Summarises the month"
+            ),
+            user_id,
+        )
+
+    personal_org_id, default_team_id = await _personal_tenancy(user_id)
+    row = await prisma.libraryagent.find_unique_or_raise(where={"id": entry.id})
+    assert (edited.version, edited.organization_id, edited.team_id) == (
+        2,
+        personal_org_id,
+        default_team_id,
+    )
+    assert (row.agentGraphVersion, row.organizationId, row.teamId) == (
+        2,
+        personal_org_id,
+        default_team_id,
     )
 
 

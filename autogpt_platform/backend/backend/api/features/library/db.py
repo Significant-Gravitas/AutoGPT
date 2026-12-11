@@ -644,6 +644,7 @@ async def create_library_agent(
     # adder's active org (not the graph publisher's org — tagging with the
     # publisher's org would hide a marketplace add from the user's own org
     # context), or their personal org without one.
+    # Read before the fallback below fills organization_id in.
     org_named = bool(organization_id)
     organization_id, team_id = await tenancy_for_new_row(
         user_id, organization_id, team_id
@@ -935,7 +936,9 @@ async def update_graph_in_library(
 
     ``organization_id``/``team_id`` tag the new version; without them it joins
     the org and team of the graph's newest version, if the user still belongs
-    there, and otherwise goes to the user's personal org. The library entry
+    there, and otherwise goes to the user's personal org and its default team
+    (``resolve_default_tenancy``, or ``create_graph``'s own fallback when the
+    graph has no org, as one made before orgs has none). The library entry
     moves with it, so the version's org lists it.
     A call acting in ``organization_id`` may only version a graph whose
     versions are all the user's, within the organizations it may change
@@ -1783,8 +1786,9 @@ async def create_folder(
             them the user's personal org and its default team. A folder in a
             parent that has an org takes the parent's org and team instead,
             so a caller naming a team nests only in that team's folders, and
-            one naming an org but no team only in folders of the org's home
-            or of a team the user can act in. The web app names neither.
+            any other caller only where the user can still act: an active
+            member of the parent's org and team, with a role that covers the
+            library. The web app names neither.
 
     Returns:
         The created LibraryFolder.
@@ -1793,9 +1797,9 @@ async def create_folder(
         FolderAlreadyExistsError: If a folder with this name already exists.
         NotFoundError: If the parent folder doesn't exist, or is in another
             org or team than the one given.
-        NotAuthorizedError: If an org is given without a team and the parent
-            is in a team where the user isn't an active member, or has a role
-            that doesn't cover the library.
+        NotAuthorizedError: If no team is given and the user isn't an active
+            member of the parent's org or team, or has a role there that
+            doesn't cover the library.
     """
     _check_folder_write(
         library_model.FolderCreateRequest,
@@ -1818,8 +1822,11 @@ async def create_folder(
                 team_id and team_id != parent.team_id
             ):
                 raise NotFoundError(f"Folder #{parent_id} not found")
-            if organization_id and not team_id and parent.team_id:
-                await _assert_can_act_in_team(
+            if not team_id:
+                # A caller naming the parent's team was checked as its request
+                # was resolved; one naming less takes the parent's place on
+                # trust, so the user has to work there still.
+                await _assert_can_act_in(
                     user_id, parent.organization_id, parent.team_id
                 )
             organization_id, team_id = parent.organization_id, parent.team_id
@@ -1852,13 +1859,15 @@ async def create_folder(
     return library_model.LibraryFolder.from_db(folder)
 
 
-async def _assert_can_act_in_team(
-    user_id: str, organization_id: str, team_id: str
+async def _assert_can_act_in(
+    user_id: str, organization_id: str, team_id: str | None
 ) -> None:
-    """Refuse unless the user is an active member of team *team_id* whose role
-    there covers the library: the check a request naming that team gets."""
+    """Refuse unless the user is an active member of *organization_id*, and of
+    team *team_id* in it when one is given, with a role there that covers the
+    library: the check a request naming them gets."""
     if not await is_active_member(user_id, organization_id, team_id):
-        raise NotAuthorizedError(f"You are not an active member of team {team_id}")
+        where = f"team {team_id}" if team_id else f"organization {organization_id}"
+        raise NotAuthorizedError(f"You are not an active member of {where}")
     if reason := await resource_role_refusal(user_id, organization_id, team_id):
         raise NotAuthorizedError(reason)
 
