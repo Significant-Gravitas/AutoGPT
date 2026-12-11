@@ -239,7 +239,7 @@ async def _workflow(user_id: str, org_id: str | None) -> graph_db.GraphModel:
         organization_id=org_id,
     )
     if org_id is None:
-        # A workflow from before organizations; create_graph now tags every new one.
+        # Stands in for a workflow from before organizations, which has none.
         await prisma.agentgraph.update_many(
             where={"id": graph.id}, data={"organizationId": None}
         )

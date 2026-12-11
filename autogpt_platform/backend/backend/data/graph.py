@@ -2817,6 +2817,7 @@ async def fork_graph(
             team_id=team_id,
         )
 
+    graph.organization_id, graph.team_id = organization_id, team_id
     return graph
 
 
@@ -2839,8 +2840,11 @@ async def copy_graph(
     Copies a graph to a (possibly different) team within an org.
 
     Unlike fork_graph, copy_graph preserves the original graph name
-    and accepts a target_team_id for cross-team copying.
+    and accepts a target_team_id for cross-team copying, which needs the
+    organization the team is in.
     """
+    if target_team_id and not organization_id:
+        raise ValueError("A copy into a team needs the team's organization")
     graph = await get_graph(graph_id, graph_version, user_id=user_id, for_export=True)
     if not graph:
         raise ValueError(f"Graph {graph_id} v{graph_version} not found")
@@ -2866,6 +2870,7 @@ async def copy_graph(
             team_id=dest_team,
         )
 
+    graph.organization_id, graph.team_id = organization_id, dest_team
     return graph
 
 

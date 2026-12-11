@@ -49,9 +49,15 @@ async def tenancy_for_new_row(
 
     The given ones, or without an org the user's personal org and its default
     team: the tenancy the org bootstrap gave every row written before tagging.
+    A team given without its org is dropped, with a warning.
     """
     if organization_id:
         return organization_id, team_id
+    if team_id:
+        logger.warning(
+            f"Team {team_id} was given without its organization for a new row "
+            f"of user {user_id}; writing the row to their personal organization"
+        )
     return await personal_org_tenancy(user_id)
 
 

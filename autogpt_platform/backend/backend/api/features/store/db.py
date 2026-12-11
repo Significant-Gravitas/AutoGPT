@@ -1588,7 +1588,10 @@ async def review_store_submission(
     try:
         submission = await prisma.models.StoreListingVersion.prisma().find_unique(
             where={"id": store_listing_version_id},
-            include={"AgentGraph": {"include": AGENT_GRAPH_INCLUDE}},
+            include={
+                "AgentGraph": {"include": AGENT_GRAPH_INCLUDE},
+                "StoreListing": True,
+            },
         )
 
         if not submission:
@@ -1612,10 +1615,14 @@ async def review_store_submission(
                     f"{_format_graph_refs(foreign_refs)}, so it can't be approved."
                 )
             sub_graphs = await get_sub_graphs(submission.AgentGraph)
+            # The listing's org: a version written before versions carried
+            # one has none, or the personal org the org bootstrap gave it.
             # Resolved before the review's transaction opens, which keeps its
             # queries on the transaction's client.
+            listing = submission.StoreListing
             submission_org_id, _ = await tenancy_for_new_row(
-                creator_user_id, submission.organizationId
+                creator_user_id,
+                (listing.owningOrgId if listing else None) or submission.organizationId,
             )
 
         reviewed_submission, reactivated_id = await _record_submission_review(
@@ -1671,13 +1678,17 @@ async def _record_submission_review(
     reactivated_id = None
     async with transaction() as tx:
         if is_approved:
+            if organization_id is None:
+                raise ValueError(
+                    "Approving a submission needs the organization its "
+                    "sub-workflows are listed in"
+                )
             # Direct and parent reviews may write the same listings. Include the
             # review target in the order in which dependencies are approved.
             for graph in sorted([root_graph, *sub_graphs], key=lambda graph: graph.id):
                 if graph.id == submission.agentGraphId:
                     await _approve_direct_submission(tx, submission)
                 else:
-                    assert organization_id is not None
                     await _approve_sub_agent(
                         tx,
                         graph,

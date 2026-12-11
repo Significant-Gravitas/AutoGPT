@@ -368,7 +368,7 @@ async def _key(user_id: str, organization_id: str | None) -> str:
         organization_id=organization_id,
     )
     if organization_id is None:
-        # A key from before organizations; create_api_key now tags every new one.
+        # Stands in for a key from before organizations, which has none.
         await APIKey.prisma().update(
             where={"id": info.id}, data={"organizationId": None}
         )

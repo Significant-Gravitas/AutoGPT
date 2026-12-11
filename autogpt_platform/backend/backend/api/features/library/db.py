@@ -643,6 +643,7 @@ async def create_library_agent(
     # adder's active org (not the graph publisher's org — tagging with the
     # publisher's org would hide a marketplace add from the user's own org
     # context), or their personal org without one.
+    org_named = bool(organization_id)
     organization_id, team_id = await tenancy_for_new_row(
         user_id, organization_id, team_id
     )
@@ -702,12 +703,19 @@ async def create_library_agent(
                             # Re-adding under a different active org re-tags the
                             # row — and resets the team alongside it, since a
                             # stale team from the previous org would point
-                            # across tenants.
-                            "organizationId": organization_id,
-                            "Team": (
-                                {"connect": {"id": team_id}}
-                                if team_id
-                                else {"disconnect": True}
+                            # across tenants. A caller naming no org leaves
+                            # both as they are.
+                            **(
+                                {
+                                    "organizationId": organization_id,
+                                    "Team": (
+                                        {"connect": {"id": team_id}}
+                                        if team_id
+                                        else {"disconnect": True}
+                                    ),
+                                }
+                                if org_named
+                                else {}
                             ),
                             # Settings are the user's: restoring an entry keeps
                             # them, as the marketplace re-add does.
@@ -892,6 +900,11 @@ async def create_graph_in_library(
     else:
         await clear_unowned_auto_credentials(graph_model, user_id)
 
+    # Resolved once, so the graph and its library entry can't land in
+    # different orgs.
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     created_graph = await graph_db.create_graph(
         graph_model, user_id, organization_id=organization_id, team_id=team_id
     )
@@ -919,8 +932,9 @@ async def update_graph_in_library(
 ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
     """Create a new version of an existing graph and update the library entry.
 
-    ``organization_id``/``team_id`` tag the new version; without them it goes
-    to the user's personal org.
+    ``organization_id``/``team_id`` tag the new version; without them it joins
+    the org and team of the graph's newest version, if the user still belongs
+    there, and otherwise goes to the user's personal org.
     A call acting in ``organization_id`` may only version a graph whose
     versions are all the user's, within the organizations it may change
     (``writable_organization_ids``), and moves only their library entries and
@@ -955,6 +969,13 @@ async def update_graph_in_library(
     graph.version = (
         max(v.version for v in existing_versions) + 1 if existing_versions else 1
     )
+    if organization_id is None and existing_versions:
+        # A caller naming no org, such as a chat in the web app: the version
+        # stays where the graph lives, which the personal org may not be.
+        newest = max(existing_versions, key=lambda v: v.version)
+        organization_id, team_id = await resolve_member_tenancy(
+            user_id, newest.organization_id, newest.team_id
+        )
 
     graph_model = graph_db.make_graph_model(graph, user_id)
     graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
@@ -3110,7 +3131,11 @@ async def fork_library_agent(
     # than before because the fork performs its own DB writes that we can't
     # easily roll back here. If activation fails the user gets a clear
     # GraphActivationError, but the forked graph row exists; callers should
-    # surface that as a 400 to the user.
+    # surface that as a 400 to the user. The tenancy is resolved once, for the
+    # graph and its library entry alike.
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     new_graph = await graph_db.fork_graph(
         original_agent.graph_id,
         original_agent.graph_version,
