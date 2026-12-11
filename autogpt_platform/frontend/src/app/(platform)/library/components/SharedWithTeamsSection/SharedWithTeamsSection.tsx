@@ -32,7 +32,7 @@ export function SharedWithTeamsSection() {
           >
             <div className="flex items-center justify-between gap-2">
               <Text variant="body" weight="medium" className="min-w-0 truncate">
-                {grant.graph_name ?? "Shared agent"}
+                {grant.graph_name ?? "Shared workflow"}
               </Text>
               <TeamBadge teamId={grant.principal_id} />
             </div>

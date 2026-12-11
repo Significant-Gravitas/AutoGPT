@@ -11,23 +11,34 @@ export const GrantCapability = {
   Execute: "EXECUTE",
 } as const;
 
-// Whose connected accounts a shared run uses. CONSUMER = the team runs with
-// their own credentials; OWNER = runs use the sharer's credentials.
-export const CredentialMode = {
-  Consumer: "CONSUMER",
-  Owner: "OWNER",
-} as const;
-
 export const capabilityOptions: SelectOption[] = [
   { value: GrantCapability.View, label: "Can view" },
   { value: GrantCapability.Execute, label: "Can run" },
 ];
 
-export const credentialModeOptions: SelectOption[] = [
-  { value: CredentialMode.Consumer, label: "Run with their credentials" },
-  { value: CredentialMode.Owner, label: "Run with my credentials" },
-];
-
 export function capabilityLabel(capability: string): string {
   return capability === GrantCapability.Execute ? "Can run" : "Can view";
+}
+
+interface OrgTeamScope {
+  activeOrgID: string | null;
+  orgs: { id: string; isPersonal: boolean }[];
+  teams: { orgId: string }[];
+}
+
+// A personal workspace has no one to share with, and a team organization
+// whose one team holds everyone has no other team.
+export function canShareWithATeam(state: OrgTeamScope): boolean {
+  const isTeamOrg = state.orgs.some(
+    (org) => org.id === state.activeOrgID && !org.isPersonal,
+  );
+  const teams = state.teams.filter((team) => team.orgId === state.activeOrgID);
+  return isTeamOrg && teams.length > 1;
+}
+
+export function teamName(
+  teams: { id: string; name: string }[],
+  teamId: string,
+): string {
+  return teams.find((team) => team.id === teamId)?.name ?? "A team";
 }

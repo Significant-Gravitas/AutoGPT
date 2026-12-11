@@ -21,6 +21,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
@@ -30,6 +31,7 @@ import { MoveToFolderDialog } from "../../MoveToFolderDialog/MoveToFolderDialog"
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ShareAgentDialog } from "../../ShareAgentDialog/ShareAgentDialog";
+import { canShareWithATeam } from "../../ShareAgentDialog/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { getBuilderHref } from "@/services/org-team/builder";
 
@@ -48,9 +50,10 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
   const [isDuplicatingAgent, setIsDuplicatingAgent] = useState(false);
   const [isRemovingFromFolder, setIsRemovingFromFolder] = useState(false);
 
-  // Sharing targets a team, so it only makes sense once the user has teams.
-  // Ownership/admin rights are enforced by the backend (surfaced as a toast).
-  const hasTeams = false;
+  // Sharing targets a team, so it only makes sense once there's another team
+  // to share with. Ownership/admin rights are enforced by the backend
+  // (surfaced as a toast).
+  const hasTeams = useOrgTeamStore(canShareWithATeam);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
 
   const tenantRequest = getTenantRequestInit(

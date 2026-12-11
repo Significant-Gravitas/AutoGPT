@@ -8,17 +8,21 @@ import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 export function useSharedWithTeamsSection() {
   const orgId = useOrgTeamStore((s) => s.activeOrgID);
   const hasTeams = useOrgTeamStore((s) => s.teams.length > 0);
+  const isTeamOrg = useOrgTeamStore((s) =>
+    s.orgs.some((org) => org.id === s.activeOrgID && !org.isPersonal),
+  );
   const isEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
+  const isShown = isEnabled && isTeamOrg && hasTeams;
 
   const query = useGetV2ListGrantsSharedWithMyTeams(orgId ?? "", {
     query: {
-      enabled: isEnabled && Boolean(orgId) && hasTeams,
+      enabled: isShown && Boolean(orgId),
       select: (res) => res.data as ReceivedGrantResponse[],
     },
   });
 
   return {
-    hasTeams: isEnabled && hasTeams,
+    hasTeams: isShown,
     grants: isEnabled ? (query.data ?? []) : [],
     isLoading: query.isLoading,
     isError: query.isError,

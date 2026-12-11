@@ -32,11 +32,20 @@ const RECEIVED_GRANT = {
   created_at: new Date("2026-07-01T00:00:00Z").toISOString(),
 };
 
-function seedTeams(teams: (typeof TEAM_A)[]) {
+const TEAM_ORG = {
+  id: "org-1",
+  name: "Acme",
+  slug: "acme",
+  avatarUrl: null,
+  isPersonal: false,
+  memberCount: 3,
+};
+
+function seedTeams(teams: (typeof TEAM_A)[], org = TEAM_ORG) {
   useOrgTeamStore.setState({
     activeOrgID: "org-1",
     activeTeamID: null,
-    orgs: [],
+    orgs: [org],
     teams,
     isLoaded: true,
   });
@@ -67,7 +76,7 @@ describe("SharedWithTeamsSection", () => {
     ).toBe("idle");
   });
 
-  it("hides already loaded shared agents when the flag turns off", async () => {
+  it("hides already loaded shared workflows when the flag turns off", async () => {
     server.use(
       http.get(RECEIVED_URL, () => HttpResponse.json([RECEIVED_GRANT])),
     );
@@ -81,7 +90,7 @@ describe("SharedWithTeamsSection", () => {
     expect(screen.queryByText("Ops Copilot")).toBeNull();
   });
 
-  it("renders agents shared with the user's teams", async () => {
+  it("renders workflows shared with the user's teams", async () => {
     server.use(
       http.get(RECEIVED_URL, () =>
         HttpResponse.json([RECEIVED_GRANT], { status: 200 }),
@@ -94,8 +103,17 @@ describe("SharedWithTeamsSection", () => {
       await screen.findByTestId("shared-with-teams-section"),
     ).toBeDefined();
     expect(screen.getByText("Ops Copilot")).toBeDefined();
-    // Team badges render nothing while teams are hidden.
     expect(screen.getByText(/Can run · latest version/)).toBeDefined();
+  });
+
+  it("renders nothing (and makes no request) in a personal workspace", () => {
+    // No server.use handler: a request would fail the test, so the query
+    // stays off where no one else could have shared anything.
+    seedTeams([TEAM_A], { ...TEAM_ORG, isPersonal: true });
+
+    render(<SharedWithTeamsSection />);
+
+    expect(screen.queryByTestId("shared-with-teams-section")).toBeNull();
   });
 
   it("renders nothing (and makes no request) for solo users with no teams", () => {
@@ -108,7 +126,7 @@ describe("SharedWithTeamsSection", () => {
     expect(screen.queryByTestId("shared-with-teams-section")).toBeNull();
   });
 
-  it("renders nothing when no agents are shared with the teams", async () => {
+  it("renders nothing when no workflows are shared with the teams", async () => {
     server.use(
       http.get(RECEIVED_URL, () => HttpResponse.json([], { status: 200 })),
     );

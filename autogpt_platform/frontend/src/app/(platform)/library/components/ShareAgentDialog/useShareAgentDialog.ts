@@ -16,11 +16,7 @@ import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import {
-  CredentialMode,
-  GrantCapability,
-  PRINCIPAL_TYPE_TEAM,
-} from "./helpers";
+import { GrantCapability, PRINCIPAL_TYPE_TEAM } from "./helpers";
 
 export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
   const isEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
@@ -31,13 +27,6 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
   const [teamId, setTeamId] = useState<string | null>(null);
   const [capability, setCapability] = useState<string>(GrantCapability.Execute);
   const [followLatest, setFollowLatest] = useState(false);
-  const [credentialMode, setCredentialMode] = useState<string>(
-    CredentialMode.Consumer,
-  );
-
-  // Only the graph owner may hand out their own credentials; everyone else
-  // shares in consumer mode (the team runs with their own connected accounts).
-  const isOwner = agent.can_access_graph;
 
   const grantsQuery = useGetV2ListGrantsOnAGraph(orgId ?? "", agent.graph_id, {
     query: {
@@ -73,20 +62,17 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
           principal_type: PRINCIPAL_TYPE_TEAM,
           principal_id: teamId,
           capability,
-          // Owner-only choice; omit for non-owners so the backend applies the
-          // consumer default rather than trusting a client-sent value.
-          credential_mode: isOwner ? credentialMode : undefined,
           follow_latest: followLatest,
           // Pin to the current version unless the sharer opts into "latest".
           graph_version: followLatest ? null : agent.graph_version,
         },
       });
-      toast({ title: "Agent shared" });
+      toast({ title: "Workflow shared" });
       setTeamId(null);
       invalidateGrants();
     } catch (error: unknown) {
       toast({
-        title: "Failed to share agent",
+        title: "Failed to share workflow",
         description:
           error instanceof Error ? error.message : "Please try again.",
         variant: "destructive",
@@ -120,9 +106,6 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
     setCapability,
     followLatest,
     setFollowLatest,
-    credentialMode,
-    setCredentialMode,
-    isOwner,
     grants: grantsQuery.data ?? [],
     isLoadingGrants: grantsQuery.isLoading,
     isGrantsError: grantsQuery.isError,
