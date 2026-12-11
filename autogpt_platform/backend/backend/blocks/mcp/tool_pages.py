@@ -25,7 +25,11 @@ async def collect_tool_pages(
     for _ in range(MAX_TOOL_PAGES):
         result = await send("tools/list", params)
         if not result or "tools" not in result:
-            return tools
+            if params is None:
+                return tools
+            raise ToolPagingError(
+                f"tools/list page for cursor {params['cursor']!r} has no tools"
+            )
         tools.extend(result["tools"])
         cursor = result.get("nextCursor")
         if cursor is None:

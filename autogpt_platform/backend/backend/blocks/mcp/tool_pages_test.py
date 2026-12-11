@@ -73,3 +73,16 @@ async def test_missing_result_ends_the_list():
     send, _ = _sender({None: None})
 
     assert await collect_tool_pages(send) == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_continuation_page_without_tools_raises():
+    send, _ = _sender(
+        {
+            None: {"tools": [{"name": "a"}], "nextCursor": "p2"},
+            "p2": {"nextCursor": "p3"},
+        }
+    )
+
+    with pytest.raises(ToolPagingError, match="has no tools"):
+        await collect_tool_pages(send)
